@@ -53,7 +53,11 @@ fn type_change(old: &TypeDef, new: &TypeDef) -> Option<TypeChange> {
         .collect();
     let changed_props = om
         .iter()
-        .filter_map(|(k, o)| nm.get(k).filter(|n| *n != o).map(|n| ((*o).clone(), (*n).clone())))
+        .filter_map(|(k, o)| {
+            nm.get(k)
+                .filter(|n| *n != o)
+                .map(|n| ((*o).clone(), (*n).clone()))
+        })
         .collect();
     Some(TypeChange::Changed {
         name: new.name.clone(),
@@ -68,7 +72,11 @@ pub(crate) fn diff(old: &Ontology, new: &Ontology) -> OntologyDiff {
     let ot: BTreeMap<&str, &TypeDef> = old.types.iter().map(|t| (t.name.as_str(), t)).collect();
     let nt: BTreeMap<&str, &TypeDef> = new.types.iter().map(|t| (t.name.as_str(), t)).collect();
     let mut types = Vec::new();
-    for name in ot.keys().chain(nt.keys()).collect::<std::collections::BTreeSet<_>>() {
+    for name in ot
+        .keys()
+        .chain(nt.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
         match (ot.get(name), nt.get(name)) {
             (None, Some(n)) => types.push(TypeChange::Added((*n).clone())),
             (Some(o), None) => types.push(TypeChange::Removed((*o).clone())),
@@ -81,7 +89,11 @@ pub(crate) fn diff(old: &Ontology, new: &Ontology) -> OntologyDiff {
     let nr: BTreeMap<&str, &RelationDef> =
         new.relations.iter().map(|r| (r.name.as_str(), r)).collect();
     let mut relations = Vec::new();
-    for name in or.keys().chain(nr.keys()).collect::<std::collections::BTreeSet<_>>() {
+    for name in or
+        .keys()
+        .chain(nr.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
         match (or.get(name), nr.get(name)) {
             (None, Some(n)) => relations.push(RelationChange::Added((*n).clone())),
             (Some(o), None) => relations.push(RelationChange::Removed((*o).clone())),

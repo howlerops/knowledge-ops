@@ -1124,7 +1124,13 @@ dependencies = [
 name = "ko-graph"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "ko-kernel",
+ "ko-policy",
+ "ko-store",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

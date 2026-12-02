@@ -39,11 +39,7 @@ fn from_props<T: DeserializeOwned>(node: &Node) -> Result<T, KernelError> {
 }
 
 /// Reads the ontology stored at `at`.
-pub async fn load(
-    store: &dyn Store,
-    ctx: &TenantCtx,
-    at: &Ref,
-) -> Result<Ontology, OntologyError> {
+pub async fn load(store: &dyn Store, ctx: &TenantCtx, at: &Ref) -> Result<Ontology, OntologyError> {
     Ok(load_nodes(store, ctx, at).await?.0)
 }
 
@@ -93,7 +89,12 @@ pub async fn changes_to(
             continue;
         }
         let props = to_props(t)?;
-        cs.put_node(put_node(type_nodes.get(&t.name), type_node_id(&t.name), ONTOLOGY_TYPE, props));
+        cs.put_node(put_node(
+            type_nodes.get(&t.name),
+            type_node_id(&t.name),
+            ONTOLOGY_TYPE,
+            props,
+        ));
     }
     for (name, node) in &type_nodes {
         if target.type_def(name).is_none() {
@@ -122,10 +123,7 @@ pub async fn changes_to(
 
 fn put_node(existing: Option<&Node>, id: NodeId, ty: &str, props: Props) -> Node {
     match existing {
-        Some(n) => Node {
-            props,
-            ..n.clone()
-        },
+        Some(n) => Node { props, ..n.clone() },
         None => Node {
             id,
             ty: TypeName::new(ty),
