@@ -61,3 +61,17 @@ implements it.
   only (`standalone` emptied). `Step::Noted` carries `kind` (`NotedKind`: preference or
   knowledge) from the intent. A failed or unusable router call logs one `warn` (purpose and error
   kind only, via `model_error_kind`) and falls back.
+
+## Live-run polish (spec 0037)
+
+- Views are answers: the compose prompt treats perceptions as usable evidence (attributed,
+  "an impression", whether anything measured exists); `answerable: false` only when nothing
+  relevant is recorded. The router prompt keeps the question's scope when rewriting.
+- `Answered.basis` is `Some(AnswerBasis::ViewsOnly)` when every citation is a perception;
+  confidence is then capped at 0.44 (the UI's "Low" band). Absent from JSON otherwise.
+- `renumber.rs`: citations and `[n]` markers in the answer text are renumbered 1..n in order
+  of first appearance; unknown markers are dropped; unmentioned citations follow. Stored and
+  streamed text use the display numbers.
+- Conflicts: only open conflicts with a claim whose subject is one of the turn's seed entities
+  are sent to the composer and reported, plus any other open conflict with a cited claim.
+  A conflict only present because a broader pack cited its claims is not reported.

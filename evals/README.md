@@ -71,6 +71,9 @@ Checks, run after the steps. Word lists are case-insensitive: `words` must all a
 | `answered`, `unanswered` | the ask ended in an answer / an `unanswered` event |
 | `answer_cites` | the answer cites a claim matching the words |
 | `answer_mentions` | the answer text matches the words |
+| `answer_cites_kind` | the answer cites a claim of `kind` (default `perception`) |
+| `citations_sequential` | citation indexes are 1..n and every `[n]` in the text is one of them, first appearing in ascending order |
+| `no_open_conflicts`, `open_conflicts_listed` | the answer's `open_conflicts` is empty / not empty |
 | `standalone_mentions` | the turn's `standalone_question` matches the words (thread asks only) |
 | `preference_handled` | `noted` event of kind `preference`, no capture offer, no queued question matching `question_words`, and a memory matching `memory_words` / `memory_any_words` |
 | `capture_offered`, `no_capture` | the turn did / did not offer a capture (optionally matching words) |
@@ -79,7 +82,7 @@ Checks, run after the steps. Word lists are case-insensitive: `words` must all a
 | `conflict_open` | an open conflict has a claim for each group in `groups` |
 | `search_knowledge_only` | `/v1/search?q=query` finds something and returns no Turn, Thread, Memory, Interview, Source, Question, Pack, ontology node |
 
-Bundled: `northwind_contoso` (the first real-model run), `contradiction_two_people`,
+Bundled: `northwind_contoso` (the first real-model run, extended by spec 0037 with an unmeasured impression, citation numbering and an unrelated conflict), `contradiction_two_people`,
 `multilingual_reply`. To add a check type, add a function to `CHECKS` in `run.py`; `--self-test`
 then validates every scenario file's step and check names, and the fake server in `run.py` must be
 taught enough to pass any new scenario.

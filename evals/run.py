@@ -352,6 +352,57 @@ def check_answer_mentions(ctx, c):
     return ok, "mentioned" if ok else f"answer text lacks {words_label(c)}: {text[:120]!r}"
 
 
+def check_answer_cites_kind(ctx, c):
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+    want = c.get("kind", "perception")
+    kinds = [x.get("kind") for x in ask.answer.get("citations", [])]
+    return want in kinds, f"cited kinds: {kinds}" if want in kinds else f"no cited claim of kind {want!r}; cited kinds: {kinds}"
+
+
+def check_citations_sequential(ctx, c):
+    """Display numbers: citation indexes are 1..n in order, and every [n] in the text is one of them."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+    indexes = [x.get("index") for x in ask.answer.get("citations", [])]
+    if indexes != list(range(1, len(indexes) + 1)):
+        return False, f"citation indexes are {indexes}, expected 1..{len(indexes)}"
+    marked = [int(n) for g in re.findall(r"\[([\d,\s]+)\]", ask.answer.get("text", "")) for n in re.findall(r"\d+", g)]
+    stray = sorted({n for n in marked if n not in indexes})
+    if stray:
+        return False, f"the text cites [{stray}] which is not in the source list {indexes}"
+    first_seen = list(dict.fromkeys(marked))
+    if first_seen != sorted(first_seen):
+        return False, f"numbers first appear in the order {first_seen}, expected ascending"
+    return True, f"indexes {indexes}"
+
+
+def check_no_open_conflicts(ctx, c):
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+    ids = ask.answer.get("open_conflicts", [])
+    return not ids, "no open conflicts attached" if not ids else f"open conflicts attached: {ids}"
+
+
+def check_open_conflicts_listed(ctx, c):
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+    ids = ask.answer.get("open_conflicts", [])
+    return bool(ids), f"open conflicts: {ids}" if ids else "the answer lists no open conflict"
+
+
 def check_unanswered(ctx, c):
     ask, bad = get_ask(ctx, c)
     if bad:
@@ -462,6 +513,10 @@ CHECKS = {
     "answered": check_answered,
     "answer_cites": check_answer_cites,
     "answer_mentions": check_answer_mentions,
+    "answer_cites_kind": check_answer_cites_kind,
+    "citations_sequential": check_citations_sequential,
+    "no_open_conflicts": check_no_open_conflicts,
+    "open_conflicts_listed": check_open_conflicts_listed,
     "unanswered": check_unanswered,
     "standalone_mentions": check_standalone_mentions,
     "no_capture": check_no_capture,
@@ -567,7 +622,7 @@ class FakeState:
     """Deterministic stand-in for the server. `bugs` switches in known-bad behaviour so the
     self-test can prove that the harness notices it."""
 
-    ENTITIES = ["Contoso", "Fabrikam", "Adventure Works"]
+    ENTITIES = ["Contoso", "Fabrikam", "Adventure Works", "Globex"]
     TRANSLATIONS = {
         "Los clientes con contrato anual reciben un descuento del cinco por ciento.":
             "Customers on an annual contract get a five percent discount.",
@@ -611,7 +666,9 @@ class FakeState:
                 statement = sentence.replace("Their", f"{entity}'s")
             if "They " in sentence and entity:
                 statement = sentence.replace("They ", f"{entity} ")
-            claim = {"id": self.nid("claim"), "type": "Claim", "props": {"statement": statement.rstrip(".") + "."}, "entity": entity}
+            kind = "perception" if re.search(r"\b(i feel|feels?|impression)\b", sentence, re.I) else "fact"
+            claim = {"id": self.nid("claim"), "type": "Claim", "kind": kind,
+                     "props": {"statement": statement.rstrip(".") + "."}, "entity": entity}
             self.claims.append(claim)
             self.nodes.append({k: claim[k] for k in ("id", "type", "props")})
         self._detect_conflicts()
@@ -625,7 +682,7 @@ class FakeState:
             for b in terms[i + 1:]:
                 if a["entity"] == b["entity"] and a["props"]["statement"] != b["props"]["statement"]:
                     self.conflicts.append({
-                        "id": self.nid("conflict"), "status": "open", "summary": "terms differ",
+                        "id": f"conflict-{a['id']}-{b['id']}", "status": "open", "summary": "terms differ",
                         "claims": [{"statement": a["props"]["statement"]}, {"statement": b["props"]["statement"]}],
                     })
 
@@ -655,17 +712,32 @@ class FakeState:
             return events + self._turn(thread, message, "", cap)
         words = {w for w in re.findall(r"\w+", standalone.lower()) if len(w) > 3}
         scored = []
+        named = [e for e in self.ENTITIES if e.lower() in standalone.lower()]
         for c in self.claims:
+            if named and c["entity"] not in named:
+                continue
             overlap = words & set(re.findall(r"\w+", c["props"]["statement"].lower()))
             if overlap and (any(e.lower() in standalone.lower() for e in self.ENTITIES if c["entity"] == e) or len(overlap) >= 2):
                 scored.append((len(overlap), c))
         scored.sort(key=lambda x: -x[0])
         if scored:
             top = [c for _, c in scored[:3]]
+            # Display numbers 1..n in text order. The bug "citation_gaps" shows the position in
+            # a longer candidate list instead (1, 4, 7), as the first live run did.
+            number = (lambda i: 3 * i + 1) if "citation_gaps" in self.bugs else (lambda i: i + 1)
+            parts = []
+            for i, c in enumerate(top):
+                note = " (someone's impression, not measured)" if c["kind"] == "perception" else ""
+                parts.append(f"{c['props']['statement']}{note} [{number(i)}]")
+            statements = {c["props"]["statement"] for c in top}
+            related = [k["id"] for k in self.conflicts if any(x["statement"] in statements for x in k["claims"])]
+            if "unrelated_conflict" in self.bugs:
+                related = [k["id"] for k in self.conflicts]
             events.append(("answer", {
-                "text": " ".join(c["props"]["statement"] for c in top),
-                "confidence": 0.8, "open_conflicts": [],
-                "citations": [{"index": i + 1, "claim": c["id"], "statement": c["props"]["statement"]} for i, c in enumerate(top)],
+                "text": " ".join(parts),
+                "confidence": 0.8, "open_conflicts": related,
+                "citations": [{"index": number(i), "claim": c["id"], "statement": c["props"]["statement"],
+                               "kind": c["kind"]} for i, c in enumerate(top)],
             }))
         else:
             self.questions.append(standalone)
@@ -839,6 +911,18 @@ def self_test() -> int:
         expect(any("search" in c for c in failed), f"buggy fake: search leak not reported ({failed})")
         expect(any(r["ok"] for r in rows), "buggy fake: unrelated checks still pass")
         expect("second person" in " ".join(client.notes) or client.notes, "second-token fallback is noted")
+    finally:
+        server.shutdown()
+
+    # A fake that numbers citations by candidate position and attaches an unrelated customer's
+    # conflict (the two things the first live run showed): both must be reported.
+    server, url = start_fake({"citation_gaps", "unrelated_conflict"})
+    try:
+        client = Client(url, {"primary": "tok-primary", "second": "tok-second"}, timeout=10)
+        rows = run_all(client, scenarios, "selftest3")
+        failed = {r["check"] for r in rows if not r["ok"]}
+        expect(any("no gaps" in c for c in failed), f"gappy fake: citation gaps not reported ({failed})")
+        expect(any("no open conflicts" in c for c in failed), f"unrelated-conflict fake: not reported ({failed})")
     finally:
         server.shutdown()
 

@@ -65,7 +65,8 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   restart reuses the tenant (found by slug) and the admin (found by email, case-insensitive,
   added with the admin role if missing), and returns `DevTokens` for the token. A tenant that
   exists but is not `Active` (a crash between registry create and bootstrap) is an error, not
-  repaired. `DevBootstrap` hides the token in `Debug`.
+  repaired. `DevBootstrap` hides the token in `Debug`. The tenant's display name is `KO_DEV_TENANT_NAME` if
+  set, else the slug with its first letter capitalised (spec 0037; `DevBootstrap` is unchanged).
 - `ko-server` (`main.rs`) is these two plus the in-memory runtime. The persistent server is
   `ko-server-omnigraph` in `backends/omnigraph` (it needs `KO_DATA_DIR`).
 - `dev_bootstrap_is_idempotent` is a unit test in `serve.rs` (restart = new `Runtime` over the

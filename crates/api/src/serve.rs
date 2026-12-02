@@ -151,7 +151,10 @@ pub async fn dev_bootstrap(
                 .provision(
                     NewTenant {
                         slug: cfg.tenant_slug.clone(),
-                        name: cfg.tenant_slug.clone(),
+                        name: tenant_display_name(
+                            &cfg.tenant_slug,
+                            std::env::var("KO_DEV_TENANT_NAME").ok().as_deref(),
+                        ),
                         region: Region::new("dev"),
                         domains: vec![domain.to_owned()],
                         regulated: false,
@@ -199,6 +202,15 @@ pub async fn dev_bootstrap(
     let tokens = DevTokens::new();
     tokens.insert(&cfg.token, identity);
     Ok(tokens)
+}
+
+/// The tenant's display name: `KO_DEV_TENANT_NAME` when set and not blank, else the slug with
+/// its first letter capitalised.
+fn tenant_display_name(slug: &str, configured: Option<&str>) -> String {
+    match configured.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => name.to_owned(),
+        None => display_name_of(slug),
+    }
 }
 
 /// The display name for a dev admin: the local part of the email, first letter capitalised.
@@ -330,6 +342,19 @@ mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn tenant_name_is_configured_or_the_capitalised_slug() {
+        assert_eq!(super::tenant_display_name("northwind", None), "Northwind");
+        assert_eq!(
+            super::tenant_display_name("northwind", Some("  ")),
+            "Northwind"
+        );
+        assert_eq!(
+            super::tenant_display_name("northwind", Some("Northwind Traders")),
+            "Northwind Traders"
+        );
     }
 
     #[test]

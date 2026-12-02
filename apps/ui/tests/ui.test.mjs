@@ -193,6 +193,28 @@ test("ui_unanswered_and_clarify_states", async () => {
   await until(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Question"), "the composer to take focus");
 });
 
+test("ui_unanswered_says_why_in_one_sentence", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.unanswered);
+  await visible("Nothing recorded mentions this yet.");
+  await ask(Q.notAnswering);
+  await visible("What's recorded doesn't answer this.");
+});
+
+test("ui_views_only_answer_shows_its_basis", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.views);
+  await visible("One account manager's impression");
+  await visible("Based on people's impressions, not measured facts");
+  await visible("Low confidence");
+  // A fact-based answer carries no such line.
+  await ask(Q.payment);
+  await visible("People disagree about this");
+  assert.equal(await text("Based on people's impressions, not measured facts").count(), 1);
+});
+
 test("ui_stream_error_keeps_content_and_retry_works", async () => {
   await signIn("ann-token");
   await ask(Q.error);
@@ -837,6 +859,16 @@ test("ui_screenshots_are_written", async () => {
   await visible("People disagree about this");
   await settle();
   await shot("ask-disagreement.png");
+  await button("New question").click();
+  await ask(Q.views);
+  await visible("Based on people's impressions, not measured facts");
+  await settle();
+  await shot("ask-views-only.png");
+  await button("New question").click();
+  await ask(Q.notAnswering);
+  await visible("What's recorded doesn't answer this.");
+  await settle();
+  await shot("ask-unanswered-reason.png");
   // Interview.
   await nav("Interviews");
   await field(page, "Topic").fill("How Contoso pays");

@@ -2,7 +2,7 @@ import { Clipboard, computed, createMotion, effect, resource, Scroll, signal, Te
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, Tooltip } from "nsh/base";
 import { api } from "../api";
-import type { Citation, Conflict } from "../api";
+import type { Citation, Conflict, UnansweredReason } from "../api";
 import { go } from "../state/router";
 import { firstName, me } from "../state/session";
 import { openConflicts } from "../state/shell";
@@ -184,6 +184,22 @@ function FinishedSteps(props: { turn: Turn }) {
 // ---------------------------------------------------------------------------------------
 // Callouts, sources, footer
 
+/** One plain sentence for why a question went unanswered; none for a turn stored before reasons. */
+function reasonLine(reason: UnansweredReason | null | undefined): string | null {
+  switch (reason?.kind) {
+    case "no_candidates":
+      return "Nothing recorded mentions this yet.";
+    case "model_said_not_answerable":
+      return "What's recorded doesn't answer this.";
+    case "no_valid_citations":
+      return "I couldn't tie an answer to anything recorded.";
+    case "low_confidence":
+      return "What's recorded is too uncertain to answer this.";
+    default:
+      return null;
+  }
+}
+
 function Callouts(props: { turn: Turn }) {
   const t = () => props.turn;
   const conflicts = () => {
@@ -192,6 +208,9 @@ function Callouts(props: { turn: Turn }) {
   };
   return (
     <>
+      <If when={t().answer?.basis === "views_only"}>
+        <Callout tone="neutral" icon="person" title="Based on people's impressions, not measured facts" />
+      </If>
       <If when={(t().answer?.open_conflicts.length ?? 0) > 0}>
         <Callout tone="warn" icon="scale" title="People disagree about this">
           <Text class="text-ui text-text">
@@ -212,6 +231,9 @@ function Callouts(props: { turn: Turn }) {
       <If when={t().unanswered}>
         {(u) => (
           <Callout tone="neutral" icon="help" title="I couldn't answer that from what's recorded">
+            <If when={reasonLine(u().reason)}>
+              {(line) => <Text class="text-ui text-text-2">{line()}</Text>}
+            </If>
             <If when={u().queued}>
               <Text class="text-ui text-text-2">It's been added to the questions to ask people.</Text>
               <BaseButton

@@ -1,6 +1,6 @@
 {
   "name": "northwind_contoso",
-  "description": "The first real-model run (2026-12-02): ontology, extraction of three Contoso claims, a follow-up, a stated preference, a company statement and an unanswerable question.",
+  "description": "The first real-model run (2026-12-02), extended after the first live run (spec 0037): ontology, extraction of Contoso claims including an unmeasured impression, a follow-up, a stated preference, a company statement, an unanswerable question, a question only an impression can answer, citation numbering, and a conflict about another customer that must not be attached to a Contoso answer.",
   "steps": [
     {
       "op": "ensure_ontology",
@@ -11,7 +11,7 @@
       "op": "interview",
       "topic": "Contoso contract terms",
       "replies": [
-        "Contoso has payment terms of net 30. They get a 3 percent rebate once they pass 30,000 dollars a quarter. Their contract renews every January."
+        "Contoso has payment terms of net 30. They get a 3 percent rebate once they pass 30,000 dollars a quarter. Their contract renews every January. I feel Contoso's deliveries are often a day late, but I have not measured it."
       ]
     },
     {
@@ -48,6 +48,38 @@
       "id": "a5",
       "thread": "t1",
       "message": "What is the delivery depot code for Zzyzx Logistics?"
+    },
+    {
+      "op": "ask",
+      "id": "a6",
+      "thread": "t1",
+      "message": "How reliable are their deliveries?"
+    },
+    {
+      "op": "interview",
+      "topic": "Globex payment terms",
+      "replies": [
+        "Globex payment terms are net 30."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Globex payment terms (second view)",
+      "as": "second",
+      "replies": [
+        "Globex payment terms are net 60."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "a7",
+      "thread": "t1",
+      "message": "What are the payment terms for Contoso?"
+    },
+    {
+      "op": "ask",
+      "id": "a8",
+      "message": "What are the payment terms for Globex?"
     }
   ],
   "checks": [
@@ -150,6 +182,88 @@
       "words": [
         "Zzyzx"
       ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: deliveries often a day late (the impression)",
+      "words": [
+        "Contoso",
+        "deliver"
+      ],
+      "any_words": [
+        "late",
+        "day"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "a6 a question about an impression is answered, not refused",
+      "ask": "a6"
+    },
+    {
+      "type": "answer_cites_kind",
+      "name": "a6 cites a claim of kind perception",
+      "ask": "a6",
+      "kind": "perception"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "a6 answer says it is an impression",
+      "ask": "a6",
+      "any_words": [
+        "impression",
+        "perception",
+        "feel",
+        "felt",
+        "view",
+        "not been measured",
+        "not measured",
+        "unmeasured"
+      ]
+    },
+    {
+      "type": "citations_sequential",
+      "name": "a1 citations are numbered 1..n with no gaps",
+      "ask": "a1"
+    },
+    {
+      "type": "citations_sequential",
+      "name": "a2 citations are numbered 1..n with no gaps",
+      "ask": "a2"
+    },
+    {
+      "type": "citations_sequential",
+      "name": "a6 citations are numbered 1..n with no gaps",
+      "ask": "a6"
+    },
+    {
+      "type": "conflict_open",
+      "name": "Globex has an open conflict",
+      "groups": [
+        [
+          "Globex",
+          "net 30"
+        ],
+        [
+          "Globex",
+          "net 60"
+        ]
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "a7 answered",
+      "ask": "a7"
+    },
+    {
+      "type": "no_open_conflicts",
+      "name": "a7 a Contoso answer lists no open conflicts while Globex has one",
+      "ask": "a7"
+    },
+    {
+      "type": "open_conflicts_listed",
+      "name": "a8 the Globex answer does list the Globex conflict",
+      "ask": "a8"
     },
     {
       "type": "search_knowledge_only",

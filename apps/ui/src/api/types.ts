@@ -31,6 +31,11 @@ export interface Answered {
   confidence: number;
   open_conflicts: string[];
   packs_used: string[];
+  /**
+   * "views_only" when every cited statement is a perception (someone's impression, not a
+   * measured fact; spec 0037). Absent otherwise.
+   */
+  basis?: "views_only" | null;
 }
 
 /** A previous turn of the thread, sent with each one-shot question (POST /v1/ask only). */

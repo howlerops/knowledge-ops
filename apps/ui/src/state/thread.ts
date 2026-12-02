@@ -17,6 +17,7 @@ import type {
   ThreadPerson,
   ThreadRole,
   ThreadSummary,
+  UnansweredReason,
 } from "../api";
 import { go, replace } from "./router";
 import { focusRequest } from "./shell";
@@ -67,7 +68,7 @@ export interface Turn {
   answer: Answered | null;
   clarify: string | null;
   /** The server could not answer; `queued` is true when it added the question to the list. */
-  unanswered: { text: string; queued: boolean } | null;
+  unanswered: { text: string; queued: boolean; reason: UnansweredReason | null } | null;
   /** The message stated something and asked nothing. `remembered`: a memory was made from it. */
   noted: { text: string; remembered: boolean } | null;
   error: string | null;
@@ -188,7 +189,11 @@ export function applyEvent(t: Turn, e: AskEvent): Turn {
       return {
         ...t,
         status: "done",
-        unanswered: { text: e.data.text, queued: e.data.question !== null && e.data.question !== undefined },
+        unanswered: {
+          text: e.data.text,
+          queued: e.data.question !== null && e.data.question !== undefined,
+          reason: e.data.reason ?? null,
+        },
         stepsOpen: false,
       };
     case "noted":

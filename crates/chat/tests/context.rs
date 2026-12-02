@@ -543,3 +543,34 @@ async fn pack_summarising_a_confidential_claim_still_hides_the_turn() {
     // The pack summary the composer saw covered a confidential claim: stay hidden.
     assert!(!w.sees(mia, asked.turn.id.into()).await);
 }
+
+// ---- spec 0037, change 3: the title is the person's own first message ----------------------
+
+#[tokio::test]
+async fn title_is_the_persons_own_words_cut_at_a_word_boundary() {
+    let w = W::new().await;
+    let mia = w.person("Mia Wong", &["member"]).await;
+    w.script().router = Box::new(|_| {
+        router_reply(
+            "What is the rewritten standalone question about something else entirely?",
+            "question",
+            Value::Null,
+            &["acme"],
+        )
+    });
+    let t = w.thread(mia).await;
+    let message = "How reliable are their deliveries, and have they ever been late on a big order?";
+    w.ask(mia, t.id, message).await;
+    let title = w
+        .engine
+        .thread(&w.ctx(mia), t.id)
+        .await
+        .unwrap()
+        .thread
+        .title;
+    assert_eq!(
+        title,
+        "How reliable are their deliveries, and have they ever been\u{2026}"
+    );
+    assert!(title.chars().count() <= 60);
+}

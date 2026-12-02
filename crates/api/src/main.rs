@@ -3,6 +3,7 @@
 //!
 //! - `KO_BIND` (default `127.0.0.1:8080`)
 //! - `KO_DEV_TENANT` slug (default `dev`)
+//! - `KO_DEV_TENANT_NAME` display name (default: the slug, capitalised)
 //! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
 //! - `KO_DEV_TOKEN` bearer token for the admin (required)
 //! - `KO_PROVIDER` `anthropic` (default) or `openai`

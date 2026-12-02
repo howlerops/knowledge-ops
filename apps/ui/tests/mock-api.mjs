@@ -37,6 +37,10 @@ export const Q = {
   overflow: "Summarise everything about Contoso.",
   unanswered: "What is our policy on moon bases?",
   clarify: "Tell me about the contract.",
+  // Only an impression is recorded: answered, with the views_only basis (spec 0037).
+  views: "How reliable are Contoso's deliveries?",
+  // Something is recorded about the subject but it does not answer this.
+  notAnswering: "Who founded Contoso?",
   error: "break",
   contoso: "What do we know about Contoso?",
   followUp: "What about their rebate?",
@@ -245,6 +249,15 @@ function answerFor(question) {
       confidence: 0.72, open_conflicts: [CONFLICT_ID], packs_used: [],
     };
   }
+  if (question === Q.views) {
+    return {
+      text: "One account manager's impression is that Contoso's deliveries are often a day late; this has not been measured [1].",
+      citations: [
+        { index: 1, claim: "claim-v1", statement: "Contoso deliveries often feel a day late.", probability: 0.62, kind: "perception", sources: ["s40"] },
+      ],
+      confidence: 0.44, open_conflicts: [], packs_used: [], basis: "views_only",
+    };
+  }
   if (question === Q.contoso) {
     return {
       text: "Contoso has been a customer since 2019 and orders weekly [1]. Their main contact is the purchasing lead in Portland [2].\n\nThey pay net 30 under the signed supply agreement [3], although one source says net 60. Until someone settles that, treat net 30 as the working assumption.",
@@ -292,6 +305,7 @@ function planFor(q, thread) {
   if (q === Q.statement) return { ack: "Thanks, that is useful to know.", tools: [], intent: "statement", terminal: { event: "noted", data: { text: "Thanks, I have noted that.", kind: "knowledge" } }, capture: Q.statement };
   const ack = q === Q.payment ? "Let me check what we have recorded about Contoso's payment terms." : "Let me look through what's recorded about that.";
   if (q === Q.unanswered) return { ack, tools: [["search", "12 candidate nodes"], ["check_conflicts", "none open"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new", reason: { kind: "no_candidates" } } } };
+  if (q === Q.notAnswering) return { ack, tools: [["search", "12 candidate nodes"], ["compose", "3 claims"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new", reason: { kind: "model_said_not_answerable" } } } };
   if (q === Q.clarify) return { ack, tools: [["search", "12 candidate nodes"]], terminal: { event: "clarify", data: { question: "Which contract do you mean: the Contoso renewal or the Fabrikam supply agreement?" } } };
   const answer = answerFor(q);
   const standalone = q === Q.followUp && prior ? "What is Contoso's rebate?" : null;
