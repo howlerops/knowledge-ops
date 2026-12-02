@@ -1,1 +1,16 @@
 //! Graph storage, ledger (commits), branches and merge behind the Store trait.
+//!
+//! `MemoryStore` is the deterministic in-memory backend used by every crate's tests.
+
+mod memory;
+mod merge;
+mod snapshot;
+mod store;
+mod types;
+
+pub use memory::MemoryStore;
+pub use store::{SearchHit, Store, get_record, records_of};
+pub use types::{
+    BranchInfo, Change, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeConflict,
+    MergeOutcome, MergeResolution, Ref, StoreError,
+};
