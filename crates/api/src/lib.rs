@@ -7,6 +7,8 @@ mod auth;
 mod chat;
 mod error;
 mod mcp;
+mod model_settings;
+mod presets;
 mod routes;
 mod serve;
 mod skills;
@@ -126,5 +128,13 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/skills/{id}/run", post(skills::run_skill))
         .route("/v1/inbox", get(skills::inbox))
         .route("/v1/briefs", post(skills::create_brief))
+        .route(
+            "/v1/settings/models",
+            get(model_settings::get)
+                .put(model_settings::put)
+                .delete(model_settings::delete),
+        )
+        .route("/v1/settings/models/test", post(model_settings::test))
+        .route("/v1/models/current", get(model_settings::current))
         .route("/mcp", post(mcp::handle))
 }

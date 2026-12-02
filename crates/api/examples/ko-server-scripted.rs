@@ -11,6 +11,12 @@
 //! - `KO_BIND` (default `127.0.0.1:0`, a free port; must be a loopback address)
 //! - `KO_UI_DIR` (required): the directory of the built UI
 //!
+//! Model settings (spec 0038): private model hosts are allowed (as with
+//! `KO_ALLOW_PRIVATE_MODEL_HOSTS=1`), and a fake OpenAI-compatible provider listens on loopback.
+//! Enter its address (printed as `fake provider: http://127.0.0.1:PORT`) under the Self-hosted
+//! example to test and save a provider; once saved, answers come from it (same script).
+//! A second, regulated tenant has its admin token `regco-admin-token`.
+//!
 //! On startup it prints `listening on http://127.0.0.1:PORT` to stdout once the tenant is
 //! seeded. Tokens (fixed): `ada-token` (admin), `ann-token` (lead, cleared for confidential
 //! knowledge), `ben-token` and `cara-token` (members).
@@ -25,8 +31,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{Fixture, World, claim, extraction};
+use common::{FakeProvider, Fixture, World, claim, extraction};
 use ko_api::{ApiState, Identity, router_with_ui, ui_dir_from_env};
+use ko_control::HostPolicy;
 use ko_kernel::PersonId;
 use ko_models::{ChatRequest, Purpose};
 use serde_json::{Value, json};
@@ -274,9 +281,21 @@ async fn run() -> Result<(), String> {
     }
     let ui_dir = ui_dir_from_env().ok_or("KO_UI_DIR is not set: point it at the built UI")?;
 
-    let w = World::new();
+    let w = World::with_host_policy(HostPolicy {
+        allow_private: true,
+    });
     *w.hook.lock().unwrap() = Some(Box::new(script));
+    let provider = FakeProvider::start().await;
+    provider.set_hook(script);
     seed(&w).await;
+    let regco = w.regulated_tenant("regco").await;
+    w.tokens.insert(
+        "regco-admin-token",
+        Identity {
+            tenant: regco.tenant,
+            person: regco.admin,
+        },
+    );
     let app = router_with_ui(
         ApiState {
             runtime: w.rt.clone(),
@@ -293,6 +312,8 @@ async fn run() -> Result<(), String> {
     println!(
         "tokens: ada-token (admin), ann-token (lead), ben-token (member), cara-token (member)"
     );
+    println!("regulated tenant: regco-admin-token (admin)");
+    println!("fake provider: {}", provider.base_url);
     println!("listening on http://{bound}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {

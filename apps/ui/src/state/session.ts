@@ -4,6 +4,7 @@ import { signal } from "nsh";
 import { api, describeError, setToken } from "../api";
 import type { Me } from "../api";
 import { refreshMemory, resetMemory } from "./memory";
+import { resetModelsState } from "./models";
 import { refreshConflicts, resetShell } from "./shell";
 import { refreshThreads, resetThreads } from "./thread";
 
@@ -39,6 +40,7 @@ export function signOut(): void {
   resetShell();
   resetThreads();
   resetMemory();
+  resetModelsState();
 }
 
 /** The first word of the display name, for the greeting. */

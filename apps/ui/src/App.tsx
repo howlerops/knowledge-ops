@@ -8,11 +8,12 @@ import { Conflicts } from "./screens/Conflicts";
 import { Interview } from "./screens/Interview";
 import { Ledger } from "./screens/Ledger";
 import { Memory } from "./screens/Memory";
+import { Models } from "./screens/Models";
 import { Ontology } from "./screens/Ontology";
 import { Questions } from "./screens/Questions";
 import { SignIn } from "./screens/SignIn";
 import { go, location, SCREENS } from "./state/router";
-import { forbids, me, signOut } from "./state/session";
+import { can, forbids, me, signOut } from "./state/session";
 import { collapsed, drawerOpen, focusRequest, openConflicts, restricted } from "./state/shell";
 import { activeId, goAsk, newThread, syncThread, threads } from "./state/thread";
 import type { Me } from "./api";
@@ -30,6 +31,7 @@ function Body() {
       {screen() === "ontology" ? <Ontology /> : null}
       {screen() === "ledger" ? <Ledger /> : null}
       {screen() === "memory" ? <Memory /> : null}
+      {screen() === "settings" ? <Models /> : null}
     </>
   );
 }
@@ -148,6 +150,18 @@ function Account(props: { me: Me; rail: boolean }) {
         </View>
       }
     >
+      <If when={can("admin")}>
+        <MenuItem
+          onSelect={() => {
+            go({ screen: "settings", branch: null });
+            drawerOpen.set(false);
+          }}
+          class="h-9 flex-row items-center gap-2 rounded-control px-3 hover:bg-surface-2 focus:bg-surface-2"
+        >
+          <Icon name="gear" tone="text-2" />
+          <Text class="text-ui text-text">Settings</Text>
+        </MenuItem>
+      </If>
       <MenuItem
         onSelect={signOut}
         class="h-9 flex-row items-center gap-2 rounded-control px-3 hover:bg-surface-2 focus:bg-surface-2"

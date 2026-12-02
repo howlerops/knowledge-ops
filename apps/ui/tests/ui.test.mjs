@@ -832,6 +832,218 @@ test("ui_mobile_capture_offer_and_share_sheet", async () => {
   await phone.close();
 });
 
+// --- Settings > Models (spec 0038) ----------------------------------------------------------
+const FAKE_KEY = "fake-key-for-tests-0001"; // never a real-looking provider key
+const openSettings = async (pg = page) => {
+  await pg.getByRole("button", { name: /^Account menu for/ }).click();
+  await pg.getByRole("menuitem", { name: "Settings" }).click();
+  await pg.getByText("Provider examples").first().waitFor({ state: "visible" });
+};
+const preset = (name, pg = page) => pg.getByRole("radio", { name, exact: true });
+const settingsRequests = (method) => mock.log.filter((r) => r.method === method && r.path === "/v1/settings/models");
+const noKeyOnPage = async (pg = page) => {
+  const seen = await pg.evaluate(() =>
+    document.body.innerText + [...document.querySelectorAll("input,textarea")].map((i) => i.value).join("\n"));
+  assert.ok(!seen.includes(FAKE_KEY), "the key is on the page");
+};
+const apiKeyField = (pg = page) => field(pg, "API key");
+
+test("ui_settings_models_presets_render_with_evaluations", async () => {
+  await signIn("lea-token");
+  await openSettings();
+  await visible("Choose which model answers your team's questions");
+  // The current model: the server default, not evaluated.
+  await visible("The server's default.");
+  for (const n of ["Anthropic", "OpenAI", "Z.ai", "Self-hosted", "Custom"]) await preset(n).waitFor({ state: "visible" });
+  // What was run, said exactly.
+  await visible("Evaluated by us: 3 of 3 runs fully passed, 33 checks, about 5 minutes per run, 2 Dec 2026");
+  await visible("Evaluated by us: 2 of 3 runs fully passed, 97 of 99 checks passed, about 5 minutes per run, 2 Dec 2026");
+  const all = await body();
+  // Anthropic, Self-hosted and Custom have no entry; the current model (Anthropic) says it once more.
+  assert.equal((all.match(/Not evaluated by us yet/g) ?? []).length, 4);
+  assert.ok(!/recommended by/i.test(all) && !/guarantee/i.test(all), "the wording implies more than a result");
+  // "Recommended" only on the preset the server marks as the default.
+  assert.equal((all.match(/Recommended/g) ?? []).length, 1);
+  const anthropic = await preset("Anthropic").innerText();
+  assert.ok(anthropic.includes("Recommended") && anthropic.includes("claude-fable-5-2"), anthropic);
+  assert.ok(!(await preset("OpenAI").innerText()).includes("Recommended"));
+  assert.equal(requests("GET", "/v1/settings/models").length, 1);
+  assert.equal(requests("GET", "/v1/models/current").length, 1);
+});
+
+test("ui_settings_models_choose_test_and_save", async () => {
+  await signIn("lea-token", "/settings/models");
+  await preset("OpenAI").click();
+  assert.equal(await field(page, "Model").inputValue(), "gpt-6.2-astra");
+  await visible("https://api.openai.com");
+  // The key field is a password field and never prefilled.
+  assert.equal(await apiKeyField().getAttribute("type"), "password");
+  assert.equal(await apiKeyField().inputValue(), "");
+  assert.ok(await button("Save").isDisabled(), "Save is enabled before any test");
+  assert.ok(await button("Test connection").isDisabled(), "a test without a key");
+  await apiKeyField().fill(FAKE_KEY);
+  await button("Test connection").click();
+  await visible("Responded in 820 ms with structured output");
+  assert.deepEqual(mock.state.models.testBodies.at(-1), { preset: "openai", model: "gpt-6.2-astra", api_key: FAKE_KEY });
+  assert.ok(await button("Save").isEnabled(), "Save stays disabled after a good test");
+  assert.equal(settingsRequests("PUT").length, 0, "the test stored something");
+  // Changing what was tested makes the result stale.
+  await field(page, "Model").fill("gpt-6.2-astra-mini");
+  await until(async () => !(await body()).includes("Responded in 820 ms"), "the stale result to go");
+  assert.ok(await button("Save").isDisabled());
+  await field(page, "Model").fill("gpt-6.2-astra");
+  await button("Test connection").click();
+  await visible("Responded in 820 ms with structured output");
+  await button("Save").click();
+  await visible("Saved. Answers now come from gpt-6.2-astra.");
+  assert.deepEqual(settingsRequests("PUT")[0].body, { preset: "openai", model: "gpt-6.2-astra", covered_by_agreement: false, api_key: FAKE_KEY });
+  // The key is cleared and never echoed; the saved state says so.
+  await visible("A key is saved");
+  assert.equal(await apiKeyField().count(), 0, "the key field is still there");
+  await noKeyOnPage();
+  await visible("Evaluated by us: 3 of 3 runs fully passed, 33 checks"); // the current model card
+  assert.ok((await preset("OpenAI").innerText()).includes("In use"));
+});
+
+test("ui_settings_models_each_test_failure_says_why_and_save_without_testing", async () => {
+  await signIn("lea-token", "/settings/models");
+  await preset("Z.ai").click();
+  await apiKeyField().fill(FAKE_KEY);
+  const sentences = {
+    unauthorized: "The provider did not accept the key.",
+    not_found: "The provider does not know this model or address.",
+    rate_limited: "The provider is limiting requests right now.",
+    unreachable: "The server could not reach the provider.",
+    bad_response: "The provider answered, but not in a form we could read.",
+  };
+  for (const [kind, sentence] of Object.entries(sentences)) {
+    mock.state.models.testPlan.push(kind);
+    await button("Test connection").click();
+    await visible(sentence);
+    assert.ok(await button("Save").isDisabled(), `Save enabled after ${kind}`);
+    assert.ok(!(await body()).includes(kind), `the raw kind "${kind}" is shown`);
+  }
+  mock.state.models.testPlan.push("http_429");
+  await button("Test connection").click();
+  await visible("The test was run a moment ago.");
+  mock.state.models.testPlan.push("plain");
+  await button("Test connection").click();
+  await visible("but not with structured output");
+  assert.ok(await button("Save").isDisabled(), "a model without structured output can be saved after a test");
+  // For a server that cannot reach the provider: save without testing.
+  await button("Save without testing").click();
+  await visible("Saved. Answers now come from glm-5.4.");
+  assert.equal(settingsRequests("PUT").length, 1);
+});
+
+test("ui_settings_models_saved_key_is_never_shown_and_replace_works", async () => {
+  mock.state.models.settings = { preset: "openai", base_url: "https://api.openai.com", model: "gpt-6.2-astra", covered_by_agreement: false, updated_at: "2026-12-02T09:00:00Z", updated_by: "person-lea" };
+  mock.state.models.keySet = true;
+  await signIn("lea-token", "/settings/models");
+  await visible("Chosen by your workspace admins.");
+  await preset("OpenAI").click();
+  await visible("A key is saved");
+  assert.equal(await apiKeyField().count(), 0, "a password field shows while a key is saved");
+  // The saved key is for this example only: another example asks for its own.
+  await preset("Z.ai").click();
+  assert.equal(await apiKeyField().count(), 1);
+  assert.ok(!(await body()).includes("A key is saved"));
+  await preset("OpenAI").click();
+  // Test with the saved key: the request carries no key.
+  await button("Test connection").click();
+  await visible("Responded in 820 ms with structured output");
+  assert.ok(!("api_key" in mock.state.models.testBodies.at(-1)));
+  await button("Replace the saved key").click();
+  assert.equal(await apiKeyField().inputValue(), "");
+  await apiKeyField().fill(FAKE_KEY);
+  await button("Save without testing").click();
+  await visible("Saved. Answers now come from gpt-6.2-astra.");
+  assert.equal(settingsRequests("PUT")[0].body.api_key, FAKE_KEY);
+  await noKeyOnPage();
+  // A save that does not replace the key leaves api_key out (the server keeps the old one).
+  await field(page, "Model").fill("gpt-6.2-astra-2");
+  await button("Save without testing").click();
+  await until(() => settingsRequests("PUT").length === 2, "the second save");
+  assert.ok(!("api_key" in settingsRequests("PUT")[1].body));
+  assert.equal(mock.state.models.savedKeys.length, 1);
+});
+
+test("ui_settings_models_regulated_tenant_sees_the_rule_and_a_refused_save", async () => {
+  mock.state.models.regulated = true;
+  await signIn("lea-token", "/settings/models");
+  await visible("This workspace is regulated. Only self-hosted models, or providers your organisation has an agreement with, can be used.");
+  await preset("OpenAI").click();
+  await visible("Regulated workspaces may only use a provider that is covered by an agreement");
+  await apiKeyField().fill(FAKE_KEY);
+  await button("Save without testing").click();
+  await visible("Not permitted in a regulated workspace");
+  await visible("Regulated workspaces may only use a self-hosted model or a provider covered by an agreement with your organisation.");
+  assert.equal(mock.state.models.settings, null, "a refused save stored something");
+  // With the agreement ticked it is allowed.
+  await page.getByRole("checkbox", { name: "My organisation has an agreement with this provider" }).click();
+  await button("Save without testing").click();
+  await visible("Saved. Answers now come from gpt-6.2-astra.");
+  assert.equal(settingsRequests("PUT").at(-1).body.covered_by_agreement, true);
+  // A model you host yourself needs no agreement.
+  await preset("Self-hosted").click();
+  assert.equal(await page.getByRole("checkbox").count(), 0);
+  await visible("needs no agreement");
+  await field(page, "Model").fill("llama-local");
+  await field(page, "Base URL").fill("https://models.internal.example/v1");
+  await button("Save without testing").click();
+  await until(() => settingsRequests("PUT").length === 3, "the self-hosted save");
+  assert.deepEqual(settingsRequests("PUT")[2].body, { preset: "self-hosted", model: "llama-local", base_url: "https://models.internal.example/v1" });
+});
+
+test("ui_settings_models_reset_to_default_has_a_confirm_step", async () => {
+  mock.state.models.settings = { preset: "zai", base_url: "https://api.z.ai/api/coding/paas/v4", model: "glm-5.4", covered_by_agreement: false, updated_at: "2026-12-02T09:00:00Z", updated_by: "person-lea" };
+  mock.state.models.keySet = true;
+  await signIn("lea-token", "/settings/models");
+  await visible("glm-5.4");
+  await button("Reset to default").click();
+  assert.equal(settingsRequests("DELETE").length, 0, "reset without a second step");
+  await button("Keep the current setting").click();
+  await button("Reset to default").click();
+  await button("Confirm reset to default").click();
+  await visible("Back to the server's default model.");
+  assert.equal(settingsRequests("DELETE").length, 1);
+  assert.equal(mock.state.models.keySet, false);
+  assert.equal(await button("Reset to default").count(), 0, "reset is offered with nothing to reset");
+  await visible("The server's default.");
+});
+
+test("ui_settings_models_member_cannot_see_it", async () => {
+  await signIn("ann-token");
+  await page.getByRole("button", { name: /^Account menu for/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).waitFor({ state: "visible" });
+  assert.equal(await page.getByRole("menuitem", { name: "Settings" }).count(), 0, "Settings is offered to a member");
+  await page.keyboard.press("Escape");
+  const ann = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const ap = await ann.newPage();
+  ap.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/settings/models", ap);
+  await ap.getByText("This page isn't available").first().waitFor({ state: "visible" });
+  assert.equal(requests("GET", "/v1/settings/models").length, 0, "a member asked for the settings");
+  await ann.close();
+});
+
+test("ui_settings_models_answer_footer_shows_the_model", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.default);
+  await visible("Medium confidence");
+  await visible("Answered with claude-fable-5-2");
+  // A turn stored before the field existed shows nothing.
+  await recent("How we onboard new customers").click();
+  await visible("Northwind has 42 active customers");
+  assert.ok(!(await body()).includes("Answered with"), "older turns show a model");
+  // After an admin switches, the next answer says so, and the stored turn keeps its own.
+  mock.state.models.settings = { preset: "openai", base_url: "https://api.openai.com", model: "gpt-6.2-astra", covered_by_agreement: false, updated_at: "2026-12-02T09:00:00Z", updated_by: "person-lea" };
+  await button("New question").click();
+  await ask(Q.payment);
+  await visible("Answered with gpt-6.2-astra");
+});
+
 // The screenshots of the spec, at deviceScaleFactor 2 (the phone at its own).
 test("ui_screenshots_are_written", async () => {
   const shot = (name, pg = page) => pg.screenshot({ path: path.join(shotDir, name) });
@@ -975,4 +1187,65 @@ test("ui_screenshots_are_written", async () => {
   await settle(p2);
   await shot("capture-offer-mobile.png", p2);
   await phone2.close();
+
+  // Spec 0038: Settings > Models and the model on an answer.
+  mock.reset();
+  const saved = { preset: "openai", base_url: "https://api.openai.com", model: "gpt-6.2-astra", covered_by_agreement: false, updated_at: "2026-12-02T09:00:00Z", updated_by: "person-lea" };
+  mock.state.models.settings = saved;
+  mock.state.models.keySet = true;
+  const adminCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const sp = await adminCtx.newPage();
+  sp.setDefaultTimeout(LONG);
+  await signIn("lea-token", "/settings/models", sp);
+  await sp.getByText("Provider examples").first().waitFor({ state: "visible" });
+  await settle(sp);
+  await shot("settings-models.png", sp);
+  mock.state.models.settings = null;
+  mock.state.models.keySet = false;
+  await adminCtx.close();
+  const formCtx = await browser.newContext({ viewport: { width: 1440, height: 1100 }, deviceScaleFactor: 2 });
+  const fp = await formCtx.newPage();
+  fp.setDefaultTimeout(LONG);
+  await signIn("lea-token", "/settings/models", fp);
+  await preset("OpenAI", fp).click();
+  await apiKeyField(fp).fill(FAKE_KEY);
+  await button("Test connection", fp).click();
+  await fp.getByText("Responded in 820 ms with structured output").first().waitFor({ state: "visible" });
+  await settle(fp);
+  await shot("settings-models-form.png", fp);
+  await formCtx.close();
+  mock.state.models.settings = saved;
+  mock.state.models.keySet = true;
+  const darkAdmin = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  const da = await darkAdmin.newPage();
+  da.setDefaultTimeout(LONG);
+  await signIn("lea-token", "/settings/models", da);
+  await da.getByText("Provider examples").first().waitFor({ state: "visible" });
+  await settle(da);
+  await shot("settings-models-dark.png", da);
+  await darkAdmin.close();
+  const attr = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const tp = await attr.newPage();
+  tp.setDefaultTimeout(LONG);
+  mock.releaseAsk();
+  await signIn("ann-token", "/", tp);
+  await ask(Q.default, tp);
+  await tp.getByText("Answered with gpt-6.2-astra").first().waitFor({ state: "visible" });
+  await settle(tp);
+  await shot("answer-model-attribution.png", tp);
+  await attr.close();
+  mock.state.models.settings = null;
+  mock.state.models.keySet = false;
+  const phone3 = await browser.newContext({ ...devices["iPhone 14"] });
+  const p3 = await phone3.newPage();
+  p3.setDefaultTimeout(LONG);
+  await signIn("lea-token", "/settings/models", p3);
+  await preset("Self-hosted", p3).click();
+  await p3.getByText("needs no agreement").first().waitFor({ state: "visible" });
+  await p3.mouse.move(200, 500);
+  await p3.mouse.wheel(0, 1150);
+  await p3.mouse.move(2, 2);
+  await settle(p3);
+  await shot("settings-models-mobile.png", p3);
+  await phone3.close();
 });

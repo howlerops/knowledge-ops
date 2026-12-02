@@ -50,6 +50,14 @@ pub enum AnswerBasis {
     ViewsOnly,
 }
 
+/// The model that produced an answer, as the chat model reports itself (`ProviderInfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsed {
+    /// `anthropic`, `openai-compat`, and so on.
+    pub provider: String,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answered {
     pub text: String,
@@ -61,6 +69,9 @@ pub struct Answered {
     /// this field existed and for answers resting on facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basis: Option<AnswerBasis>,
+    /// The model that composed the answer. Absent in JSON written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelUsed>,
 }
 
 /// Why a question went unanswered.

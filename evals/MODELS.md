@@ -8,44 +8,10 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|
-| zai | `glm-5.4` | 3 | 0 of 3 | 93 of 99 (93.9%) | 279 s | 0 | 0 | 2026-12-02 |
-| openai | `gpt-5.4-mini-2026-03-17` | 3 | 0 of 3 | 91 of 99 (91.9%) | 146 s | 2 | 0 | 2026-12-02 |
-| openai | `gpt-6.2-astra` | 3 | 0 of 3 | 86 of 99 (86.9%) | 554 s | 0 | 0 | 2026-12-02 |
 
 Ordered by share of fully green runs, then checks passed, then speed.
 
 ## Failures by model
-
-### zai `glm-5.4`
-
-| Scenario | Check | Failed in |
-|---|---|---|
-| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 2 of 3 runs |
-| northwind_contoso | a6 a question about an impression is answered, not refused | 1 of 3 runs |
-| northwind_contoso | a6 answer says it is an impression | 1 of 3 runs |
-| northwind_contoso | a6 citations are numbered 1..n with no gaps | 1 of 3 runs |
-| northwind_contoso | a6 cites a claim of kind perception | 1 of 3 runs |
-
-### openai `gpt-5.4-mini-2026-03-17`
-
-| Scenario | Check | Failed in |
-|---|---|---|
-| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 3 of 3 runs |
-| northwind_contoso | a3 preference: noted, remembered, no capture, nothing queued | 1 of 3 runs |
-| northwind_contoso | a6 a question about an impression is answered, not refused | 1 of 3 runs |
-| northwind_contoso | a6 answer says it is an impression | 1 of 3 runs |
-| northwind_contoso | a6 citations are numbered 1..n with no gaps | 1 of 3 runs |
-| northwind_contoso | a6 cites a claim of kind perception | 1 of 3 runs |
-
-### openai `gpt-6.2-astra`
-
-| Scenario | Check | Failed in |
-|---|---|---|
-| northwind_contoso | a6 a question about an impression is answered, not refused | 3 of 3 runs |
-| northwind_contoso | a6 answer says it is an impression | 3 of 3 runs |
-| northwind_contoso | a6 citations are numbered 1..n with no gaps | 3 of 3 runs |
-| northwind_contoso | a6 cites a claim of kind perception | 3 of 3 runs |
-| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 1 of 3 runs |
 
 ## Not evaluated
 

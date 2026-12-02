@@ -13,14 +13,14 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use ko_api::{ApiState, DevTokens, Identity, router};
 use ko_connectors::{Connector, ConnectorError, ExternalItem, Page};
-use ko_control::{MemoryMeter, MemoryRegistry, Tenant};
+use ko_control::{HostPolicy, MemoryMeter, MemoryRegistry, MemorySecrets, Tenant};
 use ko_kernel::{Person, PersonId, Region, TenantId};
 use ko_models::{ChatRequest, ChatResponse, MockChat, ModelError, ModelSet, Purpose, Usage};
 use ko_policy::PolicySet;
 use ko_store::MemoryStore;
 use ko_worker::{
     ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime, RuntimeError,
-    RuntimeParts,
+    RuntimeParts, TenantModels,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -50,6 +50,8 @@ pub struct World {
     pub answer_fails: Arc<Mutex<bool>>,
     /// See [`Hook`].
     pub hook: Hook,
+    /// How far the clock of the connection-test rate limit has been moved (see [`World::advance`]).
+    pub clock_offset: Arc<Mutex<std::time::Duration>>,
 }
 
 fn reply(v: Value) -> Result<ChatResponse, ModelError> {
@@ -224,6 +226,16 @@ impl World {
     }
 
     pub fn with_connectors(connectors: Vec<Arc<dyn Connector>>) -> Self {
+        Self::build(connectors, HostPolicy::default())
+    }
+
+    /// Like [`World::new`] with the operator's rule for private model hosts given
+    /// (`KO_ALLOW_PRIVATE_MODEL_HOSTS`).
+    pub fn with_host_policy(policy: HostPolicy) -> Self {
+        Self::build(Vec::new(), policy)
+    }
+
+    fn build(connectors: Vec<Arc<dyn Connector>>, policy: HostPolicy) -> Self {
         let script: Script = Arc::default();
         let queue_script = script.clone();
         let ontology_reply: Arc<Mutex<Option<Value>>> = Arc::default();
@@ -284,11 +296,24 @@ impl World {
             }
             default_reply(req)
         }));
+        let registry = Arc::new(MemoryRegistry::new());
+        let clock_base = std::time::Instant::now();
+        let clock_offset: Arc<Mutex<std::time::Duration>> = Arc::default();
+        let offset = clock_offset.clone();
+        // Every tenant without a setting of its own uses the scripted chat model; the connection
+        // test's rate limit reads a clock the tests move by hand (no sleeping).
+        let models = TenantModels::new(
+            Arc::new(FixedModels(ModelSet::offline(chat.clone()))),
+            registry.clone(),
+            Arc::new(MemorySecrets::new()),
+        )
+        .with_host_policy(policy)
+        .with_clock(move || clock_base + *offset.lock().unwrap());
         let rt = Runtime::new(RuntimeParts {
             store: Arc::new(MemoryStore::new()),
-            registry: Arc::new(MemoryRegistry::new()),
+            registry,
             meter: Arc::new(MemoryMeter::new()),
-            models: Arc::new(FixedModels(ModelSet::offline(chat.clone()))),
+            models: Arc::new(models),
             queue: Arc::new(MemoryQueue::new()),
             policies: PolicySet::default_policies(),
             connectors: if connectors.is_empty() {
@@ -321,7 +346,13 @@ impl World {
             answer_gate,
             answer_fails,
             hook,
+            clock_offset,
         }
+    }
+
+    /// Moves the clock the model-test rate limit reads forward.
+    pub fn advance(&self, by: std::time::Duration) {
+        *self.clock_offset.lock().unwrap() += by;
     }
 
     pub fn script_ok(&self, v: Value) {
@@ -338,6 +369,15 @@ impl World {
 
     /// Provisions a tenant with an admin and an empty ontology.
     pub async fn bare_tenant(&self, slug: &str) -> Fixture {
+        self.provision_tenant(slug, false).await
+    }
+
+    /// A regulated tenant (see `ModelSet::validate`) with an admin and an empty ontology.
+    pub async fn regulated_tenant(&self, slug: &str) -> Fixture {
+        self.provision_tenant(slug, true).await
+    }
+
+    async fn provision_tenant(&self, slug: &str, regulated: bool) -> Fixture {
         let admin = Person {
             id: PersonId::new(),
             display_name: "Ada Admin".to_owned(),
@@ -354,7 +394,7 @@ impl World {
                     name: slug.to_owned(),
                     region: Region::new("us-east"),
                     domains: vec![format!("{slug}.example")],
-                    regulated: false,
+                    regulated,
                     admin,
                 },
                 ts(),
@@ -704,4 +744,233 @@ pub fn claim(predicate: &str, object: &str, statement: &str) -> Value {
         "subject": "acme", "predicate": predicate, "object_ref": null,
         "object_value": object, "statement": statement, "kind": "fact", "source": 1
     })
+}
+
+// ---------------------------------------------------------------- a fake model provider
+
+/// What the fake provider does with the next request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FakeMode {
+    /// A working OpenAI-compatible service: answers the connection test and the engine's own
+    /// calls (router, answer, memory, summary) from the scripted model.
+    Working,
+    /// An HTTP error whose body echoes the bearer token it received, like a careless service.
+    Status(u16),
+    /// A 200 whose message content is not JSON.
+    NotJson,
+    /// A 200 without a message.
+    NoMessage,
+    /// A 200 whose JSON reply does not have the requested field.
+    WrongShape,
+}
+
+/// What the fake provider saw.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub path: String,
+    /// The `Authorization` header, as received.
+    pub authorization: Option<String>,
+    pub body: Value,
+}
+
+struct FakeShared {
+    mode: Mutex<FakeMode>,
+    seen: Mutex<Vec<Seen>>,
+    /// Consulted before the defaults, like [`Hook`], with the request as the engine made it.
+    hook: Mutex<Option<FakeHook>>,
+}
+
+type FakeHook = Box<dyn Fn(&ChatRequest) -> Option<Result<Value, String>> + Send>;
+
+/// An OpenAI-compatible service in this process, bound to 127.0.0.1 on a free port. For the
+/// model-settings tests and `ko-server-scripted`; it never leaves the machine.
+pub struct FakeProvider {
+    pub base_url: String,
+    shared: Arc<FakeShared>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeProvider {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn required_of(body: &Value) -> Vec<String> {
+    body.pointer("/response_format/json_schema/schema/required")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The engine's request as the OpenAI body carried it (the purpose is read off the schema).
+fn chat_request_of(body: &Value) -> ChatRequest {
+    let required = required_of(body);
+    let has = |k: &str| required.iter().any(|r| r == k);
+    let purpose = if has("ack") {
+        Purpose::Router
+    } else if has("answerable") {
+        Purpose::Answer
+    } else if has("add") {
+        Purpose::Memory
+    } else if has("summary") {
+        Purpose::Summary
+    } else if has("results") {
+        Purpose::ConflictCheck
+    } else if has("entities") {
+        Purpose::Extraction
+    } else {
+        Purpose::Summary
+    };
+    let mut messages = Vec::new();
+    for m in body["messages"].as_array().cloned().unwrap_or_default() {
+        if m["role"] == "user" || m["role"] == "assistant" {
+            messages.push(ko_models::ChatMessage {
+                role: if m["role"] == "user" {
+                    ko_models::ChatRole::User
+                } else {
+                    ko_models::ChatRole::Assistant
+                },
+                content: m["content"].as_str().unwrap_or_default().to_owned(),
+            });
+        }
+    }
+    ChatRequest {
+        purpose,
+        system: None,
+        messages,
+        max_tokens: 1024,
+        temperature: None,
+        json_schema: None,
+    }
+}
+
+fn scripted_content(req: &ChatRequest, required: &[String]) -> Result<Value, String> {
+    if required.len() == 1 && required[0] == "ok" {
+        return Ok(json!({ "ok": true }));
+    }
+    match req.purpose {
+        Purpose::Router => {
+            let p = prompt(req);
+            let question = p
+                .lines()
+                .find_map(|l| l.strip_prefix("Question: "))
+                .unwrap_or_default()
+                .to_owned();
+            Ok(json!({
+                "ack": "Looking into it.", "plan": "answer", "clarifying_question": null,
+                "search_terms": terms(&question), "types": [],
+                "standalone_question": "", "intent": "question", "noted": null
+            }))
+        }
+        Purpose::Answer => Ok(answer(req)),
+        Purpose::Memory => Ok(json!({ "add": [], "update": [], "remove": [] })),
+        Purpose::Summary => Ok(json!({ "summary": "Summary [1]" })),
+        Purpose::ConflictCheck => Ok(json!({ "results": [] })),
+        _ => Err("the fake provider has no reply for this".to_owned()),
+    }
+}
+
+async fn fake_completions(
+    axum::extract::State(shared): axum::extract::State<Arc<FakeShared>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    shared.seen.lock().unwrap().push(Seen {
+        path: "/v1/chat/completions".to_owned(),
+        authorization: authorization.clone(),
+        body: body.clone(),
+    });
+    let mode = shared.mode.lock().unwrap().clone();
+    let model = body["model"].as_str().unwrap_or("unknown").to_owned();
+    let required = required_of(&body);
+    let ok = |content: Value| {
+        let text = content.to_string();
+        axum::Json(json!({
+            "model": model,
+            "choices": [{ "message": { "role": "assistant", "content": text } }],
+            "usage": { "prompt_tokens": 11, "completion_tokens": 7 }
+        }))
+        .into_response()
+    };
+    match mode {
+        FakeMode::Status(code) => {
+            let token = authorization
+                .as_deref()
+                .and_then(|a| a.strip_prefix("Bearer "))
+                .unwrap_or("none");
+            (
+                StatusCode::from_u16(code).unwrap(),
+                format!("{{\"error\":\"rejected credential {token}\"}}"),
+            )
+                .into_response()
+        }
+        FakeMode::NotJson => axum::Json(json!({
+            "model": model,
+            "choices": [{ "message": { "content": "hello, not json" } }]
+        }))
+        .into_response(),
+        FakeMode::NoMessage => axum::Json(json!({ "model": model, "choices": [] })).into_response(),
+        FakeMode::WrongShape => ok(json!({ "unexpected": 1 })),
+        FakeMode::Working => {
+            let req = chat_request_of(&body);
+            let hooked = shared.hook.lock().unwrap().as_ref().and_then(|h| h(&req));
+            let result = hooked.unwrap_or_else(|| scripted_content(&req, &required));
+            match result {
+                Ok(v) => ok(v),
+                Err(m) => (StatusCode::INTERNAL_SERVER_ERROR, m).into_response(),
+            }
+        }
+    }
+}
+
+impl FakeProvider {
+    pub async fn start() -> Self {
+        let shared = Arc::new(FakeShared {
+            mode: Mutex::new(FakeMode::Working),
+            seen: Mutex::default(),
+            hook: Mutex::default(),
+        });
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(fake_completions),
+            )
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            base_url: format!("http://{addr}"),
+            shared,
+            task,
+        }
+    }
+
+    pub fn set_mode(&self, mode: FakeMode) {
+        *self.shared.mode.lock().unwrap() = mode;
+    }
+
+    /// Replaces replies for the engine's own calls (see [`Hook`]).
+    pub fn set_hook(
+        &self,
+        hook: impl Fn(&ChatRequest) -> Option<Result<Value, String>> + Send + 'static,
+    ) {
+        *self.shared.hook.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub fn seen(&self) -> Vec<Seen> {
+        self.shared.seen.lock().unwrap().clone()
+    }
 }

@@ -109,3 +109,26 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 - Model fixtures must satisfy their request's `json_schema.required` (the runtime retries and
   then falls back otherwise); the test world uses an instant sleeper and a fixed seed.
 - The `unanswered` event carries `reason` (spec 0036).
+
+## Model providers as a tenant setting (spec 0038)
+
+- `src/model_settings.rs`, routes (admin = `Action::Admin`, via `skills::require_admin`):
+  `GET|PUT|DELETE /v1/settings/models`, `POST /v1/settings/models/test`, and `GET /v1/models/current`
+  (any member). `src/presets.rs` holds the presets as data (add a row to extend) and embeds
+  `evals/summary.json` (`include_str!`; `python3 evals/compare.py` regenerates it, `--check`
+  fails when stale). An evaluation is matched by model name; the preset id breaks ties.
+- Errors: 400 `unknown_preset`, `bad_request`, `bad_base_url` (fixed text, never the URL),
+  `api_key_required`, `not_permitted_in_regulated_mode`; 429 `rate_limited` (`details.retry_after_seconds`);
+  501 `not_configured` when the runtime has no `TenantModels` (for example `backends/omnigraph`
+  today). A key is write-only: it appears in no response, error, log or ledger entry (tests
+  `model_settings.rs::the_key_never_appears...` capture responses and tracing output).
+- The test endpoint does not apply the regulated-mode gate (it sends no tenant data); saving and
+  using do. Every change writes a commit on `main` (a `ModelSettingsChange` node, label
+  `internal`, actor = the admin) with provider and model, never the key.
+- `ko-server` builds `Runtime::in_memory_with_tenant_models` over the env-selected models and
+  reads `KO_ALLOW_PRIVATE_MODEL_HOSTS`. `tests/common` has `FakeProvider` (OpenAI-compatible,
+  127.0.0.1, free port, modes for each error) and `World::with_host_policy`; `ko-server-scripted`
+  starts one (printed as `fake provider: ...`), allows private hosts, and has a regulated tenant
+  (`regco-admin-token`).
+- `Answered.model` (`{provider, model}`, from the chat model's `info()`) is in the `answer` event and
+  stored turns; absent in older turns.

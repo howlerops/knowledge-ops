@@ -26,7 +26,7 @@ const MAX_INBOX: usize = 200;
 const MAX_NAME_BYTES: usize = 256;
 
 /// Connector administration needs `Action::Admin`.
-async fn require_admin(auth: &Authed) -> ApiResult<()> {
+pub(crate) async fn require_admin(auth: &Authed) -> ApiResult<()> {
     let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
     auth.rt.graph.authorizer().authorize(
         view.principal(),

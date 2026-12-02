@@ -72,3 +72,17 @@ implements it.
 - `Tick` also rebuilds the Node packs of the top 20 subjects whose packs are over 24 hours
   old. `PackBuilder::build` is a no-op when the claims and watched nodes are unchanged, so
   this only does work when something drifted.
+
+## Tenant-chosen model providers (spec 0038)
+
+- `TenantModels` is a `ModelSource`: no setting for the tenant -> the default source (so an
+  environment-configured server behaves as before); a setting -> `build_tenant_models` with the
+  tenant's `chat_api_key` from the `SecretStore`. The built set is cached per tenant and rebuilt
+  when the setting, the key or `Tenant.regulated` differs from the cached one. Build it with
+  `Runtime::in_memory_with_tenant_models` or put it in `RuntimeParts.models`; `Runtime::tenant_models()`
+  exposes it (via the `ModelSource::tenant_models` default method, so `RuntimeParts` is unchanged).
+- `save` validates (regulated mode, URL as written, key present when needed) before storing
+  anything; an omitted key keeps the stored one. `clear` removes the setting and the key.
+- `test_connection` makes one structured call with an unsaved candidate, stores nothing, and is
+  limited to one call per `TEST_INTERVAL` (5 s) per tenant (`with_clock` for tests; a refused
+  configuration does not use the slot). Provider failures become `ProviderErrorKind`, never a body.

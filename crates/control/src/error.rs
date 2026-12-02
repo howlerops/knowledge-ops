@@ -17,6 +17,8 @@ pub enum ControlError {
     TenantNotActive(TenantStatus),
     #[error("missing secret: {0}")]
     MissingSecret(&'static str),
+    #[error("model base URL not allowed: {0}")]
+    BaseUrl(#[from] crate::BaseUrlError),
     #[error(transparent)]
     Model(#[from] ModelError),
     #[error("backend error: {0}")]

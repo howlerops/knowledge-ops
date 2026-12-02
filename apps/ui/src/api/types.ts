@@ -36,6 +36,14 @@ export interface Answered {
    * measured fact; spec 0037). Absent otherwise.
    */
   basis?: "views_only" | null;
+  /** The model that wrote this answer (spec 0038); absent in turns stored before it existed. */
+  model?: ModelUsed | null;
+}
+
+/** Which provider and model produced an answer (`{ provider, model }` from the chat model's info). */
+export interface ModelUsed {
+  provider: string;
+  model: string;
 }
 
 /** A previous turn of the thread, sent with each one-shot question (POST /v1/ask only). */
@@ -278,4 +286,93 @@ export interface LedgerCommit {
   cause: unknown;
   message: string;
   at: string;
+}
+
+// --- Model providers as a tenant setting (spec 0038 part A, routes under /v1/settings) -------
+// Every shape below is an assumption read from the spec's route table; see the 0038 report.
+
+/**
+ * What we ran for one model (from `evals/summary.json`). `checks_passed` and `checks_total` are
+ * summed over all runs (3 runs of 33 checks: total 99), as in `evals/MODELS.md`.
+ */
+export interface ModelEvaluation {
+  runs: number;
+  fully_green_runs: number;
+  checks_passed: number;
+  checks_total: number;
+  mean_seconds: number;
+  /** A date, "2026-12-02" (a full timestamp is read the same way). */
+  last_run: string;
+}
+
+export type PresetId = "anthropic" | "openai" | "zai" | "self-hosted" | "custom";
+
+/** One provider example. `evaluation` is for `suggested_model`, null when we have not evaluated it. */
+export interface ModelPreset {
+  id: PresetId | string;
+  /** Display name ("OpenAI"); the UI falls back to a name of its own per id. */
+  name?: string;
+  provider: string;
+  /** The fixed address, or null when the admin enters it (or for Anthropic, which has none to show). */
+  base_url: string | null;
+  /** True when the admin may enter the address (self-hosted, custom); read from the id when absent. */
+  base_url_editable?: boolean;
+  suggested_model: string;
+  notes?: string | null;
+  /** The preset the server recommends (the product default, ADR 0009). */
+  default: boolean;
+  evaluation: ModelEvaluation | null;
+}
+
+/** The tenant's saved choice. The key is never part of it. */
+export interface ModelSettings {
+  preset: PresetId | string;
+  base_url: string | null;
+  model: string;
+  covered_by_agreement: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+/** GET /v1/settings/models (admin). `settings` is null while the tenant uses the server default. */
+export interface ModelSettingsView {
+  settings: ModelSettings | null;
+  key_set: boolean;
+  regulated: boolean;
+  source: "tenant" | "server_default";
+  presets: ModelPreset[];
+}
+
+/** PUT /v1/settings/models. An omitted `api_key` keeps the saved one. */
+export interface ModelSettingsInput {
+  preset: string;
+  base_url?: string;
+  model: string;
+  covered_by_agreement?: boolean;
+  api_key?: string;
+}
+
+/** POST /v1/settings/models/test: the same fields, minus the agreement; stores nothing. */
+export interface ModelTestInput {
+  preset: string;
+  base_url?: string;
+  model: string;
+  api_key?: string;
+}
+
+export type ModelTestError = "unauthorized" | "not_found" | "rate_limited" | "unreachable" | "bad_response";
+
+export interface ModelTestResult {
+  ok: boolean;
+  latency_ms: number;
+  model_reported: string | null;
+  structured_output: boolean;
+  error_kind?: ModelTestError | null;
+}
+
+/** GET /v1/models/current (any member): the model that will answer the caller. */
+export interface CurrentModel {
+  provider: string;
+  model: string;
+  evaluation: ModelEvaluation | null;
 }

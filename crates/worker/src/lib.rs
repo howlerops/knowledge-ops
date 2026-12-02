@@ -5,6 +5,7 @@ mod error;
 mod queue;
 mod runtime;
 mod tenant;
+mod tenant_models;
 mod worker;
 
 pub use error::RuntimeError;
@@ -14,4 +15,7 @@ pub use runtime::{
     Runtime, RuntimeParts, SyncSummary,
 };
 pub use tenant::TenantRuntime;
+pub use tenant_models::{
+    Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,
+};
 pub use worker::Worker;

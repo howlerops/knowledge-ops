@@ -149,6 +149,24 @@ async fn answers_with_citations_and_confidence() {
     let sent = serde_json::to_string(compose).unwrap();
     assert!(sent.contains("[1]") && sent.contains("Acme pays net 30"));
     assert!(sent.contains("Tell me about Acme renewal and payment"));
+    // The answer says which model composed it (the mock chat model's own info).
+    let model = a.model.clone().unwrap();
+    assert_eq!(
+        (model.provider.as_str(), model.model.as_str()),
+        ("mock", "mock")
+    );
+}
+
+#[test]
+fn an_answer_stored_before_model_attribution_still_parses() {
+    let old = json!({
+        "text": "t", "citations": [], "confidence": 0.5,
+        "open_conflicts": [], "packs_used": []
+    });
+    let a: ko_answer::Answered = serde_json::from_value(old).unwrap();
+    assert_eq!(a.model, None);
+    // And an absent model is not written back.
+    assert!(serde_json::to_value(&a).unwrap().get("model").is_none());
 }
 
 #[tokio::test]

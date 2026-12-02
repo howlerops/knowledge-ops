@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ko_kernel::TenantId;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::tenant::TenantTable;
-use crate::{ControlError, Tenant, TenantRegistry, TenantStatus};
+use crate::{ControlError, Tenant, TenantModelSettings, TenantRegistry, TenantStatus};
 
 /// Tenant registry stored in one JSON file. Same rules as `MemoryRegistry`.
 ///
@@ -32,20 +33,68 @@ fn backend(what: &str, path: &Path, e: impl std::fmt::Display) -> ControlError {
     ControlError::Backend(format!("{what} {}: {e}", path.display()))
 }
 
+/// The file: the current form is an object; a file written before model settings existed is a
+/// bare list of tenants and loads with no settings.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Current {
+        tenants: Vec<Tenant>,
+        #[serde(default)]
+        model_settings: Vec<StoredSettings>,
+    },
+    Legacy(Vec<Tenant>),
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredSettings {
+    tenant: TenantId,
+    settings: TenantModelSettings,
+}
+
+#[derive(Serialize)]
+struct StoredOut<'a> {
+    tenants: &'a [Tenant],
+    model_settings: Vec<StoredSettings>,
+}
+
 fn read_table(path: &Path) -> Result<TenantTable, ControlError> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TenantTable::default()),
         Err(e) => return Err(backend("cannot read registry", path, e)),
     };
-    let tenants: Vec<Tenant> =
+    let stored: Stored =
         serde_json::from_slice(&bytes).map_err(|e| backend("malformed registry file", path, e))?;
-    TenantTable::from_tenants(tenants).map_err(|e| backend("invalid registry file", path, e))
+    let (tenants, settings) = match stored {
+        Stored::Legacy(tenants) => (tenants, Vec::new()),
+        Stored::Current {
+            tenants,
+            model_settings,
+        } => (
+            tenants,
+            model_settings
+                .into_iter()
+                .map(|s| (s.tenant, s.settings))
+                .collect(),
+        ),
+    };
+    TenantTable::from_parts(tenants, settings)
+        .map_err(|e| backend("invalid registry file", path, e))
 }
 
 fn write_table(path: &Path, table: &TenantTable) -> Result<(), ControlError> {
-    let bytes = serde_json::to_vec_pretty(&table.list())
-        .map_err(|e| backend("cannot encode registry", path, e))?;
+    let tenants = table.list();
+    let out = StoredOut {
+        tenants: &tenants,
+        model_settings: table
+            .all_model_settings()
+            .into_iter()
+            .map(|(tenant, settings)| StoredSettings { tenant, settings })
+            .collect(),
+    };
+    let bytes =
+        serde_json::to_vec_pretty(&out).map_err(|e| backend("cannot encode registry", path, e))?;
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp = PathBuf::from(tmp_name);
@@ -133,5 +182,20 @@ impl TenantRegistry for FileRegistry {
 
     async fn list(&self) -> Result<Vec<Tenant>, ControlError> {
         Ok(self.inner.table.lock().await.list())
+    }
+
+    async fn model_settings(
+        &self,
+        id: TenantId,
+    ) -> Result<Option<TenantModelSettings>, ControlError> {
+        Ok(self.inner.table.lock().await.model_settings(id))
+    }
+
+    async fn set_model_settings(
+        &self,
+        id: TenantId,
+        settings: Option<TenantModelSettings>,
+    ) -> Result<(), ControlError> {
+        self.mutate(|t| t.set_model_settings(id, settings)).await
     }
 }

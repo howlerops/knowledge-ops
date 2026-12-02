@@ -6,6 +6,8 @@
 //! - `KO_DEV_TENANT_NAME` display name (default: the slug, capitalised)
 //! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
 //! - `KO_DEV_TOKEN` bearer token for the admin (required)
+//! - `KO_ALLOW_PRIVATE_MODEL_HOSTS` `1`: let a tenant admin point a self-hosted provider at a
+//!   loopback or private address (link-local, including the cloud metadata address, is never allowed)
 //! - `KO_PROVIDER` `anthropic` (default) or `openai`
 //! - anthropic: `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-fable-5-2`)
 //! - openai (any OpenAI-compatible endpoint): `KO_MODEL` (required), `KO_OPENAI_BASE_URL`
@@ -18,7 +20,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use ko_api::{ApiState, DevBootstrap, dev_bootstrap, models_from_env, serve};
-use ko_worker::Runtime;
+use ko_control::HostPolicy;
+use ko_skills::ActionRegistry;
+use ko_worker::{NoConnectors, Runtime};
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
@@ -33,7 +37,15 @@ async fn run() -> Result<(), String> {
     let models = models_from_env().map_err(|e| e.message)?;
     let info = models.chat.info();
     let (provider, model) = (info.name, info.model);
-    let runtime = Runtime::in_memory(models);
+    // Tenants choose their own provider in Settings; this environment's is their default.
+    // Private model hosts (a self-hosted endpoint on a private address) need the operator's
+    // explicit KO_ALLOW_PRIVATE_MODEL_HOSTS=1.
+    let runtime = Runtime::in_memory_with_tenant_models(
+        models,
+        Arc::new(NoConnectors),
+        ActionRegistry::new(),
+        HostPolicy::from_env(),
+    );
 
     let tokens = dev_bootstrap(
         &runtime,

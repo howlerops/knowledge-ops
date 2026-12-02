@@ -19,8 +19,8 @@ use crate::renumber::renumber;
 use crate::router::route;
 use crate::sink::StepSink;
 use crate::types::{
-    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, Outcome,
-    Step, ToolName, UnansweredReason,
+    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent,
+    ModelUsed, Outcome, Step, ToolName, UnansweredReason,
 };
 use crate::walk::Walker;
 
@@ -521,14 +521,38 @@ impl AnswerEngine {
                 focus.push(id);
             }
         }
-        // Reported: the scoped conflicts the composer saw, plus any other open conflict that
-        // has a cited claim on one side.
-        let mut open_conflicts: Vec<_> = composed.conflicts.iter().map(|c| c.id).collect();
-        for c in &unrelated {
-            if c.claims
-                .iter()
-                .any(|id| citations.iter().any(|cit| cit.claim == *id))
+        // Reported: only conflicts that bear on what was actually answered. A conflict is
+        // reported when one of its claims is cited, or when it is about the same subject as a
+        // cited claim. Being about an entity the search merely touched is not enough: an
+        // answer about one customer must not carry another customer's disagreement.
+        let cited: Vec<ClaimId> = citations.iter().map(|cit| cit.claim).collect();
+        let mut cited_subjects: Vec<NodeId> = Vec::new();
+        for id in &cited {
+            if let Some(cand) = walker.claims.get(id)
+                && !cited_subjects.contains(&cand.claim.subject)
             {
+                cited_subjects.push(cand.claim.subject);
+            }
+        }
+        let mut open_conflicts: Vec<ko_kernel::ConflictId> = Vec::new();
+        for c in composed.conflicts.iter().chain(unrelated.iter()) {
+            let mut bears = c.claims.iter().any(|id| cited.contains(id));
+            if !bears {
+                for id in &c.claims {
+                    let subject = match walker.claims.get(id) {
+                        Some(cand) => Some(cand.claim.subject),
+                        None => view
+                            .record::<Claim>((*id).into())
+                            .await?
+                            .map(|rec| rec.value.subject),
+                    };
+                    if subject.is_some_and(|sub| cited_subjects.contains(&sub)) {
+                        bears = true;
+                        break;
+                    }
+                }
+            }
+            if bears && !open_conflicts.contains(&c.id) {
                 open_conflicts.push(c.id);
             }
         }
@@ -539,6 +563,13 @@ impl AnswerEngine {
             open_conflicts,
             packs_used: packs.iter().map(|p| p.id).collect(),
             basis: views_only.then_some(AnswerBasis::ViewsOnly),
+            model: {
+                let info = self.models.chat.info();
+                Some(ModelUsed {
+                    provider: info.name,
+                    model: info.model,
+                })
+            },
         };
         finish(sink, Outcome::Answered(answered), meta, focus).await
     }

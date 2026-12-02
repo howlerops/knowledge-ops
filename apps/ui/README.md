@@ -80,6 +80,17 @@ Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more)
   (sidebar, rail, overlay, account menu); `screens/Evidence.tsx` is the evidence panel;
   `state/thread.ts` holds the open server thread, Recent, the stream, capture offers, corrections and ratings; `state/memory.ts` and `state/share.ts` hold personal memory and thread sharing; `screens/Memory.tsx`, `Share.tsx`, `Correction.tsx` are the spec 0033 surfaces.
 
+## Settings > Models (spec 0038)
+
+`screens/Models.tsx` and `state/models.ts`: the current model, provider examples as radio cards (each with
+our evaluation line, "Recommended" only on the preset the server marks `default`), the form in the open card
+(model, base URL where editable, write-only API key, agreement), Test connection, Save (enabled only after a
+passing test of the current values), "Save without testing", Reset to default. Every answer's footer names
+`answer.model`. The mock (`tests/mock-api.mjs`) implements `/v1/settings/models[/test]` and `/v1/models/current`
+(`mock.state.models`: `regulated`, `testPlan` of error kinds); the real suite drives the same page against
+`ko-server-scripted` (its fake provider, and the `regco-admin-token` regulated tenant). Screenshots:
+`settings-models*.png`, `answer-model-attribution.png`, `real-settings-*.png`.
+
 ## Layout
 
     App.tsx                  entry: mount(App)
@@ -100,6 +111,6 @@ memory and sent as a bearer header; cookie sessions (spec 0030) change only `hea
 
 ## Addresses
 
-`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
+`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/settings/models` (admins; account menu > Settings, spec 0038), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
 Navigation uses browser history. A reload loses the token, so it shows sign-in first, then
 opens the address that was loaded.

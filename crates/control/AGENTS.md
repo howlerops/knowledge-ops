@@ -25,3 +25,27 @@ implements it.
   in the same directory, fsync, rename), and only then published in memory, so a failed write changes
   nothing. A missing file is empty; an unreadable, malformed or rule-breaking file is
   `ControlError::Backend` and is never overwritten. One process per file.
+
+## Tenant model settings, secrets and base-URL rules (spec 0038)
+
+- `TenantModelSettings { provider, preset, updated_at, updated_by }` is stored by the registry
+  (`TenantRegistry::model_settings` / `set_model_settings`; both registries share
+  `TenantTable`). The trait methods have defaults (none / refuse) so other registries compile.
+  `FileRegistry` now writes `{ "tenants": [..], "model_settings": [{ "tenant", "settings" }] }`
+  and still reads the old bare list of tenants (no settings).
+- Keys never go in the registry or the graph: `SecretStore` (`put/get/delete/exists`, tenant
+  scoped, no `Debug`/`Serialize` of values, `CHAT_API_KEY` is the name used). `MemorySecrets`
+  (dev, tests) and `EnvSecrets` (read-only, one tenant, `<PREFIX>_<NAME>`). A production
+  (KMS-backed) store is a later spec.
+- `hosts.rs`: `check_base_url` (save time, no DNS) and `check_resolved[_with]` (call time, every
+  resolved address). Only http(s), no credentials in the URL, `https` unless a self-hosted
+  endpoint on a private host. Link-local (169.254/16 incl. the cloud metadata address, fe80::/10),
+  unspecified, multicast, reserved and documentation ranges are never allowed, even with the
+  operator flag. Loopback, private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and the
+  names `localhost`, `*.localhost`, `*.local`, `*.internal` need a self-hosted endpoint **and**
+  `HostPolicy { allow_private: true }` (`KO_ALLOW_PRIVATE_MODEL_HOSTS=1`, `HostPolicy::from_env`).
+  IPv6 forms that embed IPv4 (mapped, compatible, NAT64, 6to4) are judged as the IPv4 address.
+- `build_tenant_models` = `build_models` (regulated check) + base-URL check + `GuardedChat`, which
+  re-resolves and re-checks the host before every call. Known gap: reqwest resolves again when it
+  connects and follows redirects, so the check narrows but does not close a DNS-rebinding race;
+  closing it needs a filtering resolver and `redirect(none)` in `ko-models`' client.

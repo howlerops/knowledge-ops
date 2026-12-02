@@ -25,6 +25,11 @@ use crate::tenant::{Extras, TenantRuntime};
 #[async_trait]
 pub trait ModelSource: Send + Sync {
     async fn models_for(&self, tenant: &Tenant) -> Result<ModelSet, RuntimeError>;
+
+    /// The per-tenant provider settings behind this source, when it has them (`TenantModels`).
+    fn tenant_models(&self) -> Option<&crate::TenantModels> {
+        None
+    }
 }
 
 /// The same model set for every tenant (dev, tests).
@@ -217,6 +222,36 @@ impl Runtime {
         })
     }
 
+    /// All-in-memory runtime whose tenants may choose their own model provider (spec 0038):
+    /// tenants without a setting use `default` (the environment-configured set), the rest use
+    /// the provider their admin saved, with keys in a `MemorySecrets`. `policy` is the
+    /// operator's rule for private model hosts. The same registry serves both.
+    pub fn in_memory_with_tenant_models(
+        default: ModelSet,
+        connectors: Arc<dyn ConnectorSource>,
+        actions: ActionRegistry,
+        policy: ko_control::HostPolicy,
+    ) -> Self {
+        let registry = Arc::new(MemoryRegistry::new());
+        let models = crate::TenantModels::new(
+            Arc::new(FixedModels(default)),
+            registry.clone(),
+            Arc::new(ko_control::MemorySecrets::new()),
+        )
+        .with_host_policy(policy);
+        Self::new(RuntimeParts {
+            store: Arc::new(MemoryStore::new()),
+            registry,
+            meter: Arc::new(MemoryMeter::new()),
+            models: Arc::new(models),
+            queue: Arc::new(MemoryQueue::new()),
+            policies: PolicySet::default_policies(),
+            connectors,
+            actions,
+            allowed_actions: BTreeSet::new(),
+        })
+    }
+
     /// Registers the tenant, bootstraps its graph with the admin, marks it Active.
     ///
     /// If bootstrap fails the tenant stays `Provisioning` and the error is returned.
@@ -278,6 +313,11 @@ impl Runtime {
                 retry: self.chat_retry.clone(),
             },
         ))
+    }
+
+    /// The tenant-settable model providers, when the runtime was built over `TenantModels`.
+    pub fn tenant_models(&self) -> Option<&crate::TenantModels> {
+        self.models.tenant_models()
     }
 
     pub fn registry(&self) -> &Arc<dyn TenantRegistry> {

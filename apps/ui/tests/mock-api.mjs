@@ -132,6 +132,7 @@ function initialState() {
     interviewReplies: 0,
     corrections: [],
     ratings: [],
+    models: { settings: null, keySet: false, regulated: false, testPlan: [], testBodies: [], savedKeys: [] },
     ...chatState(),
   };
 }
@@ -317,6 +318,28 @@ function planFor(q, thread) {
   };
 }
 
+// --- Model providers (spec 0038): presets with our own evidence, the tenant's choice ------------
+// Shapes follow the spec's route table; the part A server is built in parallel, so every field
+// name here is an assumption listed in the 0038 UI report.
+const PRESETS = [
+  { id: "anthropic", name: "Anthropic", provider: "anthropic", base_url: null, base_url_editable: false,
+    suggested_model: "claude-fable-5-2", notes: "The product's default.", default: true, evaluation: null },
+  { id: "openai", name: "OpenAI", provider: "openai-compat", base_url: "https://api.openai.com", base_url_editable: false,
+    suggested_model: "gpt-6.2-astra", notes: null, default: false,
+    evaluation: { runs: 3, fully_green_runs: 3, checks_passed: 99, checks_total: 99, mean_seconds: 312, last_run: "2026-12-02" } },
+  { id: "zai", name: "Z.ai", provider: "openai-compat", base_url: "https://api.z.ai/api/coding/paas/v4", base_url_editable: false,
+    suggested_model: "glm-5.4", notes: null, default: false,
+    evaluation: { runs: 3, fully_green_runs: 2, checks_passed: 97, checks_total: 99, mean_seconds: 279, last_run: "2026-12-02" } },
+  { id: "self-hosted", name: "Self-hosted", provider: "openai-compat", base_url: null, base_url_editable: true,
+    suggested_model: "", notes: "Runs in your own infrastructure; counts as self-hosted for regulated mode.", default: false, evaluation: null },
+  { id: "custom", name: "Custom", provider: "openai-compat", base_url: null, base_url_editable: true,
+    suggested_model: "", notes: "Any other service that speaks the OpenAI interface.", default: false, evaluation: null },
+];
+const SERVER_DEFAULT = { provider: "anthropic", model: "claude-fable-5-2" };
+const evaluationFor = (model) => PRESETS.find((p) => p.suggested_model === model && model !== "")?.evaluation ?? null;
+// A test is a fake: it answers per `state.models.testPlan` (one entry per call, then success).
+export const TEST_ERRORS = ["unauthorized", "not_found", "rate_limited", "unreachable", "bad_response"];
+
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
@@ -345,6 +368,10 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
   const sse = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
+  const modelUsed = () => {
+    const s = state.models.settings;
+    return s ? { provider: PRESETS.find((x) => x.id === s.preset)?.provider ?? "openai-compat", model: s.model } : { ...SERVER_DEFAULT };
+  };
   const hasPerson = (th, who) => th.owner === who || who in th.members;
   const roleOf = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
   const summary = (th, who) => ({
@@ -364,7 +391,11 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     let closed = false;
     res.on("close", () => { if (!res.writableEnded) { closed = true; state.aborted += 1; } });
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    const plan = planFor(question, thread);
+    const basePlan = planFor(question, thread);
+    // Answers carry the model that wrote them (spec 0038); seeded older turns do not.
+    const plan = basePlan.terminal.event === "answer"
+      ? { ...basePlan, terminal: { event: "answer", data: { ...basePlan.terminal.data, model: modelUsed() } } }
+      : basePlan;
     const step = async () => { if (eventDelayMs) await wait(eventDelayMs); };
     const tool = async (name, detail) => { await step(); if (!closed) sse(res, "tool", { tool: name, detail }); };
     sse(res, "ack", { text: plan.ack });
@@ -414,6 +445,46 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
     if (p === "/v1/me" && m === "GET")
       return json(res, 200, { ...who, tenant: { slug: "northwind", name: "Northwind" } });
+
+    // --- Model providers (spec 0038) --------------------------------------------------
+    if (p === "/v1/models/current" && m === "GET") {
+      const used = modelUsed();
+      return json(res, 200, { ...used, evaluation: evaluationFor(used.model) });
+    }
+    if (p.startsWith("/v1/settings/models")) {
+      if (!who.can.includes("admin")) return err(res, 403, "forbidden", "only admins can change model settings");
+      const ms = state.models;
+      if (p === "/v1/settings/models" && m === "GET")
+        return json(res, 200, { settings: ms.settings, key_set: ms.keySet, regulated: ms.regulated, source: ms.settings ? "tenant" : "server_default", presets: PRESETS });
+      if (p === "/v1/settings/models" && m === "PUT") {
+        const preset = PRESETS.find((x) => x.id === body.preset);
+        if (!preset) return err(res, 400, "unknown_preset", "unknown provider example");
+        if (!body.model || !String(body.model).trim()) return err(res, 400, "bad_request", "the model name must not be empty");
+        if (preset.base_url_editable && body.preset !== "self-hosted" && !/^https:\/\//.test(body.base_url ?? ""))
+          return err(res, 400, "bad_base_url", "the base URL must start with https://");
+        if (ms.regulated && body.preset !== "self-hosted" && body.covered_by_agreement !== true)
+          return err(res, 400, "not_permitted_in_regulated_mode", "Regulated workspaces may only use a self-hosted model or a provider covered by an agreement with your organisation.");
+        ms.settings = {
+          preset: body.preset, base_url: preset.base_url_editable ? body.base_url ?? null : preset.base_url,
+          model: String(body.model).trim(), covered_by_agreement: body.covered_by_agreement === true,
+          updated_at: new Date().toISOString(), updated_by: who.person,
+        };
+        if (typeof body.api_key === "string" && body.api_key !== "") { ms.keySet = true; ms.savedKeys.push(body.api_key); }
+        return json(res, 200, { settings: ms.settings, key_set: ms.keySet });
+      }
+      if (p === "/v1/settings/models" && m === "DELETE") {
+        ms.settings = null; ms.keySet = false;
+        res.writeHead(204); return res.end();
+      }
+      if (p === "/v1/settings/models/test" && m === "POST") {
+        ms.testBodies.push(body);
+        const next = ms.testPlan.shift() ?? "ok";
+        if (next === "http_429") return err(res, 429, "rate_limited", "one test every five seconds");
+        if (next === "ok") return json(res, 200, { ok: true, latency_ms: 820, model_reported: body.model, structured_output: true });
+        if (next === "plain") return json(res, 200, { ok: true, latency_ms: 640, model_reported: body.model, structured_output: false });
+        return json(res, 200, { ok: false, latency_ms: 300, model_reported: null, structured_output: false, error_kind: next });
+      }
+    }
 
     if (p === "/v1/ask" && m === "POST") return ask(req, res, body.question, who.person, null);
 

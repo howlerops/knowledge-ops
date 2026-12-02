@@ -10,6 +10,7 @@ import type {
   Branch,
   BranchDiff,
   Conflict,
+  CurrentModel,
   ErrorBody,
   HistoryTurn,
   Interview,
@@ -20,6 +21,10 @@ import type {
   Memory,
   MemoryKind,
   MergeResult,
+  ModelSettingsInput,
+  ModelSettingsView,
+  ModelTestInput,
+  ModelTestResult,
   Ontology,
   PersonHit,
   Proposal,
@@ -264,6 +269,18 @@ export const api = {
   mergeBranch: (name: string) => json<MergeResult>("POST", `/v1/branches/${branchPath(name)}/merge`, {}),
   proposeOntology: (transcript: string, slug: string) =>
     json<Proposal>("POST", "/v1/ontology/proposals", { transcript, slug }),
+
+  // Model providers (spec 0038): admin settings, and what answers the caller (any member)
+  modelSettings: () => json<ModelSettingsView>("GET", "/v1/settings/models"),
+  /** Stores the choice (and the key when given). The answer is not used: the page reads the settings again. */
+  async saveModelSettings(input: ModelSettingsInput): Promise<void> {
+    await send("PUT", "/v1/settings/models", input);
+  },
+  async resetModelSettings(): Promise<void> {
+    await send("DELETE", "/v1/settings/models");
+  },
+  testModel: (input: ModelTestInput) => json<ModelTestResult>("POST", "/v1/settings/models/test", input),
+  currentModel: () => json<CurrentModel>("GET", "/v1/models/current"),
 
   async ledger(limit: number): Promise<LedgerCommit[]> {
     return (await json<{ commits: LedgerCommit[] }>("GET", `/v1/ledger?limit=${limit}`)).commits;

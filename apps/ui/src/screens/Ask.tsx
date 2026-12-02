@@ -378,6 +378,9 @@ function CommentLine(props: { turn: Turn }) {
   );
 }
 
+/** On a phone the model gets its own line under the confidence row, so it is never cut short. */
+const narrowFooter = () => windowSize().width < 600;
+
 function Footer(props: { turn: Turn }) {
   const t = () => props.turn;
   const copied = signal(false);
@@ -400,7 +403,16 @@ function Footer(props: { turn: Turn }) {
             >
               <Text class="text-meta text-text-2">{confidenceWords(a().confidence)}</Text>
             </View>
-            <View class="flex-1" />
+            <If when={!narrowFooter() ? a().model : null}>
+              {(m) => (
+                <Text class="flex-1 text-meta text-text-2" style={{ numberOfLines: 1 }}>
+                  {`· Answered with ${m().model}`}
+                </Text>
+              )}
+            </If>
+            <If when={!a().model || narrowFooter()}>
+              <View class="flex-1" />
+            </If>
             <If when={canAsk()}>
               <IconButton
                 icon="thumb-up"
@@ -431,6 +443,9 @@ function Footer(props: { turn: Turn }) {
               <IconButton icon="retry" label="Ask again" onPress={() => reask(t().id)} disabled={running()} />
             </If>
           </View>
+          <If when={narrowFooter() ? a().model : null}>
+            {(m) => <Text class="px-1 text-meta text-text-2">{`Answered with ${m().model}`}</Text>}
+          </If>
           <CommentLine turn={t()} />
         </View>
       )}

@@ -5,9 +5,10 @@
 import { signal, UrlScheme } from "nsh";
 import type { IconName } from "../ui/Icon";
 
-export type Screen = "ask" | "interview" | "questions" | "conflicts" | "ontology" | "ledger" | "memory";
+/** `settings` is the admin settings (Models, spec 0038): reached from the account menu, not the sidebar list. */
+export type Screen = "ask" | "interview" | "questions" | "conflicts" | "ontology" | "ledger" | "memory" | "settings";
 
-export const SCREENS: { id: Screen; label: string; icon: IconName }[] = [
+export const SCREENS: { id: Exclude<Screen, "settings">; label: string; icon: IconName }[] = [
   { id: "ask", label: "Ask", icon: "chat" },
   { id: "interview", label: "Interviews", icon: "person" },
   { id: "conflicts", label: "Conflicts", icon: "scale" },
@@ -26,6 +27,7 @@ export interface Location {
 
 export function pathFor(loc: Location): string {
   if (loc.screen === "ask" && loc.thread) return `/t/${encodeURIComponent(loc.thread)}`;
+  if (loc.screen === "settings") return "/settings/models";
   const base = `/${loc.screen}`;
   return loc.branch ? `${base}?branch=${encodeURIComponent(loc.branch)}` : base;
 }
@@ -47,7 +49,7 @@ export function parseLocation(url: string | null): Location {
     }
     if (id) return { screen: "ask", branch: null, thread: id };
   }
-  const screen = SCREENS.find((s) => s.id === name)?.id ?? "ask";
+  const screen: Screen = name === "settings" ? "settings" : (SCREENS.find((s) => s.id === name)?.id ?? "ask");
   let branch: string | null = null;
   for (const pair of query.split("&")) {
     const eq = pair.indexOf("=");

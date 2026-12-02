@@ -130,3 +130,17 @@ Equivalents and gaps:
 - The browser suite runs against `ko-server-scripted` and asserts no CSP violation or page error.
 - `Composer` is a `textarea`, other fields are `input`: address both when probing the page
   (`input[aria-label=...], textarea[aria-label=...]`).
+
+## Spec 0038 part B (Settings > Models)
+
+- `Radio` and `RadioGroup` give the preset cards role `radio`; `Checkbox` takes its box through
+  `indicatorClass` and an `indicator` child. `role="status"` is not an accepted `AccessibilityRole`
+  in this build, so notices are plain text rows.
+- The saved API key is never part of any state the page reads back: the field is a `masked` input
+  (`type=password`), cleared after a save, and replaced by "A key is saved" plus Replace. A saved key is
+  shown only for the example it was saved for.
+- The answer footer cannot hold the model name on a phone (it was cut to "Answere..."): below 600 px wide the
+  attribution has its own line (`windowSize`); `font-mono` did not change the face of model names, so they
+  are in the normal face.
+- Under load (the other agent's cargo builds), existing sign-in-on-a-deep-link checks timed out now and
+  then in both suites and passed on a rerun.

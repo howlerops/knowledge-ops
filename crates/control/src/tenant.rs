@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use ko_kernel::{Actor, Region, TenantCtx, TenantId};
 use serde::{Deserialize, Serialize};
 
-use crate::ControlError;
+use crate::{ControlError, TenantModelSettings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +43,25 @@ pub trait TenantRegistry: Send + Sync {
     async fn set_status(&self, id: TenantId, status: TenantStatus) -> Result<(), ControlError>;
     /// Sorted by slug.
     async fn list(&self) -> Result<Vec<Tenant>, ControlError>;
+    /// The tenant's own model-provider setting, if it has one. Registries that do not store
+    /// settings report none.
+    async fn model_settings(
+        &self,
+        _id: TenantId,
+    ) -> Result<Option<TenantModelSettings>, ControlError> {
+        Ok(None)
+    }
+    /// Stores (`Some`) or removes (`None`) the tenant's model-provider setting. `NotFound` for
+    /// an unknown tenant. Registries that do not store settings refuse.
+    async fn set_model_settings(
+        &self,
+        _id: TenantId,
+        _settings: Option<TenantModelSettings>,
+    ) -> Result<(), ControlError> {
+        Err(ControlError::Backend(
+            "this registry does not store model settings".to_owned(),
+        ))
+    }
 }
 
 /// The tenant set and the rules every registry shares (slug, domain, status). Backends
@@ -50,6 +69,7 @@ pub trait TenantRegistry: Send + Sync {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TenantTable {
     map: BTreeMap<TenantId, Tenant>,
+    settings: BTreeMap<TenantId, TenantModelSettings>,
 }
 
 impl TenantTable {
@@ -57,6 +77,17 @@ impl TenantTable {
         let mut table = Self::default();
         for t in tenants {
             table.insert(t)?;
+        }
+        Ok(table)
+    }
+
+    pub(crate) fn from_parts(
+        tenants: Vec<Tenant>,
+        settings: Vec<(TenantId, TenantModelSettings)>,
+    ) -> Result<Self, ControlError> {
+        let mut table = Self::from_tenants(tenants)?;
+        for (id, s) in settings {
+            table.set_model_settings(id, Some(s))?;
         }
         Ok(table)
     }
@@ -107,6 +138,30 @@ impl TenantTable {
     ) -> Result<(), ControlError> {
         self.map.get_mut(&id).ok_or(ControlError::NotFound)?.status = status;
         Ok(())
+    }
+
+    pub(crate) fn model_settings(&self, id: TenantId) -> Option<TenantModelSettings> {
+        self.settings.get(&id).cloned()
+    }
+
+    pub(crate) fn set_model_settings(
+        &mut self,
+        id: TenantId,
+        settings: Option<TenantModelSettings>,
+    ) -> Result<(), ControlError> {
+        if !self.map.contains_key(&id) {
+            return Err(ControlError::NotFound);
+        }
+        match settings {
+            Some(s) => self.settings.insert(id, s),
+            None => self.settings.remove(&id),
+        };
+        Ok(())
+    }
+
+    /// Every stored setting, by tenant id.
+    pub(crate) fn all_model_settings(&self) -> Vec<(TenantId, TenantModelSettings)> {
+        self.settings.iter().map(|(k, v)| (*k, v.clone())).collect()
     }
 
     /// Sorted by slug.
@@ -178,6 +233,21 @@ impl TenantRegistry for MemoryRegistry {
 
     async fn list(&self) -> Result<Vec<Tenant>, ControlError> {
         Ok(lock(&self.inner).list())
+    }
+
+    async fn model_settings(
+        &self,
+        id: TenantId,
+    ) -> Result<Option<TenantModelSettings>, ControlError> {
+        Ok(lock(&self.inner).model_settings(id))
+    }
+
+    async fn set_model_settings(
+        &self,
+        id: TenantId,
+        settings: Option<TenantModelSettings>,
+    ) -> Result<(), ControlError> {
+        lock(&self.inner).set_model_settings(id, settings)
     }
 }
 

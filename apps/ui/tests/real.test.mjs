@@ -21,7 +21,7 @@ const staticDir = path.resolve(process.env.UI_OUT_DIR ?? path.join(here, "..", "
 const shotDir = path.join(here, "..", "docs");
 const LONG = 20000;
 
-let server, origin, browser, ctx, page;
+let server, origin, browser, ctx, page, fakeProvider;
 let seen = []; // `METHOD /path` of every API request the page made
 
 async function startServer() {
@@ -41,7 +41,7 @@ async function startServer() {
     server.stdout.on("data", (d) => {
       out += d;
       const m = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
-      if (m) { clearTimeout(t); origin = m[1]; resolve(); }
+      if (m) { clearTimeout(t); origin = m[1]; fakeProvider = /fake provider: (http:\/\/\S+)/.exec(out)?.[1]; resolve(); }
     });
     server.on("exit", (c) => reject(new Error(`server exited (${c}): ${err}`)));
   });
@@ -419,4 +419,86 @@ test("real_ontology_questions_and_interview_screens_work_on_real_payloads", asyn
   await field(page, "Topic").fill("How Acme onboards");
   await button("Start interview").click();
   await visible("Tell me more.");
+});
+
+// --- Settings > Models (spec 0038) -------------------------------------------------------------
+const FAKE_KEY = "fake-key-for-tests-0001"; // never a real-looking provider key
+const preset = (name, pg = page) => pg.getByRole("radio", { name, exact: true });
+const openSettings = async (pg = page) => {
+  await pg.getByRole("button", { name: /^Account menu for/ }).click();
+  await pg.getByRole("menuitem", { name: "Settings" }).click();
+  await pg.getByText("Provider examples").first().waitFor({ state: "visible" });
+};
+
+test("real_settings_models_presets_come_from_the_server_and_a_member_cannot_see_them", async () => {
+  const served = (await api("ada-token", "/v1/settings/models")).json;
+  assert.ok(fakeProvider, "the scripted server did not print its fake provider");
+  await signIn("ada-token");
+  await openSettings();
+  for (const p of served.presets) await preset(p.name).waitFor({ state: "visible" });
+  // Every evaluation the server sends is on the page, as a result and not a promise.
+  for (const p of served.presets.filter((x) => x.evaluation)) {
+    const e = p.evaluation;
+    await visible(`${e.fully_green_runs} of ${e.runs} ${e.runs === 1 ? "run" : "runs"} fully passed`);
+  }
+  assert.ok(served.presets.some((p) => p.evaluation === null), "no preset is unevaluated");
+  await visible("Not evaluated by us yet");
+  assert.equal((await body()).match(/Recommended/g)?.length, 1);
+  assert.ok((await preset(served.presets.find((p) => p.default).name).innerText()).includes("Recommended"));
+  await settle();
+  await page.screenshot({ path: path.join(shotDir, "real-settings-models.png") });
+  // A member: no menu entry, and the address says it is not available.
+  const { c, pg } = await newPage();
+  await signIn("ben-token", "/settings/models", pg);
+  await visible("This page isn't available", pg);
+  assert.equal(requested(/settings\/models$/).length, 1, "only the admin's own page asked");
+  await c.close();
+});
+
+test("real_settings_models_test_save_answer_names_the_model_and_the_key_is_never_returned", async () => {
+  await signIn("ada-token", "/settings/models");
+  await preset("Self-hosted").click();
+  await field(page, "Model").fill("fake-model");
+  await field(page, "Base URL").fill(fakeProvider);
+  await field(page, "API key").fill(FAKE_KEY);
+  assert.ok(await button("Save").isDisabled());
+  await button("Test connection").click();
+  await visible("Responded in");
+  await visible("with structured output");
+  await button("Save").click();
+  await visible("Saved. Answers now come from fake-model.");
+  await visible("A key is saved");
+  const after = await api("ada-token", "/v1/settings/models");
+  assert.equal(after.json.key_set, true);
+  assert.ok(!JSON.stringify(after.json).includes(FAKE_KEY), "the key came back from the server");
+  assert.ok(!(await body()).includes(FAKE_KEY));
+  assert.equal(after.json.source, "tenant");
+  // The next answer says which model wrote it.
+  await button("New question").click();
+  await ask("When does Acme renew?");
+  await visible("Answered with fake-model");
+  // Reset, with the confirm step.
+  await page.goto(origin + "/settings/models");
+  await field(page, "Dev token").fill("ada-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await button("Reset to default").click();
+  await button("Confirm reset to default").click();
+  await visible("Back to the server's default model.");
+  const reset = await api("ada-token", "/v1/settings/models");
+  assert.equal(reset.json.source, "server_default");
+  assert.equal(reset.json.key_set, false);
+});
+
+test("real_settings_models_regulated_tenant_sees_the_rule_and_a_refused_save", async () => {
+  await signIn("regco-admin-token", "/settings/models");
+  await visible("This workspace is regulated.");
+  await preset("OpenAI").click();
+  await field(page, "API key").fill(FAKE_KEY);
+  await button("Save without testing").click();
+  await visible("Not permitted in a regulated workspace");
+  const s = (await api("regco-admin-token", "/v1/settings/models")).json;
+  assert.equal(s.settings, null, "a refused save stored something");
+  assert.equal(s.key_set, false);
+  await settle();
+  await page.screenshot({ path: path.join(shotDir, "real-settings-regulated.png") });
 });
