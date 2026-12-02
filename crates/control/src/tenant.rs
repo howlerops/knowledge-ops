@@ -68,11 +68,7 @@ fn valid_slug(slug: &str) -> bool {
     }
     slug.bytes().enumerate().all(|(i, c)| {
         let alnum = c.is_ascii_lowercase() || c.is_ascii_digit();
-        if i == 0 {
-            alnum
-        } else {
-            alnum || c == b'-'
-        }
+        if i == 0 { alnum } else { alnum || c == b'-' }
     })
 }
 
