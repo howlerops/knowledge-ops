@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use ko_kernel::{CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind, TenantCtx, TypeName};
+use ko_kernel::{
+    CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind, TenantCtx, TypeName,
+};
 use ko_policy::{Action, Authorized, Principal};
 use ko_store::Ref;
 

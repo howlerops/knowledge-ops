@@ -7,7 +7,7 @@ use chrono::Utc;
 use ko_kernel::{
     Actor, BranchName, Cause, CommitMeta, Edge, HAS_ROLE, KernelType, Label, LabelSet, MEMBER_OF,
     NodeId, Person, PersonId, REPORTS_TO, Record, Role, RoleId, Scope, ScopeId, ScopeKind, TeamId,
-    TenantCtx, TypeName,
+    TenantCtx,
 };
 use ko_policy::{Action, Authorizer, Principal, Resource};
 use ko_store::{
@@ -104,11 +104,7 @@ impl Graph {
     /// Creates the tenant's graph with: the Tenant scope, roles member/lead/admin (admin and
     /// lead cleared for "confidential"), and `admin` as a Person with role admin plus their
     /// PersonProfile and PersonPrivate scopes. Fails with `Store(GraphExists)` if present.
-    pub async fn bootstrap(
-        &self,
-        ctx: &TenantCtx,
-        admin: Person,
-    ) -> Result<Bootstrap, GraphError> {
+    pub async fn bootstrap(&self, ctx: &TenantCtx, admin: Person) -> Result<Bootstrap, GraphError> {
         if let Some(m) = admin.manager {
             // No other person exists yet in a fresh graph.
             return Err(GraphError::UnknownPerson(m));
@@ -241,7 +237,10 @@ impl Graph {
             return Err(GraphError::UnknownPerson(person));
         }
         let mut principal = Principal::person(person);
-        for edge in store.edges_from(ctx, &at, person.into(), Some(HAS_ROLE)).await? {
+        for edge in store
+            .edges_from(ctx, &at, person.into(), Some(HAS_ROLE))
+            .await?
+        {
             let Some(node) = store.get_node(ctx, &at, edge.to).await? else {
                 continue;
             };
@@ -252,7 +251,10 @@ impl Graph {
             principal.clearances = principal.clearances.union(&role.value.clearances);
             principal.roles.insert(role.value.name);
         }
-        for edge in store.edges_from(ctx, &at, person.into(), Some(MEMBER_OF)).await? {
+        for edge in store
+            .edges_from(ctx, &at, person.into(), Some(MEMBER_OF))
+            .await?
+        {
             principal.teams.insert(edge.to.into());
         }
         // Transitive reports: anyone who reaches `person` via reports_to.
@@ -285,7 +287,13 @@ impl Graph {
     ) -> Result<View, GraphError> {
         let commit = self.store.resolve(ctx, at).await?;
         let scopes = load_scopes(&*self.store, ctx, &Ref::Commit(commit.clone())).await?;
-        Ok(View::new(self.clone(), ctx.clone(), commit, principal, scopes))
+        Ok(View::new(
+            self.clone(),
+            ctx.clone(),
+            commit,
+            principal,
+            scopes,
+        ))
     }
 
     /// Starts a governed write on `branch`.
@@ -339,9 +347,4 @@ impl Graph {
     pub fn authorizer(&self) -> &Arc<Authorizer> {
         &self.authorizer
     }
-}
-
-/// Type name helper shared by modules.
-pub(crate) fn type_name<T: KernelType>() -> TypeName {
-    TypeName::new(T::TYPE)
 }
