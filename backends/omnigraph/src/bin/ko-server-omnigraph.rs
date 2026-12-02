@@ -42,9 +42,8 @@ async fn run() -> Result<(), String> {
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
     let token = var("KO_DEV_TOKEN")
         .ok_or("KO_DEV_TOKEN is not set: choose a bearer token for the dev admin")?;
-    let api_key = var("ANTHROPIC_API_KEY").ok_or(
-        "ANTHROPIC_API_KEY is not set: the server needs a model; set it and start again",
-    )?;
+    let api_key = var("ANTHROPIC_API_KEY")
+        .ok_or("ANTHROPIC_API_KEY is not set: the server needs a model; set it and start again")?;
     let model = var("KO_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".to_owned());
     let addr: SocketAddr = bind
         .parse()

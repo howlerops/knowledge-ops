@@ -293,7 +293,10 @@ impl Server {
                 }
             }
             if let Some(e) = event {
-                last = Some((e, serde_json::from_str(&data.join("\n")).unwrap_or(Value::Null)));
+                last = Some((
+                    e,
+                    serde_json::from_str(&data.join("\n")).unwrap_or(Value::Null),
+                ));
             }
         }
         let (event, data) = last.unwrap();
@@ -303,7 +306,8 @@ impl Server {
 
     /// `(id, actor, message)` of every commit on main, newest first.
     async fn ledger(&self) -> Vec<(String, Value, String)> {
-        self.get("/v1/ledger?limit=500")["commits"]
+        let body = self.get("/v1/ledger?limit=500").await;
+        body["commits"]
             .as_array()
             .unwrap()
             .iter()
@@ -349,10 +353,18 @@ async fn restart_keeps_knowledge() {
             StatusCode::CREATED,
         )
         .await;
-        s.post("/v1/branches/ontology/goals/merge", json!({}), StatusCode::OK)
-            .await;
-        s.interview("Acme payment terms", STATEMENT, extraction(STATEMENT, "net30"))
-            .await;
+        s.post(
+            "/v1/branches/ontology/goals/merge",
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+        s.interview(
+            "Acme payment terms",
+            STATEMENT,
+            extraction(STATEMENT, "net30"),
+        )
+        .await;
 
         let answer = s.ask(QUESTION).await;
         assert_eq!(
@@ -364,7 +376,10 @@ async fn restart_keeps_knowledge() {
             "{answer}"
         );
         let ledger = s.ledger().await;
-        assert!(ledger.iter().any(|c| c.2 == "interview reply"), "{ledger:?}");
+        assert!(
+            ledger.iter().any(|c| c.2 == "interview reply"),
+            "{ledger:?}"
+        );
         (me, answer, ledger)
     };
     // The server, runtime, store and registry are all dropped here.
