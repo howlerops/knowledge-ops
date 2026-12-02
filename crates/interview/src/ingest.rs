@@ -20,7 +20,7 @@ use ko_kernel::{
 use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
 use ko_ontology::{Ontology, OntologyError};
 use ko_packs::{PackBuilder, PackConfig, PackError};
-use ko_store::{Commit, Ref, Store, StoreError, get_record, records_of};
+use ko_store::{Commit, Ref, Store, StoreError, records_of};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -494,9 +494,12 @@ async fn load_sources(
         if !seen.insert(*id) {
             continue;
         }
-        let record = get_record::<Source>(store, ctx, at, (*id).into())
+        let node = store
+            .get_node(ctx, at, (*id).into())
             .await?
+            .filter(|n| n.ty.as_str() == Source::TYPE)
             .ok_or(IngestError::UnknownSource(*id))?;
+        let record = Record::<Source>::from_node(&node)?;
         if matches!(record.value.content, SourceContent::Shredded { .. }) {
             continue;
         }

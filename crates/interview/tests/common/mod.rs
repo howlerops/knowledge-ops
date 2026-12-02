@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, dead_code)]
+#![allow(clippy::unwrap_used, dead_code, unused_imports)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

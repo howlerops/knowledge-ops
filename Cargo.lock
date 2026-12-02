@@ -1073,7 +1073,20 @@ dependencies = [
 name = "ko-answer"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "chrono",
+ "ko-graph",
  "ko-kernel",
+ "ko-models",
+ "ko-ontology",
+ "ko-packs",
+ "ko-policy",
+ "ko-store",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

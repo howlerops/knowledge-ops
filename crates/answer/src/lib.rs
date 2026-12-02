@@ -1,1 +1,15 @@
 //! Router, acknowledgement, traversal and cited answer assembly.
+//!
+//! Every read after the router goes through the asker's `Graph::view`; nothing the view did
+//! not return is sent to a model, put in a step or returned.
+
+mod compose;
+mod engine;
+mod router;
+mod sink;
+mod types;
+mod walk;
+
+pub use engine::AnswerEngine;
+pub use sink::{CollectSteps, NoSteps, StepSink};
+pub use types::{AnswerConfig, AnswerError, Answered, Citation, Outcome, Step, ToolName};

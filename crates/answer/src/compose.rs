@@ -1,0 +1,119 @@
+//! The composing call and parsing of its reply.
+
+use std::collections::BTreeMap;
+
+use ko_kernel::{ClaimId, Conflict, Pack};
+use ko_models::{ChatModel, ChatRequest, Purpose};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::types::AnswerError;
+use crate::walk::Cand;
+
+const SYSTEM: &str = "You answer a person's question from numbered statements taken from the \
+company knowledge graph. Reply with JSON only. Cite every claim you use as [n] in `answer` and \
+list those numbers in `used`. Use only the numbered statements and the summaries given; add \
+nothing from your own knowledge. Where open disagreements are listed, present them as \
+disagreements and give both sides. A statement marked perception is someone's view, not a fact: \
+say whose view it is rather than stating it as fact. If the statements do not answer the \
+question, say so, set `answerable` to false and leave `used` empty. Put your confidence, 0 to 1, \
+in `confidence`.";
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ComposeOut {
+    #[serde(default)]
+    pub answerable: bool,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default)]
+    pub used: Vec<i64>,
+    #[serde(default)]
+    pub confidence: f64,
+}
+
+pub(crate) fn schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "answerable": { "type": "boolean" },
+            "answer": { "type": "string" },
+            "used": { "type": "array", "items": { "type": "integer" } },
+            "confidence": { "type": "number" }
+        },
+        "required": ["answerable", "answer", "used", "confidence"]
+    })
+}
+
+/// What was sent: the numbered claims and the conflicts that touch them.
+pub(crate) struct Composed {
+    pub out: ComposeOut,
+    pub numbered: Vec<ClaimId>,
+    pub conflicts: Vec<Conflict>,
+}
+
+pub(crate) async fn compose(
+    chat: &dyn ChatModel,
+    question: &str,
+    ranked: &[(ClaimId, &Cand)],
+    packs: &[Pack],
+    conflicts: &[Conflict],
+) -> Result<Composed, AnswerError> {
+    let numbered: Vec<ClaimId> = ranked.iter().map(|(id, _)| *id).collect();
+    let number_of: BTreeMap<ClaimId, usize> = numbered
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (*id, i + 1))
+        .collect();
+
+    let mut prompt = format!("Question: {question}\n");
+    if !packs.is_empty() {
+        prompt.push_str("\nSummaries:\n");
+        for p in packs {
+            prompt.push_str(&format!("- {}\n", p.summary));
+        }
+    }
+    prompt.push_str("\nNumbered statements:\n");
+    for (i, (_, c)) in ranked.iter().enumerate() {
+        let kind = match c.claim.kind {
+            ko_kernel::ClaimKind::Fact => "fact",
+            ko_kernel::ClaimKind::Perception => "perception",
+        };
+        prompt.push_str(&format!(
+            "[{}] ({kind}, probability {:.2}) {}\n",
+            i + 1,
+            c.probability,
+            c.claim.statement
+        ));
+    }
+    let mut sent_conflicts = Vec::new();
+    for c in conflicts {
+        let sides: Vec<String> = c
+            .claims
+            .iter()
+            .filter_map(|id| number_of.get(id).map(|n| format!("[{n}]")))
+            .collect();
+        if sides.is_empty() {
+            continue;
+        }
+        if sent_conflicts.is_empty() {
+            prompt.push_str("\nOpen disagreements:\n");
+        }
+        prompt.push_str(&format!(
+            "- {} (conflicting statements: {})\n",
+            c.summary,
+            sides.join(" vs ")
+        ));
+        sent_conflicts.push(c.clone());
+    }
+
+    let request = ChatRequest::new(Purpose::Answer, prompt)
+        .with_system(SYSTEM)
+        .with_schema(schema())
+        .with_max_tokens(2048);
+    let out: ComposeOut = chat.chat(request).await?.parse()?;
+    Ok(Composed {
+        out,
+        numbered,
+        conflicts: sent_conflicts,
+    })
+}

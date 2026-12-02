@@ -1,0 +1,390 @@
+//! The answer engine.
+
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, Utc};
+use ko_graph::{Graph, View};
+use ko_kernel::{
+    Actor, BranchName, Cause, Claim, ClaimId, Conflict, ConflictStatus, DERIVED_FROM, Node, Pack,
+    PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record, ScopeKind, TenantCtx,
+    TypeName,
+};
+use ko_models::ModelSet;
+use ko_packs::best_pack;
+use ko_policy::Authorized;
+use ko_store::Ref;
+
+use crate::compose::compose;
+use crate::router::route;
+use crate::sink::StepSink;
+use crate::types::{AnswerConfig, AnswerError, Answered, Citation, Outcome, Step, ToolName};
+use crate::walk::Walker;
+
+const UNANSWERED_TEXT: &str = "I could not find a reliable answer to that in what we know yet. \
+I have queued the question so we can find out.";
+
+const QUESTION_PRIORITY: f64 = 0.6;
+
+pub struct AnswerEngine {
+    graph: Graph,
+    models: ModelSet,
+    config: AnswerConfig,
+}
+
+fn node_label(node: &Node) -> String {
+    ["name", "title"]
+        .iter()
+        .find_map(|k| node.props.get(*k).and_then(|v| v.as_str()))
+        .map_or_else(|| node.ty.to_string(), str::to_owned)
+}
+
+async fn tool(sink: &dyn StepSink, tool: ToolName, detail: String) {
+    sink.emit(Step::Tool { tool, detail }).await;
+}
+
+async fn finish(sink: &dyn StepSink, outcome: Outcome) -> Result<Outcome, AnswerError> {
+    let step = match &outcome {
+        Outcome::Answered(a) => Step::Answer(a.clone()),
+        Outcome::Clarify(q) => Step::Clarify {
+            question: q.clone(),
+        },
+        Outcome::Unanswered { text, question } => Step::Unanswered {
+            text: text.clone(),
+            question: *question,
+        },
+    };
+    sink.emit(step).await;
+    Ok(outcome)
+}
+
+impl AnswerEngine {
+    pub fn new(graph: Graph, models: ModelSet, config: AnswerConfig) -> Self {
+        Self {
+            graph,
+            models,
+            config,
+        }
+    }
+
+    /// Answers as `ctx`'s principal at `main`, emitting steps to `sink` as they happen.
+    pub async fn ask(
+        &self,
+        ctx: &TenantCtx,
+        question: &str,
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+    ) -> Result<Outcome, AnswerError> {
+        let question = question.trim();
+        if question.is_empty() {
+            return Err(AnswerError::EmptyQuestion);
+        }
+        let view = self.graph.view(ctx, &Ref::main()).await?;
+        let first_name = self.first_name(ctx, &view).await?;
+        let ontology = self.ontology(ctx).await?;
+
+        // Router: the only model call that precedes the view-governed reads.
+        let route = route(
+            &*self.models.chat,
+            &first_name,
+            question,
+            &ontology.describe(),
+        )
+        .await;
+        sink.emit(Step::Ack {
+            text: route.ack.clone(),
+        })
+        .await;
+        if let Some(q) = route.clarify {
+            return finish(sink, Outcome::Clarify(q)).await;
+        }
+
+        // Seeds.
+        let mut queries: Vec<String> = Vec::new();
+        for t in route.terms.iter().map(String::as_str).chain([question]) {
+            if !queries.iter().any(|q| q == t) {
+                queries.push(t.to_owned());
+            }
+        }
+        let shown: Vec<String> = route.terms.iter().map(|t| format!("\"{t}\"")).collect();
+        let detail = if shown.is_empty() {
+            format!("Searching for \"{question}\"")
+        } else {
+            format!("Searching for {}", shown.join(", "))
+        };
+        tool(sink, ToolName::Search, detail).await;
+        let seeds = self.seeds(&view, &queries).await?;
+        let types: Vec<String> =
+            route
+                .types
+                .iter()
+                .filter(|t| ontology.knows_type(t))
+                .fold(Vec::new(), |mut acc, t| {
+                    if !acc.contains(t) {
+                        acc.push(t.clone());
+                    }
+                    acc
+                });
+
+        // Packs.
+        let mut targets: Vec<(PackTarget, String)> = seeds
+            .iter()
+            .map(|(n, _)| (PackTarget::Node(n.id), node_label(n)))
+            .collect();
+        targets.extend(
+            types
+                .iter()
+                .map(|t| (PackTarget::Type(TypeName::new(t)), format!("type {t}"))),
+        );
+        targets.push((PackTarget::Tenant, "the whole organisation".to_owned()));
+        let mut walker = Walker::new(&view, &*self.models.embedder, question).await?;
+        let mut packs: Vec<Pack> = Vec::new();
+        let mut seen_packs: BTreeSet<PackId> = BTreeSet::new();
+        for (target, label) in targets {
+            let Some(pack) = best_pack(&view, &target).await? else {
+                continue;
+            };
+            if !seen_packs.insert(pack.value.id) {
+                continue;
+            }
+            tool(
+                sink,
+                ToolName::LoadPack,
+                format!("Loading the summary for {label}"),
+            )
+            .await;
+            let mut cited = Vec::new();
+            for id in &pack.value.citations {
+                if let Some(c) = view.record::<Claim>((*id).into()).await? {
+                    cited.push(c.value.clone());
+                }
+            }
+            walker.collect(cited).await?;
+            packs.push(pack.value.clone());
+        }
+
+        // Walk.
+        tool(
+            sink,
+            ToolName::WalkGraph,
+            "Following related knowledge".to_owned(),
+        )
+        .await;
+        walker.walk(&seeds, &self.config).await?;
+
+        // Conflicts.
+        tool(
+            sink,
+            ToolName::CheckConflicts,
+            "Checking for open disagreements".to_owned(),
+        )
+        .await;
+        let mut conflicts: Vec<Conflict> = Vec::new();
+        for c in view.records::<Conflict>().await? {
+            if c.value.status == ConflictStatus::Open
+                && c.value
+                    .claims
+                    .iter()
+                    .any(|id| walker.claims.contains_key(id))
+            {
+                conflicts.push(c.value.clone());
+            }
+        }
+        for c in &conflicts {
+            let mut sides = Vec::new();
+            for id in &c.claims {
+                if !walker.claims.contains_key(id)
+                    && let Some(rec) = view.record::<Claim>((*id).into()).await?
+                {
+                    sides.push(rec.value.clone());
+                }
+            }
+            walker.collect(sides).await?;
+        }
+
+        if walker.claims.is_empty() {
+            let id = self.queue_question(ctx, question, now).await?;
+            return finish(
+                sink,
+                Outcome::Unanswered {
+                    text: UNANSWERED_TEXT.to_owned(),
+                    question: id,
+                },
+            )
+            .await;
+        }
+
+        // Compose.
+        tool(sink, ToolName::Compose, "Writing the answer".to_owned()).await;
+        let mut ranked: Vec<(ClaimId, &crate::walk::Cand)> =
+            walker.claims.iter().map(|(id, c)| (*id, c)).collect();
+        ranked.sort_by(|a, b| b.1.priority.total_cmp(&a.1.priority).then(a.0.cmp(&b.0)));
+        ranked.truncate(self.config.max_claims);
+        let composed = compose(&*self.models.chat, question, &ranked, &packs, &conflicts).await?;
+
+        // Result.
+        let mut citations: Vec<Citation> = Vec::new();
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for n in &composed.out.used {
+            let Some(idx) = usize::try_from(*n)
+                .ok()
+                .filter(|i| (1..=composed.numbered.len()).contains(i))
+            else {
+                continue;
+            };
+            if !seen.insert(idx) {
+                continue;
+            }
+            let id = composed.numbered[idx - 1];
+            let Some(cand) = walker.claims.get(&id) else {
+                continue;
+            };
+            let mut sources = Vec::new();
+            for (_, node) in view.out(id.into(), Some(DERIVED_FROM)).await? {
+                if node.ty.as_str() == "Source" {
+                    sources.push(node.id.into());
+                }
+            }
+            citations.push(Citation {
+                index: idx,
+                claim: id,
+                statement: cand.claim.statement.clone(),
+                probability: cand.probability,
+                kind: cand.claim.kind.clone(),
+                sources,
+            });
+        }
+        let confidence = if citations.is_empty() {
+            0.0
+        } else {
+            let model = if composed.out.confidence.is_nan() {
+                0.0
+            } else {
+                composed.out.confidence.clamp(0.0, 1.0)
+            };
+            let mean =
+                citations.iter().map(|c| c.probability).sum::<f64>() / citations.len() as f64;
+            model.min(mean)
+        };
+        if !composed.out.answerable
+            || citations.is_empty()
+            || confidence < self.config.min_confidence
+        {
+            let id = self.queue_question(ctx, question, now).await?;
+            return finish(
+                sink,
+                Outcome::Unanswered {
+                    text: UNANSWERED_TEXT.to_owned(),
+                    question: id,
+                },
+            )
+            .await;
+        }
+        let answered = Answered {
+            text: composed.out.answer.clone(),
+            citations,
+            confidence,
+            open_conflicts: composed.conflicts.iter().map(|c| c.id).collect(),
+            packs_used: packs.iter().map(|p| p.id).collect(),
+        };
+        finish(sink, Outcome::Answered(answered)).await
+    }
+
+    /// The asker's first name from their Person record; "there" for non-person actors.
+    async fn first_name(&self, ctx: &TenantCtx, view: &View) -> Result<String, AnswerError> {
+        let Some(pid) = ctx.principal_person() else {
+            return Ok("there".to_owned());
+        };
+        let name = view.record::<Person>(pid.into()).await?.and_then(|p| {
+            p.value
+                .display_name
+                .split_whitespace()
+                .next()
+                .map(str::to_owned)
+        });
+        Ok(name.unwrap_or_else(|| "there".to_owned()))
+    }
+
+    /// The ontology (schema only, no tenant knowledge) for the router prompt.
+    async fn ontology(&self, ctx: &TenantCtx) -> Result<ko_ontology::Ontology, AnswerError> {
+        let sys = ctx.with_actor(Actor::System);
+        let store = self.graph.system_store(&sys)?;
+        Ok(ko_ontology::load(&*store, &sys, &Ref::main()).await?)
+    }
+
+    /// Best `max_seeds` distinct nodes over all queries, read through the view.
+    async fn seeds(
+        &self,
+        view: &View,
+        queries: &[String],
+    ) -> Result<Vec<(Authorized<Node>, f32)>, AnswerError> {
+        let mut best: Vec<(Authorized<Node>, f32)> = Vec::new();
+        for q in queries {
+            for (node, score) in view.search(q, None, self.config.max_seeds).await? {
+                match best.iter_mut().find(|(n, _)| n.id == node.id) {
+                    Some(existing) => {
+                        if score > existing.1 {
+                            existing.1 = score;
+                        }
+                    }
+                    None => best.push((node, score)),
+                }
+            }
+        }
+        best.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.id.cmp(&b.0.id)));
+        best.truncate(self.config.max_seeds);
+        Ok(best)
+    }
+
+    /// Opens (or finds) the Question for `text`, as the system, scoped to the asker's profile.
+    async fn queue_question(
+        &self,
+        ctx: &TenantCtx,
+        text: &str,
+        now: DateTime<Utc>,
+    ) -> Result<QuestionId, AnswerError> {
+        let sys = ctx.with_actor(Actor::System);
+        let sys_view = self.graph.view(&sys, &Ref::main()).await?;
+        let existing = sys_view.records::<Question>().await?;
+        if let Some(q) = existing.iter().find(|q| {
+            q.value.text == text
+                && matches!(q.value.status, QuestionStatus::Open | QuestionStatus::Asked)
+        }) {
+            return Ok(q.value.id);
+        }
+        let derived =
+            QuestionId::from_uuid(uuid::Uuid::new_v5(&QUESTION_NAMESPACE, text.as_bytes()));
+        let id = if existing.iter().any(|q| q.value.id == derived) {
+            QuestionId::new()
+        } else {
+            derived
+        };
+        let mut record = Record::new(Question {
+            id,
+            text: text.to_owned(),
+            status: QuestionStatus::Open,
+            priority: QUESTION_PRIORITY,
+            target: None,
+        });
+        if let Some(scope) = ctx
+            .principal_person()
+            .and_then(|p| sys_view.scope_for(&ScopeKind::PersonProfile(p)))
+        {
+            record = record.with_scope(scope);
+        }
+        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+        tx.put(record)?;
+        tx.commit_at(
+            Cause::System {
+                job: "answer".to_owned(),
+            },
+            "queue unanswered question",
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(id)
+    }
+}
+
+const QUESTION_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x6b6f_616e_7377_4572_5175_0000_0000_0001);
