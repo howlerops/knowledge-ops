@@ -183,6 +183,17 @@ impl LoadedSource {
     }
 }
 
+/// A domain entity touched by one extraction.
+struct Entity {
+    node: Node,
+    is_new: bool,
+}
+
+/// The labels present in both sets.
+fn intersect(a: &LabelSet, b: &LabelSet) -> LabelSet {
+    LabelSet::from_labels(a.iter().filter(|l| b.contains(l)).cloned())
+}
+
 /// A claim created (or matched) while processing one reply, for duplicate detection.
 struct KnownClaim {
     id: ClaimId,
@@ -237,6 +248,9 @@ impl Extractor {
 
         // Entities.
         let mut created: BTreeMap<(String, String), NodeId> = BTreeMap::new();
+        // Domain entities touched by this extraction, written after the claims so their
+        // labels can be derived from the sources that mention them. `None` = new node.
+        let mut entities: BTreeMap<NodeId, Entity> = BTreeMap::new();
         let mut people: Option<Vec<Node>> = None;
         for entity in reply.entities {
             let name = entity.name.trim().to_owned();
@@ -286,6 +300,10 @@ impl Extractor {
                 .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1));
             if let Some(n) = existing {
                 refs.insert(entity.reference, n.id);
+                entities.entry(n.id).or_insert(Entity {
+                    node: n,
+                    is_new: false,
+                });
                 continue;
             }
             let mut props: Props = entity.props.into_iter().collect();
@@ -307,7 +325,7 @@ impl Extractor {
                 continue;
             }
             let id = node.id;
-            tx.put_node(node)?;
+            entities.insert(id, Entity { node, is_new: true });
             created.insert(key, id);
             refs.insert(entity.reference, id);
             out.entities_created.push(id);
@@ -326,6 +344,8 @@ impl Extractor {
             })
             .collect();
         let mut linked: BTreeSet<(ClaimId, SourceId)> = BTreeSet::new();
+        // Indexes (into `loaded`) of the sources whose claims refer to each entity.
+        let mut mentions: BTreeMap<NodeId, BTreeSet<usize>> = BTreeMap::new();
         for claim in reply.claims {
             let label = if claim.statement.trim().is_empty() {
                 claim.predicate.clone()
@@ -339,11 +359,12 @@ impl Extractor {
                 ));
                 continue;
             };
-            let source = usize::try_from(claim.source)
+            let source_index = usize::try_from(claim.source)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .and_then(|i| loaded.get(i));
-            let Some(source) = source else {
+                .filter(|i| *i < loaded.len());
+            let source = source_index.and_then(|i| loaded.get(i));
+            let (Some(source), Some(source_index)) = (source, source_index) else {
                 out.skipped.push(format!(
                     "claim \"{label}\": source {} is out of range (1..={})",
                     claim.source,
@@ -368,6 +389,14 @@ impl Extractor {
                 (None, None) => ClaimObject::Value(Value::Null),
             };
             let predicate = norm(&claim.predicate);
+            for node in std::iter::once(subject).chain(match &object {
+                ClaimObject::Node(n) => Some(*n),
+                ClaimObject::Value(_) => None,
+            }) {
+                if entities.contains_key(&node) {
+                    mentions.entry(node).or_default().insert(source_index);
+                }
+            }
 
             // Duplicate: corroborate instead of asserting again.
             if let Some(existing) = known
@@ -422,6 +451,41 @@ impl Extractor {
                 object,
             });
             out.claims.push(id);
+        }
+
+        // Entities: labels are the intersection of the labels of the sources that mention
+        // them (all sources of the batch when no claim does), scopes the union. A reused
+        // entity's labels only shrink; it is rewritten only if something changed.
+        for (id, entity) in entities {
+            let indexes: Vec<usize> = match mentions.get(&id) {
+                Some(m) if !m.is_empty() => m.iter().copied().collect(),
+                _ => (0..loaded.len()).collect(),
+            };
+            let mut labels: Option<LabelSet> = None;
+            let mut scopes: BTreeSet<ScopeId> = BTreeSet::new();
+            for i in indexes {
+                let rec = &loaded[i].record;
+                labels = Some(match labels {
+                    None => rec.labels.clone(),
+                    Some(l) => intersect(&l, &rec.labels),
+                });
+                scopes.extend(rec.scopes.iter().copied());
+            }
+            let labels = labels.unwrap_or_else(LabelSet::empty);
+            let mut node = entity.node;
+            if entity.is_new {
+                node.labels = labels;
+                node.scopes = scopes;
+            } else {
+                let new_labels = intersect(&node.labels, &labels);
+                let new_scopes: BTreeSet<ScopeId> = node.scopes.union(&scopes).copied().collect();
+                if new_labels == node.labels && new_scopes == node.scopes {
+                    continue;
+                }
+                node.labels = new_labels;
+                node.scopes = new_scopes;
+            }
+            tx.put_node(node)?;
         }
 
         // Questions.

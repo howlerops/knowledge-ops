@@ -1018,3 +1018,134 @@ async fn ingest_requires_system_ctx() {
     assert_eq!(w.extraction_requests(), 0);
     assert!(w.nodes_of("Company").await.is_empty());
 }
+
+#[tokio::test]
+async fn ingest_entity_from_confidential_source_is_hidden_until_public_mention() {
+    let w = world().await;
+    let secret = w
+        .source(
+            "Acme gets a secret discount",
+            "en",
+            Some(w.bob),
+            &["confidential"],
+            &[w.tenant_scope],
+        )
+        .await;
+    let open = w
+        .source("Acme is in the EU", "en", Some(w.cleo), &[], &[])
+        .await;
+    let member_sees_acme = || async {
+        let view = w
+            .graph
+            .view(
+                &TenantCtx::new(w.tenant, Region::new("us-east"), Actor::Person(w.cleo)),
+                &Ref::main(),
+            )
+            .await
+            .unwrap();
+        view.nodes_of_type(&TypeName::new("Company"))
+            .await
+            .unwrap()
+            .len()
+    };
+
+    w.script(json!({
+        "entities": [acme_entity()],
+        "claims": [ acme_claim("20%", "Acme gets a 20% discount.", 1) ],
+        "questions": []
+    }));
+    let out = w
+        .extractor()
+        .extract(&w.sys(), &main_branch(), &[secret], Cause::Human, ts())
+        .await
+        .unwrap();
+    let acme = w.nodes_of("Company").await;
+    assert_eq!(acme.len(), 1);
+    assert_eq!(out.entities_created, vec![acme[0].id]);
+    assert_eq!(
+        acme[0].labels,
+        LabelSet::from_labels([label("confidential")])
+    );
+    assert_eq!(acme[0].scopes, BTreeSet::from([w.tenant_scope]));
+    assert_eq!(member_sees_acme().await, 0);
+
+    // A public source mentions Acme: labels shrink, the name becomes visible.
+    w.script(json!({
+        "entities": [acme_entity()],
+        "claims": [ { "subject": "acme", "predicate": "region", "object_ref": null,
+            "object_value": "EU", "statement": "Acme is in the EU.", "kind": "fact", "source": 1 } ],
+        "questions": []
+    }));
+    w.extractor()
+        .extract(&w.sys(), &main_branch(), &[open], Cause::Human, ts())
+        .await
+        .unwrap();
+    let acme = w.nodes_of("Company").await;
+    assert_eq!(acme.len(), 1);
+    assert!(acme[0].labels.is_empty());
+    assert_eq!(member_sees_acme().await, 1);
+
+    // Labels never grow again: a later confidential-only mention leaves it public.
+    w.script(json!({
+        "entities": [acme_entity()],
+        "claims": [ acme_claim("30 days", "Acme pays in 30 days.", 1) ],
+        "questions": []
+    }));
+    let before = w.nodes_of("Company").await[0].clone();
+    w.extractor()
+        .extract(&w.sys(), &main_branch(), &[secret], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(w.nodes_of("Company").await[0], before);
+}
+
+#[tokio::test]
+async fn ingest_entity_labels_are_intersection_over_mentioning_sources() {
+    let w = world().await;
+    let a = w
+        .source("a", "en", Some(w.bob), &["confidential", "legal"], &[])
+        .await;
+    let b = w
+        .source("b", "en", Some(w.bob), &["confidential", "hr"], &[])
+        .await;
+    // Acme is mentioned by both sources, Initech only by `a`; Globex by no claim.
+    w.script(json!({
+        "entities": [
+            acme_entity(),
+            { "ref": "ini", "type": "Company", "name": "Initech", "props": {} },
+            { "ref": "glo", "type": "Company", "name": "Globex", "props": {} }
+        ],
+        "claims": [
+            acme_claim("x", "Acme x.", 1),
+            acme_claim("y", "Acme y.", 2),
+            { "subject": "ini", "predicate": "p", "object_ref": null,
+              "object_value": "z", "statement": "Initech z.", "kind": "fact", "source": 1 }
+        ],
+        "questions": []
+    }));
+    w.extractor()
+        .extract(&w.sys(), &main_branch(), &[a, b], Cause::Human, ts())
+        .await
+        .unwrap();
+    let by_name = |nodes: &[Node], n: &str| {
+        nodes
+            .iter()
+            .find(|x| x.props.get("name") == Some(&json!(n)))
+            .unwrap()
+            .labels
+            .clone()
+    };
+    let nodes = w.nodes_of("Company").await;
+    assert_eq!(
+        by_name(&nodes, "Acme"),
+        LabelSet::from_labels([label("confidential")])
+    );
+    assert_eq!(
+        by_name(&nodes, "Initech"),
+        LabelSet::from_labels([label("confidential"), label("legal")])
+    );
+    assert_eq!(
+        by_name(&nodes, "Globex"),
+        LabelSet::from_labels([label("confidential")])
+    );
+}
