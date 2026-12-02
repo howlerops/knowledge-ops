@@ -63,15 +63,22 @@ impl OpenAiCompatChat {
         let mut body = json!({
             "model": self.model,
             "messages": messages,
-            "max_tokens": req.max_tokens,
         });
+        // OpenAI's own API rejects `max_tokens` on current models and wants
+        // `max_completion_tokens`; other OpenAI-compatible servers still expect `max_tokens`.
+        let limit_key = if self.base_url.contains("api.openai.com") {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        body[limit_key] = json!(req.max_tokens);
         if let Some(t) = req.temperature {
             body["temperature"] = json!(t);
         }
         if let Some(schema) = &req.json_schema {
             body["response_format"] = json!({
                 "type": "json_schema",
-                "json_schema": {"name": "response", "schema": schema, "strict": true},
+                "json_schema": {"name": "response", "schema": schema, "strict": false},
             });
         }
         body

@@ -69,7 +69,20 @@ impl Worker {
                 cause,
             } => {
                 let before = head(&rt, &sys).await?;
-                rt.pipeline.ingest(&sys, &sources, cause, now).await?;
+                let report = rt.pipeline.ingest(&sys, &sources, cause, now).await?;
+                tracing::info!(
+                    %tenant,
+                    entities = report.extracted.entities_created.len(),
+                    claims = report.extracted.claims.len(),
+                    questions = report.extracted.questions.len(),
+                    skipped = report.extracted.skipped.len(),
+                    conflicts = report.conflicts.len(),
+                    "ingest finished"
+                );
+                // Reasons only: they describe what the model proposed, never source text.
+                for reason in &report.extracted.skipped {
+                    tracing::warn!(%tenant, %reason, "extraction item skipped");
+                }
                 record(
                     &**self.runtime.meter(),
                     tenant,
