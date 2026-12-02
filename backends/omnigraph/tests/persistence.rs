@@ -47,34 +47,68 @@ async fn data_survives_reopen() {
     let feat = BranchName::new("feat/x").unwrap();
 
     let (root_commit, c1, c2, merged, dead_head) = {
-        let store = OmnigraphStore::open(OmnigraphConfig::new(&root)).await.unwrap();
-        let root_commit = store.create_graph(&ctx, meta(0)).await.unwrap();
-        let c1 = store
-            .commit(&ctx, &BranchName::main(), None, cs(|s| {
-                s.put_node(a.clone()).put_node(b.clone()).put_edge(e.clone());
-            }), meta(1))
+        let store = OmnigraphStore::open(OmnigraphConfig::new(&root))
             .await
             .unwrap();
-        store.create_branch(&ctx, &feat, &Ref::main()).await.unwrap();
+        let root_commit = store.create_graph(&ctx, meta(0)).await.unwrap();
+        let c1 = store
+            .commit(
+                &ctx,
+                &BranchName::main(),
+                None,
+                cs(|s| {
+                    s.put_node(a.clone())
+                        .put_node(b.clone())
+                        .put_edge(e.clone());
+                }),
+                meta(1),
+            )
+            .await
+            .unwrap();
+        store
+            .create_branch(&ctx, &feat, &Ref::main())
+            .await
+            .unwrap();
         let c2 = store
-            .commit(&ctx, &feat, None, cs(|s| {
-                s.put_node(c.clone());
-            }), meta(2))
+            .commit(
+                &ctx,
+                &feat,
+                None,
+                cs(|s| {
+                    s.put_node(c.clone());
+                }),
+                meta(2),
+            )
             .await
             .unwrap();
         let other = BranchName::new("other").unwrap();
-        store.create_branch(&ctx, &other, &Ref::main()).await.unwrap();
+        store
+            .create_branch(&ctx, &other, &Ref::main())
+            .await
+            .unwrap();
         let dead = store
-            .commit(&ctx, &other, None, cs(|s| {
-                s.put_node(node(9));
-            }), meta(3))
+            .commit(
+                &ctx,
+                &other,
+                None,
+                cs(|s| {
+                    s.put_node(node(9));
+                }),
+                meta(3),
+            )
             .await
             .unwrap();
         store.delete_branch(&ctx, &other).await.unwrap();
         store
-            .commit(&ctx, &BranchName::main(), None, cs(|s| {
-                s.put_node(node(4));
-            }), meta(4))
+            .commit(
+                &ctx,
+                &BranchName::main(),
+                None,
+                cs(|s| {
+                    s.put_node(node(4));
+                }),
+                meta(4),
+            )
             .await
             .unwrap();
         let merged = match store
@@ -88,7 +122,9 @@ async fn data_survives_reopen() {
         (root_commit, c1, c2, merged, dead.id)
     };
 
-    let store = OmnigraphStore::open(OmnigraphConfig::new(&root)).await.unwrap();
+    let store = OmnigraphStore::open(OmnigraphConfig::new(&root))
+        .await
+        .unwrap();
     assert!(store.graph_exists(&ctx).await.unwrap());
     let names: Vec<_> = store
         .branches(&ctx)
@@ -101,7 +137,10 @@ async fn data_survives_reopen() {
     assert_eq!(store.resolve(&ctx, &Ref::main()).await.unwrap(), merged.id);
     assert_eq!(store.get_commit(&ctx, &merged.id).await.unwrap(), merged);
     assert_eq!(store.get_commit(&ctx, &c1.id).await.unwrap(), c1);
-    assert_eq!(store.get_commit(&ctx, &root_commit.id).await.unwrap(), root_commit);
+    assert_eq!(
+        store.get_commit(&ctx, &root_commit.id).await.unwrap(),
+        root_commit
+    );
     let log = store.log(&ctx, &Ref::main(), 10).await.unwrap();
     assert_eq!(log.first().map(|c| &c.id), Some(&merged.id));
     assert_eq!(log.last().map(|c| &c.id), Some(&root_commit.id));
@@ -109,12 +148,20 @@ async fn data_survives_reopen() {
     // Nodes, edges, and a historical read.
     for n in [&a, &b, &c] {
         assert_eq!(
-            store.get_node(&ctx, &Ref::main(), n.id).await.unwrap().as_ref(),
+            store
+                .get_node(&ctx, &Ref::main(), n.id)
+                .await
+                .unwrap()
+                .as_ref(),
             Some(n)
         );
     }
     assert_eq!(
-        store.get_edge(&ctx, &Ref::main(), e.id).await.unwrap().as_ref(),
+        store
+            .get_edge(&ctx, &Ref::main(), e.id)
+            .await
+            .unwrap()
+            .as_ref(),
         Some(&e)
     );
     assert!(
@@ -132,12 +179,21 @@ async fn data_survives_reopen() {
             .is_some()
     );
     // A commit that lived only on a deleted branch is still addressable.
-    assert_eq!(store.get_commit(&ctx, &dead_head).await.unwrap().id, dead_head);
+    assert_eq!(
+        store.get_commit(&ctx, &dead_head).await.unwrap().id,
+        dead_head
+    );
     // And the store keeps working: a new commit after the reopen.
     let c5 = store
-        .commit(&ctx, &BranchName::main(), Some(&merged.id), cs(|s| {
-            s.put_node(node(5));
-        }), meta(6))
+        .commit(
+            &ctx,
+            &BranchName::main(),
+            Some(&merged.id),
+            cs(|s| {
+                s.put_node(node(5));
+            }),
+            meta(6),
+        )
         .await
         .unwrap();
     assert_eq!(c5.parents, vec![merged.id.clone()]);
@@ -147,9 +203,17 @@ async fn data_survives_reopen() {
     let r = mem.create_graph(&ctx, meta(0)).await.unwrap();
     assert_eq!(r.id, root_commit.id);
     let m1 = mem
-        .commit(&ctx, &BranchName::main(), None, cs(|s| {
-            s.put_node(a.clone()).put_node(b.clone()).put_edge(e.clone());
-        }), meta(1))
+        .commit(
+            &ctx,
+            &BranchName::main(),
+            None,
+            cs(|s| {
+                s.put_node(a.clone())
+                    .put_node(b.clone())
+                    .put_edge(e.clone());
+            }),
+            meta(1),
+        )
         .await
         .unwrap();
     assert_eq!(m1.id, c1.id);

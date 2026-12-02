@@ -16,25 +16,6 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn apply(&mut self, changes: &[Change]) {
-        for c in changes {
-            match c {
-                Change::PutNode(n) => {
-                    self.nodes.insert(n.id, n.clone());
-                }
-                Change::DeleteNode(id) => {
-                    self.nodes.remove(id);
-                }
-                Change::PutEdge(e) => {
-                    self.edges.insert(e.id, e.clone());
-                }
-                Change::DeleteEdge(id) => {
-                    self.edges.remove(id);
-                }
-            }
-        }
-    }
-
     /// Every edge must have both endpoints present.
     pub fn check_integrity(&self) -> Result<(), StoreError> {
         for e in self.edges.values() {

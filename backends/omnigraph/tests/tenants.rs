@@ -68,7 +68,13 @@ async fn lru_evicts_and_reopens_without_loss() {
     // No tenant sees another's node, and an unknown tenant has no graph.
     let (c0, _) = &tenants[0];
     let (_, other) = &tenants[7];
-    assert!(store.get_node(c0, &Ref::main(), other.id).await.unwrap().is_none());
+    assert!(
+        store
+            .get_node(c0, &Ref::main(), other.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let stranger = TenantCtx::new(TenantId::new(), Region::new("us-east"), Actor::System);
     assert!(!store.graph_exists(&stranger).await.unwrap());
     assert!(matches!(

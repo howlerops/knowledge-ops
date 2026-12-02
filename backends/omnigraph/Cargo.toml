@@ -23,6 +23,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 
 [dev-dependencies]
+omnigraph-engine = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2" }
+omnigraph-compiler = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2" }
 ko-store = { path = "../../crates/store", features = ["testkit"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }

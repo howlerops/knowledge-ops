@@ -278,7 +278,10 @@ async fn check_integrity(g: &Graph, og: &str, changes: &[Change]) -> Result<(), 
     for (id, e) in &edges {
         let Some(e) = e else { continue };
         for (i, end) in [e.from, e.to].into_iter().enumerate() {
-            let present = nodes.get(&end).copied().unwrap_or_else(|| in_base.contains(&end));
+            let present = nodes
+                .get(&end)
+                .copied()
+                .unwrap_or_else(|| in_base.contains(&end));
             if !present {
                 violations.push((*id, i, end));
             }

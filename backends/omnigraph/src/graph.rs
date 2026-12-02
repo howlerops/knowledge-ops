@@ -190,12 +190,18 @@ fn field_bool(row: &Value, name: &str) -> Result<bool, StoreError> {
 }
 
 impl Graph {
-    pub(crate) async fn create(uri: &str, write: Arc<tokio::sync::Mutex<()>>) -> Result<Self, StoreError> {
+    pub(crate) async fn create(
+        uri: &str,
+        write: Arc<tokio::sync::Mutex<()>>,
+    ) -> Result<Self, StoreError> {
         let db = Omnigraph::init(uri, SCHEMA).await.map_err(be)?;
         Ok(Self::wrap(db, write))
     }
 
-    pub(crate) async fn open(uri: &str, write: Arc<tokio::sync::Mutex<()>>) -> Result<Self, StoreError> {
+    pub(crate) async fn open(
+        uri: &str,
+        write: Arc<tokio::sync::Mutex<()>>,
+    ) -> Result<Self, StoreError> {
         let db = Omnigraph::open(uri).await.map_err(be)?;
         Ok(Self::wrap(db, write))
     }
@@ -259,7 +265,7 @@ impl Graph {
 
     pub(crate) async fn branch_exists(&self, b: &BranchName) -> Result<bool, StoreError> {
         let ob = og_branch(b);
-        Ok(self.og_branches().await?.iter().any(|x| *x == ob))
+        Ok(self.og_branches().await?.contains(&ob))
     }
 
     pub(crate) async fn create_og_branch(
@@ -358,8 +364,7 @@ impl Graph {
 
     pub(crate) fn remember(&self, rec: &Rec) {
         let mut c = self.cache();
-        c.og_to_ours
-            .insert(rec.og.clone(), rec.commit.id.clone());
+        c.og_to_ours.insert(rec.og.clone(), rec.commit.id.clone());
         c.recs.insert(rec.commit.id.clone(), rec.clone());
     }
 
@@ -408,9 +413,7 @@ impl Graph {
             .await
             .map_err(be)?;
         let og = receipt.commit.graph_commit_id;
-        self.cache()
-            .og_to_ours
-            .insert(og.clone(), tag.clone());
+        self.cache().og_to_ours.insert(og.clone(), tag.clone());
         Ok(og)
     }
 
@@ -441,9 +444,7 @@ impl Graph {
             .query(Self::snap(og), "item_by_key", params(&[("k", lit(&key))]))
             .await?;
         match found.first() {
-            Some(row) if field_bool(row, "live")? => {
-                Ok(Some(field_str(row, "body")?.to_owned()))
-            }
+            Some(row) if field_bool(row, "live")? => Ok(Some(field_str(row, "body")?.to_owned())),
             _ => Ok(None),
         }
     }
@@ -479,7 +480,10 @@ impl Graph {
         for row in &found {
             if field_bool(row, "live")? {
                 let key = field_str(row, "key")?;
-                if let Some(id) = key.strip_prefix("n:").and_then(|s| s.parse::<NodeId>().ok()) {
+                if let Some(id) = key
+                    .strip_prefix("n:")
+                    .and_then(|s| s.parse::<NodeId>().ok())
+                {
                     out.insert(id);
                 }
             }
