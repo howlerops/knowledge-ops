@@ -49,8 +49,9 @@ fully before changing anything.
 Crates may depend only on crates in a lower layer (enforced by `scripts/check_deps.py`):
 
     kernel
-    store, policy, models, belief
-    ontology, conflict, packs, control
+    store, policy, models
+    belief, ontology, control
+    conflict, packs
     interview, answer
     skills, connectors
     api, worker
