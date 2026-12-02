@@ -6,10 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use ko_graph::{Graph, GraphError};
 use ko_kernel::{
-    BranchName, CONTRADICTS, Cause, Claim, ClaimId, ClaimStatus, Conflict,
-    ConflictId, ConflictStatus, DERIVED_FROM, Document, KernelError, KernelType, Label, LabelSet,
-    Node, NodeId, PersonId, Record, SUPPORTS, Source, SourceContent, SourceId, TenantCtx,
-    TypeName,
+    BranchName, CONTRADICTS, Cause, Claim, ClaimId, ClaimStatus, Conflict, ConflictId,
+    ConflictStatus, DERIVED_FROM, Document, KernelError, KernelType, Label, LabelSet, Node, NodeId,
+    PersonId, Record, SUPPORTS, Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_ontology::Ontology;
 use ko_store::{ChangeSet, Commit, Ref, Store, StoreError};
@@ -84,7 +83,6 @@ pub struct BeliefEngine {
 
 /// A source of a claim, resolved from the graph.
 struct SourceInfo {
-    id: SourceId,
     source: Source,
     origin: String,
 }
@@ -155,7 +153,11 @@ impl BeliefEngine {
                 derived_from: Vec::new(),
                 at: now,
             };
-            Some(store.commit(ctx, branch, Some(&head), changes, meta).await?)
+            Some(
+                store
+                    .commit(ctx, branch, Some(&head), changes, meta)
+                    .await?,
+            )
         };
         Ok(Recomputed { scores, commit })
     }
@@ -212,7 +214,7 @@ impl BeliefEngine {
         }
 
         let mut out: BTreeSet<ClaimId> = BTreeSet::new();
-        let mut is_claim = |node: Option<Node>, id: NodeId, out: &mut BTreeSet<ClaimId>| {
+        let is_claim = |node: Option<Node>, id: NodeId, out: &mut BTreeSet<ClaimId>| {
             if node.is_some_and(|n| n.ty == claim_ty) {
                 out.insert(ClaimId::from(id));
             }
@@ -398,10 +400,7 @@ impl BeliefEngine {
         }
         let mut contradicts = Vec::new();
         let mut other_ends = BTreeSet::new();
-        for e in store
-            .edges_to(ctx, at, node_id, Some(CONTRADICTS))
-            .await?
-        {
+        for e in store.edges_to(ctx, at, node_id, Some(CONTRADICTS)).await? {
             other_ends.insert(e.from);
         }
         for e in store
@@ -549,7 +548,7 @@ async fn sources_of(
             (None, Some(author)) => author.to_string(),
             (None, None) => id.to_string(),
         };
-        out.push(SourceInfo { id, source, origin });
+        out.push(SourceInfo { source, origin });
     }
     Ok(out)
 }
