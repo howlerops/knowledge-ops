@@ -38,5 +38,4 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 - Bodies are limited to 1 MiB (`ApiJson`, and a `DefaultBodyLimit` layer for `/mcp`).
 - Tests drive the router with `oneshot`; no sockets. `tests/common` holds the scripted model
   (`MockChat` keyed on `Purpose`) and the HTTP helpers.
-- `m1_demo` keeps all ten spec steps. Assertions blocked by a lower-crate gap go through
-  `Gaps` so later steps still run; the test fails at the end listing them. Do not weaken them.
+- `m1_demo` keeps all ten spec steps and fails fast; do not weaken them.

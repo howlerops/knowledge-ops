@@ -416,7 +416,7 @@ async fn mcp_propose_claim_writes_branch_not_main() {
 async fn mcp_ask_respects_clearance() {
     let w = World::new();
     let f = w.tenant("acme").await;
-    // Ann manages Ben, so Ben's profile scope is readable by Ann: only the label stops her.
+    // Ann manages Ben; interview claims are tenant-scoped, so only the label stops her.
     let (ann_id, ann) = w.member(&f, "Ann", None, &["member"]).await;
     let (_, ben) = w.member(&f, "Ben", Some(ann_id), &["member"]).await;
     let (_, lea) = w.member(&f, "Lea", None, &["lead"]).await;

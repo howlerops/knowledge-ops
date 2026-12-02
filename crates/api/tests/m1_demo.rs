@@ -137,7 +137,7 @@ async fn m1_demo() {
     let follow_up = first["text"].as_str().unwrap().to_owned();
 
     // 5. Ben marks a reply confidential in a second interview. Ann (who manages Ben and can
-    //    read his profile) cannot find the derived claim by search or by asking; the admin can.
+    //    is no less entitled by scope) cannot find the derived claim by search or by asking; the admin can.
     const SECRET: &str = "Acme gets a secret rebate of 12 percent.";
     w.script_ok(extraction(vec![claim("rebate", "12 percent", SECRET)]));
     w.interview(&ben, "Acme rebates", &[(SECRET, true)]).await;

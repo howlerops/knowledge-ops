@@ -390,8 +390,7 @@ async fn ask_ack_is_sent_before_the_rest_of_the_work() {
 async fn conflicts_list_and_resolve() {
     let w = World::new();
     let f = w.tenant("acme").await;
-    // Tenant-scoped sources: conflicts between claims inside people's personal profile
-    // scopes cannot be resolved by anyone (see the m1_demo report).
+    // Tenant-scoped sources, ingested directly.
     let (ann_id, ann) = w.member(&f, "Ann", None, &["member"]).await;
     w.tenant_claim(
         &f,
