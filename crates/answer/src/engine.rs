@@ -521,38 +521,14 @@ impl AnswerEngine {
                 focus.push(id);
             }
         }
-        // Reported: only conflicts that bear on what was actually answered. A conflict is
-        // reported when one of its claims is cited, or when it is about the same subject as a
-        // cited claim. Being about an entity the search merely touched is not enough: an
-        // answer about one customer must not carry another customer's disagreement.
+        // Reported: only conflicts that bear on what was actually answered, which means a
+        // conflict with a cited claim on one of its sides. Being about the same customer is
+        // not enough (a rebate dispute does not belong on a payment-terms answer), and being
+        // about an entity the search merely touched certainly is not.
         let cited: Vec<ClaimId> = citations.iter().map(|cit| cit.claim).collect();
-        let mut cited_subjects: Vec<NodeId> = Vec::new();
-        for id in &cited {
-            if let Some(cand) = walker.claims.get(id)
-                && !cited_subjects.contains(&cand.claim.subject)
-            {
-                cited_subjects.push(cand.claim.subject);
-            }
-        }
         let mut open_conflicts: Vec<ko_kernel::ConflictId> = Vec::new();
         for c in composed.conflicts.iter().chain(unrelated.iter()) {
-            let mut bears = c.claims.iter().any(|id| cited.contains(id));
-            if !bears {
-                for id in &c.claims {
-                    let subject = match walker.claims.get(id) {
-                        Some(cand) => Some(cand.claim.subject),
-                        None => view
-                            .record::<Claim>((*id).into())
-                            .await?
-                            .map(|rec| rec.value.subject),
-                    };
-                    if subject.is_some_and(|sub| cited_subjects.contains(&sub)) {
-                        bears = true;
-                        break;
-                    }
-                }
-            }
-            if bears && !open_conflicts.contains(&c.id) {
+            if c.claims.iter().any(|id| cited.contains(id)) && !open_conflicts.contains(&c.id) {
                 open_conflicts.push(c.id);
             }
         }
