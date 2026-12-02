@@ -6,7 +6,7 @@
 //! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
 //! - `KO_DEV_TOKEN` bearer token for the admin (required)
 //! - `KO_PROVIDER` `anthropic` (default) or `openai`
-//! - anthropic: `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-sonnet-5-5`)
+//! - anthropic: `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-fable-5-2`)
 //! - openai (any OpenAI-compatible endpoint): `KO_MODEL` (required), `KO_OPENAI_BASE_URL`
 //!   (default `https://api.openai.com`), `OPENAI_API_KEY` (optional: a placeholder is used
 //!   when the credential is injected by the network)

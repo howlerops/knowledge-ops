@@ -581,7 +581,7 @@ test("ui_noted_turn_with_memory_off_is_just_the_acknowledgement", async () => {
   await until(() => mock.state.memoryEnabled === false, "the switch to reach the server");
   await nav("Ask");
   await ask(Q.preference);
-  await visible("Noted: you run renewals and want short answers.");
+  await visible("Got it, I will keep that in mind.");
   await page.waitForTimeout(600);
   assert.ok(!(await body()).includes("I'll remember that."));
   assert.ok(!mock.state.memories.some((m) => m.text === "Runs renewals."));

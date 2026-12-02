@@ -1,0 +1,422 @@
+// Playwright against the REAL server: `ko-server-scripted` (crates/api/examples) serves the
+// built app and the API on one origin, over an in-memory tenant with a scripted model. The
+// mock suite (ui.test.mjs) and this one drive the same screens; where they disagree, the
+// mock is wrong. Run with `node apps/ui/tests/run-real.mjs` (see README.md).
+//
+// One server for the whole file; the tests are written so that each uses its own thread and
+// the state they share (people, claims) only grows. Run in order, one at a time.
+import test, { before, after, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { spawn, spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.join(here, "..", "..", "..");
+const staticDir = path.resolve(process.env.UI_OUT_DIR ?? path.join(here, "..", ".nsh", "out", "KnowledgeOps"));
+const shotDir = path.join(here, "..", "docs");
+const LONG = 20000;
+
+let server, origin, browser, ctx, page;
+let seen = []; // `METHOD /path` of every API request the page made
+
+async function startServer() {
+  // Build first, so the wait for the listening line below is not a compile.
+  const build = spawnSync("cargo", ["build", "-q", "-p", "ko-api", "--example", "ko-server-scripted", "--message-format=json"], {
+    cwd: repo, encoding: "utf8", maxBuffer: 1 << 26,
+  });
+  assert.equal(build.status, 0, build.stderr);
+  const exe = build.stdout.split("\n").filter((l) => l.startsWith("{"))
+    .map((l) => JSON.parse(l)).find((m) => m.executable && /ko-server-scripted/.test(m.executable))?.executable;
+  assert.ok(exe, "cargo did not report the example's executable");
+  server = spawn(exe, [], { env: { ...process.env, KO_UI_DIR: staticDir, KO_BIND: "127.0.0.1:0" }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "", err = "";
+  server.stderr.on("data", (d) => (err += d));
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`server did not start: ${err}${out}`)), 60000);
+    server.stdout.on("data", (d) => {
+      out += d;
+      const m = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
+      if (m) { clearTimeout(t); origin = m[1]; resolve(); }
+    });
+    server.on("exit", (c) => reject(new Error(`server exited (${c}): ${err}`)));
+  });
+  assert.match(err, /FOR TESTS ONLY/, "the server did not say it is for tests");
+}
+
+before(async () => {
+  await startServer();
+  browser = await chromium.launch();
+}, { timeout: 600000 });
+after(async () => {
+  await browser?.close();
+  server?.kill("SIGTERM");
+});
+
+function trace(pg) {
+  pg.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith("/v1/")) seen.push(`${r.method()} ${u.pathname}${u.search}`);
+  });
+  // The page must never trip the content-security policy or throw.
+  pg.on("console", (m) => {
+    if (/content security policy/i.test(m.text())) problems.push(m.text());
+  });
+  pg.on("pageerror", (e) => problems.push(String(e)));
+}
+let problems = [];
+
+async function newPage(opts = {}) {
+  const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, ...opts });
+  const pg = await c.newPage();
+  pg.setDefaultTimeout(LONG);
+  trace(pg);
+  return { c, pg };
+}
+
+beforeEach(async () => {
+  seen = [];
+  problems = [];
+  ({ c: ctx, pg: page } = await newPage());
+});
+afterEach(async () => {
+  await ctx.close();
+  assert.deepEqual(problems, [], "console errors or CSP violations");
+});
+
+const text = (t, pg = page) => pg.getByText(t, { exact: false }).first();
+const visible = (t, pg = page) => text(t, pg).waitFor({ state: "visible" });
+const body = (pg = page) => pg.evaluate(() => document.body.innerText);
+const field = (pg, label) => pg.locator(`input[aria-label="${label}"], textarea[aria-label="${label}"]`);
+const button = (name, pg = page) => pg.getByRole("button", { name, exact: true });
+const recent = (title, pg = page) => button(`Recent: ${title}`, pg);
+const threadPath = (pg = page) => new URL(pg.url()).pathname;
+const requested = (re) => seen.filter((r) => re.test(r));
+const until = async (fn, what, pg = page) => {
+  for (let i = 0; i < 200; i++) {
+    if (await fn()) return;
+    await pg.waitForTimeout(50);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+};
+const settle = (pg = page) => pg.waitForTimeout(500);
+
+async function signIn(token, startPath = "/", pg = page) {
+  await pg.goto(origin + startPath);
+  await field(pg, "Dev token").fill(token);
+  await pg.getByRole("button", { name: "Sign in" }).click();
+  await button("New question", pg).waitFor({ state: "visible" }).catch(async () => {
+    await button("Open menu", pg).waitFor({ state: "visible" });
+  });
+}
+async function ask(q, pg = page) {
+  await field(pg, "Question").fill(q);
+  await pg.keyboard.press("Enter");
+}
+/** The API as a client sees it (for checking what the screens show against the server). */
+async function api(token, p, init = {}) {
+  const r = await fetch(origin + p, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init.headers ?? {}) } });
+  const t = await r.text();
+  return { status: r.status, json: t && r.headers.get("content-type")?.includes("json") ? JSON.parse(t) : t };
+}
+
+test("real_ui_is_served_on_the_api_origin_with_its_headers", async () => {
+  const idx = await fetch(origin + "/");
+  assert.equal(idx.status, 200);
+  assert.match(idx.headers.get("content-type"), /text\/html/);
+  assert.equal(idx.headers.get("cache-control"), "no-cache");
+  assert.equal(idx.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(idx.headers.get("x-frame-options"), "DENY");
+  assert.equal(idx.headers.get("referrer-policy"), "no-referrer");
+  assert.match(idx.headers.get("content-security-policy"), /connect-src 'self'/);
+  // A deep link is the app; a missing API path is the API's JSON 404.
+  assert.match(await (await fetch(origin + "/t/00000000-0000-4000-8000-000000000000")).text(), /<title>KnowledgeOps<\/title>/);
+  const miss = await fetch(origin + "/v1/nothing");
+  assert.equal(miss.status, 404);
+  assert.equal((await miss.json()).code, "not_found");
+  assert.equal((await fetch(origin + "/healthz")).status, 200);
+  // The wasm is served with its type and compressed when the client takes it.
+  const html = await idx.text();
+  const wasm = /"wasm":"([^"]+)"/.exec(html)[1];
+  const w = await fetch(origin + wasm, { headers: { "accept-encoding": "br" } });
+  assert.equal(w.headers.get("content-type"), "application/wasm");
+  assert.equal(w.headers.get("content-encoding"), "br");
+  assert.match(w.headers.get("cache-control"), /immutable/);
+});
+
+test("real_sign_in_ask_shows_ack_steps_answer_and_citations", async () => {
+  await page.goto(origin + "/");
+  await field(page, "Dev token").fill("wrong");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("missing or invalid bearer token (unauthorized, HTTP 401)");
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("What would you like to know, Ann?");
+  await visible("lead");
+  await button("New question").waitFor({ state: "visible" });
+  // The token stays in memory.
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  assert.ok(!stored.includes("ann-token"));
+
+  await ask("When does Acme renew?");
+  await visible("Looking into it."); // the router's own acknowledgement
+  await visible("Acme renews every January.");
+  await visible("Searched, read 2 summaries, followed connections, checked for disagreements ·");
+  const chip = page.getByRole("button", { name: /^Citation \d+$/ }).first();
+  await chip.waitFor({ state: "visible" });
+  await chip.focus();
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  const t = await panel.innerText();
+  assert.ok(t.includes("Acme renews every January."), t);
+  assert.ok(/1 underlying source/.test(t), t);
+  assert.equal(requested(/^POST \/v1\/threads$/).length, 1);
+  assert.equal(requested(/^POST \/v1\/threads\/[^/]+\/ask$/).length, 1);
+  assert.equal(requested(/^POST \/v1\/ask$/).length, 0);
+  await settle();
+  await page.screenshot({ path: path.join(shotDir, "real-ask.png") });
+});
+
+test("real_follow_up_in_thread_and_reload_on_a_deep_link", async () => {
+  await signIn("ann-token");
+  await ask("When does Acme renew?");
+  await visible("Acme renews every January.");
+  await until(() => /^\/t\/[0-9a-f-]{36}$/.test(threadPath()), "the address to become the thread's");
+  const address = threadPath();
+  await ask("what about their rebate?"); // carries no words of its own: only the thread explains it
+  await visible("Read as: What rebate does Acme have?");
+  await visible("Acme rebate is three percent.");
+  assert.equal(requested(/^POST \/v1\/threads$/).length, 1, "the follow-up made another thread");
+  const detail = await api("ann-token", address.replace("/t/", "/v1/threads/"));
+  assert.equal(detail.json.turns.length, 2);
+  assert.equal(detail.json.turns[1].standalone_question, "What rebate does Acme have?");
+  await settle();
+  await page.screenshot({ path: path.join(shotDir, "real-thread.png") });
+  // A reload loses the token: sign in again, and the thread comes back from the server.
+  await page.reload();
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("Acme rebate is three percent.");
+  await visible("Acme renews every January.");
+  await visible("Read as: What rebate does Acme have?");
+  assert.equal(threadPath(), address);
+  // The same link for someone who is not in the thread: it does not exist for them.
+  const other = await newPage();
+  await signIn("cara-token", address, other.pg);
+  await visible("This conversation isn't available", other.pg);
+  assert.ok(!(await body(other.pg)).includes("Acme renews"));
+  await other.c.close();
+});
+
+test("real_preference_is_remembered_and_listed_in_memory", async () => {
+  await signIn("ann-token");
+  await ask("I run renewals, keep answers short");
+  await visible("I'll remember that.");
+  assert.equal(requested(/^GET \/v1\/memory$/).length >= 1, true);
+  // No polling: the `noted` event says what the server did.
+  const before = requested(/^GET \/v1\/memory$/).length;
+  await page.waitForTimeout(2500);
+  assert.equal(requested(/^GET \/v1\/memory$/).length, before, "the page polled /v1/memory");
+  await button("See it in Memory").click();
+  assert.equal(threadPath(), "/memory");
+  await visible("Runs renewals and prefers short answers.");
+  await visible("How you like answers");
+  await settle();
+  await page.screenshot({ path: path.join(shotDir, "real-memory.png") });
+  // After a reload the stored turn still says so.
+  const detail = await api("ann-token", "/v1/memory");
+  assert.equal(detail.json.memories.length, 1);
+  assert.equal(detail.json.memories[0].kind, "preference");
+});
+
+test("real_memory_off_noted_turn_is_just_the_acknowledgement", async () => {
+  await signIn("cara-token");
+  await button("Memory").click();
+  const sw = page.getByRole("switch", { name: "Remember things about me" });
+  await sw.waitFor({ state: "visible" });
+  await sw.click();
+  await until(async () => (await api("cara-token", "/v1/memory/settings")).json.enabled === false, "the switch to reach the server");
+  await button("Ask").click();
+  await ask("I run renewals, keep answers short");
+  await visible("Got it, I will keep that in mind.");
+  await page.waitForTimeout(600);
+  assert.ok(!(await body()).includes("I'll remember that."));
+  assert.deepEqual((await api("cara-token", "/v1/memory")).json.memories, []);
+});
+
+test("real_company_statement_is_offered_saved_and_cited_by_someone_else", async () => {
+  const q = "How long does Acme onboarding take?";
+  const stated = "Acme onboarding takes six weeks.";
+  // Before it is saved, nobody else can find it.
+  const ben = await newPage();
+  await signIn("ben-token", "/", ben.pg);
+  await ask(q, ben.pg);
+  await visible("I couldn't answer that from what's recorded", ben.pg);
+  await visible("It's been added to the questions to ask people", ben.pg);
+
+  await signIn("ann-token");
+  await ask(stated);
+  await visible("Thanks, I have noted that.");
+  await visible("Save this to company knowledge?");
+  await visible(stated);
+  assert.ok(!(await body()).includes("I'll remember that."), "a company statement is not a memory");
+  // Still nothing for Ben while it is only an offer.
+  assert.equal((await api("ben-token", "/v1/search?q=onboarding")).json.nodes.filter((n) => JSON.stringify(n).includes("six weeks")).length, 0);
+  await button("Save", page).click();
+  await visible("Saved. It will be checked against what's already known.");
+  assert.equal(requested(/^POST \/v1\/captures\/[^/]+\/save$/).length, 1);
+  // A reload shows it decided, not offered again.
+  // Ben asks again, in a new thread: the answer cites Ann's statement.
+  await button("New question", ben.pg).click();
+  await ask(q, ben.pg);
+  await visible("Acme onboarding takes six weeks.", ben.pg);
+  await ben.pg.getByRole("button", { name: /^Citation \d+$/ }).first().waitFor({ state: "visible" });
+  await ben.c.close();
+});
+
+test("real_this_is_wrong_opens_a_conflict_on_the_conflicts_screen", async () => {
+  await signIn("ben-token");
+  await ask("What is the Acme rebate?");
+  await visible("Acme rebate is three percent.");
+  await page.getByRole("button", { name: /^This is wrong: source \d+$/ }).first().click();
+  const n = (await page.getByRole("button", { name: /^Submit correction of source \d+$/ }).first().getAttribute("aria-label")).match(/\d+/)[0];
+  const submit = button(`Submit correction of source ${n}`);
+  assert.equal(await submit.isDisabled(), true);
+  await field(page, `What is right instead of source ${n}`).fill("Acme rebate is five percent.");
+  await submit.click();
+  await visible("Thanks. This is now an open disagreement for the owner to settle.");
+  assert.equal(requested(/^POST \/v1\/turns\/[^/]+\/corrections$/).length, 1);
+  await button("Helpful").click();
+  await until(() => requested(/^PUT \/v1\/turns\/[^/]+\/rating$/).length === 1, "the rating");
+  // The admin sees both statements on the Conflicts screen.
+  const lead = await newPage();
+  await signIn("ada-token", "/", lead.pg);
+  await button("Conflicts", lead.pg).click();
+  await visible("Acme rebate is five percent.", lead.pg);
+  await visible("Acme rebate is three percent.", lead.pg);
+  await visible("Globex pays on net 60 terms.", lead.pg); // the seeded one
+  const open = (await api("ada-token", "/v1/conflicts")).json.conflicts;
+  assert.equal(open.length, 2);
+  await settle(lead.pg);
+  await page.screenshot({ path: path.join(shotDir, "real-conflicts.png") }).catch(() => {});
+  await lead.c.close();
+});
+
+test("real_seeded_conflict_callout_leads_to_the_conflict", async () => {
+  await signIn("cara-token");
+  await ask("When does Acme renew?");
+  await visible("People disagree about this");
+  await button("See the disagreement").click();
+  assert.equal(threadPath(), "/conflicts");
+  await visible("Globex pays on net 30 terms.");
+});
+
+test("real_share_thread_and_viewer_sees_a_hidden_turn", async () => {
+  // Ann's seeded thread: shared with Ben as a viewer, with one turn Ben may not read.
+  await signIn("ann-token");
+  await recent("Acme renewal and discount").click();
+  await visible("Shared with 1 person");
+  await visible("SECRETDISCOUNT");
+  const ben = await newPage();
+  await signIn("ben-token", "/", ben.pg);
+  await recent("Acme renewal and discount", ben.pg).click();
+  await visible("Acme renews every January.", ben.pg);
+  await visible("Acme rebate is three percent.", ben.pg);
+  await visible("You don't have access to this answer", ben.pg);
+  await visible("Asked by Ann", ben.pg);
+  const b = await body(ben.pg);
+  assert.ok(!b.includes("SECRETDISCOUNT") && !b.includes("What discount does Acme receive?"), "a hidden turn leaked");
+  await visible("You can read this conversation but not ask in it.", ben.pg);
+  assert.equal(await field(ben.pg, "Question").count(), 0);
+  assert.equal(await button("Helpful", ben.pg).count(), 0);
+  assert.equal(await button("Conversation menu", ben.pg).count(), 0, "a viewer is offered rename and delete");
+  await settle(ben.pg);
+  await ben.pg.screenshot({ path: path.join(shotDir, "real-hidden-turn.png") });
+  await ben.c.close();
+
+  // Share a new thread through the panel, then read it as the person it was shared with.
+  await button("New question").click();
+  await ask("What discount does Acme receive?");
+  await visible("SECRETDISCOUNT");
+  await button("Share").click();
+  await visible("Share this conversation");
+  await field(page, "Search people").fill("cara");
+  await button("Add Cara as viewer").click();
+  await visible("Shared with 1 person");
+  await page.keyboard.press("Escape");
+  const cara = await newPage();
+  await signIn("cara-token", "/", cara.pg);
+  const title = "What discount does Acme receive?";
+  await recent(title, cara.pg).click();
+  await visible("You don't have access to this answer", cara.pg);
+  assert.ok(!(await body(cara.pg)).includes("SECRETDISCOUNT"));
+  const asked = await api("cara-token", `/v1/threads`);
+  assert.equal(asked.json.threads.find((t) => t.title === title).role, "viewer");
+  await cara.c.close();
+});
+
+test("real_member_sees_the_ledger_locked_and_a_lead_sees_it", async () => {
+  await signIn("ben-token");
+  const d = await button("Ledger").evaluate((el) => el.getAttribute("aria-description") ?? "");
+  assert.match(d, /Restricted/);
+  await button("Ledger").click();
+  await visible("The ledger is for leads and owners");
+  assert.equal(requested(/^GET \/v1\/ledger/).length, 0, "a doomed request was sent");
+  assert.equal((await api("ben-token", "/v1/ledger?limit=5")).status, 403);
+
+  const admin = await newPage();
+  await signIn("ada-token", "/", admin.pg);
+  const a = await button("Ledger", admin.pg).evaluate((el) => el.getAttribute("aria-description") ?? "");
+  assert.ok(!/Restricted/.test(a));
+  await button("Ledger", admin.pg).click();
+  const commits = (await api("ada-token", "/v1/ledger?limit=200")).json.commits;
+  assert.ok(commits.length > 5);
+  await visible(commits[0].message, admin.pg);
+  await admin.c.close();
+});
+
+test("real_rename_and_delete_a_thread", async () => {
+  await signIn("ben-token");
+  await ask("What is Acme's renewal month?");
+  await visible("Acme renews every January.");
+  const id = threadPath().replace("/t/", "");
+  await button("Conversation menu").click();
+  await text("Rename").click();
+  const box = field(page, "Conversation title");
+  await box.waitFor({ state: "visible" });
+  await box.fill("Renewal month");
+  await button("Save title").click();
+  await recent("Renewal month").waitFor({ state: "visible" });
+  assert.equal((await api("ben-token", `/v1/threads/${id}`)).json.title, "Renewal month");
+  assert.equal(requested(/^PATCH \/v1\/threads\//).length, 1);
+  // Delete takes two steps.
+  await button("Conversation menu").click();
+  await text("Delete conversation").click();
+  await visible("Delete this conversation?");
+  assert.equal((await api("ben-token", `/v1/threads/${id}`)).status, 200, "deleted without a second step");
+  await button("Keep conversation").click();
+  await button("Conversation menu").click();
+  await text("Delete conversation").click();
+  await button("Confirm delete conversation").click();
+  await until(async () => (await recent("Renewal month").count()) === 0, "the thread to leave Recent");
+  assert.equal((await api("ben-token", `/v1/threads/${id}`)).status, 404);
+  assert.equal(threadPath(), "/ask");
+  await visible("What would you like to know, Ben?");
+});
+
+test("real_ontology_questions_and_interview_screens_work_on_real_payloads", async () => {
+  await signIn("ada-token");
+  await button("Ontology").click();
+  await visible("Company");
+  await button("Open questions").click();
+  await visible("Open questions");
+  await button("Interviews").click();
+  await field(page, "Topic").fill("How Acme onboards");
+  await button("Start interview").click();
+  await visible("Tell me more.");
+});

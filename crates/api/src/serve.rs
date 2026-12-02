@@ -65,7 +65,7 @@ pub fn models_from_env() -> Result<ModelSet, ApiError> {
 /// Provider selection with injected variable lookups.
 ///
 /// - `KO_PROVIDER=anthropic` (default): `ANTHROPIC_API_KEY` (required), `KO_MODEL`
-///   (default `claude-sonnet-5-5`).
+///   (default `claude-fable-5-2`).
 /// - `KO_PROVIDER=openai`: an OpenAI-compatible endpoint at `KO_OPENAI_BASE_URL` (default
 ///   `https://api.openai.com`), `KO_MODEL` (required), `OPENAI_API_KEY` (optional: some
 ///   environments inject the credential at the network layer, so a placeholder is used when
@@ -81,7 +81,7 @@ pub fn models_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ModelSet, Api
                 bad("ANTHROPIC_API_KEY is not set: the server needs a model; \
                      set it and start again")
             })?;
-            let model = get("KO_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".to_owned());
+            let model = get("KO_MODEL").unwrap_or_else(|| "claude-fable-5-2".to_owned());
             Ok(ModelSet::offline(Arc::new(AnthropicChat::new(key, model))))
         }
         "openai" => {
@@ -256,7 +256,7 @@ mod tests {
         let info = set.chat.info();
         assert_eq!(
             (info.name.as_str(), info.model.as_str()),
-            ("anthropic", "claude-sonnet-5-5")
+            ("anthropic", "claude-fable-5-2")
         );
         let set = models_from(&lookup(&[
             ("KO_PROVIDER", "Anthropic"),

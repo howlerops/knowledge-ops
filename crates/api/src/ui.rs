@@ -18,14 +18,15 @@ use crate::error::ApiError;
 
 /// The content-security policy of every UI response.
 ///
-/// Measured against the nsh 0.8.0 web bundle (see ADR 0008): `'wasm-unsafe-eval'` is needed
-/// to compile the runtime's WebAssembly module, `blob:` for the module scripts the runtime
-/// creates from the app code, and `style-src 'unsafe-inline'` because nsh positions every
-/// element with inline `style` attributes. The inline JSON blocks in `index.html` are data,
-/// not script, so scripts need no `'unsafe-inline'`. `connect-src 'self'` keeps the app
-/// talking to this origin only.
+/// Measured against the nsh 0.8.0 web bundle with the browser suite (ADR 0008): scripts need
+/// `'unsafe-inline'` because the runtime injects an inline import map whose content differs
+/// on every load (so it cannot be pinned by hash or nonce), `blob:` because it then loads
+/// the app code from a blob URL, and `'wasm-unsafe-eval'` to compile its WebAssembly module.
+/// Styles need `'unsafe-inline'` because nsh positions every element with inline `style`
+/// attributes. Everything else is closed: `connect-src 'self'` keeps the app talking to this
+/// origin only, and nothing may frame the page or change its base URL.
 pub const UI_CSP: &str = "default-src 'none'; \
-script-src 'self' 'wasm-unsafe-eval' blob:; \
+script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'; \
 style-src 'self' 'unsafe-inline'; \
 connect-src 'self'; \
 img-src 'self' data: blob:; \
@@ -567,7 +568,8 @@ mod tests {
             assert_eq!(csp, UI_CSP, "{path}");
             assert!(csp.contains("connect-src 'self'"));
             assert!(csp.contains("'wasm-unsafe-eval'"));
-            assert!(!csp.contains("script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'"));
+            assert!(csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"));
+            assert!(!csp.contains("'unsafe-eval'") && !csp.contains(" * "));
         }
     }
 

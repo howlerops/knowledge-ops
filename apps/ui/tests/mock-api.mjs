@@ -209,7 +209,7 @@ function chatState() {
     { id: "t-frozen", title: "Frozen range suppliers", owner: "person-ann", members: {}, updated: iso(60 * 70),
       turns: [stored(0, "person-ann", Q.overflow, answerPlan(Q.overflow), 60 * 70)] },
   ];
-  turnSeq += 0;
+  cap.turn = threads[0].turns[2].id;
   return {
     threads,
     proposals: { "cap-seed": { ...cap, thread: "t-contoso", turn: threads[0].turns[2].id } },
@@ -291,7 +291,7 @@ function planFor(q, thread) {
   if (q === Q.preference) return { ack: "Got it.", tools: [], intent: "preference", terminal: { event: "noted", data: { text: "Got it, I will keep that in mind.", kind: "preference" } }, memory: { kind: "about_me", text: "Runs renewals." } };
   if (q === Q.statement) return { ack: "Thanks, that is useful to know.", tools: [], intent: "statement", terminal: { event: "noted", data: { text: "Thanks, I have noted that.", kind: "knowledge" } }, capture: Q.statement };
   const ack = q === Q.payment ? "Let me check what we have recorded about Contoso's payment terms." : "Let me look through what's recorded about that.";
-  if (q === Q.unanswered) return { ack, tools: [["search", "12 candidate nodes"], ["check_conflicts", "none open"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new" } } };
+  if (q === Q.unanswered) return { ack, tools: [["search", "12 candidate nodes"], ["check_conflicts", "none open"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new", reason: { kind: "no_candidates" } } } };
   if (q === Q.clarify) return { ack, tools: [["search", "12 candidate nodes"]], terminal: { event: "clarify", data: { question: "Which contract do you mean: the Contoso renewal or the Fabrikam supply agreement?" } } };
   const answer = answerFor(q);
   const standalone = q === Q.followUp && prior ? "What is Contoso's rebate?" : null;
@@ -333,13 +333,15 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
   const hasPerson = (th, who) => th.owner === who || who in th.members;
   const roleOf = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
-  const summary = (th, who) => ({ id: th.id, title: th.title, role: roleOf(th, who), shared: Object.keys(th.members).length > 0, updated_at: th.updated });
-  const detail = (th, who) => ({
+  const summary = (th, who) => ({
     id: th.id, title: th.title, role: roleOf(th, who), owner: th.owner,
+    shared: Object.keys(th.members).length > 0, created_at: th.created ?? th.updated, updated_at: th.updated,
+  });
+  const detail = (th, who) => ({
+    ...summary(th, who),
     people: [{ person: th.owner, display_name: nameOf(th.owner), role: "owner" },
       ...Object.entries(th.members).map(([person, role]) => ({ person, display_name: nameOf(person), role }))],
     turns: th.turns.map((t) => (t.clearedFor && !t.clearedFor.includes(who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : publicTurn(t))),
-    created_at: th.updated, updated_at: th.updated,
   });
   const publicTurn = (t) => { const { clearedFor, ...rest } = t; return rest; };
 
@@ -367,13 +369,15 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     if (thread && plan.store !== false && !closed) {
       let capture = null;
       if (plan.capture) {
-        capture = { id: `cap-${turnSeq}`, text: plan.capture, kind: "statement", status: "offered" };
+        capture = { id: `cap-${turnSeq}`, turn: "", text: plan.capture, kind: "statement", claim: null, status: "offered" };
       }
       const turn = storedTurn(thread.turns.length, who, question, plan, 0, capture ? { capture } : {});
+      if (capture) capture.turn = turn.id;
       turn.at = new Date().toISOString();
       thread.turns.push(turn);
       thread.updated = turn.at;
-      if (!thread.title) thread.title = (plan.standalone ?? question).slice(0, 80);
+      // The server names a thread after its first message, trimmed to 80 characters.
+      if (!thread.title) thread.title = question.trim().slice(0, 80);
       if (capture) state.proposals[capture.id] = { ...capture, thread: thread.id, turn: turn.id };
       if (plan.memory && state.memoryEnabled) {
         state.memories.push({ id: `mem-${memorySeq++}`, kind: plan.memory.kind, text: plan.memory.text, from_thread: thread.id, created_at: turn.at, updated_at: turn.at });
@@ -407,6 +411,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       return json(res, 200, { threads: mine().sort((a, b) => b.updated.localeCompare(a.updated)).map((t) => summary(t, who.person)) });
     if (p === "/v1/threads" && m === "POST") {
       const th = { id: `t-${threadSeq++}`, title: body.title ?? "", owner: who.person, members: {}, turns: [], updated: new Date().toISOString() };
+      th.created = th.updated;
       state.threads.push(th);
       return json(res, 201, summary(th, who.person));
     }
@@ -414,6 +419,18 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     if ((r = p.match(/^\/v1\/threads\/([^/]+)$/)) && m === "GET") {
       const th = mine().find((t) => t.id === r[1]);
       return th ? json(res, 200, detail(th, who.person)) : noThread();
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)$/)) && (m === "PATCH" || m === "DELETE")) {
+      const th = mine().find((t) => t.id === r[1]);
+      if (!th) return noThread();
+      if (th.owner !== who.person) return err(res, 403, "not_owner", "only the owner can change who is in a thread");
+      if (m === "PATCH") {
+        if (!body.title || !String(body.title).trim()) return err(res, 400, "bad_request", "title must not be empty");
+        th.title = String(body.title).trim().slice(0, 80);
+        return json(res, 200, summary(th, who.person));
+      }
+      state.threads = state.threads.filter((t) => t !== th);
+      res.writeHead(204); return res.end();
     }
     if ((r = p.match(/^\/v1\/threads\/([^/]+)\/ask$/)) && m === "POST") {
       const th = mine().find((t) => t.id === r[1]);
@@ -445,7 +462,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (cap.status !== "offered") return err(res, 409, "already_decided", "this proposal was already decided");
       cap.status = r[2] === "save" ? "saved" : "dismissed";
       for (const th of state.threads) for (const t of th.turns) if (t.capture?.id === cap.id) t.capture.status = cap.status;
-      return r[2] === "save" ? json(res, 200, { source: "src-new", claim: null, commit: "c-captured" }) : (res.writeHead(204), res.end());
+      return r[2] === "save" ? json(res, 200, { id: cap.id, status: "saved", source: "src-new" }) : json(res, 200, { id: cap.id, status: "dismissed" });
     }
     if ((r = p.match(/^\/v1\/turns\/([^/]+)\/(corrections|rating)$/))) {
       const found = state.threads.flatMap((th) => th.turns.map((t) => [th, t])).find(([th, t]) => t.id === r[1] && hasPerson(th, who.person));
@@ -457,13 +474,13 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         const cited = cites.find((c) => c.claim === body.claim);
         if (!cited) return err(res, 400, "not_cited", "that claim is not cited by this turn");
         state.corrections.push({ turn: turn.id, claim: body.claim, correction: body.correction, confidential: body.confidential });
-        return json(res, 200, { source: "src-corr", claim: "claim-corr", commit: "c-corrected" });
+        return json(res, 201, { source: "src-corr", claim: "claim-corr" });
       }
       if (r[2] === "rating" && m === "PUT") {
         if (!["helpful", "not_helpful"].includes(body.rating)) return err(res, 400, "bad_request", "rating must be helpful or not_helpful");
         turn.rating = body.rating;
         state.ratings.push({ turn: turn.id, rating: body.rating, comment: body.comment ?? null });
-        res.writeHead(204); return res.end();
+        return json(res, 200, { turn: turn.id, rating: body.rating });
       }
     }
 
@@ -508,7 +525,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const questions = Array.from({ length: 2000 }, (_, i) => ({
         id: `q-${i}`,
         text: i < first.length ? first[i][0] : `Question ${i}: what is the term for supplier ${i}?`,
-        status: "open", priority: 3, score: 2000 - i,
+        status: "open", priority: 3, score: 2000 - i, asks: 1,
         target: i < first.length ? first[i][1] : null,
       }));
       return json(res, 200, { questions });

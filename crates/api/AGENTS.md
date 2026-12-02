@@ -17,7 +17,7 @@ Dev server (in-memory, refuses to start without a model key; never logs the key 
 
 Provider: `KO_PROVIDER` (`anthropic` default, or `openai` with `KO_MODEL`, `KO_OPENAI_BASE_URL`, optional `OPENAI_API_KEY`).
 Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
-(admin@dev.example), `KO_DEV_TOKEN` (required), `KO_MODEL` (claude-sonnet-5-5), `RUST_LOG`.
+(admin@dev.example), `KO_DEV_TOKEN` (required), `KO_MODEL` (claude-fable-5-2), `RUST_LOG`.
 
 ## Invariants
 
