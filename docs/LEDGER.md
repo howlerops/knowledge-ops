@@ -50,6 +50,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0022 | Connectors: Slack, Notion, Google Drive, Jira, Linear | 8 | code | claude-code-standard | landed | b219ded |
 | 0023 | Interview knowledge to company scope; read-only ask for skills | 6b | fix | claude-code-standard | landed | 982365c |
 | 0024 | ADLC, repo side: work items, claims, lane checks, generated ledger | A1 | tooling | claude-code-standard | landed | 8af7d0d |
+| 0025 | ADLC host side: runner loop and provisioning (scaffold) | A2 | tooling | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
