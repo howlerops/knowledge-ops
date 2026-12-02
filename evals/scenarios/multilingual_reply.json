@@ -1,0 +1,71 @@
+{
+  "name": "multilingual_reply",
+  "description": "An interview reply in Spanish yields English claims; a Spanish and an English question both find them.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Adventure Works contract",
+      "language": "es",
+      "replies": [
+        {
+          "text": "Los clientes con contrato anual reciben un descuento del cinco por ciento. El plazo de pago de Adventure Works es de 45 días.",
+          "language": "es"
+        }
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "c1",
+      "message": "What is the payment term for Adventure Works?"
+    },
+    {
+      "op": "ask",
+      "id": "c2",
+      "message": "¿Cuál es el plazo de pago de Adventure Works?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim: annual contract discount (in English)",
+      "words": [
+        "discount"
+      ],
+      "any_words": [
+        "annual",
+        "five percent",
+        "5 percent",
+        "5%"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: Adventure Works 45 days (in English)",
+      "words": [
+        "Adventure Works",
+        "45"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "English question cites the 45 day claim",
+      "ask": "c1",
+      "words": [
+        "45"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "Spanish question cites the 45 day claim",
+      "ask": "c2",
+      "words": [
+        "45"
+      ]
+    }
+  ]
+}

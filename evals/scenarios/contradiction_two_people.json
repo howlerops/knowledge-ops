@@ -1,0 +1,78 @@
+{
+  "name": "contradiction_two_people",
+  "description": "Two people state different payment terms for the same customer: a conflict opens and the answer does not hide it. Needs --second-token for a real second person; otherwise the same person is used twice.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Fabrikam payment terms",
+      "as": "primary",
+      "replies": [
+        "Fabrikam payment terms are net 30."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Fabrikam payment terms (second view)",
+      "as": "second",
+      "replies": [
+        "Fabrikam payment terms are net 60."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "b1",
+      "message": "What are the payment terms for Fabrikam?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim: net 30",
+      "words": [
+        "Fabrikam",
+        "net 30"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: net 60",
+      "words": [
+        "Fabrikam",
+        "net 60"
+      ]
+    },
+    {
+      "type": "conflict_open",
+      "name": "conflict opened between the two statements",
+      "groups": [
+        [
+          "net 30"
+        ],
+        [
+          "net 60"
+        ]
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "answer mentions the 30 side",
+      "ask": "b1",
+      "words": [
+        "30"
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "answer mentions the 60 side",
+      "ask": "b1",
+      "words": [
+        "60"
+      ]
+    }
+  ]
+}

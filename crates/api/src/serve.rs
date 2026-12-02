@@ -180,10 +180,19 @@ pub async fn dev_bootstrap(
     Ok(tokens)
 }
 
+/// The display name for a dev admin: the local part of the email, first letter capitalised.
+fn display_name_of(local: &str) -> String {
+    let mut chars = local.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn new_admin(local: &str, email: &str) -> Person {
     Person {
         id: PersonId::new(),
-        display_name: local.to_owned(),
+        display_name: display_name_of(local),
         email: Some(email.to_owned()),
         manager: None,
         locale: None,
@@ -300,6 +309,13 @@ mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn dev_admin_name_is_capitalised_local_part() {
+        assert_eq!(super::display_name_of("lea"), "Lea");
+        assert_eq!(super::display_name_of("Ada"), "Ada");
+        assert_eq!(super::display_name_of(""), "");
     }
 
     #[tokio::test]

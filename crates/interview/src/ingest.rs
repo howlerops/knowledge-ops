@@ -18,7 +18,7 @@ use ko_kernel::{
     Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
-use ko_ontology::{Ontology, OntologyError};
+use ko_ontology::{Ontology, OntologyError, TOPIC_TYPE, value_matches_kind};
 use ko_packs::{PackBuilder, PackConfig, PackError};
 use ko_store::{Commit, Ref, Store, StoreError, records_of};
 use serde::Deserialize;
@@ -30,7 +30,9 @@ the ontology. Refer to entities with short local references that you choose (ref
 reference must be used wherever the entity appears in your reply. Every claim `statement` must \
 be a self-contained English sentence, whatever the language of the source. Mark opinions, \
 feelings and judgements as kind \"perception\" and checkable statements as kind \"fact\". \
-Give the 1-based number of the source each claim comes from. Do not invent anything that is \
+Give the 1-based number of the source each claim comes from. Every entity has a built-in text \
+`name`; put only the ontology's other props in `props`, and leave out a prop whose value the \
+sources do not state in the prop's kind (dates as YYYY-MM-DD). Do not invent anything that is \
 not stated in the sources. Add a question only for something important that the sources leave \
 unclear.";
 
@@ -167,6 +169,18 @@ fn norm(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
+fn kind_label(kind: &ko_ontology::PropKind) -> String {
+    use ko_ontology::PropKind;
+    match kind {
+        PropKind::Text => "text".to_owned(),
+        PropKind::Number => "number".to_owned(),
+        PropKind::Bool => "bool".to_owned(),
+        PropKind::Date => "date".to_owned(),
+        PropKind::Enum(v) => format!("enum({})", v.join("|")),
+        PropKind::Ref(t) => format!("ref({t})"),
+    }
+}
+
 fn name_of<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
     node.props.get(key).and_then(Value::as_str)
 }
@@ -252,6 +266,15 @@ impl Extractor {
         // labels can be derived from the sources that mention them. `None` = new node.
         let mut entities: BTreeMap<NodeId, Entity> = BTreeMap::new();
         let mut people: Option<Vec<Node>> = None;
+        // Local reference -> entity name, for every proposed entity (also rejected ones), so a
+        // claim about an entity that could not be created is attached to a Topic of that name.
+        let ref_names: BTreeMap<String, String> = reply
+            .entities
+            .iter()
+            .map(|e| (e.reference.clone(), e.name.trim().to_owned()))
+            .collect();
+        // Gap questions: (entity, text).
+        let mut gaps: Vec<(NodeId, String)> = Vec::new();
         for entity in reply.entities {
             let name = entity.name.trim().to_owned();
             if name.is_empty() {
@@ -281,7 +304,7 @@ impl Extractor {
                 }
                 continue;
             }
-            if ontology.type_def(&entity.ty).is_none() {
+            if !ontology.is_domain_type(&entity.ty) {
                 out.skipped.push(format!(
                     "entity \"{name}\": \"{}\" is not a domain type in the ontology",
                     entity.ty
@@ -306,7 +329,44 @@ impl Extractor {
                 });
                 continue;
             }
-            let mut props: Props = entity.props.into_iter().collect();
+            let def = ontology.type_def(&entity.ty);
+            let mut props: Props = Props::new();
+            let mut gap_props: Vec<String> = Vec::new();
+            for (key, value) in entity.props {
+                if key == "name" || value.is_null() {
+                    continue;
+                }
+                match def.and_then(|d| d.props.iter().find(|p| p.name == key)) {
+                    None => {
+                        out.skipped.push(format!(
+                            "entity \"{name}\" ({}): dropped prop {}.{key}: unknown prop",
+                            entity.ty, entity.ty
+                        ));
+                        gap_props.push(key);
+                    }
+                    Some(p) if !value_matches_kind(&p.kind, &value) => {
+                        out.skipped.push(format!(
+                            "entity \"{name}\" ({}): dropped prop {}.{key}: not of kind {}",
+                            entity.ty,
+                            entity.ty,
+                            kind_label(&p.kind)
+                        ));
+                        gap_props.push(key);
+                    }
+                    Some(_) => {
+                        props.insert(key, value);
+                    }
+                }
+            }
+            for p in def.iter().flat_map(|d| d.props.iter()) {
+                if p.required
+                    && p.name != "name"
+                    && !props.contains_key(&p.name)
+                    && !gap_props.contains(&p.name)
+                {
+                    gap_props.push(p.name.clone());
+                }
+            }
             props.insert("name".to_owned(), Value::String(name.clone()));
             let node = Node {
                 id: NodeId::new(),
@@ -315,16 +375,29 @@ impl Extractor {
                 labels: LabelSet::empty(),
                 scopes: BTreeSet::new(),
             };
+            // Missing required props never block creation (they become questions below).
             if let Err(issues) = ontology.validate_node(&node) {
-                let reasons: Vec<String> = issues.iter().map(ToString::to_string).collect();
-                out.skipped.push(format!(
-                    "entity \"{name}\" ({}): {}",
-                    entity.ty,
-                    reasons.join("; ")
-                ));
-                continue;
+                let reasons: Vec<String> = issues
+                    .iter()
+                    .filter(|i| !matches!(i, ko_ontology::OntologyIssue::MissingProp { .. }))
+                    .map(ToString::to_string)
+                    .collect();
+                if !reasons.is_empty() {
+                    out.skipped.push(format!(
+                        "entity \"{name}\" ({}): {}",
+                        entity.ty,
+                        reasons.join("; ")
+                    ));
+                    continue;
+                }
             }
             let id = node.id;
+            for prop in gap_props {
+                gaps.push((
+                    id,
+                    format!("What is the {} for {name}?", prop.replace('_', " ")),
+                ));
+            }
             entities.insert(id, Entity { node, is_new: true });
             created.insert(key, id);
             refs.insert(entity.reference, id);
@@ -351,13 +424,6 @@ impl Extractor {
                 claim.predicate.clone()
             } else {
                 claim.statement.clone()
-            };
-            let Some(subject) = refs.get(&claim.subject).copied() else {
-                out.skipped.push(format!(
-                    "claim \"{label}\": subject \"{}\" does not resolve to an entity",
-                    claim.subject
-                ));
-                continue;
             };
             let source_index = usize::try_from(claim.source)
                 .ok()
@@ -389,6 +455,72 @@ impl Extractor {
                 (None, None) => ClaimObject::Value(Value::Null),
             };
             let predicate = norm(&claim.predicate);
+            let subject = match refs.get(&claim.subject).copied() {
+                Some(id) => id,
+                None => {
+                    // The subject could not be created as an entity. A well-formed claim is
+                    // kept, about a Topic named after the entity (or the raw label).
+                    let topic_name = ref_names
+                        .get(&claim.subject)
+                        .filter(|n| !n.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| claim.subject.trim().to_owned());
+                    if predicate.is_empty() || topic_name.is_empty() {
+                        out.skipped.push(format!(
+                            "claim \"{label}\": subject \"{}\" does not resolve to an entity",
+                            claim.subject
+                        ));
+                        continue;
+                    }
+                    let key = (TOPIC_TYPE.to_owned(), norm(&topic_name));
+                    let id = match created.get(&key).copied() {
+                        Some(id) => id,
+                        None => {
+                            let existing = store
+                                .nodes_by_type(ctx, &at, &TypeName::new(TOPIC_TYPE))
+                                .await?
+                                .into_iter()
+                                .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1));
+                            match existing {
+                                Some(n) => {
+                                    let id = n.id;
+                                    entities.entry(id).or_insert(Entity {
+                                        node: n,
+                                        is_new: false,
+                                    });
+                                    created.insert(key, id);
+                                    id
+                                }
+                                None => {
+                                    let mut props = Props::new();
+                                    props.insert(
+                                        "name".to_owned(),
+                                        Value::String(topic_name.clone()),
+                                    );
+                                    let node = Node {
+                                        id: NodeId::new(),
+                                        ty: TypeName::new(TOPIC_TYPE),
+                                        props,
+                                        labels: LabelSet::empty(),
+                                        scopes: BTreeSet::new(),
+                                    };
+                                    let id = node.id;
+                                    entities.insert(id, Entity { node, is_new: true });
+                                    created.insert(key, id);
+                                    out.entities_created.push(id);
+                                    id
+                                }
+                            }
+                        }
+                    };
+                    out.skipped.push(format!(
+                        "claim \"{label}\": subject \"{}\" is not an entity; attached to topic \"{topic_name}\"",
+                        claim.subject
+                    ));
+                    refs.insert(claim.subject.clone(), id);
+                    id
+                }
+            };
             for node in std::iter::once(subject).chain(match &object {
                 ClaimObject::Node(n) => Some(*n),
                 ClaimObject::Value(_) => None,
@@ -547,15 +679,14 @@ impl Extractor {
             .map(|q| norm(&q.value.text))
             .collect();
         let first = &loaded[0];
+        let mut pending: Vec<(String, Option<NodeId>)> = gaps
+            .into_iter()
+            .map(|(id, text)| (text, Some(id)))
+            .collect();
         for q in reply.questions {
             let text = q.text.trim().to_owned();
             if text.is_empty() {
                 out.skipped.push("question: empty text".to_owned());
-                continue;
-            }
-            if !open_texts.insert(norm(&text)) {
-                out.skipped
-                    .push(format!("question \"{text}\": already open"));
                 continue;
             }
             let target = match &q.about {
@@ -570,6 +701,14 @@ impl Extractor {
                     }
                 },
             };
+            pending.push((text, target));
+        }
+        for (text, target) in pending {
+            if !open_texts.insert(norm(&text)) {
+                out.skipped
+                    .push(format!("question \"{text}\": already open"));
+                continue;
+            }
             let id = QuestionId::new();
             tx.put(Record {
                 value: Question {

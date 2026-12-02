@@ -88,3 +88,8 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 - `serve::models_from_env` / `models_from(lookup)` pick the provider (`KO_PROVIDER` anthropic
   or openai; see its doc comment). Keys are never logged.
 - `m3_demo` walks every step of spec 0033 over HTTP with a scripted router (`World::hook`).
+
+- (0034) `/v1/search` and MCP `search` return knowledge types only (`views::knowledge_types`:
+  ontology types, `Topic`, `Claim`, `Document`, `Person`). The `noted` SSE event has
+  `kind` (`preference` or `knowledge`). `dev_bootstrap` capitalises the admin's display name.
+  `evals/run.py` drives these routes; see `evals/README.md`.

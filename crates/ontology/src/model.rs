@@ -8,6 +8,10 @@ use serde_json::Value;
 use crate::diff::OntologyDiff;
 use crate::error::OntologyIssue;
 
+/// Built-in domain type for subjects that no defined type fits. Always valid; carries `name` only.
+pub const TOPIC_TYPE: &str = "Topic";
+/// Built-in text prop every domain entity has, whether or not its type defines it.
+pub const NAME_PROP: &str = "name";
 /// Node type holding a `TypeDef`.
 pub const ONTOLOGY_TYPE: &str = "OntologyType";
 /// Node type holding a `RelationDef`.
@@ -109,9 +113,14 @@ impl Ontology {
         self.types.iter().find(|t| t.name == name)
     }
 
-    /// True for kernel types and defined domain types.
+    /// True for kernel types, the built-in `Topic` and defined domain types.
     pub fn knows_type(&self, name: &str) -> bool {
-        KERNEL_TYPES.contains(&name) || self.type_def(name).is_some()
+        KERNEL_TYPES.contains(&name) || name == TOPIC_TYPE || self.type_def(name).is_some()
+    }
+
+    /// True for the built-in `Topic` and defined domain types (not kernel types).
+    pub fn is_domain_type(&self, name: &str) -> bool {
+        name == TOPIC_TYPE || self.type_def(name).is_some()
     }
 
     /// Sort types and relations by name.
@@ -130,7 +139,7 @@ impl Ontology {
                 issues.push(OntologyIssue::DuplicateType(t.name.clone()));
                 continue;
             }
-            if is_reserved(&t.name) {
+            if is_reserved(&t.name) || t.name == TOPIC_TYPE {
                 issues.push(OntologyIssue::ReservedName(t.name.clone()));
             } else if !valid_type_name(&t.name) {
                 issues.push(OntologyIssue::BadTypeName(t.name.clone()));
@@ -142,6 +151,9 @@ impl Ontology {
                         ty: t.name.clone(),
                         prop: p.name.clone(),
                     });
+                }
+                if p.name == NAME_PROP && p.kind != PropKind::Text {
+                    issues.push(OntologyIssue::NameNotText(t.name.clone()));
                 }
                 if let PropKind::Ref(target) = &p.kind
                     && !self.knows_type(target)
@@ -169,6 +181,11 @@ impl Ontology {
                         relation: r.name.clone(),
                         ty: end.clone(),
                     });
+                } else if KERNEL_TYPES.contains(&end.as_str()) && end != "Person" {
+                    issues.push(OntologyIssue::KernelRelationEnd {
+                        relation: r.name.clone(),
+                        ty: end.clone(),
+                    });
                 }
             }
         }
@@ -186,11 +203,28 @@ impl Ontology {
         if is_reserved(ty) {
             return Ok(());
         }
+        if ty == TOPIC_TYPE {
+            let mut issues = check_name(&node.props, ty).err().unwrap_or_default();
+            for key in node.props.keys().filter(|k| *k != NAME_PROP) {
+                issues.push(OntologyIssue::UnknownProp {
+                    ty: ty.to_owned(),
+                    prop: key.clone(),
+                });
+            }
+            return if issues.is_empty() {
+                Ok(())
+            } else {
+                Err(issues)
+            };
+        }
         let Some(def) = self.type_def(ty) else {
             return Err(vec![OntologyIssue::UnknownType(ty.to_owned())]);
         };
         let mut issues = Vec::new();
         for p in &def.props {
+            if p.name == NAME_PROP {
+                continue;
+            }
             match node.props.get(&p.name) {
                 None | Some(Value::Null) => {
                     if p.required {
@@ -211,8 +245,11 @@ impl Ontology {
                 }
             }
         }
+        if let Err(mut name_issues) = check_name(&node.props, ty) {
+            issues.append(&mut name_issues);
+        }
         for key in node.props.keys() {
-            if !def.props.iter().any(|p| &p.name == key) {
+            if key != NAME_PROP && !def.props.iter().any(|p| &p.name == key) {
                 issues.push(OntologyIssue::UnknownProp {
                     ty: def.name.clone(),
                     prop: key.clone(),
@@ -234,7 +271,7 @@ impl Ontology {
     pub fn describe(&self) -> String {
         let sorted = self.clone().sorted();
         if sorted.types.is_empty() && sorted.relations.is_empty() {
-            return "(empty ontology)".to_owned();
+            return format!("(empty ontology)\n{BUILTIN_NOTE}");
         }
         let mut out = String::new();
         for t in &sorted.types {
@@ -247,7 +284,7 @@ impl Ontology {
                 out.push_str(&format!(" [serves_goals={}]", goals.join(",")));
             }
             out.push('\n');
-            for p in &t.props {
+            for p in t.props.iter().filter(|p| p.name != NAME_PROP) {
                 out.push_str(&format!(
                     "  - {}: {}{} {}\n",
                     p.name,
@@ -257,6 +294,7 @@ impl Ontology {
                 ));
             }
         }
+        out.push_str(BUILTIN_NOTE);
         for r in &sorted.relations {
             out.push_str(&format!(
                 "relation {}: {} -> {} {}\n",
@@ -267,14 +305,34 @@ impl Ontology {
     }
 }
 
+const BUILTIN_NOTE: &str = "Every entity also has a built-in text prop `name` (do not define it). \
+The built-in type Topic (only `name`) is for use only when no defined type fits.\n";
+
+fn check_name(props: &ko_kernel::Props, ty: &str) -> Result<(), Vec<OntologyIssue>> {
+    match props.get(NAME_PROP) {
+        Some(Value::String(_)) | None => Ok(()),
+        Some(_) => Err(vec![OntologyIssue::WrongKind {
+            ty: ty.to_owned(),
+            prop: NAME_PROP.to_owned(),
+            expected: "text".to_owned(),
+        }]),
+    }
+}
+
+/// True when `v` is acceptable for a prop of `kind`.
+pub fn value_matches_kind(kind: &PropKind, v: &Value) -> bool {
+    value_matches(kind, v)
+}
+
 fn value_matches(kind: &PropKind, v: &Value) -> bool {
     match kind {
         PropKind::Text => v.is_string(),
         PropKind::Number => v.is_number(),
         PropKind::Bool => v.is_boolean(),
-        PropKind::Date => v
-            .as_str()
-            .is_some_and(|s| DateTime::parse_from_rfc3339(s).is_ok()),
+        PropKind::Date => v.as_str().is_some_and(|s| {
+            DateTime::parse_from_rfc3339(s).is_ok()
+                || chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+        }),
         PropKind::Enum(values) => v.as_str().is_some_and(|s| values.iter().any(|x| x == s)),
         PropKind::Ref(_) => v.as_str().is_some_and(|s| uuid::Uuid::parse_str(s).is_ok()),
     }

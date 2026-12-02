@@ -366,3 +366,67 @@ async fn mcp_ask_in_a_thread_returns_the_thread() {
         .await;
     assert_eq!(res["isError"], true);
 }
+
+#[tokio::test]
+async fn search_returns_knowledge_only() {
+    let (w, acme, ann, _) = setup().await;
+    // A thread with a turn whose message shares words with the claim, and a queued
+    // question (nothing matches zzquux).
+    let r = w
+        .post("/v1/threads", &ann, json!({ "title": "renews thread" }))
+        .await;
+    let thread = r.json()["id"].as_str().unwrap().to_owned();
+    let r = w
+        .post(
+            &format!("/v1/threads/{thread}/ask"),
+            &ann,
+            json!({ "message": "When does Acme renew? renews" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let r = w
+        .post(
+            "/v1/ask",
+            &ann,
+            json!({ "question": "zzquux renews unknown" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+
+    let r = w
+        .get("/v1/search?q=renews&limit=50", &acme.admin_token)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let nodes = r.json()["nodes"].as_array().unwrap().clone();
+    assert!(
+        nodes.iter().any(|n| n["type"] == "Claim"),
+        "claims are found: {nodes:?}"
+    );
+    let allowed = [
+        "Claim", "Customer", "Topic", "Document", "Person", "Company", "Contract",
+    ];
+    for n in &nodes {
+        let ty = n["type"].as_str().unwrap();
+        assert!(allowed.contains(&ty), "search returned a {ty}: {n}");
+    }
+    // The same through MCP.
+    let out = w
+        .tool(
+            &acme.admin_token,
+            "search",
+            json!({ "query": "renews", "limit": 50 }),
+        )
+        .await;
+    let text = out.to_string();
+    for ty in ["\"Turn\"", "\"Thread\"", "\"Question\"", "\"OntologyType\""] {
+        assert!(!text.contains(ty), "mcp search returned {ty}");
+    }
+    let r = w
+        .get("/v1/search?q=zzquux&limit=50", &acme.admin_token)
+        .await;
+    assert!(
+        r.json()["nodes"].as_array().unwrap().is_empty(),
+        "{}",
+        r.text()
+    );
+}

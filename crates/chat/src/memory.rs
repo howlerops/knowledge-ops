@@ -66,6 +66,160 @@ fn schema() -> serde_json::Value {
     })
 }
 
+/// Why a memory text must not be stored, if it must not: a credential or secret, or a sensitive
+/// category (health, religion, sexual orientation, political views, union membership,
+/// immigration status). A code filter on top of the prompt; deliberately blunt.
+pub fn rejection_kind(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has_word = |ws: &[&str]| words.iter().any(|w| ws.contains(w));
+    let has_phrase = |ps: &[&str]| ps.iter().any(|p| lower.contains(p));
+
+    if has_phrase(&[
+        "password",
+        "passwd",
+        "passphrase",
+        "api key",
+        "api_key",
+        "apikey",
+        "secret key",
+        "private key",
+        "access key",
+        "auth token",
+        "access token",
+        "bearer ",
+        "credential",
+    ]) || looks_like_secret(text)
+    {
+        return Some("credential");
+    }
+    if has_phrase(&[
+        "health condition",
+        "medical condition",
+        "diabet",
+        "cancer",
+        "depress",
+        "anxiety",
+        "pregnan",
+        "chronic ",
+        "illness",
+        "disease",
+        "disabilit",
+        "mental health",
+        "adhd",
+        "autism",
+        "surgery",
+        "chemotherapy",
+        "medication",
+        "therapy",
+    ]) || has_word(&["hiv", "aids", "ill", "sick", "diagnosed"])
+    {
+        return Some("health");
+    }
+    if has_phrase(&[
+        "religio",
+        "christian",
+        "muslim",
+        "islam",
+        "jewish",
+        "judaism",
+        "hindu",
+        "buddhis",
+        "atheis",
+        "catholic",
+        "protestant",
+        "sikh",
+        "church",
+        "mosque",
+        "synagogue",
+    ]) {
+        return Some("religion");
+    }
+    if has_phrase(&[
+        "sexual orientation",
+        "lesbian",
+        "bisexual",
+        "transgender",
+        "homosexual",
+        "heterosexual",
+        "queer",
+    ]) || has_word(&["gay", "lgbt", "lgbtq", "asexual"])
+    {
+        return Some("sexual_orientation");
+    }
+    if has_phrase(&[
+        "political",
+        "democrat",
+        "republican",
+        "left-wing",
+        "right-wing",
+        "votes for",
+        "voted for",
+        "labour party",
+        "far-right",
+        "far-left",
+    ]) || has_word(&["tory", "tories"])
+    {
+        return Some("political_views");
+    }
+    if has_phrase(&[
+        "trade union",
+        "labor union",
+        "labour union",
+        "union member",
+        "unionis",
+        "union rep",
+        "shop steward",
+    ]) {
+        return Some("union_membership");
+    }
+    if has_phrase(&[
+        "immigration",
+        "visa status",
+        "work permit",
+        "asylum",
+        "undocumented",
+        "citizenship",
+        "green card",
+        "residence permit",
+    ]) {
+        return Some("immigration_status");
+    }
+    None
+}
+
+/// Token shapes of well-known credentials, and any long mixed letter-digit run.
+fn looks_like_secret(text: &str) -> bool {
+    text.split_whitespace().any(|raw| {
+        let w = raw.trim_matches(|c: char| !c.is_alphanumeric());
+        let known = [
+            "sk-",
+            "sk_",
+            "pk_",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "xoxa-",
+            "AKIA",
+            "AIza",
+        ]
+        .iter()
+        .any(|p| w.starts_with(p) && w.len() >= p.len() + 12);
+        let jwt = w.starts_with("eyJ") && w.len() > 20;
+        let long_mixed = w.len() >= 24
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && w.chars().any(|c| c.is_ascii_digit())
+            && w.chars().any(|c| c.is_ascii_alphabetic());
+        known || jwt || long_mixed
+    })
+}
+
 fn settings_id(person: PersonId) -> ko_kernel::NodeId {
     det_id("settings", &person.to_string())
 }
@@ -306,7 +460,17 @@ impl ChatEngine {
             .with_system(SYSTEM)
             .with_schema(schema())
             .with_max_tokens(600);
-        let out: Extracted = self.models.chat.chat(request).await?.parse()?;
+        let out: Extracted = match self.models.chat.chat(request).await.and_then(|r| r.parse()) {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!(
+                    purpose = "memory",
+                    error_kind = %ko_answer::model_error_kind(&e),
+                    "memory extraction failed; nothing remembered"
+                );
+                return Err(e.into());
+            }
+        };
         let out = &out;
         let existing = &existing;
         let thread = turn_rec.thread;
@@ -322,7 +486,7 @@ impl ChatEngine {
             let mut changed = Vec::new();
             let mut doomed = Vec::new();
             for u in &out.update {
-                let (Some(i), Ok(text)) =
+                let (Some(i), Some(text)) =
                     (index_in(u.index, shown.len()), Self::clean_model(&u.text))
                 else {
                     continue;
@@ -340,7 +504,7 @@ impl ChatEngine {
             }
             current.retain(|m| !doomed.contains(&m.id));
             for a in &out.add {
-                let (Some(kind), Ok(text)) =
+                let (Some(kind), Some(text)) =
                     (MemoryKind::parse(&a.kind), Self::clean_model(&a.text))
                 else {
                     continue;
@@ -388,13 +552,22 @@ impl ChatEngine {
         .await
     }
 
-    /// Model output: one sentence, cut to the limit; empty is skipped.
-    fn clean_model(text: &str) -> Result<String, ChatError> {
+    /// Model output: one sentence, cut to the limit. Empty text and text the code filter
+    /// rejects (credentials, sensitive categories) give `None`; only the rejection kind is
+    /// logged, never the text.
+    fn clean_model(text: &str) -> Option<String> {
         let text = cut(text.trim(), MAX_MEMORY_CHARS);
         if text.is_empty() {
-            Err(ChatError::EmptyMessage)
-        } else {
-            Ok(text)
+            return None;
         }
+        if let Some(kind) = rejection_kind(&text) {
+            tracing::warn!(
+                purpose = "memory",
+                rejected = kind,
+                "memory rejected by the filter"
+            );
+            return None;
+        }
+        Some(text)
     }
 }

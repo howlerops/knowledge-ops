@@ -75,7 +75,37 @@ pub enum Step {
     /// Terminal: the message stated a fact, correction or preference and asked nothing.
     Noted {
         text: String,
+        /// `Preference` is remembered about the person; `Knowledge` may be offered for capture.
+        kind: NotedKind,
     },
+}
+
+/// What a noted message was about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotedKind {
+    Preference,
+    Knowledge,
+}
+
+impl NotedKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotedKind::Preference => "preference",
+            NotedKind::Knowledge => "knowledge",
+        }
+    }
+}
+
+impl Intent {
+    /// The kind of a noted message with this intent.
+    pub fn noted_kind(self) -> NotedKind {
+        if self == Intent::Preference {
+            NotedKind::Preference
+        } else {
+            NotedKind::Knowledge
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

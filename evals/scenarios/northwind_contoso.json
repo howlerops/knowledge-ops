@@ -1,0 +1,160 @@
+{
+  "name": "northwind_contoso",
+  "description": "The first real-model run (2026-12-02): ontology, extraction of three Contoso claims, a follow-up, a stated preference, a company statement and an unanswerable question.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Contoso contract terms",
+      "replies": [
+        "Contoso has payment terms of net 30. They get a 3 percent rebate once they pass 30,000 dollars a quarter. Their contract renews every January."
+      ]
+    },
+    {
+      "op": "thread",
+      "id": "t1",
+      "title": "Contoso"
+    },
+    {
+      "op": "ask",
+      "id": "a1",
+      "thread": "t1",
+      "message": "What are the payment terms for Contoso?"
+    },
+    {
+      "op": "ask",
+      "id": "a2",
+      "thread": "t1",
+      "message": "and what about their rebate?"
+    },
+    {
+      "op": "ask",
+      "id": "a3",
+      "thread": "t1",
+      "message": "I run renewals for the EMEA accounts, keep answers short."
+    },
+    {
+      "op": "ask",
+      "id": "a4",
+      "thread": "t1",
+      "message": "Contoso's rebate threshold is now 40,000 dollars a quarter."
+    },
+    {
+      "op": "ask",
+      "id": "a5",
+      "thread": "t1",
+      "message": "What is the delivery depot code for Zzyzx Logistics?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim: payment terms net 30",
+      "words": [
+        "Contoso",
+        "net 30"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: 3 percent rebate",
+      "words": [
+        "Contoso",
+        "rebate"
+      ],
+      "any_words": [
+        "3 percent",
+        "3%",
+        "three percent"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: renews every January",
+      "words": [
+        "Contoso",
+        "January"
+      ]
+    },
+    {
+      "type": "entity_exists",
+      "name": "entity: Contoso",
+      "words": [
+        "Contoso"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "a1 answered",
+      "ask": "a1"
+    },
+    {
+      "type": "answer_cites",
+      "name": "a1 cites net 30",
+      "ask": "a1",
+      "words": [
+        "net 30"
+      ]
+    },
+    {
+      "type": "standalone_mentions",
+      "name": "a2 follow-up standalone mentions Contoso",
+      "ask": "a2",
+      "words": [
+        "Contoso"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "a2 cites the rebate",
+      "ask": "a2",
+      "words": [
+        "rebate"
+      ]
+    },
+    {
+      "type": "preference_handled",
+      "name": "a3 preference: noted, remembered, no capture, nothing queued",
+      "ask": "a3",
+      "memory_any_words": [
+        "renewal",
+        "EMEA",
+        "short"
+      ],
+      "question_words": [
+        "renewals",
+        "EMEA",
+        "keep answers short"
+      ]
+    },
+    {
+      "type": "capture_offered",
+      "name": "a4 company statement offers a capture",
+      "ask": "a4",
+      "words": [
+        "40,000"
+      ]
+    },
+    {
+      "type": "unanswered",
+      "name": "a5 unanswerable question is unanswered",
+      "ask": "a5"
+    },
+    {
+      "type": "question_exists",
+      "name": "a5 queued for an interview",
+      "words": [
+        "Zzyzx"
+      ]
+    },
+    {
+      "type": "search_knowledge_only",
+      "name": "search returns knowledge only",
+      "query": "Contoso"
+    }
+  ]
+}

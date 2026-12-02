@@ -399,7 +399,7 @@ async fn search(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
         .view(&auth.ctx_as(actor), &Ref::main())
         .await
         .map_err(api)?;
-    let nodes = views::search(&view, &query, limit.unwrap_or(10).clamp(1, 200))
+    let nodes = views::search(&auth.rt, &view, &query, limit.unwrap_or(10).clamp(1, 200))
         .await
         .map_err(api)?;
     let summary = format!(

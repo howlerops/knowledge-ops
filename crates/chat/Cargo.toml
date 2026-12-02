@@ -22,6 +22,7 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true, features = ["v5"] }
+tracing = { workspace = true }
 
 [dev-dependencies]
 ko-conflict = { workspace = true }

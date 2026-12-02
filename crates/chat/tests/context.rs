@@ -426,3 +426,120 @@ async fn failed_answer_stores_no_turn() {
     let ok = w.ask(mia, t.id, "When does Acme renews?").await;
     assert_eq!(ok.turn.index, 0);
 }
+
+// ---- spec 0034, change 12: a turn's labels come from what it cites, not from the pack's
+// clearance profile ---------------------------------------------------------------------------
+
+async fn put_pack(w: &W, citations: &[ClaimId], profile: &[&str]) -> PackId {
+    let pack = Pack {
+        id: PackId::new(),
+        scope: w.boot.tenant_scope,
+        target: PackTarget::Tenant,
+        label_set: labels(profile),
+        summary: "Acme renews every January [1].".into(),
+        citations: citations.to_vec(),
+        open_conflicts: Vec::new(),
+        built_at: ts(0),
+        built_from: CommitId::new("test"),
+    };
+    let id = pack.id;
+    let mut tx = w
+        .graph
+        .tx(&w.sys(), &ko_kernel::BranchName::main())
+        .await
+        .unwrap();
+    tx.put(
+        Record::new(pack)
+            .with_labels(labels(profile))
+            .with_scope(w.boot.tenant_scope),
+    )
+    .unwrap();
+    tx.commit_at(Cause::Human, "pack", Vec::new(), ts(0))
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn answer_citing_only_public_claims_via_a_confidential_pack_is_readable_by_a_member() {
+    let w = W::new().await;
+    let acme = w.entity("Customer", "Acme").await;
+    let public = w
+        .claim(
+            acme,
+            "renewal",
+            "January",
+            "Acme renews every January",
+            &[],
+            &[],
+        )
+        .await;
+    let pack = put_pack(&w, &[public], &["confidential"]).await;
+    let owner = w.admin;
+    let mia = w.person("Mia", &[ROLE_MEMBER]).await;
+    {
+        let mut s = w.script();
+        s.cite = "renews".into();
+    }
+    let t = w
+        .engine
+        .create_thread(&w.admin_ctx(), None, ts(1))
+        .await
+        .unwrap();
+    w.engine
+        .share(&w.admin_ctx(), t.id, mia, ThreadRole::Viewer, ts(2))
+        .await
+        .unwrap();
+    let asked = w.ask(owner, t.id, "When does Acme renew? renews").await;
+    let Outcome::Answered(a) = &asked.turn.outcome else {
+        panic!("expected an answer: {:?}", asked.turn.outcome);
+    };
+    assert_eq!(a.packs_used, vec![pack], "the confidential pack was used");
+    assert_eq!(cited(&asked), vec!["Acme renews every January"]);
+    // Read by an uncleared viewer of the shared thread.
+    let mv = w.engine.thread(&w.ctx(mia), t.id).await.unwrap();
+    assert!(matches!(&mv.turns[0], TurnView::Visible(_)), "over-hidden");
+    assert!(w.sees(mia, asked.turn.id.into()).await);
+}
+
+#[tokio::test]
+async fn pack_summarising_a_confidential_claim_still_hides_the_turn() {
+    let w = W::new().await;
+    let acme = w.entity("Customer", "Acme").await;
+    let public = w
+        .claim(
+            acme,
+            "renewal",
+            "January",
+            "Acme renews every January",
+            &[],
+            &[],
+        )
+        .await;
+    let secret = w
+        .claim(
+            acme,
+            "discount",
+            "40",
+            "Acme gets SECRETDISCOUNT",
+            &["confidential"],
+            &[],
+        )
+        .await;
+    put_pack(&w, &[public, secret], &["confidential"]).await;
+    let mia = w.person("Mia", &[ROLE_MEMBER]).await;
+    w.script().cite = "renews".into();
+    let t = w
+        .engine
+        .create_thread(&w.admin_ctx(), None, ts(1))
+        .await
+        .unwrap();
+    w.engine
+        .share(&w.admin_ctx(), t.id, mia, ThreadRole::Viewer, ts(2))
+        .await
+        .unwrap();
+    let asked = w.ask(w.admin, t.id, "When does Acme renew? renews").await;
+    assert_eq!(cited(&asked), vec!["Acme renews every January"]);
+    // The pack summary the composer saw covered a confidential claim: stay hidden.
+    assert!(!w.sees(mia, asked.turn.id.into()).await);
+}

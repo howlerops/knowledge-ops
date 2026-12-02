@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ko_answer::{AskContext, CollectSteps, Intent, Outcome, PriorTurn, Step, StepSink};
 use ko_graph::View;
-use ko_kernel::{Actor, Cause, Claim, KernelType, NodeId, PersonId, Record, TenantCtx};
+use ko_kernel::{Actor, Cause, Claim, KernelType, NodeId, Pack, PersonId, Record, TenantCtx};
 use ko_models::{ChatRequest, Purpose, cosine};
 use serde_json::json;
 
@@ -29,6 +29,17 @@ impl StepSink for Tee<'_> {
     async fn emit(&self, step: Step) {
         self.seen.emit(step.clone()).await;
         self.inner.emit(step).await;
+    }
+}
+
+/// A short, content-free description of a failure, for logs.
+pub(crate) fn chat_error_kind(e: &ChatError) -> String {
+    match e {
+        ChatError::Model(m) | ChatError::Answer(ko_answer::AnswerError::Model(m)) => {
+            ko_answer::model_error_kind(m)
+        }
+        ChatError::Graph(_) | ChatError::Store(_) => "store".to_owned(),
+        _ => "other".to_owned(),
     }
 }
 
@@ -97,7 +108,13 @@ impl ChatEngine {
         })
         .await?;
         // Best effort: a summary failure never fails the question.
-        let _ = self.summarise(ctx, thread, now).await;
+        if let Err(e) = self.summarise(ctx, thread, now).await {
+            tracing::warn!(
+                purpose = "summary",
+                error_kind = %chat_error_kind(&e),
+                "summary failed; the turn is kept without one"
+            );
+        }
         Ok(Asked { turn, capture })
     }
 
@@ -228,14 +245,27 @@ impl ChatEngine {
         let scope = Self::thread_scope(&view, &rec)?;
         let index = self.turns_of(&view, thread).await?.len();
 
-        // Everything this turn shows or was shaped by.
+        // What this turn's labels derive from (spec 0034, change 12): the history turns and
+        // summary used as context, the claims it cited, the conflicts it reported, and the
+        // claims and conflicts actually present in the pack summaries the composer was given.
+        // A pack's own labels are the clearance profile it was built for, not its content, so
+        // they are not used. When in doubt the turn stays hidden: these only ever add labels.
         let mut basis: Vec<NodeId> = sources.to_vec();
-        basis.extend(asked.focus.iter().copied());
+        // Nodes that only contribute restrictive scopes (private / people scopes), never labels:
+        // the packs loaded and the focus entities, which are stored as ids only.
+        let mut scope_only: Vec<NodeId> = asked.focus.clone();
         let mut subjects: Vec<NodeId> = Vec::new();
         if let Outcome::Answered(a) = &asked.outcome {
             basis.extend(a.citations.iter().map(|c| NodeId::from(c.claim)));
             basis.extend(a.open_conflicts.iter().map(|c| NodeId::from(*c)));
-            basis.extend(a.packs_used.iter().map(|p| NodeId::from(*p)));
+            for p in &a.packs_used {
+                let pid = NodeId::from(*p);
+                scope_only.push(pid);
+                if let Some(pack) = view.record::<Pack>(pid).await? {
+                    basis.extend(pack.value.citations.iter().map(|c| NodeId::from(*c)));
+                    basis.extend(pack.value.open_conflicts.iter().map(|c| NodeId::from(*c)));
+                }
+            }
             for c in &a.citations {
                 if let Some(claim) = view.record::<Claim>(NodeId::from(c.claim)).await?
                     && !subjects.contains(&claim.value.subject)
@@ -245,6 +275,8 @@ impl ChatEngine {
             }
         }
         let (labels, mut scopes) = self.restrictions(&view, &basis).await?;
+        let (_, extra_scopes) = self.restrictions(&view, &scope_only).await?;
+        scopes.extend(extra_scopes);
         scopes.insert(scope);
 
         let mut focus = asked.focus.clone();

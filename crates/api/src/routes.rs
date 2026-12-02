@@ -311,7 +311,7 @@ pub(crate) fn step_parts(step: &Step) -> (&'static str, Value) {
         Step::Unanswered { text, question } => {
             ("unanswered", json!({ "text": text, "question": question }))
         }
-        Step::Noted { text } => ("noted", json!({ "text": text })),
+        Step::Noted { text, kind } => ("noted", json!({ "text": text, "kind": kind.as_str() })),
     }
 }
 
@@ -395,7 +395,7 @@ pub async fn search(auth: Authed, ApiQuery(p): ApiQuery<SearchParams>) -> ApiRes
     non_empty(&p.q, "q")?;
     let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
-    let nodes = views::search(&view, &p.q, limit).await?;
+    let nodes = views::search(&auth.rt, &view, &p.q, limit).await?;
     Ok(Json(json!({ "nodes": nodes })))
 }
 
@@ -698,4 +698,26 @@ pub async fn ledger(auth: Authed, ApiQuery(p): ApiQuery<LedgerParams>) -> ApiRes
         })
         .collect();
     Ok(Json(json!({ "commits": commits })))
+}
+
+#[cfg(test)]
+mod tests {
+    use ko_answer::{NotedKind, Step};
+
+    use super::step_parts;
+
+    #[test]
+    fn noted_event_carries_its_kind() {
+        let (name, data) = step_parts(&Step::Noted {
+            text: "ok".into(),
+            kind: NotedKind::Preference,
+        });
+        assert_eq!(name, "noted");
+        assert_eq!(data["kind"], "preference");
+        let (_, data) = step_parts(&Step::Noted {
+            text: "ok".into(),
+            kind: NotedKind::Knowledge,
+        });
+        assert_eq!(data["kind"], "knowledge");
+    }
 }

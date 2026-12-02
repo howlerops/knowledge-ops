@@ -45,3 +45,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
+
+# Test binaries dominate build size (about thirty of them link the whole engine).
+# No debug info keeps the build directory several times smaller on agent hosts.
+[profile.dev]
+debug = 0

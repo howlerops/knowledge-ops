@@ -110,7 +110,8 @@ fn system_prompt() -> String {
          - A type name must not equal a kernel type ({kernel}), OntologyType or OntologyRelation.\n\
          - Relation names are snake_case, match ^[a-z][a-z0-9_]{{0,63}}$, are unique and must not equal a kernel edge ({edges}).\n\
          - Prop names are unique within a type. A prop kind is \"text\", \"number\", \"bool\", \"date\" (RFC 3339), {{\"enum\": [values]}} or {{\"ref\": \"TypeName\"}}.\n\
-         - Ref props and relation ends (from, to) must name a kernel type or a type you define.\n\
+         - Every entity automatically has a text prop `name`: never define a prop called `name`. The built-in type Topic exists; do not define it.\n\
+         - Ref props must name a kernel type or a type you define. Relation ends (from, to) must be types you define or Person; never another kernel type such as Source or Document.\n\
          - serves_goals lists ids of the given goals that the type exists to serve.\n\
          - Only define what the goals need; prefer few, well-described types.\n\
          Reply with JSON: {{\"types\": [...], \"relations\": [...], \"rationale\": string}}.",

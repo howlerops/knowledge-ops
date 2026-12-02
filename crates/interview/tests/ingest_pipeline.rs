@@ -569,17 +569,20 @@ async fn ingest_extract_skips_unknown_types_and_bad_refs_with_reasons() {
         .extract(&w.sys(), &main_branch(), &[src], Cause::Human, ts())
         .await
         .unwrap();
-    assert_eq!(out.entities_created.len(), 1);
-    assert_eq!(out.claims.len(), 1);
+    // Spec 0034: Acme, MSA (required prop missing) and Wonky (bad prop dropped) are created;
+    // well-formed claims about unresolvable subjects attach to Topics ("nobody", "Voyager").
+    assert_eq!(out.entities_created.len(), 5);
+    assert_eq!(out.claims.len(), 3);
     let skipped = out.skipped.join("\n");
     for needle in [
         "Spaceship",
         "Claim",
-        "MSA",
         "Zed",
         "Wonky",
         "Bad subject.",
         "Skipped entity subject.",
+        "topic \"nobody\"",
+        "topic \"Voyager\"",
         "Source zero.",
         "Source too high.",
         "Source negative.",
@@ -590,25 +593,38 @@ async fn ingest_extract_skips_unknown_types_and_bad_refs_with_reasons() {
             "no reason mentioning {needle}: {skipped}"
         );
     }
-    // Invalid node reasons name the problem.
-    assert!(
-        out.skipped
-            .iter()
-            .any(|s| s.contains("MSA") && s.contains("value"))
-    );
+    // A dropped prop is reported by name; a missing required prop is a question, not a skip.
     assert!(
         out.skipped
             .iter()
             .any(|s| s.contains("Wonky") && s.contains("bogus"))
     );
-    assert_eq!(w.nodes_of("Company").await.len(), 1);
+    assert!(!out.skipped.iter().any(|s| s.contains("MSA")));
+    assert_eq!(w.nodes_of("Company").await.len(), 2);
     assert!(w.nodes_of("Spaceship").await.is_empty());
-    assert!(w.nodes_of("Contract").await.is_empty());
-    // The valid claim and the question (target dropped) are still written.
-    assert_eq!(w.claims().await.len(), 1);
-    assert_eq!(out.questions.len(), 1);
-    let q = w.claim_question(out.questions[0]).await;
-    assert_eq!(q.value.target, None);
+    assert_eq!(w.nodes_of("Contract").await.len(), 1);
+    assert_eq!(w.nodes_of("Topic").await.len(), 2);
+    // The valid claims are still written, plus gap questions and the model's (target dropped).
+    assert_eq!(w.claims().await.len(), 3);
+    assert_eq!(out.questions.len(), 3);
+    let mut texts = Vec::new();
+    for id in &out.questions {
+        let q = w.claim_question(*id).await;
+        texts.push(q.value.text.clone());
+        if q.value.text == "Q with bad target?" {
+            assert_eq!(q.value.target, None);
+        } else {
+            assert!(q.value.target.is_some());
+        }
+    }
+    assert!(
+        texts.contains(&"What is the value for MSA?".to_owned()),
+        "{texts:?}"
+    );
+    assert!(
+        texts.contains(&"What is the bogus for Wonky?".to_owned()),
+        "{texts:?}"
+    );
 }
 
 #[tokio::test]
@@ -1241,4 +1257,161 @@ impl World {
             .await
             .unwrap();
     }
+}
+
+// ---- spec 0034: tolerant extraction ---------------------------------------------------------
+
+fn customer_type() -> TypeDef {
+    type_def(
+        "Customer",
+        vec![
+            prop("contract_renewal_date", PropKind::Date, true),
+            prop("segment", PropKind::Text, false),
+        ],
+    )
+}
+
+/// The exact shape the real model returned on 2026-12-02: one entity with a bad date prop and
+/// an unknown prop, three claims about it.
+fn real_model_reply() -> Value {
+    json!({
+        "entities": [
+            { "ref": "c1", "type": "Customer", "name": "Contoso",
+              "props": { "contract_renewal_date": "every January", "name": "Contoso" } }
+        ],
+        "claims": [
+            { "subject": "c1", "predicate": "payment_terms", "object_ref": null,
+              "object_value": "net 30", "statement": "Contoso has payment terms of net 30.",
+              "kind": "fact", "source": 1 },
+            { "subject": "c1", "predicate": "rebate", "object_ref": null,
+              "object_value": "3 percent over 30,000 dollars a quarter",
+              "statement": "Contoso gets a 3 percent rebate once they pass 30,000 dollars a quarter.",
+              "kind": "fact", "source": 1 },
+            { "subject": "c1", "predicate": "renews", "object_ref": null,
+              "object_value": "every January", "statement": "Contoso's contract renews every January.",
+              "kind": "fact", "source": 1 }
+        ],
+        "questions": []
+    })
+}
+
+#[tokio::test]
+async fn ingest_real_model_reply_with_bad_date_still_creates_three_claims() {
+    let w = world().await;
+    w.set_ontology(vec![customer_type()]).await;
+    let src = w.source("Contoso ...", "en", Some(w.bob), &[], &[]).await;
+    w.script(real_model_reply());
+    let out = w
+        .extractor()
+        .extract(&w.sys(), &main_branch(), &[src], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(out.claims.len(), 3, "{:?}", out.skipped);
+    assert_eq!(out.entities_created.len(), 1);
+    let customers = w.nodes_of("Customer").await;
+    assert_eq!(customers.len(), 1);
+    assert_eq!(customers[0].props.get("name"), Some(&json!("Contoso")));
+    assert!(!customers[0].props.contains_key("contract_renewal_date"));
+    assert!(
+        out.skipped
+            .iter()
+            .any(|s| s.contains("contract_renewal_date") && s.contains("date"))
+    );
+    // The dropped value becomes a question about the entity (once).
+    let qs = w.questions().await;
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].value.text,
+        "What is the contract renewal date for Contoso?"
+    );
+    assert_eq!(qs[0].value.target, Some(customers[0].id));
+}
+
+#[tokio::test]
+async fn ingest_tolerates_unknown_prop_and_valid_date_forms_are_kept() {
+    let w = world().await;
+    w.set_ontology(vec![customer_type()]).await;
+    let src = w.source("t", "en", Some(w.bob), &[], &[]).await;
+    w.script(json!({
+        "entities": [
+            { "ref": "a", "type": "Customer", "name": "A",
+              "props": { "contract_renewal_date": "2027-01-15", "colour": "red" } },
+            { "ref": "b", "type": "Customer", "name": "B",
+              "props": { "contract_renewal_date": "2027-01-15T00:00:00Z" } }
+        ],
+        "claims": [], "questions": []
+    }));
+    let out = w
+        .extractor()
+        .extract(&w.sys(), &main_branch(), &[src], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(out.entities_created.len(), 2);
+    let nodes = w.nodes_of("Customer").await;
+    for n in &nodes {
+        assert!(n.props.contains_key("contract_renewal_date"), "{n:?}");
+        assert!(!n.props.contains_key("colour"));
+    }
+    assert!(out.skipped.iter().any(|s| s.contains("colour")));
+    let texts: Vec<String> = w
+        .questions()
+        .await
+        .into_iter()
+        .map(|q| q.value.text)
+        .collect();
+    assert_eq!(texts, vec!["What is the colour for A?".to_owned()]);
+}
+
+#[tokio::test]
+async fn ingest_missing_required_prop_creates_entity_and_gap_question_deduplicated() {
+    let w = world().await;
+    w.set_ontology(vec![customer_type()]).await;
+    let src = w.source("t", "en", Some(w.bob), &[], &[]).await;
+    let reply = json!({
+        "entities": [ { "ref": "a", "type": "Customer", "name": "Fabrikam", "props": {} } ],
+        "claims": [], "questions": [
+            { "text": "what is the contract renewal date for fabrikam?", "about": "a" }
+        ]
+    });
+    w.script(reply);
+    let out = w
+        .extractor()
+        .extract(&w.sys(), &main_branch(), &[src], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(out.entities_created.len(), 1);
+    // The model's own near-identical question is deduplicated against the gap question.
+    assert_eq!(out.questions.len(), 1);
+    assert!(out.skipped.iter().any(|s| s.contains("already open")));
+}
+
+#[tokio::test]
+async fn ingest_unresolved_subject_becomes_topic_named_after_entity_and_is_reused() {
+    let w = world().await;
+    let src = w.source("t", "en", Some(w.bob), &[], &[]).await;
+    w.script(json!({
+        "entities": [ { "ref": "s", "type": "Spaceship", "name": "Voyager", "props": {} } ],
+        "claims": [
+            { "subject": "s", "predicate": "crew", "object_ref": null, "object_value": 4,
+              "statement": "Voyager has a crew of four.", "kind": "fact", "source": 1 },
+            { "subject": "Voyager", "predicate": "range", "object_ref": null, "object_value": 9,
+              "statement": "Voyager has a range of nine.", "kind": "fact", "source": 1 },
+            { "subject": "ghost", "predicate": "", "object_ref": null, "object_value": 1,
+              "statement": "Malformed.", "kind": "fact", "source": 1 },
+            { "subject": "nobody", "predicate": "p", "object_ref": null, "object_value": 1,
+              "statement": "Bad source.", "kind": "fact", "source": 9 }
+        ],
+        "questions": []
+    }));
+    let out = w
+        .extractor()
+        .extract(&w.sys(), &main_branch(), &[src], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(out.claims.len(), 2, "{:?}", out.skipped);
+    let topics = w.nodes_of("Topic").await;
+    assert_eq!(topics.len(), 1, "same-named topic is reused");
+    assert_eq!(topics[0].props.get("name"), Some(&json!("Voyager")));
+    let skipped = out.skipped.join("\n");
+    assert!(skipped.contains("Malformed.") && skipped.contains("Bad source."));
 }

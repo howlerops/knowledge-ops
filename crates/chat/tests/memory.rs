@@ -346,3 +346,53 @@ async fn memory_crud_and_cap() {
         Err(ChatError::NotAPerson)
     ));
 }
+
+// ---- spec 0034: code filter on memory extraction output ---------------------------------------
+
+#[test]
+fn memory_filter_rejects_credentials_and_sensitive_categories() {
+    use ko_chat::memory_rejection_kind as kind;
+    for (text, expected) in [
+        ("Their password is hunter2.", "credential"),
+        ("The API key is sk-abcdefghijklmnop1234.", "credential"),
+        ("Uses token ghp_abcdefghijklmnopqrstuv.", "credential"),
+        ("Has type 2 diabetes.", "health"),
+        ("Is a practising Muslim.", "religion"),
+        ("Is gay.", "sexual_orientation"),
+        ("Votes for the Republican party.", "political_views"),
+        ("Is a trade union member.", "union_membership"),
+        ("Needs a work permit renewal.", "immigration_status"),
+    ] {
+        assert_eq!(kind(text), Some(expected), "{text}");
+    }
+    for ok in [
+        "Runs renewals for the EMEA accounts.",
+        "Prefers short answers.",
+        "Works on the history of the Acme account and inventory planning.",
+    ] {
+        assert_eq!(kind(ok), None, "{ok}");
+    }
+}
+
+#[tokio::test]
+async fn remember_drops_sensitive_memories_but_keeps_the_rest() {
+    let w = W::new().await;
+    let mia = w.person("Mia", &[ROLE_MEMBER]).await;
+    let t = w.thread(mia).await;
+    w.script().memory = Some(json!({
+        "add": [
+            { "kind": "about_me", "text": "Has a chronic illness." },
+            { "kind": "preference", "text": "Prefers short answers." },
+            { "kind": "about_me", "text": "Her password is swordfish." }
+        ],
+        "update": [], "remove": []
+    }));
+    let asked = w.ask(mia, t.id, "I prefer short answers").await;
+    let made = w
+        .engine
+        .remember(&w.sys(), asked.turn.id, ts(5))
+        .await
+        .unwrap();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].text, "Prefers short answers.");
+}

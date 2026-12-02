@@ -1,6 +1,6 @@
 //! The router: acknowledgement and plan, with a never-fail fallback.
 
-use ko_models::{ChatModel, ChatRequest, Purpose};
+use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -50,7 +50,15 @@ question, leave it empty. Classify the message in `intent` as one of question, s
 correction, preference or other. Copy a stated fact, correction or preference verbatim from the \
 message into `noted` (null when there is none). A message can be both a statement and a \
 question: then give the statement intent, fill `noted` and still write `standalone_question`. \
-The history, summary and memories are context for understanding the message only.";
+The history, summary and memories are context for understanding the message only.\n\
+Intent rules. `preference`: the message tells you about the person themselves or how they want \
+answers (their role, what they work on, tone, length, language, format). A preference is never a \
+question: leave `standalone_question` empty, and never treat it as company knowledge. \
+`statement` or `correction`: the message states or corrects a fact about the company, its \
+customers, products or processes. `question`: the message asks something. `other`: greetings, \
+thanks, anything else. `standalone_question` must be empty when the message asks nothing. When a \
+message both states something and asks something, give the statement intent, put the statement in \
+`noted` and write the question in `standalone_question`.";
 
 pub(crate) fn schema() -> serde_json::Value {
     json!({
@@ -73,6 +81,39 @@ pub(crate) fn schema() -> serde_json::Value {
             "standalone_question", "intent", "noted"
         ]
     })
+}
+
+/// A short, content-free description of a model failure, for logs: the error kind (and the HTTP
+/// status when there is one), never the provider's message or any prompt text.
+pub fn model_error_kind(e: &ModelError) -> String {
+    match e {
+        ModelError::Http(_) => "http".to_owned(),
+        ModelError::Status { status, .. } => format!("status_{status}"),
+        ModelError::InvalidResponse(_) => "invalid_response".to_owned(),
+        ModelError::SchemaViolation(_) => "schema_violation".to_owned(),
+        ModelError::NoFixture(_) => "no_fixture".to_owned(),
+        ModelError::NotPermitted(_) => "not_permitted".to_owned(),
+        ModelError::Scripted(_) => "scripted".to_owned(),
+    }
+}
+
+/// Words that open a question in English (checked on the standalone question).
+const INTERROGATIVES: &[&str] = &[
+    "what", "when", "where", "who", "whom", "whose", "which", "why", "how", "is", "are", "was",
+    "were", "do", "does", "did", "can", "could", "will", "would", "should", "shall", "has", "have",
+    "had",
+];
+
+/// True when the message asks something: a `?` in it, or a standalone question that opens with
+/// an interrogative word.
+pub(crate) fn asks_something(message: &str, standalone: &str) -> bool {
+    if message.contains('?') || message.contains('\u{ff1f}') {
+        return true;
+    }
+    standalone
+        .split(|c: char| !c.is_alphabetic())
+        .find(|w| !w.is_empty())
+        .is_some_and(|w| INTERROGATIVES.contains(&w.to_lowercase().as_str()))
 }
 
 pub(crate) fn default_ack(first_name: &str) -> String {
@@ -139,13 +180,25 @@ pub(crate) async fn route(
     let request = ChatRequest::new(Purpose::Router, user)
         .with_system(SYSTEM)
         .with_schema(schema())
-        .with_max_tokens(512);
+        .with_max_tokens(1024);
     let out: RouterOut = match chat.chat(request).await.and_then(|r| r.parse()) {
         Ok(o) => o,
-        Err(_) => return fallback(first_name, question),
+        Err(e) => {
+            tracing::warn!(
+                purpose = "router",
+                error_kind = %model_error_kind(&e),
+                "model call failed; using the default route"
+            );
+            return fallback(first_name, question);
+        }
     };
     let ack = out.ack.trim();
     if ack.is_empty() {
+        tracing::warn!(
+            purpose = "router",
+            error_kind = "empty_ack",
+            "model reply unusable; using the default route"
+        );
         return fallback(first_name, question);
     }
     let clarify = out
@@ -168,7 +221,11 @@ pub(crate) async fn route(
         .as_deref()
         .map(str::trim)
         .unwrap_or_default();
-    let standalone = if standalone.is_empty() && !intent.is_noting() {
+    // Code guard: a noting message with no question in it is noted only, even when the model
+    // filled `standalone_question`.
+    let standalone = if intent.is_noting() && !asks_something(question, standalone) {
+        String::new()
+    } else if standalone.is_empty() && !intent.is_noting() {
         question.to_owned()
     } else {
         standalone.to_owned()

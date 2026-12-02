@@ -473,3 +473,39 @@ async fn rate_replaces_previous() {
         assert!(!w.sees(out, n.id).await);
     }
 }
+
+#[tokio::test]
+async fn preference_message_is_noted_with_no_capture_offer_and_nothing_queued() {
+    let w = W::new().await;
+    // What the real model did: classified a preference but also filled `standalone_question`.
+    w.script().router = Box::new(|m| {
+        router_reply(
+            "I could not find how I run renewals",
+            "preference",
+            json!(m),
+            &["renewals"],
+        )
+    });
+    let mia = w.person("Mia", &[ROLE_MEMBER]).await;
+    let t = w.thread(mia).await;
+    let msg = "I run renewals for EMEA, keep answers short.";
+    let asked = w.ask(mia, t.id, msg).await;
+    assert_eq!(asked.turn.intent, Intent::Preference);
+    assert!(matches!(asked.turn.outcome, Outcome::Noted { .. }));
+    assert!(asked.capture.is_none());
+    assert!(w.nodes("Question").await.is_empty());
+    assert!(w.nodes("CaptureProposal").await.is_empty());
+}
+
+#[tokio::test]
+async fn company_statement_offers_the_isolated_fact_not_the_whole_message() {
+    let w = W::new().await;
+    w.script().router =
+        Box::new(|_| router_reply("", "statement", json!("Contoso pays net 30"), &["Contoso"]));
+    let mia = w.person("Mia", &[ROLE_MEMBER]).await;
+    let t = w.thread(mia).await;
+    let asked = w
+        .ask(mia, t.id, "Just so you know, Contoso pays net 30, cheers")
+        .await;
+    assert_eq!(asked.capture.unwrap().text, "Contoso pays net 30");
+}

@@ -89,7 +89,10 @@ async fn finish(
             text: text.clone(),
             question: *question,
         },
-        Outcome::Noted { text } => Step::Noted { text: text.clone() },
+        Outcome::Noted { text } => Step::Noted {
+            text: text.clone(),
+            kind: meta.intent.noted_kind(),
+        },
     };
     sink.emit(step).await;
     Ok(Asked {

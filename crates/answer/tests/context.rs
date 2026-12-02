@@ -255,7 +255,13 @@ async fn statement_only_message_is_noted_without_retrieval() {
     assert!(!text.is_empty());
     assert_eq!(steps.len(), 2);
     assert!(matches!(steps[0], Step::Ack { .. }));
-    assert_eq!(steps[1], Step::Noted { text: text.clone() });
+    assert_eq!(
+        steps[1],
+        Step::Noted {
+            text: text.clone(),
+            kind: ko_answer::NotedKind::Knowledge
+        }
+    );
     assert!(t.requests_for(Purpose::Answer).is_empty());
     assert_eq!(t.chat.requests().len(), 1);
     assert!(t.questions().await.is_empty());
@@ -378,4 +384,64 @@ async fn conversation_nodes_are_never_seeds_or_focus() {
     let asked = out.unwrap();
     assert!(asked.focus.contains(&acme));
     assert!(!asked.focus.contains(&turn_id));
+}
+
+// ---- spec 0034: classifying what people say --------------------------------------------------
+
+#[tokio::test]
+async fn preference_is_noted_never_queued_even_if_the_model_fills_a_standalone_question() {
+    // What the real model did on 2026-12-02: a preference with a rewritten "question".
+    let msg = "I run renewals for the EMEA accounts, keep answers short.";
+    let (t, _acme, grace) = tenant_with(
+        router(
+            "I could not find anything about how I run renewals",
+            "preference",
+            json!("I run renewals for the EMEA accounts, keep answers short."),
+            &["renewals"],
+        ),
+        answer_reply(&[1], 0.9),
+    )
+    .await;
+    let (out, steps) = t
+        .ask_with(&t.ctx(grace), msg, &ctx_with(vec![], vec![]))
+        .await;
+    let asked = out.unwrap();
+    assert_eq!(asked.intent, Intent::Preference);
+    assert!(
+        matches!(asked.outcome, Outcome::Noted { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    assert!(matches!(
+        steps.last(),
+        Some(Step::Noted {
+            kind: ko_answer::NotedKind::Preference,
+            ..
+        })
+    ));
+    assert!(t.requests_for(Purpose::Answer).is_empty());
+    assert!(t.questions().await.is_empty());
+}
+
+#[tokio::test]
+async fn noting_message_with_interrogative_standalone_is_answered() {
+    // A `?`-free message whose standalone question opens with an interrogative word is a question.
+    let (t, _acme, grace) = tenant_with(
+        router(
+            "What is the Acme rebate",
+            "statement",
+            json!("Acme moved to net 45"),
+            &["Acme"],
+        ),
+        answer_reply(&[1], 0.9),
+    )
+    .await;
+    let (out, _) = t
+        .ask_with(
+            &t.ctx(grace),
+            "Acme moved to net 45 tell me the rebate",
+            &ctx_with(vec![], vec![]),
+        )
+        .await;
+    assert!(matches!(out.unwrap().outcome, Outcome::Answered(_)));
 }

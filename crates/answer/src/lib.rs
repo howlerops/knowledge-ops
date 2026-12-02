@@ -11,8 +11,9 @@ mod types;
 mod walk;
 
 pub use engine::AnswerEngine;
+pub use router::model_error_kind;
 pub use sink::{CollectSteps, NoSteps, StepSink};
 pub use types::{
-    AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, Outcome, PriorTurn,
-    Step, ToolName,
+    AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, NotedKind, Outcome,
+    PriorTurn, Step, ToolName,
 };

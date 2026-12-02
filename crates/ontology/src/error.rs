@@ -23,6 +23,12 @@ pub enum OntologyIssue {
     },
     #[error("relation {relation} refers to unknown type {ty}")]
     UnknownRelationEnd { relation: String, ty: String },
+    #[error("type {0} defines a prop `name` that is not text; `name` is built in")]
+    NameNotText(String),
+    #[error(
+        "relation {relation} connects kernel type {ty}; relations must join domain types or Person"
+    )]
+    KernelRelationEnd { relation: String, ty: String },
     #[error("duplicate relation name {0}")]
     DuplicateRelation(String),
     #[error("unknown type {0}")]

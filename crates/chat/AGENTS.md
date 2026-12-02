@@ -39,3 +39,10 @@ same layer as `skills` and `connectors`.
 - `TopicStats` nodes are `internal`, id derived from the subject, hold subject and count only.
 - Tests script `MockChat` by purpose and scan `MockChat::requests()` for leaks; the system's own
   summarisation request legitimately covers the whole thread.
+
+- (0034) Turn labels (`ask.rs::store_turn`): the union of the labels of the history turns and
+  summary used as context, the cited claims, the reported conflicts, and the claims and
+  conflicts present in the pack summaries loaded (`Pack.citations`, `Pack.open_conflicts`). A
+  pack's own labels are a clearance profile, not content, so they are not used; packs and focus
+  entities contribute restrictive scopes only. Memory extraction output passes `rejection_kind`
+  (credentials, sensitive categories) before it is stored; only the kind is logged.

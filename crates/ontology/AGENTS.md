@@ -24,3 +24,9 @@ implements it.
 - `PropKind` serialises snake_case (`"text"`, `{"enum": [...]}`, `{"ref": "T"}`); PascalCase is
   accepted on input.
 - `validate_node` passes kernel types and the two ontology storage types unconditionally.
+
+- (0034) `name` is a built-in text prop of every domain entity: `validate_node` accepts it,
+  `describe` states it, `check` flags a type that defines `name` with a non-text kind. `Topic`
+  (`TOPIC_TYPE`) is a built-in domain type with only `name`; it cannot be defined by a proposal.
+  Relations may join domain types or `Person` only (`KernelRelationEnd`). Dates accept RFC 3339
+  and `YYYY-MM-DD`. `value_matches_kind` is exported for per-prop tolerance in ingest.

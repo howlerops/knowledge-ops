@@ -55,3 +55,9 @@ implements it.
   `engine.rs`) are never seeds or focus, so a chat cannot retrieve chats.
 - Gap counter: queueing an already queued question (same text) adds one to the `asks` prop
   of its Question node (1 when created). `ask_read_only` never counts.
+
+- (0034) The router guards in code: a noting intent (statement, correction, preference) whose
+  message has no `?` and whose standalone question has no interrogative opening word is noted
+  only (`standalone` emptied). `Step::Noted` carries `kind` (`NotedKind`: preference or
+  knowledge) from the intent. A failed or unusable router call logs one `warn` (purpose and error
+  kind only, via `model_error_kind`) and falls back.

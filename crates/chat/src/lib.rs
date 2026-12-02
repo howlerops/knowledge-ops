@@ -17,3 +17,5 @@ pub use types::{
     MemoryKind, ProposalId, ProposalKind, ProposalStatus, Rating, Saved, Thread, ThreadId,
     ThreadRole, ThreadView, TopicStats, Turn, TurnId, TurnView,
 };
+
+pub use memory::rejection_kind as memory_rejection_kind;

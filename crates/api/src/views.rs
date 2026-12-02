@@ -4,7 +4,9 @@
 use std::str::FromStr;
 
 use ko_graph::View;
-use ko_kernel::{Claim, Edge, Node, NodeId};
+use ko_kernel::{Claim, Edge, Node, NodeId, TypeName};
+use ko_ontology::TOPIC_TYPE;
+use ko_store::Ref;
 use ko_worker::TenantRuntime;
 use serde_json::{Value, json};
 
@@ -27,8 +29,34 @@ pub fn edge_json(e: &Edge) -> Value {
     json!({ "id": e.id, "type": e.ty.as_str(), "from": e.from, "to": e.to })
 }
 
-pub async fn search(view: &View, query: &str, limit: usize) -> Result<Vec<Value>, ApiError> {
-    let hits = view.search(query, None, limit).await?;
+/// The node types search returns: knowledge only. Domain entities (the tenant's ontology
+/// types and the built-in `Topic`), claims, documents and people; never turns, threads,
+/// memories, interviews, sources, questions, packs, skill runs or ontology definitions.
+pub async fn knowledge_types(rt: &TenantRuntime) -> Result<Vec<TypeName>, ApiError> {
+    let sys = rt.system_ctx();
+    let store = rt.graph.system_store(&sys)?;
+    let ontology = ko_ontology::load(&*store, &sys, &Ref::main()).await?;
+    let mut types: Vec<TypeName> = ontology
+        .types
+        .iter()
+        .map(|t| TypeName::new(t.name.as_str()))
+        .collect();
+    for t in [TOPIC_TYPE, "Claim", "Document", "Person"] {
+        if !types.iter().any(|x| x.as_str() == t) {
+            types.push(TypeName::new(t));
+        }
+    }
+    Ok(types)
+}
+
+pub async fn search(
+    rt: &TenantRuntime,
+    view: &View,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<Value>, ApiError> {
+    let types = knowledge_types(rt).await?;
+    let hits = view.search(query, Some(&types), limit).await?;
     Ok(hits
         .into_iter()
         .map(|(node, score)| {
