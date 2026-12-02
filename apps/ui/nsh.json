@@ -1,0 +1,7 @@
+{
+  "name": "KnowledgeOps",
+  "id": "dev.knowledgeops.ui",
+  "version": "0.1.0",
+  "build": 1,
+  "web": { "base": "/" }
+}

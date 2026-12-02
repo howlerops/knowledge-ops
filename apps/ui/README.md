@@ -1,0 +1,67 @@
+# apps/ui: the web UI (nsh, TSX)
+
+The M1 screens (spec 0029): sign in, ask (streamed), interview, questions, conflicts,
+ontology (diff and merge), ledger. TSX on [nsh](https://github.com/longbridge/nsh), web
+target, talking to the HTTP API of `crates/api`.
+
+## Pinned toolchain
+
+- **nsh 0.8.0** (`longbridge/nsh` tag `v0.8.0`, commit `01948fb`). The version is pinned
+  here and in `docs/adr/0008-ui-build-notes.md`; `nsh.json` has no version field. Never
+  track `main`.
+- Node 22 and Playwright with Chromium (for the tests only). No npm dependencies.
+- `tsc` (any recent TypeScript) can check types against `.nsh/types`: `tsc -p .` in this
+  directory. `nsh check` itself could not be used where the proxy blocks its TypeScript
+  download (see the ADR).
+
+## Build (one command)
+
+From `apps/ui`:
+
+    nsh package App.tsx --target web
+
+The static site is written to `apps/ui/.nsh/out/KnowledgeOps/` (git-ignored; about 6.3 MB,
+`nsh.<hash>.wasm` about 4.5 MB raw). Serve it from the same origin as the API, with
+`application/wasm` for `.wasm` and `index.html` for any extensionless GET (deep links;
+`nsh.json` sets `"web": {"base": "/"}`). The app calls the API with relative URLs
+(`/v1/...`), so no network capability is declared.
+
+The released `nsh` CLI could not download its web component through a TLS-inspecting
+proxy, so the CLI and web runtime were built from source (ADR 0008 has the steps).
+
+## Test (one command)
+
+    node apps/ui/tests/run.mjs
+
+It starts a mock API (`tests/mock-api.mjs`, Node standard library only, 127.0.0.1, random
+port, also serves the built app) and runs the Playwright checks in `tests/ui.test.mjs`
+against `.nsh/out/KnowledgeOps` (override with `UI_OUT_DIR`). The Ask screenshots and
+`docs/conflicts.png` are rewritten by the tests (deviceScaleFactor 2). The tests need the
+built app and Chromium, and are deliberately **not** part of `scripts/check.sh`: the
+toolchain is too heavy for the default check. To look at the app by hand:
+`node apps/ui/tests/mock-api.mjs "apps/ui/.nsh/out/KnowledgeOps"`, tokens `ann-token`
+(member) and `lea-token` (admin).
+
+## Layout
+
+    App.tsx                  entry: mount(App)
+    src/api/                 the only place that calls fetch
+      types.ts               hand-written types for the API's JSON  <- update on API change
+      client.ts              typed calls, bearer token (memory only), ApiError  <- and this
+      sse.ts                 text/event-stream parser (no EventSource on nsh web)
+    src/state/               router (paths + browser history), session, IME guard
+    src/screens/             one file per screen; no screen calls fetch
+    src/ui/                  small styled controls (Button, Field, text helpers)
+    tests/                   mock API, Playwright checks, runner
+    docs/                    screenshots
+
+When the API changes, update `src/api/types.ts` and `src/api/client.ts` (routes in
+`crates/api/src/routes.rs`, shapes in `views.rs`). Auth for now is a dev token kept in
+memory and sent as a bearer header; cookie sessions (spec 0030) change only `headers()` and
+`signOut()` in `client.ts`.
+
+## Addresses
+
+`/ask`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
+Navigation uses browser history. A reload loses the token, so it shows sign-in first, then
+opens the address that was loaded.
