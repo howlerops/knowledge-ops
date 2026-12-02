@@ -8,10 +8,22 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|
+| openai | `gpt-5.4-mini-2026-03-17` | 3 | 3 of 3 | 99 of 99 (100.0%) | 103 s | 3 | 0 | 2026-12-02 |
+| zai | `glm-5.4` | 1 | 0 of 1 | 32 of 33 (97.0%) | 274 s | 0 | 0 | 2026-12-02 |
 
 Ordered by share of fully green runs, then checks passed, then speed.
 
 ## Failures by model
+
+### openai `gpt-5.4-mini-2026-03-17`
+
+No check failed in any run.
+
+### zai `glm-5.4`
+
+| Scenario | Check | Failed in |
+|---|---|---|
+| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 1 of 1 runs |
 
 ## Not evaluated
 
