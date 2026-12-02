@@ -9,5 +9,36 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "ko-server"
+path = "src/main.rs"
+
 [dependencies]
 ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-policy = { workspace = true }
+ko-models = { workspace = true }
+ko-control = { workspace = true }
+ko-graph = { workspace = true }
+ko-ontology = { workspace = true }
+ko-conflict = { workspace = true }
+ko-interview = { workspace = true }
+ko-answer = { workspace = true }
+ko-worker = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["net", "signal"] }
+axum = "0.8"
+tokio-stream = "0.1"
+futures = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
