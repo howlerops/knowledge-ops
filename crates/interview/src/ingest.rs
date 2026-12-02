@@ -1,1 +1,666 @@
-//! Implemented by spec 0014.
+//! Extraction and the ingest pipeline (spec 0014).
+//!
+//! `Extractor` turns captured sources into domain entities, attributed claims and follow-up
+//! questions in one commit. `Pipeline` then keeps the graph consistent: conflict detection,
+//! belief recomputation and pack refresh.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use ko_belief::{BeliefConfig, BeliefEngine, BeliefError};
+use ko_conflict::{ConflictEngine, ConflictError, DetectConfig};
+use ko_graph::{Graph, GraphError, LABEL_CONFIDENTIAL};
+use ko_kernel::{
+    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, ConflictId,
+    DERIVED_FROM, KernelError, KernelType, Label, LabelSet, LogOdds, Node, NodeId, PackId, Person,
+    Props, Question, QuestionId, QuestionStatus, Record, SPAWNED_BY, ScopeId, Source,
+    SourceContent, SourceId, TenantCtx, TypeName,
+};
+use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
+use ko_ontology::{Ontology, OntologyError};
+use ko_packs::{PackBuilder, PackConfig, PackError};
+use ko_store::{Commit, Ref, Store, StoreError, get_record, records_of};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const SYSTEM_PROMPT: &str = "You extract structured knowledge from numbered sources captured \
+inside a company. Reply with JSON only, matching the given schema. Use only entity types from \
+the ontology. Refer to entities with short local references that you choose (ref); the same \
+reference must be used wherever the entity appears in your reply. Every claim `statement` must \
+be a self-contained English sentence, whatever the language of the source. Mark opinions, \
+feelings and judgements as kind \"perception\" and checkable statements as kind \"fact\". \
+Give the 1-based number of the source each claim comes from. Do not invent anything that is \
+not stated in the sources. Add a question only for something important that the sources leave \
+unclear.";
+
+/// Errors of extraction and the ingest pipeline.
+#[derive(Debug, thiserror::Error)]
+pub enum IngestError {
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Model(#[from] ModelError),
+    #[error(transparent)]
+    Ontology(#[from] OntologyError),
+    #[error(transparent)]
+    Conflict(#[from] ConflictError),
+    #[error(transparent)]
+    Belief(#[from] BeliefError),
+    #[error(transparent)]
+    Pack(#[from] PackError),
+    #[error(transparent)]
+    Kernel(#[from] KernelError),
+    #[error("unknown source: {0}")]
+    UnknownSource(SourceId),
+}
+
+/// What one extraction wrote.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Extracted {
+    pub entities_created: Vec<NodeId>,
+    pub claims: Vec<ClaimId>,
+    pub questions: Vec<QuestionId>,
+    /// Human-readable reasons for items the model proposed that were rejected.
+    pub skipped: Vec<String>,
+    pub commit: Option<Commit>,
+}
+
+// ---- model reply -------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+struct Reply {
+    #[serde(default)]
+    entities: Vec<RawEntity>,
+    #[serde(default)]
+    claims: Vec<RawClaim>,
+    #[serde(default)]
+    questions: Vec<RawQuestion>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEntity {
+    #[serde(rename = "ref")]
+    reference: String,
+    #[serde(rename = "type")]
+    ty: String,
+    name: String,
+    #[serde(default)]
+    props: serde_json::Map<String, Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawClaim {
+    subject: String,
+    predicate: String,
+    #[serde(default)]
+    object_ref: Option<String>,
+    #[serde(default)]
+    object_value: Option<Value>,
+    statement: String,
+    kind: ClaimKind,
+    source: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawQuestion {
+    text: String,
+    #[serde(default)]
+    about: Option<String>,
+}
+
+fn reply_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "entities": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "ref": { "type": "string" },
+                        "type": { "type": "string" },
+                        "name": { "type": "string" },
+                        "props": { "type": "object" }
+                    },
+                    "required": ["ref", "type", "name", "props"]
+                }
+            },
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "subject": { "type": "string" },
+                        "predicate": { "type": "string" },
+                        "object_ref": { "type": ["string", "null"] },
+                        "object_value": {},
+                        "statement": { "type": "string" },
+                        "kind": { "type": "string", "enum": ["fact", "perception"] },
+                        "source": { "type": "integer" }
+                    },
+                    "required": ["subject", "predicate", "object_ref", "object_value",
+                                 "statement", "kind", "source"]
+                }
+            },
+            "questions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string" },
+                        "about": { "type": ["string", "null"] }
+                    },
+                    "required": ["text", "about"]
+                }
+            }
+        },
+        "required": ["entities", "claims", "questions"]
+    })
+}
+
+// ---- helpers -----------------------------------------------------------------------------
+
+fn norm(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+fn name_of<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
+    node.props.get(key).and_then(Value::as_str)
+}
+
+/// A source resolved from the graph with its access metadata.
+struct LoadedSource {
+    record: Record<Source>,
+    author_name: Option<String>,
+}
+
+impl LoadedSource {
+    fn id(&self) -> SourceId {
+        self.record.value.id
+    }
+}
+
+/// A claim created (or matched) while processing one reply, for duplicate detection.
+struct KnownClaim {
+    id: ClaimId,
+    subject: NodeId,
+    predicate: String,
+    object: ClaimObject,
+}
+
+// ---- extractor ---------------------------------------------------------------------------
+
+/// Extracts entities, claims and questions from stored sources.
+pub struct Extractor {
+    graph: Graph,
+    model: Arc<dyn ChatModel>,
+}
+
+impl Extractor {
+    pub fn new(graph: Graph, model: Arc<dyn ChatModel>) -> Self {
+        Self { graph, model }
+    }
+
+    /// Extracts from the given sources (already stored on `branch`) and writes the result in
+    /// one commit. `ctx` must be a system ctx; `cause` is recorded on the commit.
+    pub async fn extract(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        sources: &[SourceId],
+        cause: Cause,
+        now: DateTime<Utc>,
+    ) -> Result<Extracted, IngestError> {
+        let store = self.graph.system_store(ctx)?;
+        let store = &*store;
+
+        // The tx pins the head the commit is checked against; reads are pinned afterwards, so
+        // a commit that lands in between makes ours fail with `HeadMoved` rather than race.
+        let mut tx = self.graph.tx(ctx, branch).await?;
+        let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+        let at = Ref::Commit(head);
+
+        let loaded = load_sources(store, ctx, &at, sources).await?;
+        if loaded.is_empty() {
+            return Ok(Extracted::default());
+        }
+
+        let ontology = ko_ontology::load(store, ctx, &at).await?;
+        let request = build_request(&ontology, &loaded);
+        let reply: Reply = self.model.chat(request).await?.parse()?;
+
+        let mut out = Extracted::default();
+        let mut refs: BTreeMap<String, NodeId> = BTreeMap::new();
+
+        // Entities.
+        let mut created: BTreeMap<(String, String), NodeId> = BTreeMap::new();
+        let mut people: Option<Vec<Node>> = None;
+        for entity in reply.entities {
+            let name = entity.name.trim().to_owned();
+            if name.is_empty() {
+                out.skipped
+                    .push(format!("entity \"{}\": empty name", entity.reference));
+                continue;
+            }
+            if entity.ty == Person::TYPE {
+                if people.is_none() {
+                    people = Some(
+                        store
+                            .nodes_by_type(ctx, &at, &TypeName::new(Person::TYPE))
+                            .await?,
+                    );
+                }
+                let found = people
+                    .iter()
+                    .flatten()
+                    .find(|n| name_of(n, "display_name").is_some_and(|d| norm(d) == norm(&name)));
+                match found {
+                    Some(n) => {
+                        refs.insert(entity.reference, n.id);
+                    }
+                    None => out
+                        .skipped
+                        .push(format!("person \"{name}\" is not a known person")),
+                }
+                continue;
+            }
+            if ontology.type_def(&entity.ty).is_none() {
+                out.skipped.push(format!(
+                    "entity \"{name}\": \"{}\" is not a domain type in the ontology",
+                    entity.ty
+                ));
+                continue;
+            }
+            let key = (entity.ty.clone(), norm(&name));
+            if let Some(id) = created.get(&key) {
+                refs.insert(entity.reference, *id);
+                continue;
+            }
+            let existing = store
+                .nodes_by_type(ctx, &at, &TypeName::new(entity.ty.clone()))
+                .await?
+                .into_iter()
+                .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1));
+            if let Some(n) = existing {
+                refs.insert(entity.reference, n.id);
+                continue;
+            }
+            let mut props: Props = entity.props.into_iter().collect();
+            props.insert("name".to_owned(), Value::String(name.clone()));
+            let node = Node {
+                id: NodeId::new(),
+                ty: TypeName::new(entity.ty.clone()),
+                props,
+                labels: LabelSet::empty(),
+                scopes: BTreeSet::new(),
+            };
+            if let Err(issues) = ontology.validate_node(&node) {
+                let reasons: Vec<String> = issues.iter().map(ToString::to_string).collect();
+                out.skipped.push(format!(
+                    "entity \"{name}\" ({}): {}",
+                    entity.ty,
+                    reasons.join("; ")
+                ));
+                continue;
+            }
+            let id = node.id;
+            tx.put_node(node)?;
+            created.insert(key, id);
+            refs.insert(entity.reference, id);
+            out.entities_created.push(id);
+        }
+
+        // Claims.
+        let mut known: Vec<KnownClaim> = records_of::<Claim>(store, ctx, &at)
+            .await?
+            .into_iter()
+            .filter(|r| r.value.status == ClaimStatus::Active)
+            .map(|r| KnownClaim {
+                id: r.value.id,
+                subject: r.value.subject,
+                predicate: norm(&r.value.predicate),
+                object: r.value.object,
+            })
+            .collect();
+        let mut linked: BTreeSet<(ClaimId, SourceId)> = BTreeSet::new();
+        for claim in reply.claims {
+            let label = if claim.statement.trim().is_empty() {
+                claim.predicate.clone()
+            } else {
+                claim.statement.clone()
+            };
+            let Some(subject) = refs.get(&claim.subject).copied() else {
+                out.skipped.push(format!(
+                    "claim \"{label}\": subject \"{}\" does not resolve to an entity",
+                    claim.subject
+                ));
+                continue;
+            };
+            let source = usize::try_from(claim.source)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| loaded.get(i));
+            let Some(source) = source else {
+                out.skipped.push(format!(
+                    "claim \"{label}\": source {} is out of range (1..={})",
+                    claim.source,
+                    loaded.len()
+                ));
+                continue;
+            };
+            let object = match (&claim.object_ref, claim.object_value) {
+                (Some(r), value) => match refs.get(r) {
+                    Some(id) => ClaimObject::Node(*id),
+                    None => match value {
+                        Some(v) if !v.is_null() => ClaimObject::Value(v),
+                        _ => {
+                            out.skipped.push(format!(
+                                "claim \"{label}\": object \"{r}\" does not resolve to an entity"
+                            ));
+                            continue;
+                        }
+                    },
+                },
+                (None, Some(v)) => ClaimObject::Value(v),
+                (None, None) => ClaimObject::Value(Value::Null),
+            };
+            let predicate = norm(&claim.predicate);
+
+            // Duplicate: corroborate instead of asserting again.
+            if let Some(existing) = known
+                .iter()
+                .find(|k| k.subject == subject && k.predicate == predicate && k.object == object)
+            {
+                let eid = existing.id;
+                let sid = source.id();
+                let already = linked.contains(&(eid, sid))
+                    || store
+                        .edges_from(ctx, &at, eid.into(), Some(DERIVED_FROM))
+                        .await?
+                        .iter()
+                        .any(|e| e.to == NodeId::from(sid));
+                if !already {
+                    tx.link(DERIVED_FROM, eid.into(), sid.into());
+                    linked.insert((eid, sid));
+                }
+                if !out.claims.contains(&eid) {
+                    out.claims.push(eid);
+                }
+                continue;
+            }
+
+            let confidential = source
+                .record
+                .labels
+                .contains(&Label::new(LABEL_CONFIDENTIAL)?);
+            let scopes: Vec<ScopeId> = source.record.scopes.iter().copied().collect();
+            let id = tx.assert_claim(
+                Claim {
+                    id: ClaimId::new(),
+                    subject,
+                    predicate: claim.predicate.trim().to_owned(),
+                    object: object.clone(),
+                    statement: claim.statement.trim().to_owned(),
+                    kind: claim.kind,
+                    status: ClaimStatus::Active,
+                    belief: LogOdds::ZERO,
+                    confidential,
+                    asserted_at: now,
+                },
+                &[source.id()],
+                source.record.value.author,
+                &scopes,
+            )?;
+            linked.insert((id, source.id()));
+            known.push(KnownClaim {
+                id,
+                subject,
+                predicate,
+                object,
+            });
+            out.claims.push(id);
+        }
+
+        // Questions.
+        let mut open_texts: BTreeSet<String> = records_of::<Question>(store, ctx, &at)
+            .await?
+            .into_iter()
+            .filter(|q| q.value.status == QuestionStatus::Open)
+            .map(|q| norm(&q.value.text))
+            .collect();
+        let first = &loaded[0];
+        for q in reply.questions {
+            let text = q.text.trim().to_owned();
+            if text.is_empty() {
+                out.skipped.push("question: empty text".to_owned());
+                continue;
+            }
+            if !open_texts.insert(norm(&text)) {
+                out.skipped
+                    .push(format!("question \"{text}\": already open"));
+                continue;
+            }
+            let target = match &q.about {
+                None => None,
+                Some(r) => match refs.get(r) {
+                    Some(id) => Some(*id),
+                    None => {
+                        out.skipped.push(format!(
+                            "question \"{text}\": target \"{r}\" does not resolve; kept without target"
+                        ));
+                        None
+                    }
+                },
+            };
+            let id = QuestionId::new();
+            tx.put(Record {
+                value: Question {
+                    id,
+                    text,
+                    status: QuestionStatus::Open,
+                    priority: 0.5,
+                    target,
+                },
+                labels: first.record.labels.clone(),
+                scopes: first.record.scopes.clone(),
+            })?;
+            tx.link(SPAWNED_BY, id.into(), first.id().into());
+            out.questions.push(id);
+        }
+
+        if !tx.is_empty() {
+            let message = format!("extract knowledge from {} source(s)", loaded.len());
+            let derived: Vec<SourceId> = loaded.iter().map(LoadedSource::id).collect();
+            out.commit = Some(tx.commit_at(cause, &message, derived, now).await?);
+        }
+        Ok(out)
+    }
+}
+
+/// Reads the sources at `at`: unknown ids are errors, shredded ones are dropped, order and
+/// duplicates are normalised (first occurrence wins).
+async fn load_sources(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    ids: &[SourceId],
+) -> Result<Vec<LoadedSource>, IngestError> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if !seen.insert(*id) {
+            continue;
+        }
+        let record = get_record::<Source>(store, ctx, at, (*id).into())
+            .await?
+            .ok_or(IngestError::UnknownSource(*id))?;
+        if matches!(record.value.content, SourceContent::Shredded { .. }) {
+            continue;
+        }
+        let author_name = match record.value.author {
+            Some(p) => store
+                .get_node(ctx, at, p.into())
+                .await?
+                .and_then(|n| name_of(&n, "display_name").map(str::to_owned)),
+            None => None,
+        };
+        out.push(LoadedSource {
+            record,
+            author_name,
+        });
+    }
+    Ok(out)
+}
+
+fn build_request(ontology: &Ontology, sources: &[LoadedSource]) -> ChatRequest {
+    let mut prompt = String::new();
+    prompt.push_str("Ontology:\n");
+    prompt.push_str(&ontology.describe());
+    prompt.push_str("\nSources:\n");
+    for (i, s) in sources.iter().enumerate() {
+        let (text, language) = match &s.record.value.content {
+            SourceContent::Inline { text, language } => (text.as_str(), language.as_str()),
+            SourceContent::Shredded { .. } => ("", ""),
+        };
+        let author = s.author_name.as_deref().unwrap_or("unknown");
+        prompt.push_str(&format!(
+            "\n[{}] (language: {language}, author: {author})\n{text}\n",
+            i + 1
+        ));
+    }
+    prompt.push_str(
+        "\nExtract entities, claims and questions from the sources above. Reply as JSON with \
+         the fields \"entities\", \"claims\" and \"questions\".",
+    );
+    ChatRequest::new(Purpose::Extraction, prompt)
+        .with_system(SYSTEM_PROMPT)
+        .with_schema(reply_schema())
+        .with_max_tokens(4096)
+}
+
+// ---- pipeline ----------------------------------------------------------------------------
+
+/// Result of one `Pipeline::ingest`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IngestReport {
+    pub extracted: Extracted,
+    pub conflicts: Vec<ConflictId>,
+    /// From extraction and from conflicts.
+    pub follow_up_questions: Vec<QuestionId>,
+    pub beliefs_updated: usize,
+    pub packs_refreshed: usize,
+}
+
+/// extract -> detect conflicts -> recompute beliefs -> refresh packs.
+pub struct Pipeline {
+    extractor: Extractor,
+    conflicts: ConflictEngine,
+    beliefs: BeliefEngine,
+    packs: PackBuilder,
+}
+
+impl Pipeline {
+    /// Default configs for every engine.
+    pub fn new(graph: Graph, model: Arc<dyn ChatModel>) -> Self {
+        Self {
+            extractor: Extractor::new(graph.clone(), model.clone()),
+            conflicts: ConflictEngine::new(graph.clone(), model.clone(), DetectConfig::default()),
+            beliefs: BeliefEngine::new(graph.clone(), BeliefConfig::default()),
+            packs: PackBuilder::new(graph, model, PackConfig::default()),
+        }
+    }
+
+    /// extract -> detect conflicts -> recompute beliefs -> refresh packs, on `main`.
+    ///
+    /// Errors are returned as they happen; work committed by earlier stages stays (each stage
+    /// is idempotent, so the caller can retry).
+    pub async fn ingest(
+        &self,
+        ctx: &TenantCtx,
+        sources: &[SourceId],
+        cause: Cause,
+        now: DateTime<Utc>,
+    ) -> Result<IngestReport, IngestError> {
+        let main = BranchName::main();
+        let extracted = self
+            .extractor
+            .extract(ctx, &main, sources, cause, now)
+            .await?;
+        let mut commits: Vec<Commit> = extracted.commit.iter().cloned().collect();
+        let mut conflicts = Vec::new();
+        let mut follow_up_questions = extracted.questions.clone();
+
+        if !extracted.claims.is_empty() {
+            let detection = self
+                .conflicts
+                .detect(ctx, &main, &extracted.claims, now)
+                .await?;
+            conflicts = detection.conflicts;
+            for q in detection.questions {
+                if !follow_up_questions.contains(&q) {
+                    follow_up_questions.push(q);
+                }
+            }
+            commits.extend(detection.commit);
+        }
+
+        let (beliefs_updated, packs_refreshed) = self
+            .settle_commits(ctx, &commits, &extracted.claims, now)
+            .await?;
+        Ok(IngestReport {
+            extracted,
+            conflicts,
+            follow_up_questions,
+            beliefs_updated,
+            packs_refreshed,
+        })
+    }
+
+    /// The tail of the chain after any commit that changed claims or conflicts
+    /// (for example a conflict resolution): beliefs then packs.
+    /// Returns (beliefs updated, packs refreshed).
+    pub async fn settle(
+        &self,
+        ctx: &TenantCtx,
+        commit: &Commit,
+        now: DateTime<Utc>,
+    ) -> Result<(usize, usize), IngestError> {
+        self.settle_commits(ctx, std::slice::from_ref(commit), &[], now)
+            .await
+    }
+
+    async fn settle_commits(
+        &self,
+        ctx: &TenantCtx,
+        commits: &[Commit],
+        claims: &[ClaimId],
+        now: DateTime<Utc>,
+    ) -> Result<(usize, usize), IngestError> {
+        let main = BranchName::main();
+        let mut to_score: BTreeSet<ClaimId> = claims.iter().copied().collect();
+        for c in commits {
+            to_score.extend(self.beliefs.affected_by(ctx, c).await?);
+        }
+        let mut all: Vec<Commit> = commits.to_vec();
+        let mut beliefs_updated = 0;
+        if !to_score.is_empty() {
+            let ids: Vec<ClaimId> = to_score.into_iter().collect();
+            let recomputed = self.beliefs.recompute(ctx, &main, &ids, now).await?;
+            if let Some(commit) = recomputed.commit {
+                // Only claims are written by a recompute.
+                beliefs_updated = commit.changed_nodes.len();
+                all.push(commit);
+            }
+        }
+        let mut refreshed: BTreeSet<PackId> = BTreeSet::new();
+        for c in &all {
+            for pack in self.packs.refresh(ctx, c, now).await? {
+                refreshed.insert(pack.id);
+            }
+        }
+        Ok((beliefs_updated, refreshed.len()))
+    }
+}
