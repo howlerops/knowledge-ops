@@ -108,12 +108,24 @@ works through the shared queue unattended.
   their host; the tailnet ACL lets each person reach only their own host; the admin reaches
   all of them.
 - **Isolation between tasks on a host**: one git worktree and one Herdr pane per task.
-- **Runner loop** (to be specified as 0025): ask `adlc ready`, claim, create the worktree,
-  start the item's harness in a Herdr pane with `adlc brief` as the prompt, heartbeat while
-  the pane is working, run `adlc verify` when it goes idle, push the branch and open the PR,
-  or leave the pane blocked for a human if verification fails twice.
+- **Two services per host**: a Herdr server and the runner, which requires it. Herdr's
+  CLI does not start a server, and stopping the server kills its panes and agents (the
+  layout returns after a restart as plain shells), so the server is supervised and left
+  alone.
+- **Runner loop** (specs 0025, 0028): ask `adlc ready`, claim, create the worktree, create a
+  Herdr workspace for it, start the item's harness in the workspace's root pane and tell it
+  where its brief file is, heartbeat while the pane is working, run `adlc verify` when it
+  goes idle, push the branch and print the pull-request link, or leave the pane for a human
+  if verification fails twice or the pane stays blocked.
+- **What a harness must be** (verified, ADR 0007). Herdr reports a pane as working, blocked
+  or idle only when it knows an agent is in it. That means either a CLI Herdr recognises by
+  process name and screen (Claude Code, Codex and about twenty others), or a wrapper that
+  reports its own state with `herdr pane report-agent`. The harness must stay running at its
+  prompt between turns: a one-shot command that exits leaves a bare shell, which the runner
+  treats as "needs a human", never as done. A blocked agent cannot be prompted from outside;
+  a person answers it in the pane.
 
-## 6. Admin setup (proposal)
+## 6. Admin setup
 
 1. Create the host from the provisioning script (installs Tailscale, Herdr, the Rust
    toolchain, a build cache and the harness CLIs; joins the tailnet with a tagged key).
@@ -121,10 +133,17 @@ works through the shared queue unattended.
    it is never copied into images, the repo or other hosts.
 3. Define harness profiles in `work/config.toml` (name, command, model tier). Work items
    refer to profiles by name.
-4. Add the host to the employee's Herdr app (`herdr machine add <host>`).
-5. Start the runner. From here the host works the queue; the employee watches in the app.
+4. Add the host to the employee's Herdr app (`herdr machine add <host>`). Untested: it is
+   SSH-based, and it can offer to install or replace Herdr on the remote, which would stop
+   running panes; decline that on a working host.
+5. Enable both services (`systemctl enable --now adlc-herdr adlc-runner`). From here the
+   host works the queue; the employee watches in the app.
 
-## 7. Open decisions for the owner
+Pin the Herdr version: the installer reads a mutable "latest" manifest, so the provisioning
+script takes the release URL and the binary's SHA-256 rather than trusting the installer.
 
-See `docs/adr/0005-agent-hosts.md`: which provider hosts the machines, one host per employee
-versus shared hosts, and how hosts authenticate to the git remote.
+## 7. Next proof
+
+One real host: provision it, log in to one harness, run the runner on one work item, attach
+from the Herdr app over the tailnet. Everything above that is marked untested gets checked
+there, and ADR 0007 lists exactly what to look at.

@@ -1,14 +1,17 @@
-# ADLC host runner unit (spec 0025). SCAFFOLD: never run on a real host.
+# ADLC host runner unit (spec 0025, Herdr details from spec 0028). SCAFFOLD: never run on a real host.
 # provision.sh copies this to /etc/systemd/system/ with @ADLC_USER@ replaced. It is installed
 # but NOT enabled: the admin enables it after logging in to the harnesses (see README.md).
 [Unit]
 Description=ADLC runner (claims ready work items and runs them in Herdr panes)
-After=network-online.target tailscaled.service
+After=network-online.target tailscaled.service adlc-herdr.service
 Wants=network-online.target
+Requires=adlc-herdr.service
 
 [Service]
 Type=simple
 User=@ADLC_USER@
+Environment=HERDR_BIN=/home/@ADLC_USER@/.local/bin/herdr
+Environment=PATH=/home/@ADLC_USER@/.local/bin:/home/@ADLC_USER@/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/@ADLC_USER@/work/repo
 ExecStart=/usr/bin/python3 /home/@ADLC_USER@/work/repo/scripts/adlc-runner --workdir /home/@ADLC_USER@/work/worktrees
 Restart=on-failure

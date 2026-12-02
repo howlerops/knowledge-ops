@@ -1,7 +1,8 @@
 """Acceptance tests for the ADLC host runner (spec 0025).
 
 Everything runs against throwaway git repositories (a bare "remote" plus clones), a fake
-`herdr` executable and a fake harness. UNVERIFIED against a real Herdr server or a real host.
+`herdr` executable (mimicking real Herdr 0.9.5 output) and a fake harness. Never run on a real host;
+the real binary is covered by test_herdr_real.py.
 """
 from __future__ import annotations
 
@@ -73,10 +74,12 @@ class RunnerTests(RunnerCase):
         ws = [c for c in calls if c[:2] == ["workspace", "create"]]
         self.assertEqual(len(ws), 1)
         self.assertEqual(ws[0][ws[0].index("--cwd") + 1], str(wt))
-        starts = [c for c in calls if c[:2] == ["agent", "start"]]
-        self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0][starts[0].index("--command") + 1], "agent")
-        self.assertEqual(starts[0][starts[0].index("--prompt-file") + 1], str(wt / ".adlc" / "brief.md"))
+        self.assertEqual(ws[0][ws[0].index("--label") + 1], "0001 Item 0001")
+        self.assertEqual(len(self.harness_starts()), 1)
+        self.assertEqual(self.harness_starts()[0][2], "w1:p1")  # the workspace's root pane
+        initial = (self.hd / "initial_prompt.txt").read_text()  # the brief is announced by path, not pasted
+        self.assertIn(str(wt / ".adlc" / "brief.md"), initial)
+        self.assertEqual(self.prompts(), [])
         self.assertIn("0001: heartbeat", out)
         # verify, commit by the runner, push of the work branch only
         heads = self.remote_heads(env)
@@ -158,8 +161,8 @@ class RunnerTests(RunnerCase):
         self.assertEqual(len(prompts), 1)
         self.assertIn("outside lane", prompts[0])
         self.assertIn("without weakening", prompts[0])
-        self.assertEqual(len([c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]), 1)
-        self.assertIn("ATTENTION 0001: pane p2", out)
+        self.assertEqual(len(self.agent_prompt_calls()), 2)  # the task prompt and the one re-prompt
+        self.assertIn("ATTENTION 0001: pane w1:p1", out)
         self.assertIn("verification failed twice", out)
         self.assertEqual(code_heads(), main_before)  # no branch of work was pushed
         self.assertNotIn(f"refs/heads/{BRANCH}", self.remote_heads(env))
@@ -192,13 +195,13 @@ class RunnerTests(RunnerCase):
         self.set_scenario(statuses=["working", "blocked"])
         code, out = self.run_runner(repo, "--once")
         self.assertEqual(code, 1, out)
-        self.assertIn("ATTENTION 0001: pane p2", out)
+        self.assertIn("ATTENTION 0001: pane w1:p1", out)
         self.assertIn("blocked for more than 15 minutes", out)
         self.assertGreaterEqual(self.clock.t - 1_000_000.0, 900)
         self.assertEqual(self.claims_on_remote(env), ["claims/0001.toml"])
         self.assertTrue((self.tmp / "trees" / "0001").is_dir())
         self.assertNotIn(f"refs/heads/{BRANCH}", self.remote_heads(env))
-        self.assertEqual([c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]], [])
+        self.assertEqual(len(self.agent_prompt_calls()), 1)  # only the task prompt, never a re-prompt
 
     def test_blocked_for_a_short_time_recovers(self):
         env, repo = self.setup_repo(items=self.only_item())
@@ -297,7 +300,7 @@ class RunnerTests(RunnerCase):
         self.assertIn("adopted worktree", out)
         calls = self.herdr_calls()
         self.assertEqual(len([c for c in calls if c[:2] == ["workspace", "create"]]), 1)
-        self.assertEqual(len([c for c in calls if c[:2] == ["agent", "start"]]), 1)
+        self.assertEqual(len(self.harness_starts()), 1)
         self.assertIn(f"refs/heads/{BRANCH}", self.remote_heads(env))
 
     def test_worktree_with_someone_elses_claim_is_left_alone(self):
@@ -310,43 +313,90 @@ class RunnerTests(RunnerCase):
         self.set_scenario(statuses=["idle"])
         code, out = self.run_runner(repo, "--once")
         self.assertIn("the claim is not ours", out)
-        self.assertEqual(len([c for c in self.herdr_calls() if c[:2] == ["agent", "start"]]), 1)
+        self.assertEqual(len(self.harness_starts()), 1)
 
     # ---- herdr adapter ------------------------------------------------------------------------------
+    def fake(self) -> Herdr:
+        ticks = iter(range(10_000))
+        return Herdr(str(helpers.SCRIPTS / "tests" / "fake_herdr"), start_timeout=5, poll=1,
+                     sleep=lambda s: None, monotonic=lambda: float(next(ticks)))
+
+    def start(self, h: Herdr) -> str:
+        return h.start_agent(h.create_workspace(str(self.tmp), "l"), "true", "/f")
+
     def test_herdr_adapter_unexpected_output_is_error(self):
-        h = Herdr(str(helpers.SCRIPTS / "tests" / "fake_herdr"))
+        h = self.fake()
         self.set_scenario(garbage=True)
-        for call in (lambda: h.create_workspace("/x", "l"), lambda: h.start_agent("ws1", "agent", "/f"),
-                     lambda: h.status("p1")):
+        for call in (lambda: h.create_workspace("/x", "l"), lambda: h.start_agent("w1", "agent", "/f"),
+                     lambda: h.status("w1:p1"), lambda: h.prompt("w1:p1", "hi")):
             with self.assertRaises(HerdrError) as cm:
                 call()
             self.assertIn("not what herdr prints", cm.exception.raw)
         self.set_scenario(fail=True)
         with self.assertRaises(HerdrError) as cm:
-            h.prompt("p1", "hi")
+            h.prompt("w1:p1", "hi")
         self.assertIn("scripted failure", cm.exception.raw)
         with self.assertRaises(HerdrError):
-            Herdr(str(self.tmp / "no-such-herdr")).read("p1", 5)
+            Herdr(str(self.tmp / "no-such-herdr")).read("w1:p1", 5)
         with self.assertRaises(HerdrError):
             h.status("bad pane;id")
         # wrong shapes and an unknown status are errors, never "idle"
-        for payload in ('{"agents": "x"}', '{"agents": [{"pane_id": "p1", "status": "sleeping"}]}',
-                        '{"agents": [{"pane_id": 1}]}', "[]"):
+        for payload in ('{"result": {"pane": {"agent": "claude", "agent_status": "sleeping"}}}',
+                        '{"result": {"pane": {"agent": 3, "agent_status": "idle"}}}',
+                        '{"result": {"pane": "x"}}', '{"result": "x"}', '{"id": "x"}', "[]", "idle",
+                        '{"error": {"code": "weird", "message": "m"}, "id": "x"}'):
             stub = self.tmp / "stub_herdr"
             stub.write_text(f"#!/bin/sh\ncat <<'EOF'\n{payload}\nEOF\n")
             stub.chmod(0o755)
             with self.assertRaises(HerdrError, msg=payload):
-                Herdr(str(stub)).status("p1")
+                Herdr(str(stub)).status("w1:p1")
 
     def test_herdr_adapter_happy_path_against_fake(self):
-        h = Herdr(str(helpers.SCRIPTS / "tests" / "fake_herdr"))
-        self.set_scenario(statuses=["working", "idle", "gone"], read_text="a\nb\n")
+        h = self.fake()
+        self.set_scenario(statuses=["working", "idle", "done", "unknown", "gone"], read_text="a\nb\n")
         ws = h.create_workspace(str(self.tmp), "label")
+        self.assertEqual(ws, "w1")
         pane = h.start_agent(ws, "true", str(self.tmp / "brief.md"))
-        self.assertEqual([h.status(pane) for _ in range(3)], ["working", "idle", "gone"])
-        self.assertEqual(h.read(pane, 5), "a\nb\n")
-        h.prompt(pane, "text via stdin")
-        self.assertEqual(self.prompts(), ["text via stdin"])
+        self.assertEqual(pane, "w1:p1")
+        self.assertIn(str(self.tmp / "brief.md"), (self.hd / "initial_prompt.txt").read_text())
+        self.assertEqual([h.status(pane) for _ in range(5)], ["working", "idle", "idle", "working", "gone"])
+        self.assertEqual(h.read(pane, 5), "a\nb")  # Herdr drops the final newline
+        h.prompt(pane, "text as an argument")
+        self.assertEqual(self.prompts(), ["text as an argument"])
+        h.prompt(pane, "-starts with a dash")
+        self.assertEqual(self.prompts()[1], " -starts with a dash")
+
+    def test_herdr_adapter_pane_without_an_agent_is_an_error_not_idle(self):
+        h = self.fake()
+        self.set_scenario(statuses=["noagent"])
+        pane = self.start(h)
+        with self.assertRaises(HerdrError) as cm:
+            h.status(pane)
+        self.assertIn("no agent", str(cm.exception))
+
+    def test_herdr_adapter_start_waits_for_detection_then_gives_up(self):
+        self.set_scenario(start_unknown_polls=2)
+        self.assertEqual(self.start(self.fake()), "w1:p1")
+        (self.hd / "state.json").unlink()
+        self.set_scenario(start_unknown_polls=1000)
+        with self.assertRaises(HerdrError) as cm:
+            self.start(self.fake())
+        self.assertIn("not a recognised agent", str(cm.exception))
+        (self.hd / "state.json").unlink()
+        self.set_scenario(start_status="blocked")
+        with self.assertRaises(HerdrError) as cm:
+            self.start(self.fake())
+        self.assertIn("blocked at startup", str(cm.exception))
+
+    def test_herdr_adapter_types_the_prompt_when_herdr_does_not_recognise_the_agent(self):
+        h = self.fake()
+        self.set_scenario(unknown_agent=True, statuses=["idle"])
+        pane = self.start(h)
+        calls = [c[:2] for c in self.herdr_calls() if c[:2] in (["agent", "prompt"], ["pane", "run"])]
+        self.assertEqual(calls, [["pane", "run"], ["agent", "prompt"], ["pane", "run"]])
+        self.assertIn("/f", (self.hd / "initial_prompt.txt").read_text())
+        h.prompt(pane, "second")
+        self.assertEqual(self.prompts(), ["second"])
 
     def test_herdr_failure_in_runner_is_left_for_a_human_never_success(self):
         env, repo = self.setup_repo(items=self.only_item())
@@ -417,12 +467,16 @@ class ProvisionTests(unittest.TestCase):
     def test_service_unit_is_installed_but_not_enabled_by_the_script(self):
         text = (SCRIPTS.parent / "adlc" / "host" / "provision.sh").read_text()
         body = text.split("next_steps() {")[0] + text.split("\nmain() {")[1]  # the printed instructions may mention it
-        self.assertNotRegex(body, r"systemctl\s+enable[^\n]*adlc-runner")
-        self.assertIn("systemctl enable --now adlc-runner", text)
+        self.assertNotRegex(body, r"systemctl\s+enable[^\n]*adlc-(runner|herdr)")
+        self.assertIn("systemctl enable --now adlc-herdr adlc-runner", text)
         self.assertNotRegex(text, r"set\s+-\w*x")
         unit = (SCRIPTS.parent / "adlc" / "host" / "adlc-runner.service").read_text()
         self.assertIn("ExecStart=", unit)
         self.assertNotIn("WantedBy=graphical", unit)
+        self.assertIn("Requires=adlc-herdr.service", unit)
+        herdr_unit = (SCRIPTS.parent / "adlc" / "host" / "adlc-herdr.service").read_text()
+        self.assertIn("ExecStart=/home/@ADLC_USER@/.local/bin/herdr server", herdr_unit)
+        self.assertNotIn("WantedBy=graphical", herdr_unit)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Fixtures for the runner tests (spec 0025): fake clock, fake herdr, fake harness, runner driver.
+"""Fixtures for the runner tests (specs 0025 and 0028): fake clock, fake herdr, fake harness, runner driver.
 
 The harness is a stub executable named `agent` (the profile command in the shared test config)
 that edits files in its working directory according to $FAKE_HERDR_DIR/harness.json:
@@ -93,6 +93,13 @@ class RunnerCase(GitTestCase):
         if not path.exists():
             return []
         return [json.loads(line)["argv"] for line in path.read_text().splitlines()]
+
+    def harness_starts(self) -> list[list[str]]:
+        """`pane run` calls that started the harness (the profile command is `agent` in the test config)."""
+        return [c for c in self.herdr_calls() if c[:2] == ["pane", "run"] and c[3:] == ["agent"]]
+
+    def agent_prompt_calls(self) -> list[list[str]]:
+        return [c for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
 
     def prompts(self) -> list[str]:
         d = self.hd / "prompts"

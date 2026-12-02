@@ -1,4 +1,4 @@
-"""The runner loop (spec 0025). SCAFFOLD: never run against a real Herdr server or host.
+"""The runner loop (spec 0025). SCAFFOLD: the Herdr adapter is verified against Herdr 0.9.5 (spec 0028); the runner has never run on a real host.
 
 Single-threaded state machine: each tick steps every active task once, so concurrency needs
 no threads and tests need no real sleeping (the clock and sleep are injected via Runtime).

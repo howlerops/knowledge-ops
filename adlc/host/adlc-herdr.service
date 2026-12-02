@@ -1,0 +1,29 @@
+# Herdr headless server for the ADLC host (spec 0028). Verified only on a plain Linux container run by
+# hand (`herdr server` with no terminal); this unit has NEVER been run under systemd.
+# provision.sh copies it to /etc/systemd/system/ with @ADLC_USER@ replaced. Installed but NOT enabled.
+#
+# The runner's `herdr` commands fail with `server_not_running` unless this server is up, and every pane
+# (so every agent process) is a child of THIS service: stopping or restarting it kills the agents. A
+# restart restores the layout as plain shells, not the running agents (see docs/adr/0007).
+[Unit]
+Description=Herdr server (panes for the ADLC runner)
+After=network-online.target
+
+[Service]
+Type=simple
+User=@ADLC_USER@
+WorkingDirectory=/home/@ADLC_USER@
+# The panes inherit this environment: it decides which `claude`, `git` and shell the agents get.
+Environment=HOME=/home/@ADLC_USER@
+Environment=SHELL=/bin/bash
+Environment=PATH=/home/@ADLC_USER@/.local/bin:/home/@ADLC_USER@/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/@ADLC_USER@/.local/bin/herdr server
+ExecStop=/home/@ADLC_USER@/.local/bin/herdr server stop
+Restart=on-failure
+RestartSec=10
+# Herdr stops its own pane processes on `server stop`; do not let systemd kill them first.
+TimeoutStopSec=60
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -34,7 +34,11 @@ Facts established by research on 2026-12-02 (vendor documentation; not hands-on 
 | Vercel Sandbox | 8 vCPU / 16 GB (Pro); 32 / 64 (Enterprise) | yes | not determined | snapshot storage only | the only documented Herdr integration (a sandbox per pane, login inside the sandbox) |
 | GitHub Codespaces | up to 32 cores / 128 GB | yes | not determined | storage only | 8-core about USD 0.72/h |
 
-## Decision (proposed)
+**Correction (2026-12-02):** the description of Herdr's status detection below (and any
+mention of an "OSC 7501" protocol) came from documentation summaries. What a real Herdr
+0.9.5 does is recorded in `docs/adr/0007-herdr-adapter-findings.md`, which supersedes it.
+
+## Decision
 
 1. **Agent hosts are persistent Linux VMs behind a provider-agnostic contract**: "a machine
    reachable by SSH over the tailnet, with Herdr, the harness CLIs, the toolchain and a

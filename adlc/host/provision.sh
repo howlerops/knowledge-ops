@@ -2,8 +2,12 @@
 # ADLC agent host provisioning (spec 0025).
 #
 # SCAFFOLD: this script has NEVER been run on a real machine. It has only been syntax-checked
-# (`bash -n`). The Herdr installer URL and its behaviour, Tailscale's auth-key handling and the
-# sshd settings are unverified assumptions. Read it, and try it on a disposable VM first.
+# (`bash -n`). Tailscale's auth-key handling and the sshd settings are unverified assumptions. Read
+# it, and try it on a disposable VM first. Herdr (spec 0028): the installer URL exists and, read on
+# 2026-12-02, was a 150-line script that fetches https://herdr.dev/latest.json, downloads the
+# linux binary named there, checks the SHA-256 listed there, and installs it to ~/.local/bin/herdr.
+# The script was read, not run. The installer hash below pins the installer, not the binary: the
+# manifest it reads is mutable and always names the latest release.
 #
 # Idempotent. For a fresh Debian or Ubuntu machine. Run as root.
 #
@@ -16,7 +20,7 @@
 #   HERDR_INSTALL_SHA256   required. Expected SHA-256 of the Herdr installer. The installer is
 #                          downloaded to a file, its hash printed, and it is run only on a match.
 #   ADLC_USER              optional, default "agent". The unprivileged user that runs everything.
-#   HERDR_INSTALL_URL      optional. Default https://herdr.dev/install.sh (UNVERIFIED).
+#   HERDR_INSTALL_URL      optional. Default https://herdr.dev/install.sh (exists; read, not run).
 #
 # It does not install or log in to any agent harness: that is the admin's interactive step.
 set -euo pipefail
@@ -175,6 +179,11 @@ install_unit() {
   sed "s/@ADLC_USER@/${ADLC_USER}/g" "$src" >/etc/systemd/system/adlc-runner.service
   systemctl daemon-reload
   log "installed adlc-runner.service (NOT enabled)"
+  src="${REPO_DIR}/adlc/host/adlc-herdr.service"
+  [ -r "$src" ] || die "${src} not found in the clone"
+  sed "s/@ADLC_USER@/${ADLC_USER}/g" "$src" >/etc/systemd/system/adlc-herdr.service
+  systemctl daemon-reload
+  log "installed adlc-herdr.service (NOT enabled; adlc-runner requires it)"
 }
 
 next_steps() {
@@ -183,10 +192,11 @@ next_steps() {
 provision: done. Remaining manual steps (see adlc/host/README.md):
   1. ssh to this host over the tailnet as ${ADLC_USER} and log in to each agent harness
      interactively (for example run 'claude' and complete the login). Logins stay on this host.
-  2. Add this host in the Herdr app (herdr machine add <tailnet name>), and check it can attach.
+  2. Add this host in the Herdr app (herdr machine add <tailnet name>), and check it can attach
+     (not verified: it needs a Herdr server on this host and plain SSH to it; see README.md).
   3. Optionally write ~/.config/adlc/host.toml (profiles, max_parallel) as ${ADLC_USER}.
   4. Try 'scripts/adlc-runner --dry-run' in ${REPO_DIR}, then:
-       systemctl enable --now adlc-runner
+       systemctl enable --now adlc-herdr adlc-runner   # the runner requires the Herdr server
 MSG
 }
 
