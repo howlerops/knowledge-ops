@@ -3,11 +3,11 @@
 //! Auth is the same bearer token as the HTTP API. Writes go to the branch
 //! `agent/<agent id>` only; the graph layer refuses agent writes to `main`.
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use chrono::Utc;
 use ko_answer::{CollectSteps, Outcome, Step};
 use ko_graph::GraphError;
@@ -215,7 +215,10 @@ pub async fn handle(
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Ok(rpc_error(&id, INVALID_PARAMS, "missing tool name"));
             };
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             match call_tool(&state, &auth, agent, actor, name, args).await {
                 Some(result) => rpc_result(&id, result.json()),
                 None => rpc_error(&id, INVALID_PARAMS, "unknown tool"),
@@ -226,8 +229,7 @@ pub async fn handle(
 }
 
 fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, ToolResult> {
-    serde_json::from_value(args)
-        .map_err(|e| ToolResult::error(format!("invalid arguments: {e}")))
+    serde_json::from_value(args).map_err(|e| ToolResult::error(format!("invalid arguments: {e}")))
 }
 
 /// `None` for an unknown tool name.
@@ -313,8 +315,8 @@ async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
         Outcome::Unanswered { text: t, .. } => t.clone(),
     };
     content.push(text(final_text));
-    let structured = serde_json::to_value(&outcome)
-        .map_err(|_| ToolResult::from(ApiError::internal()))?;
+    let structured =
+        serde_json::to_value(&outcome).map_err(|_| ToolResult::from(ApiError::internal()))?;
     Ok(ToolResult::ok(content, structured))
 }
 
@@ -344,7 +346,10 @@ async fn search(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
         nodes.len(),
         serde_json::to_string(&nodes).unwrap_or_default()
     );
-    Ok(ToolResult::ok(vec![text(summary)], json!({ "nodes": nodes })))
+    Ok(ToolResult::ok(
+        vec![text(summary)],
+        json!({ "nodes": nodes }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -463,9 +468,14 @@ async fn propose_claim(auth: &Authed, agent: AgentId, actor: Actor, args: Value)
     };
     tx.assert_claim(claim, &[source_id], None, &[])
         .map_err(api)?;
-    tx.commit_at(Cause::Agent(agent), "agent claim proposal", vec![source_id], now)
-        .await
-        .map_err(api)?;
+    tx.commit_at(
+        Cause::Agent(agent),
+        "agent claim proposal",
+        vec![source_id],
+        now,
+    )
+    .await
+    .map_err(api)?;
     let structured = json!({
         "branch": branch.as_str(), "claim": claim_id, "source": source_id,
     });

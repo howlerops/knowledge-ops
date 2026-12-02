@@ -14,8 +14,8 @@ use futures::Stream;
 use ko_answer::{Step, StepSink};
 use ko_graph::View;
 use ko_kernel::{
-    BranchName, ClaimId, ConflictId, EdgeId, InterviewId, InterviewMode, Node,
-    NodeId, Person, ScopeId, ScopeKind,
+    BranchName, ClaimId, ConflictId, EdgeId, InterviewId, InterviewMode, Node, NodeId, Person,
+    ScopeId, ScopeKind,
 };
 use ko_policy::{Action, Resource, ScopeResolver};
 use ko_store::{Choice, Item, ItemValue, MergeOutcome, MergeResolution, Ref};
@@ -136,7 +136,9 @@ pub async fn start_interview(
         .sessions
         .start(&auth.ctx(), id, body.consent, now())
         .await?;
-    Ok(Json(json!({ "interviewer": turn.interviewer, "done": turn.done })))
+    Ok(Json(
+        json!({ "interviewer": turn.interviewer, "done": turn.done }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -169,7 +171,9 @@ pub async fn reply_interview(
         )
         .await?;
     settle(&state).await;
-    Ok(Json(json!({ "interviewer": turn.interviewer, "done": turn.done })))
+    Ok(Json(
+        json!({ "interviewer": turn.interviewer, "done": turn.done }),
+    ))
 }
 
 pub async fn complete_interview(
@@ -359,10 +363,7 @@ pub struct SearchParams {
     limit: Option<usize>,
 }
 
-pub async fn search(
-    auth: Authed,
-    ApiQuery(p): ApiQuery<SearchParams>,
-) -> ApiResult<Json<Value>> {
+pub async fn search(auth: Authed, ApiQuery(p): ApiQuery<SearchParams>) -> ApiResult<Json<Value>> {
     non_empty(&p.q, "q")?;
     let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
@@ -536,7 +537,9 @@ async fn diff_json(auth: &Authed, name: &str) -> ApiResult<Json<Value>> {
         (Ok(c), Ok(p)) => Some(c.diff(&p).render()),
         _ => None,
     };
-    Ok(Json(json!({ "entries": entries, "ontology_diff": ontology_diff })))
+    Ok(Json(
+        json!({ "entries": entries, "ontology_diff": ontology_diff }),
+    ))
 }
 
 fn node_of(v: &Option<ItemValue>) -> Option<&Node> {
@@ -650,10 +653,7 @@ pub struct LedgerParams {
     limit: Option<usize>,
 }
 
-pub async fn ledger(
-    auth: Authed,
-    ApiQuery(p): ApiQuery<LedgerParams>,
-) -> ApiResult<Json<Value>> {
+pub async fn ledger(auth: Authed, ApiQuery(p): ApiQuery<LedgerParams>) -> ApiResult<Json<Value>> {
     require_reviewer(&auth).await?;
     let limit = p.limit.unwrap_or(50).clamp(1, 500);
     let sys = auth.rt.system_ctx();
