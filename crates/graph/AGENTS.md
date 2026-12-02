@@ -8,3 +8,22 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0008-graph.md`.
 
     cargo test -p ko-graph
     cargo clippy -p ko-graph --all-targets -- -D warnings
+
+## Invariants
+
+- Tenant reads go through `View`; every node returned has passed `Authorizer::authorize_node`
+  (Read) at the view's pinned commit. Unreadable == missing. `out`/`inn` return nothing when
+  the anchor node is unreadable and drop edges whose far endpoint is unreadable.
+- `search` over-fetches from the store and filters before truncating to `limit`.
+- Writes: `Tx::put_node`/`put` require `Action::Write` (labels, scopes, type) at put time;
+  `delete_node` is authorized at commit against the stored node. `link`/`unlink` are not
+  authorized by themselves (endpoints must exist; the store enforces integrity).
+- `Tx::commit` on `main`: Agent/Skill actors and ontology (`OntologyType`/`OntologyRelation`)
+  puts or deletes are `BranchRequired` unless the principal is system. Empty tx is `EmptyCommit`.
+- `assert_claim` is sync: sources are preloaded at `tx()`; `about`/`asserted_by` edges to
+  nodes whose existence needs a store read are resolved at commit (missing subject/object
+  are skipped, a missing asserting person is `UnknownPerson`).
+- `Authorized<T>` is only produced by `Authorizer`; never fabricate one here.
+- `system_store` is the only raw store handle and requires `Actor::System`.
+- Person nodes carry no scopes (tenant-visible); personal data lives in the person's
+  PersonProfile/PersonPrivate scope nodes.
