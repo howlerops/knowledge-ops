@@ -1,0 +1,479 @@
+//! `POST /mcp`: a minimal MCP server (JSON-RPC 2.0 over HTTP) exposing the brain as tools.
+//!
+//! Auth is the same bearer token as the HTTP API. Writes go to the branch
+//! `agent/<agent id>` only; the graph layer refuses agent writes to `main`.
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::Utc;
+use ko_answer::{CollectSteps, Outcome, Step};
+use ko_graph::GraphError;
+use ko_kernel::{
+    Actor, AgentId, BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus,
+    LogOdds, NodeId, Record, ScopeKind, Source, SourceContent, SourceId, SourceKind,
+};
+use ko_store::{Ref, StoreError};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::ApiState;
+use crate::auth::Authed;
+use crate::error::ApiError;
+use crate::routes::settle;
+use crate::views;
+
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+
+fn rpc_result(id: &Value, result: Value) -> Response {
+    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
+    Json(json!({
+        "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message },
+    }))
+    .into_response()
+}
+
+/// What a tool returns: text items, optional structured content, and the error flag.
+struct ToolResult {
+    content: Vec<Value>,
+    structured: Option<Value>,
+    is_error: bool,
+}
+
+fn text(s: impl Into<String>) -> Value {
+    json!({ "type": "text", "text": s.into() })
+}
+
+impl ToolResult {
+    fn ok(content: Vec<Value>, structured: Value) -> Self {
+        Self {
+            content,
+            structured: Some(structured),
+            is_error: false,
+        }
+    }
+
+    fn error(message: impl Into<String>) -> Self {
+        Self {
+            content: vec![text(message)],
+            structured: None,
+            is_error: true,
+        }
+    }
+
+    fn json(self) -> Value {
+        let mut v = json!({ "content": self.content, "isError": self.is_error });
+        if let Some(s) = self.structured {
+            v["structuredContent"] = s;
+        }
+        v
+    }
+}
+
+impl From<ApiError> for ToolResult {
+    fn from(e: ApiError) -> Self {
+        ToolResult::error(e.message)
+    }
+}
+
+fn tools() -> Value {
+    json!([
+        {
+            "name": "ask",
+            "description": "Ask the company brain a question. Returns the steps taken, then a cited answer, a clarifying question, or a note that the question was queued.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "question": { "type": "string" } },
+                "required": ["question"], "additionalProperties": false
+            }
+        },
+        {
+            "name": "search",
+            "description": "Search the knowledge graph for nodes matching a query.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "required": ["query"], "additionalProperties": false
+            }
+        },
+        {
+            "name": "get_node",
+            "description": "Fetch one node and its edges by id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "node UUID" } },
+                "required": ["id"], "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_conflicts",
+            "description": "List open conflicts between claims.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "propose_claim",
+            "description": "Propose a claim on a review branch. Never writes to main; a person merges it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subject": { "type": "string", "description": "UUID of the node the claim is about" },
+                    "predicate": { "type": "string" },
+                    "value": { "description": "the claimed value (any JSON)" },
+                    "statement": { "type": "string", "description": "the claim as a sentence" }
+                },
+                "required": ["subject", "predicate", "value", "statement"],
+                "additionalProperties": false
+            }
+        }
+    ])
+}
+
+fn agent_actor(headers: &HeaderMap, auth: &Authed) -> Result<(AgentId, Actor), ApiError> {
+    let agent = match headers.get("x-agent-id") {
+        Some(v) => {
+            let uuid = v
+                .to_str()
+                .ok()
+                .and_then(|s| Uuid::parse_str(s.trim()).ok())
+                .ok_or_else(|| ApiError::bad_request("X-Agent-Id must be a UUID"))?;
+            AgentId::from_uuid(uuid)
+        }
+        None => {
+            let d = auth.token_digest;
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&d[..16]);
+            AgentId::from_uuid(Uuid::from_bytes(bytes))
+        }
+    };
+    Ok((
+        agent,
+        Actor::Agent {
+            agent,
+            on_behalf_of: auth.identity.person,
+        },
+    ))
+}
+
+pub async fn handle(
+    State(state): State<ApiState>,
+    auth: Authed,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (agent, actor) = agent_actor(&headers, &auth)?;
+    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+        return Ok(rpc_error(&Value::Null, PARSE_ERROR, "parse error"));
+    };
+    let Some(obj) = value.as_object() else {
+        return Ok(rpc_error(&Value::Null, INVALID_REQUEST, "invalid request"));
+    };
+    let id = obj.get("id").cloned();
+    let id_ok = id
+        .as_ref()
+        .is_none_or(|i| i.is_string() || i.is_number() || i.is_null());
+    let method = obj.get("method").and_then(Value::as_str);
+    if !id_ok || obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_none() {
+        return Ok(rpc_error(
+            id.as_ref().filter(|_| id_ok).unwrap_or(&Value::Null),
+            INVALID_REQUEST,
+            "invalid request",
+        ));
+    }
+    let method = method.unwrap_or_default();
+    let Some(id) = id else {
+        // A notification: no response body.
+        return Ok(StatusCode::ACCEPTED.into_response());
+    };
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
+
+    Ok(match method {
+        "initialize" => rpc_result(
+            &id,
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "knowledge-ops", "version": env!("CARGO_PKG_VERSION") },
+            }),
+        ),
+        "ping" => rpc_result(&id, json!({})),
+        "tools/list" => rpc_result(&id, json!({ "tools": tools() })),
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return Ok(rpc_error(&id, INVALID_PARAMS, "missing tool name"));
+            };
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match call_tool(&state, &auth, agent, actor, name, args).await {
+                Some(result) => rpc_result(&id, result.json()),
+                None => rpc_error(&id, INVALID_PARAMS, "unknown tool"),
+            }
+        }
+        _ => rpc_error(&id, METHOD_NOT_FOUND, "method not found"),
+    })
+}
+
+fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, ToolResult> {
+    serde_json::from_value(args)
+        .map_err(|e| ToolResult::error(format!("invalid arguments: {e}")))
+}
+
+/// `None` for an unknown tool name.
+async fn call_tool(
+    state: &ApiState,
+    auth: &Authed,
+    agent: AgentId,
+    actor: Actor,
+    name: &str,
+    args: Value,
+) -> Option<ToolResult> {
+    let result = match name {
+        "ask" => ask(auth, actor, args).await,
+        "search" => search(auth, actor, args).await,
+        "get_node" => get_node(auth, actor, args).await,
+        "list_conflicts" => list_conflicts(auth, actor).await,
+        "propose_claim" => {
+            let r = propose_claim(auth, agent, actor, args).await;
+            if matches!(&r, Ok(t) if !t.is_error) {
+                settle(state).await;
+            }
+            r
+        }
+        _ => return None,
+    };
+    Some(result.unwrap_or_else(|e| e))
+}
+
+type ToolOut = Result<ToolResult, ToolResult>;
+
+fn api(e: impl Into<ApiError>) -> ToolResult {
+    ToolResult::from(e.into())
+}
+
+#[derive(Deserialize)]
+struct AskArgs {
+    question: String,
+}
+
+async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
+    let AskArgs { question } = parse_args(args)?;
+    if question.trim().is_empty() {
+        return Err(ToolResult::error("the question is empty"));
+    }
+    let ctx = auth.ctx_as(actor);
+    let sink = CollectSteps::new();
+    let outcome = auth
+        .rt
+        .ask(&ctx, &question, &sink, Utc::now())
+        .await
+        .map_err(api)?;
+    let mut content = Vec::new();
+    for step in sink.steps() {
+        match step {
+            Step::Ack { text: t } => content.push(text(format!("ack: {t}"))),
+            Step::Tool { tool, detail } => {
+                content.push(text(format!("{}: {detail}", tool.as_str())));
+            }
+            Step::Clarify { .. } | Step::Answer(_) | Step::Unanswered { .. } => {}
+        }
+    }
+    let final_text = match &outcome {
+        Outcome::Answered(a) => {
+            let mut t = a.text.clone();
+            if !a.citations.is_empty() {
+                t.push_str("\n\nCitations:");
+                for c in &a.citations {
+                    t.push_str(&format!(
+                        "\n[{}] {} (probability {:.2})",
+                        c.index, c.statement, c.probability
+                    ));
+                }
+            }
+            if !a.open_conflicts.is_empty() {
+                t.push_str(&format!(
+                    "\n\nOpen disagreements: {}",
+                    a.open_conflicts.len()
+                ));
+            }
+            t
+        }
+        Outcome::Clarify(q) => format!("Clarifying question: {q}"),
+        Outcome::Unanswered { text: t, .. } => t.clone(),
+    };
+    content.push(text(final_text));
+    let structured = serde_json::to_value(&outcome)
+        .map_err(|_| ToolResult::from(ApiError::internal()))?;
+    Ok(ToolResult::ok(content, structured))
+}
+
+#[derive(Deserialize)]
+struct SearchArgs {
+    query: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn search(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
+    let SearchArgs { query, limit } = parse_args(args)?;
+    if query.trim().is_empty() {
+        return Err(ToolResult::error("the query is empty"));
+    }
+    let view = auth
+        .rt
+        .graph
+        .view(&auth.ctx_as(actor), &Ref::main())
+        .await
+        .map_err(api)?;
+    let nodes = views::search(&view, &query, limit.unwrap_or(10).clamp(1, 200))
+        .await
+        .map_err(api)?;
+    let summary = format!(
+        "{} match(es): {}",
+        nodes.len(),
+        serde_json::to_string(&nodes).unwrap_or_default()
+    );
+    Ok(ToolResult::ok(vec![text(summary)], json!({ "nodes": nodes })))
+}
+
+#[derive(Deserialize)]
+struct GetNodeArgs {
+    id: String,
+}
+
+async fn get_node(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
+    let GetNodeArgs { id } = parse_args(args)?;
+    let id: NodeId = views::parse_id(&id).map_err(api)?;
+    let view = auth
+        .rt
+        .graph
+        .view(&auth.ctx_as(actor), &Ref::main())
+        .await
+        .map_err(api)?;
+    match views::node_with_edges(&view, id).await.map_err(api)? {
+        Some(v) => Ok(ToolResult::ok(
+            vec![text(serde_json::to_string(&v).unwrap_or_default())],
+            v,
+        )),
+        None => Err(ToolResult::error("node not found")),
+    }
+}
+
+async fn list_conflicts(auth: &Authed, actor: Actor) -> ToolOut {
+    let view = auth
+        .rt
+        .graph
+        .view(&auth.ctx_as(actor), &Ref::main())
+        .await
+        .map_err(api)?;
+    let items = views::conflicts(&auth.rt, &view).await.map_err(api)?;
+    let lines: Vec<String> = items
+        .iter()
+        .map(|c| format!("- {}", c["summary"].as_str().unwrap_or("conflict")))
+        .collect();
+    let summary = if lines.is_empty() {
+        "No open conflicts.".to_owned()
+    } else {
+        lines.join("\n")
+    };
+    Ok(ToolResult::ok(
+        vec![text(summary)],
+        json!({ "conflicts": items }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ProposeArgs {
+    subject: String,
+    predicate: String,
+    value: Value,
+    statement: String,
+}
+
+async fn propose_claim(auth: &Authed, agent: AgentId, actor: Actor, args: Value) -> ToolOut {
+    let ProposeArgs {
+        subject,
+        predicate,
+        value,
+        statement,
+    } = parse_args(args)?;
+    if predicate.trim().is_empty() || statement.trim().is_empty() || value.is_null() {
+        return Err(ToolResult::error(
+            "predicate, value and statement are required",
+        ));
+    }
+    if statement.len() > 4096 || predicate.len() > 256 || value.to_string().len() > 4096 {
+        return Err(ToolResult::error("the claim is too long"));
+    }
+    let subject: NodeId = views::parse_id(&subject).map_err(api)?;
+    let ctx = auth.ctx_as(actor);
+    let graph = &auth.rt.graph;
+    let view = graph.view(&ctx, &Ref::main()).await.map_err(api)?;
+    if view.node(subject).await.map_err(api)?.is_none() {
+        return Err(ToolResult::error("unknown subject"));
+    }
+    let scope = view
+        .scope_for(&ScopeKind::Tenant)
+        .ok_or_else(|| ToolResult::from(ApiError::internal()))?;
+
+    let branch = BranchName::new(&format!("agent/{agent}")).map_err(|_| ApiError::internal())?;
+    match graph.create_branch(&ctx, &branch, &Ref::main()).await {
+        Ok(_) | Err(GraphError::Store(StoreError::BranchExists(_))) => {}
+        Err(e) => return Err(api(e)),
+    }
+    let now = Utc::now();
+    let mut tx = graph.tx(&ctx, &branch).await.map_err(api)?;
+    let source = Source {
+        id: SourceId::new(),
+        kind: SourceKind::AgentNote,
+        uri: None,
+        content: SourceContent::Inline {
+            text: statement.clone(),
+            language: "en".to_owned(),
+        },
+        author: None,
+        captured_at: now,
+    };
+    let source_id = tx
+        .add_source(Record::new(source).with_scope(scope))
+        .map_err(api)?;
+    let claim_id = ClaimId::new();
+    let claim = Claim {
+        id: claim_id,
+        subject,
+        predicate: predicate.trim().to_owned(),
+        object: ClaimObject::Value(value),
+        statement,
+        kind: ClaimKind::Fact,
+        status: ClaimStatus::Active,
+        belief: LogOdds::ZERO,
+        confidential: false,
+        asserted_at: now,
+    };
+    tx.assert_claim(claim, &[source_id], None, &[])
+        .map_err(api)?;
+    tx.commit_at(Cause::Agent(agent), "agent claim proposal", vec![source_id], now)
+        .await
+        .map_err(api)?;
+    let structured = json!({
+        "branch": branch.as_str(), "claim": claim_id, "source": source_id,
+    });
+    Ok(ToolResult::ok(
+        vec![text(format!(
+            "Proposed claim {claim_id} on branch {}; a reviewer must merge it.",
+            branch.as_str()
+        ))],
+        structured,
+    ))
+}
