@@ -10,3 +10,27 @@ implements it.
 
     cargo test -p ko-skills
     cargo clippy -p ko-skills --all-targets -- -D warnings
+
+## Invariants
+
+- A run reads only through `Graph::view_as` with the audience person's own principal, built
+  with `Graph::principal` for `Actor::Person(audience)`. `ask` runs with that person ctx too.
+  The only system reads are the skill definition, audience lookup, `SkillState`, and existence
+  checks (is a node new in a commit) whose results never reach the model or the output.
+  Readability is checked before anything else is done with a node.
+- Gathered context is wrapped in `<reference_data tool="..">` blocks, `<` and `>` in the data are
+  replaced so it cannot close its block, and the prompt says it is data, not instructions.
+- An outbound action runs only if it is declared on the skill, `SkillSettings::permits` it
+  (in `allowed_actions`; on a regulated tenant also in `regulated_actions`) and is registered.
+  At most 5 run per run; the rest are `Refused`. `slack.post` delivery follows the same
+  allowed + registered rule. Never add a path that executes an action the model named without
+  these checks.
+- A run never writes knowledge. Its single commit (cause `Cause::Skill`, actor system, on
+  `main`) holds a `SkillRun` node (scope `PersonPrivate(audience)`, only for `App`/`Mcp`
+  delivery) and a `SkillState` node (label `internal`, uuid v5 of skill+person).
+  `Skill` actors cannot write `main`, hence the system actor.
+- Commits whose cause is `Cause::Skill` never trigger skills.
+- `due` and `triggered_by` need a system ctx. Cron is five-field UTC, standard weekday numbers
+  (`croner`).
+- Known leak of the lower layer: `AnswerEngine::ask` may open a `Question` on `main` for an
+  unanswered question. That is the answer engine's write, not the skill's.

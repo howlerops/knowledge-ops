@@ -10,7 +10,6 @@ use ko_skills::{
     ActionOutcome, ActionRegistry, SkillError, SkillIssue, SkillSettings, TriggerEvent, brief,
     validate,
 };
-use ko_store::Ref;
 use serde_json::json;
 
 fn set(items: &[&str]) -> BTreeSet<String> {
@@ -329,7 +328,10 @@ async fn run_as_audience_never_sees_restricted_content() {
         assert!(!run.output.contains(secret));
     }
     let inbox = t.engine.inbox(&t.view_of(mia).await, 10).await.unwrap();
-    assert!(!serde_json::to_string(&inbox).unwrap().contains("41"));
+    let stored = serde_json::to_string(&inbox).unwrap();
+    for secret in secrets {
+        assert!(!stored.contains(secret));
+    }
 
     // A system-triggered run is still the audience person's view, not the system's.
     let before = t.chat.requests().len();
@@ -1262,10 +1264,4 @@ async fn brief_definition_is_valid_and_runs() {
     assert!(user.contains("Who owns Acme?"));
     let inbox = t.engine.inbox(&t.view_of(mia).await, 5).await.unwrap();
     assert_eq!(inbox, vec![run]);
-}
-
-#[test]
-fn ref_main_is_used() {
-    // Compile-time guard that the store crate's Ref stays in scope for tests.
-    let _ = Ref::main();
 }

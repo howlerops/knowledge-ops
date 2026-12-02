@@ -45,14 +45,16 @@ pub fn ctx_for(tenant: TenantId, actor: Actor) -> TenantCtx {
 }
 
 /// A test action that records its calls.
+pub type Calls = Arc<Mutex<Vec<(TenantId, Value)>>>;
+
 pub struct Recorder {
     pub name: &'static str,
-    pub calls: Arc<Mutex<Vec<(TenantId, Value)>>>,
+    pub calls: Calls,
     pub fail: bool,
 }
 
 impl Recorder {
-    pub fn new(name: &'static str) -> (Arc<Recorder>, Arc<Mutex<Vec<(TenantId, Value)>>>) {
+    pub fn new(name: &'static str) -> (Arc<Recorder>, Calls) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         (
             Arc::new(Recorder {
@@ -64,7 +66,7 @@ impl Recorder {
         )
     }
 
-    pub fn failing(name: &'static str) -> (Arc<Recorder>, Arc<Mutex<Vec<(TenantId, Value)>>>) {
+    pub fn failing(name: &'static str) -> (Arc<Recorder>, Calls) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         (
             Arc::new(Recorder {
@@ -363,7 +365,6 @@ impl T {
 
     pub async fn head(&self) -> Commit {
         let store = self.graph.system_store(&self.sys()).unwrap();
-        use ko_store::Store;
         store
             .log(&self.sys(), &Ref::main(), 1)
             .await
