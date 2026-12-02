@@ -56,6 +56,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0028 | Verify the Herdr adapter against a real Herdr | A3 | tooling | claude-code-standard | landed | 4153ac0 |
 | 0029 | Web UI (nsh, TSX): the M1 screens | 10 | code | claude-code-standard | landed | b052da7 |
 | 0030 | A server that survives restart (Omnigraph store, file registry) | 10 | code | claude-code-standard | ready |  |
+| 0031 | UI redesign: a chat-first experience | 11 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
