@@ -12,8 +12,9 @@ use chrono::{DateTime, Utc};
 use ko_graph::{Graph, LABEL_CONFIDENTIAL, Tx};
 use ko_kernel::{
     ABOUT, Actor, BranchName, Cause, DERIVED_FROM, Interview, InterviewId, InterviewMode,
-    InterviewStatus, Label, LabelSet, Node, NodeId, PersonId, Question, QuestionId, QuestionStatus,
-    Record, ScopeKind, Source, SourceContent, SourceId, SourceKind, TenantCtx, TypeName,
+    InterviewStatus, Label, LabelSet, MEMBER_OF, Node, NodeId, PersonId, Question, QuestionId,
+    QuestionStatus, Record, ScopeId, ScopeKind, Source, SourceContent, SourceId, SourceKind,
+    TeamId, TenantCtx, TypeName,
 };
 use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatRole, Purpose};
 use ko_policy::{Action, Resource};
@@ -552,6 +553,27 @@ impl Sessions {
         })
     }
 
+    /// Scopes for a reply Source: the Tenant scope plus the Team scope of each team the
+    /// interviewee belongs to (when such scopes exist). Never the personal profile scope.
+    async fn reply_scopes(
+        &self,
+        ctx: &TenantCtx,
+        interviewee: PersonId,
+    ) -> Result<BTreeSet<ScopeId>, InterviewError> {
+        let view = self.graph.view(&Self::system(ctx), &Ref::main()).await?;
+        let tenant = view
+            .scope_for(&ScopeKind::Tenant)
+            .ok_or(ko_graph::GraphError::UnknownScope(ScopeId::new()))?;
+        let mut scopes = BTreeSet::from([tenant]);
+        for (_, team) in view.out(interviewee.into(), Some(MEMBER_OF)).await? {
+            let team_id = TeamId::from(team.id);
+            if let Some(scope) = view.scope_for(&ScopeKind::Team(team_id)) {
+                scopes.insert(scope);
+            }
+        }
+        Ok(scopes)
+    }
+
     /// The interviewee answers; the reply is stored as a Source and the next question returned.
     pub async fn reply(
         &self,
@@ -574,6 +596,7 @@ impl Sessions {
         if confidential {
             labels.insert(confidential_label()?);
         }
+        let source_scopes = self.reply_scopes(ctx, iv.interviewee).await?;
         let source_id = SourceId::new();
         let record = Record {
             value: Source {
@@ -588,7 +611,7 @@ impl Sessions {
                 captured_at: now,
             },
             labels: labels.clone(),
-            scopes: node.scopes.clone(),
+            scopes: source_scopes,
         };
         push_entry(
             &mut node,

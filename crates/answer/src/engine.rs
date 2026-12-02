@@ -23,6 +23,9 @@ use crate::walk::Walker;
 const UNANSWERED_TEXT: &str = "I could not find a reliable answer to that in what we know yet. \
 I have queued the question so we can find out.";
 
+const UNANSWERED_READ_ONLY_TEXT: &str =
+    "I could not find a reliable answer to that in what we know yet.";
+
 const QUESTION_PRIORITY: f64 = 0.6;
 
 pub struct AnswerEngine {
@@ -67,12 +70,58 @@ impl AnswerEngine {
     }
 
     /// Answers as `ctx`'s principal at `main`, emitting steps to `sink` as they happen.
+    /// An unanswerable question is queued (a write on `main`).
     pub async fn ask(
         &self,
         ctx: &TenantCtx,
         question: &str,
         sink: &dyn StepSink,
         now: DateTime<Utc>,
+    ) -> Result<Outcome, AnswerError> {
+        self.run(ctx, question, sink, now, true).await
+    }
+
+    /// Like `ask`, but never writes: an unanswerable question is not queued.
+    /// `Outcome::Unanswered.question` is then `None`.
+    pub async fn ask_read_only(
+        &self,
+        ctx: &TenantCtx,
+        question: &str,
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+    ) -> Result<Outcome, AnswerError> {
+        self.run(ctx, question, sink, now, false).await
+    }
+
+    /// Unanswered outcome; queues the question only when `queue` is set.
+    async fn unanswered(
+        &self,
+        ctx: &TenantCtx,
+        question: &str,
+        queue: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Outcome, AnswerError> {
+        if queue {
+            let id = self.queue_question(ctx, question, now).await?;
+            Ok(Outcome::Unanswered {
+                text: UNANSWERED_TEXT.to_owned(),
+                question: Some(id),
+            })
+        } else {
+            Ok(Outcome::Unanswered {
+                text: UNANSWERED_READ_ONLY_TEXT.to_owned(),
+                question: None,
+            })
+        }
+    }
+
+    async fn run(
+        &self,
+        ctx: &TenantCtx,
+        question: &str,
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+        queue: bool,
     ) -> Result<Outcome, AnswerError> {
         let question = question.trim();
         if question.is_empty() {
@@ -202,15 +251,8 @@ impl AnswerEngine {
         }
 
         if walker.claims.is_empty() {
-            let id = self.queue_question(ctx, question, now).await?;
-            return finish(
-                sink,
-                Outcome::Unanswered {
-                    text: UNANSWERED_TEXT.to_owned(),
-                    question: id,
-                },
-            )
-            .await;
+            let outcome = self.unanswered(ctx, question, queue, now).await?;
+            return finish(sink, outcome).await;
         }
 
         // Compose.
@@ -269,15 +311,8 @@ impl AnswerEngine {
             || citations.is_empty()
             || confidence < self.config.min_confidence
         {
-            let id = self.queue_question(ctx, question, now).await?;
-            return finish(
-                sink,
-                Outcome::Unanswered {
-                    text: UNANSWERED_TEXT.to_owned(),
-                    question: id,
-                },
-            )
-            .await;
+            let outcome = self.unanswered(ctx, question, queue, now).await?;
+            return finish(sink, outcome).await;
         }
         let answered = Answered {
             text: composed.out.answer.clone(),

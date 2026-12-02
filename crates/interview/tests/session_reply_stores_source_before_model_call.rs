@@ -38,9 +38,9 @@ async fn session_reply_stores_source_before_model_call() {
     let derived = view.out(src.id.into(), Some(DERIVED_FROM)).await.unwrap();
     assert_eq!(derived.len(), 1);
     assert_eq!(derived[0].1.id, NodeId::from(id));
-    // Scopes follow the interview: the profile scope of the interviewee.
-    let profile = view.scope_for(&ScopeKind::PersonProfile(s.alice)).unwrap();
-    assert!(sources[0].scopes.contains(&profile));
+    // Reply sources are company knowledge: tenant scope (see session_scope tests).
+    let tenant = view.scope_for(&ScopeKind::Tenant).unwrap();
+    assert!(sources[0].scopes.contains(&tenant));
     assert_eq!(s.interview(id).await.value.status, InterviewStatus::Active);
 
     // The session continues afterwards.

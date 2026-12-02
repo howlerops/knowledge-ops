@@ -32,5 +32,5 @@ implements it.
 - Commits whose cause is `Cause::Skill` never trigger skills.
 - `due` and `triggered_by` need a system ctx. Cron is five-field UTC, standard weekday numbers
   (`croner`).
-- Known leak of the lower layer: `AnswerEngine::ask` may open a `Question` on `main` for an
-  unanswered question. That is the answer engine's write, not the skill's.
+- The `ask` tool uses `AnswerEngine::ask_read_only` (spec 0023): a skill run never queues a
+  Question. The no-knowledge-writes test covers it.

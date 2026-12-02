@@ -692,9 +692,14 @@ async fn run_records_commit_with_skill_cause_and_writes_no_knowledge() {
             "list_conflicts",
             "list_questions",
             "search",
+            "ask",
         ],
     );
     t.put(Record::new(s.clone())).await;
+    // The `ask` tool cannot answer, which would queue a Question if it were allowed to write.
+    t.set_answer_reply(json!({
+        "answerable": false, "answer": "No.", "used": [], "confidence": 0.1
+    }));
 
     let mut before = Vec::new();
     for ty in [
@@ -751,6 +756,8 @@ async fn run_records_commit_with_skill_cause_and_writes_no_knowledge() {
         after.push(t.count(ty).await);
     }
     assert_eq!(before, after, "a run changed knowledge");
+    assert!(run.tools_used.contains(&"ask".to_owned()));
+    assert_eq!(t.count("Question").await, 1, "ask queued a Question");
 
     // The state node is internal: only the system can read it.
     assert_eq!(t.count("SkillState").await, 1);

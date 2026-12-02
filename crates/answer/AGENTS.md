@@ -26,7 +26,10 @@ implements it.
   words (3+ chars) as search terms. Clarify needs plan `clarify` and a non-empty question.
 - Walk (`walk.rs`): best-first on relevance*probability, only Active claims are collected;
   pack-cited claims count towards `enough_evidence`.
-- Queueing an unanswered question is the only write: a `Question` (Open, priority 0.6) on
+- `ask_read_only` (spec 0023) is `ask` without the write: nothing is queued and
+  `Outcome::Unanswered.question` / `Step::Unanswered.question` is `None` (`Some` from `ask`).
+  Skills use it.
+- Queueing an unanswered question (`ask` only) is the only write: a `Question` (Open, priority 0.6) on
   `main` as the system, scoped to the asker's PersonProfile scope, deduplicated by text
   against Open/Asked questions.
 - Tests script the model with a `MockChat` handler keyed on `request.purpose` and assert on

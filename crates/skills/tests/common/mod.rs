@@ -106,6 +106,8 @@ pub struct T {
     pub engine: SkillEngine,
     /// What the model returns for `Purpose::Skill`.
     pub reply: Arc<Mutex<Value>>,
+    /// What the model returns for `Purpose::Answer`.
+    pub answer_reply: Arc<Mutex<Value>>,
 }
 
 impl T {
@@ -133,6 +135,11 @@ impl T {
             .unwrap();
         let reply = Arc::new(Mutex::new(json!({ "output": "ok", "actions": [] })));
         let r2 = reply.clone();
+        let answer_reply = Arc::new(Mutex::new(json!({
+            "answerable": true, "answer": "Here is the answer [1].",
+            "used": [1], "confidence": 0.9
+        })));
+        let a2 = answer_reply.clone();
         let chat = Arc::new(MockChat::new().with_handler(
             move |req: &ChatRequest| match req.purpose {
                 Purpose::Skill => json_reply(r2.lock().unwrap().clone()),
@@ -140,10 +147,7 @@ impl T {
                     "ack": "On it.", "plan": "answer", "clarifying_question": null,
                     "search_terms": ["Acme"], "types": []
                 })),
-                Purpose::Answer => json_reply(json!({
-                    "answerable": true, "answer": "Here is the answer [1].",
-                    "used": [1], "confidence": 0.9
-                })),
+                Purpose::Answer => json_reply(a2.lock().unwrap().clone()),
                 _ => Err(ModelError::Scripted("unexpected purpose".into())),
             },
         ));
@@ -158,7 +162,12 @@ impl T {
             chat,
             engine,
             reply,
+            answer_reply,
         }
+    }
+
+    pub fn set_answer_reply(&self, v: Value) {
+        *self.answer_reply.lock().unwrap() = v;
     }
 
     pub fn set_reply(&self, v: Value) {

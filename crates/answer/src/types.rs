@@ -67,7 +67,8 @@ pub enum Step {
     /// Terminal: queued for an interview.
     Unanswered {
         text: String,
-        question: QuestionId,
+        /// `Some` when the question was queued (`ask`); `None` for `ask_read_only`.
+        question: Option<QuestionId>,
     },
 }
 
@@ -75,7 +76,11 @@ pub enum Step {
 pub enum Outcome {
     Answered(Answered),
     Clarify(String),
-    Unanswered { text: String, question: QuestionId },
+    Unanswered {
+        text: String,
+        /// `Some` when the question was queued (`ask`); `None` for `ask_read_only`.
+        question: Option<QuestionId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

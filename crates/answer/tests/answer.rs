@@ -350,6 +350,7 @@ async fn unanswerable_question_is_queued_once() {
         panic!("expected Unanswered");
     };
     assert_eq!(q2, question);
+    assert!(question.is_some());
     let qs = t.questions().await;
     assert_eq!(qs.len(), 1);
     assert_eq!(qs[0].text, "Tell me about Acme");
@@ -362,7 +363,7 @@ async fn unanswerable_question_is_queued_once() {
         .view(&t.sys(), &ko_store::Ref::main())
         .await
         .unwrap();
-    let node = v.node(question.into()).await.unwrap().unwrap();
+    let node = v.node(question.unwrap().into()).await.unwrap().unwrap();
     assert!(node.scopes.contains(&profile));
 
     // No candidates at all: compose is skipped and the question is queued.
@@ -515,4 +516,45 @@ async fn compose_error_propagates_after_steps() {
         s,
         Step::Answer(_) | Step::Unanswered { .. } | Step::Clarify { .. }
     )));
+}
+
+#[tokio::test]
+async fn read_only_ask_does_not_queue_question() {
+    let t = T::scripted(
+        router_reply("Got it Grace.", &["Acme"]),
+        json!({"answerable": false, "answer": "No.", "used": [1], "confidence": 0.9}),
+    )
+    .await;
+    acme(&t).await;
+    let grace = t.add_person("Grace Hopper", &["member"]).await;
+    let head = {
+        let sys = t.sys();
+        let store = t.graph.system_store(&sys).unwrap();
+        store.resolve(&sys, &ko_store::Ref::main()).await.unwrap()
+    };
+    let sink = ko_answer::CollectSteps::new();
+    let out = t
+        .engine
+        .ask_read_only(&t.ctx(grace), "Tell me about Acme", &sink, ts())
+        .await
+        .unwrap();
+    let Outcome::Unanswered { text, question } = out else {
+        panic!("expected Unanswered");
+    };
+    assert_eq!(question, None);
+    assert!(!text.is_empty());
+    assert_eq!(
+        sink.steps().last(),
+        Some(&Step::Unanswered {
+            text,
+            question: None
+        })
+    );
+    assert!(t.questions().await.is_empty());
+    let sys = t.sys();
+    let store = t.graph.system_store(&sys).unwrap();
+    assert_eq!(
+        store.resolve(&sys, &ko_store::Ref::main()).await.unwrap(),
+        head
+    );
 }

@@ -488,7 +488,10 @@ impl SkillEngine {
         question: &str,
         now: DateTime<Utc>,
     ) -> Result<String, SkillError> {
-        let outcome = self.answers.ask(aud_ctx, question, &NoSteps, now).await?;
+        let outcome = self
+            .answers
+            .ask_read_only(aud_ctx, question, &NoSteps, now)
+            .await?;
         Ok(match outcome {
             Outcome::Answered(a) => a.text,
             Outcome::Clarify(q) => format!("(the question needs clarification: {q})"),

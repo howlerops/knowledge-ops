@@ -32,3 +32,8 @@ implements it.
 - `reply` commits the Source before calling the model; `start` calls the model before
   committing (a failed start leaves the interview `Scheduled`).
 - Tests share `tests/common/mod.rs`.
+- Scopes (spec 0023): the Interview node stays in the interviewee's PersonProfile scope. Each
+  reply Source is scoped to the Tenant scope plus the Team scope of every team the interviewee
+  is `member_of` (when that scope exists), never the profile scope, so derived claims are
+  company knowledge and conflicts between people are resolvable. Only labels (topic,
+  `confidential`) restrict them. A missing Tenant scope fails the reply with a `Graph` error.
