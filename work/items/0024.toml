@@ -1,0 +1,17 @@
+id = "0024"
+title = "ADLC, repo side: work items, claims, lane checks, generated ledger"
+spec = "docs/specs/0024-adlc-work-items.md"
+wave = "A1"
+kind = "tooling"
+depends_on = []
+owns = [
+    "scripts/adlc",
+    "scripts/adlc_lib/**",
+    "scripts/tests/**",
+    "work/**",
+    ".github/workflows/adlc.yml",
+    "scripts/check.sh",
+    "docs/LEDGER.md",
+]
+crates = []
+harness = "claude-code-standard"

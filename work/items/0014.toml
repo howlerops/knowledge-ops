@@ -1,0 +1,13 @@
+id = "0014"
+title = "Extraction and ingest pipeline"
+spec = "docs/specs/0014-ingest.md"
+wave = "4"
+kind = "code"
+depends_on = ["0008", "0009", "0011", "0012", "0013"]
+owns = [
+    "crates/interview/src/ingest.rs",
+    "crates/interview/src/ingest/**",
+    "crates/interview/tests/ingest_*.rs",
+]
+crates = ["ko-interview"]
+harness = "claude-code-standard"

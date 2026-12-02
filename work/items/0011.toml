@@ -1,0 +1,15 @@
+id = "0011"
+title = "Belief engine"
+spec = "docs/specs/0011-belief-engine.md"
+wave = "3"
+kind = "code"
+depends_on = ["0007", "0008", "0009"]
+owns = [
+    "crates/belief/src/engine.rs",
+    "crates/belief/src/lib.rs",
+    "crates/belief/Cargo.toml",
+    "crates/belief/tests/engine_*.rs",
+    "crates/belief/AGENTS.md",
+]
+crates = ["ko-belief"]
+harness = "claude-code-standard"

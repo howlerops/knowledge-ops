@@ -1,0 +1,9 @@
+id = "0003"
+title = "Spike: nsh TSX web build"
+spec = "docs/specs/0003-spike-nsh.md"
+wave = "0"
+kind = "spike"
+depends_on = []
+owns = ["docs/adr/0004-nsh-web-spike.md"]
+crates = []
+harness = "claude-code-standard"

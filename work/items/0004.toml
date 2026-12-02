@@ -1,0 +1,9 @@
+id = "0004"
+title = "Store trait, ledger, branches, merge (memory backend)"
+spec = "docs/specs/0004-store.md"
+wave = "1"
+kind = "code"
+depends_on = ["0001"]
+owns = ["crates/store/**"]
+crates = ["ko-store"]
+harness = "claude-code-standard"

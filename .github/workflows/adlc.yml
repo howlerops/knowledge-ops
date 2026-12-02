@@ -1,0 +1,26 @@
+name: adlc
+# Lane check for agent pull requests: branches named work/<id>-<slug> may only change
+# the files item <id> owns (work/items/<id>.toml), plus shared paths and its done record.
+on:
+  pull_request:
+jobs:
+  lane:
+    if: startsWith(github.head_ref, 'work/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify lane
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [[ ! "$HEAD_REF" =~ ^work/([0-9A-Za-z_]+)- ]]; then
+            echo "::error::branch '$HEAD_REF' must be named work/<id>-<slug>"
+            exit 1
+          fi
+          scripts/adlc verify "${BASH_REMATCH[1]}" --no-cargo --base "origin/$BASE_REF"

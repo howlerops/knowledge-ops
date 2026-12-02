@@ -1,0 +1,9 @@
+id = "0012"
+title = "Epistemic conflicts"
+spec = "docs/specs/0012-conflict.md"
+wave = "3"
+kind = "code"
+depends_on = ["0006", "0008"]
+owns = ["crates/conflict/**"]
+crates = ["ko-conflict"]
+harness = "claude-code-standard"

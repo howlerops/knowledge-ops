@@ -1,0 +1,5 @@
+id = "0017"
+commit = "3f08661"
+landed_at = "2026-12-02T15:22:49Z"
+agent = "unknown"
+notes = "No Land commit exists. Inferred: the crate first appears in this WIP checkpoint and 0018, which depends on it, landed."

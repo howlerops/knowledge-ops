@@ -1,0 +1,6 @@
+id = "0007"
+commit = "6743f97"
+landed_at = "2026-12-02T15:03:26Z"
+agent = "haiku"
+tests_passed = 11
+notes = "Landed together with 0005 and 0006."

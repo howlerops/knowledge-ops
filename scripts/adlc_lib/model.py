@@ -234,12 +234,16 @@ class World:
     done: dict[str, dict]
 
 
-def load_world(root: Path) -> World:
-    """Load everything, failing with the list of problems when any file is invalid."""
+def load_world(root: Path, lenient: bool = False) -> World:
+    """Load everything, failing with the list of problems when any file is invalid.
+
+    `lenient` skips invalid item and done files (only the config must be valid), for commands
+    about one item that should not be blocked by someone else's broken file.
+    """
     cfg, problems = load_config_checked(root)
     items, p2 = load_items(root)
     done, p3 = load_done(root)
-    problems = problems + p2 + p3
+    problems = problems + ([] if lenient and cfg is not None else p2 + p3)
     if problems or cfg is None:
         raise AdlcError("work files are invalid (run `scripts/adlc doctor`):\n" + "\n".join(problems[:20]),
                         EXIT_PROBLEM)
@@ -250,7 +254,8 @@ def require_item(world: World, item_id: str) -> Item:
     from .util import EXIT_USAGE
     item = world.items.get(item_id)
     if item is None:
-        raise AdlcError(f"unknown item {item_id!r}", EXIT_USAGE)
+        raise AdlcError(f"unknown item {item_id!r} (or its work/items file is invalid; run `scripts/adlc doctor`)",
+                        EXIT_USAGE)
     return item
 
 

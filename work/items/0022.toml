@@ -1,0 +1,20 @@
+id = "0022"
+title = "Connectors: Slack, Notion, Google Drive, Jira, Linear"
+spec = "docs/specs/0022-connectors-five.md"
+wave = "8"
+kind = "code"
+depends_on = ["0020"]
+owns = [
+    "crates/connectors/src/slack.rs",
+    "crates/connectors/tests/slack.rs",
+    "crates/connectors/src/notion.rs",
+    "crates/connectors/tests/notion.rs",
+    "crates/connectors/src/gdrive.rs",
+    "crates/connectors/tests/gdrive.rs",
+    "crates/connectors/src/jira.rs",
+    "crates/connectors/tests/jira.rs",
+    "crates/connectors/src/linear.rs",
+    "crates/connectors/tests/linear.rs",
+]
+crates = ["ko-connectors"]
+harness = "claude-code-standard"

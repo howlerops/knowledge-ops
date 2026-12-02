@@ -1,0 +1,6 @@
+id = "0011"
+commit = "54c7fae"
+landed_at = "2026-12-02T15:14:27Z"
+agent = "sonnet"
+tests_passed = 10
+notes = "10 engine tests, 21 in the crate."
