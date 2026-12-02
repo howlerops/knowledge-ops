@@ -1,0 +1,13 @@
+[package]
+name = "ko-ontology"
+description = "Per-tenant domain ontology: generation, validation, diff, migration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }

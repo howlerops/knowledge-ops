@@ -1,0 +1,13 @@
+[package]
+name = "ko-packs"
+description = "Pre-built summaries per scope and label set; invalidation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }

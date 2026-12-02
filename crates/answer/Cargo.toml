@@ -1,0 +1,13 @@
+[package]
+name = "ko-answer"
+description = "Router, acknowledgement, traversal and cited answer assembly."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }

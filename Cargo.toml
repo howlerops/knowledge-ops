@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+ko-kernel = { path = "crates/kernel" }
+ko-store = { path = "crates/store" }
+ko-policy = { path = "crates/policy" }
+ko-ontology = { path = "crates/ontology" }
+ko-belief = { path = "crates/belief" }
+ko-conflict = { path = "crates/conflict" }
+ko-interview = { path = "crates/interview" }
+ko-packs = { path = "crates/packs" }
+ko-answer = { path = "crates/answer" }
+ko-skills = { path = "crates/skills" }
+ko-connectors = { path = "crates/connectors" }
+ko-models = { path = "crates/models" }
+ko-api = { path = "crates/api" }
+ko-control = { path = "crates/control" }
+ko-worker = { path = "crates/worker" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+sha2 = "0.10"
+hex = "0.4"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"

@@ -1,0 +1,12 @@
+# ko-packs
+
+Pre-built summaries per scope and label set; invalidation.
+
+Read the root `AGENTS.md` first. The spec for this crate is in `docs/specs/` (see `docs/LEDGER.md`
+for which one). Invariants and commands specific to this crate are added below by the agent that
+implements it.
+
+## Commands
+
+    cargo test -p ko-packs
+    cargo clippy -p ko-packs --all-targets -- -D warnings

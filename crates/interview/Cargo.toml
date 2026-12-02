@@ -1,0 +1,13 @@
+[package]
+name = "ko-interview"
+description = "Interview agenda, sessions, extraction, autonomy policy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }
