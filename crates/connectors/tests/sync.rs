@@ -190,8 +190,13 @@ async fn sync_updates_changed_items_and_shreds_old_chunks() {
             SourceContent::Shredded { .. } => None,
         })
         .collect();
-    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    assert_eq!(squash(&inline.concat()), squash(new));
+    // sources are returned in id order, so compare the words as a set
+    let words = |s: &str| {
+        let mut w: Vec<String> = s.split_whitespace().map(str::to_owned).collect();
+        w.sort();
+        w
+    };
+    assert_eq!(words(&inline.join(" ")), words(new));
     let shredded: Vec<_> = sources
         .iter()
         .filter(|s| matches!(s.value.content, SourceContent::Shredded { at } if at == ts(30)))
