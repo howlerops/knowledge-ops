@@ -1,0 +1,189 @@
+//! Read views: every result passes through the authorizer.
+
+use std::collections::BTreeMap;
+
+use ko_kernel::{CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind, TenantCtx, TypeName};
+use ko_policy::{Action, Authorized, Principal};
+use ko_store::Ref;
+
+use crate::error::GraphError;
+use crate::graph::Graph;
+
+/// A read view pinned to one commit, for one principal.
+pub struct View {
+    graph: Graph,
+    ctx: TenantCtx,
+    commit: CommitId,
+    principal: Principal,
+    scopes: BTreeMap<ScopeId, ScopeKind>,
+}
+
+impl View {
+    pub(crate) fn new(
+        graph: Graph,
+        ctx: TenantCtx,
+        commit: CommitId,
+        principal: Principal,
+        scopes: BTreeMap<ScopeId, ScopeKind>,
+    ) -> Self {
+        Self {
+            graph,
+            ctx,
+            commit,
+            principal,
+            scopes,
+        }
+    }
+
+    fn at(&self) -> Ref {
+        Ref::Commit(self.commit.clone())
+    }
+
+    fn authorize(&self, node: Node) -> Option<Authorized<Node>> {
+        self.graph
+            .authorizer
+            .authorize_node(&self.principal, Action::Read, &self.scopes, node)
+            .ok()
+    }
+
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+
+    pub fn commit(&self) -> &CommitId {
+        &self.commit
+    }
+
+    /// `None` when the node does not exist OR the principal may not read it (no existence leak).
+    pub async fn node(&self, id: NodeId) -> Result<Option<Authorized<Node>>, GraphError> {
+        let node = self.graph.store.get_node(&self.ctx, &self.at(), id).await?;
+        Ok(node.and_then(|n| self.authorize(n)))
+    }
+
+    pub async fn record<T: KernelType>(
+        &self,
+        id: NodeId,
+    ) -> Result<Option<Authorized<Record<T>>>, GraphError> {
+        match self.node(id).await? {
+            Some(n) if n.ty.as_str() == T::TYPE => {
+                Ok(Some(n.try_map(|n| Record::<T>::from_node(&n))?))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub async fn records<T: KernelType>(&self) -> Result<Vec<Authorized<Record<T>>>, GraphError> {
+        let nodes = self.nodes_of_type(&TypeName::new(T::TYPE)).await?;
+        let mut out = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            out.push(n.try_map(|n| Record::<T>::from_node(&n))?);
+        }
+        Ok(out)
+    }
+
+    pub async fn nodes_of_type(&self, ty: &TypeName) -> Result<Vec<Authorized<Node>>, GraphError> {
+        let nodes = self
+            .graph
+            .store
+            .nodes_by_type(&self.ctx, &self.at(), ty)
+            .await?;
+        Ok(self
+            .graph
+            .authorizer
+            .filter_nodes(&self.principal, &self.scopes, nodes))
+    }
+
+    /// Outgoing edges whose target is readable, with the target. Empty when `id` itself is
+    /// missing or unreadable.
+    pub async fn out(
+        &self,
+        id: NodeId,
+        edge_ty: Option<&str>,
+    ) -> Result<Vec<(Edge, Authorized<Node>)>, GraphError> {
+        if self.node(id).await?.is_none() {
+            return Ok(Vec::new());
+        }
+        let edges = self
+            .graph
+            .store
+            .edges_from(&self.ctx, &self.at(), id, edge_ty)
+            .await?;
+        let mut out = Vec::new();
+        for e in edges {
+            if let Some(n) = self.node(e.to).await? {
+                out.push((e, n));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Incoming edges whose source is readable, with the source. Empty when `id` itself is
+    /// missing or unreadable.
+    pub async fn inn(
+        &self,
+        id: NodeId,
+        edge_ty: Option<&str>,
+    ) -> Result<Vec<(Edge, Authorized<Node>)>, GraphError> {
+        if self.node(id).await?.is_none() {
+            return Ok(Vec::new());
+        }
+        let edges = self
+            .graph
+            .store
+            .edges_to(&self.ctx, &self.at(), id, edge_ty)
+            .await?;
+        let mut out = Vec::new();
+        for e in edges {
+            if let Some(n) = self.node(e.from).await? {
+                out.push((e, n));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Filters hits before applying `limit`, so hidden hits never shorten the result.
+    pub async fn search(
+        &self,
+        query: &str,
+        types: Option<&[TypeName]>,
+        limit: usize,
+    ) -> Result<Vec<(Authorized<Node>, f32)>, GraphError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut fetch = limit.max(8);
+        loop {
+            let hits = self
+                .graph
+                .store
+                .search_text(&self.ctx, &self.at(), query, types, fetch)
+                .await?;
+            let exhausted = hits.len() < fetch;
+            let mut out = Vec::new();
+            for h in hits {
+                if let Some(n) = self.node(h.node).await? {
+                    out.push((n, h.score));
+                    if out.len() == limit {
+                        return Ok(out);
+                    }
+                }
+            }
+            if exhausted {
+                return Ok(out);
+            }
+            fetch = fetch.saturating_mul(2);
+        }
+    }
+
+    pub fn scope_kind(&self, scope: ScopeId) -> Option<ScopeKind> {
+        self.scopes.get(&scope).cloned()
+    }
+
+    /// Scope id for a kind, if it exists in this view's commit.
+    pub fn scope_for(&self, kind: &ScopeKind) -> Option<ScopeId> {
+        self.scopes
+            .iter()
+            .find(|(_, k)| *k == kind)
+            .map(|(id, _)| *id)
+    }
+}
