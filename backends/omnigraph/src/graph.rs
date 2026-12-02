@@ -1,0 +1,585 @@
+//! One open tenant graph: the Omnigraph handle, its fixed schema and queries, and the
+//! per-handle commit-record cache.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Display;
+use std::sync::{Arc, Mutex};
+
+use ko_kernel::{BranchName, CommitId, Edge, EdgeId, Node, NodeId};
+use ko_store::{Commit, StoreError};
+use omnigraph::Session;
+use omnigraph::db::{Omnigraph, ReadTarget, SnapshotId};
+use omnigraph::loader::LoadMode;
+use omnigraph::settings::SessionSettings;
+use omnigraph_compiler::ir::ParamMap;
+use omnigraph_compiler::query::ast::Literal;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::snapshot::Snapshot;
+
+/// The Omnigraph branch that holds the global commit index.
+pub(crate) const INDEX_BRANCH: &str = "ko/index";
+/// Prefix of the actor string that tags every Omnigraph commit with our commit id.
+const TAG: &str = "ko:";
+
+/// The fixed internal schema (ADR 0006 D1).
+pub(crate) const SCHEMA: &str = r#"
+node Item {
+  key: String @key
+  kind: String
+  ty: String
+  from_id: String?
+  to_id: String?
+  live: Bool
+  body: String
+}
+node Ledger {
+  key: String @key
+  body: String
+}
+node Index {
+  key: String @key
+  og: String
+  body: String
+}
+"#;
+
+const QUERIES: &str = r#"
+query ping() {
+  match { $i: Ledger }
+  return { $i.key }
+  limit 1
+}
+query item_by_key($k: String) {
+  match { $i: Item { key: $k } }
+  return { $i.key, $i.live, $i.body }
+}
+query items_by_keys($ks: [String]) {
+  match {
+    $i: Item
+    $i.key in $ks
+  }
+  return { $i.key, $i.live, $i.body }
+}
+query all_items() {
+  match { $i: Item }
+  return { $i.key, $i.kind, $i.live, $i.body }
+}
+query nodes_of_type($t: String) {
+  match { $i: Item { kind: "n", ty: $t, live: true } }
+  return { $i.key, $i.body }
+}
+query edges_out($f: String) {
+  match { $i: Item { kind: "e", from_id: $f, live: true } }
+  return { $i.key, $i.ty, $i.body }
+}
+query edges_in($t: String) {
+  match { $i: Item { kind: "e", to_id: $t, live: true } }
+  return { $i.key, $i.ty, $i.body }
+}
+query ledger_by_key($k: String) {
+  match { $i: Ledger { key: $k } }
+  return { $i.key, $i.body }
+}
+query index_by_key($k: String) {
+  match { $i: Index { key: $k } }
+  return { $i.key, $i.og, $i.body }
+}
+"#;
+
+pub(crate) fn be(e: impl Display) -> StoreError {
+    StoreError::Backend(e.to_string())
+}
+
+pub(crate) fn og_branch(b: &BranchName) -> String {
+    if b.is_main() {
+        "main".to_owned()
+    } else {
+        format!("b/{}", b.as_str())
+    }
+}
+
+/// The inverse of [`og_branch`]; `None` for internal branches.
+pub(crate) fn our_branch(og: &str) -> Option<BranchName> {
+    if og == "main" {
+        return Some(BranchName::main());
+    }
+    og.strip_prefix("b/").and_then(|n| BranchName::new(n).ok())
+}
+
+pub(crate) fn node_key(id: NodeId) -> String {
+    format!("n:{id}")
+}
+
+pub(crate) fn edge_key(id: EdgeId) -> String {
+    format!("e:{id}")
+}
+
+/// What a commit record is stored as, in the `Ledger` and `Index` rows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RecBody {
+    commit: Commit,
+    depth: usize,
+}
+
+/// A commit record plus where its data lives.
+#[derive(Debug, Clone)]
+pub(crate) struct Rec {
+    pub commit: Commit,
+    /// Longest path from the root; picks the nearest merge base.
+    pub depth: usize,
+    /// The Omnigraph graph commit that holds this commit's data.
+    pub og: String,
+}
+
+#[derive(Default)]
+struct Cache {
+    recs: HashMap<CommitId, Rec>,
+    og_to_ours: HashMap<String, CommitId>,
+}
+
+pub(crate) struct Graph {
+    session: Session,
+    /// Serialises writers (shared across handles of one tenant by the store).
+    pub write: Arc<tokio::sync::Mutex<()>>,
+    cache: Mutex<Cache>,
+}
+
+fn lit(s: &str) -> Literal {
+    Literal::String(s.to_owned())
+}
+
+fn params(pairs: &[(&str, Literal)]) -> ParamMap {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+/// The rows of a result as JSON objects.
+fn rows(result: &omnigraph_compiler::result::QueryResult) -> Result<Vec<Value>, StoreError> {
+    let v = result.to_rust_json().map_err(be)?;
+    match v {
+        Value::Array(a) => Ok(a),
+        Value::Object(mut m) => match m.remove("rows") {
+            Some(Value::Array(a)) => Ok(a),
+            other => Err(StoreError::Backend(format!(
+                "unexpected query result shape: {other:?}"
+            ))),
+        },
+        other => Err(StoreError::Backend(format!(
+            "unexpected query result: {other}"
+        ))),
+    }
+}
+
+fn field_str<'a>(row: &'a Value, name: &str) -> Result<&'a str, StoreError> {
+    // Projected columns are named `i.<prop>`; accept the bare spelling too.
+    row.get(format!("i.{name}"))
+        .or_else(|| row.get(name))
+        .and_then(Value::as_str)
+        .ok_or_else(|| StoreError::Backend(format!("row lacks `{name}`: {row}")))
+}
+
+fn field_bool(row: &Value, name: &str) -> Result<bool, StoreError> {
+    row.get(format!("i.{name}"))
+        .or_else(|| row.get(name))
+        .and_then(Value::as_bool)
+        .ok_or_else(|| StoreError::Backend(format!("row lacks bool `{name}`: {row}")))
+}
+
+impl Graph {
+    pub(crate) async fn create(uri: &str, write: Arc<tokio::sync::Mutex<()>>) -> Result<Self, StoreError> {
+        let db = Omnigraph::init(uri, SCHEMA).await.map_err(be)?;
+        Ok(Self::wrap(db, write))
+    }
+
+    pub(crate) async fn open(uri: &str, write: Arc<tokio::sync::Mutex<()>>) -> Result<Self, StoreError> {
+        let db = Omnigraph::open(uri).await.map_err(be)?;
+        Ok(Self::wrap(db, write))
+    }
+
+    pub(crate) async fn exists(uri: &str) -> Result<bool, StoreError> {
+        Omnigraph::exists(uri).await.map_err(be)
+    }
+
+    fn wrap(db: Omnigraph, write: Arc<tokio::sync::Mutex<()>>) -> Self {
+        Self {
+            session: Session::from_defaults(Arc::new(db), SessionSettings::default()),
+            write,
+            cache: Mutex::new(Cache::default()),
+        }
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---- raw queries -----------------------------------------------------------------------
+
+    async fn query(
+        &self,
+        target: ReadTarget,
+        name: &str,
+        p: ParamMap,
+    ) -> Result<Vec<Value>, StoreError> {
+        let result = self
+            .session
+            .query(target, QUERIES, name, &p)
+            .await
+            .map_err(be)?;
+        rows(&result)
+    }
+
+    /// Omnigraph's head commit id of a branch (`None` for a branch that has no commit).
+    async fn og_head(&self, og_branch: &str) -> Result<String, StoreError> {
+        let (_, head) = self
+            .session
+            .query_with_head(
+                ReadTarget::Branch(og_branch.to_owned()),
+                QUERIES,
+                "ping",
+                &ParamMap::new(),
+            )
+            .await
+            .map_err(be)?;
+        head.ok_or_else(|| StoreError::Backend(format!("branch {og_branch} has no head commit")))
+    }
+
+    pub(crate) fn snap(og: &str) -> ReadTarget {
+        ReadTarget::Snapshot(SnapshotId::new(og))
+    }
+
+    // ---- branches --------------------------------------------------------------------------
+
+    pub(crate) async fn og_branches(&self) -> Result<Vec<String>, StoreError> {
+        self.session.branch_list().await.map_err(be)
+    }
+
+    pub(crate) async fn branch_exists(&self, b: &BranchName) -> Result<bool, StoreError> {
+        let ob = og_branch(b);
+        Ok(self.og_branches().await?.iter().any(|x| *x == ob))
+    }
+
+    pub(crate) async fn create_og_branch(
+        &self,
+        name: &BranchName,
+        from: ReadTarget,
+        actor: &str,
+    ) -> Result<(), StoreError> {
+        self.session
+            .branch_create_from_as(from, &og_branch(name), Some(actor))
+            .await
+            .map(|_| ())
+            .map_err(be)
+    }
+
+    pub(crate) async fn create_index_branch(&self) -> Result<(), StoreError> {
+        if self.og_branches().await?.iter().any(|b| b == INDEX_BRANCH) {
+            return Ok(());
+        }
+        self.session
+            .branch_create_as(INDEX_BRANCH, Some("ko:system"))
+            .await
+            .map_err(be)
+    }
+
+    pub(crate) async fn delete_og_branch(&self, name: &BranchName) -> Result<(), StoreError> {
+        self.session
+            .branch_delete_as(&og_branch(name), Some("ko:system"))
+            .await
+            .map_err(be)
+    }
+
+    /// Our commit id behind an Omnigraph commit id, from its actor tag.
+    async fn ours_of_og(&self, og: &str) -> Result<Option<CommitId>, StoreError> {
+        if let Some(c) = self.cache().og_to_ours.get(og) {
+            return Ok(Some(c.clone()));
+        }
+        let gc = self.session.get_commit(og).await.map_err(be)?;
+        let ours = gc
+            .actor_id
+            .as_deref()
+            .and_then(|a| a.strip_prefix(TAG))
+            .filter(|id| id.len() == 64)
+            .map(CommitId::new);
+        if let Some(c) = &ours {
+            self.cache().og_to_ours.insert(og.to_owned(), c.clone());
+        }
+        Ok(ours)
+    }
+
+    /// The head of one of our branches: (our commit id, Omnigraph commit id).
+    pub(crate) async fn head(&self, b: &BranchName) -> Result<(CommitId, String), StoreError> {
+        if !self.branch_exists(b).await? {
+            return Err(StoreError::BranchNotFound(b.to_string()));
+        }
+        let og = self.og_head(&og_branch(b)).await?;
+        let ours = self.ours_of_og(&og).await?.ok_or_else(|| {
+            StoreError::Backend(format!("branch {b} head {og} carries no commit tag"))
+        })?;
+        Ok((ours, og))
+    }
+
+    /// True once the root commit was written: `main`'s head carries one of our tags.
+    pub(crate) async fn is_created(&self) -> Result<bool, StoreError> {
+        let og = self.og_head("main").await?;
+        Ok(self.ours_of_og(&og).await?.is_some())
+    }
+
+    // ---- commit records --------------------------------------------------------------------
+
+    /// A commit record from the global index.
+    pub(crate) async fn rec(&self, id: &CommitId) -> Result<Rec, StoreError> {
+        if let Some(r) = self.cache().recs.get(id) {
+            return Ok(r.clone());
+        }
+        let found = self
+            .query(
+                ReadTarget::Branch(INDEX_BRANCH.to_owned()),
+                "index_by_key",
+                params(&[("k", lit(id.as_str()))]),
+            )
+            .await?;
+        let row = found
+            .first()
+            .ok_or_else(|| StoreError::CommitNotFound(id.to_string()))?;
+        let og = field_str(row, "og")?.to_owned();
+        let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
+        let rec = Rec {
+            commit: body.commit,
+            depth: body.depth,
+            og,
+        };
+        self.remember(&rec);
+        Ok(rec)
+    }
+
+    pub(crate) fn remember(&self, rec: &Rec) {
+        let mut c = self.cache();
+        c.og_to_ours
+            .insert(rec.og.clone(), rec.commit.id.clone());
+        c.recs.insert(rec.commit.id.clone(), rec.clone());
+    }
+
+    fn rec_json(commit: &Commit, depth: usize) -> Result<String, StoreError> {
+        serde_json::to_string(&RecBody {
+            commit: commit.clone(),
+            depth,
+        })
+        .map_err(be)
+    }
+
+    // ---- writes ----------------------------------------------------------------------------
+
+    /// One Omnigraph graph commit on `ob` holding `item_rows` and the ledger row of `commit`,
+    /// tagged with `tag`. Returns the Omnigraph commit id.
+    pub(crate) async fn write(
+        &self,
+        ob: &str,
+        tag: &CommitId,
+        item_rows: Vec<Value>,
+        ledger: Option<(&Commit, usize)>,
+    ) -> Result<String, StoreError> {
+        let mut lines = Vec::with_capacity(item_rows.len() + 1);
+        for r in item_rows {
+            lines.push(json!({"type": "Item", "data": r}).to_string());
+        }
+        if let Some((commit, depth)) = ledger {
+            lines.push(
+                json!({"type": "Ledger", "data": {
+                    "key": commit.id.as_str(),
+                    "body": Self::rec_json(commit, depth)?,
+                }})
+                .to_string(),
+            );
+        }
+        let data = lines.join("\n");
+        let receipt = self
+            .session
+            .load_as_with_receipt(
+                ob,
+                None,
+                &data,
+                LoadMode::Merge,
+                Some(&format!("{TAG}{tag}")),
+            )
+            .await
+            .map_err(be)?;
+        let og = receipt.commit.graph_commit_id;
+        self.cache()
+            .og_to_ours
+            .insert(og.clone(), tag.clone());
+        Ok(og)
+    }
+
+    /// Records `rec` in the global index (a second Omnigraph commit, on the index branch).
+    pub(crate) async fn index(&self, rec: &Rec) -> Result<(), StoreError> {
+        let line = json!({"type": "Index", "data": {
+            "key": rec.commit.id.as_str(),
+            "og": rec.og,
+            "body": Self::rec_json(&rec.commit, rec.depth)?,
+        }})
+        .to_string();
+        self.session
+            .load_as(INDEX_BRANCH, None, &line, LoadMode::Merge, Some("ko:index"))
+            .await
+            .map_err(be)?;
+        self.remember(rec);
+        Ok(())
+    }
+
+    // ---- reads at an Omnigraph commit -------------------------------------------------------
+
+    pub(crate) async fn get_item(
+        &self,
+        og: &str,
+        key: String,
+    ) -> Result<Option<String>, StoreError> {
+        let found = self
+            .query(Self::snap(og), "item_by_key", params(&[("k", lit(&key))]))
+            .await?;
+        match found.first() {
+            Some(row) if field_bool(row, "live")? => {
+                Ok(Some(field_str(row, "body")?.to_owned()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) async fn get_node(&self, og: &str, id: NodeId) -> Result<Option<Node>, StoreError> {
+        match self.get_item(og, node_key(id)).await? {
+            Some(body) => Ok(Some(serde_json::from_str(&body).map_err(be)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn get_edge(&self, og: &str, id: EdgeId) -> Result<Option<Edge>, StoreError> {
+        match self.get_item(og, edge_key(id)).await? {
+            Some(body) => Ok(Some(serde_json::from_str(&body).map_err(be)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The ids among `ids` that are live nodes at `og`.
+    pub(crate) async fn live_nodes(
+        &self,
+        og: &str,
+        ids: &BTreeSet<NodeId>,
+    ) -> Result<BTreeSet<NodeId>, StoreError> {
+        if ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let keys = Literal::List(ids.iter().map(|i| Literal::String(node_key(*i))).collect());
+        let found = self
+            .query(Self::snap(og), "items_by_keys", params(&[("ks", keys)]))
+            .await?;
+        let mut out = BTreeSet::new();
+        for row in &found {
+            if field_bool(row, "live")? {
+                let key = field_str(row, "key")?;
+                if let Some(id) = key.strip_prefix("n:").and_then(|s| s.parse::<NodeId>().ok()) {
+                    out.insert(id);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn nodes_of_type(&self, og: &str, ty: &str) -> Result<Vec<Node>, StoreError> {
+        let found = self
+            .query(Self::snap(og), "nodes_of_type", params(&[("t", lit(ty))]))
+            .await?;
+        let mut out = Vec::with_capacity(found.len());
+        for row in &found {
+            out.push(serde_json::from_str::<Node>(field_str(row, "body")?).map_err(be)?);
+        }
+        out.sort_by_key(|n| n.id);
+        Ok(out)
+    }
+
+    pub(crate) async fn edges_at(
+        &self,
+        og: &str,
+        node: NodeId,
+        outgoing: bool,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        let (name, param) = if outgoing {
+            ("edges_out", "f")
+        } else {
+            ("edges_in", "t")
+        };
+        let found = self
+            .query(
+                Self::snap(og),
+                name,
+                params(&[(param, lit(&node.to_string()))]),
+            )
+            .await?;
+        let mut out = Vec::new();
+        for row in &found {
+            let e: Edge = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
+            if ty.is_none_or(|t| e.ty.as_str() == t) {
+                out.push(e);
+            }
+        }
+        out.sort_by_key(|e| e.id);
+        Ok(out)
+    }
+
+    /// Every live node and edge at `og`.
+    pub(crate) async fn load_snapshot(&self, og: &str) -> Result<Snapshot, StoreError> {
+        let found = self
+            .query(Self::snap(og), "all_items", ParamMap::new())
+            .await?;
+        let mut snap = Snapshot::default();
+        for row in &found {
+            if !field_bool(row, "live")? {
+                continue;
+            }
+            let body = field_str(row, "body")?;
+            match field_str(row, "kind")? {
+                "n" => {
+                    let n: Node = serde_json::from_str(body).map_err(be)?;
+                    snap.nodes.insert(n.id, n);
+                }
+                _ => {
+                    let e: Edge = serde_json::from_str(body).map_err(be)?;
+                    snap.edges.insert(e.id, e);
+                }
+            }
+        }
+        Ok(snap)
+    }
+
+    /// Repairs the global index after a crash between a data commit and its index write.
+    /// Under the per-tenant write lock only the newest commit of a branch can be missing, so
+    /// this checks each branch head and indexes it from its ledger row when absent.
+    pub(crate) async fn reindex(&self) -> Result<(), StoreError> {
+        for ob in self.og_branches().await? {
+            let Some(b) = our_branch(&ob) else { continue };
+            let (cur, og) = self.head(&b).await?;
+            if self.rec(&cur).await.is_ok() {
+                continue;
+            }
+            let found = self
+                .query(
+                    Self::snap(&og),
+                    "ledger_by_key",
+                    params(&[("k", lit(cur.as_str()))]),
+                )
+                .await?;
+            let Some(row) = found.first() else { continue };
+            let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
+            let rec = Rec {
+                commit: body.commit,
+                depth: body.depth,
+                og,
+            };
+            self.index(&rec).await?;
+        }
+        Ok(())
+    }
+}

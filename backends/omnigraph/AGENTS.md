@@ -1,0 +1,46 @@
+# ko-store-omnigraph
+
+Omnigraph-backed implementation of `ko_store::Store`, one graph per tenant. A separate Cargo
+workspace (own `Cargo.lock` and `target/`); the root manifest excludes `backends/`, so
+`cargo build --workspace` at the repository root never compiles the engine.
+
+Read the root `AGENTS.md`, `docs/adr/0003-omnigraph-embedding-spike.md` and
+`docs/adr/0006-omnigraph-store-mapping.md` first. The spec is `docs/specs/0027-omnigraph-backend.md`.
+
+## Pinned engine
+
+- Repository: `https://github.com/ModernRelay/omnigraph`, revision
+  `c87de9c29b5fd99b714d0911c0aab8865ed6e4d2` (main on 2026-12-02), workspace version **0.17.2**
+  (packages `omnigraph-engine`, library name `omnigraph`, and `omnigraph-compiler`).
+- crates.io is stale (0.8.0): never switch to it. Upgrade deliberately (the API is pre-1.0 and
+  breaks often), re-run the conformance test, and record the new revision here and in the ADR.
+- The crate needs `#![recursion_limit = "512"]` (in `src/lib.rs`, and in every test file that
+  spawns Session futures).
+
+## Commands (run in this directory)
+
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test
+
+The cold build of the engine takes 45 minutes or more and `target/` is several GB: do not
+`cargo clean`, and cache `target/` in CI. Incremental builds of this crate take about a minute.
+
+## Invariants
+
+- Authorization is not done here. The engine's policy is fail-open when no `PolicyChecker` is
+  installed and none is; label, scope and role checks stay in `ko-policy`/`ko-graph` above the
+  store. Every call still carries a `&TenantCtx`, and a tenant's graph lives at
+  `<root>/<tenant uuid>/graph.omni`: no handle, cache entry or id is shared between tenants.
+- Our commit id is the SHA-256 content hash of spec 0004 rule 5 (`src/commit_id.rs` mirrors
+  `MemoryStore`; a test compares the two). Every Omnigraph commit we write is tagged with the
+  actor string `ko:<our commit id>`; that tag is the authoritative mapping and survives restart.
+  A commit's `CommitMeta` is inside the `Ledger` row written in the same Omnigraph commit as the
+  change. The global `Index` branch `ko/index` maps commit ids to Omnigraph commit ids.
+- Writers are serialised by one async mutex per tenant. Omnigraph supports one writer process
+  per graph; two processes on one root are unsupported.
+- `src/merge.rs` and `src/snapshot.rs` mirror `crates/store/src/{merge,snapshot}.rs` (crate-private
+  there). If the spec 0004 merge rules change, change both and let the conformance kit judge.
+- The conformance kit is never edited to make this backend pass: a case it cannot satisfy goes
+  in `KNOWN_GAPS` in `tests/conformance.rs` with a reason, and the test fails if a listed case
+  starts passing.

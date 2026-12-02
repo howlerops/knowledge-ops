@@ -8,6 +8,9 @@ mod snapshot;
 mod store;
 mod types;
 
+#[cfg(feature = "testkit")]
+pub mod testkit;
+
 pub use memory::MemoryStore;
 pub use store::{SearchHit, Store, get_record, records_of};
 pub use types::{

@@ -21,3 +21,7 @@ hex = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+
+[features]
+# Backend conformance kit (`ko_store::testkit`); off by default.
+testkit = []
