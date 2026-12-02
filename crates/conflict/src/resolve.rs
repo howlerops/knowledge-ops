@@ -5,9 +5,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use ko_graph::Graph;
 use ko_kernel::{
-    BranchName, Cause, Claim, ClaimId, ClaimStatus, Conflict, ConflictId, ConflictStatus,
-    Question, QuestionStatus, Record, Resolution, SPAWNED_BY, SUPERSEDES, ScopeId, ScopeKind,
-    TenantCtx,
+    BranchName, Cause, Claim, ClaimId, ClaimStatus, Conflict, ConflictId, ConflictStatus, Question,
+    QuestionStatus, Record, Resolution, SPAWNED_BY, SUPERSEDES, ScopeId, ScopeKind, TenantCtx,
 };
 use ko_policy::Action;
 use ko_store::{Commit, Ref};
@@ -119,5 +118,7 @@ pub(crate) async fn resolve(
         Some(w) => format!("resolve conflict {conflict}: {w} stands"),
         None => format!("dismiss conflict {conflict}"),
     };
-    Ok(tx.commit_at(Cause::Human, &message, Vec::new(), now).await?)
+    Ok(tx
+        .commit_at(Cause::Human, &message, Vec::new(), now)
+        .await?)
 }

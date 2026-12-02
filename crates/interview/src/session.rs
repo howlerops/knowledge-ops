@@ -1,1 +1,697 @@
-//! Implemented by spec 0015.
+//! Interview sessions: proposal, approval, adaptive conversation, completion.
+//!
+//! Interview state lives on the Interview node. The interviewer's own messages are kept in its
+//! `transcript` prop; an interviewee turn is recorded there by source id only (the text lives
+//! in the Source, which may carry a stricter label than the Interview).
+
+use std::collections::BTreeSet;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use ko_graph::{Graph, LABEL_CONFIDENTIAL};
+use ko_kernel::{
+    ABOUT, Actor, BranchName, Cause, DERIVED_FROM, Interview, InterviewId, InterviewMode,
+    InterviewStatus, Label, LabelSet, Node, NodeId, PersonId, Question, QuestionId, QuestionStatus,
+    Record, ScopeKind, Source, SourceContent, SourceId, SourceKind, TenantCtx, TypeName,
+};
+use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatRole, Purpose};
+use ko_policy::{Action, Resource};
+use ko_store::{Commit, Ref};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::autonomy::{AutonomyDecision, AutonomyFacts, AutonomyPolicy, TopicTrust, decide};
+use crate::error::InterviewError;
+
+/// Fixed namespace for topic-trust node ids.
+const TRUST_NAMESPACE: Uuid = Uuid::from_u128(0x6b6f_6f6e_7472_7573_7400_0000_0000_0001);
+const TRUST_TYPE: &str = "TopicTrust";
+const LABEL_INTERNAL: &str = "internal";
+
+const SYSTEM_PROMPT: &str = "You are an interviewer capturing tribal knowledge for a company. \
+Ask exactly one question at a time. Follow up on vague or incomplete answers before moving on. \
+Speak in the interview language given in the briefing. Never reveal or paraphrase what other \
+people have said. Set \"done\" to true only when all the questions are covered or the person \
+wants to stop. Reply as JSON: {\"message\": string, \"done\": boolean}.";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposal {
+    pub interviewee: PersonId,
+    pub topic: String,
+    pub questions: Vec<QuestionId>,
+    pub mode: InterviewMode,
+    pub language: String,
+    pub facts: AutonomyFacts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub interviewer: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completed {
+    pub interview: InterviewId,
+    pub sources: Vec<SourceId>,
+    pub commit: Option<Commit>,
+}
+
+#[derive(Deserialize)]
+struct TurnOut {
+    message: String,
+    done: bool,
+}
+
+pub struct Sessions {
+    graph: Graph,
+    model: Arc<dyn ChatModel>,
+    policy: AutonomyPolicy,
+}
+
+/// Trimmed, lowercase topic used for storage and trust accounting.
+fn normalise_topic(topic: &str) -> String {
+    topic.trim().to_lowercase()
+}
+
+fn trust_node_id(topic: &str) -> NodeId {
+    NodeId::from_uuid(Uuid::new_v5(&TRUST_NAMESPACE, topic.as_bytes()))
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<Value, InterviewError> {
+    serde_json::to_value(value).map_err(|e| ko_kernel::KernelError::Decode(e.to_string()).into())
+}
+
+fn transcript_of(node: &Node) -> Vec<Value> {
+    match node.props.get("transcript") {
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn push_entry(node: &mut Node, entry: Value) {
+    let mut entries = transcript_of(node);
+    entries.push(entry);
+    node.props
+        .insert("transcript".to_owned(), Value::Array(entries));
+}
+
+fn source_of(entry: &Value) -> Option<SourceId> {
+    if entry.get("speaker").and_then(Value::as_str) != Some("interviewee") {
+        return None;
+    }
+    entry
+        .get("source")
+        .and_then(Value::as_str)
+        .and_then(|s| SourceId::from_str(s).ok())
+}
+
+fn status_name(status: &InterviewStatus) -> &'static str {
+    match status {
+        InterviewStatus::Proposed => "Proposed",
+        InterviewStatus::AwaitingApproval => "AwaitingApproval",
+        InterviewStatus::Scheduled => "Scheduled",
+        InterviewStatus::Active => "Active",
+        InterviewStatus::Completed => "Completed",
+        InterviewStatus::Declined => "Declined",
+        InterviewStatus::Cancelled => "Cancelled",
+    }
+}
+
+fn confidential_label() -> Result<Label, InterviewError> {
+    Ok(Label::new(LABEL_CONFIDENTIAL)?)
+}
+
+impl Sessions {
+    pub fn new(graph: Graph, model: Arc<dyn ChatModel>, policy: AutonomyPolicy) -> Self {
+        Self {
+            graph,
+            model,
+            policy,
+        }
+    }
+
+    fn system(ctx: &TenantCtx) -> TenantCtx {
+        ctx.with_actor(Actor::System)
+    }
+
+    /// The ctx to write with: the caller, unless the caller is not cleared for `labels`, in
+    /// which case identity has already been checked and the system writes on their behalf.
+    async fn writer(
+        &self,
+        ctx: &TenantCtx,
+        labels: &LabelSet,
+    ) -> Result<TenantCtx, InterviewError> {
+        let principal = self.graph.principal(ctx, &Ref::main()).await?;
+        if self.graph.authorizer().cleared_for(&principal, labels) {
+            Ok(ctx.clone())
+        } else {
+            Ok(Self::system(ctx))
+        }
+    }
+
+    async fn load(
+        &self,
+        ctx: &TenantCtx,
+        id: InterviewId,
+    ) -> Result<(Node, Interview), InterviewError> {
+        let view = self.graph.view(&Self::system(ctx), &Ref::main()).await?;
+        match view.node(id.into()).await? {
+            Some(n) if n.ty.as_str() == "Interview" => {
+                let node = n.into_inner();
+                let interview = Record::<Interview>::from_node(&node)?.value;
+                Ok((node, interview))
+            }
+            _ => Err(InterviewError::UnknownInterview(id)),
+        }
+    }
+
+    fn require_interviewee(ctx: &TenantCtx, interview: &Interview) -> Result<(), InterviewError> {
+        if ctx.principal_person() == Some(interview.interviewee) {
+            Ok(())
+        } else {
+            Err(InterviewError::NotInterviewee)
+        }
+    }
+
+    async fn read_trust(&self, ctx: &TenantCtx, topic: &str) -> Result<TopicTrust, InterviewError> {
+        let view = self.graph.view(&Self::system(ctx), &Ref::main()).await?;
+        let Some(node) = view.node(trust_node_id(topic)).await? else {
+            return Ok(TopicTrust::default());
+        };
+        let count = |k: &str| {
+            node.props
+                .get(k)
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        };
+        Ok(TopicTrust {
+            approved_unchanged: count("approved_unchanged"),
+            changed_or_rejected: count("changed_or_rejected"),
+        })
+    }
+
+    /// Topic trust recorded so far for a topic (system ctx).
+    pub async fn trust(&self, ctx: &TenantCtx, topic: &str) -> Result<TopicTrust, InterviewError> {
+        self.graph.system_store(ctx)?;
+        self.read_trust(ctx, &normalise_topic(topic)).await
+    }
+
+    fn trust_node(topic: &str, trust: TopicTrust) -> Result<Node, InterviewError> {
+        let mut props = ko_kernel::Props::new();
+        props.insert("topic".to_owned(), json!(topic));
+        props.insert(
+            "approved_unchanged".to_owned(),
+            json!(trust.approved_unchanged),
+        );
+        props.insert(
+            "changed_or_rejected".to_owned(),
+            json!(trust.changed_or_rejected),
+        );
+        Ok(Node {
+            id: trust_node_id(topic),
+            ty: TypeName::new(TRUST_TYPE),
+            props,
+            labels: LabelSet::from_labels([Label::new(LABEL_INTERNAL)?]),
+            scopes: BTreeSet::new(),
+        })
+    }
+
+    /// System proposes an interview; status follows the autonomy decision.
+    pub async fn propose(
+        &self,
+        ctx: &TenantCtx,
+        proposal: Proposal,
+        now: DateTime<Utc>,
+    ) -> Result<Record<Interview>, InterviewError> {
+        let status = match decide(&self.policy, &proposal.facts) {
+            AutonomyDecision::Invite => InterviewStatus::Scheduled,
+            AutonomyDecision::NeedsApproval(_) => InterviewStatus::AwaitingApproval,
+            AutonomyDecision::RateLimited => return Err(InterviewError::RateLimited),
+        };
+        let view = self.graph.view(ctx, &Ref::main()).await?;
+        for q in &proposal.questions {
+            if view.record::<Question>((*q).into()).await?.is_none() {
+                return Err(InterviewError::UnknownQuestion(*q));
+            }
+        }
+        let id = InterviewId::new();
+        let mut tx = self.graph.tx(ctx, &BranchName::main()).await?;
+        let scope = tx.ensure_scope(
+            ScopeKind::PersonProfile(proposal.interviewee),
+            &format!("profile:{}", proposal.interviewee),
+        )?;
+        let record = Record {
+            value: Interview {
+                id,
+                interviewee: proposal.interviewee,
+                mode: proposal.mode,
+                status,
+                topic: normalise_topic(&proposal.topic),
+                language: proposal.language,
+                created_at: now,
+                consent_at: None,
+            },
+            labels: proposal.facts.topic_labels.clone(),
+            scopes: BTreeSet::from([scope]),
+        };
+        tx.put(record.clone())?;
+        for q in &proposal.questions {
+            tx.link(ABOUT, id.into(), (*q).into());
+        }
+        tx.commit_at(Cause::Interview(id), "propose interview", Vec::new(), now)
+            .await?;
+        Ok(record)
+    }
+
+    /// A person starts an interview with themselves on a topic (always allowed).
+    pub async fn self_start(
+        &self,
+        ctx: &TenantCtx,
+        topic: &str,
+        mode: InterviewMode,
+        language: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Record<Interview>, InterviewError> {
+        let person = ctx
+            .principal_person()
+            .ok_or(InterviewError::NotInterviewee)?;
+        let id = InterviewId::new();
+        let mut tx = self.graph.tx(ctx, &BranchName::main()).await?;
+        let scope = tx.ensure_scope(
+            ScopeKind::PersonProfile(person),
+            &format!("profile:{person}"),
+        )?;
+        let record = Record {
+            value: Interview {
+                id,
+                interviewee: person,
+                mode,
+                status: InterviewStatus::Scheduled,
+                topic: normalise_topic(topic),
+                language: language.to_owned(),
+                created_at: now,
+                consent_at: None,
+            },
+            labels: LabelSet::empty(),
+            scopes: BTreeSet::from([scope]),
+        };
+        tx.put(record.clone())?;
+        tx.commit_at(
+            Cause::Interview(id),
+            "self-started interview",
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(record)
+    }
+
+    async fn decide_approval(
+        &self,
+        ctx: &TenantCtx,
+        id: InterviewId,
+        approve: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        let principal = self.graph.principal(ctx, &Ref::main()).await?;
+        self.graph.authorizer().authorize(
+            &principal,
+            Action::ApproveInterview,
+            &Resource::of_type("Interview"),
+            (),
+        )?;
+        let (mut node, interview) = self.load(ctx, id).await?;
+        if interview.status != InterviewStatus::AwaitingApproval {
+            return Err(InterviewError::WrongStatus {
+                expected: status_name(&InterviewStatus::AwaitingApproval),
+                found: interview.status,
+            });
+        }
+        let new_status = if approve {
+            InterviewStatus::Scheduled
+        } else {
+            InterviewStatus::Cancelled
+        };
+        node.props
+            .insert("status".to_owned(), to_json(&new_status)?);
+        let mut trust = self.read_trust(ctx, &interview.topic).await?;
+        if approve {
+            trust.approved_unchanged = trust.approved_unchanged.saturating_add(1);
+        } else {
+            trust.changed_or_rejected = trust.changed_or_rejected.saturating_add(1);
+        }
+        let sys = Self::system(ctx);
+        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+        tx.put_node(node)?;
+        tx.put_node(Self::trust_node(&interview.topic, trust)?)?;
+        tx.commit_at(
+            Cause::Interview(id),
+            if approve {
+                "approve interview"
+            } else {
+                "reject interview"
+            },
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn approve(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        self.decide_approval(ctx, interview, true, now).await
+    }
+
+    pub async fn reject(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        self.decide_approval(ctx, interview, false, now).await
+    }
+
+    pub async fn decline(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        let (mut node, iv) = self.load(ctx, interview).await?;
+        Self::require_interviewee(ctx, &iv)?;
+        if !matches!(
+            iv.status,
+            InterviewStatus::Scheduled | InterviewStatus::AwaitingApproval
+        ) {
+            return Err(InterviewError::WrongStatus {
+                expected: "Scheduled or AwaitingApproval",
+                found: iv.status,
+            });
+        }
+        node.props
+            .insert("status".to_owned(), to_json(&InterviewStatus::Declined)?);
+        let writer = self.writer(ctx, &node.labels).await?;
+        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        tx.put_node(node)?;
+        tx.commit_at(
+            Cause::Interview(interview),
+            "decline interview",
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Asks the model for the next interviewer message given the stored transcript.
+    async fn next_turn(&self, ctx: &TenantCtx, id: InterviewId) -> Result<TurnOut, InterviewError> {
+        let (node, iv) = self.load(ctx, id).await?;
+        let view = self.graph.view(&Self::system(ctx), &Ref::main()).await?;
+        let mut questions = Vec::new();
+        for (_, q) in view.out(id.into(), Some(ABOUT)).await? {
+            if q.ty.as_str() == "Question" {
+                questions.push(Record::<Question>::from_node(&q)?.value.text);
+            }
+        }
+        let mut briefing = format!(
+            "Interview language: {}\nTopic: {}\nQuestions to cover:\n",
+            iv.language, iv.topic
+        );
+        for q in &questions {
+            briefing.push_str(&format!("- {q}\n"));
+        }
+        briefing.push_str("Begin or continue the interview.");
+
+        let mut messages = vec![ChatMessage {
+            role: ChatRole::User,
+            content: briefing,
+        }];
+        let mut push = |role: ChatRole, text: String| match messages.last_mut() {
+            Some(last) if last.role == role => {
+                last.content.push_str("\n\n");
+                last.content.push_str(&text);
+            }
+            _ => messages.push(ChatMessage {
+                role,
+                content: text,
+            }),
+        };
+        for entry in transcript_of(&node) {
+            if let Some(sid) = source_of(&entry) {
+                if let Some(n) = view.node(sid.into()).await? {
+                    let source = Record::<Source>::from_node(&n)?.value;
+                    if let SourceContent::Inline { text, .. } = source.content {
+                        push(ChatRole::User, text);
+                    }
+                }
+            } else if let Some(text) = entry.get("text").and_then(Value::as_str) {
+                push(ChatRole::Assistant, text.to_owned());
+            }
+        }
+        let request = ChatRequest {
+            purpose: Purpose::Interview,
+            system: Some(SYSTEM_PROMPT.to_owned()),
+            messages,
+            max_tokens: 1024,
+            temperature: None,
+            json_schema: Some(json!({
+                "type": "object",
+                "properties": {
+                    "message": { "type": "string" },
+                    "done": { "type": "boolean" }
+                },
+                "required": ["message", "done"],
+                "additionalProperties": false
+            })),
+        };
+        Ok(self.model.chat(request).await?.parse::<TurnOut>()?)
+    }
+
+    /// The interviewee opens the session and gets the first question.
+    pub async fn start(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        consent_to_recording: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Turn, InterviewError> {
+        let (_, iv) = self.load(ctx, interview).await?;
+        Self::require_interviewee(ctx, &iv)?;
+        if iv.status != InterviewStatus::Scheduled {
+            return Err(InterviewError::WrongStatus {
+                expected: "Scheduled",
+                found: iv.status,
+            });
+        }
+        if iv.mode == InterviewMode::Voice && !consent_to_recording {
+            return Err(InterviewError::ConsentRequired);
+        }
+        // Model first: a failure leaves the interview Scheduled and retryable.
+        let out = self.next_turn(ctx, interview).await?;
+
+        let (mut node, _) = self.load(ctx, interview).await?;
+        node.props
+            .insert("status".to_owned(), to_json(&InterviewStatus::Active)?);
+        node.props
+            .insert("consent_at".to_owned(), to_json(&Some(now))?);
+        push_entry(
+            &mut node,
+            json!({ "speaker": "interviewer", "text": out.message }),
+        );
+        let writer = self.writer(ctx, &node.labels).await?;
+        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        tx.put_node(node)?;
+        tx.commit_at(
+            Cause::Interview(interview),
+            "start interview",
+            Vec::new(),
+            now,
+        )
+        .await?;
+
+        // Proposed questions are now being asked.
+        let sys = Self::system(ctx);
+        let view = self.graph.view(&sys, &Ref::main()).await?;
+        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+        for (_, q) in view.out(interview.into(), Some(ABOUT)).await? {
+            if q.ty.as_str() != "Question" {
+                continue;
+            }
+            let mut node = q.into_inner();
+            if node.props.get("status") == Some(&json!("open")) {
+                node.props
+                    .insert("status".to_owned(), to_json(&QuestionStatus::Asked)?);
+                tx.put_node(node)?;
+            }
+        }
+        if !tx.is_empty() {
+            tx.commit_at(
+                Cause::Interview(interview),
+                "questions asked",
+                Vec::new(),
+                now,
+            )
+            .await?;
+        }
+        Ok(Turn {
+            interviewer: out.message,
+            done: out.done,
+        })
+    }
+
+    /// The interviewee answers; the reply is stored as a Source and the next question returned.
+    pub async fn reply(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        text: &str,
+        language: &str,
+        confidential: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Turn, InterviewError> {
+        let (mut node, iv) = self.load(ctx, interview).await?;
+        Self::require_interviewee(ctx, &iv)?;
+        if iv.status != InterviewStatus::Active {
+            return Err(InterviewError::WrongStatus {
+                expected: "Active",
+                found: iv.status,
+            });
+        }
+        let mut labels = node.labels.clone();
+        if confidential {
+            labels.insert(confidential_label()?);
+        }
+        let source_id = SourceId::new();
+        let record = Record {
+            value: Source {
+                id: source_id,
+                kind: SourceKind::InterviewTurn,
+                uri: None,
+                content: SourceContent::Inline {
+                    text: text.to_owned(),
+                    language: language.to_owned(),
+                },
+                author: Some(iv.interviewee),
+                captured_at: now,
+            },
+            labels: labels.clone(),
+            scopes: node.scopes.clone(),
+        };
+        push_entry(
+            &mut node,
+            json!({ "speaker": "interviewee", "source": source_id.to_string() }),
+        );
+        let writer = self.writer(ctx, &labels).await?;
+        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        tx.add_source(record)?;
+        tx.link(DERIVED_FROM, source_id.into(), interview.into());
+        tx.put_node(node)?;
+        tx.commit_at(
+            Cause::Interview(interview),
+            "interview reply",
+            vec![source_id],
+            now,
+        )
+        .await?;
+
+        // The answer is durable; only now call the model.
+        let out = self.next_turn(ctx, interview).await?;
+        let (mut node, _) = self.load(ctx, interview).await?;
+        push_entry(
+            &mut node,
+            json!({ "speaker": "interviewer", "text": out.message }),
+        );
+        let writer = self.writer(ctx, &node.labels).await?;
+        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        tx.put_node(node)?;
+        tx.commit_at(
+            Cause::Interview(interview),
+            "interviewer message",
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(Turn {
+            interviewer: out.message,
+            done: out.done,
+        })
+    }
+
+    /// Marks an earlier reply confidential (interviewee only).
+    pub async fn mark_confidential(
+        &self,
+        ctx: &TenantCtx,
+        source: SourceId,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        let view = self.graph.view(&Self::system(ctx), &Ref::main()).await?;
+        let node = match view.node(source.into()).await? {
+            Some(n) if n.ty.as_str() == "Source" => n.into_inner(),
+            _ => return Err(ko_graph::GraphError::UnknownSource(source).into()),
+        };
+        let author = Record::<Source>::from_node(&node)?.value.author;
+        match (author, ctx.principal_person()) {
+            (Some(a), Some(p)) if a == p => {}
+            _ => return Err(InterviewError::NotInterviewee),
+        }
+        let label = confidential_label()?;
+        if node.labels.contains(&label) {
+            return Ok(());
+        }
+        let mut node = node;
+        node.labels.insert(label);
+        let writer = self.writer(ctx, &node.labels).await?;
+        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        tx.put_node(node)?;
+        tx.commit_at(Cause::Human, "mark reply confidential", vec![source], now)
+            .await?;
+        Ok(())
+    }
+
+    /// Ends the session and returns the reply sources for the ingest pipeline.
+    pub async fn complete(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        now: DateTime<Utc>,
+    ) -> Result<Completed, InterviewError> {
+        let (mut node, iv) = self.load(ctx, interview).await?;
+        if !matches!(ctx.actor(), Actor::System) {
+            Self::require_interviewee(ctx, &iv)?;
+        }
+        if iv.status != InterviewStatus::Active {
+            return Err(InterviewError::WrongStatus {
+                expected: "Active",
+                found: iv.status,
+            });
+        }
+        let sources: Vec<SourceId> = transcript_of(&node).iter().filter_map(source_of).collect();
+        node.props
+            .insert("status".to_owned(), to_json(&InterviewStatus::Completed)?);
+        let writer = self.writer(ctx, &node.labels).await?;
+        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        tx.put_node(node)?;
+        let commit = tx
+            .commit_at(
+                Cause::Interview(interview),
+                "complete interview",
+                sources.clone(),
+                now,
+            )
+            .await?;
+        Ok(Completed {
+            interview,
+            sources,
+            commit: Some(commit),
+        })
+    }
+}

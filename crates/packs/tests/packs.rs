@@ -1,0 +1,747 @@
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::*;
+use ko_kernel::*;
+use ko_packs::{PackBuilder, PackConfig, PackError, best_pack};
+use ko_store::{Ref, get_record};
+
+#[tokio::test]
+async fn profiles_from_roles() {
+    let t = setup().await;
+    t.role("fin", &["finance"]).await;
+    t.role("fin2", &["finance"]).await;
+    t.role("both", &["finance", "hr"]).await;
+    let profiles = t.builder.profiles(&t.sys(), &Ref::main()).await.unwrap();
+    assert_eq!(
+        profiles,
+        vec![
+            labels(&[]),
+            labels(&["confidential"]),
+            labels(&["finance"]),
+            labels(&["finance", "hr"]),
+        ]
+    );
+    let capped = PackBuilder2::capped(2).await;
+    let profiles = capped.0.profiles(&capped.1, &Ref::main()).await.unwrap();
+    assert_eq!(profiles, vec![labels(&[]), labels(&["confidential"])]);
+}
+
+struct PackBuilder2;
+impl PackBuilder2 {
+    async fn capped(n: usize) -> (PackBuilder, TenantCtx) {
+        let t = setup_with(PackConfig {
+            max_profiles: n,
+            ..PackConfig::default()
+        })
+        .await;
+        t.role("fin", &["finance"]).await;
+        (t.builder, ctx_for(t.tenant, Actor::System))
+    }
+}
+
+#[tokio::test]
+async fn select_claims_by_target_scope_profile_and_threshold() {
+    let t = setup().await;
+    let s1 = t.tenant_scope();
+    let s2 = t
+        .graph
+        .view(&t.admin_ctx(), &Ref::main())
+        .await
+        .unwrap()
+        .scope_for(&ScopeKind::PersonProfile(t.admin))
+        .unwrap();
+    let a = t.node("Team", "Alpha", &[s1]).await;
+    let b = t.node("Team", "Beta", &[s1]).await;
+    let other = t.node("Project", "Apollo", &[s1]).await;
+    let goal = GoalId::new();
+    t.put(
+        Record::new(Goal {
+            id: goal,
+            kind: GoalKind::Goal,
+            title: "Grow".into(),
+            description: String::new(),
+            parent: None,
+        })
+        .with_scope(s1),
+    )
+    .await;
+
+    let (c_hi, _) = t.claim(a, "alpha high", 0.9, &[], &[s1]).await;
+    let (c_mid, _) = t.claim(a, "alpha mid", 0.5, &[], &[s1]).await;
+    let (c_low, _) = t.claim(a, "alpha low", 0.1, &[], &[s1]).await;
+    let (c_secret, _) = t
+        .claim(a, "alpha secret", 0.95, &["confidential"], &[s1])
+        .await;
+    let (c_other_scope, _) = t.claim(a, "alpha elsewhere", 0.9, &[], &[s2]).await;
+    let (c_b, _) = t
+        .claim_full(
+            b,
+            ClaimObject::Node(a),
+            "beta about alpha",
+            0.6,
+            ClaimKind::Perception,
+            &[],
+            &[s1],
+        )
+        .await;
+    let (c_proj, _) = t.claim(other, "project", 0.7, &[], &[s1]).await;
+
+    // serves_goal edge from b to the goal.
+    let mut tx = t.graph.tx(&t.sys(), &BranchName::main()).await.unwrap();
+    tx.link(SERVES_GOAL, b, goal.into());
+    tx.commit_at(Cause::Human, "link", Vec::new(), ts())
+        .await
+        .unwrap();
+
+    let ids = |recs: Vec<Record<Claim>>| recs.into_iter().map(|r| r.value.id).collect::<Vec<_>>();
+    let sel = |scope, target, profile: &[&str]| {
+        let key = t.key(scope, target, profile);
+        let t = &t;
+        async move {
+            ids(t
+                .builder
+                .select_claims(&t.sys(), &Ref::main(), &key)
+                .await
+                .unwrap())
+        }
+    };
+
+    // Node target: subject or object; belief ordered; threshold and scope applied.
+    assert_eq!(
+        sel(s1, PackTarget::Node(a), &[]).await,
+        vec![c_hi, c_b, c_mid]
+    );
+    // A higher profile adds the secret claim, best first.
+    assert_eq!(
+        sel(s1, PackTarget::Node(a), &["confidential"]).await,
+        vec![c_secret, c_hi, c_b, c_mid]
+    );
+    // Other scope sees only its own claim.
+    assert_eq!(sel(s2, PackTarget::Node(a), &[]).await, vec![c_other_scope]);
+    // Type target.
+    assert_eq!(
+        sel(s1, PackTarget::Type(TypeName::new("Team")), &[]).await,
+        vec![c_hi, c_b, c_mid]
+    );
+    // Tenant target: everything in scope above threshold.
+    assert_eq!(
+        sel(s1, PackTarget::Tenant, &[]).await,
+        vec![c_hi, c_proj, c_b, c_mid]
+    );
+    // Goal target: via serves_goal.
+    assert_eq!(sel(s1, PackTarget::Goal(goal), &[]).await, vec![c_b]);
+    let all = sel(s1, PackTarget::Tenant, &["confidential"]).await;
+    assert!(!all.contains(&c_low));
+
+    // max_claims cuts to the best.
+    let small = setup_with(PackConfig {
+        max_claims: 1,
+        ..PackConfig::default()
+    })
+    .await;
+    let n = small.node("Team", "A", &[small.tenant_scope()]).await;
+    let (best, _) = small
+        .claim(n, "best", 0.9, &[], &[small.tenant_scope()])
+        .await;
+    small
+        .claim(n, "worse", 0.5, &[], &[small.tenant_scope()])
+        .await;
+    let key = small.key(small.tenant_scope(), PackTarget::Node(n), &[]);
+    let got = small
+        .builder
+        .select_claims(&small.sys(), &Ref::main(), &key)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].value.id, best);
+
+    // Unknown scope is an error.
+    let bad = t.key(ScopeId::new(), PackTarget::Tenant, &[]);
+    assert!(matches!(
+        t.builder.select_claims(&t.sys(), &Ref::main(), &bad).await,
+        Err(PackError::UnknownScope(_))
+    ));
+}
+
+#[tokio::test]
+async fn build_writes_pack_with_citations_and_conflicts() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    let (c1, _) = t.claim(n, "Alpha ships weekly", 0.9, &[], &[s]).await;
+    let (c2, _) = t
+        .claim_full(
+            n,
+            ClaimObject::Value(serde_json::json!(2)),
+            "Alpha ships monthly",
+            0.6,
+            ClaimKind::Perception,
+            &[],
+            &[s],
+        )
+        .await;
+    let open = t
+        .conflict(
+            &[c1, c2],
+            "cadence disagrees",
+            &[],
+            &[s],
+            ConflictStatus::Open,
+        )
+        .await;
+    let review = t
+        .conflict(&[c2], "in review one", &[], &[s], ConflictStatus::InReview)
+        .await;
+    let _resolved = t
+        .conflict(&[c1], "resolved one", &[], &[s], ConflictStatus::Resolved)
+        .await;
+    let _secret = t
+        .conflict(
+            &[c1],
+            "secret conflict",
+            &["confidential"],
+            &[s],
+            ConflictStatus::Open,
+        )
+        .await;
+
+    let key = t.key(s, PackTarget::Node(n), &[]);
+    let pack = t
+        .builder
+        .build(&t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pack.id, key.pack_id());
+    assert_eq!(pack.citations, vec![c1, c2]);
+    let mut want = vec![open, review];
+    want.sort();
+    assert_eq!(pack.open_conflicts, want);
+    assert_eq!(pack.summary, "Summary [1]");
+    assert_eq!(pack.built_at, ts());
+    assert_eq!(pack.label_set, labels(&[]));
+
+    // Stored as a node with labels = profile and scopes = {scope}.
+    let store = t.graph.system_store(&t.sys()).unwrap();
+    let stored = get_record::<Pack>(&*store, &t.sys(), &Ref::main(), pack.id.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.value, pack);
+    assert_eq!(stored.labels, labels(&[]));
+    assert_eq!(stored.scopes, [s].into_iter().collect());
+    let log = store.log(&t.sys(), &Ref::main(), 1).await.unwrap();
+    assert!(matches!(&log[0].meta.cause, Cause::System { job } if job == "packs"));
+
+    // The prompt numbers claims, tags perceptions, lists conflicts, forbids side-taking.
+    let reqs = t.model.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].purpose, ko_models::Purpose::Summary);
+    assert!(reqs[0].json_schema.is_some());
+    let text = &reqs[0].messages[0].content;
+    assert!(text.contains("[1] (fact, 90%) Alpha ships weekly"));
+    assert!(text.contains("[2] (perception, 60%) Alpha ships monthly"));
+    assert!(text.contains("cadence disagrees"));
+    assert!(text.contains("in review one"));
+    assert!(!text.contains("resolved one"));
+    assert!(!text.contains("secret conflict"));
+    assert!(text.contains("Alpha (type Team)"));
+    assert!(text.contains("State disagreements"));
+}
+
+#[tokio::test]
+async fn prompt_contains_only_selected_claims() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let other_scope = t
+        .graph
+        .view(&t.admin_ctx(), &Ref::main())
+        .await
+        .unwrap()
+        .scope_for(&ScopeKind::PersonPrivate(t.admin))
+        .unwrap();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    t.claim(n, "public fact", 0.9, &[], &[s]).await;
+    t.claim(n, "TOPSECRET-LABEL", 0.9, &["confidential"], &[s])
+        .await;
+    t.claim(n, "TOPSECRET-SCOPE", 0.9, &[], &[other_scope])
+        .await;
+    t.claim(n, "TOPSECRET-LOWPROB", 0.05, &[], &[s]).await;
+    let (hidden, _) = t
+        .claim(n, "TOPSECRET-BOTH", 0.9, &["confidential"], &[s])
+        .await;
+    t.conflict(
+        &[hidden],
+        "TOPSECRET-CONFLICT",
+        &["confidential"],
+        &[s],
+        ConflictStatus::Open,
+    )
+    .await;
+
+    for target in [
+        PackTarget::Node(n),
+        PackTarget::Tenant,
+        PackTarget::Type(TypeName::new("Team")),
+    ] {
+        let key = t.key(s, target, &[]);
+        t.builder
+            .build(&t.sys(), &key, ts())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let sent = t.sent_text();
+    assert!(sent.contains("public fact"));
+    assert!(!sent.contains("TOPSECRET"), "leak: {sent}");
+
+    // The confidential profile does get the confidential claim, never the other scope's.
+    let key = t.key(s, PackTarget::Node(n), &["confidential"]);
+    let pack = t
+        .builder
+        .build(&t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pack.citations.len(), 3);
+    let sent = t.sent_text();
+    assert!(sent.contains("TOPSECRET-LABEL"));
+    assert!(sent.contains("TOPSECRET-BOTH"));
+    assert!(sent.contains("TOPSECRET-CONFLICT"));
+    assert!(!sent.contains("TOPSECRET-SCOPE"));
+    assert!(!sent.contains("TOPSECRET-LOWPROB"));
+}
+
+#[tokio::test]
+async fn restricted_pack_unreadable_without_clearance() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    t.claim(n, "open", 0.9, &[], &[s]).await;
+    t.claim(n, "restricted", 0.9, &["confidential"], &[s]).await;
+    let open_pack = t
+        .builder
+        .build(&t.sys(), &t.key(s, PackTarget::Tenant, &[]), ts())
+        .await
+        .unwrap()
+        .unwrap();
+    let conf_pack = t
+        .builder
+        .build(
+            &t.sys(),
+            &t.key(s, PackTarget::Tenant, &["confidential"]),
+            ts(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(open_pack.id, conf_pack.id);
+
+    let member = t.add_person("Mia", &["member"]).await;
+    let lead = t.add_person("Lee", &["lead"]).await;
+    let view = t
+        .graph
+        .view(&t.person_ctx(member), &Ref::main())
+        .await
+        .unwrap();
+    let got = best_pack(&view, &PackTarget::Tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.value.id, open_pack.id);
+    // The restricted pack node itself is invisible to the member.
+    assert!(view.node(conf_pack.id.into()).await.unwrap().is_none());
+
+    let view = t
+        .graph
+        .view(&t.person_ctx(lead), &Ref::main())
+        .await
+        .unwrap();
+    let got = best_pack(&view, &PackTarget::Tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.value.id, conf_pack.id);
+
+    // Only a restricted pack exists for this target: the member gets None.
+    let n2 = t.node("Project", "Secret", &[s]).await;
+    t.claim(n2, "only restricted", 0.9, &["confidential"], &[s])
+        .await;
+    t.builder
+        .build(
+            &t.sys(),
+            &t.key(s, PackTarget::Node(n2), &["confidential"]),
+            ts(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let view = t
+        .graph
+        .view(&t.person_ctx(member), &Ref::main())
+        .await
+        .unwrap();
+    assert!(
+        best_pack(&view, &PackTarget::Node(n2))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn private_scope_pack_owner_only() {
+    let t = setup().await;
+    let mia = t.add_person("Mia", &["member"]).await;
+    let other = t.add_person("Otto", &["member"]).await;
+    let private = t
+        .graph
+        .view(&t.person_ctx(mia), &Ref::main())
+        .await
+        .unwrap()
+        .scope_for(&ScopeKind::PersonPrivate(mia))
+        .unwrap();
+    let n = t.node("Team", "Alpha", &[]).await;
+    t.claim(n, "mia's private note", 0.9, &[], &[private]).await;
+    t.builder
+        .build(&t.sys(), &t.key(private, PackTarget::Node(n), &[]), ts())
+        .await
+        .unwrap()
+        .unwrap();
+    // A tenant-scope pack of the same target contains nothing of the private claim.
+    assert!(
+        t.builder
+            .build(
+                &t.sys(),
+                &t.key(t.tenant_scope(), PackTarget::Node(n), &[]),
+                ts()
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!t.sent_text().is_empty());
+
+    for (who, expect) in [(mia, true), (other, false), (t.admin, false)] {
+        let view = t
+            .graph
+            .view(&t.person_ctx(who), &Ref::main())
+            .await
+            .unwrap();
+        let got = best_pack(&view, &PackTarget::Node(n)).await.unwrap();
+        assert_eq!(got.is_some(), expect);
+    }
+}
+
+#[tokio::test]
+async fn best_pack_prefers_largest_cleared_profile() {
+    let t = setup().await;
+    t.role("fin", &["finance"]).await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    t.claim(n, "open", 0.9, &[], &[s]).await;
+    t.claim(n, "conf", 0.9, &["confidential"], &[s]).await;
+    t.claim(n, "fin", 0.9, &["finance"], &[s]).await;
+    let mut ids = std::collections::BTreeMap::new();
+    for p in [
+        &[][..],
+        &["confidential"],
+        &["finance"],
+        &["confidential", "finance"],
+    ] {
+        let pack = t
+            .builder
+            .build(&t.sys(), &t.key(s, PackTarget::Tenant, p), ts())
+            .await
+            .unwrap()
+            .unwrap();
+        ids.insert(p.join(","), pack.id);
+    }
+    let lead = t.add_person("Lee", &["lead"]).await; // confidential only
+    let member = t.add_person("Mia", &["member"]).await;
+    let view = t
+        .graph
+        .view(&t.person_ctx(lead), &Ref::main())
+        .await
+        .unwrap();
+    let got = best_pack(&view, &PackTarget::Tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.value.id, ids["confidential"]);
+    let view = t
+        .graph
+        .view(&t.person_ctx(member), &Ref::main())
+        .await
+        .unwrap();
+    let got = best_pack(&view, &PackTarget::Tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.value.id, ids[""]);
+    // System (all-cleared) gets the largest profile.
+    let view = t.graph.view(&t.sys(), &Ref::main()).await.unwrap();
+    let got = best_pack(&view, &PackTarget::Tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.value.id, ids["confidential,finance"]);
+    // No pack for another target.
+    assert!(
+        best_pack(&view, &PackTarget::Node(n))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn empty_selection_deletes_existing_pack() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    let key = t.key(s, PackTarget::Node(n), &[]);
+    // Nothing yet: nothing written.
+    let before = t.head().await;
+    assert!(
+        t.builder
+            .build(&t.sys(), &key, ts())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(t.head().await, before);
+
+    let (cid, _) = t.claim(n, "soon gone", 0.9, &[], &[s]).await;
+    t.builder
+        .build(&t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    let store = t.graph.system_store(&t.sys()).unwrap();
+    assert!(
+        store
+            .get_node(&t.sys(), &Ref::main(), key.pack_id().into())
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Retract the claim.
+    let rec = get_record::<Claim>(&*store, &t.sys(), &Ref::main(), cid.into())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut retracted = rec.clone();
+    retracted.value.status = ClaimStatus::Retracted;
+    t.put(retracted).await;
+    assert!(
+        t.builder
+            .build(&t.sys(), &key, ts())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get_node(&t.sys(), &Ref::main(), key.pack_id().into())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // And again: nothing to delete, nothing written.
+    let head = t.head().await;
+    assert!(
+        t.builder
+            .build(&t.sys(), &key, ts())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(t.head().await, head);
+}
+
+#[tokio::test]
+async fn unchanged_input_skips_model_call() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    let (cid, _) = t.claim(n, "stable", 0.9, &[], &[s]).await;
+    let key = t.key(s, PackTarget::Node(n), &[]);
+    let first = t
+        .builder
+        .build(&t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.model.requests().len(), 1);
+    let head = t.head().await;
+
+    // Unrelated change: still skipped, no commit.
+    t.node("Team", "Beta", &[s]).await;
+    let head2 = t.head().await;
+    let again = t
+        .builder
+        .build(&t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again, first);
+    assert_eq!(t.model.requests().len(), 1);
+    assert_eq!(t.head().await, head2);
+    assert_ne!(head, head2);
+
+    // A cited claim changing its belief (same citations) rebuilds.
+    let store = t.graph.system_store(&t.sys()).unwrap();
+    let mut rec = get_record::<Claim>(&*store, &t.sys(), &Ref::main(), cid.into())
+        .await
+        .unwrap()
+        .unwrap();
+    rec.value.belief = LogOdds::from_probability(0.8);
+    t.put(rec).await;
+    t.builder
+        .build(&t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn stale_after_maps_claims_to_keys() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    let (_, commit) = t.claim(n, "a claim", 0.9, &[], &[s]).await;
+    let keys = t.builder.stale_after(&t.sys(), &commit).await.unwrap();
+    let mut want = Vec::new();
+    for profile in [&[][..], &["confidential"]] {
+        for target in [
+            PackTarget::Tenant,
+            PackTarget::Node(n),
+            PackTarget::Type(TypeName::new("Team")),
+        ] {
+            want.push(t.key(s, target, profile));
+        }
+    }
+    assert_eq!(keys.len(), want.len());
+    for k in &want {
+        assert!(keys.contains(k), "missing {k:?}");
+    }
+    // Sorted and deduplicated.
+    let mut sorted: Vec<_> = keys.iter().map(|k| (k.scope, k.profile.key())).collect();
+    let n_before = sorted.len();
+    sorted.sort();
+    assert_eq!(sorted.len(), n_before);
+
+    // A confidential claim only maps to profiles covering its labels.
+    let (_, commit) = t
+        .claim(n, "secret claim", 0.9, &["confidential"], &[s])
+        .await;
+    let keys = t.builder.stale_after(&t.sys(), &commit).await.unwrap();
+    assert_eq!(keys.len(), 3);
+    assert!(keys.iter().all(|k| k.profile == labels(&["confidential"])));
+
+    // A claim in no scope maps to nothing; a conflict maps through its claims.
+    let (c, _) = t.claim(n, "scoped", 0.9, &[], &[s]).await;
+    let conflict_commit = {
+        let cid = t.conflict(&[c], "x", &[], &[s], ConflictStatus::Open).await;
+        let store = t.graph.system_store(&t.sys()).unwrap();
+        let log = store.log(&t.sys(), &Ref::main(), 1).await.unwrap();
+        assert!(log[0].changed_nodes.contains(&cid.into()));
+        log[0].clone()
+    };
+    let keys = t
+        .builder
+        .stale_after(&t.sys(), &conflict_commit)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 6);
+}
+
+#[tokio::test]
+async fn pack_only_commit_is_not_stale() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    t.claim(n, "a claim", 0.9, &[], &[s]).await;
+    t.builder
+        .build(&t.sys(), &t.key(s, PackTarget::Node(n), &[]), ts())
+        .await
+        .unwrap()
+        .unwrap();
+    let store = t.graph.system_store(&t.sys()).unwrap();
+    let commit = store
+        .log(&t.sys(), &Ref::main(), 1)
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(!commit.changed_nodes.is_empty());
+    assert!(
+        t.builder
+            .stale_after(&t.sys(), &commit)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        t.builder
+            .refresh(&t.sys(), &commit, ts())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn refresh_rebuilds_stale_packs() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    let (_, commit) = t.claim(n, "first", 0.9, &[], &[s]).await;
+    let packs = t.builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
+    // 3 targets x 2 profiles, each with a claim visible to it.
+    assert_eq!(packs.len(), 6);
+    assert_eq!(t.model.requests().len(), 6);
+
+    let (_, commit) = t.claim(n, "second", 0.8, &[], &[s]).await;
+    let packs = t.builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
+    assert_eq!(packs.len(), 6);
+    assert!(packs.iter().all(|p| p.citations.len() == 2));
+    let view = t.graph.view(&t.sys(), &Ref::main()).await.unwrap();
+    let best = best_pack(&view, &PackTarget::Node(n))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(best.value.citations.len(), 2);
+
+    // Refreshing the same commit again changes nothing and calls no model.
+    let calls = t.model.requests().len();
+    let head = t.head().await;
+    t.builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
+    assert_eq!(t.model.requests().len(), calls);
+    assert_eq!(t.head().await, head);
+}
+
+#[tokio::test]
+async fn requires_system_ctx() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    let (_, commit) = t.claim(n, "a claim", 0.9, &[], &[s]).await;
+    let key = t.key(s, PackTarget::Node(n), &[]);
+    let admin = t.admin_ctx();
+    let not_system = |e: PackError| matches!(e, PackError::Graph(ko_graph::GraphError::NotSystem));
+    assert!(not_system(
+        t.builder.build(&admin, &key, ts()).await.unwrap_err()
+    ));
+    assert!(not_system(
+        t.builder.stale_after(&admin, &commit).await.unwrap_err()
+    ));
+    assert!(not_system(
+        t.builder.refresh(&admin, &commit, ts()).await.unwrap_err()
+    ));
+    assert!(t.model.requests().is_empty());
+}

@@ -102,13 +102,8 @@ impl PackBuilder {
             if existing.is_some() {
                 let mut tx = self.graph.tx(ctx, &BranchName::main()).await?;
                 tx.delete_node(pack_node);
-                tx.commit_at(
-                    packs_cause(),
-                    "delete empty pack",
-                    Vec::new(),
-                    now,
-                )
-                .await?;
+                tx.commit_at(packs_cause(), "delete empty pack", Vec::new(), now)
+                    .await?;
             }
             return Ok(None);
         }
@@ -223,10 +218,7 @@ pub async fn best_pack(
             continue;
         }
         let rank = |p: &Authorized<Record<Pack>>| {
-            (
-                p.value.label_set.iter().count(),
-                p.value.citations.len(),
-            )
+            (p.value.label_set.iter().count(), p.value.citations.len())
         };
         let better = match &best {
             None => true,
@@ -279,27 +271,32 @@ pub(crate) async fn select(
                 subject == *n || matches!(&claim.value.object, ClaimObject::Node(o) if o == n)
             }
             PackTarget::Type(t) => {
-                if !types.contains_key(&subject) {
-                    let ty = store
-                        .get_node(ctx, at, subject)
-                        .await?
-                        .map(|n| n.ty.clone());
-                    types.insert(subject, ty);
-                }
-                types.get(&subject).and_then(Option::as_ref) == Some(t)
+                let ty = match types.get(&subject) {
+                    Some(ty) => ty.clone(),
+                    None => {
+                        let ty = store.get_node(ctx, at, subject).await?.map(|n| n.ty);
+                        types.insert(subject, ty.clone());
+                        ty
+                    }
+                };
+                ty.as_ref() == Some(t)
             }
             PackTarget::Goal(g) => {
                 let goal: NodeId = (*g).into();
                 if subject == goal {
                     true
                 } else {
-                    if !serves.contains_key(&subject) {
-                        let edges = store
-                            .edges_from(ctx, at, subject, Some(SERVES_GOAL))
-                            .await?;
-                        serves.insert(subject, edges.iter().any(|e| e.to == goal));
+                    match serves.get(&subject) {
+                        Some(v) => *v,
+                        None => {
+                            let edges = store
+                                .edges_from(ctx, at, subject, Some(SERVES_GOAL))
+                                .await?;
+                            let v = edges.iter().any(|e| e.to == goal);
+                            serves.insert(subject, v);
+                            v
+                        }
                     }
-                    serves.get(&subject).copied().unwrap_or(false)
                 }
             }
         };
@@ -380,11 +377,7 @@ async fn describe_target(
     })
 }
 
-fn render_prompt(
-    target: &str,
-    claims: &[Record<Claim>],
-    conflicts: &[Record<Conflict>],
-) -> String {
+fn render_prompt(target: &str, claims: &[Record<Claim>], conflicts: &[Record<Conflict>]) -> String {
     let mut p = format!("Summarise what is known about {target}.\n\nClaims:\n");
     for (i, c) in claims.iter().enumerate() {
         let kind = match c.value.kind {
@@ -407,7 +400,11 @@ fn render_prompt(
                 .filter(|(_, cl)| c.value.claims.contains(&cl.value.id))
                 .map(|(i, _)| format!("[{}]", i + 1))
                 .collect();
-            p.push_str(&format!("- {} (claims {})\n", c.value.summary, refs.join(", ")));
+            p.push_str(&format!(
+                "- {} (claims {})\n",
+                c.value.summary,
+                refs.join(", ")
+            ));
         }
     }
     p.push_str(
