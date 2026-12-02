@@ -19,3 +19,9 @@ implements it.
 - Regulated tenants are checked by `ModelSet::validate`; the config's `self_hosted`/`covered_by_agreement` flags are applied before the check.
 - `MeteredChat` records usage only after a successful call; `Meter::totals` uses `[from, to)` and never mixes tenants.
 - Storage is in-memory (`MemoryRegistry`, `MemoryMeter`); clones share state.
+- `FileRegistry` (spec 0030) keeps the registry in one JSON file (a list of tenants, sorted by
+  slug). Both registries share one rule set, `TenantTable` in `tenant.rs`: change the rules there,
+  never in one backend. Each mutation is applied to a copy, written atomically (temp file `<path>.tmp`
+  in the same directory, fsync, rename), and only then published in memory, so a failed write changes
+  nothing. A missing file is empty; an unreadable, malformed or rule-breaking file is
+  `ControlError::Backend` and is never overwritten. One process per file.

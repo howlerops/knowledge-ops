@@ -39,8 +39,13 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
   change. The global `Index` branch `ko/index` maps commit ids to Omnigraph commit ids.
 - Writers are serialised by one async mutex per tenant. Omnigraph supports one writer process
   per graph; two processes on one root are unsupported.
-- `src/merge.rs` and `src/snapshot.rs` mirror `crates/store/src/{merge,snapshot}.rs` (crate-private
-  there). If the spec 0004 merge rules change, change both and let the conformance kit judge.
+- The three-way merge and `Snapshot` are not copied here any more: they are `ko_store::merge` and
+  `ko_store::snapshot` (spec 0030), the reference implementation of spec 0004 rule 9. Change the
+  merge rules there and let the conformance kit judge both backends.
+- `src/bin/ko-server-omnigraph.rs` is the persistent dev server (spec 0030): `KO_DATA_DIR`
+  (graphs in `<dir>/graphs`, registry in `<dir>/tenants.json`) plus the variables of `ko-server`.
+  `tests/restart.rs` (`restart_keeps_knowledge`) is its proof: it drops the runtime and store and
+  rebuilds them over the same directory. One server process per data directory.
 - The conformance kit is never edited to make this backend pass: a case it cannot satisfy goes
   in `KNOWN_GAPS` in `tests/conformance.rs` with a reason, and the test fails if a listed case
   starts passing.

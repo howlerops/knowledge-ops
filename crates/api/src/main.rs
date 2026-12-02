@@ -7,14 +7,14 @@
 //! - `KO_DEV_TOKEN` bearer token for the admin (required)
 //! - `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-sonnet-5-5`)
 
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use chrono::Utc;
-use ko_api::{ApiState, DevTokens, Identity, router};
-use ko_kernel::{PersonId, Region};
+use ko_api::{ApiState, DevBootstrap, dev_bootstrap, serve};
 use ko_models::{AnthropicChat, ModelSet};
-use ko_worker::{NewTenant, Runtime};
+use ko_worker::Runtime;
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
@@ -35,57 +35,32 @@ async fn run() -> Result<(), String> {
     let chat = Arc::new(AnthropicChat::new(api_key, model.clone()));
     let runtime = Runtime::in_memory(ModelSet::offline(chat));
 
-    let (local, domain) = email
-        .rsplit_once('@')
-        .ok_or("KO_DEV_ADMIN_EMAIL is not an email address")?;
-    let admin = ko_kernel::Person {
-        id: PersonId::new(),
-        display_name: local.to_owned(),
-        email: Some(email.clone()),
-        manager: None,
-        locale: None,
-    };
-    let admin_id = admin.id;
-    let tenant = runtime
-        .provision(
-            NewTenant {
-                slug: slug.clone(),
-                name: slug.clone(),
-                region: Region::new("dev"),
-                domains: vec![domain.to_owned()],
-                regulated: false,
-                admin,
-            },
-            Utc::now(),
-        )
-        .await
-        .map_err(|e| format!("could not provision tenant `{slug}`: {e}"))?;
-
-    let tokens = DevTokens::new();
-    tokens.insert(
-        &token,
-        Identity {
-            tenant: tenant.id,
-            person: admin_id,
+    let tokens = dev_bootstrap(
+        &runtime,
+        &DevBootstrap {
+            tenant_slug: slug.clone(),
+            admin_email: email,
+            token,
         },
-    );
-    let app = router(ApiState {
-        runtime,
-        auth: Arc::new(tokens),
-        worker_inline: true,
-    });
+        Utc::now(),
+    )
+    .await
+    .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
 
-    let listener = tokio::net::TcpListener::bind(&bind)
-        .await
-        .map_err(|e| format!("cannot bind {bind}: {e}"))?;
-    tracing::info!(%bind, tenant = %slug, %model, "ko-server listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("shutting down");
-        })
-        .await
-        .map_err(|e| format!("server error: {e}"))
+    let addr: SocketAddr = bind
+        .parse()
+        .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
+    tracing::info!(tenant = %slug, %model, "ko-server starting");
+    serve(
+        ApiState {
+            runtime,
+            auth: Arc::new(tokens),
+            worker_inline: true,
+        },
+        addr,
+    )
+    .await
+    .map_err(|e| format!("server error on {bind}: {e}"))
 }
 
 #[tokio::main]

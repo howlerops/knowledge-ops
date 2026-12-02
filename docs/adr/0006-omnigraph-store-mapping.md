@@ -55,8 +55,8 @@ Our branch head is read as: the head Omnigraph commit of the branch, its actor t
 ### D5. Merge: computed in the backend, not native
 Omnigraph's merge is entity-level and reports a divergent update of the same node as a
 conflict; spec 0004 rule 9 merges props field-wise and labels/scopes as sets. The backend
-therefore reads base, ours and theirs through Omnigraph, runs the three-way algorithm (a copy
-of `ko-store`'s pure `merge.rs`, which is crate-private there), and writes the result as an
+therefore reads base, ours and theirs through Omnigraph, runs the three-way algorithm (the
+reference implementation `ko_store::merge`, exported by spec 0030; this crate no longer has a copy), and writes the result as an
 ordinary commit on the target with two parents in the `Ledger` row. The Omnigraph lineage of
 that commit has one parent (the target's previous head); the second parent exists only in our
 ledger. A fast-forward re-points the target branch (delete and re-create from the source head
@@ -118,8 +118,9 @@ backends. No method is a gap: `KNOWN_GAPS` in `backends/omnigraph/tests/conforma
 - One writer process per graph (engine contract). Behaviour on S3/Azure/GCS, per-tenant
   credentials, memory per open handle under real data, and concurrent multi-process writers were
   not tested. Omnigraph's own per-handle caches (ADR 0003) are why the LRU cap exists.
-- `src/merge.rs` and `src/snapshot.rs` are copies of crate-private `ko-store` code; exporting
-  `merge::three_way` from `ko-store` would remove the duplication (needs a change to
-  `crates/store`, outside this spec's lane).
+- Resolved by spec 0030: `ko_store::merge` and `ko_store::snapshot` are public and this crate
+  uses them; the copies are deleted. The conformance kit still passes 23/23.
+- Spec 0030 adds the binary `ko-server-omnigraph` and `tests/restart.rs`: a server whose tenant
+  graphs (this store) and tenant registry (`ko_control::FileRegistry`) survive a restart.
 - Branch names map to engine refs `b/<name>`; names the engine refuses (an "incarnation-shaped"
   segment) surface as `StoreError::Backend`.

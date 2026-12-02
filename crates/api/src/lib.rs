@@ -7,6 +7,7 @@ mod auth;
 mod error;
 mod mcp;
 mod routes;
+mod serve;
 mod skills;
 mod views;
 
@@ -20,6 +21,7 @@ use ko_worker::Runtime;
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES};
 pub use error::ApiError;
 pub use mcp::PROTOCOL_VERSION;
+pub use serve::{DevBootstrap, dev_bootstrap, serve};
 
 /// Shared state of the router.
 #[derive(Clone)]

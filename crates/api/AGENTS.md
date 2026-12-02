@@ -56,3 +56,16 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   `{"graph_event":{"event":".."}}`; delivery `"app"`, `"mcp"`, `{"slack":{"channel":".."}}`.
 - `m2_demo` keeps all its steps; the model double for `Purpose::Skill` echoes the reference
   data of the prompt, so the test checks what the engine actually gave the model.
+
+## Serving and dev bootstrap (spec 0030)
+
+- `src/serve.rs`: `serve(state, addr)` binds, logs the bound address only and runs until
+  ctrl-c. `dev_bootstrap(runtime, cfg, now)` provisions the dev tenant and admin, or on a
+  restart reuses the tenant (found by slug) and the admin (found by email, case-insensitive,
+  added with the admin role if missing), and returns `DevTokens` for the token. A tenant that
+  exists but is not `Active` (a crash between registry create and bootstrap) is an error, not
+  repaired. `DevBootstrap` hides the token in `Debug`.
+- `ko-server` (`main.rs`) is these two plus the in-memory runtime. The persistent server is
+  `ko-server-omnigraph` in `backends/omnigraph` (it needs `KO_DATA_DIR`).
+- `dev_bootstrap_is_idempotent` is a unit test in `serve.rs` (restart = new `Runtime` over the
+  same store and registry).

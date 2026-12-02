@@ -45,10 +45,82 @@ pub trait TenantRegistry: Send + Sync {
     async fn list(&self) -> Result<Vec<Tenant>, ControlError>;
 }
 
+/// The tenant set and the rules every registry shares (slug, domain, status). Backends
+/// differ only in where a mutated table is stored.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TenantTable {
+    map: BTreeMap<TenantId, Tenant>,
+}
+
+impl TenantTable {
+    pub(crate) fn from_tenants(tenants: Vec<Tenant>) -> Result<Self, ControlError> {
+        let mut table = Self::default();
+        for t in tenants {
+            table.insert(t)?;
+        }
+        Ok(table)
+    }
+
+    pub(crate) fn insert(&mut self, mut tenant: Tenant) -> Result<(), ControlError> {
+        if !valid_slug(&tenant.slug) {
+            return Err(ControlError::BadSlug(tenant.slug));
+        }
+        tenant.domains = tenant.domains.iter().map(|d| d.to_lowercase()).collect();
+        if self.map.values().any(|t| t.slug == tenant.slug) {
+            return Err(ControlError::SlugTaken(tenant.slug));
+        }
+        if self.map.contains_key(&tenant.id) {
+            return Err(ControlError::Backend(format!(
+                "tenant id already exists: {}",
+                tenant.id
+            )));
+        }
+        for domain in &tenant.domains {
+            if self.map.values().any(|t| t.domains.contains(domain)) {
+                return Err(ControlError::DomainTaken(domain.clone()));
+            }
+        }
+        self.map.insert(tenant.id, tenant);
+        Ok(())
+    }
+
+    pub(crate) fn get(&self, id: TenantId) -> Option<Tenant> {
+        self.map.get(&id).cloned()
+    }
+
+    pub(crate) fn by_slug(&self, slug: &str) -> Option<Tenant> {
+        self.map.values().find(|t| t.slug == slug).cloned()
+    }
+
+    pub(crate) fn by_email(&self, email: &str) -> Option<Tenant> {
+        let domain = email_domain(email)?;
+        self.map
+            .values()
+            .find(|t| t.status == TenantStatus::Active && t.domains.contains(&domain))
+            .cloned()
+    }
+
+    pub(crate) fn set_status(
+        &mut self,
+        id: TenantId,
+        status: TenantStatus,
+    ) -> Result<(), ControlError> {
+        self.map.get_mut(&id).ok_or(ControlError::NotFound)?.status = status;
+        Ok(())
+    }
+
+    /// Sorted by slug.
+    pub(crate) fn list(&self) -> Vec<Tenant> {
+        let mut out: Vec<Tenant> = self.map.values().cloned().collect();
+        out.sort_by(|a, b| a.slug.cmp(&b.slug));
+        out
+    }
+}
+
 /// In-memory registry. Clones share state.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryRegistry {
-    inner: Arc<Mutex<BTreeMap<TenantId, Tenant>>>,
+    inner: Arc<Mutex<TenantTable>>,
 }
 
 impl MemoryRegistry {
@@ -84,59 +156,28 @@ fn email_domain(email: &str) -> Option<String> {
 
 #[async_trait]
 impl TenantRegistry for MemoryRegistry {
-    async fn create(&self, mut tenant: Tenant) -> Result<(), ControlError> {
-        if !valid_slug(&tenant.slug) {
-            return Err(ControlError::BadSlug(tenant.slug));
-        }
-        tenant.domains = tenant.domains.iter().map(|d| d.to_lowercase()).collect();
-        let mut map = lock(&self.inner);
-        if map.values().any(|t| t.slug == tenant.slug) {
-            return Err(ControlError::SlugTaken(tenant.slug));
-        }
-        if map.contains_key(&tenant.id) {
-            return Err(ControlError::Backend(format!(
-                "tenant id already exists: {}",
-                tenant.id
-            )));
-        }
-        for domain in &tenant.domains {
-            if map.values().any(|t| t.domains.contains(domain)) {
-                return Err(ControlError::DomainTaken(domain.clone()));
-            }
-        }
-        map.insert(tenant.id, tenant);
-        Ok(())
+    async fn create(&self, tenant: Tenant) -> Result<(), ControlError> {
+        lock(&self.inner).insert(tenant)
     }
 
     async fn get(&self, id: TenantId) -> Result<Option<Tenant>, ControlError> {
-        Ok(lock(&self.inner).get(&id).cloned())
+        Ok(lock(&self.inner).get(id))
     }
 
     async fn by_slug(&self, slug: &str) -> Result<Option<Tenant>, ControlError> {
-        Ok(lock(&self.inner).values().find(|t| t.slug == slug).cloned())
+        Ok(lock(&self.inner).by_slug(slug))
     }
 
     async fn by_email(&self, email: &str) -> Result<Option<Tenant>, ControlError> {
-        let Some(domain) = email_domain(email) else {
-            return Ok(None);
-        };
-        Ok(lock(&self.inner)
-            .values()
-            .find(|t| t.status == TenantStatus::Active && t.domains.contains(&domain))
-            .cloned())
+        Ok(lock(&self.inner).by_email(email))
     }
 
     async fn set_status(&self, id: TenantId, status: TenantStatus) -> Result<(), ControlError> {
-        let mut map = lock(&self.inner);
-        let tenant = map.get_mut(&id).ok_or(ControlError::NotFound)?;
-        tenant.status = status;
-        Ok(())
+        lock(&self.inner).set_status(id, status)
     }
 
     async fn list(&self) -> Result<Vec<Tenant>, ControlError> {
-        let mut out: Vec<Tenant> = lock(&self.inner).values().cloned().collect();
-        out.sort_by(|a, b| a.slug.cmp(&b.slug));
-        Ok(out)
+        Ok(lock(&self.inner).list())
     }
 }
 
