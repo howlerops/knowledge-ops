@@ -33,10 +33,55 @@ impl fmt::Display for TypeName {
 /// Node and edge properties, ordered by key for deterministic serialisation.
 pub type Props = BTreeMap<String, serde_json::Value>;
 
+/// Rebuilds every JSON object in `value` with its keys in sorted order, at every depth.
+///
+/// Arrays keep their order. This works whether or not `serde_json`'s `preserve_order`
+/// feature is enabled: the rebuilt map is inserted in sorted order, so it serialises
+/// sorted either way.
+pub fn canonicalize(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(String, serde_json::Value)> =
+                std::mem::take(map).into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_, v) in entries.iter_mut() {
+                canonicalize(v);
+            }
+            *map = entries.into_iter().collect();
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                canonicalize(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Serialises `value` to compact JSON with every object's keys sorted at every depth.
+///
+/// Use this (not `serde_json::to_string`) when hashing or comparing bytes: the output is
+/// byte-identical for equal values, independent of the `preserve_order` feature.
+pub fn canonical_json<T: Serialize>(value: &T) -> Result<String, KernelError> {
+    let mut json = serde_json::to_value(value).map_err(|e| KernelError::Decode(e.to_string()))?;
+    canonicalize(&mut json);
+    serde_json::to_string(&json).map_err(|e| KernelError::Decode(e.to_string()))
+}
+
+/// Writes props with canonicalised values, so nested objects serialise with sorted keys.
+fn serialize_props<S: serde::Serializer>(props: &Props, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(props.iter().map(|(k, v)| {
+        let mut canonical = v.clone();
+        canonicalize(&mut canonical);
+        (k, canonical)
+    }))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
     pub ty: TypeName,
+    #[serde(serialize_with = "serialize_props")]
     pub props: Props,
     pub labels: LabelSet,
     pub scopes: BTreeSet<ScopeId>,
@@ -48,6 +93,7 @@ pub struct Edge {
     pub ty: TypeName,
     pub from: NodeId,
     pub to: NodeId,
+    #[serde(serialize_with = "serialize_props")]
     pub props: Props,
 }
 
@@ -107,7 +153,10 @@ impl<T: KernelType> Record<T> {
                 T::TYPE
             )));
         };
-        let props: Props = map.into_iter().filter(|(k, _)| k != "id").collect();
+        let mut props: Props = map.into_iter().filter(|(k, _)| k != "id").collect();
+        for value in props.values_mut() {
+            canonicalize(value);
+        }
         Ok(Node {
             id: self.value.node_id(),
             ty: TypeName::new(T::TYPE),

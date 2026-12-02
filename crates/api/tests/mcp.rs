@@ -477,10 +477,23 @@ async fn mcp_ask_respects_clearance() {
         .await;
     assert!(knowledge(&res).is_empty());
 
-    // A cleared lead (who can also see Ben's profile through... nobody: Lea does not manage
-    // Ben) is blocked by scope instead; the admin, who is cleared and manages the chain, sees it.
+    // Cleared people (a lead and the admin) do get it: only the label separates them from
+    // Ann, who is no less entitled by scope.
     let res = w.tool(&lea, "search", json!({ "query": "rebate" })).await;
-    assert!(knowledge(&res).is_empty());
+    assert!(
+        knowledge(&res)
+            .iter()
+            .any(|n| n["props"]["statement"] == SECRET),
+        "{res}"
+    );
+    let res = w
+        .tool(
+            &lea,
+            "ask",
+            json!({ "question": "What rebate does Acme get?" }),
+        )
+        .await;
+    assert!(res.to_string().contains("secret rebate"), "{res}");
     let res = w
         .tool(&f.admin_token, "search", json!({ "query": "rebate" }))
         .await;

@@ -1,27 +1,12 @@
 #![allow(clippy::unwrap_used)]
 //! The M1 demo: the whole first-milestone scenario over HTTP only (after the tenant and its
-//! people exist, which no endpoint creates). Every step asserts; assertions that depend on a
-//! known gap in a lower crate are collected in `Gaps` so the later steps still run, and the
-//! test fails at the end listing exactly which assertions failed and why.
+//! people exist, which no endpoint creates). Every step asserts and the test fails fast.
 
 mod common;
 
 use axum::http::StatusCode;
 use common::*;
 use serde_json::{Value, json};
-
-/// Assertions blocked by a gap in a lower crate. They are real assertions: if one fails the
-/// test fails (after running the remaining steps).
-#[derive(Default)]
-struct Gaps(Vec<String>);
-
-impl Gaps {
-    fn check(&mut self, step: &str, ok: bool, what: &str) {
-        if !ok {
-            self.0.push(format!("step {step}: {what}"));
-        }
-    }
-}
 
 fn goals_reply() -> Value {
     json!({
@@ -56,7 +41,6 @@ fn statements(answer: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn m1_demo() {
-    let mut gaps = Gaps::default();
     let w = World::new();
 
     // 1. Provision tenant "acme" with an admin and two members, one managing the other.
@@ -232,46 +216,44 @@ async fn m1_demo() {
             json!({ "winner": winner, "note": "The contract says net 30." }),
         )
         .await;
-    // GAP G1: resolving a conflict whose claims sit in two people's PersonProfile scopes is
-    // denied for everyone (ko-policy `PrivateScope` on any non-Read action; ko-conflict
-    // `resolve` authorizes `ResolveConflict` on the conflict node). The assertions below are
-    // the spec's and stay as written; they fail until that is fixed.
-    gaps.check(
-        "7",
+    // Resolve the conflict as the admin.
+    assert!(
         r.status == StatusCode::OK,
-        &format!(
-            "POST /v1/conflicts/{{id}}/resolve by the admin returned {} {} (expected 200)",
-            r.status.as_u16(),
-            r.text()
-        ),
+        "POST /v1/conflicts/{{id}}/resolve by the admin returned {} {} (expected 200)",
+        r.status.as_u16(),
+        r.text()
     );
     let r = w.get("/v1/conflicts", &admin).await;
-    gaps.check(
-        "7",
+    assert!(
         r.json()["conflicts"].as_array().unwrap().is_empty(),
-        "the conflict is still listed as open after the resolve request",
+        "the conflict is still listed as open after the resolve request"
+    );
+    // Resolving marks the conflict's follow-up question answered: it leaves the agenda.
+    let r = w.get("/v1/questions", &admin).await;
+    assert!(
+        r.json()["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|q| q["text"] != follow_up.as_str()),
+        "the follow-up question is still on the agenda after the conflict was resolved"
     );
     let events = w.ask(&admin, question).await;
     assert_eq!(*names(&events).last().unwrap(), "answer");
     let answer = events.last().unwrap().1.clone();
-    gaps.check(
-        "7",
+    assert!(
         statements(&answer) == vec!["Acme pays net 30.".to_owned()],
-        &format!(
-            "asking again cites {:?}, expected only the winner",
-            statements(&answer)
-        ),
+        "asking again cites {:?}, expected only the winner",
+        statements(&answer)
     );
-    gaps.check(
-        "7",
+    assert!(
         answer["open_conflicts"].as_array().unwrap().is_empty(),
-        "asking again still reports an open disagreement",
+        "asking again still reports an open disagreement"
     );
     let after = answer["confidence"].as_f64().unwrap();
-    gaps.check(
-        "7",
+    assert!(
         after > confidence_before,
-        &format!("confidence after resolution {after} is not above {confidence_before}"),
+        "confidence after resolution {after} is not above {confidence_before}"
     );
 
     // 8. A question nobody can answer comes back `unanswered` and joins the agenda.
@@ -287,10 +269,6 @@ async fn m1_demo() {
         .map(|q| q["text"].as_str().unwrap().to_owned())
         .collect();
     assert!(texts.iter().any(|t| t == unanswerable), "{texts:?}");
-    assert!(
-        texts.contains(&follow_up),
-        "the conflict follow-up question left the agenda: {texts:?}"
-    );
 
     // 9. The ledger shows the commits with their actors and causes.
     let r = w.get("/v1/ledger?limit=500", &admin).await;
@@ -332,8 +310,7 @@ async fn m1_demo() {
             .any(|c| c["actor"] == json!("system") && c["cause"].get("interview").is_some()),
         "no ingest commit"
     );
-    gaps.check(
-        "9",
+    assert!(
         commits.iter().any(|c| {
             c["actor"] == person(&acme.admin.to_string())
                 && c["message"]
@@ -342,7 +319,7 @@ async fn m1_demo() {
                     .to_lowercase()
                     .contains("resol")
         }),
-        "no ledger commit by the admin resolving the conflict (follows from G1)",
+        "no ledger commit by the admin resolving the conflict"
     );
     assert!(
         commits
@@ -412,10 +389,4 @@ async fn m1_demo() {
     // And acme's people cannot reach globex's nodes with their own tokens.
     let r = w.get("/v1/search?q=Globex&limit=50", &admin).await;
     assert!(r.json()["nodes"].as_array().unwrap().is_empty());
-
-    assert!(
-        gaps.0.is_empty(),
-        "M1 demo assertions blocked by gaps in lower crates:\n  {}",
-        gaps.0.join("\n  ")
-    );
 }

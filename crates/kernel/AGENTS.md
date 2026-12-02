@@ -21,7 +21,9 @@ implements it.
 - `Record<T>` <-> `Node`: `id` lives in `Node.id`, never in `props`; `from_node` checks `ty` first.
   Every kernel struct must serialise to a JSON object with an `id` field.
 - JSON is deterministic: `Props` is a `BTreeMap` and `serde_json` must NOT enable
-  `preserve_order` (anywhere in the workspace) or byte-identical output breaks.
+  `preserve_order` (anywhere in the workspace) or byte-identical output breaks. Serialisation of
+  `Node`/`Edge` props is canonical (sorted keys at every depth) regardless of `preserve_order`;
+  use `canonical_json` (not `serde_json::to_string`) when hashing or comparing bytes.
 - `TenantCtx` fields are private; `principal_person` is `Some` only for `Person` and `Agent`.
 - Adding a kernel type: add the struct, `kernel_type!(Name)`, an id if needed, an entry in
   `KERNEL_TYPES`, and a case in `tests/record_roundtrip.rs` and `tests/kernel_constants.rs`.

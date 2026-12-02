@@ -302,3 +302,106 @@ fn ledger_meta_serde() {
     assert_eq!(back, meta);
     assert_eq!(CommitId::new("x").to_string(), "x");
 }
+
+#[test]
+fn canonical_json_sorts_nested_keys() {
+    let value = json!({
+        "z": 1,
+        "a": {"y": 2, "b": 3},
+        "arr": [{"d": 1, "c": 2}, 5, "x"],
+    });
+    assert_eq!(
+        canonical_json(&value).unwrap(),
+        r#"{"a":{"b":3,"y":2},"arr":[{"c":2,"d":1},5,"x"],"z":1}"#
+    );
+
+    // Canonicalising in place gives the same result and is idempotent.
+    let mut once = value.clone();
+    canonicalize(&mut once);
+    let mut twice = once.clone();
+    canonicalize(&mut twice);
+    assert_eq!(once, twice);
+    assert_eq!(
+        serde_json::to_string(&once).unwrap(),
+        canonical_json(&value).unwrap()
+    );
+
+    // Arrays keep their order.
+    assert_eq!(canonical_json(&json!([3, 1, 2])).unwrap(), "[3,1,2]");
+}
+
+#[test]
+fn node_serialisation_independent_of_insertion_order() {
+    // Same nested objects, with keys inserted in opposite orders.
+    let mut outer_a = serde_json::Map::new();
+    outer_a.insert("b".into(), json!(1));
+    outer_a.insert("a".into(), json!({"y": 2, "x": 3}));
+    let mut outer_b = serde_json::Map::new();
+    outer_b.insert("a".into(), json!({"x": 3, "y": 2}));
+    outer_b.insert("b".into(), json!(1));
+
+    let from = NodeId::from_uuid(uuid::Uuid::nil());
+    let mut edge_a = Edge::new(ABOUT, from, from);
+    let mut edge_b = edge_a.clone();
+    edge_a
+        .props
+        .insert("m".into(), serde_json::Value::Object(outer_a.clone()));
+    edge_b
+        .props
+        .insert("m".into(), serde_json::Value::Object(outer_b.clone()));
+
+    let mut node_a = Record::new(Team {
+        id: TeamId::from_uuid(uuid::Uuid::nil()),
+        name: "T".into(),
+    })
+    .to_node()
+    .unwrap();
+    let mut node_b = node_a.clone();
+    node_a
+        .props
+        .insert("m".into(), serde_json::Value::Object(outer_a));
+    node_b
+        .props
+        .insert("m".into(), serde_json::Value::Object(outer_b));
+
+    // Equality ignores key insertion order.
+    assert_eq!(node_a, node_b);
+    assert_eq!(edge_a, edge_b);
+
+    // And the serialised bytes are identical and sorted at every depth.
+    let sa = serde_json::to_string(&node_a).unwrap();
+    assert_eq!(sa, serde_json::to_string(&node_b).unwrap());
+    assert!(sa.contains(r#""m":{"a":{"x":3,"y":2},"b":1}"#));
+    assert_eq!(
+        serde_json::to_string(&edge_a).unwrap(),
+        serde_json::to_string(&edge_b).unwrap()
+    );
+    assert!(
+        serde_json::to_string(&edge_a)
+            .unwrap()
+            .contains(r#""m":{"a":{"x":3,"y":2},"b":1}"#)
+    );
+}
+
+#[test]
+fn to_node_canonicalises_props() {
+    let node = Record::new(Claim {
+        id: ClaimId::from_uuid(uuid::Uuid::nil()),
+        subject: NodeId::from_uuid(uuid::Uuid::nil()),
+        predicate: "p".into(),
+        object: ClaimObject::Value(json!({"z": {"b": 1, "a": 2}, "a": 0})),
+        statement: "s".into(),
+        kind: ClaimKind::Fact,
+        status: ClaimStatus::Active,
+        belief: LogOdds::ZERO,
+        confidential: false,
+        asserted_at: t(),
+    })
+    .to_node()
+    .unwrap();
+    let stored = node.props.get("object").unwrap();
+    assert_eq!(
+        serde_json::to_string(stored).unwrap(),
+        r#"{"value":{"a":0,"z":{"a":2,"b":1}}}"#
+    );
+}
