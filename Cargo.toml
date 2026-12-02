@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Heavy optional backends are separate workspaces so the default build stays fast.
+exclude = ["backends"]
 
 [workspace.package]
 version = "0.0.0"

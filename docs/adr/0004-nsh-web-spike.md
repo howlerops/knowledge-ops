@@ -1,6 +1,6 @@
 # ADR 0004: nsh TSX web build spike
 
-- **Status:** proposed
+- **Status:** accepted 2026-12-02 by the owner: option (a) for the M1 web UI under the listed conditions; conventional web UI remains the fallback
 - **Date:** 2026-12-02
 
 This ADR recommends; the owner decides. Every finding carries one tag:

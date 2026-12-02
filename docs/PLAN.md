@@ -1,7 +1,8 @@
 # Knowledge Engine: Plan
 
-Status: agreed in planning interviews, 2026-12-02. No open product questions remain; the two
-M0 spikes (section 11) are the only pending decisions. Changes to this file go through a PR.
+Status: agreed in planning interviews, 2026-12-02. The M0 spikes are decided: ADR 0003
+(embed Omnigraph as a library, pinned git revision), ADR 0004 (nsh TSX for the M1 web UI,
+conventional web UI as fallback), ADR 0005 (agent hosts). See `docs/LEDGER.md` for build state. Changes to this file go through a PR.
 
 ## 1. What we are building
 

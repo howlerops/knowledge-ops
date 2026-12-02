@@ -1,6 +1,6 @@
 # ADR 0005: Where coding agents run
 
-- **Status:** proposed (owner decision needed)
+- **Status:** accepted 2026-12-02 by the owner
 - **Date:** 2026-12-02
 
 ## Context

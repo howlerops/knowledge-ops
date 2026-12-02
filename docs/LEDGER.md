@@ -51,6 +51,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0023 | Interview knowledge to company scope; read-only ask for skills | 6b | fix | claude-code-standard | landed | 982365c |
 | 0024 | ADLC, repo side: work items, claims, lane checks, generated ledger | A1 | tooling | claude-code-standard | landed | 8af7d0d |
 | 0025 | ADLC host side: runner loop and provisioning (scaffold) | A2 | tooling | claude-code-standard | landed | a892b57 |
+| 0026 | Wire connectors and skills into the runtime, worker and API | 9 | code | claude-code-standard | ready |  |
+| 0027 | Store conformance kit and the Omnigraph backend | 9 | code | claude-code-standard | ready |  |
+| 0028 | Verify the Herdr adapter against a real Herdr | A3 | tooling | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

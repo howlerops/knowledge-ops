@@ -1,0 +1,9 @@
+id = "0026"
+title = "Wire connectors and skills into the runtime, worker and API"
+spec = "docs/specs/0026-wire-connectors-skills.md"
+wave = "9"
+kind = "code"
+depends_on = ["0017", "0018", "0020", "0021", "0022"]
+owns = ["crates/worker/**", "crates/api/**"]
+crates = ["ko-worker", "ko-api"]
+harness = "claude-code-standard"

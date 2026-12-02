@@ -1,6 +1,6 @@
 # ADR 0003: Omnigraph as an embedded library, spike findings
 
-- **Status:** proposed
+- **Status:** accepted 2026-12-02 by the owner: option (a), embed as a library pinned to a git revision, with the listed conditions
 - **Date:** 2026-12-02
 
 ## Context
