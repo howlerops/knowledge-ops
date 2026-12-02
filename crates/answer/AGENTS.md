@@ -34,3 +34,24 @@ implements it.
   against Open/Asked questions.
 - Tests script the model with a `MockChat` handler keyed on `request.purpose` and assert on
   `MockChat::requests()`.
+
+## Context-aware asking (spec 0032)
+
+- `AnswerEngine::ask_with(ctx, message, &AskContext, sink, now) -> Asked` is the one code path;
+  `ask` and `ask_read_only` call it with `AskContext::empty(queue)`.
+- The router prompt starts with `Person:` and `Question: <raw message>` lines, then optional
+  summary, history (`User:`/`Assistant:`) and memories, then the ontology. Its reply adds
+  `standalone_question`, `intent` and `noted`. Rules: a noting intent (statement, correction,
+  preference) with an EMPTY `standalone_question` means "nothing to answer": one `Ack`, then
+  terminal `Noted`, no retrieval. With a standalone question the message is answered and
+  `noted` is still returned. `noted` is only trusted if it is a substring of the message;
+  otherwise a noting intent falls back to the whole message and other intents drop it.
+- Search terms, relevance and the queued question use the standalone question.
+  `context.focus` nodes are read through the asker's view (unreadable dropped) and added to
+  the seeds. History, summary and memories are caller-guaranteed readable; compose is told
+  they are never evidence.
+- `Asked.focus` is cited subjects first, then non-record seeds. It is not capped here: the
+  caller derives labels from all of it. Conversation node types (`NOT_KNOWLEDGE` in
+  `engine.rs`) are never seeds or focus, so a chat cannot retrieve chats.
+- Gap counter: queueing an already queued question (same text) adds one to the `asks` prop
+  of its Question node (1 when created). `ask_read_only` never counts.

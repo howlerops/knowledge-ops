@@ -161,6 +161,7 @@ fn chat(script: Script) -> Arc<MockChat> {
         Purpose::Answer => reply(answer(req)),
         Purpose::Ontology => reply(goals_reply()),
         Purpose::Skill => reply(json!({ "output": "", "actions": [] })),
+        Purpose::Memory => reply(json!({ "add": [], "update": [], "remove": [] })),
     }))
 }
 

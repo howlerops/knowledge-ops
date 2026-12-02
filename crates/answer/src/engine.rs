@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use ko_graph::{Graph, View};
 use ko_kernel::{
-    Actor, BranchName, Cause, Claim, ClaimId, Conflict, ConflictStatus, DERIVED_FROM, Node, Pack,
-    NodeId, PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record, ScopeKind, TenantCtx,
-    TypeName,
+    Actor, BranchName, Cause, Claim, ClaimId, Conflict, ConflictStatus, DERIVED_FROM, Node, NodeId,
+    Pack, PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record, ScopeKind,
+    TenantCtx, TypeName,
 };
 use ko_models::ModelSet;
 use ko_packs::best_pack;
@@ -59,7 +59,20 @@ struct Meta {
 const NOT_FOCUS: &[&str] = &[
     "Claim", "Source", "Conflict", "Pack", "Scope", "Question", "Answer",
 ];
-const MAX_FOCUS: usize = 12;
+
+/// Node types that hold conversations, memories and bookkeeping rather than company
+/// knowledge. They are searchable but are never seeds: a chat must not retrieve chats.
+const NOT_KNOWLEDGE: &[&str] = &[
+    "Thread",
+    "ThreadSummary",
+    "Turn",
+    "Memory",
+    "CaptureProposal",
+    "Feedback",
+    "ChatSettings",
+    "TopicStats",
+    "SkillRun",
+];
 
 async fn finish(
     sink: &dyn StepSink,
@@ -233,7 +246,9 @@ impl AnswerEngine {
             if seeds.iter().any(|(n, _)| n.id == *id) {
                 continue;
             }
-            if let Some(node) = view.node(*id).await? {
+            if let Some(node) = view.node(*id).await?
+                && !NOT_KNOWLEDGE.contains(&node.ty.as_str())
+            {
                 seeds.push((node, 0.0));
             }
         }
@@ -332,7 +347,7 @@ impl AnswerEngine {
 
         if walker.claims.is_empty() {
             let outcome = self.unanswered(ctx, question, queue, now).await?;
-            return finish(sink, outcome, meta, cap(seed_focus)).await;
+            return finish(sink, outcome, meta, seed_focus).await;
         }
 
         // Compose.
@@ -400,7 +415,7 @@ impl AnswerEngine {
             || confidence < self.config.min_confidence
         {
             let outcome = self.unanswered(ctx, question, queue, now).await?;
-            return finish(sink, outcome, meta, cap(seed_focus)).await;
+            return finish(sink, outcome, meta, seed_focus).await;
         }
         // Focus: subjects of the cited claims first, then the seeds that were used.
         let mut focus: Vec<NodeId> = Vec::new();
@@ -423,7 +438,7 @@ impl AnswerEngine {
             open_conflicts: composed.conflicts.iter().map(|c| c.id).collect(),
             packs_used: packs.iter().map(|p| p.id).collect(),
         };
-        finish(sink, Outcome::Answered(answered), meta, cap(focus)).await
+        finish(sink, Outcome::Answered(answered), meta, focus).await
     }
 
     /// The asker's first name from their Person record; "there" for non-person actors.
@@ -456,7 +471,12 @@ impl AnswerEngine {
     ) -> Result<Vec<(Authorized<Node>, f32)>, AnswerError> {
         let mut best: Vec<(Authorized<Node>, f32)> = Vec::new();
         for q in queries {
-            for (node, score) in view.search(q, None, self.config.max_seeds).await? {
+            // Over-fetch: conversation nodes are filtered out below.
+            let hits = view.search(q, None, self.config.max_seeds * 4).await?;
+            for (node, score) in hits {
+                if NOT_KNOWLEDGE.contains(&node.ty.as_str()) {
+                    continue;
+                }
                 match best.iter_mut().find(|(n, _)| n.id == node.id) {
                     Some(existing) => {
                         if score > existing.1 {
@@ -558,11 +578,6 @@ impl AnswerEngine {
         .await?;
         Ok(id)
     }
-}
-
-fn cap(mut focus: Vec<NodeId>) -> Vec<NodeId> {
-    focus.truncate(MAX_FOCUS);
-    focus
 }
 
 const QUESTION_NAMESPACE: uuid::Uuid =

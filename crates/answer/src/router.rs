@@ -107,7 +107,9 @@ fn fallback(first_name: &str, question: &str) -> Route {
 fn user_prompt(first_name: &str, message: &str, ctx: &AskContext, ontology: &str) -> String {
     let mut user = format!("Person: {first_name}\nQuestion: {message}\n");
     if let Some(summary) = &ctx.summary {
-        user.push_str(&format!("\nSummary of the earlier conversation:\n{summary}\n"));
+        user.push_str(&format!(
+            "\nSummary of the earlier conversation:\n{summary}\n"
+        ));
     }
     if !ctx.history.is_empty() {
         user.push_str("\nConversation so far:\n");

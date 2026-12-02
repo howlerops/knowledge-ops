@@ -289,6 +289,7 @@ fn step_event(step: &Step) -> Event {
         Step::Unanswered { text, question } => {
             event("unanswered", &json!({ "text": text, "question": question }))
         }
+        Step::Noted { text } => event("noted", &json!({ "text": text })),
     }
 }
 

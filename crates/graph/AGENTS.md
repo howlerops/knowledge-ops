@@ -31,3 +31,12 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0008-graph.md`.
   (system ctx only) authorizes as system but records the given actor in `CommitMeta`; the
   main-branch rules (agents/skills, ontology) are evaluated against that actor. Callers must
   have verified the actor is entitled to the write.
+
+## Additions (spec 0032)
+
+- `ScopeKind::People(set)` resolves like any scope; the policy rule (members only, any action,
+  no role exception) lives in `ko-policy`. Changing the set means rewriting the Scope node.
+  `Tx::ensure_scope` finds a scope by kind, so two `People` scopes with equal members would be
+  one: create thread-like scopes with `tx.put(Record::new(Scope { id, .. }))` and a fresh id.
+- `Graph::tx_on_behalf_at(system, branch, actor, expected_head)` is `tx_on_behalf` pinned to the
+  commit a caller read, so a decision made from a read cannot be written over a newer head.

@@ -496,6 +496,7 @@ impl SkillEngine {
             Outcome::Answered(a) => a.text,
             Outcome::Clarify(q) => format!("(the question needs clarification: {q})"),
             Outcome::Unanswered { text, .. } => text,
+            Outcome::Noted { text } => text,
         })
     }
 

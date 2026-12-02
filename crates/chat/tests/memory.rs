@@ -1,0 +1,348 @@
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::*;
+use ko_answer::Intent;
+use ko_chat::{ChatConfig, ChatError, MemoryKind, ThreadRole};
+use ko_graph::{ROLE_LEAD, ROLE_MEMBER};
+use ko_kernel::*;
+use ko_models::Purpose;
+use ko_policy::Principal;
+use ko_store::Ref;
+use serde_json::{Value, json};
+
+async fn setup() -> (W, PersonId, ko_chat::ThreadId) {
+    let w = W::new().await;
+    let acme = w.entity("Customer", "Acme").await;
+    w.claim(
+        acme,
+        "renewal",
+        "January",
+        "Acme renews every January",
+        &[],
+        &[],
+    )
+    .await;
+    let mia = w.person("Mia", &[ROLE_MEMBER]).await;
+    let t = w.thread(mia).await;
+    (w, mia, t.id)
+}
+
+#[tokio::test]
+async fn remember_extracts_only_personal_memories_and_respects_off_switch() {
+    let (w, mia, t) = setup().await;
+    w.script().router = Box::new(|m| {
+        if m.starts_with("Please") {
+            router_reply("", "preference", json!(m), &[])
+        } else {
+            router_reply(m, "question", Value::Null, &["Acme"])
+        }
+    });
+    let asked = w
+        .ask(mia, t, "Please keep answers short, I run EMEA sales")
+        .await;
+    assert_eq!(asked.turn.intent, Intent::Preference);
+    assert!(asked.capture.is_none());
+
+    w.script().memory = Some(json!({
+        "add": [
+            { "kind": "preference", "text": "Prefers short answers." },
+            { "kind": "about_me", "text": "Runs EMEA sales." },
+            { "kind": "nonsense", "text": "Dropped: unknown kind." },
+            { "kind": "about_me", "text": "   " },
+            { "kind": "working_context", "text": "x".repeat(300) }
+        ],
+        "update": [], "remove": []
+    }));
+    let mark = w.request_count();
+    let made = w
+        .engine
+        .remember(&w.sys(), asked.turn.id, ts(70))
+        .await
+        .unwrap();
+    assert_eq!(made.len(), 3);
+    let req = &w.requests_since(mark, Purpose::Memory)[0];
+    let system = req.system.clone().unwrap();
+    for needle in [
+        "Never record facts about the company, customers or colleagues",
+        "health, beliefs",
+        "credentials",
+        "200 characters",
+    ] {
+        assert!(system.contains(needle), "{needle}");
+    }
+    let sent = serde_json::to_string(req).unwrap();
+    assert!(sent.contains("Please keep answers short, I run EMEA sales"));
+    assert!(sent.contains("Stated preference: Please keep answers short"));
+
+    let mems = w.engine.memories(&w.ctx(mia)).await.unwrap();
+    assert_eq!(mems.len(), 3);
+    assert!(
+        mems.iter()
+            .all(|m| m.person == mia && m.from_thread == Some(t))
+    );
+    assert_eq!(mems[0].kind, MemoryKind::Preference);
+    assert_eq!(mems[2].text.chars().count(), 200);
+
+    // Existing memories are shown to the model by index; update, remove and a duplicate add.
+    w.script().memory = Some(json!({
+        "add": [{ "kind": "preference", "text": "prefers bullet answers." }],
+        "update": [{ "index": 0, "text": "Prefers bullet answers." }, { "index": 99, "text": "ignored" }],
+        "remove": [1, 77]
+    }));
+    let mark = w.request_count();
+    w.engine
+        .remember(&w.sys(), asked.turn.id, ts(71))
+        .await
+        .unwrap();
+    let shown = serde_json::to_string(&w.requests_since(mark, Purpose::Memory)[0]).unwrap();
+    assert!(shown.contains("[0] Prefers short answers.") && shown.contains("[1] Runs EMEA sales."));
+    let texts: Vec<String> = w
+        .engine
+        .memories(&w.ctx(mia))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert!(texts.contains(&"Prefers bullet answers.".to_owned()));
+    assert!(!texts.contains(&"Runs EMEA sales.".to_owned()));
+
+    // A model failure is an error and changes nothing.
+    w.script().memory = None;
+    assert!(matches!(
+        w.engine.remember(&w.sys(), asked.turn.id, ts(72)).await,
+        Err(ChatError::Model(_))
+    ));
+    assert_eq!(w.engine.memories(&w.ctx(mia)).await.unwrap().len(), 2);
+
+    // Off: no model call, nothing new, nothing deleted, and nothing goes into context.
+    w.script().memory = Some(
+        json!({ "add": [{ "kind": "about_me", "text": "New fact." }],
+        "update": [], "remove": [] }),
+    );
+    assert!(w.engine.memory_enabled(&w.ctx(mia)).await.unwrap());
+    w.engine
+        .set_memory_enabled(&w.ctx(mia), false, ts(73))
+        .await
+        .unwrap();
+    assert!(!w.engine.memory_enabled(&w.ctx(mia)).await.unwrap());
+    let mark = w.request_count();
+    assert!(
+        w.engine
+            .remember(&w.sys(), asked.turn.id, ts(74))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(w.requests_since(mark, Purpose::Memory).is_empty());
+    assert_eq!(w.engine.memories(&w.ctx(mia)).await.unwrap().len(), 2);
+    w.ask(mia, t, "When does Acme renew?").await;
+    assert!(!w.sent_since(mark).contains("Prefers bullet answers."));
+    // On again: it is used.
+    w.engine
+        .set_memory_enabled(&w.ctx(mia), true, ts(75))
+        .await
+        .unwrap();
+    let mark = w.request_count();
+    w.ask(mia, t, "When does Acme renew?").await;
+    assert!(w.sent_since(mark).contains("Prefers bullet answers."));
+    // A person may only trigger it for their own turn; others do not see the turn at all.
+    let sam = w.person("Sam", &[ROLE_MEMBER]).await;
+    assert!(matches!(
+        w.engine.remember(&w.ctx(sam), asked.turn.id, ts(76)).await,
+        Err(ChatError::UnknownTurn(_))
+    ));
+}
+
+#[tokio::test]
+async fn memories_private_to_owner_even_from_admin_and_system_view_as() {
+    let (w, mia, _) = setup().await;
+    let lee = w.person("Lee", &[ROLE_LEAD]).await;
+    let m = w
+        .engine
+        .add_memory(&w.ctx(mia), MemoryKind::AboutMe, "Runs EMEA sales.", ts(80))
+        .await
+        .unwrap();
+    assert_eq!(
+        w.engine.memories(&w.ctx(mia)).await.unwrap(),
+        vec![m.clone()]
+    );
+
+    for who in [w.admin, lee] {
+        assert!(w.engine.memories(&w.ctx(who)).await.unwrap().is_empty());
+        assert!(!w.sees(who, m.id.into()).await);
+        let v = w.graph.view(&w.ctx(who), &Ref::main()).await.unwrap();
+        assert!(
+            v.nodes_of_type(&TypeName::new("Memory"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            w.engine
+                .update_memory(&w.ctx(who), m.id, "mine", ts(81))
+                .await,
+            Err(ChatError::UnknownMemory(_))
+        ));
+        assert!(matches!(
+            w.engine.delete_memory(&w.ctx(who), m.id, ts(81)).await,
+            Err(ChatError::UnknownMemory(_))
+        ));
+    }
+    // An explicit principal that is an admin, cleared for everything, still sees nothing; the
+    // system ctx with such a principal too.
+    let boss = Principal::person(w.admin)
+        .with_role("admin")
+        .with_report(mia)
+        .with_clearance(Label::new("confidential").unwrap());
+    for ctx in [w.admin_ctx(), w.sys()] {
+        let v = w
+            .graph
+            .view_as(&ctx, &Ref::main(), boss.clone())
+            .await
+            .unwrap();
+        assert!(
+            v.nodes_of_type(&TypeName::new("Memory"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(v.node(m.id.into()).await.unwrap().is_none());
+    }
+    // Memory is also not in a shared thread's reach: the thread scope holds no memory.
+    assert!(w.engine.memories(&w.ctx(w.admin)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn memories_used_for_owner_only_in_shared_thread() {
+    let (w, a, t) = setup().await;
+    let b = w.person("Bea", &[ROLE_MEMBER]).await;
+    w.engine
+        .share(&w.ctx(a), t, b, ThreadRole::Participant, ts(2))
+        .await
+        .unwrap();
+    w.engine
+        .add_memory(
+            &w.ctx(a),
+            MemoryKind::Preference,
+            "MEMORY-ALPHA likes tables",
+            ts(80),
+        )
+        .await
+        .unwrap();
+    w.engine
+        .add_memory(
+            &w.ctx(b),
+            MemoryKind::Preference,
+            "MEMORY-BRAVO likes prose",
+            ts(80),
+        )
+        .await
+        .unwrap();
+
+    let mark = w.request_count();
+    w.ask(a, t, "When does Acme renew?").await;
+    let sent = w.sent_since(mark);
+    assert!(sent.contains("MEMORY-ALPHA") && !sent.contains("MEMORY-BRAVO"));
+    // Both the router and the composer were told, as context only.
+    assert!(w.requests_since(mark, Purpose::Answer).iter().all(|r| {
+        let s = serde_json::to_string(r).unwrap();
+        s.contains("MEMORY-ALPHA") && s.contains("only the numbered statements")
+            || s.contains("Only the numbered statements")
+    }));
+
+    let mark = w.request_count();
+    w.ask(b, t, "And again, when does Acme renew?").await;
+    let sent = w.sent_since(mark);
+    assert!(sent.contains("MEMORY-BRAVO") && !sent.contains("MEMORY-ALPHA"));
+
+    // Never stored on a turn or in a summary.
+    for n in w.nodes("Turn").await {
+        let s = serde_json::to_string(&n).unwrap();
+        assert!(!s.contains("MEMORY-"), "{s}");
+    }
+    let tv = w.engine.thread(&w.ctx(b), t).await.unwrap();
+    assert!(!format!("{tv:?}").contains("MEMORY-ALPHA"));
+}
+
+#[tokio::test]
+async fn memory_crud_and_cap() {
+    let config = ChatConfig {
+        max_memories: 3,
+        memories_in_context: 2,
+        ..ChatConfig::default()
+    };
+    let w = W::with_config(config).await;
+    let mia = w.person("Mia", &[ROLE_MEMBER]).await;
+    let sam = w.person("Sam", &[ROLE_MEMBER]).await;
+    let c = w.ctx(mia);
+    let mut ids = Vec::new();
+    for (i, text) in ["one", "two", "three"].into_iter().enumerate() {
+        let m = w
+            .engine
+            .add_memory(&c, MemoryKind::AboutMe, text, ts(80 + i as i64))
+            .await
+            .unwrap();
+        ids.push(m.id);
+    }
+    assert_eq!(w.engine.memories(&c).await.unwrap().len(), 3);
+    // The cap drops the oldest; other people's memories are not counted.
+    w.engine
+        .add_memory(&w.ctx(sam), MemoryKind::AboutMe, "sam's", ts(84))
+        .await
+        .unwrap();
+    w.engine
+        .add_memory(&c, MemoryKind::Preference, "four", ts(85))
+        .await
+        .unwrap();
+    let texts: Vec<String> = w
+        .engine
+        .memories(&c)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(texts, vec!["two", "three", "four"]);
+    assert_eq!(w.engine.memories(&w.ctx(sam)).await.unwrap().len(), 1);
+
+    let updated = w
+        .engine
+        .update_memory(&c, ids[1], "two, reworded", ts(86))
+        .await
+        .unwrap();
+    assert_eq!(updated.text, "two, reworded");
+    assert_eq!(updated.updated_at, ts(86));
+    assert_eq!(updated.created_at, ts(81));
+    w.engine.delete_memory(&c, ids[2], ts(87)).await.unwrap();
+    assert_eq!(w.engine.memories(&c).await.unwrap().len(), 2);
+    assert!(matches!(
+        w.engine.delete_memory(&c, ids[2], ts(88)).await,
+        Err(ChatError::UnknownMemory(_))
+    ));
+    assert!(matches!(
+        w.engine.update_memory(&c, ids[0], "gone", ts(88)).await,
+        Err(ChatError::UnknownMemory(_))
+    ));
+    // The caller's text limits.
+    assert!(matches!(
+        w.engine
+            .add_memory(&c, MemoryKind::AboutMe, "  ", ts(89))
+            .await,
+        Err(ChatError::EmptyMessage)
+    ));
+    assert!(matches!(
+        w.engine
+            .add_memory(&c, MemoryKind::AboutMe, &"x".repeat(201), ts(89))
+            .await,
+        Err(ChatError::TextTooLong(200))
+    ));
+    // Only people have memories.
+    assert!(matches!(
+        w.engine.memories(&w.sys()).await,
+        Err(ChatError::NotAPerson)
+    ));
+}

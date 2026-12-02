@@ -73,7 +73,9 @@ pub(crate) async fn compose(
 
     let mut prompt = format!("Question: {question}\n");
     if let Some(summary) = &ctx.summary {
-        prompt.push_str(&format!("\nEarlier in the conversation (context only):\n{summary}\n"));
+        prompt.push_str(&format!(
+            "\nEarlier in the conversation (context only):\n{summary}\n"
+        ));
     }
     if !ctx.history.is_empty() {
         prompt.push_str("\nConversation so far (context only):\n");

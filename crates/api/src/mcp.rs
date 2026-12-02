@@ -315,7 +315,10 @@ async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
             Step::Tool { tool, detail } => {
                 content.push(text(format!("{}: {detail}", tool.as_str())));
             }
-            Step::Clarify { .. } | Step::Answer(_) | Step::Unanswered { .. } => {}
+            Step::Clarify { .. }
+            | Step::Answer(_)
+            | Step::Unanswered { .. }
+            | Step::Noted { .. } => {}
         }
     }
     let final_text = match &outcome {
@@ -339,7 +342,7 @@ async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
             t
         }
         Outcome::Clarify(q) => format!("Clarifying question: {q}"),
-        Outcome::Unanswered { text: t, .. } => t.clone(),
+        Outcome::Unanswered { text: t, .. } | Outcome::Noted { text: t } => t.clone(),
     };
     content.push(text(final_text));
     let structured =

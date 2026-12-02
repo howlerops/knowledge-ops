@@ -2,4 +2,40 @@
 
 Conversation threads with context, personal memory, and capture of knowledge from chat.
 
-Read the root `AGENTS.md` first. Spec: `docs/specs/0032-chat-threads-memory.md`.
+Read the root `AGENTS.md` first. Spec: `docs/specs/0032-chat-threads-memory.md`. Open crate,
+same layer as `skills` and `connectors`.
+
+## Commands
+
+    cargo test -p ko-chat
+    cargo clippy -p ko-chat --all-targets -- -D warnings
+
+## Invariants
+
+- Node types owned here (implemented with `KernelType`, so `Record<T>` and `View::record`
+  work): `Thread`, `Turn`, `ThreadSummary`, `Memory`, `CaptureProposal`, `Feedback`,
+  `ChatSettings`, `TopicStats`.
+- Access is enforced by the graph, never by filtering in this crate. A thread has its own
+  `ScopeKind::People(owner + participants + viewers)` scope (one per thread, never shared by
+  two threads with equal members), and the Scope node is itself in that scope. Sharing
+  rewrites the Scope node and the Thread in one commit. A reader outside the set gets
+  `UnknownThread`; the role check (`NotOwner`, `ReadOnly`) only runs after a successful read.
+- Every write is `Graph::tx_on_behalf_at(system, main, Actor::Person(p), head_of_the_read)`,
+  after the person's own view proved entitlement; retried on `HeadMoved` (`engine::retry`).
+- A Turn carries the thread scope plus the union of the labels and the restrictive scopes
+  (PersonPrivate, PersonProfile, People) of everything it shows or was shaped by: cited
+  claims, reported conflicts, packs, focus nodes, and the history turns and summary used as
+  context. `thread()` returns turns the reader cannot read as `Hidden`. Anything new that
+  feeds a turn must be added to `basis` in `ask.rs::store_turn`.
+- The summary is a separate `ThreadSummary` node (a Thread node carrying the union labels
+  would hide the whole thread), read through the asker's view: readable means every covered
+  turn is readable. It is stored with the union of the covered turns' labels and scopes.
+- Memories: `PersonPrivate` scope, only the owner's are ever read, passed to the answer
+  engine only for their owner's own question, never stored on a Turn or in a summary.
+- Capture: `ask` only offers (proposal in the asker's private scope). `save_capture` and
+  `correct` write Sources scoped like interview replies (Tenant plus team scopes). A correction
+  quotes the disputed statement, so its Source carries that claim's labels, and stays inside
+  that claim's scopes when it is restricted to people.
+- `TopicStats` nodes are `internal`, id derived from the subject, hold subject and count only.
+- Tests script `MockChat` by purpose and scan `MockChat::requests()` for leaks; the system's own
+  summarisation request legitimately covers the whole thread.

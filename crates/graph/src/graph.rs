@@ -346,6 +346,29 @@ impl Graph {
         .await
     }
 
+    /// Like [`Graph::tx_on_behalf`], pinned to a known commit: `commit` fails with
+    /// `Store(HeadMoved)` unless the branch head still equals `expected_head`. For callers
+    /// that decide what to write from a read at that commit.
+    pub async fn tx_on_behalf_at(
+        &self,
+        system_ctx: &TenantCtx,
+        branch: &BranchName,
+        actor: Actor,
+        expected_head: &CommitId,
+    ) -> Result<Tx, GraphError> {
+        if !matches!(system_ctx.actor(), Actor::System) {
+            return Err(GraphError::NotSystem);
+        }
+        Tx::start_at(
+            self.clone(),
+            system_ctx.clone(),
+            branch.clone(),
+            expected_head.clone(),
+            Some(actor),
+        )
+        .await
+    }
+
     pub async fn create_branch(
         &self,
         ctx: &TenantCtx,

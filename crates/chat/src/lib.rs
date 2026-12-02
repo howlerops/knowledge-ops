@@ -1,1 +1,19 @@
 //! Conversation threads with context, personal memory, and capture of knowledge from chat.
+//!
+//! Threads live in a private `People` scope, so the graph itself hides them from everyone who
+//! was not invited. Each turn is labelled with what it cites, so sharing a thread never shares
+//! a restricted answer. Memories live in the person's `PersonPrivate` scope.
+
+mod ask;
+mod capture;
+mod engine;
+mod memory;
+mod threads;
+mod types;
+
+pub use engine::ChatEngine;
+pub use types::{
+    Asked, CaptureProposal, ChatConfig, ChatError, ChatSettings, Feedback, Memory, MemoryId,
+    MemoryKind, ProposalId, ProposalKind, ProposalStatus, Rating, Saved, Thread, ThreadId,
+    ThreadRole, ThreadView, TopicStats, Turn, TurnId, TurnView,
+};

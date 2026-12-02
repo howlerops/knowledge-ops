@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use ko_answer::{AnswerConfig, AnswerEngine, CollectSteps, Outcome, Step};
+use ko_answer::{AnswerConfig, AnswerEngine, AskContext, Asked, CollectSteps, Outcome, Step};
 use ko_graph::{Bootstrap, Graph};
 use ko_kernel::*;
 use ko_models::{ChatRequest, ChatResponse, MockChat, ModelError, ModelSet, Purpose, Usage};
@@ -300,6 +300,20 @@ impl T {
     ) -> (Result<Outcome, ko_answer::AnswerError>, Vec<Step>) {
         let sink = CollectSteps::new();
         let out = self.engine.ask(ctx, q, &sink, ts()).await;
+        (out, sink.steps())
+    }
+
+    pub async fn ask_with(
+        &self,
+        ctx: &TenantCtx,
+        message: &str,
+        context: &AskContext,
+    ) -> (Result<Asked, ko_answer::AnswerError>, Vec<Step>) {
+        let sink = CollectSteps::new();
+        let out = self
+            .engine
+            .ask_with(ctx, message, context, &sink, ts())
+            .await;
         (out, sink.steps())
     }
 

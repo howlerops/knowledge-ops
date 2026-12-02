@@ -29,3 +29,9 @@ Cedar authorization, sensitivity labels, `Authorized<T>`. Spec: `docs/specs/0005
 
     cargo test -p ko-policy
     cargo clippy -p ko-policy --all-targets -- -D warnings
+
+## Additions (spec 0032)
+
+- Hard rule: a resource in a `ScopeKind::People(set)` scope may be acted on, for any action,
+  only by a principal whose person is in the set. Like `PersonPrivate`, no role, clearance or
+  Cedar policy overrides it; system passes; with several restrictive scopes all must pass.

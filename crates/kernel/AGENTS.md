@@ -30,3 +30,7 @@ implements it.
 - Spec 0001 says `KERNEL_TYPES` has 15 entries but defines 14 node structs; this crate has 14
   (Resolution is nested in Conflict, not a node). Resolve in the spec before adding a 15th.
 - Test files allow `clippy::unwrap_used`; library code must not use `unwrap`/`expect`.
+
+## Additions (spec 0032)
+
+- `ScopeKind::People(BTreeSet<PersonId>)`: a private scope shared by an explicit set of people.
