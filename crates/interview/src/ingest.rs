@@ -14,8 +14,8 @@ use ko_graph::{Graph, GraphError, LABEL_CONFIDENTIAL};
 use ko_kernel::{
     BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, ConflictId,
     DERIVED_FROM, KernelError, KernelType, Label, LabelSet, LogOdds, Node, NodeId, PackId, Person,
-    Props, Question, QuestionId, QuestionStatus, Record, SPAWNED_BY, ScopeId, Source,
-    SourceContent, SourceId, TenantCtx, TypeName,
+    Props, Question, QuestionId, QuestionStatus, Record, SPAWNED_BY, Scope, ScopeId, ScopeKind,
+    Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
 use ko_ontology::{Ontology, OntologyError};
@@ -456,29 +456,72 @@ impl Extractor {
         // Entities: labels are the intersection of the labels of the sources that mention
         // them (all sources of the batch when no claim does), scopes the union. A reused
         // entity's labels only shrink; it is rewritten only if something changed.
+        let scope_kinds: BTreeMap<ScopeId, ScopeKind> = records_of::<Scope>(store, ctx, &at)
+            .await?
+            .into_iter()
+            .map(|r| (r.value.id, r.value.kind))
+            .collect();
         for (id, entity) in entities {
             let indexes: Vec<usize> = match mentions.get(&id) {
                 Some(m) if !m.is_empty() => m.iter().copied().collect(),
                 _ => (0..loaded.len()).collect(),
             };
             let mut labels: Option<LabelSet> = None;
-            let mut scopes: BTreeSet<ScopeId> = BTreeSet::new();
+            let mut personal: BTreeSet<ScopeId> = BTreeSet::new();
+            let mut organisational: BTreeSet<ScopeId> = BTreeSet::new();
+            // Some mentioning source is unscoped or carries an organisational scope.
+            let mut any_open_source = false;
             for i in indexes {
                 let rec = &loaded[i].record;
+                let mut has_org = false;
+                for sc in &rec.scopes {
+                    if matches!(
+                        scope_kinds.get(sc),
+                        Some(ScopeKind::PersonPrivate(_) | ScopeKind::PersonProfile(_))
+                    ) {
+                        personal.insert(*sc);
+                    } else {
+                        organisational.insert(*sc);
+                        has_org = true;
+                    }
+                }
+                if rec.scopes.is_empty() || has_org {
+                    any_open_source = true;
+                }
                 labels = Some(match labels {
                     None => rec.labels.clone(),
                     Some(l) => intersect(&l, &rec.labels),
                 });
-                scopes.extend(rec.scopes.iter().copied());
             }
             let labels = labels.unwrap_or_else(LabelSet::empty);
             let mut node = entity.node;
             if entity.is_new {
                 node.labels = labels;
-                node.scopes = scopes;
+                // Private to those people only if every mentioning source is personal-only.
+                node.scopes = if any_open_source {
+                    organisational
+                } else {
+                    personal
+                };
             } else {
                 let new_labels = intersect(&node.labels, &labels);
-                let new_scopes: BTreeSet<ScopeId> = node.scopes.union(&scopes).copied().collect();
+                // Never add a personal scope to a reused entity.
+                let only_personal = !node.scopes.is_empty()
+                    && node.scopes.iter().all(|sc| {
+                        matches!(
+                            scope_kinds.get(sc),
+                            Some(ScopeKind::PersonPrivate(_) | ScopeKind::PersonProfile(_))
+                        )
+                    });
+                let new_scopes: BTreeSet<ScopeId> = if only_personal {
+                    if any_open_source {
+                        organisational
+                    } else {
+                        node.scopes.clone()
+                    }
+                } else {
+                    node.scopes.union(&organisational).copied().collect()
+                };
                 if new_labels == node.labels && new_scopes == node.scopes {
                     continue;
                 }

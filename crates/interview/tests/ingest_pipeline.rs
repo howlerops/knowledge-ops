@@ -1149,3 +1149,96 @@ async fn ingest_entity_labels_are_intersection_over_mentioning_sources() {
         LabelSet::from_labels([label("confidential")])
     );
 }
+
+async fn private_scope_of(w: &World, p: PersonId) -> ScopeId {
+    w.graph
+        .view(&w.sys(), &Ref::main())
+        .await
+        .unwrap()
+        .scope_for(&ScopeKind::PersonPrivate(p))
+        .unwrap()
+}
+
+fn one_acme_claim(source: i64) -> Value {
+    json!({
+        "entities": [acme_entity()],
+        "claims": [ acme_claim("x", &format!("Acme x{source}."), source) ],
+        "questions": []
+    })
+}
+
+#[tokio::test]
+async fn ingest_private_mention_does_not_hide_public_entity() {
+    let w = world().await;
+    let existing = w.domain_node("Company", "Acme").await;
+    let private = private_scope_of(&w, w.bob).await;
+    let src = w
+        .source("Acme is big", "en", Some(w.bob), &[], &[private])
+        .await;
+    w.script(one_acme_claim(1));
+    w.extractor()
+        .extract(&w.sys(), &main_branch(), &[src], Cause::Human, ts())
+        .await
+        .unwrap();
+    let nodes = w.nodes_of("Company").await;
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].id, existing);
+    assert!(nodes[0].scopes.is_empty());
+}
+
+#[tokio::test]
+async fn ingest_entity_private_until_mentioned_outside_personal_scope() {
+    let w = world().await;
+    let private = private_scope_of(&w, w.bob).await;
+    let private_src = w
+        .source("Acme is big", "en", Some(w.bob), &[], &[private])
+        .await;
+    w.script(one_acme_claim(1));
+    w.extractor()
+        .extract(&w.sys(), &main_branch(), &[private_src], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(
+        w.nodes_of("Company").await[0].scopes,
+        BTreeSet::from([private])
+    );
+
+    // A further private-only mention keeps it private.
+    w.extractor_script_again(&[private_src]).await;
+    assert_eq!(
+        w.nodes_of("Company").await[0].scopes,
+        BTreeSet::from([private])
+    );
+
+    // A tenant-scoped source mentions it: personal scope replaced by the organisational one.
+    let tenant_src = w
+        .source("Acme pays", "en", Some(w.cleo), &[], &[w.tenant_scope])
+        .await;
+    w.script(json!({
+        "entities": [acme_entity()],
+        "claims": [ acme_claim("y", "Acme y.", 1) ],
+        "questions": []
+    }));
+    w.extractor()
+        .extract(&w.sys(), &main_branch(), &[tenant_src], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(
+        w.nodes_of("Company").await[0].scopes,
+        BTreeSet::from([w.tenant_scope])
+    );
+}
+
+impl World {
+    async fn extractor_script_again(&self, sources: &[SourceId]) {
+        self.script(json!({
+            "entities": [acme_entity()],
+            "claims": [ acme_claim("z", "Acme z.", 1) ],
+            "questions": []
+        }));
+        self.extractor()
+            .extract(&self.sys(), &main_branch(), sources, Cause::Human, ts())
+            .await
+            .unwrap();
+    }
+}
