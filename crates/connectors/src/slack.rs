@@ -182,9 +182,8 @@ impl Connector for SlackConnector {
         }
         let mut state = match cursor {
             None => State::default(),
-            Some(c) => serde_json::from_str::<State>(c).map_err(|e| {
-                ConnectorError::InvalidResponse(format!("bad slack cursor: {e}"))
-            })?,
+            Some(c) => serde_json::from_str::<State>(c)
+                .map_err(|e| ConnectorError::InvalidResponse(format!("bad slack cursor: {e}")))?,
         };
         if state.channel >= self.channels.len() {
             // The previous pass over every channel finished: start the next one.
@@ -289,10 +288,7 @@ fn api_body(reply: &Reply, secret: Option<&str>) -> Result<serde_json::Value, Co
         }));
     }
     let body: serde_json::Value = serde_json::from_str(&reply.body).map_err(|e| {
-        ConnectorError::InvalidResponse(http::redact(
-            &format!("body is not JSON: {e}"),
-            secret,
-        ))
+        ConnectorError::InvalidResponse(http::redact(&format!("body is not JSON: {e}"), secret))
     })?;
     if body.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
         return Ok(body);
