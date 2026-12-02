@@ -61,7 +61,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0033 | Chat over the API, the learning loop wired, and the UI on real threads | 13 | code | claude-code-standard | landed | 7082c43 |
 | 0034 | Hardening from the first real-model run, and an eval harness | 14 | fix | claude-code-standard | landed | 08d03a9 |
 | 0035 | Serve the UI from the server and run it against the real API | 15 | code | claude-code-standard | ready |  |
-| 0036 | Resilient model calls, and saying why a question went unanswered | 16 | fix | claude-code-standard | ready |  |
+| 0036 | Resilient model calls, and saying why a question went unanswered | 16 | fix | claude-code-standard | landed | e90c65b |
 
 <!-- adlc:end -->
 
