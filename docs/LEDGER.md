@@ -83,3 +83,29 @@ Append-only. Newest last.
   - 0011: `BeliefError` gained an `Ontology(String)` variant not in the spec contract.
   - 0013: `profiles` and `select_claims` also require a system ctx (stricter than the spec).
   - 0008: Person, Role and Scope nodes are readable tenant-wide; only personal scopes restrict.
+- 2026-12-02 — Wave 4 landed: 0014 (ingest), 0015 (interviews), 0016 (answering). 0019
+  hardening landed (commit attribution via `tx_on_behalf`, pinned writes via `tx_at`, entity
+  labels); the lead's first entity-scope rule was wrong (a private mention could hide a
+  public entity) and was corrected the same day.
+- 2026-12-02 — Waves 5 and 6 landed: 0017 (runtime, worker), 0018 (API, SSE, MCP). The M1 demo
+  test failed on first run at step 7: conflicts between interview claims were unresolvable
+  because spec 0015 put reply sources in the interviewee's personal scope. Fixed by 0023
+  (interview knowledge is company-scoped; read-only ask for skills). Two API test assertions
+  that encoded the old behaviour were corrected. M1 demo green.
+- 2026-12-02 — M2 landed in part: 0020 (connectors core, GitHub), 0021 (skills, briefs), 0022
+  (Slack, Notion, Google Drive, Jira, Linear on the economy model, one file each). The five
+  0022 connectors are tested against mocks only and are unverified against live services.
+- 2026-12-02 — Kernel: serialisation made canonical after a whole-workspace build exposed
+  that a dependency enables serde_json `preserve_order`.
+- 2026-12-02 — First whole-workspace check by the lead: 303 tests passing, clippy and fmt
+  clean, dependency direction ok.
+- 2026-12-02 — Spikes complete, both awaiting the owner: ADR 0003 (embed Omnigraph as a
+  library, pinned to a git revision; cold build 44 minutes) and ADR 0004 (nsh for the M1 web
+  UI under conditions; no raw microphone capture from TSX).
+- 2026-12-02 — ADLC: owner chose git as the lock for the shared work queue, per-task harness
+  profiles set up by the admin, and Tailscale plus the Herdr app for employees. 0024 landed
+  (work items, atomic claims on a dedicated ref, lane checks, generated ledger; 22 tests).
+  `docs/ADLC.md` and ADR 0005 (agent hosts, proposed) written. 0025 (host runner scaffold)
+  dispatched using `scripts/adlc brief`, the first task briefed by the tool.
+- 2026-12-02 — The container's Rust toolchain moved from 1.97 to 1.100 as a side effect of
+  the nsh spike's source build. Everything builds and passes on it.

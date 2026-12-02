@@ -8,7 +8,9 @@ fully before changing anything.
 | File | What it is |
 |---|---|
 | `docs/PLAN.md` | The product and architecture plan. Source of truth for decisions. |
-| `docs/LEDGER.md` | Build ledger: every wave, spec, owner and status. Only the lead edits it. |
+| `docs/ADLC.md` | The agent development lifecycle: roles, stages, gates, hosts. |
+| `docs/LEDGER.md` | Build ledger. The Specs table is generated (`scripts/adlc ledger`); only the lead edits the rest. |
+| `work/items/`, `work/done/` | One file per work item and per landing. Status is derived from them. |
 | `docs/specs/NNNN-*.md` | One spec per work unit. Your task is always "make this spec's acceptance tests pass". |
 | `docs/adr/` | Decision records. Add one before deviating from the plan. |
 | `crates/<name>/AGENTS.md` | Crate-specific invariants. Update it when you implement the crate. |
@@ -58,6 +60,15 @@ Crates may depend only on crates in a lower layer (enforced by `scripts/check_de
     api
 
 Closed crates (`control`, `connectors`, `skills`) must not be dependencies of open crates.
+
+## Working an item
+
+    scripts/adlc ready                 # what can be started now
+    scripts/adlc claim <id> --agent <name>
+    scripts/adlc brief <id>            # your complete brief
+    scripts/adlc verify <id>           # lane check, then fmt, clippy, tests for the item's crates
+
+`scripts/adlc lane <id>` fails if you changed a file outside the item's `owns` paths.
 
 ## Whole-repo check
 
