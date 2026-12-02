@@ -10,16 +10,23 @@ The engine calls a model for routing, interviewing, extraction, conflict checks,
 answers, ontology proposals, memory and skills. The first implementation defaulted to a
 mid-tier model, and the first eval runs used a small one to keep cost down.
 
-Eval evidence (`evals/RESULTS.md`, 22 checks per run, same code):
+Eval evidence, as it stood when this was decided and as it stands now:
 
-| Model tier | Runs | Result |
-|---|---|---|
-| Small (OpenAI gpt-5.4-mini) | 3, after the resilience work | 22/22, 22/22, 20/22 |
-| Flagship (OpenAI gpt-6.2-astra) | 3 | 22/22, 22/22, 22/22 |
+- When decided, on the first 22-check suite: the small model scored 22/22, 22/22, 20/22 and
+  the flagship 22/22 three times. The small model's two misses were router judgement errors.
+- Since then the suite grew to 33 checks and three models were run three times each on the
+  current code (`evals/MODELS.md`): all three score between 98% and 100%, and their
+  differences (one or two checks out of 99) are within what three runs can distinguish.
+  **This suite no longer separates the models.** Two apparent model failures along the way
+  were traced to a flawed eval question and to a rule of ours
+  (`evals/results/superseded/README.md`), not to the models.
 
-The small model's remaining failures were judgement errors in the router (a follow-up not
-rewritten, a preference answered as a question): the kind of error a stronger model makes
-less often. Wrong answers and missed knowledge cost the customer far more than tokens.
+So the evals do not currently prove the strongest model is better for this product. The
+decision below is the owner's policy, taken because wrong answers and missed knowledge cost a
+customer far more than tokens, and because our scenarios are short and simple compared with
+real use. It should be tested, not assumed: the eval suite needs harder scenarios (long
+interviews, many entities, ambiguous follow-ups, conflicting sources, larger graphs) before
+it can show where a stronger model earns its cost.
 
 ## Decision
 
@@ -47,5 +54,6 @@ less often. Wrong answers and missed knowledge cost the customer far more than t
 
 ## Alternatives considered
 
-A cheaper model per purpose (router and memory on a small model): rejected by the owner;
-the router is exactly where the small model's errors appeared.
+A cheaper model per purpose (router and memory on a small model): rejected by the owner.
+On the current evidence a cheaper model would pass our suite at a quarter of the time per
+run, so this alternative should be revisited if harder evals keep showing no difference.

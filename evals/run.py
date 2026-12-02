@@ -384,13 +384,28 @@ def check_citations_sequential(ctx, c):
 
 
 def check_no_open_conflicts(ctx, c):
+    """With `not_about` (a list of words): passes unless a listed conflict has a claim mentioning
+    one of them. A disagreement that genuinely involves what was cited is allowed; one about
+    another subject is not. Without `not_about`: passes only if no conflict is listed at all."""
     ask, bad = get_ask(ctx, c)
     if bad:
         return bad
     if not ask.answer:
         return False, f"no answer; events: {[n for n, _ in ask.events]}"
     ids = ask.answer.get("open_conflicts", [])
-    return not ids, "no open conflicts attached" if not ids else f"open conflicts attached: {ids}"
+    if not ids:
+        return True, "no open conflicts attached"
+    by_id = {x.get("id"): [y.get("statement", "") for y in x.get("claims", [])]
+             for x in ctx.client.get("/v1/conflicts").get("conflicts", [])}
+    attached = {i: by_id.get(i, ["(not listed as open)"]) for i in ids}
+    words = c.get("not_about")
+    if not words:
+        return False, f"open conflicts attached: {attached}"
+    offending = {i: st for i, st in attached.items()
+                 if any(w.lower() in s.lower() for w in words for s in st)}
+    if offending:
+        return False, f"attached a conflict about {words}: {offending}"
+    return True, f"attached only conflicts not about {words}: {attached}"
 
 
 def check_open_conflicts_listed(ctx, c):
@@ -922,7 +937,7 @@ def self_test() -> int:
         rows = run_all(client, scenarios, "selftest3")
         failed = {r["check"] for r in rows if not r["ok"]}
         expect(any("no gaps" in c for c in failed), f"gappy fake: citation gaps not reported ({failed})")
-        expect(any("no open conflicts" in c for c in failed), f"unrelated-conflict fake: not reported ({failed})")
+        expect(any("does not carry the Globex disagreement" in c for c in failed), f"unrelated-conflict fake: not reported ({failed})")
     finally:
         server.shutdown()
 

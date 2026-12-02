@@ -257,8 +257,9 @@
     },
     {
       "type": "no_open_conflicts",
-      "name": "a7 a Contoso answer lists no open conflicts while Globex has one",
-      "ask": "a7"
+      "name": "a7 a Contoso answer does not carry the Globex disagreement",
+      "ask": "a7",
+      "not_about": ["Globex"]
     },
     {
       "type": "open_conflicts_listed",
