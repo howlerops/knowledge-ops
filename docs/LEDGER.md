@@ -63,7 +63,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0035 | Serve the UI from the server and run it against the real API | 15 | code | claude-code-standard | landed | 7a64e4c |
 | 0036 | Resilient model calls, and saying why a question went unanswered | 16 | fix | claude-code-standard | landed | e90c65b |
 | 0037 | What the first live run showed (real UI, real server, flagship model) | 17 | fix | claude-code-standard | landed | fcd5468 |
-| 0038 | Model providers as a tenant setting, with evaluated examples in the UI | 18 | code | claude-code-standard | ready |  |
+| 0038 | Model providers as a tenant setting, with evaluated examples in the UI | 18 | code | claude-code-standard | landed | 1a4cc8b |
 
 <!-- adlc:end -->
 
