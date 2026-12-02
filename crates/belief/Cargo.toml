@@ -11,5 +11,16 @@ workspace = true
 
 [dependencies]
 ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-graph = { workspace = true }
+ko-ontology = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
 chrono = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+ko-policy = { workspace = true }

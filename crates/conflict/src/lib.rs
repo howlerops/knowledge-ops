@@ -1,1 +1,149 @@
 //! Epistemic conflict detection and resolution workflow.
+//!
+//! `detect` runs as the system and records contradictions between claims; `resolve` and
+//! `open` act as a person and go through the graph's authorizer.
+
+mod detect;
+mod error;
+mod resolve;
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use ko_graph::{Graph, View};
+use ko_kernel::{
+    BranchName, Claim, ClaimId, ClaimKind, ClaimStatus, Conflict, ConflictId, ConflictStatus,
+    QuestionId, Record, TenantCtx,
+};
+use ko_models::ChatModel;
+use ko_policy::Authorized;
+use ko_store::Commit;
+use serde::{Deserialize, Serialize};
+
+pub use error::ConflictError;
+
+/// How a model judges a candidate against a new claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Relation {
+    Contradicts,
+    Supports,
+    Unrelated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectConfig {
+    /// Lexical neighbours sent to the model per new claim.
+    pub neighbours: usize,
+    /// `false` = structural detection only.
+    pub use_model: bool,
+}
+
+impl Default for DetectConfig {
+    fn default() -> Self {
+        Self {
+            neighbours: 8,
+            use_model: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Detection {
+    /// Opened or extended by this call.
+    pub conflicts: Vec<ConflictId>,
+    /// Follow-up questions created.
+    pub questions: Vec<QuestionId>,
+    /// `(supporter, supported)` edges added.
+    pub supports: Vec<(ClaimId, ClaimId)>,
+    pub commit: Option<Commit>,
+}
+
+pub struct ConflictEngine {
+    graph: Graph,
+    model: Arc<dyn ChatModel>,
+    config: DetectConfig,
+}
+
+impl ConflictEngine {
+    pub fn new(graph: Graph, model: Arc<dyn ChatModel>, config: DetectConfig) -> Self {
+        Self {
+            graph,
+            model,
+            config,
+        }
+    }
+
+    /// Compares each new claim with existing active claims on `branch` and records what it
+    /// finds in one commit. `ctx` must be a system ctx.
+    pub async fn detect(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        new_claims: &[ClaimId],
+        now: DateTime<Utc>,
+    ) -> Result<Detection, ConflictError> {
+        detect::detect(
+            &self.graph,
+            &*self.model,
+            &self.config,
+            ctx,
+            branch,
+            new_claims,
+            now,
+        )
+        .await
+    }
+
+    /// Resolves a conflict as `ctx`'s principal. `winner: None` means "both stand"
+    /// (dismissed as not a real contradiction).
+    pub async fn resolve(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        conflict: ConflictId,
+        winner: Option<ClaimId>,
+        note: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Commit, ConflictError> {
+        resolve::resolve(&self.graph, ctx, branch, conflict, winner, note, now).await
+    }
+
+    /// Open conflicts the view's principal may read, oldest first.
+    pub async fn open(
+        &self,
+        view: &View,
+    ) -> Result<Vec<Authorized<Record<Conflict>>>, ConflictError> {
+        let mut out: Vec<_> = view
+            .records::<Conflict>()
+            .await?
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c.value.status,
+                    ConflictStatus::Open | ConflictStatus::InReview
+                )
+            })
+            .collect();
+        out.sort_by_key(|c| (c.value.opened_at, c.value.id));
+        Ok(out)
+    }
+}
+
+fn eligible(c: &Claim) -> bool {
+    c.status == ClaimStatus::Active && c.kind == ClaimKind::Fact
+}
+
+fn norm(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+/// The structural rule: both eligible (active facts), same subject and predicate (trimmed,
+/// case-insensitive), different objects.
+pub fn structurally_contradict(a: &Claim, b: &Claim) -> bool {
+    eligible(a)
+        && eligible(b)
+        && a.subject == b.subject
+        && norm(&a.predicate) == norm(&b.predicate)
+        && a.object != b.object
+}
