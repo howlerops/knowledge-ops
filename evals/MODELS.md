@@ -8,8 +8,9 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|
-| zai | `glm-5.4` | 2 | 0 of 2 | 64 of 66 (97.0%) | 297 s | 0 | 0 | 2026-12-02 |
+| zai | `glm-5.4` | 3 | 0 of 3 | 93 of 99 (93.9%) | 279 s | 0 | 0 | 2026-12-02 |
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 0 of 3 | 91 of 99 (91.9%) | 146 s | 2 | 0 | 2026-12-02 |
+| openai | `gpt-6.2-astra` | 1 | 0 of 1 | 29 of 33 (87.9%) | 502 s | 0 | 0 | 2026-12-02 |
 
 Ordered by share of fully green runs, then checks passed, then speed.
 
@@ -19,7 +20,11 @@ Ordered by share of fully green runs, then checks passed, then speed.
 
 | Scenario | Check | Failed in |
 |---|---|---|
-| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 2 of 2 runs |
+| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 2 of 3 runs |
+| northwind_contoso | a6 a question about an impression is answered, not refused | 1 of 3 runs |
+| northwind_contoso | a6 answer says it is an impression | 1 of 3 runs |
+| northwind_contoso | a6 citations are numbered 1..n with no gaps | 1 of 3 runs |
+| northwind_contoso | a6 cites a claim of kind perception | 1 of 3 runs |
 
 ### openai `gpt-5.4-mini-2026-03-17`
 
@@ -31,6 +36,15 @@ Ordered by share of fully green runs, then checks passed, then speed.
 | northwind_contoso | a6 answer says it is an impression | 1 of 3 runs |
 | northwind_contoso | a6 citations are numbered 1..n with no gaps | 1 of 3 runs |
 | northwind_contoso | a6 cites a claim of kind perception | 1 of 3 runs |
+
+### openai `gpt-6.2-astra`
+
+| Scenario | Check | Failed in |
+|---|---|---|
+| northwind_contoso | a6 a question about an impression is answered, not refused | 1 of 1 runs |
+| northwind_contoso | a6 answer says it is an impression | 1 of 1 runs |
+| northwind_contoso | a6 citations are numbered 1..n with no gaps | 1 of 1 runs |
+| northwind_contoso | a6 cites a claim of kind perception | 1 of 1 runs |
 
 ## Not evaluated
 
