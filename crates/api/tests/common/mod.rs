@@ -12,12 +12,16 @@ use axum::http::{Method, Request, StatusCode, header};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use ko_api::{ApiState, DevTokens, Identity, router};
-use ko_control::{MemoryMeter, MemoryRegistry};
+use ko_connectors::{Connector, ConnectorError, ExternalItem, Page};
+use ko_control::{MemoryMeter, MemoryRegistry, Tenant};
 use ko_kernel::{Person, PersonId, Region, TenantId};
 use ko_models::{ChatRequest, ChatResponse, MockChat, ModelError, ModelSet, Purpose, Usage};
 use ko_policy::PolicySet;
 use ko_store::MemoryStore;
-use ko_worker::{FixedModels, MemoryQueue, NewTenant, Runtime, RuntimeParts};
+use ko_worker::{
+    ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime, RuntimeError,
+    RuntimeParts,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -60,6 +64,91 @@ fn prompt(req: &ChatRequest) -> String {
         .map(|m| m.content.clone())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a model would see as reference data in a skill prompt, echoed back as its output.
+fn skill_output(req: &ChatRequest) -> Value {
+    let p = prompt(req);
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in p.lines() {
+        if line.starts_with("<reference_data") {
+            inside = true;
+        } else if line.starts_with("</reference_data>") {
+            inside = false;
+        } else if inside {
+            out.push(line.to_owned());
+        }
+    }
+    json!({ "output": out.join("\n"), "actions": [] })
+}
+
+/// The same connectors for every tenant.
+pub struct AllTenants(pub Vec<Arc<dyn Connector>>);
+
+#[async_trait::async_trait]
+impl ConnectorSource for AllTenants {
+    async fn connectors_for(
+        &self,
+        _tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A connector replaying pages by cursor: the cursor is the index of the next page.
+pub struct PagedConnector {
+    name: &'static str,
+    pages: Vec<Page>,
+    pub secret: &'static str,
+}
+
+impl PagedConnector {
+    pub fn new(name: &'static str, pages: Vec<Page>) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            pages,
+            secret: "ghp_SUPER_SECRET_TOKEN",
+        })
+    }
+}
+
+impl std::fmt::Debug for PagedConnector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PagedConnector(..)")
+    }
+}
+
+#[async_trait::async_trait]
+impl Connector for PagedConnector {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    async fn pull(&self, cursor: Option<&str>) -> Result<Page, ConnectorError> {
+        let index: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+        Ok(self.pages.get(index).cloned().unwrap_or(Page {
+            items: Vec::new(),
+            next_cursor: None,
+            done: true,
+        }))
+    }
+}
+
+pub fn issue(id: &str, text: &str, restricted: bool, deleted: bool) -> ExternalItem {
+    ExternalItem {
+        external_id: id.to_owned(),
+        kind: ko_kernel::SourceKind::Issue,
+        title: Some(format!("issue {id}")),
+        uri: None,
+        text: text.to_owned(),
+        language: "en".to_owned(),
+        author_email: None,
+        updated_at: ts(),
+        container: None,
+        restricted,
+        deleted,
+    }
 }
 
 const STOP: &[&str] = &[
@@ -125,6 +214,10 @@ fn answer(req: &ChatRequest) -> Value {
 
 impl World {
     pub fn new() -> Self {
+        Self::with_connectors(Vec::new())
+    }
+
+    pub fn with_connectors(connectors: Vec<Arc<dyn Connector>>) -> Self {
         let script: Script = Arc::default();
         let queue_script = script.clone();
         let ontology_reply: Arc<Mutex<Option<Value>>> = Arc::default();
@@ -164,13 +257,11 @@ impl World {
                 }
                 reply(answer(req))
             }
+            Purpose::Skill => reply(skill_output(req)),
             Purpose::Ontology => match ont.lock().unwrap().clone() {
                 Some(v) => reply(v),
                 None => Err(ModelError::Scripted("no ontology reply".into())),
             },
-            other => Err(ModelError::Scripted(format!(
-                "unexpected purpose {other:?}"
-            ))),
         }));
         let rt = Runtime::new(RuntimeParts {
             store: Arc::new(MemoryStore::new()),
@@ -179,6 +270,13 @@ impl World {
             models: Arc::new(FixedModels(ModelSet::offline(chat.clone()))),
             queue: Arc::new(MemoryQueue::new()),
             policies: PolicySet::default_policies(),
+            connectors: if connectors.is_empty() {
+                Arc::new(NoConnectors)
+            } else {
+                Arc::new(AllTenants(connectors))
+            },
+            actions: ko_skills::ActionRegistry::new(),
+            allowed_actions: Default::default(),
         });
         let tokens = DevTokens::new();
         let router = router(ApiState {

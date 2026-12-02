@@ -25,6 +25,8 @@ ko-conflict = { workspace = true }
 ko-interview = { workspace = true }
 ko-answer = { workspace = true }
 ko-worker = { workspace = true }
+ko-skills = { workspace = true }
+ko-connectors = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

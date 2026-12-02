@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use ko_kernel::{Cause, CommitId, SourceId, TenantId};
+use ko_kernel::{Cause, CommitId, PersonId, SkillId, SourceId, TenantId};
+use ko_skills::TriggerEvent;
 use serde::{Deserialize, Serialize};
 
 /// Failures after which a job is dead-lettered.
@@ -25,14 +26,33 @@ pub enum Job {
     FindGaps {
         tenant: TenantId,
     },
+    /// One sync run of a connector, then `Ingest` for the new sources.
+    Sync {
+        tenant: TenantId,
+        connector: String,
+    },
+    /// Runs a skill for one person as the system.
+    RunSkill {
+        tenant: TenantId,
+        skill: SkillId,
+        audience: PersonId,
+        trigger: TriggerEvent,
+    },
+    /// Enqueues due skills and connector syncs.
+    Tick {
+        tenant: TenantId,
+    },
 }
 
 impl Job {
     pub fn tenant(&self) -> TenantId {
         match self {
-            Job::Ingest { tenant, .. } | Job::Settle { tenant, .. } | Job::FindGaps { tenant } => {
-                *tenant
-            }
+            Job::Ingest { tenant, .. }
+            | Job::Settle { tenant, .. }
+            | Job::FindGaps { tenant }
+            | Job::Sync { tenant, .. }
+            | Job::RunSkill { tenant, .. }
+            | Job::Tick { tenant } => *tenant,
         }
     }
 }

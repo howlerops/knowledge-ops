@@ -6,14 +6,19 @@ use chrono::{DateTime, Utc};
 use ko_answer::{AnswerConfig, AnswerEngine, Outcome, StepSink};
 use ko_belief::{BeliefConfig, BeliefEngine};
 use ko_conflict::{ConflictEngine, DetectConfig};
+use ko_connectors::{Connector, SyncConfig, SyncEngine, SyncReport};
 use ko_control::{Meter, MeteredChat, Metric, Tenant};
 use ko_graph::Graph;
 use ko_interview::{Agenda, AutonomyPolicy, Completed, Pipeline, Sessions};
-use ko_kernel::{Actor, BranchName, Cause, ClaimId, ConflictId, Goal, InterviewId, TenantCtx};
+use ko_kernel::{
+    Actor, BranchName, Cause, ClaimId, CommitId, ConflictId, Goal, InterviewId, ScopeKind,
+    TenantCtx,
+};
 use ko_models::ModelSet;
 use ko_ontology::Proposal;
 use ko_packs::{PackBuilder, PackConfig};
 use ko_policy::{Action, Resource};
+use ko_skills::{ActionRegistry, SkillEngine, SkillSettings, TriggerEvent};
 use ko_store::{Commit, Ref, records_of};
 
 use crate::error::RuntimeError;
@@ -33,8 +38,19 @@ pub struct TenantRuntime {
     pub packs: PackBuilder,
     pub pipeline: Pipeline,
     pub answers: AnswerEngine,
+    pub sync: SyncEngine,
+    pub skills: SkillEngine,
+    /// The connectors configured for this tenant.
+    pub connectors: Vec<Arc<dyn Connector>>,
     meter: Arc<dyn Meter>,
     queue: Arc<dyn JobQueue>,
+}
+
+/// Host-configured pieces of a tenant's runtime.
+pub(crate) struct Extras {
+    pub connectors: Vec<Arc<dyn Connector>>,
+    pub actions: ActionRegistry,
+    pub settings: SkillSettings,
 }
 
 impl TenantRuntime {
@@ -44,6 +60,7 @@ impl TenantRuntime {
         raw: ModelSet,
         meter: Arc<dyn Meter>,
         queue: Arc<dyn JobQueue>,
+        extras: Extras,
     ) -> Self {
         let mut models = raw;
         models.chat = Arc::new(MeteredChat::new(models.chat, meter.clone(), tenant.id));
@@ -56,6 +73,15 @@ impl TenantRuntime {
             packs: PackBuilder::new(graph.clone(), chat.clone(), PackConfig::default()),
             pipeline: Pipeline::new(graph.clone(), chat),
             answers: AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default()),
+            sync: SyncEngine::new(graph.clone()),
+            skills: SkillEngine::new(
+                graph.clone(),
+                models.clone(),
+                AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default()),
+                extras.actions,
+                extras.settings,
+            ),
+            connectors: extras.connectors,
             tenant,
             graph,
             models,
@@ -123,7 +149,112 @@ impl TenantRuntime {
                 commit: commit.id.clone(),
             })
             .await;
+        self.enqueue_triggered(&commit).await?;
         Ok(commit)
+    }
+
+    /// Queues `RunSkill` for every graph-event skill that `commit` triggers. Commits caused
+    /// by skills trigger nothing.
+    pub(crate) async fn enqueue_triggered(&self, commit: &Commit) -> Result<usize, RuntimeError> {
+        let matches = self.skills.triggered_by(&self.system_ctx(), commit).await?;
+        let mut n = 0;
+        for (skill, event, people) in matches {
+            for audience in people {
+                self.queue
+                    .enqueue(Job::RunSkill {
+                        tenant: self.tenant.id,
+                        skill,
+                        audience,
+                        trigger: TriggerEvent::GraphEvent {
+                            event: event.clone(),
+                            commit: commit.id.clone(),
+                        },
+                    })
+                    .await;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// Queues ingest of the sources of the connector commits made on `main` after `before`.
+    /// Best effort: a failure to read the log leaves them for a later full re-ingest.
+    async fn enqueue_committed(&self, name: &str, before: &CommitId) {
+        let sys = self.system_ctx();
+        let Ok(store) = self.graph.system_store(&sys) else {
+            return;
+        };
+        let Ok(log) = store.log(&sys, &Ref::main(), 1000).await else {
+            return;
+        };
+        let mut sources = Vec::new();
+        for commit in log {
+            if &commit.id == before {
+                break;
+            }
+            if matches!(&commit.meta.cause, Cause::Connector { name: n } if n == name) {
+                sources.extend(commit.meta.derived_from.iter().copied());
+            }
+        }
+        if !sources.is_empty() {
+            self.queue
+                .enqueue(Job::Ingest {
+                    tenant: self.tenant.id,
+                    sources,
+                    cause: Cause::Connector {
+                        name: name.to_owned(),
+                    },
+                })
+                .await;
+        }
+    }
+
+    /// Runs one sync for the named connector into the tenant scope and queues ingest of the
+    /// new sources (`Cause::Connector`). The ingest job meters `SourcesIngested`.
+    pub async fn sync_connector(
+        &self,
+        name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<SyncReport, RuntimeError> {
+        let connector = self
+            .connectors
+            .iter()
+            .find(|c| c.name() == name)
+            .ok_or_else(|| RuntimeError::UnknownConnector(name.to_owned()))?;
+        let sys = self.system_ctx();
+        let view = self.graph.view(&sys, &Ref::main()).await?;
+        let scope = view.scope_for(&ScopeKind::Tenant).ok_or_else(|| {
+            RuntimeError::Graph(ko_graph::GraphError::Store(ko_store::StoreError::Backend(
+                "tenant scope is missing".to_owned(),
+            )))
+        })?;
+        let store = self.graph.system_store(&sys)?;
+        let before = store.resolve(&sys, &Ref::main()).await?;
+        let report = match self
+            .sync
+            .sync(&sys, &**connector, &SyncConfig::new(scope), now)
+            .await
+        {
+            Ok(report) => report,
+            Err(e) => {
+                // Pages committed before the failure stay, and a retry resumes after them, so
+                // their sources would never be reported again: queue them for ingest now.
+                self.enqueue_committed(connector.name(), &before).await;
+                return Err(e.into());
+            }
+        };
+        if !report.new_sources.is_empty() {
+            self.queue
+                .enqueue(Job::Ingest {
+                    tenant: self.tenant.id,
+                    sources: report.new_sources.clone(),
+                    cause: Cause::Connector {
+                        name: connector.name().to_owned(),
+                    },
+                })
+                .await;
+        }
+        Ok(report)
     }
 
     /// Answers and meters `Questions`.

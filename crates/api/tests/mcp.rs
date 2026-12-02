@@ -94,7 +94,10 @@ async fn mcp_initialize_list_call() {
             "search",
             "get_node",
             "list_conflicts",
-            "propose_claim"
+            "propose_claim",
+            "list_skills",
+            "run_skill",
+            "inbox"
         ]
     );
     for tool in &tools {

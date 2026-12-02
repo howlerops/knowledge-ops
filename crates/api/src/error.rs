@@ -8,11 +8,13 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ko_answer::AnswerError;
 use ko_conflict::ConflictError;
+use ko_connectors::ConnectorError;
 use ko_control::ControlError;
 use ko_graph::GraphError;
 use ko_interview::InterviewError;
 use ko_ontology::OntologyError;
 use ko_policy::PolicyError;
+use ko_skills::SkillError;
 use ko_store::StoreError;
 use ko_worker::RuntimeError;
 use serde_json::{Value, json};
@@ -242,6 +244,46 @@ fn control(e: &ControlError) -> ApiError {
     }
 }
 
+fn skill(e: &SkillError) -> ApiError {
+    match e {
+        SkillError::Graph(g) => graph(g),
+        SkillError::Store(s) => store(s),
+        SkillError::Model(m) => upstream(m),
+        SkillError::Answer(a) => answer(a),
+        SkillError::Conflict(c) => conflict(c),
+        SkillError::Interview(i) => interview(i),
+        SkillError::Policy(p) => policy(p),
+        SkillError::Kernel(_) => ApiError::bad_request("invalid request"),
+        // The issues describe the caller's own definition, not tenant data.
+        SkillError::Invalid(issues) => {
+            let list: Vec<String> = issues.iter().map(ToString::to_string).collect();
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_skill",
+                "the skill definition is invalid",
+            )
+            .with_details(json!({ "issues": list }))
+        }
+        SkillError::UnknownSkill(_) => ApiError::not_found(),
+        SkillError::Disabled(_) => ApiError::conflict("skill_disabled", "the skill is disabled"),
+        SkillError::NotInAudience(_) => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_in_audience",
+            "you are not in this skill's audience",
+        ),
+    }
+}
+
+/// Connector failures never reach a response body: they can quote provider replies.
+fn connector(e: &ConnectorError) -> ApiError {
+    tracing::error!(error = %e, "connector error");
+    ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "connector_failed",
+        "the connector failed",
+    )
+}
+
 impl From<RuntimeError> for ApiError {
     fn from(e: RuntimeError) -> Self {
         match &e {
@@ -254,9 +296,24 @@ impl From<RuntimeError> for ApiError {
             RuntimeError::Conflict(c) => conflict(c),
             RuntimeError::Interview(i) => interview(i),
             RuntimeError::Answer(a) => answer(a),
+            RuntimeError::Skill(s) => skill(s),
+            RuntimeError::Connector(c) => connector(c),
+            RuntimeError::UnknownConnector(_) => ApiError::not_found(),
             RuntimeError::UnknownTenant(_) => ApiError::unauthorized(),
             RuntimeError::Belief(_) | RuntimeError::Ingest(_) => internal(&e),
         }
+    }
+}
+
+impl From<ConnectorError> for ApiError {
+    fn from(e: ConnectorError) -> Self {
+        connector(&e)
+    }
+}
+
+impl From<SkillError> for ApiError {
+    fn from(e: SkillError) -> Self {
+        skill(&e)
     }
 }
 

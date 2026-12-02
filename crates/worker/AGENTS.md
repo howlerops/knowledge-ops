@@ -31,3 +31,28 @@ implements it.
   or model call.
 - Tests share `tests/common/mod.rs` (MockChat handler keyed on `Purpose`, scripted extraction
   queue, fixed token usage of 10 in / 5 out per call).
+
+## Connectors and skills (spec 0026)
+
+- `RuntimeParts` gained `connectors` (`ConnectorSource`: `NoConnectors`, `FixedConnectors`),
+  `actions` (`ActionRegistry`) and `allowed_actions`. `Runtime::with_regulated_actions` sets the
+  extra list regulated tenants need (default empty, so a regulated tenant runs no outbound
+  action). `Runtime::in_memory_with(models, connectors, actions)` for dev and tests.
+- `TenantRuntime` holds `sync`, `skills` and the tenant's `connectors`. `SkillSettings` is built
+  in `Runtime::tenant` from `Tenant.regulated` and those two sets. The skill engine gets its
+  own `AnswerEngine` over the metered models.
+- Jobs: `Sync` (one `sync_connector`, queues `Ingest` with `Cause::Connector`, requeues itself
+  until the report is `done`), `RunSkill` (`NotInAudience`/`Disabled` complete the job, other
+  errors retry), `Tick` (enqueues `RunSkill` from `SkillEngine::due` with
+  `TriggerEvent::Schedule { fired_at: now }`, and a `Sync` per connector).
+- A failed sync still queues `Ingest` for sources of connector commits made during the failed
+  run (read from the commits' `derived_from`), because a retry resumes after the committed
+  pages and would never report them again.
+- Graph events: after `Ingest` and `Settle` the worker walks `main` back to the head it saw
+  before the handler and calls `triggered_by` for each new commit; `resolve_conflict` does so
+  for its own commit. Skill-caused commits are skipped (also guaranteed by `ko-skills`).
+- `Runtime::last_sync(tenant, connector)` is an in-memory `SyncSummary` of the last `Sync`
+  job (counts, `done`, `failed`; never a cursor, secret or error text). It does not survive a
+  restart.
+- Tests: `tests/common` has `env_with(Setup)`, `PagedConnector`, `Recorder` (an `Action`) and
+  `Env::runtime(Setup)` for a second runtime over the same store (different action lists).

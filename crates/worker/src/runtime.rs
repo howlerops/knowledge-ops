@@ -1,9 +1,11 @@
 //! Process-wide composition: store, registry, meter, models, queue and policies.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ko_connectors::Connector;
 use ko_control::{
     MemoryMeter, MemoryRegistry, Meter, Metric, Tenant, TenantRegistry, TenantStatus, UsageEvent,
     tenant_ctx,
@@ -12,11 +14,12 @@ use ko_graph::Graph;
 use ko_kernel::{Actor, Person, Region, TenantCtx, TenantId};
 use ko_models::ModelSet;
 use ko_policy::{Authorizer, PolicySet};
+use ko_skills::{ActionRegistry, SkillSettings};
 use ko_store::{MemoryStore, Store};
 
 use crate::error::RuntimeError;
 use crate::queue::{JobQueue, MemoryQueue};
-use crate::tenant::TenantRuntime;
+use crate::tenant::{Extras, TenantRuntime};
 
 /// Where a tenant's models come from.
 #[async_trait]
@@ -34,6 +37,43 @@ impl ModelSource for FixedModels {
     }
 }
 
+/// Connectors configured for a tenant. Built by the host; secrets never pass through jobs.
+#[async_trait]
+pub trait ConnectorSource: Send + Sync {
+    async fn connectors_for(
+        &self,
+        tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError>;
+}
+
+/// No connectors for any tenant (the default).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoConnectors;
+
+#[async_trait]
+impl ConnectorSource for NoConnectors {
+    async fn connectors_for(
+        &self,
+        _tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A fixed connector list per tenant (dev, tests). Tenants not in the map have none.
+#[derive(Clone, Default)]
+pub struct FixedConnectors(pub BTreeMap<TenantId, Vec<Arc<dyn Connector>>>);
+
+#[async_trait]
+impl ConnectorSource for FixedConnectors {
+    async fn connectors_for(
+        &self,
+        tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError> {
+        Ok(self.0.get(&tenant.id).cloned().unwrap_or_default())
+    }
+}
+
 /// Everything a `Runtime` is made of.
 pub struct RuntimeParts {
     pub store: Arc<dyn Store>,
@@ -42,6 +82,27 @@ pub struct RuntimeParts {
     pub models: Arc<dyn ModelSource>,
     pub queue: Arc<dyn JobQueue>,
     pub policies: PolicySet,
+    pub connectors: Arc<dyn ConnectorSource>,
+    /// Outbound actions the host has implemented.
+    pub actions: ActionRegistry,
+    /// Tenant-approved outbound action names. Default empty: no outbound actions.
+    pub allowed_actions: BTreeSet<String>,
+}
+
+/// What the last sync job of a connector did (kept in memory by the runtime; no cursor,
+/// secret or error text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncSummary {
+    pub at: DateTime<Utc>,
+    pub new_sources: usize,
+    pub documents_created: usize,
+    pub documents_updated: usize,
+    pub unchanged: usize,
+    pub shredded: usize,
+    /// The connector has nothing more for now.
+    pub done: bool,
+    /// The run ended with a connector error.
+    pub failed: bool,
 }
 
 /// A request to create a tenant.
@@ -64,6 +125,11 @@ pub struct Runtime {
     authorizer: Arc<Authorizer>,
     models: Arc<dyn ModelSource>,
     queue: Arc<dyn JobQueue>,
+    connectors: Arc<dyn ConnectorSource>,
+    actions: ActionRegistry,
+    allowed_actions: BTreeSet<String>,
+    regulated_actions: BTreeSet<String>,
+    syncs: Arc<Mutex<BTreeMap<(TenantId, String), SyncSummary>>>,
 }
 
 impl Runtime {
@@ -75,11 +141,48 @@ impl Runtime {
             authorizer: Arc::new(Authorizer::new(parts.policies)),
             models: parts.models,
             queue: parts.queue,
+            connectors: parts.connectors,
+            actions: parts.actions,
+            allowed_actions: parts.allowed_actions,
+            regulated_actions: BTreeSet::new(),
+            syncs: Arc::default(),
         }
+    }
+
+    /// The summary of the connector's last sync job for the tenant, if one ran.
+    pub fn last_sync(&self, tenant: TenantId, connector: &str) -> Option<SyncSummary> {
+        self.syncs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(tenant, connector.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn record_sync(&self, tenant: TenantId, connector: &str, summary: SyncSummary) {
+        self.syncs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((tenant, connector.to_owned()), summary);
+    }
+
+    /// Actions that regulated tenants may use in addition to being in `allowed_actions`.
+    /// Default empty: a regulated tenant runs no outbound actions.
+    pub fn with_regulated_actions(mut self, actions: BTreeSet<String>) -> Self {
+        self.regulated_actions = actions;
+        self
     }
 
     /// All-in-memory runtime for dev and tests.
     pub fn in_memory(models: ModelSet) -> Self {
+        Self::in_memory_with(models, Arc::new(NoConnectors), ActionRegistry::new())
+    }
+
+    /// Like [`Runtime::in_memory`] with connectors and outbound actions.
+    pub fn in_memory_with(
+        models: ModelSet,
+        connectors: Arc<dyn ConnectorSource>,
+        actions: ActionRegistry,
+    ) -> Self {
         Self::new(RuntimeParts {
             store: Arc::new(MemoryStore::new()),
             registry: Arc::new(MemoryRegistry::new()),
@@ -87,6 +190,9 @@ impl Runtime {
             models: Arc::new(FixedModels(models)),
             queue: Arc::new(MemoryQueue::new()),
             policies: PolicySet::default_policies(),
+            connectors,
+            actions,
+            allowed_actions: BTreeSet::new(),
         })
     }
 
@@ -132,12 +238,23 @@ impl Runtime {
         tenant_ctx(&tenant, Actor::System)?;
         let models = self.models.models_for(&tenant).await?;
         models.validate(tenant.regulated)?;
+        let connectors = self.connectors.connectors_for(&tenant).await?;
+        let settings = SkillSettings {
+            allowed_actions: self.allowed_actions.clone(),
+            regulated: tenant.regulated,
+            regulated_actions: self.regulated_actions.clone(),
+        };
         Ok(TenantRuntime::build(
             tenant,
             self.graph(),
             models,
             self.meter.clone(),
             self.queue.clone(),
+            Extras {
+                connectors,
+                actions: self.actions.clone(),
+                settings,
+            },
         ))
     }
 

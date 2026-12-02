@@ -39,3 +39,20 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 - Tests drive the router with `oneshot`; no sockets. `tests/common` holds the scripted model
   (`MockChat` keyed on `Purpose`) and the HTTP helpers.
 - `m1_demo` keeps all ten spec steps and fails fast; do not weaken them.
+
+## Connectors and skills (spec 0026)
+
+- Routes live in `src/skills.rs`: `GET /v1/connectors`, `POST /v1/connectors/{name}/sync`
+  (both `Action::Admin`; sync returns 202 and the inline worker runs it), `GET /v1/skills`,
+  `PUT /v1/skills/{id}`, `POST /v1/skills/{id}/run`, `GET /v1/inbox`, `POST /v1/briefs`.
+  MCP adds `list_skills`, `run_skill`, `inbox` over the same helpers (`skills_for`, `run_for`,
+  `inbox_for`).
+- A skill the caller cannot read is a 404 on run; a readable skill they are not in the
+  audience of is 403 `not_in_audience`; invalid definitions are 400 `invalid_skill` with
+  `details.issues`. Connector errors never reach a body (`connector_failed`).
+- The connector list shows the cursor as an opaque string and the last sync summary only.
+  Connector credentials live in the host's `ConnectorSource` and never reach this crate.
+- Skill bodies use the kernel serde forms: triggers `"on_demand"`, `{"schedule":{"cron":".."}}`,
+  `{"graph_event":{"event":".."}}`; delivery `"app"`, `"mcp"`, `{"slack":{"channel":".."}}`.
+- `m2_demo` keeps all its steps; the model double for `Purpose::Skill` echoes the reference
+  data of the prompt, so the test checks what the engine actually gave the model.

@@ -7,13 +7,14 @@ mod auth;
 mod error;
 mod mcp;
 mod routes;
+mod skills;
 mod views;
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use ko_worker::Runtime;
 
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES};
@@ -59,6 +60,13 @@ pub fn router(state: ApiState) -> Router {
         // GET `.../diff`, POST `.../merge`.
         .route("/v1/branches/{*rest}", get(branch_get).post(branch_post))
         .route("/v1/ledger", get(ledger))
+        .route("/v1/connectors", get(skills::list_connectors))
+        .route("/v1/connectors/{name}/sync", post(skills::sync_connector))
+        .route("/v1/skills", get(skills::list_skills))
+        .route("/v1/skills/{id}", put(skills::put_skill))
+        .route("/v1/skills/{id}/run", post(skills::run_skill))
+        .route("/v1/inbox", get(skills::inbox))
+        .route("/v1/briefs", post(skills::create_brief))
         .route("/mcp", post(mcp::handle))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

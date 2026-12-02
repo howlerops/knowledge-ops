@@ -88,3 +88,20 @@ pub async fn conflicts(rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, Ap
     }
     Ok(out)
 }
+
+/// A skill definition as the API shows it.
+pub fn skill_json(s: &ko_kernel::Skill) -> Value {
+    json!({
+        "id": s.id, "name": s.name, "instructions": s.instructions, "tools": s.tools,
+        "triggers": s.triggers, "delivery": s.delivery, "actions": s.actions,
+        "audience_roles": s.audience_roles, "enabled": s.enabled,
+    })
+}
+
+/// A skill run as the API shows it (never the audience: callers only see their own).
+pub fn run_json(r: &ko_skills::SkillRun) -> Value {
+    json!({
+        "skill": r.skill, "output": r.output, "tools_used": r.tools_used,
+        "actions": r.actions, "delivered": r.delivered, "at": r.at,
+    })
+}

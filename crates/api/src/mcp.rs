@@ -13,7 +13,7 @@ use ko_answer::{CollectSteps, Outcome, Step};
 use ko_graph::GraphError;
 use ko_kernel::{
     Actor, AgentId, BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus,
-    LogOdds, NodeId, Record, ScopeKind, Source, SourceContent, SourceId, SourceKind,
+    LogOdds, NodeId, Record, ScopeKind, SkillId, Source, SourceContent, SourceId, SourceKind,
 };
 use ko_store::{Ref, StoreError};
 use serde::Deserialize;
@@ -24,6 +24,7 @@ use crate::ApiState;
 use crate::auth::Authed;
 use crate::error::ApiError;
 use crate::routes::settle;
+use crate::skills;
 use crate::views;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -138,6 +139,29 @@ fn tools() -> Value {
                 "required": ["subject", "predicate", "value", "statement"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "list_skills",
+            "description": "List the skills you may read.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "run_skill",
+            "description": "Run a skill now for yourself and return its output.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "skill UUID" } },
+                "required": ["id"], "additionalProperties": false
+            }
+        },
+        {
+            "name": "inbox",
+            "description": "Your delivered skill runs, newest first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 200 } },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -246,6 +270,9 @@ async fn call_tool(
         "search" => search(auth, actor, args).await,
         "get_node" => get_node(auth, actor, args).await,
         "list_conflicts" => list_conflicts(auth, actor).await,
+        "list_skills" => list_skills(auth, actor).await,
+        "run_skill" => run_skill(auth, actor, args).await,
+        "inbox" => inbox(auth, actor, args).await,
         "propose_claim" => {
             let r = propose_claim(auth, agent, actor, args).await;
             if matches!(&r, Ok(t) if !t.is_error) {
@@ -395,6 +422,74 @@ async fn list_conflicts(auth: &Authed, actor: Actor) -> ToolOut {
     Ok(ToolResult::ok(
         vec![text(summary)],
         json!({ "conflicts": items }),
+    ))
+}
+
+async fn list_skills(auth: &Authed, actor: Actor) -> ToolOut {
+    let skills = skills::skills_for(auth, &auth.ctx_as(actor))
+        .await
+        .map_err(ToolResult::from)?;
+    let lines: Vec<String> = skills
+        .iter()
+        .map(|s| {
+            format!(
+                "- {} ({})",
+                s["name"].as_str().unwrap_or("skill"),
+                s["id"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    let summary = if lines.is_empty() {
+        "No skills.".to_owned()
+    } else {
+        lines.join("\n")
+    };
+    Ok(ToolResult::ok(
+        vec![text(summary)],
+        json!({ "skills": skills }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RunSkillArgs {
+    id: String,
+}
+
+async fn run_skill(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
+    let RunSkillArgs { id } = parse_args(args)?;
+    let id: SkillId = views::parse_id(&id).map_err(api)?;
+    let run = skills::run_for(auth, &auth.ctx_as(actor), id)
+        .await
+        .map_err(ToolResult::from)?;
+    Ok(ToolResult::ok(
+        vec![text(run.output.clone())],
+        views::run_json(&run),
+    ))
+}
+
+#[derive(Deserialize)]
+struct InboxArgs {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn inbox(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
+    let InboxArgs { limit } = parse_args(args)?;
+    let runs = skills::inbox_for(auth, &auth.ctx_as(actor), limit)
+        .await
+        .map_err(ToolResult::from)?;
+    let lines: Vec<String> = runs
+        .iter()
+        .map(|r| r["output"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let summary = if lines.is_empty() {
+        "The inbox is empty.".to_owned()
+    } else {
+        lines.join("\n---\n")
+    };
+    Ok(ToolResult::ok(
+        vec![text(summary)],
+        json!({ "inbox": runs }),
     ))
 }
 

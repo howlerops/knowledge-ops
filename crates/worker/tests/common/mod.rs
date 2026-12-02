@@ -1,17 +1,22 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
-use ko_control::{MemoryMeter, MemoryRegistry, Meter, Metric};
+use ko_connectors::{Connector, ConnectorError, ExternalItem, Page};
+use ko_control::{MemoryMeter, MemoryRegistry, Meter, Metric, Tenant};
 use ko_graph::Graph;
 use ko_kernel::*;
 use ko_models::{ChatResponse, MockChat, ModelError, ModelSet, Purpose, Usage};
 use ko_ontology::{Ontology, PropDef, PropKind, TypeDef};
 use ko_policy::PolicySet;
+use ko_skills::{Action, ActionRegistry};
 use ko_store::{MemoryStore, Ref, Store};
-use ko_worker::{FixedModels, MemoryQueue, NewTenant, Runtime, RuntimeParts, TenantRuntime};
+use ko_worker::{
+    ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime, RuntimeError,
+    RuntimeParts, TenantRuntime,
+};
 use serde_json::{Value, json};
 
 pub fn ts() -> DateTime<Utc> {
@@ -41,6 +46,144 @@ pub struct Env {
     pub script: Script,
     /// Ontology proposal reply.
     pub ontology_reply: Arc<Mutex<Option<Value>>>,
+    /// Reply of every skill run: `{ output, actions }`.
+    pub skill_reply: Arc<Mutex<Value>>,
+    pub registry: Arc<MemoryRegistry>,
+    pub models: ModelSet,
+}
+
+/// The same connectors for every tenant.
+pub struct AllTenants(pub Vec<Arc<dyn Connector>>);
+
+#[async_trait::async_trait]
+impl ConnectorSource for AllTenants {
+    async fn connectors_for(
+        &self,
+        _tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// What a test wires into the runtime.
+#[derive(Default)]
+pub struct Setup {
+    pub connectors: Vec<Arc<dyn Connector>>,
+    pub actions: ActionRegistry,
+    pub allowed: Vec<&'static str>,
+    pub regulated_actions: Vec<&'static str>,
+}
+
+/// A connector replaying pages by cursor: the cursor is the index of the next page.
+pub struct PagedConnector {
+    pages: Vec<Page>,
+    /// Pulls from this index on fail.
+    pub fail_from: Option<usize>,
+    pub pulls: Mutex<Vec<Option<String>>>,
+}
+
+impl PagedConnector {
+    pub fn new(pages: Vec<Page>) -> Arc<Self> {
+        Arc::new(Self {
+            pages,
+            fail_from: None,
+            pulls: Mutex::default(),
+        })
+    }
+
+    pub fn failing_from(pages: Vec<Page>, fail_from: usize) -> Arc<Self> {
+        Arc::new(Self {
+            pages,
+            fail_from: Some(fail_from),
+            pulls: Mutex::default(),
+        })
+    }
+
+    pub fn pull_count(&self) -> usize {
+        self.pulls.lock().unwrap().len()
+    }
+}
+
+#[async_trait::async_trait]
+impl Connector for PagedConnector {
+    fn name(&self) -> &'static str {
+        "scripted"
+    }
+
+    async fn pull(&self, cursor: Option<&str>) -> Result<Page, ConnectorError> {
+        self.pulls.lock().unwrap().push(cursor.map(str::to_owned));
+        let index: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+        if self.fail_from.is_some_and(|f| index >= f) {
+            return Err(ConnectorError::Http("boom".to_owned()));
+        }
+        Ok(self.pages.get(index).cloned().unwrap_or(Page {
+            items: Vec::new(),
+            next_cursor: None,
+            done: true,
+        }))
+    }
+}
+
+pub fn item(id: &str, text: &str) -> ExternalItem {
+    ExternalItem {
+        external_id: id.to_owned(),
+        kind: SourceKind::Issue,
+        title: Some(format!("issue {id}")),
+        uri: None,
+        text: text.to_owned(),
+        language: "en".to_owned(),
+        author_email: None,
+        updated_at: ts(),
+        container: None,
+        restricted: false,
+        deleted: false,
+    }
+}
+
+/// `n` pages of one item each, chained by index cursors; the last one is `done`.
+pub fn chain(n: usize) -> Vec<Page> {
+    (0..n)
+        .map(|i| Page {
+            items: vec![item(
+                &format!("i{i}"),
+                &format!("Issue {i} says Acme pays net 30."),
+            )],
+            next_cursor: Some((i + 1).to_string()),
+            done: i + 1 == n,
+        })
+        .collect()
+}
+
+/// An outbound action that records its calls.
+pub struct Recorder {
+    pub calls: Mutex<Vec<Value>>,
+}
+
+impl Recorder {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::default(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Action for Recorder {
+    fn name(&self) -> &'static str {
+        "notify"
+    }
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+    async fn execute(&self, _tenant: TenantId, args: &Value) -> Result<String, String> {
+        self.calls.lock().unwrap().push(args.clone());
+        Ok("sent".to_owned())
+    }
+}
+
+/// An extraction reply with no claims.
+pub fn empty_extraction() -> Value {
+    json!({ "entities": [], "claims": [], "questions": [] })
 }
 
 fn reply(v: Value) -> Result<ChatResponse, ModelError> {
@@ -56,7 +199,14 @@ fn reply(v: Value) -> Result<ChatResponse, ModelError> {
 }
 
 pub fn env() -> Env {
+    env_with(Setup::default())
+}
+
+pub fn env_with(setup: Setup) -> Env {
     let script: Script = Arc::default();
+    let skill_reply: Arc<Mutex<Value>> =
+        Arc::new(Mutex::new(json!({ "output": "Digest", "actions": [] })));
+    let skill = skill_reply.clone();
     let queue_script = script.clone();
     let ontology_reply: Arc<Mutex<Option<Value>>> = Arc::default();
     let ont = ontology_reply.clone();
@@ -76,34 +226,31 @@ pub fn env() -> Env {
         Purpose::Answer => reply(json!({
             "answerable": true, "answer": "Here you go [1].", "used": [1], "confidence": 0.9
         })),
+        Purpose::Skill => reply(skill.lock().unwrap().clone()),
         Purpose::Ontology => match ont.lock().unwrap().clone() {
             Some(v) => reply(v),
             None => Err(ModelError::Scripted("no ontology reply".into())),
         },
-        other => Err(ModelError::Scripted(format!(
-            "unexpected purpose {other:?}"
-        ))),
     }));
     let store = Arc::new(MemoryStore::new());
     let meter = Arc::new(MemoryMeter::new());
     let queue = MemoryQueue::new();
-    let rt = Runtime::new(RuntimeParts {
-        store: store.clone(),
-        registry: Arc::new(MemoryRegistry::new()),
-        meter: meter.clone(),
-        models: Arc::new(FixedModels(ModelSet::offline(chat.clone()))),
-        queue: Arc::new(queue.clone()),
-        policies: PolicySet::default_policies(),
-    });
-    Env {
-        rt,
+    let registry = Arc::new(MemoryRegistry::new());
+    let models = ModelSet::offline(chat.clone());
+    let mut env = Env {
+        rt: Runtime::in_memory(models.clone()),
         store,
         meter,
         queue,
         chat,
         script,
         ontology_reply,
-    }
+        skill_reply,
+        registry,
+        models,
+    };
+    env.rt = env.runtime(setup);
+    env
 }
 
 pub fn admin_person(name: &str) -> Person {
@@ -117,6 +264,31 @@ pub fn admin_person(name: &str) -> Person {
 }
 
 impl Env {
+    /// A runtime over this env's shared store, registry, meter and queue.
+    pub fn runtime(&self, setup: Setup) -> Runtime {
+        let regulated: BTreeSet<String> = setup
+            .regulated_actions
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        Runtime::new(RuntimeParts {
+            store: self.store.clone(),
+            registry: self.registry.clone(),
+            meter: self.meter.clone(),
+            models: Arc::new(FixedModels(self.models.clone())),
+            queue: Arc::new(self.queue.clone()),
+            policies: PolicySet::default_policies(),
+            connectors: if setup.connectors.is_empty() {
+                Arc::new(NoConnectors)
+            } else {
+                Arc::new(AllTenants(setup.connectors))
+            },
+            actions: setup.actions,
+            allowed_actions: setup.allowed.iter().map(|s| (*s).to_owned()).collect(),
+        })
+        .with_regulated_actions(regulated)
+    }
+
     pub fn script_ok(&self, v: Value) {
         self.script.lock().unwrap().push_back(Ok(v));
     }
@@ -127,6 +299,10 @@ impl Env {
 
     /// Provisions a tenant with an admin and the Company/Contract ontology.
     pub async fn tenant(&self, slug: &str) -> T {
+        self.tenant_with(slug, false).await
+    }
+
+    pub async fn tenant_with(&self, slug: &str, regulated: bool) -> T {
         let admin = admin_person("Ada");
         let admin_id = admin.id;
         let tenant = self
@@ -137,7 +313,7 @@ impl Env {
                     name: slug.to_owned(),
                     region: Region::new("us-east"),
                     domains: vec![format!("{slug}.example")],
-                    regulated: false,
+                    regulated,
                     admin,
                 },
                 ts(),
@@ -194,6 +370,23 @@ impl T {
             .await
             .unwrap();
         id
+    }
+
+    pub async fn role(&self, name: &str) -> RoleId {
+        self.all::<Role>()
+            .await
+            .into_iter()
+            .find(|r| r.value.name == name)
+            .unwrap()
+            .value
+            .id
+    }
+
+    /// The person's delivered skill runs, newest first.
+    pub async fn inbox(&self, person: PersonId) -> Vec<ko_skills::SkillRun> {
+        let ctx = self.rt.ctx(Actor::Person(person));
+        let view = self.rt.graph.view(&ctx, &Ref::main()).await.unwrap();
+        self.rt.skills.inbox(&view, 50).await.unwrap()
     }
 
     pub async fn tenant_scope(&self) -> ScopeId {

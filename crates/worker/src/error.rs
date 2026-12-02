@@ -3,6 +3,7 @@
 use ko_answer::AnswerError;
 use ko_belief::BeliefError;
 use ko_conflict::ConflictError;
+use ko_connectors::ConnectorError;
 use ko_control::ControlError;
 use ko_graph::GraphError;
 use ko_interview::{IngestError, InterviewError};
@@ -10,6 +11,7 @@ use ko_kernel::TenantId;
 use ko_models::ModelError;
 use ko_ontology::OntologyError;
 use ko_policy::PolicyError;
+use ko_skills::SkillError;
 use ko_store::StoreError;
 
 /// Everything that can go wrong when composing or running the engines.
@@ -37,6 +39,12 @@ pub enum RuntimeError {
     Ingest(#[from] IngestError),
     #[error(transparent)]
     Answer(#[from] AnswerError),
+    #[error(transparent)]
+    Connector(#[from] ConnectorError),
+    #[error(transparent)]
+    Skill(#[from] SkillError),
+    #[error("unknown connector: {0}")]
+    UnknownConnector(String),
     #[error("unknown tenant: {0}")]
     UnknownTenant(TenantId),
 }

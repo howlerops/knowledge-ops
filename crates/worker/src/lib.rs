@@ -9,6 +9,9 @@ mod worker;
 
 pub use error::RuntimeError;
 pub use queue::{Job, JobQueue, MAX_ATTEMPTS, MemoryQueue, QueuedJob};
-pub use runtime::{FixedModels, ModelSource, NewTenant, Runtime, RuntimeParts};
+pub use runtime::{
+    ConnectorSource, FixedConnectors, FixedModels, ModelSource, NewTenant, NoConnectors, Runtime,
+    RuntimeParts, SyncSummary,
+};
 pub use tenant::TenantRuntime;
 pub use worker::Worker;
