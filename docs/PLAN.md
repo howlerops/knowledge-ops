@@ -32,7 +32,7 @@ are served from pre-packed, ontology-shaped summaries and a probability-ordered 
 | Access control | Cedar policies over roles, teams, object types and sensitivity labels. Packs are built per label set. |
 | Belief model | Belief score on every claim plus probability-ordered traversal. No full Bayesian network. |
 | Ontology | Fixed kernel shared by all tenants; domain types generated from a goals interview on a branch, reviewed and merged by an admin. |
-| Models | Provider trait with Claude as default, tenant-supplied keys, and self-hosted open-weight models in the cluster. |
+| Models | Provider trait; the most capable model is the default for every job (ADR 0009: Claude `claude-fable-5-2`), tenant-supplied keys, and self-hosted open-weight models in the cluster. |
 | First demo | Interview-to-answer loop for one tenant (M1). Tenant zero is our own team. |
 | Scopes | Sub-graphs inside a tenant per team, person and external entity, federated at query time. |
 | Governance | Facts auto-merge to `main`; structure, bulk imports, conflict resolutions and agent writes go through a reviewed branch. |

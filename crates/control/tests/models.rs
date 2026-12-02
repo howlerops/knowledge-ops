@@ -49,7 +49,7 @@ fn build_models_regulated_mode() {
     // Same config covered by an agreement: accepted.
     let covered = ModelConfig {
         chat: ProviderConfig::Anthropic {
-            model: "claude-sonnet-5-5".into(),
+            model: "claude-fable-5-2".into(),
             covered_by_agreement: true,
         },
         embeddings: None,

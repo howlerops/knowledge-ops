@@ -46,7 +46,7 @@ impl ModelConfig {
     pub fn default_hosted() -> Self {
         Self {
             chat: ProviderConfig::Anthropic {
-                model: "claude-sonnet-5-5".to_string(),
+                model: "claude-fable-5-2".to_string(),
                 covered_by_agreement: false,
             },
             embeddings: None,
