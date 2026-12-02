@@ -12,6 +12,7 @@ publish = false
 ko-kernel = { path = "crates/kernel" }
 ko-store = { path = "crates/store" }
 ko-policy = { path = "crates/policy" }
+ko-graph = { path = "crates/graph" }
 ko-ontology = { path = "crates/ontology" }
 ko-belief = { path = "crates/belief" }
 ko-conflict = { path = "crates/conflict" }

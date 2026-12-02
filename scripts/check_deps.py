@@ -9,8 +9,8 @@ import pathlib, re, sys
 LAYERS = [
     {"kernel"},
     {"store", "policy", "models"},
-    {"belief", "ontology", "control"},
-    {"conflict", "packs"},
+    {"graph", "ontology", "control"},
+    {"belief", "conflict", "packs"},
     {"interview", "answer"},
     {"skills", "connectors"},
     {"api", "worker"},

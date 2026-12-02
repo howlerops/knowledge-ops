@@ -139,7 +139,8 @@ Timestamps are `chrono::DateTime<chrono::Utc>`. Each struct implements `KernelTy
 pub struct Person { pub id: PersonId, pub display_name: String, pub email: Option<String>,
                     pub manager: Option<PersonId>, pub locale: Option<String> }
 pub struct Team { pub id: TeamId, pub name: String }
-pub struct Role { pub id: RoleId, pub name: String }
+pub struct Role { pub id: RoleId, pub name: String,
+                  pub clearances: LabelSet /* serde default: labels this role may see */ }
 
 pub enum GoalKind { Goal, Objective }
 pub struct Goal { pub id: GoalId, pub kind: GoalKind, pub title: String,

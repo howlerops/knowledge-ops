@@ -41,6 +41,9 @@ kernel_type!(Team);
 pub struct Role {
     pub id: RoleId,
     pub name: String,
+    /// Sensitivity labels that holders of this role are cleared to see.
+    #[serde(default)]
+    pub clearances: LabelSet,
 }
 kernel_type!(Role);
 

@@ -50,8 +50,8 @@ Crates may depend only on crates in a lower layer (enforced by `scripts/check_de
 
     kernel
     store, policy, models
-    belief, ontology, control
-    conflict, packs
+    graph, ontology, control
+    belief, conflict, packs
     interview, answer
     skills, connectors
     api, worker

@@ -54,6 +54,7 @@ fn record_roundtrip_all_types() {
     rt(Role {
         id: RoleId::new(),
         name: "Admin".into(),
+        clearances: LabelSet::empty(),
     });
     rt(Goal {
         id: GoalId::new(),
