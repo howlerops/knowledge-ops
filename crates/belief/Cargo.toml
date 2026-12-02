@@ -11,3 +11,5 @@ workspace = true
 
 [dependencies]
 ko-kernel = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }

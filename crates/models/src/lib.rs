@@ -1,1 +1,23 @@
 //! ModelProvider trait and implementations (Anthropic, OpenAI-compatible, recorded).
+
+mod anthropic;
+mod embed;
+mod error;
+mod http;
+mod mock;
+mod openai;
+mod recorded;
+mod set;
+mod types;
+
+pub use anthropic::AnthropicChat;
+pub use embed::{HashEmbedder, OpenAiCompatEmbedder, cosine};
+pub use error::ModelError;
+pub use mock::MockChat;
+pub use openai::OpenAiCompatChat;
+pub use recorded::RecordedChat;
+pub use set::ModelSet;
+pub use types::{
+    ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, Embedder, ProviderInfo, Purpose,
+    SpeechToText, TextToSpeech, Transcript, Usage,
+};
