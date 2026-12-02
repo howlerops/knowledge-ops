@@ -8,6 +8,7 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|
+| openai | `gpt-6.2-astra` | 1 | 1 of 1 | 33 of 33 (100.0%) | 410 s | 0 | 0 | 2026-12-02 |
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 1 of 3 | 93 of 99 (93.9%) | 134 s | 1 | 0 | 2026-12-02 |
 | zai | `glm-5.4` | 1 | 0 of 1 | 32 of 33 (97.0%) | 269 s | 0 | 0 | 2026-12-02 |
 
@@ -24,6 +25,10 @@ Ordered by share of fully green runs, then checks passed, then speed.
 | northwind_contoso | claim: 3 percent rebate | 1 of 3 runs |
 | northwind_contoso | claim: payment terms net 30 | 1 of 3 runs |
 | northwind_contoso | claim: renews every January | 1 of 3 runs |
+
+### openai `gpt-6.2-astra`
+
+No check failed in any run.
 
 ### zai `glm-5.4`
 
