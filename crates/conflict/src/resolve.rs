@@ -66,7 +66,7 @@ pub(crate) async fn resolve(
         return Err(ConflictError::NotInConflict(w));
     }
 
-    let mut tx = graph.tx(ctx, branch).await?;
+    let mut tx = graph.tx_at(ctx, branch, view.commit()).await?;
     let mut updated = record.clone();
     updated.value.status = if winner.is_some() {
         ConflictStatus::Resolved

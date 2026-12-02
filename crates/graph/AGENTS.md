@@ -27,3 +27,7 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0008-graph.md`.
 - `system_store` is the only raw store handle and requires `Actor::System`.
 - Person nodes carry no scopes (tenant-visible); personal data lives in the person's
   PersonProfile/PersonPrivate scope nodes.
+- `tx_at` pins a write to an expected head (`HeadMoved` on commit if it moved). `tx_on_behalf`
+  (system ctx only) authorizes as system but records the given actor in `CommitMeta`; the
+  main-branch rules (agents/skills, ontology) are evaluated against that actor. Callers must
+  have verified the actor is entitled to the write.

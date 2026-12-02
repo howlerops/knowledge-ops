@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use ko_graph::{Graph, LABEL_CONFIDENTIAL};
+use ko_graph::{Graph, LABEL_CONFIDENTIAL, Tx};
 use ko_kernel::{
     ABOUT, Actor, BranchName, Cause, DERIVED_FROM, Interview, InterviewId, InterviewMode,
     InterviewStatus, Label, LabelSet, Node, NodeId, PersonId, Question, QuestionId, QuestionStatus,
@@ -137,18 +137,19 @@ impl Sessions {
         ctx.with_actor(Actor::System)
     }
 
-    /// The ctx to write with: the caller, unless the caller is not cleared for `labels`, in
-    /// which case identity has already been checked and the system writes on their behalf.
-    async fn writer(
-        &self,
-        ctx: &TenantCtx,
-        labels: &LabelSet,
-    ) -> Result<TenantCtx, InterviewError> {
+    /// A write tx on main: as the caller when they are cleared for `labels`; otherwise (the
+    /// caller's identity has already been checked) as the system on their behalf, so the
+    /// ledger still records the person.
+    async fn tx_for(&self, ctx: &TenantCtx, labels: &LabelSet) -> Result<Tx, InterviewError> {
+        let main = BranchName::main();
         let principal = self.graph.principal(ctx, &Ref::main()).await?;
         if self.graph.authorizer().cleared_for(&principal, labels) {
-            Ok(ctx.clone())
+            Ok(self.graph.tx(ctx, &main).await?)
         } else {
-            Ok(Self::system(ctx))
+            Ok(self
+                .graph
+                .tx_on_behalf(&Self::system(ctx), &main, ctx.actor().clone())
+                .await?)
         }
     }
 
@@ -344,8 +345,10 @@ impl Sessions {
         } else {
             trust.changed_or_rejected = trust.changed_or_rejected.saturating_add(1);
         }
-        let sys = Self::system(ctx);
-        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+        let mut tx = self
+            .graph
+            .tx_on_behalf(&Self::system(ctx), &BranchName::main(), ctx.actor().clone())
+            .await?;
         tx.put_node(node)?;
         tx.put_node(Self::trust_node(&interview.topic, trust)?)?;
         tx.commit_at(
@@ -399,8 +402,7 @@ impl Sessions {
         }
         node.props
             .insert("status".to_owned(), to_json(&InterviewStatus::Declined)?);
-        let writer = self.writer(ctx, &node.labels).await?;
-        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        let mut tx = self.tx_for(ctx, &node.labels).await?;
         tx.put_node(node)?;
         tx.commit_at(
             Cause::Interview(interview),
@@ -507,8 +509,7 @@ impl Sessions {
             &mut node,
             json!({ "speaker": "interviewer", "text": out.message }),
         );
-        let writer = self.writer(ctx, &node.labels).await?;
-        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        let mut tx = self.tx_for(ctx, &node.labels).await?;
         tx.put_node(node)?;
         tx.commit_at(
             Cause::Interview(interview),
@@ -521,7 +522,10 @@ impl Sessions {
         // Proposed questions are now being asked.
         let sys = Self::system(ctx);
         let view = self.graph.view(&sys, &Ref::main()).await?;
-        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+        let mut tx = self
+            .graph
+            .tx_on_behalf(&sys, &BranchName::main(), ctx.actor().clone())
+            .await?;
         for (_, q) in view.out(interview.into(), Some(ABOUT)).await? {
             if q.ty.as_str() != "Question" {
                 continue;
@@ -590,8 +594,7 @@ impl Sessions {
             &mut node,
             json!({ "speaker": "interviewee", "source": source_id.to_string() }),
         );
-        let writer = self.writer(ctx, &labels).await?;
-        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        let mut tx = self.tx_for(ctx, &labels).await?;
         tx.add_source(record)?;
         tx.link(DERIVED_FROM, source_id.into(), interview.into());
         tx.put_node(node)?;
@@ -610,8 +613,7 @@ impl Sessions {
             &mut node,
             json!({ "speaker": "interviewer", "text": out.message }),
         );
-        let writer = self.writer(ctx, &node.labels).await?;
-        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        let mut tx = self.tx_for(ctx, &node.labels).await?;
         tx.put_node(node)?;
         tx.commit_at(
             Cause::Interview(interview),
@@ -649,8 +651,7 @@ impl Sessions {
         }
         let mut node = node;
         node.labels.insert(label);
-        let writer = self.writer(ctx, &node.labels).await?;
-        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        let mut tx = self.tx_for(ctx, &node.labels).await?;
         tx.put_node(node)?;
         tx.commit_at(Cause::Human, "mark reply confidential", vec![source], now)
             .await?;
@@ -677,8 +678,7 @@ impl Sessions {
         let sources: Vec<SourceId> = transcript_of(&node).iter().filter_map(source_of).collect();
         node.props
             .insert("status".to_owned(), to_json(&InterviewStatus::Completed)?);
-        let writer = self.writer(ctx, &node.labels).await?;
-        let mut tx = self.graph.tx(&writer, &BranchName::main()).await?;
+        let mut tx = self.tx_for(ctx, &node.labels).await?;
         tx.put_node(node)?;
         let commit = tx
             .commit_at(

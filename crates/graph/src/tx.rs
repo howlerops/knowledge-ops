@@ -39,6 +39,8 @@ pub struct Tx {
     ontology_put: bool,
     deleted: Vec<NodeId>,
     deferred: Vec<Deferred>,
+    /// Set by `tx_on_behalf`: the actor recorded in the commit (authorization ran as system).
+    on_behalf: Option<Actor>,
 }
 
 impl Tx {
@@ -51,6 +53,16 @@ impl Tx {
             .store
             .resolve(&ctx, &Ref::Branch(branch.clone()))
             .await?;
+        Self::start_at(graph, ctx, branch, head, None).await
+    }
+
+    pub(crate) async fn start_at(
+        graph: Graph,
+        ctx: TenantCtx,
+        branch: BranchName,
+        head: CommitId,
+        on_behalf: Option<Actor>,
+    ) -> Result<Self, GraphError> {
         let at = Ref::Commit(head.clone());
         let principal = graph.principal(&ctx, &at).await?;
         let scopes = load_scopes(&*graph.store, &ctx, &at).await?;
@@ -74,6 +86,7 @@ impl Tx {
             ontology_put: false,
             deleted: Vec::new(),
             deferred: Vec::new(),
+            on_behalf,
         })
     }
 
@@ -236,7 +249,8 @@ impl Tx {
         }
         let head_ref = Ref::Commit(self.head.clone());
         let is_main = self.branch.is_main();
-        if is_main && matches!(self.ctx.actor(), Actor::Agent { .. } | Actor::Skill(_)) {
+        let actor = self.on_behalf.as_ref().unwrap_or(self.ctx.actor()).clone();
+        if is_main && matches!(actor, Actor::Agent { .. } | Actor::Skill(_)) {
             return Err(GraphError::BranchRequired(
                 "agents and skills must write to a branch and have it merged".to_owned(),
             ));
@@ -257,7 +271,11 @@ impl Tx {
                 node,
             )?;
         }
-        if is_main && ontology && !self.principal.system {
+        let privileged = match &self.on_behalf {
+            Some(a) => matches!(a, Actor::System | Actor::Connector { .. }),
+            None => self.principal.system,
+        };
+        if is_main && ontology && !privileged {
             return Err(GraphError::BranchRequired(
                 "ontology changes must be made on a branch".to_owned(),
             ));
@@ -277,7 +295,7 @@ impl Tx {
             }
         }
         let meta = CommitMeta {
-            actor: self.ctx.actor().clone(),
+            actor,
             cause,
             message: message.to_owned(),
             derived_from,

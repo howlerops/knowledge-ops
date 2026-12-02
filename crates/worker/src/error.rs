@@ -1,0 +1,42 @@
+//! Errors of the runtime and worker.
+
+use ko_answer::AnswerError;
+use ko_belief::BeliefError;
+use ko_conflict::ConflictError;
+use ko_control::ControlError;
+use ko_graph::GraphError;
+use ko_interview::{IngestError, InterviewError};
+use ko_kernel::TenantId;
+use ko_models::ModelError;
+use ko_ontology::OntologyError;
+use ko_policy::PolicyError;
+use ko_store::StoreError;
+
+/// Everything that can go wrong when composing or running the engines.
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error(transparent)]
+    Control(#[from] ControlError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+    #[error(transparent)]
+    Model(#[from] ModelError),
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Ontology(#[from] OntologyError),
+    #[error(transparent)]
+    Belief(#[from] BeliefError),
+    #[error(transparent)]
+    Conflict(#[from] ConflictError),
+    #[error(transparent)]
+    Interview(#[from] InterviewError),
+    #[error(transparent)]
+    Ingest(#[from] IngestError),
+    #[error(transparent)]
+    Answer(#[from] AnswerError),
+    #[error("unknown tenant: {0}")]
+    UnknownTenant(TenantId),
+}

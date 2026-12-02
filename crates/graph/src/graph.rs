@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use ko_kernel::{
-    Actor, BranchName, Cause, CommitMeta, Edge, HAS_ROLE, KernelType, Label, LabelSet, MEMBER_OF,
-    NodeId, Person, PersonId, REPORTS_TO, Record, Role, RoleId, Scope, ScopeId, ScopeKind, TeamId,
-    TenantCtx,
+    Actor, BranchName, Cause, CommitId, CommitMeta, Edge, HAS_ROLE, KernelType, Label, LabelSet,
+    MEMBER_OF, NodeId, Person, PersonId, REPORTS_TO, Record, Role, RoleId, Scope, ScopeId,
+    ScopeKind, TeamId, TenantCtx,
 };
 use ko_policy::{Action, Authorizer, Principal, Resource};
 use ko_store::{
@@ -299,6 +299,51 @@ impl Graph {
     /// Starts a governed write on `branch`.
     pub async fn tx(&self, ctx: &TenantCtx, branch: &BranchName) -> Result<Tx, GraphError> {
         Tx::start(self.clone(), ctx.clone(), branch.clone()).await
+    }
+
+    /// A governed write pinned to a known commit: `commit` fails with `Store(HeadMoved)`
+    /// unless the branch head still equals `expected_head`.
+    pub async fn tx_at(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        expected_head: &CommitId,
+    ) -> Result<Tx, GraphError> {
+        Tx::start_at(
+            self.clone(),
+            ctx.clone(),
+            branch.clone(),
+            expected_head.clone(),
+            None,
+        )
+        .await
+    }
+
+    /// A write performed by the system on behalf of `actor`, after the caller has verified
+    /// that `actor` is entitled to it. Authorization is evaluated as the system; the commit's
+    /// `CommitMeta.actor` is `actor`. `system_ctx` must be a system ctx (`NotSystem` otherwise).
+    /// Main-branch governance (agents/skills, ontology) is evaluated against `actor`.
+    pub async fn tx_on_behalf(
+        &self,
+        system_ctx: &TenantCtx,
+        branch: &BranchName,
+        actor: Actor,
+    ) -> Result<Tx, GraphError> {
+        if !matches!(system_ctx.actor(), Actor::System) {
+            return Err(GraphError::NotSystem);
+        }
+        let head = self
+            .store
+            .resolve(system_ctx, &Ref::Branch(branch.clone()))
+            .await?;
+        Tx::start_at(
+            self.clone(),
+            system_ctx.clone(),
+            branch.clone(),
+            head,
+            Some(actor),
+        )
+        .await
     }
 
     pub async fn create_branch(

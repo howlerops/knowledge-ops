@@ -1,0 +1,130 @@
+//! The job queue contract and an in-memory FIFO implementation.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use ko_kernel::{Cause, CommitId, SourceId, TenantId};
+use serde::{Deserialize, Serialize};
+
+/// Failures after which a job is dead-lettered.
+pub const MAX_ATTEMPTS: u32 = 3;
+
+/// A unit of background work. Handlers are idempotent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Job {
+    Ingest {
+        tenant: TenantId,
+        sources: Vec<SourceId>,
+        cause: Cause,
+    },
+    Settle {
+        tenant: TenantId,
+        commit: CommitId,
+    },
+    FindGaps {
+        tenant: TenantId,
+    },
+}
+
+impl Job {
+    pub fn tenant(&self) -> TenantId {
+        match self {
+            Job::Ingest { tenant, .. } | Job::Settle { tenant, .. } | Job::FindGaps { tenant } => {
+                *tenant
+            }
+        }
+    }
+}
+
+/// A job with its queue id and the number of failures so far.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedJob {
+    pub id: u64,
+    pub job: Job,
+    pub attempts: u32,
+}
+
+#[async_trait]
+pub trait JobQueue: Send + Sync {
+    async fn enqueue(&self, job: Job) -> u64;
+    /// Leases the oldest queued job.
+    async fn next(&self) -> Option<QueuedJob>;
+    async fn done(&self, id: u64);
+    /// Requeues at the back, or dead-letters after the third failure.
+    async fn failed(&self, id: u64, error: String);
+    async fn dead(&self) -> Vec<(QueuedJob, String)>;
+    /// Jobs waiting to be leased (leased jobs are not counted).
+    async fn pending(&self) -> usize;
+}
+
+#[derive(Debug, Default)]
+struct State {
+    last_id: u64,
+    queued: VecDeque<QueuedJob>,
+    leased: BTreeMap<u64, QueuedJob>,
+    dead: Vec<(QueuedJob, String)>,
+}
+
+/// In-memory FIFO queue; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryQueue {
+    state: Arc<Mutex<State>>,
+}
+
+impl MemoryQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[async_trait]
+impl JobQueue for MemoryQueue {
+    async fn enqueue(&self, job: Job) -> u64 {
+        let mut st = lock(&self.state);
+        st.last_id += 1;
+        let id = st.last_id;
+        st.queued.push_back(QueuedJob {
+            id,
+            job,
+            attempts: 0,
+        });
+        id
+    }
+
+    async fn next(&self) -> Option<QueuedJob> {
+        let mut st = lock(&self.state);
+        let job = st.queued.pop_front()?;
+        st.leased.insert(job.id, job.clone());
+        Some(job)
+    }
+
+    async fn done(&self, id: u64) {
+        lock(&self.state).leased.remove(&id);
+    }
+
+    async fn failed(&self, id: u64, error: String) {
+        let mut st = lock(&self.state);
+        let Some(mut job) = st.leased.remove(&id) else {
+            return;
+        };
+        job.attempts += 1;
+        if job.attempts >= MAX_ATTEMPTS {
+            st.dead.push((job, error));
+        } else {
+            st.queued.push_back(job);
+        }
+    }
+
+    async fn dead(&self) -> Vec<(QueuedJob, String)> {
+        lock(&self.state).dead.clone()
+    }
+
+    async fn pending(&self) -> usize {
+        lock(&self.state).queued.len()
+    }
+}

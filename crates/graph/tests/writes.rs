@@ -440,3 +440,102 @@ async fn empty_tx_is_rejected_and_actor_recorded() {
     assert_eq!(c.meta.at, ts());
     let _ = Ref::main();
 }
+
+#[tokio::test]
+async fn tx_at_detects_moved_head() {
+    let e = env().await;
+    let main = BranchName::main();
+    let pinned = e
+        .graph
+        .view(&e.admin_ctx(), &main_ref())
+        .await
+        .unwrap()
+        .commit()
+        .clone();
+    e.put_doc(&e.admin_ctx(), &main, "moves head", &[], &[])
+        .await;
+    let mut tx = e.graph.tx_at(&e.admin_ctx(), &main, &pinned).await.unwrap();
+    tx.put_node(doc("late", &[], &[])).unwrap();
+    let err = tx.commit(Cause::Human, "m", vec![]).await.unwrap_err();
+    assert!(matches!(
+        err,
+        GraphError::Store(StoreError::HeadMoved { .. })
+    ));
+    // Pinned to the current head it succeeds.
+    let head = e
+        .graph
+        .view(&e.admin_ctx(), &main_ref())
+        .await
+        .unwrap()
+        .commit()
+        .clone();
+    let mut tx = e.graph.tx_at(&e.admin_ctx(), &main, &head).await.unwrap();
+    tx.put_node(doc("ok", &[], &[])).unwrap();
+    tx.commit(Cause::Human, "m", vec![]).await.unwrap();
+}
+
+#[tokio::test]
+async fn tx_on_behalf_records_actor_and_requires_system() {
+    let e = env().await;
+    let main = BranchName::main();
+    let nobody = e.add("Nobody", Some(e.admin), &[ROLE_MEMBER]).await;
+    let who = Actor::Person(nobody);
+    // Not a system ctx.
+    let err = e
+        .graph
+        .tx_on_behalf(&e.admin_ctx(), &main, who.clone())
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(err, GraphError::NotSystem));
+    // A confidential write the member could not make themselves is attributed to them.
+    let mut tx = e
+        .graph
+        .tx_on_behalf(&e.system_ctx(), &main, who.clone())
+        .await
+        .unwrap();
+    tx.put_node(doc("secret", &["confidential"], &[])).unwrap();
+    let c = tx.commit(Cause::Human, "m", vec![]).await.unwrap();
+    assert_eq!(c.meta.actor, who);
+}
+
+#[tokio::test]
+async fn tx_on_behalf_still_blocks_agents_on_main() {
+    let e = env().await;
+    let main = BranchName::main();
+    let agent = Actor::Agent {
+        agent: AgentId::new(),
+        on_behalf_of: e.admin,
+    };
+    let mut tx = e
+        .graph
+        .tx_on_behalf(&e.system_ctx(), &main, agent.clone())
+        .await
+        .unwrap();
+    tx.put_node(doc("a", &[], &[])).unwrap();
+    let err = tx.commit(Cause::Human, "m", vec![]).await.unwrap_err();
+    assert!(matches!(err, GraphError::BranchRequired(_)));
+    let skill = Actor::Skill(SkillId::new());
+    let mut tx = e
+        .graph
+        .tx_on_behalf(&e.system_ctx(), &main, skill)
+        .await
+        .unwrap();
+    tx.put_node(doc("b", &[], &[])).unwrap();
+    let err = tx.commit(Cause::Human, "m", vec![]).await.unwrap_err();
+    assert!(matches!(err, GraphError::BranchRequired(_)));
+    // On a branch an agent actor is fine.
+    let work = BranchName::new("work").unwrap();
+    e.graph
+        .create_branch(&e.admin_ctx(), &work, &main_ref())
+        .await
+        .unwrap();
+    let mut tx = e
+        .graph
+        .tx_on_behalf(&e.system_ctx(), &work, agent.clone())
+        .await
+        .unwrap();
+    tx.put_node(doc("c", &[], &[])).unwrap();
+    let c = tx.commit(Cause::Human, "m", vec![]).await.unwrap();
+    assert_eq!(c.meta.actor, agent);
+}

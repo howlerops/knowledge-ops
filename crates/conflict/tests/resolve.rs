@@ -392,3 +392,228 @@ async fn open_respects_view() {
     let ids: Vec<ConflictId> = open.iter().map(|c| c.value.id).collect();
     assert_eq!(ids, vec![c_conf, c_pub]);
 }
+
+/// Delegates to `inner`, but lets a competing commit land right after the view of a resolve
+/// has been pinned, so a write that re-reads the head would miss it.
+struct Racing {
+    inner: std::sync::Arc<dyn ko_store::Store>,
+    armed: std::sync::atomic::AtomicBool,
+    /// The competing commit lands when this node is first read (after the view is pinned,
+    /// before the write starts).
+    trigger: NodeId,
+}
+
+impl Racing {
+    /// Commits an unrelated node to main, moving the head.
+    async fn land_competing_commit(&self, ctx: &TenantCtx) -> Result<(), ko_store::StoreError> {
+        let branch = BranchName::main();
+        let head = self
+            .inner
+            .resolve(ctx, &Ref::Branch(branch.clone()))
+            .await?;
+        let mut cs = ko_store::ChangeSet::new();
+        cs.put_node(Node {
+            id: NodeId::new(),
+            ty: TypeName::new("Doc"),
+            props: Default::default(),
+            labels: LabelSet::empty(),
+            scopes: Default::default(),
+        });
+        let meta = CommitMeta {
+            actor: ctx.actor().clone(),
+            cause: Cause::Human,
+            message: "competing".into(),
+            derived_from: Vec::new(),
+            at: ts(),
+        };
+        self.inner
+            .commit(ctx, &branch, Some(&head), cs, meta)
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl ko_store::Store for Racing {
+    async fn create_graph(
+        &self,
+        ctx: &TenantCtx,
+        meta: CommitMeta,
+    ) -> Result<ko_store::Commit, ko_store::StoreError> {
+        self.inner.create_graph(ctx, meta).await
+    }
+    async fn graph_exists(&self, ctx: &TenantCtx) -> Result<bool, ko_store::StoreError> {
+        self.inner.graph_exists(ctx).await
+    }
+    async fn branches(
+        &self,
+        ctx: &TenantCtx,
+    ) -> Result<Vec<ko_store::BranchInfo>, ko_store::StoreError> {
+        self.inner.branches(ctx).await
+    }
+    async fn create_branch(
+        &self,
+        ctx: &TenantCtx,
+        name: &BranchName,
+        from: &Ref,
+    ) -> Result<ko_store::BranchInfo, ko_store::StoreError> {
+        self.inner.create_branch(ctx, name, from).await
+    }
+    async fn delete_branch(
+        &self,
+        ctx: &TenantCtx,
+        name: &BranchName,
+    ) -> Result<(), ko_store::StoreError> {
+        self.inner.delete_branch(ctx, name).await
+    }
+    async fn resolve(&self, ctx: &TenantCtx, at: &Ref) -> Result<CommitId, ko_store::StoreError> {
+        self.inner.resolve(ctx, at).await
+    }
+    async fn commit(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        expected_head: Option<&CommitId>,
+        changes: ko_store::ChangeSet,
+        meta: CommitMeta,
+    ) -> Result<ko_store::Commit, ko_store::StoreError> {
+        self.inner
+            .commit(ctx, branch, expected_head, changes, meta)
+            .await
+    }
+    async fn merge(
+        &self,
+        ctx: &TenantCtx,
+        source: &BranchName,
+        target: &BranchName,
+        resolutions: &[ko_store::MergeResolution],
+        meta: CommitMeta,
+    ) -> Result<ko_store::MergeOutcome, ko_store::StoreError> {
+        self.inner
+            .merge(ctx, source, target, resolutions, meta)
+            .await
+    }
+    async fn get_commit(
+        &self,
+        ctx: &TenantCtx,
+        id: &CommitId,
+    ) -> Result<ko_store::Commit, ko_store::StoreError> {
+        self.inner.get_commit(ctx, id).await
+    }
+    async fn log(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        limit: usize,
+    ) -> Result<Vec<ko_store::Commit>, ko_store::StoreError> {
+        self.inner.log(ctx, at, limit).await
+    }
+    async fn commit_at(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<CommitId>, ko_store::StoreError> {
+        self.inner.commit_at(ctx, branch, at).await
+    }
+    async fn diff(
+        &self,
+        ctx: &TenantCtx,
+        from: &Ref,
+        to: &Ref,
+    ) -> Result<ko_store::Diff, ko_store::StoreError> {
+        self.inner.diff(ctx, from, to).await
+    }
+    async fn get_node(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+    ) -> Result<Option<Node>, ko_store::StoreError> {
+        if id == self.trigger && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.land_competing_commit(ctx).await?;
+        }
+        self.inner.get_node(ctx, at, id).await
+    }
+    async fn get_edge(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        id: EdgeId,
+    ) -> Result<Option<Edge>, ko_store::StoreError> {
+        self.inner.get_edge(ctx, at, id).await
+    }
+    async fn nodes_by_type(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+    ) -> Result<Vec<Node>, ko_store::StoreError> {
+        self.inner.nodes_by_type(ctx, at, ty).await
+    }
+    async fn edges_from(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        node: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, ko_store::StoreError> {
+        self.inner.edges_from(ctx, at, node, ty).await
+    }
+    async fn edges_to(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        node: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, ko_store::StoreError> {
+        self.inner.edges_to(ctx, at, node, ty).await
+    }
+    async fn search_text(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        query: &str,
+        types: Option<&[TypeName]>,
+        limit: usize,
+    ) -> Result<Vec<ko_store::SearchHit>, ko_store::StoreError> {
+        self.inner.search_text(ctx, at, query, types, limit).await
+    }
+}
+
+#[tokio::test]
+async fn resolve_detects_concurrent_commit() {
+    let Setup {
+        w,
+        owner,
+        n,
+        conflict,
+        ..
+    } = setup().await;
+    let racing = std::sync::Arc::new(Racing {
+        inner: w.store(),
+        armed: std::sync::atomic::AtomicBool::new(true),
+        trigger: conflict.into(),
+    });
+    let graph = ko_graph::Graph::new(
+        racing,
+        std::sync::Arc::new(ko_policy::Authorizer::new(
+            ko_policy::PolicySet::default_policies(),
+        )),
+    );
+    let engine = ko_conflict::ConflictEngine::new(graph, w.model.clone(), no_model());
+    let err = engine
+        .resolve(&w.ctx(owner), &main(), conflict, Some(n), "late", ts())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ConflictError::Graph(GraphError::Store(ko_store::StoreError::HeadMoved { .. }))
+    ));
+    // Nothing was resolved; a retry on the new head succeeds.
+    assert_eq!(conflict_of(&w, conflict).await.status, ConflictStatus::Open);
+    w.engine
+        .resolve(&w.ctx(owner), &main(), conflict, Some(n), "retry", ts())
+        .await
+        .unwrap();
+}
