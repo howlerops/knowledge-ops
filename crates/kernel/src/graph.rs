@@ -99,7 +99,8 @@ impl<T: KernelType> Record<T> {
     }
 
     pub fn to_node(&self) -> Result<Node, KernelError> {
-        let json = serde_json::to_value(&self.value).map_err(|e| KernelError::Decode(e.to_string()))?;
+        let json =
+            serde_json::to_value(&self.value).map_err(|e| KernelError::Decode(e.to_string()))?;
         let serde_json::Value::Object(map) = json else {
             return Err(KernelError::Decode(format!(
                 "{} did not serialise to an object",

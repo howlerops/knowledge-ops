@@ -304,6 +304,18 @@ kernel_type!(Skill);
 
 /// Names of all kernel node types (the structs implementing `KernelType`).
 pub const KERNEL_TYPES: &[&str] = &[
-    "Person", "Team", "Role", "Goal", "Source", "Document", "Interview", "Question", "Answer",
-    "Claim", "Conflict", "Scope", "Pack", "Skill",
+    "Person",
+    "Team",
+    "Role",
+    "Goal",
+    "Source",
+    "Document",
+    "Interview",
+    "Question",
+    "Answer",
+    "Claim",
+    "Conflict",
+    "Scope",
+    "Pack",
+    "Skill",
 ];

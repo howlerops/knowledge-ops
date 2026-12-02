@@ -287,7 +287,7 @@ pub enum KernelError {
    `[0.001, 0.999]`; `from_probability(0.0)` and `(1.0)` clamp to `-MAX_ABS` and `MAX_ABS`.
 8. `TenantCtx::principal_person` behaves as documented for every `Actor` variant.
 9. Typed id to `NodeId` and back preserves the UUID. Ids serialise as plain UUID strings.
-10. `KERNEL_TYPES` has 15 entries, each equal to the `TYPE` const of the matching struct;
+10. `KERNEL_TYPES` has 14 entries, each equal to the `TYPE` const of the matching struct;
     `KERNEL_EDGES` has 13 entries with no duplicates.
 
 ## Acceptance tests
@@ -296,7 +296,7 @@ In `crates/kernel/tests/` (integration tests against the public API):
 
 - `label_validation` (rule 1), `labelset_ops_and_key` (API on `LabelSet`)
 - `branch_name_validation` (rule 2)
-- `record_roundtrip_all_types`: builds one populated value of each of the 15 kernel types,
+- `record_roundtrip_all_types`: builds one populated value of each of the 14 kernel types,
   round-trips through `Node` (rules 3, 4, 5)
 - `record_type_mismatch` (rule 4)
 - `deterministic_json` (rule 6)
