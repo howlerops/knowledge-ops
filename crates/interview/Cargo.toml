@@ -16,6 +16,9 @@ ko-policy = { workspace = true }
 ko-models = { workspace = true }
 ko-graph = { workspace = true }
 ko-ontology = { workspace = true }
+ko-belief = { workspace = true }
+ko-conflict = { workspace = true }
+ko-packs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
