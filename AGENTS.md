@@ -54,7 +54,8 @@ Crates may depend only on crates in a lower layer (enforced by `scripts/check_de
     belief, conflict, packs
     interview, answer
     skills, connectors
-    api, worker
+    worker
+    api
 
 Closed crates (`control`, `connectors`, `skills`) must not be dependencies of open crates.
 

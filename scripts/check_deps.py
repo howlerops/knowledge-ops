@@ -13,7 +13,8 @@ LAYERS = [
     {"belief", "conflict", "packs"},
     {"interview", "answer"},
     {"skills", "connectors"},
-    {"api", "worker"},
+    {"worker"},
+    {"api"},
 ]
 CLOSED = {"control", "connectors", "skills"}
 level = {c: i for i, layer in enumerate(LAYERS) for c in layer}
