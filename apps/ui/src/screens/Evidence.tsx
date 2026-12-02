@@ -1,0 +1,155 @@
+import { createMotion, effect, keymap, Scroll, Text, View, windowSize } from "nsh";
+import type { ViewRef } from "nsh";
+import { Button as BaseButton, Sheet } from "nsh/base";
+import { go } from "../state/router";
+import { openConflicts } from "../state/shell";
+import { activeThread, closeEvidence, evidence, highlight } from "../state/thread";
+import type { Turn } from "../state/thread";
+import type { Citation } from "../api";
+import { FOCUS, IconButton } from "../ui/Button";
+import { Meter } from "../ui/Parts";
+import { LAYOUT, MOTION } from "../ui/tokens";
+
+// The chip that opened the panel gets the keyboard focus back when it closes.
+const chips = new Map<string, ViewRef>();
+let opener: string | null = null;
+
+export const chipKey = (turn: number, index: number) => `${turn}:${index}`;
+export function registerChip(turn: number, index: number, ref: ViewRef): void {
+  chips.set(chipKey(turn, index), ref);
+}
+export function rememberOpener(turn: number, index: number | null): void {
+  opener = index === null ? null : chipKey(turn, index);
+}
+
+/** Closes the panel and returns the keyboard focus to the chip that opened it. */
+export function closePanel(): void {
+  closeEvidence();
+  const ref = opener ? chips.get(opener) : undefined;
+  if (ref) setTimeout(() => ref.focus(), 0);
+}
+
+export const kindOf = (c: Citation) => (c.kind === "perception" ? "view" : "fact");
+
+const turnOf = (): Turn | null => {
+  const e = evidence();
+  return activeThread()?.turns.find((t) => t.id === e?.turn) ?? null;
+};
+
+/** The conflict a citation's claim is part of, if one is open. */
+const conflictOf = (c: Citation) => openConflicts().find((k) => k.claims.some((x) => x.id === c.claim)) ?? null;
+
+function Block(props: { citation: Citation }) {
+  const c = () => props.citation;
+  let ref: ViewRef | undefined;
+  const active = () => evidence()?.index === c().index;
+  // Open the panel scrolled to this citation.
+  effect(() => {
+    if (active()) setTimeout(() => ref?.reveal({ vertical: "start", animated: false }), 0);
+  });
+  return (
+    <View
+      ref={ref}
+      class={`gap-3 border-l-2 py-4 pl-4 pr-4 ${active() ? "border-accent bg-accent-soft/50" : "border-transparent"} ${
+        highlight()?.index === c().index && highlight()?.turn === evidence()?.turn ? "bg-surface-2" : ""
+      }`}
+    >
+      <View class="flex-row items-center gap-2">
+        <View class="h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5">
+          <Text class="text-meta font-medium text-accent" style={{ fontVariant: ["tabular-nums"] }}>
+            {String(c().index)}
+          </Text>
+        </View>
+        <View class="h-5 justify-center rounded-full bg-surface-2 px-2">
+          <Text class="text-meta text-text-2">{kindOf(c())}</Text>
+        </View>
+      </View>
+      <Text class="text-ui text-text">{c().statement}</Text>
+      <Meter value={c().probability} />
+      <Text class="text-meta text-text-2">
+        {`${c().sources.length} underlying ${c().sources.length === 1 ? "source" : "sources"}`}
+      </Text>
+      <If when={conflictOf(c())}>
+        {(k) => (
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Text class="text-meta text-warn">Part of an open disagreement</Text>
+            <BaseButton
+              onPress={() => {
+                closePanel();
+                go({ screen: "conflicts", branch: null });
+              }}
+              accessibilityLabel={`See the disagreement: ${k().summary}`}
+              class={`rounded-control px-1 ${FOCUS}`}
+            >
+              <Text class="text-meta font-medium text-accent">See it</Text>
+            </BaseButton>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function PanelBody(props: { sheet: boolean }) {
+  const turn = turnOf;
+  const m = createMotion({ initial: { opacity: 0, translateX: 24 } });
+  if (!props.sheet) m.play({ duration: MOTION.panel, keyframes: { opacity: [0, 1], translateX: [24, 0] } });
+  if (!props.sheet) keymap.bind("escape", closePanel, { scope: "app" });
+  const citations = () => turn()?.answer?.citations ?? [];
+  return (
+    <View
+      class={`h-full border-border bg-surface ${props.sheet ? "" : "border-l"}`}
+      style={[{ width: props.sheet ? Math.min(LAYOUT.evidence, windowSize().width) : LAYOUT.evidence }, props.sheet ? {} : m.style]}
+      role="region"
+      accessibilityLabel="Evidence"
+    >
+      <View class="h-14 flex-row items-center gap-2 border-b border-border pl-4 pr-2">
+        <Text class="text-ui font-semibold text-text" role="header">
+          Evidence
+        </Text>
+        <View class="h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5">
+          <Text class="text-meta text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
+            {String(citations().length)}
+          </Text>
+        </View>
+        <View class="flex-1" />
+        <IconButton icon="close" label="Close evidence" onPress={closePanel} />
+      </View>
+      <Scroll class="flex-1">
+        <View class="py-2">
+          <Each of={citations()} key={(c) => c.index}>
+            {(c) => (
+              <View class="border-b border-border">
+                <Block citation={c()} />
+              </View>
+            )}
+          </Each>
+        </View>
+      </Scroll>
+    </View>
+  );
+}
+
+/** The evidence panel: docked at the right of a wide window, a full-height sheet below 1100. */
+export function EvidencePanel() {
+  const open = () => evidence() !== null && turnOf() !== null;
+  const wide = () => windowSize().width >= LAYOUT.sheetBelow;
+  return (
+    <>
+      <If when={open() && wide()}>
+        <PanelBody sheet={false} />
+      </If>
+      <Sheet
+        open={open() && !wide()}
+        side="right"
+        onOpenChange={(e) => {
+          if (!e.open) closePanel();
+        }}
+        popupClass="h-full"
+        backdropClass="bg-text/40"
+      >
+        <PanelBody sheet />
+      </Sheet>
+    </>
+  );
+}

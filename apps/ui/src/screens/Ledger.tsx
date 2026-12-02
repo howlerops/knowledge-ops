@@ -1,40 +1,128 @@
-import { List, resource, Text, View } from "nsh";
-import { api, describeError } from "../api";
+import { effect, List, resource, Text, View } from "nsh";
+import { Tooltip } from "nsh/base";
+import { ApiError, api, describeError } from "../api";
+import type { LedgerCommit } from "../api";
+import type { IconName } from "../ui/Icon";
+import { Chip, Column, Empty, Skeleton } from "../ui/Parts";
+import { PageHeader } from "../ui/Page";
 import { Button } from "../ui/Button";
-import { ErrorLine, Heading, Muted } from "../ui/Text";
+import { ErrorLine } from "../ui/Text";
+import { LAYOUT } from "../ui/tokens";
+import { markRestricted } from "../state/shell";
 
-/** "system", or the single key and value of { person: id } style objects. */
-export function who(v: unknown): string {
-  if (typeof v === "string") return v;
+/** The kind and the name inside a ledger actor or cause: "system", or { person: id }. */
+export function kindAndName(v: unknown): { kind: string; name: string } {
+  if (typeof v === "string") return { kind: v, name: v };
   if (v && typeof v === "object") {
     const entries = Object.entries(v as Record<string, unknown>);
     if (entries.length > 0) {
       const [k, val] = entries[0];
-      return typeof val === "string" ? `${k} ${val}` : k;
+      return { kind: k, name: typeof val === "string" ? val : k };
     }
   }
-  return "unknown";
+  return { kind: "unknown", name: "unknown" };
+}
+
+const ACTOR_ICON: Record<string, IconName> = {
+  person: "person",
+  agent: "bot",
+  connector: "plug",
+  skill: "spark",
+  system: "gear",
+};
+
+export function actorLabel(v: unknown): string {
+  const { kind, name } = kindAndName(v);
+  return kind === "system" ? "System" : name;
+}
+
+export function causeLabel(v: unknown): string {
+  const { kind, name } = kindAndName(v);
+  if (typeof v === "string") return v === "human" ? "Human" : v;
+  return `${kind.charAt(0).toUpperCase()}${kind.slice(1)} ${name}`;
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago"; older than a month shows the date. */
+export function relative(at: string, now: number = Date.now()): string {
+  const t = Date.parse(at);
+  if (Number.isNaN(t)) return at;
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 30 * 86400) return `${Math.round(s / 86400)} d ago`;
+  return at.slice(0, 10);
+}
+
+const absolute = (at: string) => at.replace("T", " ").replace(/\.\d+Z$|Z$/, " UTC");
+
+function Row(props: { commit: LedgerCommit }) {
+  const c = () => props.commit;
+  const icon = (): IconName => ACTOR_ICON[kindAndName(c().actor).kind] ?? "gear";
+  return (
+    <View class="items-center px-4">
+      <View class="w-full gap-2 border-b border-border py-3" style={{ maxWidth: LAYOUT.column }}>
+        <Text class="text-ui text-text">{c().message}</Text>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Chip label={actorLabel(c().actor)} icon={icon()} />
+          <Chip label={causeLabel(c().cause)} />
+          <View
+            focusable
+            accessibilityLabel={absolute(c().at)}
+            tooltip={
+              <Tooltip placement="top" class="rounded-control bg-text px-2 py-1">
+                <Text class="text-meta text-bg">{absolute(c().at)}</Text>
+              </Tooltip>
+            }
+          >
+            <Text class="text-meta text-text-2">{relative(c().at)}</Text>
+          </View>
+          <View class="flex-1" />
+          <Text class="font-mono text-meta text-text-2">{c().id.slice(0, 8)}</Text>
+        </View>
+      </View>
+    </View>
+  );
 }
 
 export function Ledger() {
   const commits = resource(() => api.ledger(200));
+  const forbidden = () => {
+    const e = commits.error();
+    return e instanceof ApiError && e.status === 403;
+  };
+  // The first 403 puts a lock on the sidebar row.
+  effect(() => {
+    if (forbidden()) markRestricted("ledger");
+  });
+  const rows = () => commits() ?? [];
   return (
-    <View class="flex-1 gap-3 p-4">
-      <Heading>Ledger</Heading>
-      <Muted>The newest commits first. Time, who acted, why, and what changed.</Muted>
-      <View class="flex-row">
-        <Button label="Refresh" variant="secondary" onPress={() => void commits.refetch()} />
-      </View>
-      <ErrorLine message={commits.error() ? describeError(commits.error()) : null} />
-      <List each={commits() ?? []} keyExtractor={(c) => c.id} estimatedItemSize={48} class="flex-1">
-        {(c) => (
-          <View class="border-b border-border py-2">
-            <Text class="text-foreground">{c().message}</Text>
-            <Text class="text-xs text-muted-foreground">
-              {`${c().at} · actor ${who(c().actor)} · cause ${who(c().cause)}`}
+    <View class="flex-1">
+      <Column class="gap-6 pb-4 pt-8">
+        <PageHeader
+          title="Ledger"
+          description="Every change to what the company knows: when, who or what acted, and why."
+          actions={<Button label="Refresh" variant="secondary" icon="retry" small onPress={() => void commits.refetch()} />}
+        />
+        <If when={commits.state() === "pending" || commits.state() === "unresolved"}>
+          <Skeleton rows={4} />
+        </If>
+        <If when={forbidden()}>
+          <Empty icon="lock" title="The ledger is for leads and owners">
+            <Text class="text-center text-ui text-text-2">
+              Only people who can merge changes can read it. Ask a lead if you need to see how something came to be recorded.
             </Text>
-          </View>
-        )}
+          </Empty>
+        </If>
+        <ErrorLine message={commits.error() ? describeError(commits.error()) : null} />
+        <If when={commits.state() === "ready" && rows().length === 0}>
+          <Empty icon="book" title="Nothing recorded yet">
+            <Text class="text-center text-ui text-text-2">Changes appear here as soon as the first one is made.</Text>
+          </Empty>
+        </If>
+      </Column>
+      <List each={rows()} keyExtractor={(c) => c.id} estimatedItemSize={76} class="flex-1">
+        {(c) => <Row commit={c()} />}
       </List>
     </View>
   );

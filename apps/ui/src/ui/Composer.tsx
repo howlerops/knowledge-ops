@@ -1,7 +1,8 @@
-import { signal, Text, View } from "nsh";
+import { effect, signal, View } from "nsh";
 import type { InputRef } from "nsh";
 import { Button as BaseButton, Input, Toggle } from "nsh/base";
 import { composition } from "../state/composing";
+import { focusRequest } from "../state/shell";
 import { FOCUS } from "./Button";
 import { Icon } from "./Icon";
 import { LAYOUT } from "./tokens";
@@ -26,21 +27,44 @@ export function Composer(props: {
   /** Interviews: a lock toggle at the left that marks the reply confidential. */
   lock?: { on: boolean; onToggle: (on: boolean) => void };
   disabled?: boolean;
-  ref?: (input: InputRef) => void;
+  /** Take the keyboard focus when the composer appears. */
+  autoFocus?: boolean;
 }) {
+  let input: InputRef | undefined;
   const ime = composition();
   const send = ime.guard(() => props.onSend());
   const height = signal(LINE);
+  let first = true;
+  effect(() => {
+    focusRequest();
+    if (first) {
+      first = false;
+      if (!props.autoFocus) return;
+    }
+    setTimeout(() => input?.focus(), 0);
+  });
   const canSend = () => props.value.trim() !== "" && !props.disabled;
   return (
     <View
-      class={`w-full gap-2 rounded-composer border bg-surface p-3 shadow-float dark:shadow-float-dark ${
+      class={`w-full flex-row items-end gap-2 rounded-composer border bg-surface p-2 shadow-float dark:shadow-float-dark ${
         props.lock?.on ? "border-warn" : "border-border focus-within:border-accent"
       }`}
       style={{ maxWidth: LAYOUT.column }}
     >
+      <If when={props.lock}>
+        {(lock) => (
+          <Toggle
+            pressed={lock().on}
+            onChange={({ pressed }) => lock().onToggle(pressed)}
+            accessibilityLabel="Confidential"
+            class={`h-8 w-8 items-center justify-center rounded-full transition-colors duration-120 aria-pressed:bg-warn-soft hover:bg-surface-2 ${FOCUS}`}
+          >
+            <Icon name="lock" tone={lock().on ? "warn" : "text-2"} />
+          </Toggle>
+        )}
+      </If>
       <Input
-        ref={props.ref}
+        ref={input}
         multiline
         scrollbar={false}
         accessibilityLabel={props.accessibilityLabel}
@@ -51,48 +75,32 @@ export function Composer(props: {
         onSubmit={send}
         onCompositionChange={ime.onCompositionChange}
         onContentSizeChange={({ size }) => height.set(Math.min(LINE * MAX_LINES, Math.max(LINE, Math.ceil(size.height))))}
-        class="bg-transparent px-1 text-compose text-text placeholder:text-text-2"
-        style={{ height: height() }}
+        class="min-w-0 flex-1 bg-transparent px-2 py-1 text-compose text-text placeholder:text-text-2"
+        style={{ height: height() + 8 }}
       />
-      <View class="flex-row items-center gap-2">
-        <If when={props.lock}>
-          {(lock) => (
-            <Toggle
-              pressed={lock().on}
-              onChange={({ pressed }) => lock().onToggle(pressed)}
-              accessibilityLabel="Confidential"
-              class={`group h-8 flex-row items-center gap-2 rounded-full px-3 transition-colors duration-120 aria-pressed:bg-warn-soft hover:bg-surface-2 ${FOCUS}`}
-            >
-              <Icon name="lock" tone={lock().on ? "warn" : "text-2"} />
-              <Text class="text-meta text-text-2 group-aria-pressed:text-warn">Confidential</Text>
-            </Toggle>
-          )}
-        </If>
-        <View class="flex-1" />
-        <If
-          when={props.running}
-          else={
-            <BaseButton
-              onPress={send}
-              disabled={!canSend()}
-              accessibilityLabel="Send"
-              class={`h-8 w-8 items-center justify-center rounded-full transition-colors duration-120 ${FOCUS} ${
-                canSend() ? "bg-accent hover:opacity-90" : "bg-surface-2"
-              }`}
-            >
-              <Icon name="send" tone={canSend() ? "on-accent" : "text-2"} />
-            </BaseButton>
-          }
-        >
+      <If
+        when={props.running}
+        else={
           <BaseButton
-            onPress={() => props.onStop?.()}
-            accessibilityLabel="Stop"
-            class={`h-8 w-8 items-center justify-center rounded-full bg-accent hover:opacity-90 ${FOCUS}`}
+            onPress={send}
+            disabled={!canSend()}
+            accessibilityLabel="Send"
+            class={`h-8 w-8 items-center justify-center rounded-full transition-colors duration-120 ${FOCUS} ${
+              canSend() ? "bg-accent hover:opacity-90" : "bg-surface-2"
+            }`}
           >
-            <Icon name="stop" tone="on-accent" size={20} />
+            <Icon name="send" tone={canSend() ? "on-accent" : "text-2"} />
           </BaseButton>
-        </If>
-      </View>
+        }
+      >
+        <BaseButton
+          onPress={() => props.onStop?.()}
+          accessibilityLabel="Stop"
+          class={`h-8 w-8 items-center justify-center rounded-full bg-accent hover:opacity-90 ${FOCUS}`}
+        >
+          <Icon name="stop" tone="on-accent" size={20} />
+        </BaseButton>
+      </If>
     </View>
   );
 }

@@ -7,7 +7,7 @@ export function PageHeader(props: { title: string; description: string; actions?
   return (
     <View class="flex-row items-start gap-4">
       <View class="flex-1 gap-2">
-        <Text class="text-h1 font-semibold tracking-heading text-text" role="heading">
+        <Text class="text-h1 font-semibold tracking-heading text-text" role="header">
           {props.title}
         </Text>
         <Text class="text-ui text-text-2">{props.description}</Text>

@@ -5,6 +5,7 @@
 import { batch, computed, signal } from "nsh";
 import { api, describeError, isAborted } from "../api";
 import type { Answered, AskEvent, HistoryTurn } from "../api";
+import { focusRequest } from "./shell";
 
 export interface Step {
   id: number;
@@ -47,8 +48,6 @@ export const activeId = signal<number | null>(null);
 export const draft = signal("");
 /** Set once a first question has been sent: the composer's hint is for the first time only. */
 export const hintSeen = signal(false);
-/** Set after a `clarify` event: Ask moves the keyboard focus to the composer. */
-export const focusComposer = signal(0);
 
 /** The citation the evidence panel shows: the panel is open while this is not null. */
 export const evidence = signal<{ thread: number; turn: number; index: number | null } | null>(null);
@@ -125,7 +124,7 @@ async function stream(threadId: number, turnId: number, question: string, histor
         terminal = true;
         batch(() => {
           finish((t) => ({ ...t, status: "done", clarify: e.data.question, stepsOpen: false }));
-          focusComposer.update((n) => n + 1);
+          focusRequest.update((n) => n + 1);
         });
         return;
       case "answer":

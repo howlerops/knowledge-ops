@@ -57,3 +57,34 @@ Build: `nsh package App.tsx --target web` in `apps/ui` (output `.nsh/out/Knowled
   lines instead of using nsh's `DiffView` (which needs both versions).
 - Ledger `actor` and `cause` are free-form JSON (string or one-key object); the UI prints
   them as `key value`.
+
+## Spec 0031 (redesign): what nsh's web target can and cannot do
+
+Built with: a theme file (`"theme": "theme.json"`, shadcn `cssVars` with our own token names)
+plus `"tailwind"` sizes/radii/shadows in `nsh.json`; light/dark switch by themselves with the
+system appearance. Worked as documented: `focus-visible:ring-*`, `hover:`, `active:`,
+`transition-*`, `animate-pulse` with `animationDuration`, `createMotion` (fade and rise, slide),
+`Tooltip` via the `tooltip` prop (hover and keyboard focus), `Sheet` (side left/right), `Menu`,
+`Toggle` (`aria-pressed:`), `keymap.bind("/", ..., { when: "notEditing" })`, grid with
+`repeat(n, 1fr)`, `windowSize()` for breakpoints, `AbortController` on `fetch` (the server sees
+the stream close), inline `View`s inside `Text` (citation chips wrap with the words), multiline
+`Input` with `submitBehavior="submit"` (Enter sends, Shift+Enter newline) and
+`onContentSizeChange` for growth, `ViewRef.reveal` for scrolling to an element.
+
+Equivalents and gaps:
+- No inline `<svg>`: icons are SVG path data painted on a `Canvas` with `Path2D`, coloured by a
+  theme token (not `currentColor`). Nothing is fetched. (Importing .svg files with `tint-*` is the
+  other documented route.)
+- `Button` has no `onFocus`; the citation chip is a focusable `View role="button"` with `onPress`.
+- `View selectable` and `Text selectable` are not supported props in this build (warning at run
+  time); answer text is selectable by the browser's default.
+- No fixed sticky composer: the composer is an absolutely positioned overlay with a `bg-linear-to-t`
+  fade; the thread has a spacer at its end so the last line clears it. "Pinned to bottom" is done
+  with `reveal` on that spacer and `onScroll`; programmatic scrolls are ignored for 600 ms so they
+  do not unpin.
+- API gap: a question has only an optional `target` node id, no origin. The "From a disagreement"
+  tag is shown when the target is a claim in an open conflict. `unanswered.question` is the queued
+  question id or null, used for the "added to the questions" line.
+- API gap: nothing tells the UI a screen is forbidden before it asks. Ledger gets its lock after
+  its first 403. Ontology stays usable for reading; its proposals area says who can see them.
+- The Ontology row is not locked (types are readable by members); only Ledger is.

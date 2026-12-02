@@ -1,7 +1,7 @@
 # apps/ui: the web UI (nsh, TSX)
 
-The M1 screens (spec 0029): sign in, ask (streamed), interview, questions, conflicts,
-ontology (diff and merge), ledger. TSX on [nsh](https://github.com/longbridge/nsh), web
+The M1 screens (spec 0029) in the chat-first design of spec 0031: sign in, ask (streamed, with
+evidence panel), interviews, open questions, conflicts, ontology (diff and merge), ledger. TSX on [nsh](https://github.com/longbridge/nsh), web
 target, talking to the HTTP API of `crates/api`.
 
 ## Pinned toolchain
@@ -35,12 +35,29 @@ proxy, so the CLI and web runtime were built from source (ADR 0008 has the steps
 
 It starts a mock API (`tests/mock-api.mjs`, Node standard library only, 127.0.0.1, random
 port, also serves the built app) and runs the Playwright checks in `tests/ui.test.mjs`
-against `.nsh/out/KnowledgeOps` (override with `UI_OUT_DIR`). The Ask screenshots and
-`docs/conflicts.png` are rewritten by the tests (deviceScaleFactor 2). The tests need the
+against `.nsh/out/KnowledgeOps` (override with `UI_OUT_DIR`). The eleven screenshots in
+`docs/` are rewritten by the last test (deviceScaleFactor 2; the phone one is emulated by
+device name). The tests need the
 built app and Chromium, and are deliberately **not** part of `scripts/check.sh`: the
 toolchain is too heavy for the default check. To look at the app by hand:
 `node apps/ui/tests/mock-api.mjs "apps/ui/.nsh/out/KnowledgeOps"`, tokens `ann-token`
 (member) and `lea-token` (admin).
+
+## Design tokens and components (spec 0031)
+
+- `theme.json`: colours, light and dark, as nsh theme tokens (`bg`, `surface`, `surface-2`,
+  `border`, `text`, `text-2`, `accent`, `accent-soft`, `on-accent`, `warn`, `warn-soft`,
+  `danger`, `danger-soft`, `ok`). Classes name them: `bg-surface`, `text-text-2`. Dark follows the
+  system appearance by itself.
+- `nsh.json` `"tailwind"`: type sizes (`text-meta` 13, `text-ui` 15, `text-prose` 16/1.65,
+  `text-h2` 20, `text-h1` 28, `tracking-heading`), radii (`rounded-control` 8, `rounded-card` 12,
+  `rounded-composer` 18, `rounded-bubble` 16) and shadows (`shadow-float`, `dark:shadow-float-dark`).
+- `src/ui/tokens.ts`: widths, breakpoints, durations.
+- Components: `ui/Button` (Button, IconButton, FOCUS ring), `ui/Field`, `ui/Composer`, `ui/Icon`
+  (line icons drawn from SVG path data on a Canvas, coloured by a token), `ui/Parts` (Meter, Chip,
+  Callout, Card, Skeleton, Empty, Column), `ui/Page`, `ui/Text`; `App.tsx` holds the shell
+  (sidebar, rail, overlay, account menu); `screens/Evidence.tsx` is the evidence panel;
+  `state/thread.ts` holds Ask threads, history and the stream.
 
 ## Layout
 

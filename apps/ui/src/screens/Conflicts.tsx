@@ -1,19 +1,27 @@
-import { resource, Scroll, signal, Text, View } from "nsh";
-import { api, describeError } from "../api";
+import { signal, Text, View, windowSize } from "nsh";
+import { ApiError, api, describeError } from "../api";
+import type { Conflict, ConflictClaim } from "../api";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
-import { ErrorLine, Heading, Muted } from "../ui/Text";
+import { Icon } from "../ui/Icon";
+import { Page } from "../ui/Page";
+import { Empty, Meter, Skeleton } from "../ui/Parts";
+import { ErrorLine } from "../ui/Text";
+import { LAYOUT } from "../ui/tokens";
+import { conflictsError, conflictsStatus, openConflicts, refreshConflicts } from "../state/shell";
 
-// Per-conflict drafts and errors are data keyed by conflict id.
+// A choice is two steps: pick a statement (or "both can be true"), then confirm with a note.
+type Choice = { winner: string | null }; // a claim id, or null for "both can be true"
+
+const choice = signal<Record<string, Choice>>({});
 const notes = signal<Record<string, string>>({});
 const errors = signal<Record<string, string>>({});
 const resolving = signal<string | null>(null);
-const lastResolved = signal<string | null>(null);
+/** Cards that were resolved this session stay as one line; the server no longer lists them. */
+const resolved = signal<{ id: string; summary: string; outcome: string; commit: string }[]>([]);
 
-const percent = (p: number) => `${Math.round(p * 100)}%`;
-
-function setKey(sig: typeof notes, id: string, value: string | null) {
-  sig.update((m) => {
+function setKey<T>(sig: typeof choice | typeof notes | typeof errors, id: string, value: T | null) {
+  (sig as unknown as { update: (f: (m: Record<string, T>) => Record<string, T>) => void }).update((m) => {
     const next = { ...m };
     if (value === null) delete next[id];
     else next[id] = value;
@@ -21,79 +29,155 @@ function setKey(sig: typeof notes, id: string, value: string | null) {
   });
 }
 
-export function Conflicts() {
-  const list = resource(() => api.conflicts());
-
-  async function resolve(id: string, winner: string | null) {
-    if (resolving() !== null) return;
-    resolving.set(id);
-    setKey(errors, id, null);
-    try {
-      const done = await api.resolveConflict(id, winner, notes()[id] ?? "");
-      setKey(notes, id, null);
-      lastResolved.set(`Resolved conflict ${id} (${winner === null ? "both stand" : "winner chosen"}, commit ${done.commit}).`);
-      await list.refetch();
-    } catch (e) {
-      setKey(errors, id, describeError(e));
-    } finally {
-      resolving.set(null);
-    }
+async function resolve(c: Conflict, picked: Choice) {
+  if (resolving() !== null) return;
+  resolving.set(c.id);
+  setKey(errors, c.id, null);
+  try {
+    const done = await api.resolveConflict(c.id, picked.winner, notes()[c.id] ?? "");
+    const winner = c.claims.find((k) => k.id === picked.winner);
+    resolved.update((l) => [
+      ...l,
+      {
+        id: c.id,
+        summary: c.summary,
+        outcome: winner ? `“${winner.statement}” holds` : "Both statements can be true",
+        commit: done.commit,
+      },
+    ]);
+    setKey(choice, c.id, null);
+    setKey(notes, c.id, null);
+    await refreshConflicts();
+  } catch (e) {
+    const who = e instanceof ApiError && e.status === 403 ? "Only a lead or the owner of this area decides this. " : "";
+    setKey(errors, c.id, who + describeError(e));
+  } finally {
+    resolving.set(null);
   }
+}
 
+function Statement(props: { conflict: Conflict; claim: ConflictClaim; picked: Choice | undefined }) {
+  const c = () => props.conflict;
+  const k = () => props.claim;
+  const selected = () => props.picked !== undefined && props.picked.winner === k().id;
   return (
-    <View class="flex-1 gap-3 p-4">
-      <Heading>Conflicts</Heading>
-      <Muted>Statements that disagree. Choose the one that holds, or say both stand.</Muted>
+    <View
+      class={`flex-1 gap-3 rounded-control border p-4 ${selected() ? "border-accent bg-accent-soft" : "border-border bg-surface-2"}`}
+    >
+      <Text class="text-ui text-text">{k().statement}</Text>
+      <Meter value={k().probability} />
+      <View class="flex-1" />
       <View class="flex-row">
-        <Button label="Refresh" variant="secondary" onPress={() => void list.refetch()} />
+        <Button
+          label="This one is right"
+          variant={selected() ? "primary" : "secondary"}
+          small
+          accessibilityLabel={`Winner: ${k().statement}`}
+          disabled={resolving() !== null}
+          onPress={() => setKey(choice, c().id, { winner: k().id })}
+        />
       </View>
-      <If when={lastResolved()}>{(t) => <Text class="text-sm text-foreground">{t()}</Text>}</If>
-      <ErrorLine message={list.error() ? describeError(list.error()) : null} />
-      <If when={list.state() === "ready" && (list() ?? []).length === 0}>
-        <Muted>No open conflicts.</Muted>
-      </If>
-      <Scroll class="flex-1">
-        <View class="gap-4">
-          <Each of={list() ?? []} key={(c) => c.id}>
-            {(c) => (
-              <View class="gap-2 rounded-(--radius) border border-border p-3">
-                <Text class="font-medium text-foreground">{c().summary}</Text>
-                <Each of={c().claims} key={(k) => k.id}>
-                  {(k) => (
-                    <View class="gap-1">
-                      <Text class="text-foreground">{k().statement}</Text>
-                      <Text class="text-xs text-muted-foreground">{`${percent(k().probability)} · ${k().kind}`}</Text>
-                      <View class="flex-row">
-                        <Button
-                          label="This one holds"
-                          variant="secondary"
-                          accessibilityLabel={`Winner: ${k().statement}`}
-                          disabled={resolving() !== null}
-                          onPress={() => void resolve(c().id, k().id)}
-                        />
-                      </View>
-                    </View>
-                  )}
-                </Each>
-                <Field
-                  label="Note"
-                  value={notes()[c().id] ?? ""}
-                  onChange={(v) => setKey(notes, c().id, v)}
-                />
-                <View class="flex-row">
-                  <Button
-                    label="Both stand"
-                    accessibilityLabel={`Both stand: ${c().summary}`}
-                    disabled={resolving() !== null}
-                    onPress={() => void resolve(c().id, null)}
-                  />
-                </View>
-                <ErrorLine message={errors()[c().id] ?? null} />
-              </View>
-            )}
-          </Each>
-        </View>
-      </Scroll>
     </View>
+  );
+}
+
+function ConflictCard(props: { conflict: Conflict }) {
+  const c = () => props.conflict;
+  const picked = () => choice()[c().id];
+  return (
+    <View class="gap-4 rounded-card border border-border bg-surface p-4">
+      <View class="flex-row items-start gap-3">
+        <View class="pt-0.5">
+          <Icon name="scale" tone="warn" size={20} />
+        </View>
+        <Text class="flex-1 text-prose font-semibold text-text">{c().summary}</Text>
+      </View>
+      <View style={{ flexDirection: windowSize().width >= LAYOUT.stackBelow ? "row" : "column", gap: 12 }}>
+        <Each of={c().claims} key={(k) => k.id}>
+          {(k) => <Statement conflict={c()} claim={k()} picked={picked()} />}
+        </Each>
+      </View>
+      <If when={picked() === undefined}>
+        <View class="flex-row">
+          <Button
+            label="Both can be true"
+            variant="ghost"
+            small
+            accessibilityLabel={`Both can be true: ${c().summary}`}
+            disabled={resolving() !== null}
+            onPress={() => setKey(choice, c().id, { winner: null })}
+          />
+        </View>
+      </If>
+      <If when={picked()}>
+        {(p) => (
+          <View class="gap-3 border-t border-border pt-4">
+            <Text class="text-ui text-text">
+              {p().winner === null ? "Both statements can be true." : "You chose one statement as right."}
+            </Text>
+            <Field
+              label="Note"
+              placeholder="Why? A line for the record."
+              value={notes()[c().id] ?? ""}
+              onChange={(v) => setKey(notes, c().id, v)}
+            />
+            <View class="flex-row items-center gap-2">
+              <Button
+                label="Confirm"
+                busy={resolving() === c().id}
+                onPress={() => void resolve(c(), p())}
+              />
+              <Button label="Cancel" variant="ghost" onPress={() => setKey(choice, c().id, null)} />
+            </View>
+          </View>
+        )}
+      </If>
+      <ErrorLine message={errors()[c().id] ?? null} />
+    </View>
+  );
+}
+
+export function Conflicts() {
+  void refreshConflicts();
+  const loading = () => conflictsStatus() === "loading" && openConflicts().length === 0;
+  return (
+    <Page
+      title="Conflicts"
+      description="Statements that disagree. Say which one holds, or that both can be true."
+      actions={<Button label="Refresh" variant="secondary" icon="retry" small onPress={() => void refreshConflicts()} />}
+    >
+      <View class="gap-4">
+        <ErrorLine message={conflictsError()} />
+        <Each of={resolved()} key={(r) => r.id}>
+          {(r) => (
+            <View class="flex-row items-start gap-3 rounded-card border border-border bg-surface px-4 py-3">
+              <View class="pt-0.5">
+                <Icon name="check" tone="ok" size={20} />
+              </View>
+              <View class="flex-1 gap-1">
+                <Text class="text-ui font-medium text-text">{`Resolved: ${r().summary}`}</Text>
+                <Text class="text-meta text-text-2">{`${r().outcome}. Recorded as ${r().commit}.`}</Text>
+              </View>
+            </View>
+          )}
+        </Each>
+        <If when={loading()}>
+          <Skeleton rows={2} />
+        </If>
+        <Each of={openConflicts()} key={(c) => c.id}>
+          {(c) => <ConflictCard conflict={c()} />}
+        </Each>
+        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && resolved().length === 0}>
+          <Empty icon="check" title="No open conflicts">
+            <Text class="text-center text-ui text-text-2">
+              When two statements disagree they will show up here for a lead to decide.
+            </Text>
+          </Empty>
+        </If>
+        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && resolved().length > 0}>
+          <Text class="text-ui text-text-2">No open conflicts.</Text>
+        </If>
+      </View>
+    </Page>
   );
 }
