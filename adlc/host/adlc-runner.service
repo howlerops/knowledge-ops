@@ -1,0 +1,25 @@
+# ADLC host runner unit (spec 0025). SCAFFOLD: never run on a real host.
+# provision.sh copies this to /etc/systemd/system/ with @ADLC_USER@ replaced. It is installed
+# but NOT enabled: the admin enables it after logging in to the harnesses (see README.md).
+[Unit]
+Description=ADLC runner (claims ready work items and runs them in Herdr panes)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@ADLC_USER@
+WorkingDirectory=/home/@ADLC_USER@/work/repo
+ExecStart=/usr/bin/python3 /home/@ADLC_USER@/work/repo/scripts/adlc-runner --workdir /home/@ADLC_USER@/work/worktrees
+Restart=on-failure
+RestartSec=30
+# SIGTERM stops new work and waits up to 5 minutes for running panes; allow a little more.
+KillSignal=SIGTERM
+TimeoutStopSec=330
+# Only the main process is signalled: Herdr panes (and the agents in them) outlive the runner.
+KillMode=process
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

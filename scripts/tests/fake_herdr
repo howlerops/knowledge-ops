@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Test double for `herdr` (spec 0025). It implements the ASSUMED command surface documented in
+scripts/adlc_runner/herdr.py, not the real Herdr, which has never been run here.
+
+State lives in $FAKE_HERDR_DIR: calls.jsonl (argv of every call, never the environment),
+state.json (workspaces and panes), scenario.json (scripted behaviour, written by the test),
+prompts/N.txt (text received by `agent prompt`).
+
+scenario.json keys:
+  statuses      list of pane statuses returned by successive `agent list` calls (the last one
+                repeats); "gone" omits the pane from the list
+  after_prompt  list that replaces `statuses` once a prompt has been received
+  garbage       true: every command prints unparsable text and exits 0
+  fail          true: every command exits 1 with a message
+  read_text     text returned by `agent read`
+`agent start` runs the --command in the workspace cwd (the fake harness), as does
+`agent prompt` (with FAKE_HARNESS_PHASE=prompt), so the "agent" edits real files in the worktree.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+D = Path(os.environ["FAKE_HERDR_DIR"])
+
+
+def load(name, default):
+    try:
+        return json.loads((D / name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save(name, data):
+    (D / name).write_text(json.dumps(data))
+
+
+def main(argv):
+    with (D / "calls.jsonl").open("a") as fh:
+        fh.write(json.dumps({"argv": argv}) + "\n")
+    scenario = load("scenario.json", {})
+    if scenario.get("fail"):
+        print("fake herdr: scripted failure", file=sys.stderr)
+        return 1
+    if scenario.get("garbage"):
+        print("<<not what herdr prints>>")
+        return 0
+    state = load("state.json", {"workspaces": {}, "panes": {}, "n": 0, "prompted": False, "polls": 0})
+    opt = {}
+    pos = []
+    it = iter(argv)
+    for a in it:
+        if a.startswith("--") and a not in ("--json", "--stdin"):
+            opt[a] = next(it, "")
+        elif not a.startswith("--"):
+            pos.append(a)
+    if pos[:2] == ["workspace", "create"]:
+        state["n"] += 1
+        wid = f"ws{state['n']}"
+        state["workspaces"][wid] = {"cwd": opt["--cwd"], "label": opt["--label"]}
+        save("state.json", state)
+        print(json.dumps({"workspace_id": wid}))
+    elif pos[:2] == ["agent", "start"]:
+        state["n"] += 1
+        pid = f"p{state['n']}"
+        ws = state["workspaces"][opt["--workspace"]]
+        state["panes"][pid] = {"workspace": opt["--workspace"], "command": opt["--command"]}
+        save("state.json", state)
+        subprocess.run([opt["--command"]], cwd=ws["cwd"], check=False,
+                       env={**os.environ, "FAKE_HARNESS_PHASE": "start", "FAKE_HARNESS_PROMPT_FILE": opt["--prompt-file"]})
+        print(json.dumps({"pane_id": pid}))
+    elif pos[:2] == ["agent", "list"]:
+        seq = scenario.get("after_prompt") if state["prompted"] and scenario.get("after_prompt") else scenario.get("statuses", ["idle"])
+        idx = min(state["polls"], len(seq) - 1)
+        state["polls"] += 1
+        save("state.json", state)
+        status = seq[idx]
+        agents = [] if status == "gone" else [{"pane_id": p, "status": status} for p in state["panes"]]
+        print(json.dumps({"agents": agents}))
+    elif pos[:2] == ["agent", "prompt"]:
+        text = sys.stdin.read()
+        (D / "prompts").mkdir(exist_ok=True)
+        n = len(list((D / "prompts").iterdir())) + 1
+        (D / "prompts" / f"{n}.txt").write_text(text)
+        pane = state["panes"][pos[2]]
+        ws = state["workspaces"][pane["workspace"]]
+        state["prompted"] = True
+        state["polls"] = 0
+        save("state.json", state)
+        subprocess.run([pane["command"]], cwd=ws["cwd"], check=False,
+                       env={**os.environ, "FAKE_HARNESS_PHASE": "prompt", "FAKE_HARNESS_PROMPT_FILE": str(D / "prompts" / f"{n}.txt")})
+    elif pos[:2] == ["agent", "read"]:
+        sys.stdout.write(scenario.get("read_text", "pane output\n"))
+    else:
+        print("fake herdr: unknown command " + " ".join(pos), file=sys.stderr)
+        return 2
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))
