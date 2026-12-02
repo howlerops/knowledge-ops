@@ -1,0 +1,9 @@
+id = "0036"
+title = "Resilient model calls, and saying why a question went unanswered"
+spec = "docs/specs/0036-model-call-resilience.md"
+wave = "16"
+kind = "fix"
+depends_on = ["0034"]
+owns = ["crates/models/**", "crates/worker/src/**", "crates/worker/tests/**", "crates/answer/src/**", "crates/answer/tests/**", "crates/conflict/src/**", "crates/conflict/tests/**", "crates/packs/src/**", "crates/packs/tests/**"]
+crates = ["ko-models", "ko-worker", "ko-answer", "ko-conflict", "ko-packs"]
+harness = "claude-code-standard"

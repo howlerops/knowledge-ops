@@ -225,7 +225,9 @@ impl AnswerEngine {
             };
             return finish(sink, outcome, meta, Vec::new()).await;
         }
-        if let Some(q) = route.clarify {
+        // A clarifying question only makes sense in reply to a question. Models sometimes
+        // answer a stated preference or fact with one; never let that through.
+        if let Some(q) = route.clarify.filter(|_| route.intent == Intent::Question) {
             return finish(sink, Outcome::Clarify(q), meta, context.focus.clone()).await;
         }
 

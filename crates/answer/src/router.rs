@@ -58,7 +58,14 @@ question: leave `standalone_question` empty, and never treat it as company knowl
 customers, products or processes. `question`: the message asks something. `other`: greetings, \
 thanks, anything else. `standalone_question` must be empty when the message asks nothing. When a \
 message both states something and asks something, give the statement intent, put the statement in \
-`noted` and write the question in `standalone_question`.";
+`noted` and write the question in `standalone_question`.\n\
+Use plan `clarify` only for a question that cannot be answered without more detail. Never ask a \
+clarifying question in reply to a preference or a statement: acknowledge it and use plan `answer`.\n\
+Examples. \"I run renewals for the EMEA accounts, keep answers short.\" is intent preference, \
+noted is the whole message, standalone_question is empty, plan answer. \"Our Leeds depot closed \
+in March.\" is intent statement, noted is the sentence, standalone_question is empty. \"Acme moved \
+to net 45, does that change their rebate?\" is intent statement, noted \"Acme moved to net 45\", \
+standalone_question \"Does Acme moving to net 45 change Acme's rebate?\". \"Thanks!\" is intent other.";
 
 pub(crate) fn schema() -> serde_json::Value {
     json!({

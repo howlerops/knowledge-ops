@@ -1,0 +1,6 @@
+id = "0034"
+commit = "08d03a9"
+landed_at = "2026-12-02T20:33:02Z"
+agent = "sonnet"
+tests_passed = 385
+notes = "Evals against a real model: 21/22 on first run; see evals/RESULTS.md and spec 0036 for the variance found."
