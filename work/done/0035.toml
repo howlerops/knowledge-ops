@@ -1,0 +1,6 @@
+id = "0035"
+commit = "7a64e4c"
+landed_at = "2026-12-02T21:13:45Z"
+agent = "sonnet"
+tests_passed = 67
+notes = "425 Rust tests; UI suites 43 (mock) and 12 (real server, scripted model), re-run by the lead."
