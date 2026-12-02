@@ -54,6 +54,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0026 | Wire connectors and skills into the runtime, worker and API | 9 | code | claude-code-standard | ready |  |
 | 0027 | Store conformance kit and the Omnigraph backend | 9 | code | claude-code-standard | ready |  |
 | 0028 | Verify the Herdr adapter against a real Herdr | A3 | tooling | claude-code-standard | ready |  |
+| 0029 | Web UI (nsh, TSX): the M1 screens | 10 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
