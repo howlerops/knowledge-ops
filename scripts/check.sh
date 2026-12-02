@@ -10,3 +10,4 @@ python3 scripts/adlc doctor
 python3 scripts/adlc ledger --check
 python3 -m unittest discover -s scripts/tests
 python3 evals/run.py --self-test
+python3 evals/compare.py --check

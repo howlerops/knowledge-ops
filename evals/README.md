@@ -91,3 +91,29 @@ taught enough to pass any new scenario.
 
 `RESULTS.md` is the log: date, provider, model, pass/fail per check. Append a section with
 `--markdown evals/RESULTS.md --provider ... --model ...` after each run.
+
+## Comparing models
+
+`evals/bench.py` runs the whole scenario set several times against one model, each time on a
+fresh in-memory server, and writes one JSON file per run to `evals/results/`:
+
+    cargo build -p ko-api --bin ko-server
+    python3 evals/bench.py --server-bin target/debug/ko-server --label openai \
+        --model gpt-6.2-astra --runs 3 -- KO_PROVIDER=openai
+    python3 evals/bench.py --server-bin target/debug/ko-server --label zai \
+        --model glm-5.4 --runs 3 -- KO_PROVIDER=openai \
+        KO_OPENAI_BASE_URL=https://api.z.ai/api/coding/paas/v4
+    python3 evals/bench.py --server-bin target/debug/ko-server --label anthropic \
+        --model claude-fable-5-2 --runs 3 -- KO_PROVIDER=anthropic
+
+Everything after `--` is environment for the server. Any OpenAI-compatible service works
+through `KO_PROVIDER=openai` and `KO_OPENAI_BASE_URL`; a base URL that already ends in a
+version segment (such as `/v4`) is used as is. Provider keys come from the environment the
+server runs in and are never written to a result file.
+
+`python3 evals/compare.py` rebuilds `evals/MODELS.md` from the result files: one row per
+model with runs, fully green runs, checks passed, mean time, retries and failed jobs, and a
+per-model list of which checks failed and how often. `scripts/check.sh` runs
+`compare.py --check` so the table can never drift from the results.
+
+Run at least three times per model. A model is only as good as its worst run.
