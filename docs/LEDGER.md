@@ -57,8 +57,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0029 | Web UI (nsh, TSX): the M1 screens | 10 | code | claude-code-standard | landed | b052da7 |
 | 0030 | A server that survives restart (Omnigraph store, file registry) | 10 | code | claude-code-standard | landed | 8c61431 |
 | 0031 | UI redesign: a chat-first experience | 11 | code | claude-code-standard | landed | ee1273e |
-| 0032 | Conversations that carry context, remember, and teach the graph | 12 | code | claude-code-standard | ready |  |
-| 0033 | Chat over the API, the learning loop wired, and the UI on real threads | 13 | code | claude-code-standard | blocked |  |
+| 0032 | Conversations that carry context, remember, and teach the graph | 12 | code | claude-code-standard | landed | e15e799 |
+| 0033 | Chat over the API, the learning loop wired, and the UI on real threads | 13 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
