@@ -10,3 +10,20 @@ implements it.
 
     cargo test -p ko-conflict
     cargo clippy -p ko-conflict --all-targets -- -D warnings
+
+## Invariants
+
+- Spec: `docs/specs/0012-conflict.md`. Only active `Fact` claims take part; perceptions never conflict.
+- `detect` requires a system ctx (`Graph::system_store`), reads at the branch head, builds all
+  changes in memory and writes ONE commit (`Cause::System { job: "conflict-detect" }`) with
+  `expected_head`; a model error aborts before any write. No changes => no commit.
+- Idempotence comes from edge checks: `contradicts` is checked in either direction, `supports`
+  directionally, against the store and against edges pending in the same call.
+- A new claim is compared with every other eligible claim except new claims LATER in the call
+  list, so a pair of new claims is handled once (earlier claim is "E", later is "N").
+- Conflict `claims` = `[E, N, ...]`; labels/scopes are the union over claims (widened when a
+  conflict is extended); owner and question target come from E's subject at creation only.
+- Model prompt numbers candidates 0-based (`[0] statement`); out-of-range indexes are ignored.
+- `resolve`/`open` act as a person through `Graph::view`/`Graph::tx`: unreadable conflict =
+  `UnknownConflict`; check order is permission (`ResolveConflict`), owner/admin, already
+  resolved, winner membership. Non-person principals get `NotOwner`.
