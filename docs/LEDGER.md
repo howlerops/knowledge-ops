@@ -27,8 +27,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | ID | Title | Wave | Kind | Harness | Status | Commit |
 |---|---|---|---|---|---|---|
 | 0001 | Kernel types | 0 | code | claude-code-standard | landed | c459f5e |
-| 0002 | Spike: Omnigraph as embedded library | 0 | spike | claude-code-standard | ready |  |
-| 0003 | Spike: nsh TSX web build | 0 | spike | claude-code-standard | ready |  |
+| 0002 | Spike: Omnigraph as embedded library | 0 | spike | claude-code-standard | landed | 4145a7d |
+| 0003 | Spike: nsh TSX web build | 0 | spike | claude-code-standard | landed | 84583f6 |
 | 0004 | Store trait, ledger, branches, merge (memory backend) | 1 | code | claude-code-standard | landed | 5f0a037 |
 | 0005 | Authorization: Cedar, labels, scopes, Authorized<T> | 1 | code | claude-code-standard | landed | 6743f97 |
 | 0006 | Model providers | 1 | code | claude-code-standard | landed | 6743f97 |
@@ -42,14 +42,14 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0014 | Extraction and ingest pipeline | 4 | code | claude-code-standard | landed | 110806a |
 | 0015 | Interview agenda, autonomy, sessions | 4 | code | claude-code-standard | landed | 702e58d |
 | 0016 | Answering: router, ack, traversal | 4 | code | claude-code-standard | landed | 17ea541 |
-| 0017 | Runtime composition and background worker | 5 | code | claude-code-standard | landed | 3f08661 |
+| 0017 | Runtime composition and background worker | 5 | code | claude-code-standard | landed | b751017 |
 | 0018 | API server: HTTP, SSE steps, MCP, M1 demo test | 6 | code | claude-code-standard | landed | 4145a7d |
 | 0019 | Hardening: commit attribution, pinned writes, entity labels | 4b | fix | claude-code-standard | landed | 58091d6 |
-| 0020 | Connectors: trait, sync engine, GitHub | 7 | code | claude-code-standard | landed | b751017 |
+| 0020 | Connectors: trait, sync engine, GitHub | 7 | code | claude-code-standard | landed | a58670d |
 | 0021 | Skills and briefs | 7 | code | claude-code-standard | landed | c36a20a |
 | 0022 | Connectors: Slack, Notion, Google Drive, Jira, Linear | 8 | code | claude-code-standard | landed | b219ded |
 | 0023 | Interview knowledge to company scope; read-only ask for skills | 6b | fix | claude-code-standard | landed | 982365c |
-| 0024 | ADLC, repo side: work items, claims, lane checks, generated ledger | A1 | tooling | claude-code-standard | ready |  |
+| 0024 | ADLC, repo side: work items, claims, lane checks, generated ledger | A1 | tooling | claude-code-standard | landed | 8af7d0d |
 
 <!-- adlc:end -->
 

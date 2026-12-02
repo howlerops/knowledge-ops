@@ -1,5 +1,5 @@
 id = "0020"
-commit = "b751017"
+commit = "a58670d"
 landed_at = "2026-12-02T15:26:30Z"
-agent = "unknown"
-notes = "No Land commit exists. Inferred: the connectors crate first appears in this WIP checkpoint and 0022, which depends on it, landed."
+agent = "sonnet"
+notes = "Verified by the lead: 15 tests. Landed inside a checkpoint commit."
