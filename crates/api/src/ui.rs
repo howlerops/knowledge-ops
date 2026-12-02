@@ -18,21 +18,20 @@ use crate::error::ApiError;
 
 /// The content-security policy of every UI response.
 ///
-/// Measured against the nsh 0.8.0 web bundle with the browser suite (ADR 0008): scripts need
-/// `'unsafe-inline'` because the runtime injects an inline import map whose content differs
-/// on every load (so it cannot be pinned by hash or nonce), `blob:` because it then loads
-/// the app code from a blob URL, and `'wasm-unsafe-eval'` to compile its WebAssembly module.
-/// Styles need `'unsafe-inline'` because nsh positions every element with inline `style`
-/// attributes. Everything else is closed: `connect-src 'self'` keeps the app talking to this
-/// origin only, and nothing may frame the page or change its base URL.
+/// Each directive was tried out by removing it and running the app in Chromium (sign in, ask,
+/// read the answer; see ADR 0008). Needed: `script-src 'unsafe-inline'` because the runtime
+/// injects an inline import map whose content differs on every load (so no hash or nonce can
+/// name it), `blob:` because it then loads the app code from a blob URL, `'wasm-unsafe-eval'`
+/// to compile its WebAssembly module, and `connect-src 'self'` for the wasm, the data files and
+/// the API (nothing else is reachable). Not needed, so not granted: `'unsafe-eval'`, inline
+/// styles (nsh sets styles through the CSSOM, which `style-src 'self'` allows), images, fonts
+/// and workers (`default-src 'none'` covers them). `manifest-src` lets the browser read the
+/// web manifest; nothing may frame the page or change its base URL.
 pub const UI_CSP: &str = "default-src 'none'; \
 script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'; \
-style-src 'self' 'unsafe-inline'; \
+style-src 'self'; \
 connect-src 'self'; \
-img-src 'self' data: blob:; \
-font-src 'self' data:; \
 manifest-src 'self'; \
-worker-src 'self' blob:; \
 base-uri 'none'; \
 form-action 'none'; \
 frame-ancestors 'none'";
@@ -625,6 +624,16 @@ mod tests {
         let err = router_with_ui(state(), &file).unwrap_err();
         let _ = std::fs::remove_file(&file);
         assert!(matches!(err, UiError::NotADirectory(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn serving_refuses_to_start_without_the_ui_directory() {
+        let missing = std::env::temp_dir().join(format!("ko-ui-missing-{}", uuid::Uuid::new_v4()));
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let err = crate::serve_with_ui(state(), addr, Some(missing))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("UI directory"), "{err}");
     }
 
     #[tokio::test]

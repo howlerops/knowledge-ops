@@ -15,7 +15,7 @@ Eval evidence (`evals/RESULTS.md`, 22 checks per run, same code):
 | Model tier | Runs | Result |
 |---|---|---|
 | Small (OpenAI gpt-5.4-mini) | 3, after the resilience work | 22/22, 22/22, 20/22 |
-| Flagship (OpenAI gpt-6.2-astra) | see RESULTS.md | first run 22/22 |
+| Flagship (OpenAI gpt-6.2-astra) | 3 | 22/22, 22/22, 22/22 |
 
 The small model's remaining failures were judgement errors in the router (a follow-up not
 rewritten, a preference answered as a question): the kind of error a stronger model makes

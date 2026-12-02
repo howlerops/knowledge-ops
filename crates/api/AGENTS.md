@@ -93,3 +93,18 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   ontology types, `Topic`, `Claim`, `Document`, `Person`). The `noted` SSE event has
   `kind` (`preference` or `knowledge`). `dev_bootstrap` capitalises the admin's display name.
   `evals/run.py` drives these routes; see `evals/README.md`.
+
+## Serving the UI and the scripted server (spec 0035)
+
+- `src/ui.rs`: `router_with_ui(state, dir)` (and `serve`/`serve_with_ui`, which read `KO_UI_DIR`)
+  serve the built web UI as the router's fallback. A missing directory or `index.html` is a
+  startup error (`UiError`). `/v1/*`, `/mcp`, `/healthz` never fall through to the UI; a path with
+  an extension and no file is 404; any other unmatched path is `index.html`. Responses carry
+  `UI_CSP` and the nosniff, no-referrer and frame-deny headers (reasons in ADR 0008). `ApiState`
+  is unchanged on purpose (`backends/omnigraph` builds it literally).
+- `examples/ko-server-scripted.rs`: TEST ONLY. Includes `tests/common/mod.rs` by path, so the
+  browser suite and the HTTP tests share one scripted model. Loopback only, fixed tokens.
+  `node apps/ui/tests/run-real.mjs` starts it.
+- Model fixtures must satisfy their request's `json_schema.required` (the runtime retries and
+  then falls back otherwise); the test world uses an instant sleeper and a fixed seed.
+- The `unanswered` event carries `reason` (spec 0036).

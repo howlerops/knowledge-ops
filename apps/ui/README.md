@@ -20,11 +20,18 @@ From `apps/ui`:
 
     nsh package App.tsx --target web
 
-The static site is written to `apps/ui/.nsh/out/KnowledgeOps/` (git-ignored; about 6.3 MB,
-`nsh.<hash>.wasm` about 4.5 MB raw). Serve it from the same origin as the API, with
-`application/wasm` for `.wasm` and `index.html` for any extensionless GET (deep links;
-`nsh.json` sets `"web": {"base": "/"}`). The app calls the API with relative URLs
-(`/v1/...`), so no network capability is declared.
+The static site is written to `apps/ui/.nsh/out/KnowledgeOps/` (git-ignored; about 6.8 MB,
+`nsh.<hash>.wasm` about 5 MB raw). The API server serves it on its own origin (spec 0035):
+
+    KO_UI_DIR=apps/ui/.nsh/out/KnowledgeOps ANTHROPIC_API_KEY=... KO_DEV_TOKEN=dev-secret \
+        cargo run -p ko-api --bin ko-server
+
+`KO_UI_DIR` is also read by `ko-server-omnigraph`. The server sends `application/wasm`, the
+precompressed `.br`/`.gz` siblings, `immutable` caching for hashed files, `no-cache` for
+`index.html` (also the answer for any deep link without a file extension), and a strict
+content-security policy (`ko_api::UI_CSP`, reasons in ADR 0008). `/v1/*`, `/mcp` and `/healthz`
+are never the app. The app calls the API with relative URLs (`/v1/...`), so no network
+capability is declared.
 
 The released `nsh` CLI could not download its web component through a TLS-inspecting
 proxy, so the CLI and web runtime were built from source (ADR 0008 has the steps).
@@ -42,6 +49,20 @@ built app and Chromium, and are deliberately **not** part of `scripts/check.sh`:
 toolchain is too heavy for the default check. To look at the app by hand:
 `node apps/ui/tests/mock-api.mjs "apps/ui/.nsh/out/KnowledgeOps"`, tokens `ann-token`
 (member) and `lea-token` (admin).
+
+## Test against the real server (one command)
+
+    node apps/ui/tests/run-real.mjs
+
+`tests/real.test.mjs` builds and starts `ko-server-scripted` (`crates/api/examples`: the
+in-memory runtime, the scripted model of `crates/api/tests/common`, a seeded tenant, the built
+app on one origin, loopback only, tokens `ada-token` admin, `ann-token` lead, `ben-token` and
+`cara-token` members) and drives it with Playwright: sign in, ask and follow up, reload on a
+deep link, memory, the capture offer and a second person citing it, "this is wrong" into the
+Conflicts screen, sharing with a hidden turn, the locked Ledger, rename and delete. It also
+fails on any console error or content-security violation. `mock-api.mjs` is kept to the same
+payload shapes (the 0035 report lists every difference that was found); change both together.
+Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more).
 
 ## Design tokens and components (spec 0031)
 
@@ -73,7 +94,7 @@ toolchain is too heavy for the default check. To look at the app by hand:
     docs/                    screenshots
 
 When the API changes, update `src/api/types.ts` and `src/api/client.ts` (routes in
-`crates/api/src/routes.rs`, shapes in `views.rs`). Auth for now is a dev token kept in
+`crates/api/src/routes.rs` and `chat.rs`, shapes in `views.rs`), then `tests/mock-api.mjs`, then run both suites. Auth for now is a dev token kept in
 memory and sent as a bearer header; cookie sessions (spec 0030) change only `headers()` and
 `signOut()` in `client.ts`.
 

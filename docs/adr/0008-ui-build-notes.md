@@ -102,3 +102,31 @@ Equivalents and gaps:
   up to three times (0, 1.5, 4 s) and compares ids and `updated_at` to say "I'll remember that".
 - The disk of the shared build machine filled up twice during the work (parallel cargo builds):
   Playwright then failed with ENOSPC or a sign-in timeout; a rerun passed.
+
+## Spec 0035: served by the API, tested against it
+
+- **Same origin.** `ko-api` serves `KO_UI_DIR` as the router's fallback (`crates/api/src/ui.rs`).
+  `ApiState` has no `ui_dir` field (adding one would break `backends/omnigraph`, outside this
+  lane): `serve()` reads `KO_UI_DIR`, and `router_with_ui(state, dir)` is the library entry.
+- **Content-security policy**, found by removing each directive and running sign-in and an ask in
+  Chromium (`default-src 'none'` as the base):
+  - `script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'`. All three relaxations are
+    needed: without `'unsafe-inline'` the page stops at "Failed to resolve module specifier
+    nsh" (the runtime injects an inline import map; its text differs on every load, so a hash or
+    nonce cannot name it); without `blob:` the app code (loaded from a blob URL) is refused;
+    without `'wasm-unsafe-eval'` the runtime never starts. This is ADR 0004's G5, still open.
+  - `style-src 'self'` is enough: nsh sets styles through the CSSOM, no inline `style`
+    attributes are parsed.
+  - `connect-src 'self'`: the wasm, the data files and the API. With `default-src 'none'` and no
+    `connect-src` the wasm fetch is refused.
+  - `img-src`, `font-src`, `worker-src` are not needed (removing them changed nothing; they are
+    not granted). `manifest-src 'self'`, `base-uri 'none'`, `form-action 'none'`,
+    `frame-ancestors 'none'` are kept as hardening.
+  - Plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
+- The packager's own message (`script-src ... 'unsafe-inline'; img-src 'self' blob: data:`) is
+  stricter on images than needed and matches on scripts.
+- A missing file with an extension is a 404, not `index.html` (a broken bundle must not look like
+  the app); any other unmatched path is the app, so deep links work.
+- The browser suite runs against `ko-server-scripted` and asserts no CSP violation or page error.
+- `Composer` is a `textarea`, other fields are `input`: address both when probing the page
+  (`input[aria-label=...], textarea[aria-label=...]`).

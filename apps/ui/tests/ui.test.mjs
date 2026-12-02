@@ -718,6 +718,33 @@ test("ui_hidden_turn_and_viewer_has_no_composer", async () => {
   assert.equal(await field(page, "Search people").count(), 0, "a viewer can search to share");
 });
 
+test("ui_thread_rename_and_delete_with_confirm_owner_only", async () => {
+  await signIn("ann-token");
+  await recent("Contoso renewal terms").click();
+  await button("Conversation menu").click();
+  await page.getByText("Rename", { exact: true }).first().click();
+  await field(page, "Conversation title").fill("Contoso January renewal");
+  await button("Save title").click();
+  await recent("Contoso January renewal").waitFor({ state: "visible" });
+  assert.deepEqual(requests("PATCH", "/v1/threads/t-contoso")[0].body, { title: "Contoso January renewal" });
+  // Delete takes two steps; "Keep" backs out.
+  await button("Conversation menu").click();
+  await page.getByText("Delete conversation", { exact: true }).first().click();
+  await visible("Delete this conversation?");
+  await button("Keep conversation").click();
+  assert.equal(requests("DELETE", "/v1/threads/t-contoso").length, 0);
+  await button("Conversation menu").click();
+  await page.getByText("Delete conversation", { exact: true }).first().click();
+  await button("Confirm delete conversation").click();
+  await until(() => requests("DELETE", "/v1/threads/t-contoso").length === 1, "the delete");
+  await until(async () => (await recent("Contoso January renewal").count()) === 0, "the row to go");
+  assert.equal(threadPath(), "/ask");
+  // A thread shared with Ann by someone else offers neither.
+  await recent("Meridian renewal pricing").click();
+  await visible("Meridian's renewal is due on 31 January");
+  assert.equal(await button("Conversation menu").count(), 0, "a non-owner is offered rename and delete");
+});
+
 test("ui_memory_page_groups_edits_deletes_adds_and_switches", async () => {
   await signIn("ann-token");
   await nav("Memory");
