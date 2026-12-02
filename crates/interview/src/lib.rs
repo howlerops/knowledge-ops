@@ -1,1 +1,14 @@
 //! Interview agenda, sessions, extraction, autonomy policy.
+//!
+//! Module ownership (see docs/specs): `agenda`, `autonomy`, `session`, `error` belong to
+//! spec 0015; `ingest` belongs to spec 0014 and is added by the lead when wave 3 lands.
+
+pub mod agenda;
+pub mod autonomy;
+pub mod error;
+pub mod session;
+
+pub use agenda::*;
+pub use autonomy::*;
+pub use error::*;
+pub use session::*;
