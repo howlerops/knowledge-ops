@@ -37,7 +37,7 @@ async fn agenda_ranked_respects_view() {
                 .await
                 .unwrap()
                 .into_iter()
-                .map(|(q, _)| q.value.value.id)
+                .map(|(q, _)| q.value.id)
                 .collect::<Vec<_>>()
         }
     };

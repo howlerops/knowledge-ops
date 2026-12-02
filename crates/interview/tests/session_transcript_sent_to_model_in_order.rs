@@ -31,12 +31,12 @@ async fn session_transcript_sent_to_model_in_order() {
     assert_eq!(reqs.len(), 3);
     assert!(reqs.iter().all(|r| r.purpose == Purpose::Interview));
     assert!(reqs.iter().all(|r| r.json_schema.is_some()));
-    let system = reqs[0].system.clone().unwrap();
+    let system = reqs[0].system.clone().unwrap().to_lowercase();
     for needle in [
         "one question at a time",
         "follow up",
         "interview language",
-        "Never reveal",
+        "never reveal",
         "done",
     ] {
         assert!(system.contains(needle), "system prompt lacks {needle:?}");

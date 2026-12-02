@@ -33,18 +33,12 @@ async fn agenda_ranked_boosts_conflict_questions() {
         .await
         .unwrap();
     let ranked = agenda.ranked(&view).await.unwrap();
-    let order: Vec<QuestionId> = ranked.iter().map(|(q, _)| q.value.value.id).collect();
+    let order: Vec<QuestionId> = ranked.iter().map(|(q, _)| q.value.id).collect();
     assert_eq!(
         order,
         vec![boosted, plain, uncovered, not_boosted, covered_q]
     );
-    let score = |id: QuestionId| {
-        ranked
-            .iter()
-            .find(|(q, _)| q.value.value.id == id)
-            .unwrap()
-            .1
-    };
+    let score = |id: QuestionId| ranked.iter().find(|(q, _)| q.value.id == id).unwrap().1;
     assert!((score(boosted) - 1.3).abs() < 1e-9);
     assert!((score(uncovered) - 0.5).abs() < 1e-9);
     assert!((score(covered_q) - 0.29).abs() < 1e-9);

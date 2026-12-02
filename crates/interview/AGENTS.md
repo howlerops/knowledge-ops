@@ -10,3 +10,25 @@ implements it.
 
     cargo test -p ko-interview
     cargo clippy -p ko-interview --all-targets -- -D warnings
+
+## Invariants (modules agenda, autonomy, session; spec 0015)
+
+- `autonomy::decide` is pure. Rate limit wins; `SensitiveTopic` is never waived by trust;
+  trust waives only `SeniorInterviewee` and doubles the campaign limit.
+- Question ids are UUIDv5 of the question text, so `find_gaps` is idempotent and returns only
+  the ids it created in this call.
+- Interview state lives on the Interview node. Extra props: `transcript` (array of
+  `{speaker:"interviewer", text}` and `{speaker:"interviewee", source}`). Interviewee text is
+  never copied into the node, only the source id (the source may be more confidential).
+  `Interview.topic` is stored normalised (trimmed, lowercase).
+- Topic trust counters are an internal node (type `TopicTrust`, label `internal`, id UUIDv5 of
+  the normalised topic); only the system reads or writes them.
+- Identity is checked on the system's view of the interview (so a stranger gets
+  `NotInterviewee`, not `UnknownInterview`). Writes then go through `Graph::tx` as the caller,
+  except when the caller is not cleared for the labels being written (e.g. a confidential
+  reply, a confidential topic); then the system writes on their behalf after the identity check.
+- `approve`/`reject` check `Action::ApproveInterview` as the caller, then write as the system,
+  because the interview sits in the interviewee's PersonProfile scope which a lead cannot write.
+- `reply` commits the Source before calling the model; `start` calls the model before
+  committing (a failed start leaves the interview `Scheduled`).
+- Tests share `tests/common/mod.rs`.
