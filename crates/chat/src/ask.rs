@@ -8,14 +8,14 @@ use ko_kernel::{Actor, Cause, Claim, KernelType, NodeId, Pack, PersonId, Record,
 use ko_models::{ChatRequest, Purpose, cosine};
 use serde_json::json;
 
-use crate::engine::{ChatEngine, TURN_OF, cut, det_id, person_of, record_of, retry};
+use crate::engine::{ChatEngine, TURN_OF, cut, det_id, person_of, record_of, retry, title_from};
 use crate::threads::summary_id;
 use crate::types::{
     Asked, CaptureProposal, ChatError, Memory, ProposalId, ProposalKind, ProposalStatus, Thread,
     ThreadId, ThreadRole, ThreadSummary, TopicStats, Turn, TurnId,
 };
 
-const TITLE_CHARS: usize = 80;
+const TITLE_CHARS: usize = 60;
 const MAX_FOCUS: usize = 12;
 
 /// Forwards steps to the caller's sink and keeps a copy for the stored turn.
@@ -305,7 +305,7 @@ impl ChatEngine {
         let mut updated = rec.clone();
         updated.value.updated_at = now;
         if updated.value.title.trim().is_empty() {
-            updated.value.title = cut(asked.standalone_question.trim(), TITLE_CHARS);
+            updated.value.title = title_from(message, TITLE_CHARS);
         }
         tx.put(updated)?;
 

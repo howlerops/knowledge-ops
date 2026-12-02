@@ -42,6 +42,14 @@ pub struct Citation {
     pub sources: Vec<SourceId>,
 }
 
+/// What an answer rests on, when that matters to the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerBasis {
+    /// Every cited statement is a perception: someone's impression, not a measured fact.
+    ViewsOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answered {
     pub text: String,
@@ -49,6 +57,10 @@ pub struct Answered {
     pub confidence: f64,
     pub open_conflicts: Vec<ConflictId>,
     pub packs_used: Vec<PackId>,
+    /// `Some(ViewsOnly)` when every citation is a perception. Absent in JSON written before
+    /// this field existed and for answers resting on facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<AnswerBasis>,
 }
 
 /// Why a question went unanswered.

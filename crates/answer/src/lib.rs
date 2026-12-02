@@ -5,6 +5,7 @@
 
 mod compose;
 mod engine;
+mod renumber;
 mod router;
 mod sink;
 mod types;
@@ -14,6 +15,6 @@ pub use engine::AnswerEngine;
 pub use router::model_error_kind;
 pub use sink::{CollectSteps, NoSteps, StepSink};
 pub use types::{
-    AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, NotedKind, Outcome,
-    PriorTurn, Step, ToolName, UnansweredReason,
+    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent,
+    NotedKind, Outcome, PriorTurn, Step, ToolName, UnansweredReason,
 };

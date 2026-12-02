@@ -45,6 +45,30 @@ pub(crate) fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// A thread title from the person's own first message: whitespace collapsed, cut at a word
+/// boundary within `n` characters with an ellipsis. A single word longer than `n` is cut hard.
+pub(crate) fn title_from(message: &str, n: usize) -> String {
+    let text = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= n {
+        return text;
+    }
+    // Keep room for the ellipsis so the result never exceeds `n` characters.
+    let room = n.saturating_sub(1);
+    let head: String = text.chars().take(room).collect();
+    // The cut is on a boundary already when the next character is a space.
+    let on_boundary = text.chars().nth(room).is_some_and(char::is_whitespace);
+    let kept = if on_boundary {
+        head.as_str()
+    } else {
+        match head.rfind(char::is_whitespace) {
+            Some(i) if i > 0 => &head[..i],
+            _ => head.as_str(),
+        }
+    };
+    let kept = kept.trim_end_matches(|c: char| c.is_whitespace() || ",;:.-".contains(c));
+    format!("{kept}\u{2026}")
+}
+
 /// Scope kinds that only some people may read.
 fn restrictive(kind: &ScopeKind) -> bool {
     matches!(
@@ -184,5 +208,46 @@ impl ChatEngine {
             }
         }
         Ok((labels, scopes))
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::title_from;
+
+    #[test]
+    fn short_message_is_kept_whole() {
+        assert_eq!(
+            title_from("  When does Acme\n renew? ", 60),
+            "When does Acme renew?"
+        );
+    }
+
+    #[test]
+    fn long_message_is_cut_at_a_word_boundary() {
+        let t = title_from(
+            "What payment terms apply to Contoso, and does Contoso receive a rebate under its current contract?",
+            60,
+        );
+        assert!(t.ends_with('\u{2026}'));
+        assert!(t.chars().count() <= 60);
+        let body = t.trim_end_matches('\u{2026}');
+        assert_eq!(
+            body,
+            "What payment terms apply to Contoso, and does Contoso"
+        );
+    }
+
+    #[test]
+    fn a_very_long_single_word_is_cut_hard() {
+        let t = title_from(&"x".repeat(200), 60);
+        assert_eq!(t.chars().count(), 60);
+        assert!(t.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn exact_boundary_keeps_the_whole_word() {
+        let t = title_from("aaaa bbbb cccc dddd", 10);
+        assert_eq!(t, "aaaa bbbb\u{2026}");
     }
 }

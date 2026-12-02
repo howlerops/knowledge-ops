@@ -45,8 +45,11 @@ ambiguous, and then put one short question in `clarifying_question`. List `searc
 phrases likely to appear in stored statements) and `types` (names of ontology types the question \
 concerns; only names from the ontology). \
 Write `standalone_question`: the message rewritten so it can be understood with no conversation \
-history, resolving pronouns and ellipsis from the history given; when the message contains no \
-question, leave it empty. Classify the message in `intent` as one of question, statement, \
+history, resolving pronouns and ellipsis from the history given. Keep the question's scope: only add \
+what the history supplies (who \"their\" is) and never narrow, sharpen or reinterpret what is \
+asked; \"How reliable are their deliveries?\" becomes \"How reliable are Contoso's deliveries?\", \
+not a question about one metric such as the share delivered by a deadline. When the message \
+contains no question, leave it empty. Classify the message in `intent` as one of question, statement, \
 correction, preference or other. Copy a stated fact, correction or preference verbatim from the \
 message into `noted` (null when there is none). A message can be both a statement and a \
 question: then give the statement intent, fill `noted` and still write `standalone_question`. \

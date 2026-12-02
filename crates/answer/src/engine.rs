@@ -15,11 +15,12 @@ use ko_policy::Authorized;
 use ko_store::Ref;
 
 use crate::compose::compose;
+use crate::renumber::renumber;
 use crate::router::route;
 use crate::sink::StepSink;
 use crate::types::{
-    AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, Outcome, Step,
-    ToolName, UnansweredReason,
+    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, Outcome,
+    Step, ToolName, UnansweredReason,
 };
 use crate::walk::Walker;
 
@@ -30,6 +31,9 @@ const UNANSWERED_READ_ONLY_TEXT: &str =
     "I could not find a reliable answer to that in what we know yet.";
 
 const QUESTION_PRIORITY: f64 = 0.6;
+
+/// An answer resting only on perceptions is capped just under the UI's "Medium" band (0.45).
+const VIEWS_ONLY_MAX_CONFIDENCE: f64 = 0.44;
 
 pub struct AnswerEngine {
     graph: Graph,
@@ -353,7 +357,10 @@ impl AnswerEngine {
             "Checking for open disagreements".to_owned(),
         )
         .await;
-        let mut conflicts: Vec<Conflict> = Vec::new();
+        // Only conflicts that involve the question's own subjects are put to the composer; a
+        // conflict that merely appears in a broader summary is not. Subjects are read through
+        // the view, so this only ever narrows what is shown.
+        let mut open: Vec<Conflict> = Vec::new();
         for c in view.records::<Conflict>().await? {
             if c.value.status == ConflictStatus::Open
                 && c.value
@@ -361,7 +368,30 @@ impl AnswerEngine {
                     .iter()
                     .any(|id| walker.claims.contains_key(id))
             {
-                conflicts.push(c.value.clone());
+                open.push(c.value.clone());
+            }
+        }
+        let mut conflicts: Vec<Conflict> = Vec::new();
+        let mut unrelated: Vec<Conflict> = Vec::new();
+        for c in open {
+            let mut related = false;
+            for id in &c.claims {
+                let subject = match walker.claims.get(id) {
+                    Some(cand) => Some(cand.claim.subject),
+                    None => view
+                        .record::<Claim>((*id).into())
+                        .await?
+                        .map(|rec| rec.value.subject),
+                };
+                if subject.is_some_and(|s| seed_focus.contains(&s)) {
+                    related = true;
+                    break;
+                }
+            }
+            if related {
+                conflicts.push(c);
+            } else {
+                unrelated.push(c);
             }
         }
         for c in &conflicts {
@@ -431,6 +461,12 @@ impl AnswerEngine {
                 sources,
             });
         }
+        // The reader sees citation numbers 1..n in the order they appear in the text.
+        let (answer_text, citations) = renumber(&composed.out.answer, citations);
+        let views_only = !citations.is_empty()
+            && citations
+                .iter()
+                .all(|c| c.kind == ko_kernel::ClaimKind::Perception);
         // The model's own confidence only ever lowers the cited claims' mean probability. A
         // reply that left `confidence` out says nothing, which is not the same as zero.
         let confidence = if citations.is_empty() {
@@ -438,10 +474,16 @@ impl AnswerEngine {
         } else {
             let mean =
                 citations.iter().map(|c| c.probability).sum::<f64>() / citations.len() as f64;
-            match composed.out.confidence {
+            let c = match composed.out.confidence {
                 Some(m) if !m.is_nan() => m.clamp(0.0, 1.0).min(mean),
                 Some(_) => 0.0,
                 None => mean,
+            };
+            // An impression is never more than low confidence, however sure the model is.
+            if views_only {
+                c.min(VIEWS_ONLY_MAX_CONFIDENCE)
+            } else {
+                c
             }
         };
         // A reply that left `answerable` out stands or falls with its citations.
@@ -479,12 +521,24 @@ impl AnswerEngine {
                 focus.push(id);
             }
         }
+        // Reported: the scoped conflicts the composer saw, plus any other open conflict that
+        // has a cited claim on one side.
+        let mut open_conflicts: Vec<_> = composed.conflicts.iter().map(|c| c.id).collect();
+        for c in &unrelated {
+            if c.claims
+                .iter()
+                .any(|id| citations.iter().any(|cit| cit.claim == *id))
+            {
+                open_conflicts.push(c.id);
+            }
+        }
         let answered = Answered {
-            text: composed.out.answer.clone(),
+            text: answer_text,
             citations,
             confidence,
-            open_conflicts: composed.conflicts.iter().map(|c| c.id).collect(),
+            open_conflicts,
             packs_used: packs.iter().map(|p| p.id).collect(),
+            basis: views_only.then_some(AnswerBasis::ViewsOnly),
         };
         finish(sink, Outcome::Answered(answered), meta, focus).await
     }
