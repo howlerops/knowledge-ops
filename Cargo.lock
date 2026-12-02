@@ -1158,10 +1158,13 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "ko-belief",
+ "ko-conflict",
  "ko-graph",
  "ko-kernel",
  "ko-models",
  "ko-ontology",
+ "ko-packs",
  "ko-policy",
  "ko-store",
  "serde",
