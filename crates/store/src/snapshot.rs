@@ -1,4 +1,6 @@
 //! Immutable graph state at one commit, plus diffing and integrity checks.
+//!
+//! Public as the input of [`crate::merge::three_way`], so other backends reuse it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +9,7 @@ use ko_kernel::{Edge, EdgeId, Node, NodeId};
 use crate::types::{Change, DiffEntry, Item, ItemValue, StoreError};
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub nodes: BTreeMap<NodeId, Node>,
     pub edges: BTreeMap<EdgeId, Edge>,
 }
@@ -77,7 +79,7 @@ impl Snapshot {
 }
 
 /// The change list that turns the diff's `before` side into its `after` side.
-pub(crate) fn changes_from_diff(entries: &[DiffEntry]) -> Vec<Change> {
+pub fn changes_from_diff(entries: &[DiffEntry]) -> Vec<Change> {
     entries
         .iter()
         .map(|e| match (&e.item, &e.after) {

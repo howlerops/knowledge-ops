@@ -3,8 +3,8 @@
 //! `MemoryStore` is the deterministic in-memory backend used by every crate's tests.
 
 mod memory;
-mod merge;
-mod snapshot;
+pub mod merge;
+pub mod snapshot;
 mod store;
 mod types;
 

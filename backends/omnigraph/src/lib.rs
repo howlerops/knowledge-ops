@@ -7,8 +7,6 @@
 
 mod commit_id;
 mod graph;
-mod merge;
-mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -25,8 +23,8 @@ use serde_json::{Value, json};
 
 use commit_id::commit_id;
 use graph::{Graph, Rec, be, edge_key, node_key, og_branch, our_branch};
-use merge::{Merge, three_way};
-use snapshot::{Snapshot, changes_from_diff};
+use ko_store::merge::{Merge, three_way};
+use ko_store::snapshot::{Snapshot, changes_from_diff};
 
 /// Configuration of an [`OmnigraphStore`].
 #[derive(Debug, Clone)]

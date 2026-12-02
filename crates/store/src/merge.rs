@@ -1,4 +1,6 @@
-//! Pure three-way merge over snapshots (spec rule 9).
+//! Pure three-way merge over snapshots: the reference implementation of spec 0004 rule 9.
+//!
+//! Public so other `Store` backends reuse it instead of copying it; the conformance kit judges them.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -8,7 +10,7 @@ use crate::snapshot::Snapshot;
 use crate::types::{Choice, Item, ItemValue, MergeConflict, StoreError};
 
 /// Either a merged snapshot or the unresolved conflicts (sorted by item).
-pub(crate) enum Merge {
+pub enum Merge {
     Clean(Snapshot),
     Conflicts(Vec<MergeConflict>),
 }
@@ -119,7 +121,7 @@ fn pick<T: Clone>(
     }
 }
 
-pub(crate) fn three_way(
+pub fn three_way(
     base: &Snapshot,
     ours: &Snapshot,
     theirs: &Snapshot,

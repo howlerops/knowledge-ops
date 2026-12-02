@@ -16,7 +16,7 @@ use omnigraph_compiler::query::ast::Literal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::snapshot::Snapshot;
+use ko_store::snapshot::Snapshot;
 
 /// The Omnigraph branch that holds the global commit index.
 pub(crate) const INDEX_BRANCH: &str = "ko/index";
