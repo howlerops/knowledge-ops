@@ -14,7 +14,7 @@ use futures::Stream;
 use ko_answer::{Step, StepSink};
 use ko_graph::View;
 use ko_kernel::{
-    BranchName, Claim, ClaimId, ConflictId, EdgeId, Interview, InterviewId, InterviewMode, Node,
+    BranchName, ClaimId, ConflictId, EdgeId, InterviewId, InterviewMode, Node,
     NodeId, Person, ScopeId, ScopeKind,
 };
 use ko_policy::{Action, Resource, ScopeResolver};
@@ -186,13 +186,37 @@ pub async fn complete_interview(
 }
 
 #[derive(Clone, Copy)]
-pub enum InterviewAction {
+enum InterviewAction {
     Decline,
     Approve,
     Reject,
 }
 
-pub async fn interview_action(
+pub async fn decline_interview(
+    state: State<ApiState>,
+    auth: Authed,
+    id: Path<String>,
+) -> ApiResult<Json<Value>> {
+    interview_action(state, auth, id, InterviewAction::Decline).await
+}
+
+pub async fn approve_interview(
+    state: State<ApiState>,
+    auth: Authed,
+    id: Path<String>,
+) -> ApiResult<Json<Value>> {
+    interview_action(state, auth, id, InterviewAction::Approve).await
+}
+
+pub async fn reject_interview(
+    state: State<ApiState>,
+    auth: Authed,
+    id: Path<String>,
+) -> ApiResult<Json<Value>> {
+    interview_action(state, auth, id, InterviewAction::Reject).await
+}
+
+async fn interview_action(
     State(state): State<ApiState>,
     auth: Authed,
     Path(id): Path<String>,
@@ -647,7 +671,3 @@ pub async fn ledger(
         .collect();
     Ok(Json(json!({ "commits": commits })))
 }
-
-// Silence unused-import lints for types only used in signatures of other modules.
-#[allow(dead_code)]
-fn _types(_: Interview) {}
