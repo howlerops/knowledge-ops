@@ -54,7 +54,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0026 | Wire connectors and skills into the runtime, worker and API | 9 | code | claude-code-standard | landed | 5677d84 |
 | 0027 | Store conformance kit and the Omnigraph backend | 9 | code | claude-code-standard | landed | 0b31c35 |
 | 0028 | Verify the Herdr adapter against a real Herdr | A3 | tooling | claude-code-standard | landed | 4153ac0 |
-| 0029 | Web UI (nsh, TSX): the M1 screens | 10 | code | claude-code-standard | ready |  |
+| 0029 | Web UI (nsh, TSX): the M1 screens | 10 | code | claude-code-standard | landed | b052da7 |
 | 0030 | A server that survives restart (Omnigraph store, file registry) | 10 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
