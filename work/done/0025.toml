@@ -1,0 +1,6 @@
+id = "0025"
+commit = "a892b57"
+landed_at = "2026-12-02T16:18:37Z"
+agent = "sonnet"
+tests_passed = 24
+notes = "Scaffold: tested against a fake herdr; unverified on a real host."
