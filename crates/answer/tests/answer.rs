@@ -334,7 +334,12 @@ async fn unanswerable_question_is_queued_once() {
     acme(&t).await;
     let grace = t.add_person("Grace Hopper", &["member"]).await;
     let (first, steps) = t.ask(&t.ctx(grace), "Tell me about Acme").await;
-    let Outcome::Unanswered { text, question } = first.unwrap() else {
+    let Outcome::Unanswered {
+        text,
+        question,
+        reason,
+    } = first.unwrap()
+    else {
         panic!("expected Unanswered");
     };
     assert!(!text.is_empty());
@@ -342,7 +347,8 @@ async fn unanswerable_question_is_queued_once() {
         steps.last(),
         Some(&Step::Unanswered {
             text: text.clone(),
-            question
+            question,
+            reason
         })
     );
     let (second, _) = t.ask(&t.ctx(grace), "Tell me about Acme").await;
@@ -538,7 +544,12 @@ async fn read_only_ask_does_not_queue_question() {
         .ask_read_only(&t.ctx(grace), "Tell me about Acme", &sink, ts())
         .await
         .unwrap();
-    let Outcome::Unanswered { text, question } = out else {
+    let Outcome::Unanswered {
+        text,
+        question,
+        reason,
+    } = out
+    else {
         panic!("expected Unanswered");
     };
     assert_eq!(question, None);
@@ -547,7 +558,8 @@ async fn read_only_ask_does_not_queue_question() {
         sink.steps().last(),
         Some(&Step::Unanswered {
             text,
-            question: None
+            question: None,
+            reason
         })
     );
     assert!(t.questions().await.is_empty());

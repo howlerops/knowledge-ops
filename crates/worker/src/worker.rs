@@ -251,8 +251,9 @@ async fn settle_commits(
         let mut keys = rt.packs.stale_after(sys, commit).await?;
         // Stable: ties and unranked keys keep `stale_after`'s deterministic order.
         keys.sort_by_key(|k| pack_rank(&rank, &k.target));
+        // A pack the model cannot summarise is skipped (and logged); the rest still build.
         for key in keys {
-            rt.packs.build(sys, &key, now).await?;
+            rt.packs.build_or_skip(sys, &key, now).await?;
         }
     }
     Ok(())
@@ -304,7 +305,7 @@ async fn refresh_popular(
             })
             .collect();
         for key in stale {
-            rt.packs.build(sys, &key, now).await?;
+            rt.packs.build_or_skip(sys, &key, now).await?;
         }
     }
     Ok(())

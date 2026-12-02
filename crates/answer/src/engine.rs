@@ -19,7 +19,7 @@ use crate::router::route;
 use crate::sink::StepSink;
 use crate::types::{
     AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, Outcome, Step,
-    ToolName,
+    ToolName, UnansweredReason,
 };
 use crate::walk::Walker;
 
@@ -85,9 +85,14 @@ async fn finish(
         Outcome::Clarify(q) => Step::Clarify {
             question: q.clone(),
         },
-        Outcome::Unanswered { text, question } => Step::Unanswered {
+        Outcome::Unanswered {
+            text,
+            question,
+            reason,
+        } => Step::Unanswered {
             text: text.clone(),
             question: *question,
+            reason: reason.clone(),
         },
         Outcome::Noted { text } => Step::Noted {
             text: text.clone(),
@@ -143,24 +148,45 @@ impl AnswerEngine {
         Ok(asked.outcome)
     }
 
-    /// Unanswered outcome; queues the question only when `queue` is set.
+    /// Unanswered outcome; queues the question only when `queue` is set. Logs why, once.
     async fn unanswered(
         &self,
         ctx: &TenantCtx,
         question: &str,
         queue: bool,
+        reason: UnansweredReason,
         now: DateTime<Utc>,
     ) -> Result<Outcome, AnswerError> {
+        // The kind and numbers only: never the question or the claims.
+        match &reason {
+            UnansweredReason::LowConfidence {
+                confidence,
+                min_confidence,
+            } => tracing::info!(
+                reason = reason.kind(),
+                confidence,
+                min_confidence,
+                queued = queue,
+                "question unanswered"
+            ),
+            _ => tracing::info!(
+                reason = reason.kind(),
+                queued = queue,
+                "question unanswered"
+            ),
+        }
         if queue {
             let id = self.queue_question(ctx, question, now).await?;
             Ok(Outcome::Unanswered {
                 text: UNANSWERED_TEXT.to_owned(),
                 question: Some(id),
+                reason: Some(reason),
             })
         } else {
             Ok(Outcome::Unanswered {
                 text: UNANSWERED_READ_ONLY_TEXT.to_owned(),
                 question: None,
+                reason: Some(reason),
             })
         }
     }
@@ -351,7 +377,9 @@ impl AnswerEngine {
         }
 
         if walker.claims.is_empty() {
-            let outcome = self.unanswered(ctx, question, queue, now).await?;
+            let outcome = self
+                .unanswered(ctx, question, queue, UnansweredReason::NoCandidates, now)
+                .await?;
             return finish(sink, outcome, meta, seed_focus).await;
         }
 
@@ -403,23 +431,38 @@ impl AnswerEngine {
                 sources,
             });
         }
+        // The model's own confidence only ever lowers the cited claims' mean probability. A
+        // reply that left `confidence` out says nothing, which is not the same as zero.
         let confidence = if citations.is_empty() {
             0.0
         } else {
-            let model = if composed.out.confidence.is_nan() {
-                0.0
-            } else {
-                composed.out.confidence.clamp(0.0, 1.0)
-            };
             let mean =
                 citations.iter().map(|c| c.probability).sum::<f64>() / citations.len() as f64;
-            model.min(mean)
+            match composed.out.confidence {
+                Some(m) if !m.is_nan() => m.clamp(0.0, 1.0).min(mean),
+                Some(_) => 0.0,
+                None => mean,
+            }
         };
-        if !composed.out.answerable
-            || citations.is_empty()
-            || confidence < self.config.min_confidence
-        {
-            let outcome = self.unanswered(ctx, question, queue, now).await?;
+        // A reply that left `answerable` out stands or falls with its citations.
+        let answerable = composed
+            .out
+            .answerable
+            .unwrap_or(!composed.out.used.is_empty());
+        let reason = if !answerable {
+            Some(UnansweredReason::ModelSaidNotAnswerable)
+        } else if citations.is_empty() {
+            Some(UnansweredReason::NoValidCitations)
+        } else if confidence < self.config.min_confidence {
+            Some(UnansweredReason::LowConfidence {
+                confidence,
+                min_confidence: self.config.min_confidence,
+            })
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            let outcome = self.unanswered(ctx, question, queue, reason, now).await?;
             return finish(sink, outcome, meta, seed_focus).await;
         }
         // Focus: subjects of the cited claims first, then the seeds that were used.

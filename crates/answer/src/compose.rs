@@ -26,14 +26,16 @@ treat them as facts.";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ComposeOut {
+    /// `None` when the model left it out: then the answer stands if it cited something.
     #[serde(default)]
-    pub answerable: bool,
+    pub answerable: Option<bool>,
     #[serde(default)]
     pub answer: String,
     #[serde(default)]
     pub used: Vec<i64>,
+    /// `None` when the model left it out: then only the cited claims' probability counts.
     #[serde(default)]
-    pub confidence: f64,
+    pub confidence: Option<f64>,
 }
 
 pub(crate) fn schema() -> serde_json::Value {

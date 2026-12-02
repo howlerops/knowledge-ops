@@ -10,7 +10,7 @@ use ko_kernel::{
     BranchName, Cause, Claim, ClaimKind, ClaimObject, ClaimStatus, Conflict, ConflictStatus,
     LabelSet, Node, NodeId, Pack, PackTarget, Record, Role, SERVES_GOAL, TenantCtx, TypeName,
 };
-use ko_models::{ChatModel, ChatRequest, Purpose};
+use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
 use ko_policy::Authorized;
 use ko_store::{Item, Ref, Store, get_record, records_of};
 use serde::Deserialize;
@@ -177,7 +177,43 @@ impl PackBuilder {
         Ok(Some(pack))
     }
 
-    /// `stale_after` then `build` for each key. Returns the packs written.
+    /// Like [`PackBuilder::build`], except that a pack whose summary the model could not
+    /// produce (an error or a reply without `summary`) is skipped: the failure is logged and
+    /// `Ok(None)` returned, so one pack cannot fail a whole refresh or ingest job. Every other
+    /// error is returned. The old pack, if any, is left as it was.
+    pub async fn build_or_skip(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Pack>, PackError> {
+        match self.build(ctx, key, now).await {
+            Err(PackError::Model(e)) => {
+                // The kind only: never the provider's message or the prompt.
+                let error_kind = match &e {
+                    ModelError::Http(_) => "http",
+                    ModelError::Status { .. } => "status",
+                    ModelError::InvalidResponse(_) => "invalid_response",
+                    ModelError::SchemaViolation(_) => "schema_violation",
+                    ModelError::NoFixture(_) => "no_fixture",
+                    ModelError::NotPermitted(_) => "not_permitted",
+                    ModelError::Scripted(_) => "scripted",
+                };
+                tracing::warn!(
+                    purpose = "summary",
+                    scope = %key.scope,
+                    target = %target_key(&key.target),
+                    error_kind,
+                    "pack summary failed; the pack is skipped"
+                );
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
+    /// `stale_after` then `build_or_skip` for each key. Returns the packs written; a pack that
+    /// could not be summarised is logged and left out.
     pub async fn refresh(
         &self,
         ctx: &TenantCtx,
@@ -186,7 +222,7 @@ impl PackBuilder {
     ) -> Result<Vec<Pack>, PackError> {
         let mut out = Vec::new();
         for key in self.stale_after(ctx, commit).await? {
-            if let Some(pack) = self.build(ctx, &key, now).await? {
+            if let Some(pack) = self.build_or_skip(ctx, &key, now).await? {
                 out.push(pack);
             }
         }

@@ -14,8 +14,8 @@ use ko_policy::PolicySet;
 use ko_skills::{Action, ActionRegistry};
 use ko_store::{MemoryStore, Ref, Store};
 use ko_worker::{
-    ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime, RuntimeError,
-    RuntimeParts, TenantRuntime,
+    ChatRetry, ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime,
+    RuntimeError, RuntimeParts, TenantRuntime,
 };
 use serde_json::{Value, json};
 
@@ -202,6 +202,15 @@ fn reply(v: Value) -> Result<ChatResponse, ModelError> {
     })
 }
 
+/// Retries without waiting: tests never sleep.
+pub fn instant_retries() -> ChatRetry {
+    ChatRetry {
+        sleeper: Some(Arc::new(|_| Box::pin(async {}))),
+        seed: Some(1),
+        ..ChatRetry::default()
+    }
+}
+
 pub fn env() -> Env {
     env_with(Setup::default())
 }
@@ -214,7 +223,8 @@ pub fn env_with(setup: Setup) -> Env {
     let queue_script = script.clone();
     let router_reply: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({
         "ack": "Looking.", "plan": "answer", "clarifying_question": null,
-        "search_terms": ["acme", "payment"], "types": []
+        "search_terms": ["acme", "payment"], "types": [],
+        "standalone_question": "", "intent": "question", "noted": null
     })));
     let router = router_reply.clone();
     let cite: Arc<Mutex<String>> = Arc::default();
@@ -309,6 +319,7 @@ impl Env {
             allowed_actions: setup.allowed.iter().map(|s| (*s).to_owned()).collect(),
         })
         .with_regulated_actions(regulated)
+        .with_chat_retry(instant_retries())
     }
 
     pub fn script_ok(&self, v: Value) {

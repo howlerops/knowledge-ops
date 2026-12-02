@@ -51,6 +51,37 @@ pub struct Answered {
     pub packs_used: Vec<PackId>,
 }
 
+/// Why a question went unanswered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UnansweredReason {
+    /// Retrieval found no claim the asker may read.
+    NoCandidates,
+    /// The model replied that the statements do not answer the question.
+    ModelSaidNotAnswerable,
+    /// The model claimed an answer but cited no valid statement.
+    NoValidCitations,
+    /// Answered and cited, but `confidence` (the lower of the model's own and the mean
+    /// probability of the cited claims) is under `min_confidence`.
+    LowConfidence {
+        confidence: f64,
+        min_confidence: f64,
+    },
+}
+
+impl UnansweredReason {
+    /// The reason's name as logged and serialised: `no_candidates`,
+    /// `model_said_not_answerable`, `no_valid_citations` or `low_confidence`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            UnansweredReason::NoCandidates => "no_candidates",
+            UnansweredReason::ModelSaidNotAnswerable => "model_said_not_answerable",
+            UnansweredReason::NoValidCitations => "no_valid_citations",
+            UnansweredReason::LowConfidence { .. } => "low_confidence",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Step {
     Ack {
@@ -71,6 +102,9 @@ pub enum Step {
         text: String,
         /// `Some` when the question was queued (`ask`); `None` for `ask_read_only`.
         question: Option<QuestionId>,
+        /// Why; absent in JSON written before this field existed.
+        #[serde(default)]
+        reason: Option<UnansweredReason>,
     },
     /// Terminal: the message stated a fact, correction or preference and asked nothing.
     Noted {
@@ -116,6 +150,9 @@ pub enum Outcome {
         text: String,
         /// `Some` when the question was queued (`ask`); `None` for `ask_read_only`.
         question: Option<QuestionId>,
+        /// Why; absent in JSON written before this field existed.
+        #[serde(default)]
+        reason: Option<UnansweredReason>,
     },
     /// A message with nothing to answer.
     Noted {

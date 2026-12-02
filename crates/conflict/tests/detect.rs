@@ -444,3 +444,66 @@ async fn conflict_inherits_labels_and_scopes_and_owner() {
     assert_eq!(confs[0].value.claims, vec![e, n, n2]);
     assert_eq!(confs[0].scopes, [s1, s2, s3].into_iter().collect());
 }
+
+/// Two claims on one subject with different predicates: not structural contradictions, so
+/// the only way to a finding is through the model.
+async fn model_only_pair(w: &World) -> ClaimId {
+    let acme = w.subject("Acme", None).await;
+    w.assert(claim(acme, "region", "emea", "Acme sells in Europe"))
+        .await;
+    w.assert(claim(acme, "markets", "global", "Acme sells everywhere"))
+        .await
+}
+
+#[tokio::test]
+async fn missing_results_means_no_findings() {
+    // The model's reply has no `results` at all.
+    let model = MockChat::new().with_handler(|_| Ok(reply(json!({}))));
+    let w = world_with(model, DetectConfig::default()).await;
+    let n = model_only_pair(&w).await;
+    let d = w
+        .engine
+        .detect(&w.sys(), &main(), &[n], ts())
+        .await
+        .unwrap();
+    assert_eq!(w.model.requests().len(), 1);
+    assert!(d.conflicts.is_empty());
+    assert!(d.questions.is_empty());
+    assert!(d.supports.is_empty());
+    assert!(d.commit.is_none());
+}
+
+#[tokio::test]
+async fn a_schema_violation_after_retries_means_no_findings_too() {
+    // What a `ResilientChat` returns once its attempts are used up.
+    let model = MockChat::new().with_handler(|_| {
+        Err(ko_models::ModelError::SchemaViolation(
+            "missing or invalid: results".into(),
+        ))
+    });
+    let w = world_with(model, DetectConfig::default()).await;
+    let n = model_only_pair(&w).await;
+    let d = w
+        .engine
+        .detect(&w.sys(), &main(), &[n], ts())
+        .await
+        .unwrap();
+    assert!(d.conflicts.is_empty());
+    assert!(d.commit.is_none());
+
+    // Other model errors still fail the detection.
+    let model = MockChat::new().with_handler(|_| {
+        Err(ko_models::ModelError::Status {
+            status: 502,
+            body: String::new(),
+        })
+    });
+    let w = world_with(model, DetectConfig::default()).await;
+    let n = model_only_pair(&w).await;
+    let e = w
+        .engine
+        .detect(&w.sys(), &main(), &[n], ts())
+        .await
+        .unwrap_err();
+    assert!(matches!(e, ConflictError::Model(_)), "{e:?}");
+}

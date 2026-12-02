@@ -9,7 +9,7 @@ use ko_kernel::{
     ConflictStatus, Edge, NodeId, OWNED_BY, PersonId, Question, QuestionId, QuestionStatus, Record,
     SPAWNED_BY, SUPPORTS, TenantCtx, TypeName,
 };
-use ko_models::{ChatModel, ChatRequest, Purpose};
+use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
 use ko_store::{ChangeSet, Ref, Store, records_of};
 use serde::Deserialize;
 use serde_json::json;
@@ -25,6 +25,8 @@ unrelated. Reply with JSON only.";
 
 #[derive(Deserialize)]
 struct ModelReply {
+    /// Absent means the model found nothing to report.
+    #[serde(default)]
     results: Vec<ModelResult>,
 }
 
@@ -363,7 +365,20 @@ pub(crate) async fn detect(
         let request = ChatRequest::new(Purpose::ConflictCheck, prompt)
             .with_system(SYSTEM_PROMPT)
             .with_schema(schema());
-        let reply: ModelReply = model.chat(request).await?.parse()?;
+        // A reply that still lacks `results` after the retries means "nothing found": one
+        // unhelpful reply must not fail the whole detection (and with it the ingest job).
+        let reply: ModelReply = match model.chat(request).await {
+            Ok(r) => r.parse()?,
+            Err(ModelError::SchemaViolation(_)) => {
+                tracing::warn!(
+                    purpose = "conflict_check",
+                    error_kind = "schema_violation",
+                    "model reply did not match the schema; treating it as no findings"
+                );
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         let ids: Vec<ClaimId> = candidates.iter().map(|c| c.id).collect();
         for r in reply.results {
             let Some(e) = usize::try_from(r.index).ok().and_then(|i| ids.get(i)) else {

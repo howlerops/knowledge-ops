@@ -7,6 +7,7 @@ mod http;
 mod mock;
 mod openai;
 mod recorded;
+mod resilient;
 mod set;
 mod types;
 
@@ -16,6 +17,7 @@ pub use error::ModelError;
 pub use mock::MockChat;
 pub use openai::OpenAiCompatChat;
 pub use recorded::RecordedChat;
+pub use resilient::{BoxFuture, ResilientChat, RetryPolicy, Sleeper};
 pub use set::ModelSet;
 pub use types::{
     ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, Embedder, ProviderInfo, Purpose,

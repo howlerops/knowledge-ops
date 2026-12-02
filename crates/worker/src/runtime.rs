@@ -12,7 +12,7 @@ use ko_control::{
 };
 use ko_graph::Graph;
 use ko_kernel::{Actor, Person, Region, TenantCtx, TenantId};
-use ko_models::ModelSet;
+use ko_models::{ModelSet, RetryPolicy, Sleeper};
 use ko_policy::{Authorizer, PolicySet};
 use ko_skills::{ActionRegistry, SkillSettings};
 use ko_store::{MemoryStore, Store};
@@ -89,6 +89,19 @@ pub struct RuntimeParts {
     pub allowed_actions: BTreeSet<String>,
 }
 
+/// How a tenant's chat calls are retried (see `ko_models::ResilientChat`).
+///
+/// The default is the library's: three attempts, 500 ms base delay, 8 s cap, real sleeping
+/// and an unseeded jitter. Tests inject a sleeper and a seed.
+#[derive(Clone, Default)]
+pub struct ChatRetry {
+    pub policy: RetryPolicy,
+    /// Replaces the function that waits between attempts.
+    pub sleeper: Option<Sleeper>,
+    /// Fixes the jitter source.
+    pub seed: Option<u64>,
+}
+
 /// What the last sync job of a connector did (kept in memory by the runtime; no cursor,
 /// secret or error text).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +142,7 @@ pub struct Runtime {
     actions: ActionRegistry,
     allowed_actions: BTreeSet<String>,
     regulated_actions: BTreeSet<String>,
+    chat_retry: ChatRetry,
     syncs: Arc<Mutex<BTreeMap<(TenantId, String), SyncSummary>>>,
 }
 
@@ -145,6 +159,7 @@ impl Runtime {
             actions: parts.actions,
             allowed_actions: parts.allowed_actions,
             regulated_actions: BTreeSet::new(),
+            chat_retry: ChatRetry::default(),
             syncs: Arc::default(),
         }
     }
@@ -169,6 +184,12 @@ impl Runtime {
     /// Default empty: a regulated tenant runs no outbound actions.
     pub fn with_regulated_actions(mut self, actions: BTreeSet<String>) -> Self {
         self.regulated_actions = actions;
+        self
+    }
+
+    /// How every tenant's chat calls are retried. Default: [`ChatRetry::default`].
+    pub fn with_chat_retry(mut self, retry: ChatRetry) -> Self {
+        self.chat_retry = retry;
         self
     }
 
@@ -254,6 +275,7 @@ impl Runtime {
                 connectors,
                 actions: self.actions.clone(),
                 settings,
+                retry: self.chat_retry.clone(),
             },
         ))
     }

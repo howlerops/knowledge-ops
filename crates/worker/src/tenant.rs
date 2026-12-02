@@ -15,7 +15,7 @@ use ko_kernel::{
     Actor, BranchName, Cause, ClaimId, CommitId, ConflictId, Goal, InterviewId, ScopeKind,
     TenantCtx,
 };
-use ko_models::ModelSet;
+use ko_models::{ModelSet, ResilientChat};
 use ko_ontology::Proposal;
 use ko_packs::{PackBuilder, PackConfig};
 use ko_policy::{Action, Resource};
@@ -24,13 +24,15 @@ use ko_store::{Commit, Ref, records_of};
 
 use crate::error::RuntimeError;
 use crate::queue::{Job, JobQueue};
-use crate::runtime::record;
+use crate::runtime::{ChatRetry, record};
 
 /// A tenant's engines, built on demand; cheap to build.
 pub struct TenantRuntime {
     pub tenant: Tenant,
     pub graph: Graph,
-    /// `chat` is wrapped in `MeteredChat` for this tenant.
+    /// `chat` retries transient failures and replies that miss a required field
+    /// (`ResilientChat`) around a `MeteredChat` for this tenant: every attempt that returned a
+    /// reply is metered, retries included.
     pub models: ModelSet,
     pub agenda: Agenda,
     pub sessions: Sessions,
@@ -54,6 +56,7 @@ pub(crate) struct Extras {
     pub connectors: Vec<Arc<dyn Connector>>,
     pub actions: ActionRegistry,
     pub settings: SkillSettings,
+    pub retry: ChatRetry,
 }
 
 impl TenantRuntime {
@@ -66,7 +69,16 @@ impl TenantRuntime {
         extras: Extras,
     ) -> Self {
         let mut models = raw;
-        models.chat = Arc::new(MeteredChat::new(models.chat, meter.clone(), tenant.id));
+        // Metering sits inside the retries so that each attempt that cost money is counted.
+        let metered = Arc::new(MeteredChat::new(models.chat, meter.clone(), tenant.id));
+        let mut resilient = ResilientChat::new(metered, extras.retry.policy);
+        if let Some(sleeper) = extras.retry.sleeper {
+            resilient = resilient.with_sleeper(sleeper);
+        }
+        if let Some(seed) = extras.retry.seed {
+            resilient = resilient.with_seed(seed);
+        }
+        models.chat = Arc::new(resilient);
         let chat = models.chat.clone();
         Self {
             agenda: Agenda::new(graph.clone()),

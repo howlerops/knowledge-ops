@@ -6,6 +6,7 @@ use common::*;
 use ko_kernel::*;
 use ko_packs::{PackBuilder, PackConfig, PackError, best_pack};
 use ko_store::{Ref, get_record};
+use std::sync::Arc;
 
 #[tokio::test]
 async fn profiles_from_roles() {
@@ -744,4 +745,67 @@ async fn requires_system_ctx() {
         t.builder.refresh(&admin, &commit, ts()).await.unwrap_err()
     ));
     assert!(t.model.requests().is_empty());
+}
+
+#[tokio::test]
+async fn refresh_skips_a_pack_whose_summary_fails_and_continues() {
+    use ko_models::{ChatResponse, MockChat, Usage};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    let (_, commit) = t.claim(n, "first", 0.9, &[], &[s]).await;
+
+    // The first summary comes back without its `summary` field; the others are fine.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let model = Arc::new(MockChat::new().with_handler(move |_| {
+        let json = if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({ "summary": "Summary [1]" })
+        };
+        Ok(ChatResponse {
+            text: String::new(),
+            json: Some(json),
+            usage: Usage::default(),
+            model: "mock".into(),
+        })
+    }));
+    let builder = PackBuilder::new(t.graph.clone(), model.clone(), PackConfig::default());
+
+    let packs = builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
+    // 3 targets x 2 profiles were stale; one could not be summarised.
+    assert_eq!(model.requests().len(), 6);
+    assert_eq!(packs.len(), 5);
+    let view = t.graph.view(&t.sys(), &Ref::main()).await.unwrap();
+    assert_eq!(view.records::<Pack>().await.unwrap().len(), 5);
+
+    // `build` itself still reports the failure to a caller that asked for one pack.
+    let t2 = setup().await;
+    let s2 = t2.tenant_scope();
+    let n2 = t2.node("Team", "Beta", &[s2]).await;
+    t2.claim(n2, "x", 0.9, &[], &[s2]).await;
+    let failing = Arc::new(MockChat::new().with_handler(|_| {
+        Ok(ChatResponse {
+            text: String::new(),
+            json: Some(serde_json::json!({})),
+            usage: Usage::default(),
+            model: "mock".into(),
+        })
+    }));
+    let builder = PackBuilder::new(t2.graph.clone(), failing, PackConfig::default());
+    let key = t2.key(s2, PackTarget::Node(n2), &[]);
+    assert!(matches!(
+        builder.build(&t2.sys(), &key, ts()).await,
+        Err(ko_packs::PackError::Model(_))
+    ));
+    assert!(
+        builder
+            .build_or_skip(&t2.sys(), &key, ts())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
