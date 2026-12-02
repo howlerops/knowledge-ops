@@ -47,13 +47,13 @@ export function firstName(m: Me): string {
   return full.split(/\s+/)[0] || full;
 }
 
-/** True when the server said what the person can do and this action is not among them. */
+/** True once signed in and this action is not among what `/v1/me` says the person can do. */
 export function forbids(action: string): boolean {
-  const c = me()?.can;
-  return c !== undefined && !c.includes(action);
+  const m = me();
+  return m !== null && !m.can.includes(action);
 }
 
 /** Whether the person holds an action ("merge", "resolve_conflict", "manage_skill", "admin"). */
 export function can(action: string): boolean {
-  return me()?.can?.includes(action) === true;
+  return me()?.can.includes(action) === true;
 }

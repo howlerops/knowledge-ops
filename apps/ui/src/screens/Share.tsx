@@ -81,7 +81,7 @@ function PanelContent() {
   const owner = () => current()?.role === "owner";
   const people = () => current()?.people ?? [];
   const inThread = () => new Set(people().map((p) => p.person));
-  const found = () => results().filter((r) => !inThread().has(r.person));
+  const found = () => results().filter((r) => !inThread().has(r.id));
   return (
     <View class="gap-4 p-4">
       <View class="gap-1">
@@ -114,8 +114,8 @@ function PanelContent() {
                 <If when={searching() && results().length === 0}>
                   <Skeleton rows={1} />
                 </If>
-                <Each of={found()} key={(r) => r.person}>
-                  {(r) => <Result person={r().person} name={r().display_name ?? r().person} />}
+                <Each of={found()} key={(r) => r.id}>
+                  {(r) => <Result person={r().id} name={r().display_name} />}
                 </Each>
                 <If when={!searching() && found().length === 0}>
                   <Text class="py-2 text-meta text-text-2">

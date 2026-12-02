@@ -171,7 +171,7 @@ fn terms(question: &str) -> Vec<String> {
 }
 
 /// A model that answers from the numbered statements it was given, like a real one would.
-fn answer(req: &ChatRequest) -> Value {
+pub fn answer(req: &ChatRequest) -> Value {
     let p = prompt(req);
     let mut numbered: Vec<(i64, String)> = Vec::new();
     for line in p.lines() {
@@ -250,7 +250,8 @@ impl World {
                     .to_owned();
                 reply(json!({
                     "ack": "Looking into it.", "plan": "answer", "clarifying_question": null,
-                    "search_terms": terms(&question), "types": []
+                    "search_terms": terms(&question), "types": [],
+                    "standalone_question": "", "intent": "question", "noted": null
                 }))
             }
             Purpose::Answer => {
@@ -297,6 +298,12 @@ impl World {
             },
             actions: ko_skills::ActionRegistry::new(),
             allowed_actions: Default::default(),
+        })
+        .with_chat_retry(ko_worker::ChatRetry {
+            // Tests never sleep: retries are instant and the jitter is seeded.
+            sleeper: Some(Arc::new(|_| Box::pin(async {}))),
+            seed: Some(1),
+            ..ko_worker::ChatRetry::default()
         });
         let tokens = DevTokens::new();
         let router = router(ApiState {
@@ -450,6 +457,12 @@ impl World {
     /// A tenant-scoped source (not in anyone's personal scope) ingested straight away, so
     /// the claims it yields are readable and resolvable by everyone entitled to the tenant.
     pub async fn tenant_claim(&self, f: &Fixture, author: PersonId, text: &str, claim: Value) {
+        self.tenant_extraction(f, author, text, extraction(vec![claim]))
+            .await;
+    }
+
+    /// [`World::tenant_claim`] with the whole extraction reply given (other entities).
+    pub async fn tenant_extraction(&self, f: &Fixture, author: PersonId, text: &str, reply: Value) {
         use ko_kernel::{
             Actor, BranchName, Cause, Record, ScopeKind, Source, SourceContent, SourceId,
             SourceKind,
@@ -480,7 +493,7 @@ impl World {
         tx.commit_at(Cause::Human, "source", Vec::new(), ts())
             .await
             .unwrap();
-        self.script_ok(extraction(vec![claim]));
+        self.script_ok(reply);
         self.rt
             .queue()
             .enqueue(Job::Ingest {

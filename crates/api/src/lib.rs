@@ -10,6 +10,7 @@ mod mcp;
 mod routes;
 mod serve;
 mod skills;
+mod ui;
 mod views;
 
 use std::sync::Arc;
@@ -22,7 +23,11 @@ use ko_worker::Runtime;
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES};
 pub use error::ApiError;
 pub use mcp::PROTOCOL_VERSION;
-pub use serve::{DevBootstrap, dev_bootstrap, models_from, models_from_env, serve};
+pub use serve::{
+    DevBootstrap, dev_bootstrap, models_from, models_from_env, serve, serve_with_ui,
+    ui_dir_from_env,
+};
+pub use ui::{UI_CSP, UiError};
 
 /// Shared state of the router.
 #[derive(Clone)]
@@ -39,6 +44,28 @@ async fn not_found() -> ApiError {
 
 /// The full application router: `/healthz`, `/v1/*` and `/mcp`.
 pub fn router(state: ApiState) -> Router {
+    api_routes()
+        .fallback(not_found)
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(state)
+}
+
+/// [`router`] plus the built web UI in `ui_dir`, served on the same origin (spec 0035): a
+/// file under the directory, or `index.html` for a deep link. The API's own paths (`/v1/*`,
+/// `/mcp`, `/healthz`) are never answered by the UI. A directory that does not exist or has
+/// no `index.html` is an error here, at startup, not a 404 later.
+pub fn router_with_ui(
+    state: ApiState,
+    ui_dir: impl AsRef<std::path::Path>,
+) -> Result<Router, UiError> {
+    let files = ui::UiFiles::open(ui_dir.as_ref())?;
+    Ok(api_routes()
+        .fallback(move |method, uri, headers| ui::respond(files.clone(), method, uri, headers))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(state))
+}
+
+fn api_routes() -> Router<ApiState> {
     use routes::*;
     Router::new()
         .route("/healthz", get(healthz))
@@ -100,7 +127,4 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/inbox", get(skills::inbox))
         .route("/v1/briefs", post(skills::create_brief))
         .route("/mcp", post(mcp::handle))
-        .fallback(not_found)
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(state)
 }

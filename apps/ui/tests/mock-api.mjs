@@ -144,7 +144,16 @@ function storedTurn(index, asker, message, plan, minutesAgo, extra = {}) {
   if (plan.ack) steps.push({ event: "ack", data: { text: plan.ack } });
   for (const [tool, detail] of plan.tools) steps.push({ event: "tool", data: { tool, detail } });
   steps.push(plan.terminal);
-  return { id: `turn-${turnSeq++}`, index, asker, at: iso(minutesAgo), message, standalone_question: plan.standalone ?? null, steps, ...extra };
+  // The shape of the server's stored turn (crates/api/src/chat.rs `turn_json`): the
+  // standalone question is always a string (the message itself when nothing was rewritten),
+  // and `capture` and `rating` are present, null until there is one.
+  return {
+    id: `turn-${turnSeq++}`, index, asker, at: iso(minutesAgo), message,
+    standalone_question: plan.standalone ?? message,
+    intent: plan.intent ?? "question",
+    noted: plan.terminal.event === "noted" ? message : null,
+    steps, capture: null, rating: null, ...extra,
+  };
 }
 
 function chatState() {
@@ -180,7 +189,8 @@ function chatState() {
   };
   const captureTurn = answerPlan(Q.statement);
   const stored = (idx, who, msg, plan, mins, extra) => storedTurn(idx, who, msg, plan, mins, extra);
-  const cap = { id: "cap-seed", text: Q.statement, kind: "statement", status: "offered" };
+  // (the seed capture's `turn` is filled in below, once its turn exists)
+  const cap = { id: "cap-seed", turn: "", text: Q.statement, kind: "statement", claim: null, status: "offered" };
   const threads = [
     { id: "t-contoso", title: "Contoso renewal terms", owner: "person-ann", members: { "person-ben": "participant", "person-mara": "viewer" }, updated: iso(25),
       turns: [
@@ -202,7 +212,7 @@ function chatState() {
   turnSeq += 0;
   return {
     threads,
-    proposals: { "cap-seed": { id: "cap-seed", text: Q.statement, kind: "statement", status: "offered", thread: "t-contoso", turn: threads[0].turns[2].id } },
+    proposals: { "cap-seed": { ...cap, thread: "t-contoso", turn: threads[0].turns[2].id } },
     memories: [
       { id: "mem-1", kind: "about_me", text: "Works in account management for the Pacific Northwest region.", from_thread: null, created_at: iso(60 * 24 * 12), updated_at: iso(60 * 24 * 12) },
       { id: "mem-2", kind: "preference", text: "Wants short answers with the number first.", from_thread: "t-onboarding", created_at: iso(60 * 24 * 6), updated_at: iso(60 * 24 * 6) },
@@ -278,8 +288,8 @@ function answerFor(question) {
 function planFor(q, thread) {
   const prior = (thread?.turns ?? []).some((t) => /Contoso/.test(t.message));
   if (q === Q.error) return { ack: "Let me look through what's recorded about that.", tools: [["search", "searching for break"]], terminal: { event: "error", data: { error: "the model provider failed", code: "model_unavailable" } }, store: false, early: true };
-  if (q === Q.preference) return { ack: "Got it.", tools: [], terminal: { event: "noted", data: { text: "Noted: you run renewals and want short answers." } }, memory: { kind: "about_me", text: "Runs renewals." } };
-  if (q === Q.statement) return { ack: "Thanks, that is useful to know.", tools: [], terminal: { event: "noted", data: { text: "Noted: Contoso's rebate threshold is now 50,000 dollars." } }, capture: Q.statement };
+  if (q === Q.preference) return { ack: "Got it.", tools: [], intent: "preference", terminal: { event: "noted", data: { text: "Got it, I will keep that in mind.", kind: "preference" } }, memory: { kind: "about_me", text: "Runs renewals." } };
+  if (q === Q.statement) return { ack: "Thanks, that is useful to know.", tools: [], intent: "statement", terminal: { event: "noted", data: { text: "Thanks, I have noted that.", kind: "knowledge" } }, capture: Q.statement };
   const ack = q === Q.payment ? "Let me check what we have recorded about Contoso's payment terms." : "Let me look through what's recorded about that.";
   if (q === Q.unanswered) return { ack, tools: [["search", "12 candidate nodes"], ["check_conflicts", "none open"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new" } } };
   if (q === Q.clarify) return { ack, tools: [["search", "12 candidate nodes"]], terminal: { event: "clarify", data: { question: "Which contract do you mean: the Contoso renewal or the Fabrikam supply agreement?" } } };

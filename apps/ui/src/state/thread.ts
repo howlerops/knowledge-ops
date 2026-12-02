@@ -20,7 +20,7 @@ import type {
 } from "../api";
 import { go, replace } from "./router";
 import { focusRequest } from "./shell";
-import { remembered, memoryEnabled } from "./memory";
+import { memoryEnabled, refreshMemory } from "./memory";
 
 export interface Step {
   id: number;
@@ -192,7 +192,13 @@ export function applyEvent(t: Turn, e: AskEvent): Turn {
         stepsOpen: false,
       };
     case "noted":
-      return { ...t, status: "done", noted: { text: e.data.text, remembered: false }, stepsOpen: false };
+      // `kind` says what the server did: a preference is remembered about the person.
+      return {
+        ...t,
+        status: "done",
+        noted: { text: e.data.text, remembered: e.data.kind === "preference" && memoryEnabled() !== false },
+        stepsOpen: false,
+      };
     case "error":
       return { ...t, status: "error", error: `${e.data.error} (${e.data.code})` };
     case "turn":
@@ -241,7 +247,15 @@ export function turnById(id: number): Turn | null {
 
 export async function refreshThreads(): Promise<void> {
   try {
-    threads.set(await api.threads());
+    const list = await api.threads();
+    batch(() => {
+      threads.set(list);
+      // The server names a thread after its first message (and trims it): show that name.
+      current.update((th) => {
+        const row = th?.id ? list.find((t) => t.id === th.id) : undefined;
+        return th && row && row.title !== "" && row.title !== th.title ? { ...th, title: row.title } : th;
+      });
+    });
   } catch (_) {
     // The list is a convenience; a failure leaves what we had.
   }
@@ -307,6 +321,47 @@ function clearThread(): void {
   });
 }
 
+/** Owner only: renames the open thread; the server trims and shortens the title. */
+export async function renameCurrent(title: string): Promise<boolean> {
+  const id = current()?.id;
+  const text = title.trim();
+  if (!id || text === "") return false;
+  try {
+    const done = await api.renameThread(id, text);
+    batch(() => {
+      current.update((th) => (th && th.id === id ? { ...th, title: done.title } : th));
+      threads.update((l) => l.map((t) => (t.id === id ? { ...t, title: done.title, updated_at: done.updated_at } : t)));
+      threadAction.set({ error: null });
+    });
+    return true;
+  } catch (e) {
+    threadAction.set({ error: describeError(e) });
+    return false;
+  }
+}
+
+/** Owner only: deletes the open thread for everyone, then goes to the empty Ask screen. */
+export async function deleteCurrent(): Promise<boolean> {
+  const id = current()?.id;
+  if (!id) return false;
+  try {
+    await api.deleteThread(id);
+  } catch (e) {
+    threadAction.set({ error: describeError(e) });
+    return false;
+  }
+  batch(() => {
+    threads.update((l) => l.filter((t) => t.id !== id));
+    threadAction.set({ error: null });
+  });
+  clearThread();
+  replace({ screen: "ask", branch: null, thread: null });
+  return true;
+}
+
+/** An error from renaming or deleting, shown in the thread header. */
+export const threadAction = signal<{ error: string | null }>({ error: null });
+
 /** Reloads who is in the thread (after sharing). */
 export async function reloadPeople(): Promise<void> {
   const id = current()?.id;
@@ -352,7 +407,7 @@ async function stream(turnId: number, message: string): Promise<void> {
         finish((t) => applyEvent(t, e));
         if (e.event === "clarify") focusRequest.update((n) => n + 1);
       });
-      if (e.event === "noted") void markRemembered(turnId, mine);
+      if (e.event === "noted" && e.data.kind === "preference") void checkRemembered(turnId);
       return;
     }
     patch(turnId, (t) => applyEvent(t, e));
@@ -375,11 +430,25 @@ async function stream(turnId: number, message: string): Promise<void> {
   }
 }
 
-/** A noted turn may have made a memory; the server does that in the background, so look. */
-async function markRemembered(turnId: number, mine: number): Promise<void> {
-  if (memoryEnabled() === false) return;
-  if (await remembered()) {
-    if (mine === run || current() !== null) patch(turnId, (t) => (t.noted ? { ...t, noted: { ...t.noted, remembered: true } } : t));
+/**
+ * A preference is remembered unless the person has switched memory off (the server still calls
+ * it a preference then). With the inline worker the memory exists before the stream ends, so
+ * there is nothing to poll: one look at the switch, and the Memory list is brought up to date.
+ */
+async function checkRemembered(turnId: number): Promise<void> {
+  let enabled = memoryEnabled();
+  if (enabled === null) {
+    // The switch has not been read yet (signing in is still loading it).
+    try {
+      enabled = await api.memoryEnabled();
+    } catch (_) {
+      enabled = false; // cannot tell: do not promise
+    }
+  }
+  if (enabled === false) {
+    patch(turnId, (t) => (t.noted ? { ...t, noted: { ...t.noted, remembered: false } } : t));
+  } else {
+    void refreshMemory();
   }
 }
 

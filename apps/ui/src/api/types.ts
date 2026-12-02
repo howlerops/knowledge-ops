@@ -7,7 +7,7 @@ export interface Me {
   roles: string[];
   tenant: { slug: string; name: string };
   /** Actions the person holds: "merge", "resolve_conflict", "manage_skill", "admin" (spec 0033). */
-  can?: string[];
+  can: string[];
 }
 
 export interface ErrorBody {
@@ -50,9 +50,13 @@ export type AskEvent =
   | { event: "clarify"; data: { question: string } }
   | { event: "answer"; data: Answered }
   /** `question` is the queued question's id, or null when the server did not queue it. */
-  | { event: "unanswered"; data: { text: string; question: string | null } }
-  /** The message stated a fact or a preference and asked nothing: one line of acknowledgement. */
-  | { event: "noted"; data: { text: string } }
+  | { event: "unanswered"; data: { text: string; question: string | null; reason?: UnansweredReason | null } }
+  /**
+   * The message stated a fact or a preference and asked nothing: one line of acknowledgement.
+   * `kind` "preference" means the server remembers it about the person (the memory exists by
+   * the time the stream ends); "knowledge" may come with a capture offer (spec 0034).
+   */
+  | { event: "noted"; data: { text: string; kind: NotedKind } }
   | { event: "error"; data: ErrorBody }
   /** Thread asks only, after the terminal event: the turn as stored (its id is needed to rate or correct). */
   | { event: "turn"; data: StoredTurn }
@@ -63,24 +67,41 @@ export type AskEvent =
 
 export type ThreadRole = "owner" | "participant" | "viewer";
 
-/** A person as the thread lists them: id and display name only. */
-export interface PersonRef {
-  person: string;
-  display_name: string | null;
+/** Why a question went unanswered (spec 0036); absent in turns stored before it existed. */
+export type UnansweredReason =
+  | { kind: "no_candidates" }
+  | { kind: "model_said_not_answerable" }
+  | { kind: "no_valid_citations" }
+  | { kind: "low_confidence"; confidence: number; min_confidence: number };
+
+export type NotedKind = "preference" | "knowledge";
+
+/** A person as GET /v1/people lists them: id and display name only (never the caller). */
+export interface PersonHit {
+  id: string;
+  display_name: string;
 }
 
-/** One row of GET /v1/threads. `shared` is true when anyone besides the owner is in it. */
+/** A person in a thread, with their role (the owner is listed too). */
+export interface ThreadPerson {
+  person: string;
+  display_name: string | null;
+  role: ThreadRole;
+}
+
+/**
+ * One row of GET /v1/threads, and the head of GET /v1/threads/{id}. `role` is the caller's.
+ * `shared` is true when anyone besides the owner is in it. `title` is empty until the first
+ * turn names it (the server uses the first message).
+ */
 export interface ThreadSummary {
   id: string;
   title: string;
   role: ThreadRole;
+  owner: string;
   shared: boolean;
+  created_at: string;
   updated_at: string;
-}
-
-/** A person in a thread, with their role (the owner is listed too). */
-export interface ThreadPerson extends PersonRef {
-  role: ThreadRole;
 }
 
 /**
@@ -94,11 +115,16 @@ export interface StoredTurn {
   asker: string;
   at: string;
   message: string;
-  standalone_question?: string | null;
+  /** The message rewritten to stand alone; the message itself when nothing was rewritten. */
+  standalone_question: string;
+  intent: "question" | "statement" | "correction" | "preference" | "other";
+  /** The fact, correction or preference the router found, or null. */
+  noted: string | null;
   steps: AskEvent[];
-  /** The proposal this turn produced, while it is still offered or after it was decided. */
-  capture?: CaptureProposal | null;
-  rating?: Rating | null;
+  /** The caller's own proposal for this turn, while it is offered or after it was decided. */
+  capture: CaptureProposal | null;
+  /** The caller's own rating. */
+  rating: Rating | null;
 }
 
 /** A turn the reader may not see: only who asked and when. */
@@ -109,26 +135,22 @@ export interface HiddenTurn {
   at: string;
 }
 
-export interface ThreadDetail {
-  id: string;
-  title: string;
-  role: ThreadRole;
-  owner: string;
+export interface ThreadDetail extends ThreadSummary {
   people: ThreadPerson[];
   turns: (StoredTurn | HiddenTurn)[];
-  created_at: string;
-  updated_at: string;
 }
 
 export type Rating = "helpful" | "not_helpful";
 
 export interface CaptureProposal {
   id: string;
+  turn: string;
   text: string;
-  /** "statement", or "correction" when the person corrected something. */
-  kind?: string;
-  /** "offered", "saved" or "dismissed". */
-  status: string;
+  /** "statement", or "correction" when the person corrected a cited claim. */
+  kind: "statement" | "correction";
+  /** The corrected claim, for a correction. */
+  claim: string | null;
+  status: "offered" | "saved" | "dismissed";
 }
 
 export type MemoryKind = "about_me" | "preference" | "working_context";
@@ -168,6 +190,8 @@ export interface Question {
   priority: number;
   score: number;
   target: unknown;
+  /** How many times people hit this gap. */
+  asks: number;
 }
 
 export interface ConflictClaim {

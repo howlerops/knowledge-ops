@@ -90,27 +90,6 @@ export async function remove(id: string): Promise<boolean> {
   }
 }
 
-/**
- * After a "noted" turn: has a memory been added or changed since the list we hold? The server
- * remembers in the background, so this looks a few times. True also refreshes the list.
- */
-export async function remembered(): Promise<boolean> {
-  const known = new Map(memories().map((m) => [m.id, m.updated_at]));
-  for (const wait of [0, 1500, 4000]) {
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    try {
-      const list = await api.memories();
-      if (list.some((m) => known.get(m.id) !== m.updated_at)) {
-        memories.set(list);
-        return true;
-      }
-    } catch (_) {
-      return false;
-    }
-  }
-  return false;
-}
-
 export function resetMemory(): void {
   batch(() => {
     memories.set([]);

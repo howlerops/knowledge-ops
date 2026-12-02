@@ -3,12 +3,12 @@
 
 import { batch, signal } from "nsh";
 import { api, describeError } from "../api";
-import type { PersonRef } from "../api";
+import type { PersonHit } from "../api";
 import { current, reloadPeople } from "./thread";
 
 export const sharing = signal(false);
 export const query = signal("");
-export const results = signal<PersonRef[]>([]);
+export const results = signal<PersonHit[]>([]);
 export const searching = signal(false);
 export const shareError = signal<string | null>(null);
 /** The person being added or removed right now. */

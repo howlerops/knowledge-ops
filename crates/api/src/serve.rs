@@ -13,14 +13,35 @@ use ko_worker::{NewTenant, Runtime, RuntimeError};
 
 use crate::auth::{DevTokens, Identity};
 use crate::error::ApiError;
-use crate::{ApiState, router};
+use crate::{ApiState, router, router_with_ui};
 
-/// Serves `router(state)` on `addr` until ctrl-c; logs the bound address only.
+/// The directory of the built web UI from `KO_UI_DIR`, when set and not blank.
+pub fn ui_dir_from_env() -> Option<std::path::PathBuf> {
+    env_var("KO_UI_DIR").map(std::path::PathBuf::from)
+}
+
+/// Serves `router(state)` on `addr` until ctrl-c; logs the bound address only. When
+/// `KO_UI_DIR` is set the built web UI is served from that directory on the same origin
+/// (see [`serve_with_ui`]).
 pub async fn serve(state: ApiState, addr: SocketAddr) -> std::io::Result<()> {
+    serve_with_ui(state, addr, ui_dir_from_env()).await
+}
+
+/// [`serve`] with the UI directory given. A directory that is missing or has no `index.html`
+/// is an error before anything is bound.
+pub async fn serve_with_ui(
+    state: ApiState,
+    addr: SocketAddr,
+    ui_dir: Option<std::path::PathBuf>,
+) -> std::io::Result<()> {
+    let app = match &ui_dir {
+        Some(dir) => router_with_ui(state, dir).map_err(std::io::Error::other)?,
+        None => router(state),
+    };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
-    tracing::info!(addr = %bound, "listening");
-    axum::serve(listener, router(state))
+    tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
+    axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
             tracing::info!("shutting down");

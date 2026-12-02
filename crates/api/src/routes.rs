@@ -308,9 +308,14 @@ pub(crate) fn step_parts(step: &Step) -> (&'static str, Value) {
         Step::Tool { tool, detail } => ("tool", json!({ "tool": tool, "detail": detail })),
         Step::Clarify { question } => ("clarify", json!({ "question": question })),
         Step::Answer(a) => ("answer", json!(a)),
-        Step::Unanswered { text, question } => {
-            ("unanswered", json!({ "text": text, "question": question }))
-        }
+        Step::Unanswered {
+            text,
+            question,
+            reason,
+        } => (
+            "unanswered",
+            json!({ "text": text, "question": question, "reason": reason }),
+        ),
         Step::Noted { text, kind } => ("noted", json!({ "text": text, "kind": kind.as_str() })),
     }
 }
@@ -705,6 +710,28 @@ mod tests {
     use ko_answer::{NotedKind, Step};
 
     use super::step_parts;
+
+    #[test]
+    fn unanswered_event_carries_its_reason() {
+        use ko_answer::UnansweredReason;
+        let (name, data) = step_parts(&Step::Unanswered {
+            text: "no".into(),
+            question: None,
+            reason: Some(UnansweredReason::LowConfidence {
+                confidence: 0.2,
+                min_confidence: 0.4,
+            }),
+        });
+        assert_eq!(name, "unanswered");
+        assert_eq!(data["reason"]["kind"], "low_confidence");
+        assert_eq!(data["reason"]["min_confidence"], 0.4);
+        let (_, data) = step_parts(&Step::Unanswered {
+            text: "no".into(),
+            question: None,
+            reason: None,
+        });
+        assert!(data["reason"].is_null());
+    }
 
     #[test]
     fn noted_event_carries_its_kind() {

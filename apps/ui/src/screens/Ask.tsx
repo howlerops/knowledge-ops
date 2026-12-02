@@ -46,6 +46,7 @@ import { LAYOUT, MOTION } from "../ui/tokens";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
 import { ShareControl } from "./Share";
+import { DeleteRow, headerMode, RenameRow, resetHeader, ThreadActionError, ThreadMenu } from "./ThreadMenu";
 import { relative } from "./Ledger";
 
 /** Height of one line of 15-point UI text, so a status mark centres on its row. */
@@ -702,21 +703,39 @@ function ThreadHeader() {
     if (t.role === "owner") return others() > 0 ? `Shared with ${others()} ${others() === 1 ? "person" : "people"}` : "";
     return `${owner()?.display_name ?? "Someone"} shared this with you as ${t.role === "viewer" ? "a viewer" : "a participant"}`;
   };
+  const isOwner = () => th()?.role === "owner";
+  // Switching threads drops a half-finished rename or delete.
+  effect(() => {
+    th()?.id;
+    resetHeader();
+  });
   return (
     <If when={th()?.id}>
-      <View class="h-12 flex-row items-center gap-3 border-b border-border bg-surface px-4">
-        <Text class="text-ui font-semibold text-text" style={{ numberOfLines: 1, flexShrink: 1 }} role="header">
-          {th()?.title ?? ""}
-        </Text>
-        <If when={sharedLine() !== ""}>
-          <View class="h-6 flex-row items-center gap-1 rounded-full bg-surface-2 px-2">
-            <Icon name="users" tone="text-2" />
-            <Text class="text-meta text-text-2" style={{ numberOfLines: 1 }}>{sharedLine()}</Text>
-          </View>
+      <View class="min-h-12 flex-row items-center gap-3 border-b border-border bg-surface px-4 py-2">
+        <If when={headerMode() === "title" || !isOwner()}>
+          <Text class="text-ui font-semibold text-text" style={{ numberOfLines: 1, flexShrink: 1 }} role="header">
+            {th()?.title || "New conversation"}
+          </Text>
+          <If when={sharedLine() !== ""}>
+            <View class="h-6 flex-row items-center gap-1 rounded-full bg-surface-2 px-2">
+              <Icon name="users" tone="text-2" />
+              <Text class="text-meta text-text-2" style={{ numberOfLines: 1 }}>{sharedLine()}</Text>
+            </View>
+          </If>
+          <View class="flex-1" />
+          <ShareControl />
+          <If when={isOwner()}>
+            <ThreadMenu title={th()?.title ?? ""} />
+          </If>
         </If>
-        <View class="flex-1" />
-        <ShareControl />
+        <If when={isOwner() && headerMode() === "rename"}>
+          <RenameRow />
+        </If>
+        <If when={isOwner() && headerMode() === "delete"}>
+          <DeleteRow />
+        </If>
       </View>
+      <ThreadActionError />
     </If>
   );
 }

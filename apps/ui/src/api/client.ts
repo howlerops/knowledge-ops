@@ -21,7 +21,7 @@ import type {
   MemoryKind,
   MergeResult,
   Ontology,
-  PersonRef,
+  PersonHit,
   Proposal,
   Question,
   Rating,
@@ -172,11 +172,13 @@ export const api = {
     return (await json<{ threads: ThreadSummary[] }>("GET", "/v1/threads")).threads;
   },
   createThread: (title?: string) => json<ThreadSummary>("POST", "/v1/threads", title ? { title } : {}),
-  async thread(id: string): Promise<ThreadDetail> {
-    const d = await json<ThreadDetail>("GET", `/v1/threads/${encodeURIComponent(id)}`);
-    // People are `{ person, display_name, role }`; `id` is accepted for `person`, as in /v1/people.
-    const people = (d.people ?? []).map((p) => ({ ...p, person: p.person ?? (p as unknown as { id: string }).id }));
-    return { ...d, people };
+  thread: (id: string) => json<ThreadDetail>("GET", `/v1/threads/${encodeURIComponent(id)}`),
+  /** Owner only. The server keeps the first 80 characters and answers with the summary. */
+  renameThread: (id: string, title: string) =>
+    json<ThreadSummary>("PATCH", `/v1/threads/${encodeURIComponent(id)}`, { title }),
+  /** Owner only. Removes the thread for everyone in it; 204. */
+  async deleteThread(id: string): Promise<void> {
+    await send("DELETE", `/v1/threads/${encodeURIComponent(id)}`);
   },
   /** Owner only: invite or change a person's role. */
   async shareThread(id: string, person: string, role: Exclude<ThreadRole, "owner">): Promise<void> {
@@ -185,12 +187,9 @@ export const api = {
   async unshareThread(id: string, person: string): Promise<void> {
     await send("DELETE", `/v1/threads/${encodeURIComponent(id)}/people/${encodeURIComponent(person)}`);
   },
-  async people(q: string): Promise<PersonRef[]> {
-    const res = await json<{ people: { id?: string; person?: string; display_name: string | null }[] }>(
-      "GET",
-      `/v1/people?q=${encodeURIComponent(q)}`,
-    );
-    return res.people.map((p) => ({ person: p.person ?? p.id ?? "", display_name: p.display_name }));
+  /** People the caller may share with, matched on name; never the caller. */
+  async people(q: string): Promise<PersonHit[]> {
+    return (await json<{ people: PersonHit[] }>("GET", `/v1/people?q=${encodeURIComponent(q)}`)).people;
   },
 
   // Learning loop
