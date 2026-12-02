@@ -12,7 +12,7 @@ LAYERS = [
     {"graph", "ontology", "control"},
     {"belief", "conflict", "packs"},
     {"interview", "answer"},
-    {"skills", "connectors"},
+    {"skills", "connectors", "chat"},
     {"worker"},
     {"api"},
 ]

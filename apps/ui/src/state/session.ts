@@ -3,6 +3,8 @@
 import { signal } from "nsh";
 import { api, describeError, setToken } from "../api";
 import type { Me } from "../api";
+import { refreshConflicts, resetShell } from "./shell";
+import { resetThreads } from "./thread";
 
 export const me = signal<Me | null>(null);
 export const signInBusy = signal(false);
@@ -19,6 +21,7 @@ export async function signIn(token: string): Promise<void> {
   setToken(trimmed);
   try {
     me.set(await api.me());
+    void refreshConflicts();
   } catch (e) {
     setToken(null);
     signInError.set(describeError(e));
@@ -30,4 +33,12 @@ export async function signIn(token: string): Promise<void> {
 export function signOut(): void {
   setToken(null);
   me.set(null);
+  resetShell();
+  resetThreads();
+}
+
+/** The first word of the display name, for the greeting. */
+export function firstName(m: Me): string {
+  const full = (m.display_name ?? m.person).trim();
+  return full.split(/\s+/)[0] || full;
 }

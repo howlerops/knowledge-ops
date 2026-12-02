@@ -2,7 +2,7 @@ import { Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { composition } from "../state/composing";
 
-/** A labelled text box. Enter submits unless an IME composition is open. */
+/** A labelled text box, 36 tall. Enter submits unless an IME composition is open. */
 export function Field(props: {
   label: string;
   value: string;
@@ -11,12 +11,16 @@ export function Field(props: {
   placeholder?: string;
   masked?: boolean;
   multiline?: boolean;
+  /** Hide the visible label (the control keeps it for screen readers). */
+  hideLabel?: boolean;
 }) {
   const ime = composition();
   const submit = ime.guard(() => props.onSubmit?.());
   return (
-    <View class="gap-1">
-      <Text class="text-sm font-medium text-foreground">{props.label}</Text>
+    <View class="gap-2">
+      <If when={!props.hideLabel}>
+        <Text class="text-meta font-medium text-text-2">{props.label}</Text>
+      </If>
       <Input
         accessibilityLabel={props.label}
         value={props.value}
@@ -27,7 +31,9 @@ export function Field(props: {
         onChange={({ value }) => props.onChange(value)}
         onCompositionChange={ime.onCompositionChange}
         onSubmit={submit}
-        class={`rounded-(--radius) border border-input px-3 py-1.5 text-sm text-foreground ${props.multiline ? "min-h-24" : "h-8"}`}
+        class={`rounded-control border border-border bg-surface px-3 text-ui text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
+          props.multiline ? "min-h-24 py-2" : "h-9"
+        }`}
       />
     </View>
   );

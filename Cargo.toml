@@ -22,6 +22,7 @@ ko-interview = { path = "crates/interview" }
 ko-packs = { path = "crates/packs" }
 ko-answer = { path = "crates/answer" }
 ko-skills = { path = "crates/skills" }
+ko-chat = { path = "crates/chat" }
 ko-connectors = { path = "crates/connectors" }
 ko-models = { path = "crates/models" }
 ko-api = { path = "crates/api" }

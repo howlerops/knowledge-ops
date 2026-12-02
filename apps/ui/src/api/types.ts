@@ -31,13 +31,20 @@ export interface Answered {
   packs_used: string[];
 }
 
+/** A previous turn of the thread, sent with each question (the server ignores it for now). */
+export interface HistoryTurn {
+  question: string;
+  answer: string;
+}
+
 /** One server-sent event of POST /v1/ask. `data:` is the step's inner payload. */
 export type AskEvent =
   | { event: "ack"; data: { text: string } }
   | { event: "tool"; data: { tool: string; detail: string } }
   | { event: "clarify"; data: { question: string } }
   | { event: "answer"; data: Answered }
-  | { event: "unanswered"; data: { text: string; question: string } }
+  /** `question` is the queued question's id, or null when the server did not queue it. */
+  | { event: "unanswered"; data: { text: string; question: string | null } }
   | { event: "error"; data: ErrorBody };
 
 export interface Interview {

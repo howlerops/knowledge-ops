@@ -3,16 +3,17 @@
 // reviewed branch in `?branch=`.
 
 import { signal, UrlScheme } from "nsh";
+import type { IconName } from "../ui/Icon";
 
 export type Screen = "ask" | "interview" | "questions" | "conflicts" | "ontology" | "ledger";
 
-export const SCREENS: { id: Screen; label: string }[] = [
-  { id: "ask", label: "Ask" },
-  { id: "interview", label: "Interview" },
-  { id: "questions", label: "Questions" },
-  { id: "conflicts", label: "Conflicts" },
-  { id: "ontology", label: "Ontology" },
-  { id: "ledger", label: "Ledger" },
+export const SCREENS: { id: Screen; label: string; icon: IconName }[] = [
+  { id: "ask", label: "Ask", icon: "chat" },
+  { id: "interview", label: "Interviews", icon: "person" },
+  { id: "conflicts", label: "Conflicts", icon: "scale" },
+  { id: "questions", label: "Open questions", icon: "help" },
+  { id: "ontology", label: "Ontology", icon: "branch" },
+  { id: "ledger", label: "Ledger", icon: "book" },
 ];
 
 export interface Location {

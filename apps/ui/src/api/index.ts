@@ -1,2 +1,2 @@
-export { api, ApiError, describeError, hasToken, setToken } from "./client";
+export { api, ApiError, describeError, hasToken, isAborted, setToken } from "./client";
 export type * from "./types";

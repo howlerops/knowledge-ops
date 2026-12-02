@@ -11,6 +11,7 @@ import type {
   BranchDiff,
   Conflict,
   ErrorBody,
+  HistoryTurn,
   Interview,
   InterviewDone,
   InterviewTurn,
@@ -75,19 +76,30 @@ async function failure(res: Response): Promise<ApiError> {
   );
 }
 
-async function send(method: string, path: string, body?: unknown): Promise<Response> {
+async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
       headers: headers(body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   } catch (e) {
+    if (isAbort(e)) throw new ApiError(0, "aborted", "stopped");
     throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
   }
   if (!res.ok) throw await failure(res);
   return res;
+}
+
+function isAbort(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { name?: string }).name === "AbortError";
+}
+
+/** True for the error `ask` rejects with when the caller aborted the request. */
+export function isAborted(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "aborted";
 }
 
 async function json<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -106,9 +118,16 @@ export const api = {
   /**
    * POST /v1/ask. Calls `onEvent` for each event as it arrives. Rejects with an ApiError
    * when the request is refused or the stream breaks; events already delivered stay valid.
+   * `history` is the thread's previous turns (newest last, at most three); `signal` aborts
+   * the request and the stream, which rejects with code "aborted" (see `isAborted`).
    */
-  async ask(question: string, onEvent: (e: AskEvent) => void): Promise<void> {
-    const res = await send("POST", "/v1/ask", { question });
+  async ask(
+    question: string,
+    history: HistoryTurn[],
+    onEvent: (e: AskEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const res = await send("POST", "/v1/ask", { question, history }, signal);
     if (!res.body) throw new ApiError(0, "no_stream", "the server sent no stream");
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -132,6 +151,7 @@ export const api = {
       }
       deliver(decoder.decode() + "\n\n");
     } catch (e) {
+      if (isAbort(e) || signal?.aborted) throw new ApiError(0, "aborted", "stopped");
       throw new ApiError(0, "stream_broken", `the answer stream broke: ${e instanceof Error ? e.message : String(e)}`);
     }
   },
