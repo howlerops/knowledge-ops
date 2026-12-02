@@ -17,10 +17,17 @@ import type {
   InterviewTurn,
   LedgerCommit,
   Me,
+  Memory,
+  MemoryKind,
   MergeResult,
   Ontology,
+  PersonRef,
   Proposal,
   Question,
+  Rating,
+  ThreadDetail,
+  ThreadRole,
+  ThreadSummary,
 } from "./types";
 
 /** A failed API call: HTTP status (0 for a network failure), stable code, safe message. */
@@ -112,48 +119,112 @@ function branchPath(name: string): string {
   return name.split("/").map(encodeURIComponent).join("/");
 }
 
+/** Reads a text/event-stream response and calls `onEvent` per frame (see `api.ask`). */
+async function stream(path: string, body: unknown, onEvent: (e: AskEvent) => void, signal?: AbortSignal): Promise<void> {
+  const res = await send("POST", path, body, signal);
+  if (!res.body) throw new ApiError(0, "no_stream", "the server sent no stream");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const parser = new SseParser();
+  const deliver = (text: string) => {
+    for (const f of parser.push(text)) {
+      let data: unknown;
+      try {
+        data = JSON.parse(f.data);
+      } catch (_) {
+        continue; // a frame that is not JSON carries nothing we can show
+      }
+      onEvent({ event: f.event, data } as AskEvent);
+    }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      deliver(decoder.decode(value, { stream: true }));
+    }
+    deliver(decoder.decode() + "\n\n");
+  } catch (e) {
+    if (isAbort(e) || signal?.aborted) throw new ApiError(0, "aborted", "stopped");
+    throw new ApiError(0, "stream_broken", `the answer stream broke: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 export const api = {
   me: () => json<Me>("GET", "/v1/me"),
 
   /**
-   * POST /v1/ask. Calls `onEvent` for each event as it arrives. Rejects with an ApiError
-   * when the request is refused or the stream breaks; events already delivered stay valid.
-   * `history` is the thread's previous turns (newest last, at most three); `signal` aborts
-   * the request and the stream, which rejects with code "aborted" (see `isAborted`).
+   * POST /v1/ask: a one-shot question with no thread. Calls `onEvent` for each event as it
+   * arrives. Rejects with an ApiError when the request is refused or the stream breaks; events
+   * already delivered stay valid. `signal` aborts the request and the stream, which rejects
+   * with code "aborted" (see `isAborted`). The screens use `askThread`; this stays for callers
+   * that want no thread.
    */
-  async ask(
-    question: string,
-    history: HistoryTurn[],
-    onEvent: (e: AskEvent) => void,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    const res = await send("POST", "/v1/ask", { question, history }, signal);
-    if (!res.body) throw new ApiError(0, "no_stream", "the server sent no stream");
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    const parser = new SseParser();
-    const deliver = (text: string) => {
-      for (const f of parser.push(text)) {
-        let data: unknown;
-        try {
-          data = JSON.parse(f.data);
-        } catch (_) {
-          continue; // a frame that is not JSON carries nothing we can show
-        }
-        onEvent({ event: f.event, data } as AskEvent);
-      }
-    };
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        deliver(decoder.decode(value, { stream: true }));
-      }
-      deliver(decoder.decode() + "\n\n");
-    } catch (e) {
-      if (isAbort(e) || signal?.aborted) throw new ApiError(0, "aborted", "stopped");
-      throw new ApiError(0, "stream_broken", `the answer stream broke: ${e instanceof Error ? e.message : String(e)}`);
-    }
+  ask: (question: string, history: HistoryTurn[], onEvent: (e: AskEvent) => void, signal?: AbortSignal) =>
+    stream("/v1/ask", { question, history }, onEvent, signal),
+
+  /** POST /v1/threads/{id}/ask: the same stream, then `turn` and maybe `capture` events. */
+  askThread: (thread: string, message: string, onEvent: (e: AskEvent) => void, signal?: AbortSignal) =>
+    stream(`/v1/threads/${encodeURIComponent(thread)}/ask`, { message }, onEvent, signal),
+
+  // Threads
+  async threads(): Promise<ThreadSummary[]> {
+    return (await json<{ threads: ThreadSummary[] }>("GET", "/v1/threads")).threads;
+  },
+  createThread: (title?: string) => json<ThreadSummary>("POST", "/v1/threads", title ? { title } : {}),
+  async thread(id: string): Promise<ThreadDetail> {
+    const d = await json<ThreadDetail>("GET", `/v1/threads/${encodeURIComponent(id)}`);
+    // People are `{ person, display_name, role }`; `id` is accepted for `person`, as in /v1/people.
+    const people = (d.people ?? []).map((p) => ({ ...p, person: p.person ?? (p as unknown as { id: string }).id }));
+    return { ...d, people };
+  },
+  /** Owner only: invite or change a person's role. */
+  async shareThread(id: string, person: string, role: Exclude<ThreadRole, "owner">): Promise<void> {
+    await send("PUT", `/v1/threads/${encodeURIComponent(id)}/people/${encodeURIComponent(person)}`, { role });
+  },
+  async unshareThread(id: string, person: string): Promise<void> {
+    await send("DELETE", `/v1/threads/${encodeURIComponent(id)}/people/${encodeURIComponent(person)}`);
+  },
+  async people(q: string): Promise<PersonRef[]> {
+    const res = await json<{ people: { id?: string; person?: string; display_name: string | null }[] }>(
+      "GET",
+      `/v1/people?q=${encodeURIComponent(q)}`,
+    );
+    return res.people.map((p) => ({ person: p.person ?? p.id ?? "", display_name: p.display_name }));
+  },
+
+  // Learning loop
+  async saveCapture(id: string, confidential: boolean): Promise<void> {
+    await send("POST", `/v1/captures/${encodeURIComponent(id)}/save`, { confidential });
+  },
+  async dismissCapture(id: string): Promise<void> {
+    await send("POST", `/v1/captures/${encodeURIComponent(id)}/dismiss`, {});
+  },
+  async correct(turn: string, claim: string, correction: string, confidential: boolean): Promise<void> {
+    await send("POST", `/v1/turns/${encodeURIComponent(turn)}/corrections`, { claim, correction, confidential });
+  },
+  async rate(turn: string, rating: Rating, comment?: string): Promise<void> {
+    await send(
+      "PUT",
+      `/v1/turns/${encodeURIComponent(turn)}/rating`,
+      comment === undefined || comment === "" ? { rating } : { rating, comment },
+    );
+  },
+
+  // Personal memory
+  async memories(): Promise<Memory[]> {
+    return (await json<{ memories: Memory[] }>("GET", "/v1/memory")).memories;
+  },
+  addMemory: (kind: MemoryKind, text: string) => json<Memory>("POST", "/v1/memory", { kind, text }),
+  updateMemory: (id: string, text: string) => json<Memory>("PATCH", `/v1/memory/${encodeURIComponent(id)}`, { text }),
+  async deleteMemory(id: string): Promise<void> {
+    await send("DELETE", `/v1/memory/${encodeURIComponent(id)}`);
+  },
+  async memoryEnabled(): Promise<boolean> {
+    return (await json<{ enabled: boolean }>("GET", "/v1/memory/settings")).enabled;
+  },
+  async setMemoryEnabled(enabled: boolean): Promise<void> {
+    await send("PUT", "/v1/memory/settings", { enabled });
   },
 
   createInterview: (topic: string, language: string) =>

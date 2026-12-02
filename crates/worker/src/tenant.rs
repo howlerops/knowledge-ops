@@ -5,6 +5,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use ko_answer::{AnswerConfig, AnswerEngine, Outcome, StepSink};
 use ko_belief::{BeliefConfig, BeliefEngine};
+use ko_chat::{Asked, ChatConfig, ChatEngine, ProposalId, Saved, ThreadId, TurnId};
 use ko_conflict::{ConflictEngine, DetectConfig};
 use ko_connectors::{Connector, SyncConfig, SyncEngine, SyncReport};
 use ko_control::{Meter, MeteredChat, Metric, Tenant};
@@ -40,6 +41,8 @@ pub struct TenantRuntime {
     pub answers: AnswerEngine,
     pub sync: SyncEngine,
     pub skills: SkillEngine,
+    /// Threads, personal memory and capture. Its models are metered for this tenant.
+    pub chat: ChatEngine,
     /// The connectors configured for this tenant.
     pub connectors: Vec<Arc<dyn Connector>>,
     meter: Arc<dyn Meter>,
@@ -80,6 +83,12 @@ impl TenantRuntime {
                 AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default()),
                 extras.actions,
                 extras.settings,
+            ),
+            chat: ChatEngine::new(
+                graph.clone(),
+                models.clone(),
+                AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default()),
+                ChatConfig::default(),
             ),
             connectors: extras.connectors,
             tenant,
@@ -268,6 +277,73 @@ impl TenantRuntime {
         let outcome = self.answers.ask(ctx, question, sink, now).await?;
         record(&*self.meter, self.tenant.id, Metric::Questions, 1, now).await;
         Ok(outcome)
+    }
+
+    /// Asks in a thread, meters `Questions` and queues `Remember` for the stored turn.
+    pub async fn chat_ask(
+        &self,
+        ctx: &TenantCtx,
+        thread: ThreadId,
+        message: &str,
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+    ) -> Result<Asked, RuntimeError> {
+        let asked = self.chat.ask(ctx, thread, message, sink, now).await?;
+        record(&*self.meter, self.tenant.id, Metric::Questions, 1, now).await;
+        self.queue
+            .enqueue(Job::Remember {
+                tenant: self.tenant.id,
+                turn: asked.turn.id,
+            })
+            .await;
+        Ok(asked)
+    }
+
+    /// One-click save of a capture offer; queues ingest of the new source (`Cause::Human`).
+    pub async fn save_capture(
+        &self,
+        ctx: &TenantCtx,
+        proposal: ProposalId,
+        confidential: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Saved, RuntimeError> {
+        let saved = self
+            .chat
+            .save_capture(ctx, proposal, confidential, now)
+            .await?;
+        self.queue
+            .enqueue(Job::Ingest {
+                tenant: self.tenant.id,
+                sources: vec![saved.source],
+                cause: Cause::Human,
+            })
+            .await;
+        Ok(saved)
+    }
+
+    /// "This is wrong": stores the correction and queues conflict detection for its claim.
+    pub async fn correct(
+        &self,
+        ctx: &TenantCtx,
+        turn: TurnId,
+        claim: ClaimId,
+        correction: &str,
+        confidential: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Saved, RuntimeError> {
+        let saved = self
+            .chat
+            .correct(ctx, turn, claim, correction, confidential, now)
+            .await?;
+        if let Some(new_claim) = saved.claim {
+            self.queue
+                .enqueue(Job::Detect {
+                    tenant: self.tenant.id,
+                    claims: vec![new_claim],
+                })
+                .await;
+        }
+        Ok(saved)
     }
 
     /// Runs the goals-interview-to-ontology proposal (admin only: `Action::ManageOntology`).

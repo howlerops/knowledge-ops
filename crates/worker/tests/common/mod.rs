@@ -48,6 +48,10 @@ pub struct Env {
     pub ontology_reply: Arc<Mutex<Option<Value>>>,
     /// Reply of every skill run: `{ output, actions }`.
     pub skill_reply: Arc<Mutex<Value>>,
+    /// Reply of every router call (chat tests set intent, noted and search terms).
+    pub router_reply: Arc<Mutex<Value>>,
+    /// When not empty, the answer cites the numbered statement containing this text.
+    pub cite: Arc<Mutex<String>>,
     pub registry: Arc<MemoryRegistry>,
     pub models: ModelSet,
 }
@@ -208,6 +212,13 @@ pub fn env_with(setup: Setup) -> Env {
         Arc::new(Mutex::new(json!({ "output": "Digest", "actions": [] })));
     let skill = skill_reply.clone();
     let queue_script = script.clone();
+    let router_reply: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({
+        "ack": "Looking.", "plan": "answer", "clarifying_question": null,
+        "search_terms": ["acme", "payment"], "types": []
+    })));
+    let router = router_reply.clone();
+    let cite: Arc<Mutex<String>> = Arc::default();
+    let cite_in = cite.clone();
     let ontology_reply: Arc<Mutex<Option<Value>>> = Arc::default();
     let ont = ontology_reply.clone();
     let chat = Arc::new(MockChat::new().with_handler(move |req| match req.purpose {
@@ -219,13 +230,21 @@ pub fn env_with(setup: Setup) -> Env {
         Purpose::ConflictCheck => reply(json!({ "results": [] })),
         Purpose::Summary => reply(json!({ "summary": "Summary [1]" })),
         Purpose::Interview => reply(json!({ "message": "Tell me more.", "done": false })),
-        Purpose::Router => reply(json!({
-            "ack": "Looking.", "plan": "answer", "clarifying_question": null,
-            "search_terms": ["acme", "payment"], "types": []
-        })),
-        Purpose::Answer => reply(json!({
-            "answerable": true, "answer": "Here you go [1].", "used": [1], "confidence": 0.9
-        })),
+        Purpose::Router => reply(router.lock().unwrap().clone()),
+        Purpose::Answer => {
+            let wanted = cite_in.lock().unwrap().clone();
+            let n = req
+                .messages
+                .iter()
+                .flat_map(|m| m.content.lines())
+                .filter(|l| !wanted.is_empty() && l.contains(&wanted))
+                .find_map(|l| l.strip_prefix('[')?.split_once(']')?.0.parse::<i64>().ok())
+                .unwrap_or(1);
+            reply(json!({
+                "answerable": true, "answer": format!("Here you go [{n}]."),
+                "used": [n], "confidence": 0.9
+            }))
+        }
         Purpose::Memory => reply(json!({ "add": [], "update": [], "remove": [] })),
         Purpose::Skill => reply(skill.lock().unwrap().clone()),
         Purpose::Ontology => match ont.lock().unwrap().clone() {
@@ -247,6 +266,8 @@ pub fn env_with(setup: Setup) -> Env {
         script,
         ontology_reply,
         skill_reply,
+        router_reply,
+        cite,
         registry,
         models,
     };

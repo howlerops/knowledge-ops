@@ -1,5 +1,5 @@
 import { Text } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, Toggle } from "nsh/base";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import type { Tone } from "./tokens";
@@ -65,9 +65,58 @@ export function IconButton(props: {
       accessibilityLabel={props.label}
       class={`h-8 w-8 items-center justify-center rounded-control transition-colors duration-120 hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
         props.disabled ? "opacity-50" : ""
+      } ${props.selected ? "bg-accent-soft" : ""}`}
+    >
+      <Icon name={props.icon} tone={props.selected ? "accent" : (props.tone ?? "text-2")} />
+    </BaseButton>
+  );
+}
+
+/** A text-only button for a quiet action inside a card ("Dismiss", "This is wrong"). */
+export function TextButton(props: {
+  label: string;
+  onPress: () => void;
+  accessibilityLabel?: string;
+  tone?: "accent" | "quiet";
+  icon?: IconName;
+  disabled?: boolean;
+  /** 13-point text, for actions inside a small card. */
+  meta?: boolean;
+}) {
+  const accent = () => props.tone === "accent";
+  return (
+    <BaseButton
+      onPress={props.onPress}
+      disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      class={`h-8 flex-row items-center gap-1 self-start rounded-control px-2 transition-colors duration-120 hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
+        props.disabled ? "opacity-50" : ""
       }`}
     >
-      <Icon name={props.icon} tone={props.tone ?? "text-2"} />
+      <If when={props.icon}>{(n) => <Icon name={n()} tone={accent() ? "accent" : "text-2"} />}</If>
+      <Text class={`${props.meta ? "text-meta" : "text-ui"} font-medium ${accent() ? "text-accent" : "text-text-2"}`}>{props.label}</Text>
     </BaseButton>
+  );
+}
+
+/** A pill toggle with a lock: marks something confidential (warn tones when on). */
+export function LockToggle(props: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  accessibilityLabel: string;
+  label?: string;
+}) {
+  return (
+    <Toggle
+      pressed={props.on}
+      onChange={({ pressed }) => props.onChange(pressed)}
+      accessibilityLabel={props.accessibilityLabel}
+      class={`h-8 flex-row items-center gap-2 rounded-full border px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+        props.on ? "border-warn/50 bg-warn-soft" : "border-border"
+      }`}
+    >
+      <Icon name="lock" tone={props.on ? "warn" : "text-2"} />
+      <Text class={`text-ui ${props.on ? "font-medium text-warn" : "text-text-2"}`}>{props.label ?? "Confidential"}</Text>
+    </Toggle>
   );
 }

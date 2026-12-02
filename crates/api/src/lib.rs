@@ -4,6 +4,7 @@
 //! the bearer token (see [`Authenticator`]).
 
 mod auth;
+mod chat;
 mod error;
 mod mcp;
 mod routes;
@@ -21,7 +22,7 @@ use ko_worker::Runtime;
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES};
 pub use error::ApiError;
 pub use mcp::PROTOCOL_VERSION;
-pub use serve::{DevBootstrap, dev_bootstrap, serve};
+pub use serve::{DevBootstrap, dev_bootstrap, models_from, models_from_env, serve};
 
 /// Shared state of the router.
 #[derive(Clone)]
@@ -51,6 +52,35 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/interviews/{id}/reject", post(reject_interview))
         .route("/v1/questions", get(questions))
         .route("/v1/ask", post(ask))
+        .route(
+            "/v1/threads",
+            post(chat::create_thread).get(chat::list_threads),
+        )
+        .route(
+            "/v1/threads/{id}",
+            get(chat::get_thread)
+                .patch(chat::rename_thread)
+                .delete(chat::delete_thread),
+        )
+        .route(
+            "/v1/threads/{id}/people/{person}",
+            put(chat::share_thread).delete(chat::unshare_thread),
+        )
+        .route("/v1/threads/{id}/ask", post(chat::ask_thread))
+        .route("/v1/captures/{id}/save", post(chat::save_capture))
+        .route("/v1/captures/{id}/dismiss", post(chat::dismiss_capture))
+        .route("/v1/turns/{id}/corrections", post(chat::correct_turn))
+        .route("/v1/turns/{id}/rating", put(chat::rate_turn))
+        .route("/v1/memory", get(chat::list_memory).post(chat::add_memory))
+        .route(
+            "/v1/memory/settings",
+            get(chat::memory_settings).put(chat::set_memory_settings),
+        )
+        .route(
+            "/v1/memory/{id}",
+            axum::routing::patch(chat::update_memory).delete(chat::delete_memory),
+        )
+        .route("/v1/people", get(chat::people))
         .route("/v1/conflicts", get(list_conflicts))
         .route("/v1/conflicts/{id}/resolve", post(resolve_conflict))
         .route("/v1/search", get(search))

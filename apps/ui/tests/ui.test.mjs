@@ -44,7 +44,8 @@ const field = (pg, label) => pg.locator(`input[aria-label="${label}"], textarea[
 const composer = (pg = page) => field(pg, "Question");
 const button = (name, pg = page) => pg.getByRole("button", { name, exact: true });
 const nav = (name) => button(name).click();
-const askPaths = () => requests("POST", "/v1/ask");
+// Asks go to the server thread: POST /v1/threads/{id}/ask with `{ message }`.
+const askPaths = () => mock.log.filter((r) => r.method === "POST" && /^\/v1\/threads\/[^/]+\/ask$/.test(r.path));
 
 async function signIn(token, startPath = "/", pg = page) {
   await pg.goto(mock.url + startPath);
@@ -106,7 +107,7 @@ test("ui_enter_sends_shift_enter_newline", async () => {
   assert.equal(await composer().inputValue(), "first line\nsecond line");
   await page.keyboard.press("Enter");
   await until(() => askPaths().length === 1, "the request");
-  assert.equal(askPaths()[0].body.question, "first line\nsecond line");
+  assert.equal(askPaths()[0].body.message, "first line\nsecond line");
 });
 
 test("ui_stop_button_aborts_stream", async () => {
@@ -200,23 +201,25 @@ test("ui_stream_error_keeps_content_and_retry_works", async () => {
   await visible("searching for break");
   await button("Try again").click();
   await until(() => askPaths().length === 2, "the second request");
-  assert.deepEqual(askPaths().map((r) => r.body.question), [Q.error, Q.error]);
+  assert.deepEqual(askPaths().map((r) => r.body.message), [Q.error, Q.error]);
   await visible("the model provider failed (model_unavailable)");
 });
 
-test("ui_history_sent_with_follow_up", async () => {
+test("ui_follow_up_uses_the_server_thread", async () => {
+  // The server owns the conversation: a follow-up is a message to the same thread, with no
+  // history in the body (spec 0033; the old client-side history is gone).
   await signIn("ann-token");
   mock.releaseAsk();
   await ask(Q.default);
   await visible("Northwind has 42 active customers");
   await ask(Q.payment);
   await visible("People disagree about this");
-  const [first, second] = askPaths().map((r) => r.body);
-  assert.deepEqual(first, { question: Q.default, history: [] });
-  assert.equal(second.question, Q.payment);
-  assert.equal(second.history.length, 1);
-  assert.equal(second.history[0].question, Q.default);
-  assert.ok(second.history[0].answer.startsWith("Northwind has 42 active customers"));
+  const [first, second] = askPaths();
+  assert.deepEqual(first.body, { message: Q.default });
+  assert.deepEqual(second.body, { message: Q.payment });
+  assert.equal(first.path, second.path, "the follow-up went to another thread");
+  assert.equal(requests("POST", "/v1/threads").length, 1, "one thread is created, on the first question");
+  assert.equal(requests("POST", "/v1/ask").length, 0, "the threadless route is not used");
 });
 
 test("ui_suggestions_come_from_ontology", async () => {
@@ -227,7 +230,7 @@ test("ui_suggestions_come_from_ontology", async () => {
   mock.releaseAsk();
   await button("What do we know about our Customers?").click();
   await until(() => askPaths().length === 1, "the request");
-  assert.equal(askPaths()[0].body.question, "What do we know about our Customers?");
+  assert.equal(askPaths()[0].body.message, "What do we know about our Customers?");
 });
 
 test("ui_sidebar_collapse_recents_and_locked_rows", async () => {
@@ -249,10 +252,13 @@ test("ui_sidebar_collapse_recents_and_locked_rows", async () => {
   assert.ok(!(await body()).includes("Open questions"), "labels still shown");
   await button("Expand sidebar").click();
   await visible("Open questions");
-  // A member gets a 403 on the ledger: the row stays and is marked.
+  // `/v1/me` says a member cannot merge: the Ledger row is marked at once, and opening it
+  // explains why without sending a request the server would refuse (spec 0033: `can`).
+  const lockedAtOnce = await button("Ledger").evaluate((el) => el.getAttribute("aria-description") ?? "");
+  assert.match(lockedAtOnce, /Restricted/, "the lock is there before the screen is opened");
   await nav("Ledger");
-  await visible("not permitted (forbidden, HTTP 403)");
   await visible("The ledger is for leads and owners");
+  assert.equal(requests("GET", "/v1/ledger?limit=200").length, 0, "a doomed request was sent");
   await until(
     async () => /Restricted/.test((await button("Ledger").evaluate((el) => el.getAttribute("aria-description") ?? el.getAttribute("title") ?? el.outerHTML))),
     "the lock on the Ledger row",
@@ -503,6 +509,280 @@ test("ui_dark_mode_tokens_applied", async () => {
   await dark.close();
 });
 
+// ---------------------------------------------------------------------------------------
+// Spec 0033 part B: threads on the server, the learning loop, memory, sharing.
+
+const threadPath = () => new URL(page.url()).pathname;
+const recent = (title, pg = page) => button(`Recent: ${title}`, pg);
+const panelOf = (pg = page) => pg.getByRole("region", { name: "Evidence" });
+
+test("ui_threads_come_from_server_and_reload_restores", async () => {
+  await signIn("ann-token");
+  assert.ok(requests("GET", "/v1/threads").length >= 1, "the sidebar did not ask the server for threads");
+  for (const t of ["Contoso renewal terms", "Meridian renewal pricing", "How we onboard new customers", "Frozen range suppliers"]) {
+    await recent(t).waitFor({ state: "visible" });
+  }
+  // A thread shared with Ann carries a marker; her own unshared ones do not.
+  const shared = await recent("Meridian renewal pricing").evaluate((el) => el.getAttribute("aria-description") ?? "");
+  const own = await recent("Frozen range suppliers").evaluate((el) => el.getAttribute("aria-description") ?? "");
+  assert.match(shared, /Shared/);
+  assert.equal(own, "");
+  await recent("How we onboard new customers").click();
+  await visible("Northwind has 42 active customers");
+  assert.equal(threadPath(), "/t/t-onboarding");
+  assert.ok(requests("GET", "/v1/threads/t-onboarding").length >= 1);
+  // A reload needs a new sign-in, then restores the conversation from the server.
+  await page.reload();
+  await field(page, "Dev token").waitFor({ state: "visible" });
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("Northwind has 42 active customers");
+  assert.equal(threadPath(), "/t/t-onboarding");
+});
+
+test("ui_thread_not_visible_to_outsider_is_not_available", async () => {
+  // Lea is an admin and not in the thread: for her it does not exist.
+  await signIn("lea-token", "/t/t-contoso");
+  await visible("This conversation isn't available");
+  assert.ok(!(await body()).includes("Contoso has been a customer"));
+  await button("New question", page).first().click();
+  await visible("What would you like to know, Lea?");
+});
+
+test("ui_first_question_creates_thread_and_follow_up_is_read_in_context", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.contoso);
+  await visible("Contoso has been a customer since 2019");
+  await until(() => /^\/t\/t-/.test(threadPath()), "the address to become the thread's");
+  await ask(Q.followUp);
+  await visible("Read as: What is Contoso's rebate?");
+  await visible("Contoso earns a 3% volume rebate");
+  await until(() => recent("What do we know about Contoso?").count().then((n) => n === 1), "the new thread in Recent");
+  assert.equal(mock.state.threads.at(-1).turns.length, 2);
+});
+
+test("ui_noted_turn_says_ill_remember_and_links_to_memory", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.preference);
+  await visible("I'll remember that.");
+  assert.ok(mock.state.memories.some((m) => m.text === "Runs renewals."));
+  await button("See it in Memory").click();
+  assert.equal(threadPath(), "/memory");
+  await visible("Runs renewals.");
+});
+
+test("ui_noted_turn_with_memory_off_is_just_the_acknowledgement", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await nav("Memory");
+  await page.getByRole("switch", { name: "Remember things about me" }).click();
+  await until(() => mock.state.memoryEnabled === false, "the switch to reach the server");
+  await nav("Ask");
+  await ask(Q.preference);
+  await visible("Noted: you run renewals and want short answers.");
+  await page.waitForTimeout(600);
+  assert.ok(!(await body()).includes("I'll remember that."));
+  assert.ok(!mock.state.memories.some((m) => m.text === "Runs renewals."));
+});
+
+test("ui_capture_offer_save_confidential_and_dismiss", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.statement);
+  await visible("Save this to company knowledge?");
+  await visible(Q.statement);
+  assert.equal(mock.state.threads.at(-1).turns.at(-1).capture.status, "offered", "nothing is saved until the person says so");
+  await button("Save as confidential").click();
+  await visible("Only people cleared for confidential knowledge will see this.");
+  await button("Save").click();
+  await visible("Saved. It will be checked against what's already known.");
+  const save = mock.log.find((r) => /^\/v1\/captures\/[^/]+\/save$/.test(r.path));
+  assert.deepEqual(save.body, { confidential: true });
+  // A second statement is dismissed instead.
+  await ask(Q.statement);
+  await button("Dismiss").waitFor({ state: "visible" });
+  await button("Dismiss").click();
+  await until(async () => (await button("Dismiss").count()) === 0, "the card to go");
+  assert.equal(mock.log.filter((r) => /\/dismiss$/.test(r.path)).length, 1);
+  assert.equal(await page.getByRole("dialog").count(), 0, "a dialog opened");
+});
+
+test("ui_capture_offer_is_restored_on_reload_of_a_thread", async () => {
+  await signIn("ann-token", "/t/t-contoso");
+  await visible("Save this to company knowledge?");
+  await button("Save").click();
+  await visible("Saved. It will be checked against what's already known.");
+  assert.equal(mock.log.filter((r) => r.path === "/v1/captures/cap-seed/save").length, 1);
+});
+
+test("ui_this_is_wrong_on_source_card_and_in_evidence_panel", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.payment);
+  await visible("People disagree about this");
+  await button("This is wrong: source 1").click();
+  assert.equal(await page.getByRole("dialog").count(), 0, "a dialog opened");
+  const submit = button("Submit correction of source 1");
+  await submit.waitFor({ state: "visible" });
+  assert.equal(await submit.isDisabled(), true, "Submit enabled with nothing written");
+  await field(page, "What is right instead of source 1").fill("Contoso pays net 45 since the 2026 renewal.");
+  await button("Correction for source 1 is confidential").click();
+  await submit.click();
+  await visible("Thanks. This is now an open disagreement for the owner to settle.");
+  assert.deepEqual(mock.state.corrections[0], {
+    turn: mock.state.threads.at(-1).turns.at(-1).id,
+    claim: "claim-a",
+    correction: "Contoso pays net 45 since the 2026 renewal.",
+    confidential: true,
+  });
+  // The same from the evidence panel.
+  await button("Citation 2").click();
+  const panel = panelOf();
+  await panel.waitFor({ state: "visible" });
+  await button("This is wrong: source 2, in the evidence panel").click();
+  await field(page, "What is right instead of source 2").fill("Net 60 only applies to Fabrikam.");
+  await button("Submit correction of source 2").click();
+  await until(() => mock.state.corrections.length === 2, "the second correction");
+  assert.equal(mock.state.corrections[1].claim, "claim-b");
+  assert.equal(mock.state.corrections[1].confidential, false);
+  await until(async () => (await panel.innerText()).includes("Thanks. This is now an open disagreement"), "thanks in the panel");
+});
+
+test("ui_helpful_and_not_helpful_with_optional_comment", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.default);
+  await visible("Northwind has 42 active customers");
+  await button("Helpful").click();
+  await until(() => mock.state.ratings.length === 1, "the rating");
+  assert.equal(mock.state.ratings[0].rating, "helpful");
+  assert.equal(await field(page, "Comment on this answer").count(), 0, "a comment box for a helpful rating");
+  await button("Not helpful").click();
+  await field(page, "Comment on this answer").waitFor({ state: "visible" });
+  await field(page, "Comment on this answer").fill("It left out the regional split.");
+  await button("Send comment").click();
+  await visible("Thanks, that helps.");
+  assert.deepEqual(mock.state.ratings.at(-1), {
+    turn: mock.state.threads.at(-1).turns.at(-1).id,
+    rating: "not_helpful",
+    comment: "It left out the regional split.",
+  });
+});
+
+test("ui_share_panel_search_add_and_remove", async () => {
+  await signIn("ann-token");
+  await recent("Contoso renewal terms").click();
+  await visible("Shared with 2 people");
+  await button("Share").click();
+  await visible("Share this conversation");
+  const text = async () => page.evaluate(() => document.body.innerText);
+  await visible("Ben Okafor");
+  await visible("Mara Lindqvist");
+  assert.match(await text(), /Participant/);
+  assert.match(await text(), /Viewer/);
+  await field(page, "Search people").fill("sam");
+  await button("Add Sam Ortega as viewer").waitFor({ state: "visible" });
+  await until(async () => !(await text()).includes("Priya Nair"), "the search to filter");
+  await button("Add Sam Ortega as viewer").click();
+  await until(() => mock.state.threads[0].members["person-sam"] === "viewer", "the share");
+  assert.deepEqual(requests("PUT", "/v1/threads/t-contoso/people/person-sam")[0].body, { role: "viewer" });
+  await visible("Shared with 3 people");
+  await button("Remove Mara Lindqvist").click();
+  await until(() => !("person-mara" in mock.state.threads[0].members), "the removal");
+  assert.equal(requests("DELETE", "/v1/threads/t-contoso/people/person-mara").length, 1);
+  await field(page, "Search people").fill("priya");
+  await button("Add Priya Nair as participant").click();
+  assert.deepEqual(requests("PUT", "/v1/threads/t-contoso/people/person-priya")[0].body, { role: "participant" });
+  await page.keyboard.press("Escape");
+  await until(async () => (await button("Add Priya Nair as participant").count()) === 0, "the panel to close");
+});
+
+test("ui_hidden_turn_and_viewer_has_no_composer", async () => {
+  await signIn("ann-token");
+  await recent("Meridian renewal pricing").click();
+  await visible("Meridian's renewal is due on 31 January");
+  await visible("You don't have access to this answer");
+  await visible("Asked by Ben Okafor");
+  await visible("Meridian takes deliveries on Tuesdays and Fridays");
+  const b = await body();
+  assert.ok(!b.includes("What did we offer Meridian"), "a hidden question leaked");
+  assert.ok(!b.includes("9% rebate"), "a hidden answer leaked");
+  await visible("You can read this conversation but not ask in it.");
+  assert.equal(await composer().count(), 0, "a viewer has a composer");
+  assert.equal(await button("Helpful").count(), 0, "a viewer can rate");
+  assert.equal(await button("This is wrong: source 1").count(), 0, "a viewer can correct");
+  await button("People").click();
+  await visible("Only the person who started this conversation can change who is in it.");
+  assert.equal(await field(page, "Search people").count(), 0, "a viewer can search to share");
+});
+
+test("ui_memory_page_groups_edits_deletes_adds_and_switches", async () => {
+  await signIn("ann-token");
+  await nav("Memory");
+  await visible("Remember things about me");
+  await visible("Only you can see these notes.");
+  for (const k of ["About you", "How you like answers", "What you're working on"]) await visible(k);
+  await visible("Wants short answers with the number first.");
+  // Edit.
+  await button("Edit memory: Prefers amounts in US dollars.").click();
+  await field(page, "Edit memory").fill("Prefers amounts in euros.");
+  await button("Save memory").click();
+  await visible("Prefers amounts in euros.");
+  assert.deepEqual(requests("PATCH", "/v1/memory/mem-3")[0].body, { text: "Prefers amounts in euros." });
+  // Delete takes two steps.
+  await button("Delete memory: Reviewing the frozen range suppliers this quarter.").click();
+  assert.equal(requests("DELETE", "/v1/memory/mem-5").length, 0, "deleted without a second step");
+  await button("Confirm delete: Reviewing the frozen range suppliers this quarter.").click();
+  await until(async () => !(await body()).includes("Reviewing the frozen range"), "the row to go");
+  assert.equal(requests("DELETE", "/v1/memory/mem-5").length, 1);
+  // Add by hand.
+  await button("Add a memory").click();
+  await button("Kind: What you're working on").click();
+  await field(page, "New memory").fill("Closing the Fabrikam renewal in March.");
+  await button("Save new memory").click();
+  await visible("Closing the Fabrikam renewal in March.");
+  assert.deepEqual(requests("POST", "/v1/memory")[0].body, { kind: "working_context", text: "Closing the Fabrikam renewal in March." });
+  // The switch.
+  const sw = page.getByRole("switch", { name: "Remember things about me" });
+  assert.equal(await sw.getAttribute("aria-checked"), "true");
+  await sw.click();
+  await until(() => mock.state.memoryEnabled === false, "the switch to reach the server");
+  assert.deepEqual(requests("PUT", "/v1/memory/settings")[0].body, { enabled: false });
+  await visible("Off");
+  await visible("What is already here stays until you delete it.");
+});
+
+test("ui_nav_uses_can_not_a_403", async () => {
+  await signIn("lea-token");
+  const d = await button("Ledger").evaluate((el) => el.getAttribute("aria-description") ?? "");
+  assert.ok(!/Restricted/.test(d), "an admin's Ledger row is locked");
+  await nav("Ledger");
+  await visible("Recorded 3 statements from the onboarding interview");
+});
+
+test("ui_mobile_capture_offer_and_share_sheet", async () => {
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const pg = await phone.newPage();
+  pg.setDefaultTimeout(LONG);
+  mock.releaseAsk();
+  await signIn("ann-token", "/", pg);
+  await ask(Q.statement, pg);
+  await pg.getByText("Save this to company knowledge?").first().waitFor({ state: "visible" });
+  assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal overflow");
+  const save = await button("Save", pg).boundingBox();
+  assert.ok(save.x >= 0 && save.x + save.width <= 390, "Save is off screen");
+  await button("Open menu", pg).click();
+  await recent("Contoso renewal terms", pg).click();
+  await pg.getByText("Shared with 2 people").first().waitFor({ state: "visible" });
+  await button("Share", pg).click();
+  await pg.getByText("Share this conversation").first().waitFor({ state: "visible" });
+  const sheet = await pg.getByText("Share this conversation").first().boundingBox();
+  assert.ok(sheet.y > 300, `not a bottom sheet: ${sheet.y}`);
+  await phone.close();
+});
+
 // The screenshots of the spec, at deviceScaleFactor 2 (the phone at its own).
 test("ui_screenshots_are_written", async () => {
   const shot = (name, pg = page) => pg.screenshot({ path: path.join(shotDir, name) });
@@ -584,4 +864,56 @@ test("ui_screenshots_are_written", async () => {
   await settle(pp);
   await shot("ask-answered-mobile.png", pp);
   await phone.close();
+
+  // Spec 0033: threads, the capture offer, memory, sharing, hidden turns.
+  mock.reset();
+  mock.releaseAsk();
+  const ann = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const ap = await ann.newPage();
+  ap.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/", ap);
+  await ask(Q.contoso, ap);
+  await ap.getByText("Contoso has been a customer since 2019").first().waitFor({ state: "visible" });
+  await ask(Q.followUp, ap);
+  await ap.getByText("Contoso earns a 3% volume rebate").first().waitFor({ state: "visible" });
+  await ap.getByText("Read as: What is Contoso's rebate?").first().waitFor({ state: "visible" });
+  await settle(ap);
+  await shot("thread-follow-up.png", ap);
+  await recent("Contoso renewal terms", ap).click();
+  await ap.getByText("Save this to company knowledge?").first().waitFor({ state: "visible" });
+  await settle(ap);
+  await shot("capture-offer.png", ap);
+  await button("Share", ap).click();
+  await ap.getByText("Share this conversation").first().waitFor({ state: "visible" });
+  await ap.getByText("Sam Ortega").first().waitFor({ state: "visible" });
+  await settle(ap);
+  await shot("share.png", ap);
+  await ap.keyboard.press("Escape");
+  await recent("Meridian renewal pricing", ap).click();
+  await ap.getByText("You don't have access to this answer").first().waitFor({ state: "visible" });
+  await settle(ap);
+  await shot("hidden-turn.png", ap);
+  await button("Memory", ap).click();
+  await ap.getByText("Prefers amounts in US dollars.").first().waitFor({ state: "visible" });
+  await settle(ap);
+  await shot("memory.png", ap);
+  await ann.close();
+  const darkMem = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  const dm = await darkMem.newPage();
+  dm.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/memory", dm);
+  await dm.getByText("Prefers amounts in US dollars.").first().waitFor({ state: "visible" });
+  await settle(dm);
+  await shot("memory-dark.png", dm);
+  await darkMem.close();
+  const phone2 = await browser.newContext({ ...devices["iPhone 14"] });
+  const p2 = await phone2.newPage();
+  p2.setDefaultTimeout(LONG);
+  mock.releaseAsk();
+  await signIn("ann-token", "/", p2);
+  await ask(Q.statement, p2);
+  await p2.getByText("Save this to company knowledge?").first().waitFor({ state: "visible" });
+  await settle(p2);
+  await shot("capture-offer-mobile.png", p2);
+  await phone2.close();
 });

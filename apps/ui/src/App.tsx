@@ -1,4 +1,4 @@
-import { computed, keymap, Scroll, Text, View, windowSize } from "nsh";
+import { computed, effect, keymap, Scroll, Text, untracked, View, windowSize } from "nsh";
 import { Button as BaseButton, Menu, MenuItem, Sheet } from "nsh/base";
 import { FOCUS, IconButton } from "./ui/Button";
 import { Icon } from "./ui/Icon";
@@ -7,13 +7,14 @@ import { Ask } from "./screens/Ask";
 import { Conflicts } from "./screens/Conflicts";
 import { Interview } from "./screens/Interview";
 import { Ledger } from "./screens/Ledger";
+import { Memory } from "./screens/Memory";
 import { Ontology } from "./screens/Ontology";
 import { Questions } from "./screens/Questions";
 import { SignIn } from "./screens/SignIn";
 import { go, location, SCREENS } from "./state/router";
-import { me, signOut } from "./state/session";
+import { forbids, me, signOut } from "./state/session";
 import { collapsed, drawerOpen, focusRequest, openConflicts, restricted } from "./state/shell";
-import { activeId, newThread, openThread, threads } from "./state/thread";
+import { activeId, goAsk, newThread, syncThread, threads } from "./state/thread";
 import type { Me } from "./api";
 
 const screen = computed(() => location().screen);
@@ -28,13 +29,14 @@ function Body() {
       {screen() === "conflicts" ? <Conflicts /> : null}
       {screen() === "ontology" ? <Ontology /> : null}
       {screen() === "ledger" ? <Ledger /> : null}
+      {screen() === "memory" ? <Memory /> : null}
     </>
   );
 }
 
 function startNewQuestion() {
   newThread();
-  go({ screen: "ask", branch: null });
+  go({ screen: "ask", branch: null, thread: null });
   drawerOpen.set(false);
   focusRequest.update((n) => n + 1);
 }
@@ -42,12 +44,14 @@ function startNewQuestion() {
 /** One navigation row: icon and label, a count badge on Conflicts, a lock on a restricted screen. */
 function NavRow(props: { id: (typeof SCREENS)[number]["id"]; label: string; icon: (typeof SCREENS)[number]["icon"]; rail: boolean }) {
   const active = () => screen() === props.id;
-  const locked = () => restricted()[props.id] === true;
+  // `/v1/me` says what the person can do; a 403 on the screen itself also marks it.
+  const locked = () => restricted()[props.id] === true || (props.id === "ledger" && forbids("merge"));
   const count = () => (props.id === "conflicts" ? openConflicts().length : 0);
   return (
     <BaseButton
       onPress={() => {
-        go({ screen: props.id, branch: null });
+        if (props.id === "ask") goAsk();
+        else go({ screen: props.id, branch: null });
         drawerOpen.set(false);
       }}
       selected={active()}
@@ -81,28 +85,31 @@ function Recent() {
       <Text class="px-3 pb-1 pt-3 text-meta font-medium text-text-2">Recent</Text>
       <Scroll class="flex-1">
         <View class="gap-1 pb-2">
-          <Each of={[...threads()].reverse()} key={(t) => t.id}>
+          <Each of={threads()} key={(t) => t.id}>
             {(t) => (
               <BaseButton
                 onPress={() => {
-                  openThread(t().id);
-                  go({ screen: "ask", branch: null });
+                  go({ screen: "ask", branch: null, thread: t().id });
                   drawerOpen.set(false);
                 }}
-                accessibilityLabel={`Recent: ${t().title}`}
+                accessibilityLabel={`Recent: ${t().title || "New conversation"}`}
+                accessibilityDescription={t().shared || t().role !== "owner" ? "Shared conversation" : undefined}
                 selected={screen() === "ask" && activeId() === t().id}
-                class={`h-8 justify-center rounded-control px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+                class={`h-8 flex-row items-center gap-2 rounded-control px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
                   screen() === "ask" && activeId() === t().id ? "bg-surface-2" : ""
                 }`}
               >
-                <Text class="text-ui text-text" style={{ numberOfLines: 1 }}>
-                  {t().title}
+                <Text class="flex-1 text-ui text-text" style={{ numberOfLines: 1 }}>
+                  {t().title || "New conversation"}
                 </Text>
+                <If when={t().shared || t().role !== "owner"}>
+                  <Icon name="users" tone="text-2" />
+                </If>
               </BaseButton>
             )}
           </Each>
           <If when={threads().length === 0}>
-            <Text class="px-3 text-meta text-text-2">Questions you ask this session will be listed here.</Text>
+            <Text class="px-3 text-meta text-text-2">Your conversations will be listed here.</Text>
           </If>
         </View>
       </Scroll>
@@ -228,11 +235,17 @@ function Shell(props: { me: Me }) {
   keymap.bind(
     "/",
     () => {
-      if (screen() !== "ask" && screen() !== "interview") go({ screen: "ask", branch: null });
+      if (screen() !== "ask" && screen() !== "interview") goAsk();
       setTimeout(() => focusRequest.update((n) => n + 1), 0);
     },
     { scope: "app", when: "notEditing" },
   );
+  // The address says which thread the Ask screen shows (a link, a reload, the back button).
+  effect(() => {
+    const l = location();
+    // Only the address is tracked here: the thread state changing must not re-run this.
+    if (l.screen === "ask") untracked(() => syncThread(l.thread ?? null));
+  });
   return (
     <View class="flex-1 flex-row">
       <If when={!narrow()}>

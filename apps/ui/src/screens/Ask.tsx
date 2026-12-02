@@ -10,26 +10,43 @@ import {
   activeId,
   activeThread,
   ask,
+  canAsk,
   confidenceWords,
+  correctionFor,
+  dismissCapture,
   draft,
+  editComment,
   evidence,
   highlight,
   hintSeen,
+  personName,
+  rateTurn,
   reask,
   running,
+  saveCapture,
+  sendComment,
   showEvidence,
   stepLabel,
   stop,
   summarise,
+  threadLoad,
+  threadLoadError,
+  toggleCaptureConfidential,
   toggleSteps,
 } from "../state/thread";
 import type { Turn } from "../state/thread";
-import { FOCUS, IconButton } from "../ui/Button";
+import { newThread } from "../state/thread";
+import { Button, FOCUS, IconButton, LockToggle, TextButton } from "../ui/Button";
 import { Composer } from "../ui/Composer";
+import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
-import { Callout, Column, Meter } from "../ui/Parts";
+import { Callout, Column, Empty, Meter, Skeleton } from "../ui/Parts";
+import { ErrorLine } from "../ui/Text";
 import { LAYOUT, MOTION } from "../ui/tokens";
+import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
+import { ShareControl } from "./Share";
+import { relative } from "./Ledger";
 
 /** Height of one line of 15-point UI text, so a status mark centres on its row. */
 const LINE_UI = 21;
@@ -233,30 +250,38 @@ function Callouts(props: { turn: Turn }) {
 function SourceCard(props: { turn: number; citation: Citation }) {
   const c = () => props.citation;
   const hot = () => highlight()?.turn === props.turn && highlight()?.index === c().index;
+  const editing = () => correctionFor(props.turn, c().index).open === "cards";
   return (
-    <BaseButton
-      onPress={() => {
-        rememberOpener(props.turn, c().index);
-        showEvidence(props.turn, c().index);
-      }}
-      accessibilityLabel={`Source ${c().index}: ${c().statement}`}
-      class={`gap-2 rounded-card border bg-surface p-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
-        hot() ? "border-accent bg-accent-soft" : "border-border"
+    <View
+      class={`rounded-card border bg-surface transition-colors duration-120 ${
+        hot() || editing() ? "border-accent bg-accent-soft" : "border-border"
       }`}
     >
-      <View class="flex-row items-center justify-between">
-        <View class="h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5">
-          <Text class="text-meta font-medium text-accent" style={{ fontVariant: ["tabular-nums"] }}>
-            {String(c().index)}
-          </Text>
+      <BaseButton
+        onPress={() => {
+          rememberOpener(props.turn, c().index);
+          showEvidence(props.turn, c().index);
+        }}
+        accessibilityLabel={`Source ${c().index}: ${c().statement}`}
+        class={`gap-2 rounded-card p-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+      >
+        <View class="flex-row items-center justify-between">
+          <View class="h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5">
+            <Text class="text-meta font-medium text-accent" style={{ fontVariant: ["tabular-nums"] }}>
+              {String(c().index)}
+            </Text>
+          </View>
+          <Text class="text-meta text-text-2">{kindOf(c())}</Text>
         </View>
-        <Text class="text-meta text-text-2">{kindOf(c())}</Text>
+        <Text class="text-meta text-text" style={{ numberOfLines: 2 }}>
+          {c().statement}
+        </Text>
+        <Meter value={c().probability} />
+      </BaseButton>
+      <View class="px-1 pb-1">
+        <WrongButton turn={props.turn} index={c().index} where="cards" />
       </View>
-      <Text class="text-meta text-text" style={{ numberOfLines: 2 }}>
-        {c().statement}
-      </Text>
-      <Meter value={c().probability} />
-    </BaseButton>
+    </View>
   );
 }
 
@@ -279,6 +304,9 @@ function Sources(props: { turn: Turn }) {
             {(c) => <SourceCard turn={props.turn.id} citation={c()} />}
           </Each>
         </View>
+        <Each of={cites()} key={(c) => c.index}>
+          {(c) => <CorrectionForm turn={props.turn.id} index={c().index} where="cards" statement={c().statement} />}
+        </Each>
         <If when={more() > 0}>
           <BaseButton
             onPress={() => {
@@ -296,42 +324,201 @@ function Sources(props: { turn: Turn }) {
   );
 }
 
+/** "Not helpful" reveals an optional one-line comment. */
+function CommentLine(props: { turn: Turn }) {
+  const f = () => props.turn.feedback;
+  return (
+    <>
+      <If when={f().commentOpen && !f().sent}>
+        <View class="flex-row items-end gap-2">
+          <View class="flex-1">
+            <Field
+              label="Comment on this answer"
+              hideLabel
+              placeholder="What was missing or wrong? (optional)"
+              value={f().comment}
+              onChange={(v) => editComment(props.turn.id, v)}
+              onSubmit={() => void sendComment(props.turn.id)}
+            />
+          </View>
+          <Button label="Send" variant="secondary" accessibilityLabel="Send comment" onPress={() => void sendComment(props.turn.id)} />
+        </View>
+      </If>
+      <If when={f().sent}>
+        <View class="flex-row items-center gap-1">
+          <Icon name="check" tone="ok" />
+          <Text class="text-meta text-text-2">Thanks, that helps.</Text>
+        </View>
+      </If>
+      <ErrorLine message={f().error} />
+    </>
+  );
+}
+
 function Footer(props: { turn: Turn }) {
   const t = () => props.turn;
   const copied = signal(false);
   return (
     <If when={t().answer}>
       {(a) => (
-        <View class="flex-row items-center gap-1">
-          <View
-            focusable
-            accessibilityLabel={`${confidenceWords(a().confidence)}, ${Math.round(a().confidence * 100)}%`}
-            class={`rounded-control px-1 py-1 ${FOCUS}`}
-            tooltip={
-              <Tooltip placement="top" class="rounded-control bg-text px-2 py-1">
-                <Text class="text-meta text-bg" style={{ fontVariant: ["tabular-nums"] }}>
-                  {`Confidence ${a().confidence.toFixed(2)}`}
-                </Text>
-              </Tooltip>
-            }
-          >
-            <Text class="text-meta text-text-2">{confidenceWords(a().confidence)}</Text>
+        <View class="gap-2">
+          <View class="flex-row items-center gap-1">
+            <View
+              focusable
+              accessibilityLabel={`${confidenceWords(a().confidence)}, ${Math.round(a().confidence * 100)}%`}
+              class={`rounded-control px-1 py-1 ${FOCUS}`}
+              tooltip={
+                <Tooltip placement="top" class="rounded-control bg-text px-2 py-1">
+                  <Text class="text-meta text-bg" style={{ fontVariant: ["tabular-nums"] }}>
+                    {`Confidence ${a().confidence.toFixed(2)}`}
+                  </Text>
+                </Tooltip>
+              }
+            >
+              <Text class="text-meta text-text-2">{confidenceWords(a().confidence)}</Text>
+            </View>
+            <View class="flex-1" />
+            <If when={canAsk()}>
+              <IconButton
+                icon="thumb-up"
+                label="Helpful"
+                selected={t().feedback.rating === "helpful"}
+                disabled={t().serverId === null}
+                onPress={() => void rateTurn(t().id, "helpful")}
+              />
+              <IconButton
+                icon="thumb-down"
+                label="Not helpful"
+                selected={t().feedback.rating === "not_helpful"}
+                disabled={t().serverId === null}
+                onPress={() => void rateTurn(t().id, "not_helpful")}
+              />
+            </If>
+            <IconButton
+              icon={copied() ? "check" : "copy"}
+              label="Copy answer"
+              tone={copied() ? "ok" : "text-2"}
+              onPress={() => {
+                void Clipboard.writeText(a().text);
+                copied.set(true);
+                setTimeout(() => copied.set(false), 1500);
+              }}
+            />
+            <If when={canAsk()}>
+              <IconButton icon="retry" label="Ask again" onPress={() => reask(t().id)} disabled={running()} />
+            </If>
           </View>
-          <View class="flex-1" />
-          <IconButton
-            icon={copied() ? "check" : "copy"}
-            label="Copy answer"
-            tone={copied() ? "ok" : "text-2"}
-            onPress={() => {
-              void Clipboard.writeText(a().text);
-              copied.set(true);
-              setTimeout(() => copied.set(false), 1500);
-            }}
-          />
-          <IconButton icon="retry" label="Ask again" onPress={() => reask(t().id)} disabled={running()} />
+          <CommentLine turn={t()} />
         </View>
       )}
     </If>
+  );
+}
+
+// ---------------------------------------------------------------------------------------
+// Noted, capture offer, hidden turn
+
+/** A message that stated something and asked nothing: one sentence, a quiet check. */
+function NotedLine(props: { turn: Turn }) {
+  const n = () => props.turn.noted;
+  return (
+    <If when={n()}>
+      {(note) => (
+        <View class="flex-row items-start gap-2">
+          <View class="pt-0.5">
+            <Icon name="check" tone="text-2" size={20} />
+          </View>
+          <View class="min-w-0 flex-1 gap-1">
+            <Text class="text-prose text-text">{note().remembered ? "I'll remember that." : note().text}</Text>
+            <If when={note().remembered}>
+              <BaseButton
+                onPress={() => go({ screen: "memory", branch: null })}
+                accessibilityLabel="See it in Memory"
+                class={`flex-row items-center gap-1 self-start rounded-control ${FOCUS}`}
+              >
+                <Text class="text-ui font-medium text-accent">See it in Memory</Text>
+                <Icon name="chevron-right" tone="accent" />
+              </BaseButton>
+            </If>
+          </View>
+        </View>
+      )}
+    </If>
+  );
+}
+
+/** A quiet card attached to the message that produced it. Never a modal. */
+function CaptureCard(props: { turn: Turn }) {
+  const t = () => props.turn;
+  return (
+    <If when={t().capture}>
+      {(cap) => (
+        <If
+          when={cap().status !== "saved"}
+          else={
+            <View class="flex-row items-start gap-2">
+              <View class="pt-0.5">
+                <Icon name="check" tone="ok" size={20} />
+              </View>
+              <Text class="flex-1 text-ui text-text">Saved. It will be checked against what's already known.</Text>
+            </View>
+          }
+        >
+          <View
+            class="gap-3 rounded-card border border-border bg-surface p-4"
+            role="group"
+            accessibilityLabel="Save this to company knowledge?"
+          >
+            <View class="flex-row items-center gap-2">
+              <Icon name="spark" tone="text-2" />
+              <Text class="text-ui font-semibold text-text">Save this to company knowledge?</Text>
+            </View>
+            <View class="border-l-2 border-text-2/40 pl-3">
+              <Text class="text-ui text-text">{cap().text}</Text>
+            </View>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button
+                label="Save"
+                small
+                busy={cap().status === "saving"}
+                onPress={() => void saveCapture(t().id)}
+              />
+              <LockToggle
+                on={cap().confidential}
+                onChange={() => toggleCaptureConfidential(t().id)}
+                accessibilityLabel="Save as confidential"
+              />
+              <View class="flex-1" />
+              <TextButton label="Dismiss" accessibilityLabel="Dismiss" onPress={() => void dismissCapture(t().id)} />
+            </View>
+            <If when={cap().confidential}>
+              <Text class="text-meta text-warn">Only people cleared for confidential knowledge will see this.</Text>
+            </If>
+            <ErrorLine message={cap().error} />
+          </View>
+        </If>
+      )}
+    </If>
+  );
+}
+
+/** A turn this reader may not see: only who asked and when. */
+function HiddenRow(props: { turn: Turn }) {
+  const t = () => props.turn;
+  return (
+    <View
+      class="flex-row items-center gap-3 rounded-card border border-dashed border-border px-4 py-3"
+      role="group"
+      accessibilityLabel="Hidden answer"
+    >
+      <Icon name="lock" tone="text-2" size={20} />
+      <View class="flex-1 gap-0.5">
+        <Text class="text-ui text-text-2">You don't have access to this answer</Text>
+        <Text class="text-meta text-text-2">
+          {`Asked by ${personName(t().asker)}${t().at ? ` · ${relative(t().at ?? "")}` : ""}`}
+        </Text>
+      </View>
+    </View>
   );
 }
 
@@ -342,29 +529,54 @@ function TurnView(props: { turn: Turn; first: boolean }) {
   const t = () => props.turn;
   const row = createMotion({ enter: "fadeInUp", duration: MOTION.row });
   const answered = createMotion({ initial: { opacity: 0 } });
+  const byOther = () => t().asker !== null && t().asker !== me()?.person;
   return (
-    <View class="gap-4" style={row.style}>
-      <Text class={`${props.first ? "text-h1" : "text-h2"} font-semibold tracking-heading text-text`} role="header">
-        {t().question}
-      </Text>
-      <WorkBlock turn={t()} />
-      <If when={t().answer}>
-        {(a) => {
-          answered.play({ duration: MOTION.row, keyframes: { opacity: [0, 1] } });
-          return (
-            <View class="gap-6" style={answered.style}>
-              <Prose turn={t().id} text={a().text} />
-              <Callouts turn={t()} />
-              <Sources turn={t()} />
-              <Footer turn={t()} />
+    <If when={!t().hidden} else={<HiddenRow turn={t()} />}>
+      <View class="gap-4" style={row.style}>
+        <View class="gap-2">
+          <If when={byOther()}>
+            <View class="flex-row items-center gap-2">
+              <View class="h-6 w-6 items-center justify-center rounded-full bg-accent-soft">
+                <Text class="text-meta font-semibold text-accent">{personName(t().asker).charAt(0).toUpperCase()}</Text>
+              </View>
+              <Text class="text-meta text-text-2">
+                {`${personName(t().asker)} asked${t().at ? ` · ${relative(t().at ?? "")}` : ""}`}
+              </Text>
             </View>
-          );
-        }}
-      </If>
-      <If when={!t().answer}>
-        <Callouts turn={t()} />
-      </If>
-    </View>
+          </If>
+          <Text class={`${props.first ? "text-h1" : "text-h2"} font-semibold tracking-heading text-text`} role="header">
+            {t().question}
+          </Text>
+          <If when={t().standalone !== null && t().standalone !== t().question}>
+            <View class="flex-row items-start gap-2">
+              <View class="pt-0.5">
+                <Icon name="corner-down-right" tone="text-2" />
+              </View>
+              <Text class="flex-1 text-meta text-text-2">{`Read as: ${t().standalone ?? ""}`}</Text>
+            </View>
+          </If>
+        </View>
+        <WorkBlock turn={t()} />
+        <If when={t().answer}>
+          {(a) => {
+            answered.play({ duration: MOTION.row, keyframes: { opacity: [0, 1] } });
+            return (
+              <View class="gap-6" style={answered.style}>
+                <Prose turn={t().id} text={a().text} />
+                <Callouts turn={t()} />
+                <Sources turn={t()} />
+                <Footer turn={t()} />
+              </View>
+            );
+          }}
+        </If>
+        <If when={!t().answer}>
+          <Callouts turn={t()} />
+        </If>
+        <NotedLine turn={t()} />
+        <CaptureCard turn={t()} />
+      </View>
+    </If>
   );
 }
 
@@ -479,44 +691,122 @@ function JumpPill() {
   );
 }
 
+/** The slim header of a server thread: its title, who it is shared with, and Share. */
+function ThreadHeader() {
+  const th = () => activeThread();
+  const owner = () => th()?.people.find((p) => p.role === "owner");
+  const others = () => (th()?.people.length ?? 1) - 1;
+  const sharedLine = () => {
+    const t = th();
+    if (!t) return "";
+    if (t.role === "owner") return others() > 0 ? `Shared with ${others()} ${others() === 1 ? "person" : "people"}` : "";
+    return `${owner()?.display_name ?? "Someone"} shared this with you as ${t.role === "viewer" ? "a viewer" : "a participant"}`;
+  };
+  return (
+    <If when={th()?.id}>
+      <View class="h-12 flex-row items-center gap-3 border-b border-border bg-surface px-4">
+        <Text class="text-ui font-semibold text-text" style={{ numberOfLines: 1, flexShrink: 1 }} role="header">
+          {th()?.title ?? ""}
+        </Text>
+        <If when={sharedLine() !== ""}>
+          <View class="h-6 flex-row items-center gap-1 rounded-full bg-surface-2 px-2">
+            <Icon name="users" tone="text-2" />
+            <Text class="text-meta text-text-2" style={{ numberOfLines: 1 }}>{sharedLine()}</Text>
+          </View>
+        </If>
+        <View class="flex-1" />
+        <ShareControl />
+      </View>
+    </If>
+  );
+}
+
+/** Where the composer would be, for a person who can read this thread but not ask in it. */
+function ReadOnlyNote() {
+  const owner = () => activeThread()?.people.find((p) => p.role === "owner")?.display_name ?? "the owner";
+  return (
+    <View
+      class="w-full flex-row items-center gap-3 rounded-composer border border-border bg-surface-2 px-4 py-3"
+      style={{ maxWidth: LAYOUT.column }}
+      role="group"
+      accessibilityLabel="Read only"
+    >
+      <Icon name="lock" tone="text-2" size={20} />
+      <Text class="flex-1 text-ui text-text-2">
+        {`You can read this conversation but not ask in it. ${owner()} shared it with you as a viewer.`}
+      </Text>
+    </View>
+  );
+}
+
+function LoadState() {
+  return (
+    <View class="flex-1">
+      <Column class="gap-6 pt-8">
+        <If when={threadLoad() === "loading"}>
+          <Skeleton rows={2} />
+        </If>
+        <If when={threadLoad() === "missing"}>
+          <Empty icon="lock" title="This conversation isn't available">
+            <Text class="text-center text-ui text-text-2">
+              It may have been deleted, or it was never shared with you.
+            </Text>
+            <View class="mt-4">
+              <Button label="New question" onPress={() => { newThread(); go({ screen: "ask", branch: null }); }} />
+            </View>
+          </Empty>
+        </If>
+        <If when={threadLoad() === "error"}>
+          <ErrorLine message={threadLoadError()} />
+        </If>
+      </Column>
+    </View>
+  );
+}
+
 export function Ask() {
   const empty = () => activeThread() === null;
   return (
     <View class="flex-1 flex-row">
       <View class="flex-1">
-        <If when={!empty()}>
-          <ThreadView />
+        <If when={threadLoad() === "idle"} else={<LoadState />}>
+          <ThreadHeader />
+          <If when={!empty()}>
+            <ThreadView />
+          </If>
+          {/* One composer instance: it sits in the middle of the empty state, then docks. */}
+          <View
+            class={
+              empty()
+                ? "flex-1 items-center justify-center gap-6 px-4 pb-12"
+                : "absolute inset-x-0 bottom-0 items-center bg-linear-to-t from-bg via-bg/95 to-bg/0 px-4 pb-4 pt-8"
+            }
+            style={empty() ? undefined : { pointerEvents: "box-none" }}
+          >
+            <If when={empty()}>
+              <Greeting />
+            </If>
+            <JumpPill />
+            <If when={canAsk()} else={<ReadOnlyNote />}>
+              <Composer
+                value={draft()}
+                onChange={(v) => draft.set(v)}
+                onSend={ask}
+                onStop={stop}
+                running={running()}
+                placeholder="Ask anything about the company…"
+                accessibilityLabel="Question"
+                autoFocus
+              />
+              <If when={!hintSeen()}>
+                <Text class="text-meta text-text-2">Enter to send · Shift+Enter for a new line · / to jump here</Text>
+              </If>
+            </If>
+            <If when={empty()}>
+              <Suggestions />
+            </If>
+          </View>
         </If>
-        {/* One composer instance: it sits in the middle of the empty state, then docks. */}
-        <View
-          class={
-            empty()
-              ? "flex-1 items-center justify-center gap-6 px-4 pb-12"
-              : "absolute inset-x-0 bottom-0 items-center bg-linear-to-t from-bg via-bg/95 to-bg/0 px-4 pb-4 pt-8"
-          }
-          style={empty() ? undefined : { pointerEvents: "box-none" }}
-        >
-          <If when={empty()}>
-            <Greeting />
-          </If>
-          <JumpPill />
-          <Composer
-            value={draft()}
-            onChange={(v) => draft.set(v)}
-            onSend={ask}
-            onStop={stop}
-            running={running()}
-            placeholder="Ask anything about the company…"
-            accessibilityLabel="Question"
-            autoFocus
-          />
-          <If when={!hintSeen()}>
-            <Text class="text-meta text-text-2">Enter to send · Shift+Enter for a new line · / to jump here</Text>
-          </If>
-          <If when={empty()}>
-            <Suggestions />
-          </If>
-        </View>
       </View>
       <EvidencePanel />
     </View>

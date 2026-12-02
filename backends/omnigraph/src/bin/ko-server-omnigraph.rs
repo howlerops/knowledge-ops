@@ -10,7 +10,9 @@
 //! - `KO_DEV_TENANT` slug (default `dev`)
 //! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
 //! - `KO_DEV_TOKEN` bearer token for the admin (required)
-//! - `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-sonnet-5-5`)
+//! - `KO_PROVIDER` `anthropic` (default) or `openai`; see `ko_api::models_from` for the
+//!   per-provider variables (`ANTHROPIC_API_KEY`, `KO_MODEL`, `KO_OPENAI_BASE_URL`,
+//!   `OPENAI_API_KEY`)
 //!
 //! One server process per data directory: Omnigraph supports a single writer process.
 
@@ -21,9 +23,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use chrono::Utc;
-use ko_api::{ApiState, DevBootstrap, dev_bootstrap, serve};
+use ko_api::{ApiState, DevBootstrap, dev_bootstrap, models_from_env, serve};
 use ko_control::{FileRegistry, MemoryMeter};
-use ko_models::{AnthropicChat, ModelSet};
 use ko_policy::PolicySet;
 use ko_skills::ActionRegistry;
 use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore};
@@ -42,9 +43,9 @@ async fn run() -> Result<(), String> {
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
     let token = var("KO_DEV_TOKEN")
         .ok_or("KO_DEV_TOKEN is not set: choose a bearer token for the dev admin")?;
-    let api_key = var("ANTHROPIC_API_KEY")
-        .ok_or("ANTHROPIC_API_KEY is not set: the server needs a model; set it and start again")?;
-    let model = var("KO_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".to_owned());
+    let models = models_from_env().map_err(|e| e.message)?;
+    let info = models.chat.info();
+    let (provider, model) = (info.name, info.model);
     let addr: SocketAddr = bind
         .parse()
         .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
@@ -64,12 +65,11 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot open the tenant registry: {e}"))?;
 
-    let chat = Arc::new(AnthropicChat::new(api_key, model.clone()));
     let runtime = Runtime::new(RuntimeParts {
         store: Arc::new(store),
         registry: Arc::new(registry),
         meter: Arc::new(MemoryMeter::new()),
-        models: Arc::new(FixedModels(ModelSet::offline(chat))),
+        models: Arc::new(FixedModels(models)),
         queue: Arc::new(MemoryQueue::new()),
         policies: PolicySet::default_policies(),
         connectors: Arc::new(NoConnectors),
@@ -89,7 +89,7 @@ async fn run() -> Result<(), String> {
     .await
     .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
 
-    tracing::info!(tenant = %slug, %model, data_dir = %data_dir.display(), "ko-server-omnigraph starting");
+    tracing::info!(tenant = %slug, %provider, %model, data_dir = %data_dir.display(), "ko-server-omnigraph starting");
     serve(
         ApiState {
             runtime,

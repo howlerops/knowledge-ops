@@ -20,6 +20,10 @@ const NAMESPACE: Uuid = Uuid::from_u128(0x6b6f_6f6e_7175_6573_7469_0000_0000_000
 const GAP_PRIORITY: f64 = 0.3;
 const CONFLICT_BOOST: f64 = 1.0;
 const UNCOVERED_BOOST: f64 = 0.2;
+/// Weight of `ln(asks)`: how often people hit a gap, as a boost.
+const ASKS_WEIGHT: f64 = 0.3;
+/// The most a frequently hit gap can gain.
+const ASKS_CAP: f64 = 1.0;
 
 fn question_id(text: &str) -> QuestionId {
     QuestionId::from_uuid(Uuid::new_v5(&NAMESPACE, text.as_bytes()))
@@ -175,6 +179,17 @@ impl Agenda {
                 && !has_claims(view, target).await?
             {
                 score += UNCOVERED_BOOST;
+            }
+            if let Some(node) = view.node(qid).await? {
+                let asks = node
+                    .get()
+                    .props
+                    .get("asks")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(1);
+                if asks > 1 {
+                    score += (ASKS_WEIGHT * (asks as f64).ln()).min(ASKS_CAP);
+                }
             }
             out.push((q, score));
         }

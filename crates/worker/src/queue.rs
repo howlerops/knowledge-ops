@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use ko_kernel::{Cause, CommitId, PersonId, SkillId, SourceId, TenantId};
+use ko_chat::TurnId;
+use ko_kernel::{Cause, ClaimId, CommitId, PersonId, SkillId, SourceId, TenantId};
 use ko_skills::TriggerEvent;
 use serde::{Deserialize, Serialize};
 
@@ -38,9 +39,19 @@ pub enum Job {
         audience: PersonId,
         trigger: TriggerEvent,
     },
-    /// Enqueues due skills and connector syncs.
+    /// Enqueues due skills and connector syncs, and refreshes the packs of popular subjects.
     Tick {
         tenant: TenantId,
+    },
+    /// Extracts personal memories from a finished chat turn.
+    Remember {
+        tenant: TenantId,
+        turn: TurnId,
+    },
+    /// Conflict detection for the given claims (for example a correction), then settle.
+    Detect {
+        tenant: TenantId,
+        claims: Vec<ClaimId>,
     },
 }
 
@@ -52,7 +63,9 @@ impl Job {
             | Job::FindGaps { tenant }
             | Job::Sync { tenant, .. }
             | Job::RunSkill { tenant, .. }
-            | Job::Tick { tenant } => *tenant,
+            | Job::Tick { tenant }
+            | Job::Remember { tenant, .. }
+            | Job::Detect { tenant, .. } => *tenant,
         }
     }
 }

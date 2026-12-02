@@ -72,10 +72,27 @@ pub async fn me(auth: Authed) -> ApiResult<Json<Value>> {
         .record::<Person>(auth.identity.person.into())
         .await?
         .map(|p| p.value.display_name.clone());
+    // What the person may do, so the UI does not have to guess from role names.
+    let authz = auth.rt.graph.authorizer();
+    let can: Vec<&str> = [
+        ("merge", Action::Merge, "Branch"),
+        ("resolve_conflict", Action::ResolveConflict, "Conflict"),
+        ("manage_skill", Action::ManageSkill, "Skill"),
+        ("admin", Action::Admin, "Connector"),
+    ]
+    .into_iter()
+    .filter(|(_, action, ty)| {
+        authz
+            .authorize(principal, *action, &Resource::of_type(ty), ())
+            .is_ok()
+    })
+    .map(|(name, _, _)| name)
+    .collect();
     Ok(Json(json!({
         "person": auth.identity.person,
         "display_name": name,
         "roles": principal.roles,
+        "can": can,
         "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },
     })))
 }
@@ -251,15 +268,19 @@ async fn interview_action(
 pub async fn questions(auth: Authed) -> ApiResult<Json<Value>> {
     let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
     let ranked = auth.rt.agenda.ranked(&view).await?;
-    let items: Vec<Value> = ranked
-        .iter()
-        .map(|(q, score)| {
-            json!({
-                "id": q.value.id, "text": q.value.text, "status": q.value.status,
-                "priority": q.value.priority, "score": score, "target": q.value.target,
-            })
-        })
-        .collect();
+    let mut items: Vec<Value> = Vec::new();
+    for (q, score) in &ranked {
+        // How many times people hit this gap (the answer engine counts repeats).
+        let asks = match view.node(q.value.id.into()).await? {
+            Some(n) => n.get().props.get("asks").and_then(Value::as_u64),
+            None => None,
+        };
+        items.push(json!({
+            "id": q.value.id, "text": q.value.text, "status": q.value.status,
+            "priority": q.value.priority, "score": score, "target": q.value.target,
+            "asks": asks.unwrap_or(1),
+        }));
+    }
     Ok(Json(json!({ "questions": items })))
 }
 
@@ -270,9 +291,9 @@ pub struct AskBody {
     question: String,
 }
 
-struct ChannelSink(mpsc::Sender<Result<Event, Infallible>>);
+pub(crate) struct ChannelSink(pub(crate) mpsc::Sender<Result<Event, Infallible>>);
 
-fn event<T: serde::Serialize>(name: &str, payload: &T) -> Event {
+pub(crate) fn event<T: serde::Serialize>(name: &str, payload: &T) -> Event {
     let e = Event::default().event(name);
     match e.clone().json_data(payload) {
         Ok(e) => e,
@@ -280,17 +301,23 @@ fn event<T: serde::Serialize>(name: &str, payload: &T) -> Event {
     }
 }
 
-fn step_event(step: &Step) -> Event {
+/// The SSE event name and JSON payload of a step.
+pub(crate) fn step_parts(step: &Step) -> (&'static str, Value) {
     match step {
-        Step::Ack { text } => event("ack", &json!({ "text": text })),
-        Step::Tool { tool, detail } => event("tool", &json!({ "tool": tool, "detail": detail })),
-        Step::Clarify { question } => event("clarify", &json!({ "question": question })),
-        Step::Answer(a) => event("answer", a),
+        Step::Ack { text } => ("ack", json!({ "text": text })),
+        Step::Tool { tool, detail } => ("tool", json!({ "tool": tool, "detail": detail })),
+        Step::Clarify { question } => ("clarify", json!({ "question": question })),
+        Step::Answer(a) => ("answer", json!(a)),
         Step::Unanswered { text, question } => {
-            event("unanswered", &json!({ "text": text, "question": question }))
+            ("unanswered", json!({ "text": text, "question": question }))
         }
-        Step::Noted { text } => event("noted", &json!({ "text": text })),
+        Step::Noted { text } => ("noted", json!({ "text": text })),
     }
+}
+
+fn step_event(step: &Step) -> Event {
+    let (name, data) = step_parts(step);
+    event(name, &data)
 }
 
 #[async_trait]

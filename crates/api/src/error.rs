@@ -7,6 +7,7 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ko_answer::AnswerError;
+use ko_chat::ChatError;
 use ko_conflict::ConflictError;
 use ko_connectors::ConnectorError;
 use ko_control::ControlError;
@@ -232,6 +233,46 @@ fn answer(e: &AnswerError) -> ApiError {
     }
 }
 
+fn chat(e: &ChatError) -> ApiError {
+    match e {
+        ChatError::Graph(g) => graph(g),
+        ChatError::Store(s) => store(s),
+        ChatError::Model(m) => upstream(m),
+        ChatError::Answer(a) => answer(a),
+        ChatError::Kernel(_) => ApiError::bad_request("invalid request"),
+        ChatError::Policy(p) => policy(p),
+        // To anyone outside a thread, it does not exist.
+        ChatError::UnknownThread(_)
+        | ChatError::UnknownTurn(_)
+        | ChatError::UnknownMemory(_)
+        | ChatError::UnknownProposal(_)
+        | ChatError::UnknownPerson(_) => ApiError::not_found(),
+        ChatError::NotOwner => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_owner",
+            "only the owner of the thread may do that",
+        ),
+        ChatError::ReadOnly => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "read_only",
+            "viewers may read this thread but not act in it",
+        ),
+        ChatError::NotAPerson | ChatError::NotAllowed => ApiError::forbidden(),
+        ChatError::NotCited(_) => ApiError::bad_request("that claim is not cited by this answer"),
+        ChatError::AlreadyDecided(_) => {
+            ApiError::conflict("already_decided", "this offer was already decided")
+        }
+        ChatError::OwnerImmutable => ApiError::conflict(
+            "owner_immutable",
+            "the owner cannot be removed, demoted or added as another role",
+        ),
+        ChatError::EmptyMessage => ApiError::bad_request("the message is empty"),
+        ChatError::TextTooLong(n) => {
+            ApiError::bad_request(format!("the text is longer than {n} characters"))
+        }
+    }
+}
+
 fn control(e: &ControlError) -> ApiError {
     match e {
         ControlError::TenantNotActive(_) => ApiError::new(
@@ -297,11 +338,19 @@ impl From<RuntimeError> for ApiError {
             RuntimeError::Interview(i) => interview(i),
             RuntimeError::Answer(a) => answer(a),
             RuntimeError::Skill(s) => skill(s),
+            RuntimeError::Chat(c) => chat(c),
+            RuntimeError::Pack(_) => internal(&e),
             RuntimeError::Connector(c) => connector(c),
             RuntimeError::UnknownConnector(_) => ApiError::not_found(),
             RuntimeError::UnknownTenant(_) => ApiError::unauthorized(),
             RuntimeError::Belief(_) | RuntimeError::Ingest(_) => internal(&e),
         }
+    }
+}
+
+impl From<ChatError> for ApiError {
+    fn from(e: ChatError) -> Self {
+        chat(&e)
     }
 }
 

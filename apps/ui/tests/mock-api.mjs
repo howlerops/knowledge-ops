@@ -6,9 +6,21 @@ import fs from "node:fs";
 import path from "node:path";
 
 const TOKENS = {
-  "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"] },
-  "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"] },
+  "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"], can: [] },
+  "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"], can: ["merge", "resolve_conflict", "manage_skill", "admin"] },
 };
+
+// People a thread can be shared with (GET /v1/people?q=).
+const PEOPLE = [
+  { id: "person-ann", display_name: "Ann" },
+  { id: "person-lea", display_name: "Lea" },
+  { id: "person-ben", display_name: "Ben Okafor" },
+  { id: "person-mara", display_name: "Mara Lindqvist" },
+  { id: "person-sam", display_name: "Sam Ortega" },
+  { id: "person-priya", display_name: "Priya Nair" },
+  { id: "person-tomas", display_name: "Tomas Reyes" },
+];
+const nameOf = (id) => PEOPLE.find((p) => p.id === id)?.display_name ?? id;
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".json": "application/json", ".wasm": "application/wasm", ".css": "text/css", ".bin": "application/octet-stream",
@@ -26,6 +38,12 @@ export const Q = {
   unanswered: "What is our policy on moon bases?",
   clarify: "Tell me about the contract.",
   error: "break",
+  contoso: "What do we know about Contoso?",
+  followUp: "What about their rebate?",
+  // States a preference and asks nothing: noted, and a memory is made.
+  preference: "I run renewals, so keep answers short.",
+  // States a company fact and asks nothing: noted, and a capture offer follows.
+  statement: "Contoso's rebate threshold is now 50,000 dollars, up from 30,000.",
 };
 
 const ONTOLOGY = {
@@ -108,6 +126,91 @@ function initialState() {
     ontologyTypes: ONTOLOGY.types.map((t) => ({ ...t })),
     branches: [{ name: "main", head: "c0" }, { name: "ontology/add-renewal", head: "c9" }],
     interviewReplies: 0,
+    corrections: [],
+    ratings: [],
+    ...chatState(),
+  };
+}
+
+const iso = (minutesAgo) => new Date(Date.now() - minutesAgo * 60000).toISOString();
+
+let turnSeq = 100;
+let threadSeq = 100;
+let memorySeq = 100;
+
+/** A turn as the server stores it: `steps` replays the stream, ending in the terminal event. */
+function storedTurn(index, asker, message, plan, minutesAgo, extra = {}) {
+  const steps = [];
+  if (plan.ack) steps.push({ event: "ack", data: { text: plan.ack } });
+  for (const [tool, detail] of plan.tools) steps.push({ event: "tool", data: { tool, detail } });
+  steps.push(plan.terminal);
+  return { id: `turn-${turnSeq++}`, index, asker, at: iso(minutesAgo), message, standalone_question: plan.standalone ?? null, steps, ...extra };
+}
+
+function chatState() {
+  const answerPlan = (q, th) => planFor(q, th ?? { turns: [] });
+  const contoso = answerPlan(Q.contoso);
+  const payment = answerPlan(Q.payment);
+  const customers = answerPlan(Q.default);
+  const meridian = {
+    ack: "Let me look at what we have on the Meridian renewal.",
+    tools: [["search", "9 candidate nodes"], ["load_pack", "Customer: Meridian"], ["check_conflicts", "none open"], ["compose", "3 claims"]],
+    terminal: { event: "answer", data: {
+      text: "Meridian's renewal is due on 31 January [1]. The current price list gives them a 4% loyalty discount [2], and nothing in the record suggests that will change.",
+      citations: [
+        { index: 1, claim: "claim-m1", statement: "Meridian's supply agreement renews on 31 January.", probability: 0.93, kind: "fact", sources: ["s20", "s21"] },
+        { index: 2, claim: "claim-m2", statement: "Meridian receives a 4% loyalty discount on the standard price list.", probability: 0.81, kind: "fact", sources: ["s22"] },
+      ], confidence: 0.84, open_conflicts: [], packs_used: [] } },
+  };
+  const restricted = {
+    ack: "Let me check the pricing notes.",
+    tools: [["search", "4 candidate nodes"], ["load_pack", "Customer: Meridian"], ["compose", "1 claim"]],
+    terminal: { event: "answer", data: {
+      text: "Meridian was offered a 9% rebate in the negotiation [1].",
+      citations: [{ index: 1, claim: "claim-m3", statement: "Meridian was offered a 9% rebate in the last negotiation.", probability: 0.7, kind: "fact", sources: ["s23"] }],
+      confidence: 0.7, open_conflicts: [], packs_used: [] } },
+  };
+  const meridian2 = {
+    ack: "Let me check the delivery schedule.",
+    tools: [["search", "6 candidate nodes"], ["check_conflicts", "none open"], ["compose", "2 claims"]],
+    terminal: { event: "answer", data: {
+      text: "Meridian takes deliveries on Tuesdays and Fridays, and the dock closes at 15:00 [1].",
+      citations: [{ index: 1, claim: "claim-m4", statement: "Meridian's dock receives deliveries on Tuesdays and Fridays until 15:00.", probability: 0.88, kind: "fact", sources: ["s24"] }],
+      confidence: 0.88, open_conflicts: [], packs_used: [] } },
+  };
+  const captureTurn = answerPlan(Q.statement);
+  const stored = (idx, who, msg, plan, mins, extra) => storedTurn(idx, who, msg, plan, mins, extra);
+  const cap = { id: "cap-seed", text: Q.statement, kind: "statement", status: "offered" };
+  const threads = [
+    { id: "t-contoso", title: "Contoso renewal terms", owner: "person-ann", members: { "person-ben": "participant", "person-mara": "viewer" }, updated: iso(25),
+      turns: [
+        stored(0, "person-ann", Q.contoso, contoso, 190),
+        stored(1, "person-ann", Q.payment, payment, 120),
+        stored(2, "person-ann", Q.statement, captureTurn, 25, { capture: cap }),
+      ] },
+    { id: "t-meridian", title: "Meridian renewal pricing", owner: "person-ben", members: { "person-ann": "viewer" }, updated: iso(95),
+      turns: [
+        stored(0, "person-ben", "When does the Meridian renewal fall due, and what discount do they get?", meridian, 400),
+        stored(1, "person-ben", "What did we offer Meridian in the last negotiation?", restricted, 300, { clearedFor: ["person-ben"] }),
+        stored(2, "person-ben", "When can Meridian take deliveries?", meridian2, 95),
+      ] },
+    { id: "t-onboarding", title: "How we onboard new customers", owner: "person-ann", members: {}, updated: iso(60 * 26),
+      turns: [stored(0, "person-ann", Q.default, customers, 60 * 26)] },
+    { id: "t-frozen", title: "Frozen range suppliers", owner: "person-ann", members: {}, updated: iso(60 * 70),
+      turns: [stored(0, "person-ann", Q.overflow, answerPlan(Q.overflow), 60 * 70)] },
+  ];
+  turnSeq += 0;
+  return {
+    threads,
+    proposals: { "cap-seed": { id: "cap-seed", text: Q.statement, kind: "statement", status: "offered", thread: "t-contoso", turn: threads[0].turns[2].id } },
+    memories: [
+      { id: "mem-1", kind: "about_me", text: "Works in account management for the Pacific Northwest region.", from_thread: null, created_at: iso(60 * 24 * 12), updated_at: iso(60 * 24 * 12) },
+      { id: "mem-2", kind: "preference", text: "Wants short answers with the number first.", from_thread: "t-onboarding", created_at: iso(60 * 24 * 6), updated_at: iso(60 * 24 * 6) },
+      { id: "mem-3", kind: "preference", text: "Prefers amounts in US dollars.", from_thread: null, created_at: iso(60 * 24 * 5), updated_at: iso(60 * 24 * 5) },
+      { id: "mem-4", kind: "working_context", text: "Preparing the Contoso renewal for January.", from_thread: "t-contoso", created_at: iso(60 * 24 * 2), updated_at: iso(60 * 24 * 2) },
+      { id: "mem-5", kind: "working_context", text: "Reviewing the frozen range suppliers this quarter.", from_thread: null, created_at: iso(60 * 20), updated_at: iso(60 * 20) },
+    ],
+    memoryEnabled: true,
   };
 }
 
@@ -132,6 +235,28 @@ function answerFor(question) {
       confidence: 0.72, open_conflicts: [CONFLICT_ID], packs_used: [],
     };
   }
+  if (question === Q.contoso) {
+    return {
+      text: "Contoso has been a customer since 2019 and orders weekly [1]. Their main contact is the purchasing lead in Portland [2].\n\nThey pay net 30 under the signed supply agreement [3], although one source says net 60. Until someone settles that, treat net 30 as the working assumption.",
+      citations: [
+        { index: 1, claim: "claim-5", ...CITES[4] },
+        { index: 2, claim: "claim-6", ...CITES[5] },
+        { index: 3, claim: CLAIM_A, statement: "Contoso pays net 30.", probability: 0.9, kind: "fact", sources: ["s1"] },
+      ],
+      confidence: 0.79, open_conflicts: [CONFLICT_ID], packs_used: [],
+    };
+  }
+  if (question === Q.followUp) {
+    return {
+      text: "Contoso earns a 3% volume rebate once its quarterly orders pass 30,000 dollars [1]. The rebate is credited against the next invoice rather than paid out [2].\n\nThe threshold was last reviewed at the 2025 renewal, so it is worth confirming with the account manager before you quote it [3].",
+      citations: [
+        { index: 1, claim: "claim-r1", statement: "Contoso earns a 3% volume rebate when quarterly orders exceed 30,000 dollars.", probability: 0.86, kind: "fact", sources: ["s30", "s31"] },
+        { index: 2, claim: "claim-r2", statement: "Rebates are credited against the next invoice, not paid out.", probability: 0.77, kind: "fact", sources: ["s32"] },
+        { index: 3, claim: "claim-r3", statement: "The rebate threshold was last reviewed at the 2025 renewal.", probability: 0.58, kind: "fact", sources: ["s33"] },
+      ],
+      confidence: 0.74, open_conflicts: [], packs_used: [],
+    };
+  }
   if (question === Q.overflow) {
     return {
       text: "Contoso has been a customer since 2019 and orders weekly [5]. Their main contact is the purchasing lead in Portland [6].\n\nThey are part of the wholesale segment [1], which makes up most of the revenue [2]. Onboarding followed the usual three steps [3], though some feel that process is slow [4].",
@@ -143,6 +268,28 @@ function answerFor(question) {
     text: "Northwind has 42 active customers, and most of them sit in two segments: wholesale grocers and independent restaurants [1]. Wholesale accounts are served by the regional teams in Seattle and Portland, and they bring in roughly two thirds of annual revenue [2].\n\nOnboarding a new customer follows the same three steps everywhere: a credit check, a signed supply agreement and a first delivery within ten days [3]. Some account managers feel the credit check slows down small restaurants, though that is a perception rather than something measured [4].\n\nIf you need the detail for one customer, ask about it by name and I will pull up their contract and delivery history.",
     citations: [0, 1, 2, 3].map((i) => cite(i)),
     confidence: 0.68, open_conflicts: [], packs_used: [],
+  };
+}
+
+/**
+ * What the server does for a message: the acknowledgement, the tool steps, the terminal event,
+ * and the side effects (a capture offer, a memory). `store: false` for a failed ask.
+ */
+function planFor(q, thread) {
+  const prior = (thread?.turns ?? []).some((t) => /Contoso/.test(t.message));
+  if (q === Q.error) return { ack: "Let me look through what's recorded about that.", tools: [["search", "searching for break"]], terminal: { event: "error", data: { error: "the model provider failed", code: "model_unavailable" } }, store: false, early: true };
+  if (q === Q.preference) return { ack: "Got it.", tools: [], terminal: { event: "noted", data: { text: "Noted: you run renewals and want short answers." } }, memory: { kind: "about_me", text: "Runs renewals." } };
+  if (q === Q.statement) return { ack: "Thanks, that is useful to know.", tools: [], terminal: { event: "noted", data: { text: "Noted: Contoso's rebate threshold is now 50,000 dollars." } }, capture: Q.statement };
+  const ack = q === Q.payment ? "Let me check what we have recorded about Contoso's payment terms." : "Let me look through what's recorded about that.";
+  if (q === Q.unanswered) return { ack, tools: [["search", "12 candidate nodes"], ["check_conflicts", "none open"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new" } } };
+  if (q === Q.clarify) return { ack, tools: [["search", "12 candidate nodes"]], terminal: { event: "clarify", data: { question: "Which contract do you mean: the Contoso renewal or the Fabrikam supply agreement?" } } };
+  const answer = answerFor(q);
+  const standalone = q === Q.followUp && prior ? "What is Contoso's rebate?" : null;
+  return {
+    ack: standalone ? "Let me look up Contoso's rebate." : ack,
+    standalone,
+    tools: [["search", "12 candidate nodes"], ["load_pack", "Customer: Contoso, Fabrikam and 40 more"], ["walk_graph", "3 hops from Customer"], ["check_conflicts", answer.open_conflicts.length ? "1 open" : "none open"], ["compose", `${answer.citations.length} claims`]],
+    terminal: { event: "answer", data: answer },
   };
 }
 
@@ -174,45 +321,56 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
   const sse = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
-  async function ask(req, res, body) {
+  const hasPerson = (th, who) => th.owner === who || who in th.members;
+  const roleOf = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
+  const summary = (th, who) => ({ id: th.id, title: th.title, role: roleOf(th, who), shared: Object.keys(th.members).length > 0, updated_at: th.updated });
+  const detail = (th, who) => ({
+    id: th.id, title: th.title, role: roleOf(th, who), owner: th.owner,
+    people: [{ person: th.owner, display_name: nameOf(th.owner), role: "owner" },
+      ...Object.entries(th.members).map(([person, role]) => ({ person, display_name: nameOf(person), role }))],
+    turns: th.turns.map((t) => (t.clearedFor && !t.clearedFor.includes(who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : publicTurn(t))),
+    created_at: th.updated, updated_at: th.updated,
+  });
+  const publicTurn = (t) => { const { clearedFor, ...rest } = t; return rest; };
+
+  /** Streams one ask. `thread` is null for the threadless POST /v1/ask. */
+  async function ask(req, res, question, who, thread) {
     let closed = false;
     res.on("close", () => { if (!res.writableEnded) { closed = true; state.aborted += 1; } });
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    const q = body.question;
+    const plan = planFor(question, thread);
     const step = async () => { if (eventDelayMs) await wait(eventDelayMs); };
     const tool = async (name, detail) => { await step(); if (!closed) sse(res, "tool", { tool: name, detail }); };
-    sse(res, "ack", { text: q === Q.payment ? "Let me check what we have recorded about Contoso's payment terms." : "Let me look through what's recorded about that." });
-    if (q === Q.error) {
-      await tool("search", "searching for break");
-      sse(res, "error", { error: "the model provider failed", code: "model_unavailable" });
-      return res.end();
+    sse(res, "ack", { text: plan.ack });
+    if (!plan.early) await toolsGate; // paused here until the test releases it
+    for (const [name, detail] of plan.tools) await tool(name, detail);
+    if (!plan.early) { await answerGate; await step(); }
+    if (plan.terminal.event === "answer") {
+      // The answer frame is written in two pieces, to exercise the client's parser.
+      const frame = `event: answer\ndata: ${JSON.stringify(plan.terminal.data)}\n\n`;
+      res.write(frame.slice(0, 40));
+      await wait(20);
+      if (!closed) res.write(frame.slice(40));
+    } else {
+      sse(res, plan.terminal.event, plan.terminal.data);
     }
-    await toolsGate; // paused here until the test releases it
-    await tool("search", "12 candidate nodes");
-    if (q === Q.unanswered) {
-      await tool("check_conflicts", "none open");
-      await answerGate;
-      await step();
-      sse(res, "unanswered", { text: "I could not find a reliable answer to that.", question: "q-new" });
-      return res.end();
+    if (thread && plan.store !== false && !closed) {
+      let capture = null;
+      if (plan.capture) {
+        capture = { id: `cap-${turnSeq}`, text: plan.capture, kind: "statement", status: "offered" };
+      }
+      const turn = storedTurn(thread.turns.length, who, question, plan, 0, capture ? { capture } : {});
+      turn.at = new Date().toISOString();
+      thread.turns.push(turn);
+      thread.updated = turn.at;
+      if (!thread.title) thread.title = (plan.standalone ?? question).slice(0, 80);
+      if (capture) state.proposals[capture.id] = { ...capture, thread: thread.id, turn: turn.id };
+      if (plan.memory && state.memoryEnabled) {
+        state.memories.push({ id: `mem-${memorySeq++}`, kind: plan.memory.kind, text: plan.memory.text, from_thread: thread.id, created_at: turn.at, updated_at: turn.at });
+      }
+      sse(res, "turn", publicTurn(turn));
+      if (capture) sse(res, "capture", capture);
     }
-    if (q === Q.clarify) {
-      await answerGate;
-      await step();
-      sse(res, "clarify", { question: "Which contract do you mean: the Contoso renewal or the Fabrikam supply agreement?" });
-      return res.end();
-    }
-    await tool("load_pack", "Customer: Contoso, Fabrikam and 40 more");
-    await tool("walk_graph", "3 hops from Customer");
-    await tool("check_conflicts", q === Q.payment ? "1 open" : "none open");
-    await tool("compose", "4 claims");
-    await answerGate;
-    await step();
-    // The answer frame is written in two pieces, to exercise the client's parser.
-    const frame = `event: answer\ndata: ${JSON.stringify(answerFor(q))}\n\n`;
-    res.write(frame.slice(0, 40));
-    await wait(20);
-    if (!closed) res.write(frame.slice(40));
     return res.end();
   }
 
@@ -229,7 +387,93 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     if (p === "/v1/me" && m === "GET")
       return json(res, 200, { ...who, tenant: { slug: "northwind", name: "Northwind" } });
 
-    if (p === "/v1/ask" && m === "POST") return ask(req, res, body);
+    if (p === "/v1/ask" && m === "POST") return ask(req, res, body.question, who.person, null);
+
+    // --- Threads (spec 0033 part A) ---------------------------------------------------
+    // A thread the caller is not in does not exist for them: 404, never 403.
+    const mine = () => state.threads.filter((t) => hasPerson(t, who.person));
+    const noThread = () => err(res, 404, "not_found", "not found");
+    if (p === "/v1/threads" && m === "GET")
+      return json(res, 200, { threads: mine().sort((a, b) => b.updated.localeCompare(a.updated)).map((t) => summary(t, who.person)) });
+    if (p === "/v1/threads" && m === "POST") {
+      const th = { id: `t-${threadSeq++}`, title: body.title ?? "", owner: who.person, members: {}, turns: [], updated: new Date().toISOString() };
+      state.threads.push(th);
+      return json(res, 201, summary(th, who.person));
+    }
+    let r;
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)$/)) && m === "GET") {
+      const th = mine().find((t) => t.id === r[1]);
+      return th ? json(res, 200, detail(th, who.person)) : noThread();
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/ask$/)) && m === "POST") {
+      const th = mine().find((t) => t.id === r[1]);
+      if (!th) return noThread();
+      if (roleOf(th, who.person) === "viewer") return err(res, 403, "read_only", "you can read this conversation but not ask in it");
+      return ask(req, res, body.message, who.person, th);
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/people\/([^/]+)$/))) {
+      const th = mine().find((t) => t.id === r[1]);
+      if (!th) return noThread();
+      if (th.owner !== who.person) return err(res, 403, "not_owner", "only the owner can change who is in a thread");
+      if (m === "PUT") {
+        if (!PEOPLE.some((x) => x.id === r[2])) return err(res, 404, "unknown_person", "unknown person");
+        if (!["viewer", "participant"].includes(body.role)) return err(res, 400, "bad_request", "role must be viewer or participant");
+        th.members[r[2]] = body.role;
+        return json(res, 200, { person: r[2], role: body.role });
+      }
+      if (m === "DELETE") { delete th.members[r[2]]; res.writeHead(204); return res.end(); }
+    }
+    if (p === "/v1/people" && m === "GET") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      return json(res, 200, { people: PEOPLE.filter((x) => x.id !== who.person && x.display_name.toLowerCase().includes(q)) });
+    }
+
+    // --- Capture, correction, rating --------------------------------------------------
+    if ((r = p.match(/^\/v1\/captures\/([^/]+)\/(save|dismiss)$/)) && m === "POST") {
+      const cap = state.proposals[r[1]];
+      if (!cap) return err(res, 404, "not_found", "not found");
+      if (cap.status !== "offered") return err(res, 409, "already_decided", "this proposal was already decided");
+      cap.status = r[2] === "save" ? "saved" : "dismissed";
+      for (const th of state.threads) for (const t of th.turns) if (t.capture?.id === cap.id) t.capture.status = cap.status;
+      return r[2] === "save" ? json(res, 200, { source: "src-new", claim: null, commit: "c-captured" }) : (res.writeHead(204), res.end());
+    }
+    if ((r = p.match(/^\/v1\/turns\/([^/]+)\/(corrections|rating)$/))) {
+      const found = state.threads.flatMap((th) => th.turns.map((t) => [th, t])).find(([th, t]) => t.id === r[1] && hasPerson(th, who.person));
+      if (!found) return err(res, 404, "not_found", "not found");
+      const [th, turn] = found;
+      if (roleOf(th, who.person) === "viewer") return err(res, 403, "read_only", "you can read this conversation but not change it");
+      if (r[2] === "corrections" && m === "POST") {
+        const cites = turn.steps.find((s) => s.event === "answer")?.data.citations ?? [];
+        const cited = cites.find((c) => c.claim === body.claim);
+        if (!cited) return err(res, 400, "not_cited", "that claim is not cited by this turn");
+        state.corrections.push({ turn: turn.id, claim: body.claim, correction: body.correction, confidential: body.confidential });
+        return json(res, 200, { source: "src-corr", claim: "claim-corr", commit: "c-corrected" });
+      }
+      if (r[2] === "rating" && m === "PUT") {
+        if (!["helpful", "not_helpful"].includes(body.rating)) return err(res, 400, "bad_request", "rating must be helpful or not_helpful");
+        turn.rating = body.rating;
+        state.ratings.push({ turn: turn.id, rating: body.rating, comment: body.comment ?? null });
+        res.writeHead(204); return res.end();
+      }
+    }
+
+    // --- Personal memory --------------------------------------------------------------
+    if (p === "/v1/memory" && m === "GET") return json(res, 200, { memories: state.memories });
+    if (p === "/v1/memory" && m === "POST") {
+      if (!["about_me", "preference", "working_context"].includes(body.kind) || !body.text) return err(res, 400, "bad_request", "kind and text are required");
+      const now = new Date().toISOString();
+      const mem = { id: `mem-${memorySeq++}`, kind: body.kind, text: body.text, from_thread: null, created_at: now, updated_at: now };
+      state.memories.push(mem);
+      return json(res, 201, mem);
+    }
+    if (p === "/v1/memory/settings" && m === "GET") return json(res, 200, { enabled: state.memoryEnabled });
+    if (p === "/v1/memory/settings" && m === "PUT") { state.memoryEnabled = body.enabled === true; return json(res, 200, { enabled: state.memoryEnabled }); }
+    if ((r = p.match(/^\/v1\/memory\/([^/]+)$/))) {
+      const mem = state.memories.find((x) => x.id === r[1]);
+      if (!mem) return err(res, 404, "not_found", "not found");
+      if (m === "PATCH") { mem.text = body.text; mem.updated_at = new Date().toISOString(); return json(res, 200, mem); }
+      if (m === "DELETE") { state.memories = state.memories.filter((x) => x.id !== mem.id); res.writeHead(204); return res.end(); }
+    }
 
     if (p === "/v1/interviews" && m === "POST")
       return json(res, 201, { id: "iv-1", status: "scheduled", topic: body.topic, mode: "text", language: body.language ?? "en" });
@@ -262,7 +506,6 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
     if (p === "/v1/conflicts" && m === "GET")
       return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status === "open") });
-    let r;
     if ((r = p.match(/^\/v1\/conflicts\/([^/]+)\/resolve$/)) && m === "POST") {
       if (!reviewer) return err(res, 403, "forbidden", "not permitted");
       const c = state.conflicts.find((x) => x.id === r[1]);
@@ -344,6 +587,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     releaseTools: () => { toolsOpen(); },
     releaseAsk: () => { toolsOpen(); answerOpen(); },
     addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
+    /** Mock state the tests look at: corrections, ratings, memories, threads. */
+    get state() { return state; },
     reset: () => { state = initialState(); newGates(); },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }),
   };

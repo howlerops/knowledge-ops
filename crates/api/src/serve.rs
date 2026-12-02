@@ -2,10 +2,12 @@
 //! (for example the Omnigraph-backed server in `backends/omnigraph`).
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ko_graph::ROLE_ADMIN;
 use ko_kernel::{Person, PersonId, Region};
+use ko_models::{AnthropicChat, ModelSet, OpenAiCompatChat};
 use ko_store::Ref;
 use ko_worker::{NewTenant, Runtime, RuntimeError};
 
@@ -24,6 +26,57 @@ pub async fn serve(state: ApiState, addr: SocketAddr) -> std::io::Result<()> {
             tracing::info!("shutting down");
         })
         .await
+}
+
+/// Stand-in credential for providers whose real key is injected outside the process.
+const PLACEHOLDER_KEY: &str = "placeholder-credential-injected-by-the-network";
+
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// The models for the server binaries, chosen by the process environment (see
+/// [`models_from`]). Keys are never logged.
+pub fn models_from_env() -> Result<ModelSet, ApiError> {
+    models_from(&env_var)
+}
+
+/// Provider selection with injected variable lookups.
+///
+/// - `KO_PROVIDER=anthropic` (default): `ANTHROPIC_API_KEY` (required), `KO_MODEL`
+///   (default `claude-sonnet-5-5`).
+/// - `KO_PROVIDER=openai`: an OpenAI-compatible endpoint at `KO_OPENAI_BASE_URL` (default
+///   `https://api.openai.com`), `KO_MODEL` (required), `OPENAI_API_KEY` (optional: some
+///   environments inject the credential at the network layer, so a placeholder is used when
+///   it is absent).
+///
+/// Embeddings stay on the local hash embedder.
+pub fn models_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ModelSet, ApiError> {
+    let get = |name: &str| get(name).filter(|v| !v.trim().is_empty());
+    let provider = get("KO_PROVIDER").unwrap_or_else(|| "anthropic".to_owned());
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "anthropic" => {
+            let key = get("ANTHROPIC_API_KEY").ok_or_else(|| {
+                bad("ANTHROPIC_API_KEY is not set: the server needs a model; \
+                     set it and start again")
+            })?;
+            let model = get("KO_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".to_owned());
+            Ok(ModelSet::offline(Arc::new(AnthropicChat::new(key, model))))
+        }
+        "openai" => {
+            let model = get("KO_MODEL")
+                .ok_or_else(|| bad("KO_MODEL is not set: KO_PROVIDER=openai needs a model name"))?;
+            let base =
+                get("KO_OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com".to_owned());
+            let key = get("OPENAI_API_KEY").unwrap_or_else(|| PLACEHOLDER_KEY.to_owned());
+            Ok(ModelSet::offline(Arc::new(OpenAiCompatChat::new(
+                base,
+                Some(key),
+                model,
+            ))))
+        }
+        _ => Err(bad("KO_PROVIDER must be `anthropic` or `openai`")),
+    }
 }
 
 /// The dev tenant, its admin and the admin's bearer token. `Debug` hides the token.
@@ -142,7 +195,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::collections::BTreeSet;
-    use std::sync::Arc;
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
@@ -156,6 +208,59 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: std::collections::BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn provider_selection() {
+        // Default: anthropic, key required, model defaults.
+        let err = models_from(&lookup(&[])).unwrap_err();
+        assert!(err.message.contains("ANTHROPIC_API_KEY"));
+        let set = models_from(&lookup(&[("ANTHROPIC_API_KEY", "k")])).unwrap();
+        let info = set.chat.info();
+        assert_eq!(
+            (info.name.as_str(), info.model.as_str()),
+            ("anthropic", "claude-sonnet-5-5")
+        );
+        let set = models_from(&lookup(&[
+            ("KO_PROVIDER", "Anthropic"),
+            ("ANTHROPIC_API_KEY", "k"),
+            ("KO_MODEL", "other"),
+        ]))
+        .unwrap();
+        assert_eq!(set.chat.info().model, "other");
+
+        // OpenAI: model required, key optional.
+        let err = models_from(&lookup(&[("KO_PROVIDER", "openai")])).unwrap_err();
+        assert!(err.message.contains("KO_MODEL"));
+        let set =
+            models_from(&lookup(&[("KO_PROVIDER", "openai"), ("KO_MODEL", "gpt-x")])).unwrap();
+        let info = set.chat.info();
+        assert_eq!(
+            (info.name.as_str(), info.model.as_str()),
+            ("openai-compat", "gpt-x")
+        );
+        let set = models_from(&lookup(&[
+            ("KO_PROVIDER", "openai"),
+            ("KO_MODEL", "gpt-x"),
+            ("OPENAI_API_KEY", "sk-secret"),
+            ("KO_OPENAI_BASE_URL", "http://localhost:1"),
+        ]))
+        .unwrap();
+        assert_eq!(set.chat.info().model, "gpt-x");
+        assert!(!format!("{set:?} {:?}", set.chat.info()).contains("sk-secret"));
+
+        // Unknown provider and blank values.
+        assert!(models_from(&lookup(&[("KO_PROVIDER", "nope")])).is_err());
+        let blank = models_from(&lookup(&[("KO_PROVIDER", "openai"), ("KO_MODEL", "  ")]));
+        assert!(blank.is_err());
+    }
 
     /// A runtime over the given shared store and registry: dropping it and building another
     /// over the same two is a restart.

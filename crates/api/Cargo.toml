@@ -24,6 +24,7 @@ ko-ontology = { workspace = true }
 ko-conflict = { workspace = true }
 ko-interview = { workspace = true }
 ko-answer = { workspace = true }
+ko-chat = { workspace = true }
 ko-worker = { workspace = true }
 ko-skills = { workspace = true }
 ko-connectors = { workspace = true }

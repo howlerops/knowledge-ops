@@ -15,6 +15,7 @@ Dev server (in-memory, refuses to start without a model key; never logs the key 
     ANTHROPIC_API_KEY=... KO_DEV_TOKEN=dev-secret cargo run -p ko-api --bin ko-server
     curl -H 'Authorization: Bearer dev-secret' localhost:8080/v1/me
 
+Provider: `KO_PROVIDER` (`anthropic` default, or `openai` with `KO_MODEL`, `KO_OPENAI_BASE_URL`, optional `OPENAI_API_KEY`).
 Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 (admin@dev.example), `KO_DEV_TOKEN` (required), `KO_MODEL` (claude-sonnet-5-5), `RUST_LOG`.
 
@@ -69,3 +70,21 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   `ko-server-omnigraph` in `backends/omnigraph` (it needs `KO_DATA_DIR`).
 - `dev_bootstrap_is_idempotent` is a unit test in `serve.rs` (restart = new `Runtime` over the
   same store and registry).
+
+## Chat, memory and the learning loop (spec 0033)
+
+- Routes live in `src/chat.rs` (threads, `/v1/threads/{id}/ask` SSE, captures, corrections,
+  ratings, memory, people). `ChatError` maps in `error.rs::chat`: unknown thread, turn, memory,
+  proposal or person is 404 (outsiders never see "forbidden" for a thread), `not_owner` and
+  `read_only` are 403, `already_decided` and `owner_immutable` are 409, `NotCited` is 400.
+- A thread ask checks the thread and the viewer role before streaming, so those are plain
+  HTTP errors. The stream is the `/v1/ask` events, then `turn` (the stored turn) and, when
+  offered, `capture`. With the inline worker the `Remember` job runs before the stream closes.
+- A stored turn's `steps` replay the stream as `{event, data}`; hidden turns are
+  `{hidden: true, index, asker, at}` and nothing else. The caller's own capture offer and
+  rating are read back through their own view on `GET /v1/threads/{id}`.
+- `/v1/me` has `can` (`merge`, `resolve_conflict`, `manage_skill`, `admin`), from the
+  authorizer. `/v1/questions` rows have `asks`. MCP `ask` takes an optional `thread`.
+- `serve::models_from_env` / `models_from(lookup)` pick the provider (`KO_PROVIDER` anthropic
+  or openai; see its doc comment). Keys are never logged.
+- `m3_demo` walks every step of spec 0033 over HTTP with a scripted router (`World::hook`).

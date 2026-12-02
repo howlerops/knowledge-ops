@@ -1,11 +1,26 @@
-// Ask threads, kept in memory for this session: each thread is a list of turns, a turn is
-// one question with its streamed work and its answer. Screens render this state; nothing
-// here touches the screen.
+// Ask threads. The server owns them (spec 0032/0033): the sidebar's Recent list is
+// GET /v1/threads, a thread's address is /t/<id>, and a reload restores the conversation. This
+// module keeps the one thread on screen (`current`), its turns with their streamed work and
+// answers, and the small per-turn interactions: the capture offer, "this is wrong", ratings.
+// Screens render this state; nothing here touches the screen.
 
 import { batch, computed, signal } from "nsh";
-import { api, describeError, isAborted } from "../api";
-import type { Answered, AskEvent, HistoryTurn } from "../api";
+import { ApiError, api, describeError, isAborted } from "../api";
+import type {
+  Answered,
+  AskEvent,
+  CaptureProposal,
+  HiddenTurn,
+  Rating,
+  StoredTurn,
+  ThreadDetail,
+  ThreadPerson,
+  ThreadRole,
+  ThreadSummary,
+} from "../api";
+import { go, replace } from "./router";
 import { focusRequest } from "./shell";
+import { remembered, memoryEnabled } from "./memory";
 
 export interface Step {
   id: number;
@@ -15,9 +30,37 @@ export interface Step {
 
 export type TurnStatus = "working" | "done" | "error" | "stopped";
 
+export interface Capture {
+  id: string;
+  text: string;
+  status: "offered" | "saving" | "saved";
+  confidential: boolean;
+  error: string | null;
+}
+
+export interface Feedback {
+  rating: Rating | null;
+  /** "Not helpful" opened the optional comment line. */
+  commentOpen: boolean;
+  comment: string;
+  /** The comment was sent. */
+  sent: boolean;
+  error: string | null;
+}
+
 export interface Turn {
+  /** Local id, stable for the session. */
   id: number;
+  /** The server's id, once it has stored the turn (after the `turn` event). */
+  serverId: string | null;
+  /** The reader may not see this turn: only who asked and when are known. */
+  hidden: boolean;
+  /** Person id of the asker (null for a turn asked just now by this person). */
+  asker: string | null;
+  at: string | null;
   question: string;
+  /** The follow-up rewritten to stand alone, when the server did that. */
+  standalone: string | null;
   ack: string | null;
   steps: Step[];
   status: TurnStatus;
@@ -25,132 +68,303 @@ export interface Turn {
   clarify: string | null;
   /** The server could not answer; `queued` is true when it added the question to the list. */
   unanswered: { text: string; queued: boolean } | null;
+  /** The message stated something and asked nothing. `remembered`: a memory was made from it. */
+  noted: { text: string; remembered: boolean } | null;
   error: string | null;
   /** Milliseconds from asking to the terminal event, once there is one. */
   elapsedMs: number | null;
   /** The step rows are shown (always while working; a choice once finished). */
   stepsOpen: boolean;
+  capture: Capture | null;
+  feedback: Feedback;
 }
 
 export interface Thread {
-  id: number;
+  /** Null until the server has created it (the first question creates it). */
+  id: string | null;
   title: string;
+  role: ThreadRole;
+  people: ThreadPerson[];
   turns: Turn[];
 }
 
-/** At most this many previous turns travel with a question. */
-const HISTORY_TURNS = 3;
-
-export const threads = signal<Thread[]>([]);
+/** Recent: the server's list, newest activity first. */
+export const threads = signal<ThreadSummary[]>([]);
 /** The thread on screen, or null for the empty state (a new question starts a thread). */
-export const activeId = signal<number | null>(null);
+export const current = signal<Thread | null>(null);
+/** Loading or failing to open a thread by address. */
+export const threadLoad = signal<"idle" | "loading" | "missing" | "error">("idle");
+export const threadLoadError = signal<string | null>(null);
 /** The composer text for Ask. */
 export const draft = signal("");
 /** Set once a first question has been sent: the composer's hint is for the first time only. */
 export const hintSeen = signal(false);
 
 /** The citation the evidence panel shows: the panel is open while this is not null. */
-export const evidence = signal<{ thread: number; turn: number; index: number | null } | null>(null);
+export const evidence = signal<{ turn: number; index: number | null } | null>(null);
 /** The citation index highlighted by hovering or focusing a chip. */
 export const highlight = signal<{ turn: number; index: number } | null>(null);
 
-let nextThread = 1;
 let nextTurn = 1;
 let controller: AbortController | null = null;
 let run = 0;
 
-export const activeThread = computed(() => threads().find((t) => t.id === activeId()) ?? null);
+export const activeThread = computed(() => current());
+export const activeId = computed(() => current()?.id ?? null);
 export const running = computed(() => {
-  const t = activeThread();
-  const last = t?.turns[t.turns.length - 1];
+  const last = current()?.turns.at(-1);
   return last?.status === "working";
 });
+/** Viewers can read a thread but not ask in it. */
+export const canAsk = computed(() => (current()?.role ?? "owner") !== "viewer");
 
-function patch(threadId: number, turnId: number, fn: (t: Turn) => Turn): void {
-  threads.update((all) =>
-    all.map((th) =>
-      th.id !== threadId ? th : { ...th, turns: th.turns.map((t) => (t.id === turnId ? fn(t) : t)) },
-    ),
-  );
+export function personName(id: string | null): string {
+  if (id === null) return "You";
+  return current()?.people.find((p) => p.person === id)?.display_name ?? "Someone";
+}
+
+// ---------------------------------------------------------------------------------------
+// Turns
+
+function emptyFeedback(rating: Rating | null = null): Feedback {
+  return { rating, commentOpen: false, comment: "", sent: false, error: null };
 }
 
 function fresh(question: string): Turn {
   return {
     id: nextTurn++,
+    serverId: null,
+    hidden: false,
+    asker: null,
+    at: null,
     question,
+    standalone: null,
     ack: null,
     steps: [],
     status: "working",
     answer: null,
     clarify: null,
     unanswered: null,
+    noted: null,
     error: null,
     elapsedMs: null,
     stepsOpen: true,
+    capture: null,
+    feedback: emptyFeedback(),
   };
 }
 
-/** The thread's previous answered turns before `turnId` (all of them when null), newest last. */
-function historyFor(thread: Thread, turnId: number | null): HistoryTurn[] {
-  const before = turnId === null ? thread.turns : thread.turns.slice(0, thread.turns.findIndex((t) => t.id === turnId));
-  return before
-    .filter((t) => t.answer !== null)
-    .map((t) => ({ question: t.question, answer: t.answer?.text ?? "" }))
-    .slice(-HISTORY_TURNS);
+function proposalStatus(s: unknown): string {
+  if (typeof s === "string") return s.toLowerCase();
+  if (s && typeof s === "object") return (Object.keys(s)[0] ?? "").toLowerCase();
+  return "";
 }
 
-async function stream(threadId: number, turnId: number, question: string, history: HistoryTurn[]): Promise<void> {
+/** A proposal that is still on offer becomes a card; one already decided shows nothing new. */
+function captureOf(p: CaptureProposal): Capture | null {
+  const status = proposalStatus(p.status);
+  if (status === "dismissed") return null;
+  return {
+    id: p.id,
+    text: p.text,
+    status: status === "saved" ? "saved" : "offered",
+    confidential: false,
+    error: null,
+  };
+}
+
+/** One server event applied to a turn: the same code for a live stream and a stored turn. */
+export function applyEvent(t: Turn, e: AskEvent): Turn {
+  switch (e.event) {
+    case "ack":
+      return { ...t, ack: e.data.text };
+    case "tool":
+      return { ...t, steps: [...t.steps, { id: t.steps.length, tool: e.data.tool, detail: e.data.detail }] };
+    case "clarify":
+      return { ...t, status: "done", clarify: e.data.question, stepsOpen: false };
+    case "answer":
+      return { ...t, status: "done", answer: e.data, stepsOpen: false };
+    case "unanswered":
+      return {
+        ...t,
+        status: "done",
+        unanswered: { text: e.data.text, queued: e.data.question !== null && e.data.question !== undefined },
+        stepsOpen: false,
+      };
+    case "noted":
+      return { ...t, status: "done", noted: { text: e.data.text, remembered: false }, stepsOpen: false };
+    case "error":
+      return { ...t, status: "error", error: `${e.data.error} (${e.data.code})` };
+    case "turn":
+      return {
+        ...t,
+        serverId: e.data.id,
+        at: e.data.at,
+        asker: e.data.asker,
+        standalone: e.data.standalone_question ?? null,
+        capture: t.capture ?? (e.data.capture ? captureOf(e.data.capture) : null),
+      };
+    case "capture":
+      return { ...t, capture: captureOf(e.data) };
+  }
+}
+
+const TERMINAL = new Set(["clarify", "answer", "unanswered", "noted", "error"]);
+
+function fromStored(s: StoredTurn): Turn {
+  let t: Turn = { ...fresh(s.message), serverId: s.id, asker: s.asker, at: s.at, standalone: s.standalone_question ?? null };
+  for (const e of s.steps) t = applyEvent(t, e);
+  t = {
+    ...t,
+    status: t.status === "working" ? "done" : t.status,
+    stepsOpen: false,
+    capture: s.capture ? captureOf(s.capture) : null,
+    feedback: emptyFeedback(s.rating ?? null),
+  };
+  return t;
+}
+
+function hiddenTurn(h: HiddenTurn): Turn {
+  return { ...fresh(""), hidden: true, asker: h.asker, at: h.at, status: "done", stepsOpen: false };
+}
+
+function patch(turnId: number, fn: (t: Turn) => Turn): void {
+  current.update((th) => (th === null ? th : { ...th, turns: th.turns.map((t) => (t.id === turnId ? fn(t) : t)) }));
+}
+
+export function turnById(id: number): Turn | null {
+  return current()?.turns.find((t) => t.id === id) ?? null;
+}
+
+// ---------------------------------------------------------------------------------------
+// Loading and listing
+
+export async function refreshThreads(): Promise<void> {
+  try {
+    threads.set(await api.threads());
+  } catch (_) {
+    // The list is a convenience; a failure leaves what we had.
+  }
+}
+
+function fromDetail(d: ThreadDetail): Thread {
+  return {
+    id: d.id,
+    title: d.title,
+    role: d.role,
+    people: d.people,
+    turns: d.turns.map((t) => ("hidden" in t && t.hidden ? hiddenTurn(t) : fromStored(t as StoredTurn))),
+  };
+}
+
+/** Opens a thread from the server (an address, a Recent row). */
+export async function openThread(id: string): Promise<void> {
+  if (current()?.id === id) return;
+  controller?.abort();
+  const mine = ++run;
+  batch(() => {
+    current.set(null);
+    evidence.set(null);
+    threadLoad.set("loading");
+    threadLoadError.set(null);
+  });
+  try {
+    const d = await api.thread(id);
+    if (mine !== run) return;
+    batch(() => {
+      current.set(fromDetail(d));
+      threadLoad.set("idle");
+    });
+  } catch (e) {
+    if (mine !== run) return;
+    // A thread you are not in does not exist for you: the server answers 404 and so do we.
+    batch(() => {
+      threadLoad.set(e instanceof ApiError && e.status === 404 ? "missing" : "error");
+      threadLoadError.set(describeError(e));
+    });
+  }
+}
+
+/** The address says which thread (or none) the Ask screen shows. */
+export function syncThread(id: string | null): void {
+  if (id === null) {
+    if (current() !== null || threadLoad() !== "idle") clearThread();
+    return;
+  }
+  if (current()?.id === id) return;
+  void openThread(id);
+}
+
+function clearThread(): void {
+  controller?.abort();
+  run++;
+  batch(() => {
+    current.set(null);
+    evidence.set(null);
+    draft.set("");
+    threadLoad.set("idle");
+    threadLoadError.set(null);
+  });
+}
+
+/** Reloads who is in the thread (after sharing). */
+export async function reloadPeople(): Promise<void> {
+  const id = current()?.id;
+  if (!id) return;
+  const d = await api.thread(id);
+  current.update((th) => (th && th.id === id ? { ...th, people: d.people, role: d.role } : th));
+  void refreshThreads();
+}
+
+/** Ask goes to the open thread's address (or to the empty state). */
+export function goAsk(): void {
+  go({ screen: "ask", branch: null, thread: current()?.id ?? null });
+}
+
+// ---------------------------------------------------------------------------------------
+// Asking
+
+async function ensureThread(title: string): Promise<string> {
+  const th = current();
+  if (th?.id) return th.id;
+  const made = await api.createThread();
+  batch(() => {
+    current.update((c) => (c ? { ...c, id: made.id, title: made.title || title } : c));
+    threads.update((l) => [{ ...made, title: made.title || title }, ...l.filter((x) => x.id !== made.id)]);
+  });
+  replace({ screen: "ask", branch: null, thread: made.id });
+  return made.id;
+}
+
+async function stream(turnId: number, message: string): Promise<void> {
   const mine = ++run;
   const started = Date.now();
   controller?.abort();
   const ctl = new AbortController();
   controller = ctl;
   let terminal = false;
-  const finish = (fn: (t: Turn) => Turn) =>
-    patch(threadId, turnId, (t) => fn({ ...t, elapsedMs: Date.now() - started }));
+  const finish = (fn: (t: Turn) => Turn) => patch(turnId, (t) => fn({ ...t, elapsedMs: Date.now() - started }));
   const onEvent = (e: AskEvent) => {
     if (mine !== run) return;
-    switch (e.event) {
-      case "ack":
-        patch(threadId, turnId, (t) => ({ ...t, ack: e.data.text }));
-        return;
-      case "tool":
-        patch(threadId, turnId, (t) => ({
-          ...t,
-          steps: [...t.steps, { id: t.steps.length, tool: e.data.tool, detail: e.data.detail }],
-        }));
-        return;
-      case "clarify":
-        terminal = true;
-        batch(() => {
-          finish((t) => ({ ...t, status: "done", clarify: e.data.question, stepsOpen: false }));
-          focusRequest.update((n) => n + 1);
-        });
-        return;
-      case "answer":
-        terminal = true;
-        finish((t) => ({ ...t, status: "done", answer: e.data, stepsOpen: false }));
-        return;
-      case "unanswered":
-        terminal = true;
-        finish((t) => ({
-          ...t,
-          status: "done",
-          unanswered: { text: e.data.text, queued: e.data.question !== null && e.data.question !== undefined },
-          stepsOpen: false,
-        }));
-        return;
-      case "error":
-        terminal = true;
-        finish((t) => ({ ...t, status: "error", error: `${e.data.error} (${e.data.code})` }));
-        return;
+    if (TERMINAL.has(e.event)) {
+      terminal = true;
+      batch(() => {
+        finish((t) => applyEvent(t, e));
+        if (e.event === "clarify") focusRequest.update((n) => n + 1);
+      });
+      if (e.event === "noted") void markRemembered(turnId, mine);
+      return;
     }
+    patch(turnId, (t) => applyEvent(t, e));
   };
   try {
-    await api.ask(question, history, onEvent, ctl.signal);
+    const id = await ensureThread(message);
+    if (mine !== run) return;
+    await api.askThread(id, message, onEvent, ctl.signal);
     if (mine === run && !terminal) {
       finish((t) => ({ ...t, status: "error", error: "The stream ended before an answer arrived." }));
     }
+    if (mine === run) void refreshThreads();
   } catch (e) {
     if (mine !== run) return;
     // Everything that arrived stays; the error (or the stop) is added below it.
@@ -161,42 +375,51 @@ async function stream(threadId: number, turnId: number, question: string, histor
   }
 }
 
-/** Asks the composer's text: a new turn at the end of the active thread (or a new thread). */
+/** A noted turn may have made a memory; the server does that in the background, so look. */
+async function markRemembered(turnId: number, mine: number): Promise<void> {
+  if (memoryEnabled() === false) return;
+  if (await remembered()) {
+    if (mine === run || current() !== null) patch(turnId, (t) => (t.noted ? { ...t, noted: { ...t.noted, remembered: true } } : t));
+  }
+}
+
+/** Asks the composer's text: a new turn at the end of the open thread (or a new thread). */
 export function ask(): void {
   const q = draft().trim();
-  if (q === "" || running()) return;
-  let thread = activeThread();
-  const history = thread ? historyFor(thread, null) : [];
+  if (q === "" || running() || !canAsk()) return;
   const turn = fresh(q);
   batch(() => {
-    if (thread === null) {
-      const created: Thread = { id: nextThread++, title: q, turns: [turn] };
-      threads.update((all) => [...all, created]);
-      activeId.set(created.id);
-      thread = created;
-    } else {
-      const id = thread.id;
-      threads.update((all) => all.map((th) => (th.id === id ? { ...th, turns: [...th.turns, turn] } : th)));
-    }
+    current.update((th) =>
+      th === null
+        ? { id: null, title: q, role: "owner", people: [], turns: [turn] }
+        : { ...th, turns: [...th.turns, turn] },
+    );
     draft.set("");
     hintSeen.set(true);
     evidence.set(null);
   });
-  if (thread) void stream(thread.id, turn.id, q, history);
+  void stream(turn.id, q);
 }
 
-/** Asks a turn's question again in place (Try again, Ask again): its content is replaced. */
+/**
+ * "Try again" replaces a failed or stopped turn in place; "Ask again" on a finished answer
+ * asks the same question as a new turn (the server keeps both).
+ */
 export function reask(turnId: number): void {
-  const thread = activeThread();
-  if (thread === null || running()) return;
-  const turn = thread.turns.find((t) => t.id === turnId);
+  const th = current();
+  if (th === null || running() || !canAsk()) return;
+  const turn = th.turns.find((t) => t.id === turnId);
   if (!turn) return;
-  const history = historyFor(thread, turnId);
-  batch(() => {
-    patch(thread.id, turnId, (t) => ({ ...fresh(t.question), id: t.id }));
-    evidence.set(null);
-  });
-  void stream(thread.id, turnId, turn.question, history);
+  if (turn.status === "error" || turn.status === "stopped") {
+    batch(() => {
+      patch(turnId, (t) => ({ ...fresh(t.question), id: t.id }));
+      evidence.set(null);
+    });
+    void stream(turnId, turn.question);
+    return;
+  }
+  draft.set(turn.question);
+  ask();
 }
 
 /** The Stop button: aborts the request. What already arrived stays on screen. */
@@ -205,36 +428,12 @@ export function stop(): void {
 }
 
 export function toggleSteps(turnId: number): void {
-  const t = activeThread();
-  if (t) patch(t.id, turnId, (x) => ({ ...x, stepsOpen: !x.stepsOpen }));
+  patch(turnId, (x) => ({ ...x, stepsOpen: !x.stepsOpen }));
 }
 
 /** "New question": back to the empty state. The running stream, if any, is stopped. */
 export function newThread(): void {
-  controller?.abort();
-  run++;
-  batch(() => {
-    activeId.set(null);
-    evidence.set(null);
-    draft.set("");
-  });
-}
-
-export function openThread(id: number): void {
-  if (id === activeId()) return;
-  controller?.abort();
-  run++;
-  batch(() => {
-    // A stream that was cut off by switching is marked stopped rather than left "working".
-    threads.update((all) =>
-      all.map((th) => ({
-        ...th,
-        turns: th.turns.map((t) => (t.status === "working" ? { ...t, status: "stopped" as const } : t)),
-      })),
-    );
-    activeId.set(id);
-    evidence.set(null);
-  });
+  clearThread();
 }
 
 export function resetThreads(): void {
@@ -242,22 +441,154 @@ export function resetThreads(): void {
   run++;
   batch(() => {
     threads.set([]);
-    activeId.set(null);
+    current.set(null);
     draft.set("");
     hintSeen.set(false);
     evidence.set(null);
+    threadLoad.set("idle");
+    threadLoadError.set(null);
+    corrections.set({});
   });
 }
 
+// ---------------------------------------------------------------------------------------
+// Evidence
+
 /** Opens the evidence panel at a citation (null opens it at the top). */
 export function showEvidence(turnId: number, index: number | null): void {
-  const t = activeThread();
-  if (t) evidence.set({ thread: t.id, turn: turnId, index });
+  evidence.set({ turn: turnId, index });
 }
 
 export function closeEvidence(): void {
   evidence.set(null);
 }
+
+// ---------------------------------------------------------------------------------------
+// Capture offer
+
+export function toggleCaptureConfidential(turnId: number): void {
+  patch(turnId, (t) => (t.capture ? { ...t, capture: { ...t.capture, confidential: !t.capture.confidential } } : t));
+}
+
+export async function saveCapture(turnId: number): Promise<void> {
+  const cap = turnById(turnId)?.capture;
+  if (!cap || cap.status !== "offered") return;
+  patch(turnId, (t) => (t.capture ? { ...t, capture: { ...t.capture, status: "saving", error: null } } : t));
+  try {
+    await api.saveCapture(cap.id, cap.confidential);
+    patch(turnId, (t) => (t.capture ? { ...t, capture: { ...t.capture, status: "saved" } } : t));
+  } catch (e) {
+    patch(turnId, (t) =>
+      t.capture ? { ...t, capture: { ...t.capture, status: "offered", error: describeError(e) } } : t,
+    );
+  }
+}
+
+export async function dismissCapture(turnId: number): Promise<void> {
+  const cap = turnById(turnId)?.capture;
+  if (!cap || cap.status !== "offered") return;
+  try {
+    await api.dismissCapture(cap.id);
+    patch(turnId, (t) => ({ ...t, capture: null }));
+  } catch (e) {
+    patch(turnId, (t) => (t.capture ? { ...t, capture: { ...t.capture, error: describeError(e) } } : t));
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// "This is wrong"
+
+export interface Correction {
+  /** Where the form is open: under the source cards, or inside the evidence panel. */
+  open: "cards" | "panel" | null;
+  text: string;
+  confidential: boolean;
+  busy: boolean;
+  error: string | null;
+  done: boolean;
+}
+
+/** Keyed `turn:citation`. */
+export const corrections = signal<Record<string, Correction>>({});
+export const corrKey = (turn: number, index: number) => `${turn}:${index}`;
+const blank: Correction = { open: null, text: "", confidential: false, busy: false, error: null, done: false };
+export const correctionFor = (turn: number, index: number): Correction => corrections()[corrKey(turn, index)] ?? blank;
+
+function setCorrection(turn: number, index: number, fn: (c: Correction) => Correction): void {
+  const k = corrKey(turn, index);
+  corrections.update((m) => ({ ...m, [k]: fn(m[k] ?? blank) }));
+}
+
+export function openCorrection(turn: number, index: number, where: "cards" | "panel"): void {
+  setCorrection(turn, index, (c) => ({ ...c, open: where, error: null }));
+}
+
+export function closeCorrection(turn: number, index: number): void {
+  setCorrection(turn, index, (c) => ({ ...c, open: null, error: null }));
+}
+
+export function editCorrection(turn: number, index: number, patchFields: Partial<Pick<Correction, "text" | "confidential">>): void {
+  setCorrection(turn, index, (c) => ({ ...c, ...patchFields }));
+}
+
+export async function submitCorrection(turnId: number, index: number): Promise<void> {
+  const turn = turnById(turnId);
+  const cite = turn?.answer?.citations.find((c) => c.index === index);
+  const c = correctionFor(turnId, index);
+  if (!turn || !cite || c.busy || c.text.trim() === "") return;
+  if (turn.serverId === null) {
+    setCorrection(turnId, index, (x) => ({ ...x, error: "This answer is still being saved. Try again in a moment." }));
+    return;
+  }
+  setCorrection(turnId, index, (x) => ({ ...x, busy: true, error: null }));
+  try {
+    await api.correct(turn.serverId, cite.claim, c.text.trim(), c.confidential);
+    setCorrection(turnId, index, (x) => ({ ...x, busy: false, done: true, open: null }));
+  } catch (e) {
+    setCorrection(turnId, index, (x) => ({ ...x, busy: false, error: describeError(e) }));
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Helpful / not helpful
+
+export async function rateTurn(turnId: number, rating: Rating): Promise<void> {
+  const turn = turnById(turnId);
+  if (!turn || turn.serverId === null || turn.feedback.rating === rating) return;
+  const prev = turn.feedback;
+  patch(turnId, (t) => ({
+    ...t,
+    feedback: { ...t.feedback, rating, error: null, sent: false, commentOpen: rating === "not_helpful" },
+  }));
+  try {
+    await api.rate(turn.serverId, rating);
+  } catch (e) {
+    patch(turnId, (t) => ({ ...t, feedback: { ...prev, error: describeError(e) } }));
+  }
+}
+
+export function editComment(turnId: number, comment: string): void {
+  patch(turnId, (t) => ({ ...t, feedback: { ...t.feedback, comment } }));
+}
+
+export async function sendComment(turnId: number): Promise<void> {
+  const turn = turnById(turnId);
+  if (!turn || turn.serverId === null || turn.feedback.rating === null) return;
+  const text = turn.feedback.comment.trim();
+  if (text === "") {
+    patch(turnId, (t) => ({ ...t, feedback: { ...t.feedback, commentOpen: false } }));
+    return;
+  }
+  try {
+    await api.rate(turn.serverId, turn.feedback.rating, text);
+    patch(turnId, (t) => ({ ...t, feedback: { ...t.feedback, sent: true, commentOpen: false, error: null } }));
+  } catch (e) {
+    patch(turnId, (t) => ({ ...t, feedback: { ...t.feedback, error: describeError(e) } }));
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Words
 
 /** "High confidence" from 0.75, "Medium" from 0.45, "Low" below. */
 export function confidenceWords(c: number): string {

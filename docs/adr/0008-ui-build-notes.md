@@ -88,3 +88,17 @@ Equivalents and gaps:
 - API gap: nothing tells the UI a screen is forbidden before it asks. Ledger gets its lock after
   its first 403. Ontology stays usable for reading; its proposals area says who can see them.
 - The Ontology row is not locked (types are readable by members); only Ledger is.
+
+## Spec 0033 part B (threads, learning loop, memory, sharing)
+
+- `Popover` (nsh/base) gives the anchored Share panel, with a bottom `Sheet` below 900 px.
+  `Switch` renders `role="switch"` with `aria-checked`; its track and thumb take `checked:` classes.
+- An `effect` that calls into state reads that state: the address-to-thread sync in `App.tsx`
+  must wrap the call in `untracked`, or a thread change re-runs it and clears the thread.
+- A nested button is not possible (a source card cannot hold a "This is wrong" button inside a
+  button), so the card is a bordered `View` with the press area and the text button as siblings.
+  The correction form opens under the sources row, not inside the 170 px card.
+- The server remembers in the background after a "noted" turn; the UI looks at `GET /v1/memory`
+  up to three times (0, 1.5, 4 s) and compares ids and `updated_at` to say "I'll remember that".
+- The disk of the shared build machine filled up twice during the work (parallel cargo builds):
+  Playwright then failed with ENOSPC or a sign-in timeout; a rerun passed.

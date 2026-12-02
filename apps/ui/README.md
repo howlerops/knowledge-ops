@@ -35,7 +35,7 @@ proxy, so the CLI and web runtime were built from source (ADR 0008 has the steps
 
 It starts a mock API (`tests/mock-api.mjs`, Node standard library only, 127.0.0.1, random
 port, also serves the built app) and runs the Playwright checks in `tests/ui.test.mjs`
-against `.nsh/out/KnowledgeOps` (override with `UI_OUT_DIR`). The eleven screenshots in
+against `.nsh/out/KnowledgeOps` (override with `UI_OUT_DIR`). The screenshots in
 `docs/` are rewritten by the last test (deviceScaleFactor 2; the phone one is emulated by
 device name). The tests need the
 built app and Chromium, and are deliberately **not** part of `scripts/check.sh`: the
@@ -57,7 +57,7 @@ toolchain is too heavy for the default check. To look at the app by hand:
   (line icons drawn from SVG path data on a Canvas, coloured by a token), `ui/Parts` (Meter, Chip,
   Callout, Card, Skeleton, Empty, Column), `ui/Page`, `ui/Text`; `App.tsx` holds the shell
   (sidebar, rail, overlay, account menu); `screens/Evidence.tsx` is the evidence panel;
-  `state/thread.ts` holds Ask threads, history and the stream.
+  `state/thread.ts` holds the open server thread, Recent, the stream, capture offers, corrections and ratings; `state/memory.ts` and `state/share.ts` hold personal memory and thread sharing; `screens/Memory.tsx`, `Share.tsx`, `Correction.tsx` are the spec 0033 surfaces.
 
 ## Layout
 
@@ -79,6 +79,6 @@ memory and sent as a bearer header; cookie sessions (spec 0030) change only `hea
 
 ## Addresses
 
-`/ask`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
+`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
 Navigation uses browser history. A reload loses the token, so it shows sign-in first, then
 opens the address that was loaded.

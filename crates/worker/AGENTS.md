@@ -56,3 +56,19 @@ implements it.
   restart.
 - Tests: `tests/common` has `env_with(Setup)`, `PagedConnector`, `Recorder` (an `Action`) and
   `Env::runtime(Setup)` for a second runtime over the same store (different action lists).
+
+## Chat (spec 0033)
+
+- `TenantRuntime.chat` is a `ChatEngine` over the metered models. `chat_ask` meters `Questions`
+  and queues `Remember { turn }`; `save_capture` queues `Ingest` (`Cause::Human`) for the
+  returned source; `correct` queues `Detect { claims }` for the returned claim only (not an
+  ingest of the correction's source: the claim is already structured).
+- Jobs: `Remember` (`ChatEngine::remember` as system; a turn or thread deleted meanwhile
+  completes the job), `Detect` (conflict detection for given claims, then settle).
+- `Settle` and `Detect` settle in the worker (`worker.rs::settle_commits`: beliefs, then packs)
+  and build stale packs ordered by `popular_subjects` (Node packs of the most asked subjects
+  first). `Ingest` still goes through `Pipeline::ingest`, which refreshes packs itself in
+  `stale_after` order: ko-interview is outside this crate's lane.
+- `Tick` also rebuilds the Node packs of the top 20 subjects whose packs are over 24 hours
+  old. `PackBuilder::build` is a no-op when the claims and watched nodes are unchanged, so
+  this only does work when something drifted.

@@ -8,6 +8,7 @@ import { PageHeader } from "../ui/Page";
 import { Button } from "../ui/Button";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
+import { forbids } from "../state/session";
 import { markRestricted } from "../state/shell";
 
 /** The kind and the name inside a ledger actor or cause: "system", or { person: id }. */
@@ -86,10 +87,11 @@ function Row(props: { commit: LedgerCommit }) {
 }
 
 export function Ledger() {
-  const commits = resource(() => api.ledger(200));
+  // `/v1/me` says what the person can do, so a member is not sent to the server to be refused.
+  const commits = resource(() => (forbids("merge") ? Promise.resolve<LedgerCommit[]>([]) : api.ledger(200)));
   const forbidden = () => {
     const e = commits.error();
-    return e instanceof ApiError && e.status === 403;
+    return forbids("merge") || (e instanceof ApiError && e.status === 403);
   };
   // The first 403 puts a lock on the sidebar row.
   effect(() => {
@@ -115,7 +117,7 @@ export function Ledger() {
           </Empty>
         </If>
         <ErrorLine message={commits.error() ? describeError(commits.error()) : null} />
-        <If when={commits.state() === "ready" && rows().length === 0}>
+        <If when={commits.state() === "ready" && rows().length === 0 && !forbidden()}>
           <Empty icon="book" title="Nothing recorded yet">
             <Text class="text-center text-ui text-text-2">Changes appear here as soon as the first one is made.</Text>
           </Empty>

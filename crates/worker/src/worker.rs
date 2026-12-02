@@ -1,8 +1,12 @@
 //! The job runner.
 
 use chrono::{DateTime, Utc};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ko_chat::ChatError;
 use ko_control::Metric;
-use ko_kernel::{Cause, TenantCtx};
+use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx};
+use ko_packs::PackKey;
 use ko_skills::{SkillError, TriggerEvent};
 use ko_store::{Commit, Ref};
 
@@ -13,6 +17,12 @@ use crate::tenant::TenantRuntime;
 
 /// How many recent commits are inspected for graph events after a job.
 const EVENT_SCAN: usize = 500;
+/// Popular subjects whose packs a tick keeps fresh.
+const POPULAR_ON_TICK: usize = 20;
+/// Popularity ranks used to order a pack refresh.
+const POPULAR_FOR_REFRESH: usize = 500;
+/// A popular subject's Node pack older than this is rebuilt on a tick.
+const PACK_MAX_AGE_HOURS: i64 = 24;
 
 /// Runs queued jobs against the runtime.
 pub struct Worker {
@@ -74,9 +84,27 @@ impl Worker {
                 let store = rt.graph.system_store(&sys)?;
                 let commit = store.get_commit(&sys, &commit).await?;
                 let before = head(&rt, &sys).await?;
-                rt.pipeline.settle(&sys, &commit, now).await?;
+                settle_commits(&rt, &sys, &[commit], &[], now).await?;
                 trigger_since(&rt, &sys, &before).await?;
             }
+            Job::Detect { claims, .. } => {
+                let before = head(&rt, &sys).await?;
+                let detection = rt
+                    .conflicts
+                    .detect(&sys, &BranchName::main(), &claims, now)
+                    .await?;
+                let commits: Vec<Commit> = detection.commit.into_iter().collect();
+                settle_commits(&rt, &sys, &commits, &claims, now).await?;
+                trigger_since(&rt, &sys, &before).await?;
+            }
+            Job::Remember { turn, .. } => match rt.chat.remember(&sys, turn, now).await {
+                Ok(_) => {}
+                // The thread was deleted before the job ran: nothing to remember.
+                Err(ChatError::UnknownTurn(_) | ChatError::UnknownThread(_)) => {
+                    tracing::info!(%turn, "remember skipped: the turn is gone");
+                }
+                Err(e) => return Err(e.into()),
+            },
             Job::FindGaps { .. } => {
                 rt.agenda.find_gaps(&sys, now).await?;
             }
@@ -150,6 +178,7 @@ impl Worker {
                         })
                         .await;
                 }
+                refresh_popular(&rt, &sys, now).await?;
             }
         }
         Ok(())
@@ -178,6 +207,91 @@ async fn trigger_since(
     for commit in fresh.iter().rev() {
         if !matches!(commit.meta.cause, Cause::Skill(_)) {
             rt.enqueue_triggered(commit).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Beliefs, then packs, after `commits` (the tail of the ingest chain). Stale packs are
+/// built in the order of how often their subject is asked about, most asked first.
+async fn settle_commits(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    commits: &[Commit],
+    claims: &[ClaimId],
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let main = BranchName::main();
+    let mut to_score: BTreeSet<ClaimId> = claims.iter().copied().collect();
+    for c in commits {
+        to_score.extend(rt.beliefs.affected_by(sys, c).await?);
+    }
+    let mut all: Vec<Commit> = commits.to_vec();
+    if !to_score.is_empty() {
+        let ids: Vec<ClaimId> = to_score.into_iter().collect();
+        if let Some(commit) = rt.beliefs.recompute(sys, &main, &ids, now).await?.commit {
+            all.push(commit);
+        }
+    }
+    let rank = popularity_rank(rt, sys).await?;
+    for commit in &all {
+        let mut keys = rt.packs.stale_after(sys, commit).await?;
+        // Stable: ties and unranked keys keep `stale_after`'s deterministic order.
+        keys.sort_by_key(|k| pack_rank(&rank, &k.target));
+        for key in keys {
+            rt.packs.build(sys, &key, now).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Subject -> position in the most-asked-first list.
+async fn popularity_rank(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+) -> Result<BTreeMap<NodeId, usize>, RuntimeError> {
+    Ok(rt
+        .chat
+        .popular_subjects(sys, POPULAR_FOR_REFRESH)
+        .await?
+        .into_iter()
+        .enumerate()
+        .map(|(i, (subject, _))| (subject, i))
+        .collect())
+}
+
+fn pack_rank(rank: &BTreeMap<NodeId, usize>, target: &PackTarget) -> usize {
+    match target {
+        PackTarget::Node(n) => rank.get(n).copied().unwrap_or(usize::MAX),
+        _ => usize::MAX,
+    }
+}
+
+/// Rebuilds the Node packs of the most asked-about subjects whose packs are over a day old.
+async fn refresh_popular(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let popular = rt.chat.popular_subjects(sys, POPULAR_ON_TICK).await?;
+    if popular.is_empty() {
+        return Ok(());
+    }
+    let cutoff = now - chrono::Duration::hours(PACK_MAX_AGE_HOURS);
+    let view = rt.graph.view(sys, &Ref::main()).await?;
+    let packs = view.records::<Pack>().await?;
+    for (subject, _) in popular {
+        let stale: Vec<PackKey> = packs
+            .iter()
+            .filter(|p| p.value.target == PackTarget::Node(subject) && p.value.built_at < cutoff)
+            .map(|p| PackKey {
+                scope: p.value.scope,
+                target: p.value.target.clone(),
+                profile: p.value.label_set.clone(),
+            })
+            .collect();
+        for key in stale {
+            rt.packs.build(sys, &key, now).await?;
         }
     }
     Ok(())

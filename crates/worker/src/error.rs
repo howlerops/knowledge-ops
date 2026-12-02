@@ -2,6 +2,7 @@
 
 use ko_answer::AnswerError;
 use ko_belief::BeliefError;
+use ko_chat::ChatError;
 use ko_conflict::ConflictError;
 use ko_connectors::ConnectorError;
 use ko_control::ControlError;
@@ -10,6 +11,7 @@ use ko_interview::{IngestError, InterviewError};
 use ko_kernel::TenantId;
 use ko_models::ModelError;
 use ko_ontology::OntologyError;
+use ko_packs::PackError;
 use ko_policy::PolicyError;
 use ko_skills::SkillError;
 use ko_store::StoreError;
@@ -43,6 +45,10 @@ pub enum RuntimeError {
     Connector(#[from] ConnectorError),
     #[error(transparent)]
     Skill(#[from] SkillError),
+    #[error(transparent)]
+    Chat(#[from] ChatError),
+    #[error(transparent)]
+    Pack(#[from] PackError),
     #[error("unknown connector: {0}")]
     UnknownConnector(String),
     #[error("unknown tenant: {0}")]

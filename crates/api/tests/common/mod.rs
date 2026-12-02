@@ -31,6 +31,10 @@ pub fn ts() -> DateTime<Utc> {
 
 pub type Script = Arc<Mutex<VecDeque<Result<Value, String>>>>;
 
+/// A test's own model behaviour, consulted before the defaults: `Some` replaces the reply.
+pub type Hook =
+    Arc<Mutex<Option<Box<dyn Fn(&ChatRequest) -> Option<Result<Value, String>> + Send>>>>;
+
 pub struct World {
     pub rt: Runtime,
     pub tokens: DevTokens,
@@ -44,6 +48,8 @@ pub struct World {
     pub answer_gate: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
     /// When true, Answer calls fail.
     pub answer_fails: Arc<Mutex<bool>>,
+    /// See [`Hook`].
+    pub hook: Hook,
 }
 
 fn reply(v: Value) -> Result<ChatResponse, ModelError> {
@@ -226,7 +232,7 @@ impl World {
         let gate = answer_gate.clone();
         let answer_fails: Arc<Mutex<bool>> = Arc::default();
         let fails = answer_fails.clone();
-        let chat = Arc::new(MockChat::new().with_handler(move |req| match req.purpose {
+        let default_reply = move |req: &ChatRequest| match req.purpose {
             Purpose::Extraction => match queue_script.lock().unwrap().pop_front() {
                 Some(Ok(v)) => reply(v),
                 Some(Err(m)) => Err(ModelError::Scripted(m)),
@@ -263,6 +269,19 @@ impl World {
                 Some(v) => reply(v),
                 None => Err(ModelError::Scripted("no ontology reply".into())),
             },
+        };
+        let hook: Hook = Arc::default();
+        let hook_in = hook.clone();
+        let chat = Arc::new(MockChat::new().with_handler(move |req| {
+            if let Some(h) = hook_in.lock().unwrap().as_ref()
+                && let Some(r) = h(req)
+            {
+                return match r {
+                    Ok(v) => reply(v),
+                    Err(m) => Err(ModelError::Scripted(m)),
+                };
+            }
+            default_reply(req)
         }));
         let rt = Runtime::new(RuntimeParts {
             store: Arc::new(MemoryStore::new()),
@@ -294,6 +313,7 @@ impl World {
             ontology_reply,
             answer_gate,
             answer_fails,
+            hook,
         }
     }
 

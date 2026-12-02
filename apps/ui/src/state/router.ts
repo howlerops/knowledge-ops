@@ -5,7 +5,7 @@
 import { signal, UrlScheme } from "nsh";
 import type { IconName } from "../ui/Icon";
 
-export type Screen = "ask" | "interview" | "questions" | "conflicts" | "ontology" | "ledger";
+export type Screen = "ask" | "interview" | "questions" | "conflicts" | "ontology" | "ledger" | "memory";
 
 export const SCREENS: { id: Screen; label: string; icon: IconName }[] = [
   { id: "ask", label: "Ask", icon: "chat" },
@@ -14,14 +14,18 @@ export const SCREENS: { id: Screen; label: string; icon: IconName }[] = [
   { id: "questions", label: "Open questions", icon: "help" },
   { id: "ontology", label: "Ontology", icon: "branch" },
   { id: "ledger", label: "Ledger", icon: "book" },
+  { id: "memory", label: "Memory", icon: "bookmark" },
 ];
 
 export interface Location {
   screen: Screen;
   branch: string | null;
+  /** The server thread open on the Ask screen: its address is `/t/<id>`. */
+  thread?: string | null;
 }
 
 export function pathFor(loc: Location): string {
+  if (loc.screen === "ask" && loc.thread) return `/t/${encodeURIComponent(loc.thread)}`;
   const base = `/${loc.screen}`;
   return loc.branch ? `${base}?branch=${encodeURIComponent(loc.branch)}` : base;
 }
@@ -32,7 +36,17 @@ export function parseLocation(url: string | null): Location {
   const q = rest.indexOf("?");
   const query = q < 0 ? "" : rest.slice(q + 1);
   if (q >= 0) rest = rest.slice(0, q);
-  const name = rest.replace(/^\/+/, "").split("/")[0];
+  const parts = rest.replace(/^\/+/, "").split("/");
+  const name = parts[0];
+  if (name === "t" && parts[1]) {
+    let id: string | null = null;
+    try {
+      id = decodeURIComponent(parts[1]);
+    } catch (_) {
+      id = null;
+    }
+    if (id) return { screen: "ask", branch: null, thread: id };
+  }
   const screen = SCREENS.find((s) => s.id === name)?.id ?? "ask";
   let branch: string | null = null;
   for (const pair of query.split("&")) {
@@ -45,7 +59,7 @@ export function parseLocation(url: string | null): Location {
       }
     }
   }
-  return { screen, branch };
+  return { screen, branch, thread: null };
 }
 
 export const location = signal<Location>(parseLocation(UrlScheme.url()));
@@ -58,7 +72,7 @@ export function go(next: Location): void {
 
 /** Changes only the query of the current entry (the reviewed branch). */
 export function setBranch(branch: string | null): void {
-  const next = { screen: location().screen, branch };
+  const next = { screen: location().screen, branch, thread: location().thread ?? null };
   location.set(next);
   UrlScheme.setUrl(pathFor(next), { history: "replace" });
 }
@@ -67,3 +81,9 @@ export function setBranch(branch: string | null): void {
 UrlScheme.on("change", ({ url }) => {
   location.set(parseLocation(url));
 });
+
+/** Swaps the address without adding a history entry (a thread was just created). */
+export function replace(next: Location): void {
+  location.set(next);
+  UrlScheme.setUrl(pathFor(next), { history: "replace" });
+}

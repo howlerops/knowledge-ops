@@ -13,6 +13,8 @@ export function Field(props: {
   multiline?: boolean;
   /** Hide the visible label (the control keeps it for screen readers). */
   hideLabel?: boolean;
+  /** A shorter multi-line box (two lines). */
+  compact?: boolean;
 }) {
   const ime = composition();
   const submit = ime.guard(() => props.onSubmit?.());
@@ -32,7 +34,7 @@ export function Field(props: {
         onCompositionChange={ime.onCompositionChange}
         onSubmit={submit}
         class={`rounded-control border border-border bg-surface px-3 text-ui text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
-          props.multiline ? "min-h-24 py-2" : "h-9"
+          props.multiline ? (props.compact ? "min-h-16 py-2" : "min-h-24 py-2") : "h-9"
         }`}
       />
     </View>

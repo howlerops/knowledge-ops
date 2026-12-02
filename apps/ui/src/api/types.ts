@@ -6,6 +6,8 @@ export interface Me {
   display_name: string | null;
   roles: string[];
   tenant: { slug: string; name: string };
+  /** Actions the person holds: "merge", "resolve_conflict", "manage_skill", "admin" (spec 0033). */
+  can?: string[];
 }
 
 export interface ErrorBody {
@@ -31,13 +33,17 @@ export interface Answered {
   packs_used: string[];
 }
 
-/** A previous turn of the thread, sent with each question (the server ignores it for now). */
+/** A previous turn of the thread, sent with each one-shot question (POST /v1/ask only). */
 export interface HistoryTurn {
   question: string;
   answer: string;
 }
 
-/** One server-sent event of POST /v1/ask. `data:` is the step's inner payload. */
+/**
+ * One server-sent event of POST /v1/ask and POST /v1/threads/{id}/ask. `data:` is the step's
+ * inner payload. A thread ask ends with one of the terminal events (answer, clarify,
+ * unanswered, noted, error), then `turn` (the stored turn) and, when offered, `capture`.
+ */
 export type AskEvent =
   | { event: "ack"; data: { text: string } }
   | { event: "tool"; data: { tool: string; detail: string } }
@@ -45,7 +51,96 @@ export type AskEvent =
   | { event: "answer"; data: Answered }
   /** `question` is the queued question's id, or null when the server did not queue it. */
   | { event: "unanswered"; data: { text: string; question: string | null } }
-  | { event: "error"; data: ErrorBody };
+  /** The message stated a fact or a preference and asked nothing: one line of acknowledgement. */
+  | { event: "noted"; data: { text: string } }
+  | { event: "error"; data: ErrorBody }
+  /** Thread asks only, after the terminal event: the turn as stored (its id is needed to rate or correct). */
+  | { event: "turn"; data: StoredTurn }
+  /** Thread asks only, after `turn`: an offer to save what the person stated. */
+  | { event: "capture"; data: CaptureProposal };
+
+// --- Threads, captures, memory (spec 0032, routes of spec 0033 part A) -----------------
+
+export type ThreadRole = "owner" | "participant" | "viewer";
+
+/** A person as the thread lists them: id and display name only. */
+export interface PersonRef {
+  person: string;
+  display_name: string | null;
+}
+
+/** One row of GET /v1/threads. `shared` is true when anyone besides the owner is in it. */
+export interface ThreadSummary {
+  id: string;
+  title: string;
+  role: ThreadRole;
+  shared: boolean;
+  updated_at: string;
+}
+
+/** A person in a thread, with their role (the owner is listed too). */
+export interface ThreadPerson extends PersonRef {
+  role: ThreadRole;
+}
+
+/**
+ * A turn as the server stores it. `steps` replays the stream (ack, tool..., then the
+ * terminal event) in the same `{ event, data }` shape the SSE uses, so a stored turn and a
+ * streamed one go through the same code.
+ */
+export interface StoredTurn {
+  id: string;
+  index: number;
+  asker: string;
+  at: string;
+  message: string;
+  standalone_question?: string | null;
+  steps: AskEvent[];
+  /** The proposal this turn produced, while it is still offered or after it was decided. */
+  capture?: CaptureProposal | null;
+  rating?: Rating | null;
+}
+
+/** A turn the reader may not see: only who asked and when. */
+export interface HiddenTurn {
+  hidden: true;
+  index: number;
+  asker: string;
+  at: string;
+}
+
+export interface ThreadDetail {
+  id: string;
+  title: string;
+  role: ThreadRole;
+  owner: string;
+  people: ThreadPerson[];
+  turns: (StoredTurn | HiddenTurn)[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type Rating = "helpful" | "not_helpful";
+
+export interface CaptureProposal {
+  id: string;
+  text: string;
+  /** "statement", or "correction" when the person corrected something. */
+  kind?: string;
+  /** "offered", "saved" or "dismissed". */
+  status: string;
+}
+
+export type MemoryKind = "about_me" | "preference" | "working_context";
+
+export interface Memory {
+  id: string;
+  kind: MemoryKind;
+  text: string;
+  from_thread: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface Interview {
   id: string;

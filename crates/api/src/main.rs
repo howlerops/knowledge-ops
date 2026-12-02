@@ -5,15 +5,18 @@
 //! - `KO_DEV_TENANT` slug (default `dev`)
 //! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
 //! - `KO_DEV_TOKEN` bearer token for the admin (required)
-//! - `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-sonnet-5-5`)
+//! - `KO_PROVIDER` `anthropic` (default) or `openai`
+//! - anthropic: `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-sonnet-5-5`)
+//! - openai (any OpenAI-compatible endpoint): `KO_MODEL` (required), `KO_OPENAI_BASE_URL`
+//!   (default `https://api.openai.com`), `OPENAI_API_KEY` (optional: a placeholder is used
+//!   when the credential is injected by the network)
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use chrono::Utc;
-use ko_api::{ApiState, DevBootstrap, dev_bootstrap, serve};
-use ko_models::{AnthropicChat, ModelSet};
+use ko_api::{ApiState, DevBootstrap, dev_bootstrap, models_from_env, serve};
 use ko_worker::Runtime;
 
 fn var(name: &str) -> Option<String> {
@@ -26,14 +29,10 @@ async fn run() -> Result<(), String> {
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
     let token = var("KO_DEV_TOKEN")
         .ok_or("KO_DEV_TOKEN is not set: choose a bearer token for the dev admin")?;
-    let api_key = var("ANTHROPIC_API_KEY").ok_or(
-        "ANTHROPIC_API_KEY is not set: the dev server needs a model; \
-         set it and start again",
-    )?;
-    let model = var("KO_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".to_owned());
-
-    let chat = Arc::new(AnthropicChat::new(api_key, model.clone()));
-    let runtime = Runtime::in_memory(ModelSet::offline(chat));
+    let models = models_from_env().map_err(|e| e.message)?;
+    let info = models.chat.info();
+    let (provider, model) = (info.name, info.model);
+    let runtime = Runtime::in_memory(models);
 
     let tokens = dev_bootstrap(
         &runtime,
@@ -50,7 +49,7 @@ async fn run() -> Result<(), String> {
     let addr: SocketAddr = bind
         .parse()
         .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
-    tracing::info!(tenant = %slug, %model, "ko-server starting");
+    tracing::info!(tenant = %slug, %provider, %model, "ko-server starting");
     serve(
         ApiState {
             runtime,

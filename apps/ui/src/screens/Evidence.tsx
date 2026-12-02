@@ -8,6 +8,7 @@ import type { Turn } from "../state/thread";
 import type { Citation } from "../api";
 import { FOCUS, IconButton } from "../ui/Button";
 import { Meter } from "../ui/Parts";
+import { CorrectionForm, WrongButton } from "./Correction";
 import { LAYOUT, MOTION } from "../ui/tokens";
 
 // The chip that opened the panel gets the keyboard focus back when it closes.
@@ -39,7 +40,7 @@ const turnOf = (): Turn | null => {
 /** The conflict a citation's claim is part of, if one is open. */
 const conflictOf = (c: Citation) => openConflicts().find((k) => k.claims.some((x) => x.id === c.claim)) ?? null;
 
-function Block(props: { citation: Citation }) {
+function Block(props: { turn: number; citation: Citation }) {
   const c = () => props.citation;
   let ref: ViewRef | undefined;
   const active = () => evidence()?.index === c().index;
@@ -86,6 +87,10 @@ function Block(props: { citation: Citation }) {
           </View>
         )}
       </If>
+      <View class="-ml-2 flex-row">
+        <WrongButton turn={props.turn} index={c().index} where="panel" />
+      </View>
+      <CorrectionForm turn={props.turn} index={c().index} where="panel" statement={c().statement} />
     </View>
   );
 }
@@ -120,7 +125,7 @@ function PanelBody(props: { sheet: boolean }) {
           <Each of={citations()} key={(c) => c.index}>
             {(c) => (
               <View class="border-b border-border">
-                <Block citation={c()} />
+                <Block turn={turn()?.id ?? 0} citation={c()} />
               </View>
             )}
           </Each>

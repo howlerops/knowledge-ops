@@ -92,10 +92,13 @@ fn tools() -> Value {
     json!([
         {
             "name": "ask",
-            "description": "Ask the company brain a question. Returns the steps taken, then a cited answer, a clarifying question, or a note that the question was queued.",
+            "description": "Ask the company brain a question. Returns the steps taken, then a cited answer, a clarifying question, or a note that the question was queued. Pass `thread` (a thread id) to ask inside a conversation, so follow-ups are understood; the thread id is returned.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "question": { "type": "string" } },
+                "properties": {
+                    "question": { "type": "string" },
+                    "thread": { "type": "string", "description": "thread UUID (optional)" }
+                },
                 "required": ["question"], "additionalProperties": false
             }
         },
@@ -266,7 +269,13 @@ async fn call_tool(
     args: Value,
 ) -> Option<ToolResult> {
     let result = match name {
-        "ask" => ask(auth, actor, args).await,
+        "ask" => {
+            let r = ask(auth, actor, args).await;
+            if matches!(&r, Ok(t) if !t.is_error) {
+                settle(state).await;
+            }
+            r
+        }
         "search" => search(auth, actor, args).await,
         "get_node" => get_node(auth, actor, args).await,
         "list_conflicts" => list_conflicts(auth, actor).await,
@@ -294,20 +303,39 @@ fn api(e: impl Into<ApiError>) -> ToolResult {
 #[derive(Deserialize)]
 struct AskArgs {
     question: String,
+    #[serde(default)]
+    thread: Option<String>,
 }
 
 async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
-    let AskArgs { question } = parse_args(args)?;
+    let AskArgs { question, thread } = parse_args(args)?;
     if question.trim().is_empty() {
         return Err(ToolResult::error("the question is empty"));
     }
     let ctx = auth.ctx_as(actor);
     let sink = CollectSteps::new();
-    let outcome = auth
-        .rt
-        .ask(&ctx, &question, &sink, Utc::now())
-        .await
-        .map_err(api)?;
+    let thread: Option<ko_chat::ThreadId> = match thread {
+        Some(t) => Some(
+            t.parse()
+                .map_err(|_| ToolResult::error("invalid thread id"))?,
+        ),
+        None => None,
+    };
+    let outcome = match thread {
+        Some(id) => {
+            auth.rt
+                .chat_ask(&ctx, id, &question, &sink, Utc::now())
+                .await
+                .map_err(api)?
+                .turn
+                .outcome
+        }
+        None => auth
+            .rt
+            .ask(&ctx, &question, &sink, Utc::now())
+            .await
+            .map_err(api)?,
+    };
     let mut content = Vec::new();
     for step in sink.steps() {
         match step {
@@ -345,8 +373,11 @@ async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
         Outcome::Unanswered { text: t, .. } | Outcome::Noted { text: t } => t.clone(),
     };
     content.push(text(final_text));
-    let structured =
+    let mut structured =
         serde_json::to_value(&outcome).map_err(|_| ToolResult::from(ApiError::internal()))?;
+    if let (Some(id), Some(map)) = (thread, structured.as_object_mut()) {
+        map.insert("thread".to_owned(), json!(id));
+    }
     Ok(ToolResult::ok(content, structured))
 }
 
