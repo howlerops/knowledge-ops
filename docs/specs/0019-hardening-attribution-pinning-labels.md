@@ -62,16 +62,22 @@ impl Graph {
    view the checks were made against. `HeadMoved` is returned to the caller as
    `ConflictError::Graph(Store(HeadMoved))`.
 5. **Entity labels** (`ko-interview` ingest):
-   - a newly created entity gets `labels` = the intersection of the label sets of every
-     source in this extraction whose claims refer to it (as subject or object), and
-     `scopes` = the union of those sources' scopes; an entity referred to by no claim gets
-     the intersection over all sources in the batch;
-   - when an existing entity is reused, its labels become the intersection of its current
-     labels and the labels computed as above (labels only ever shrink), and its scopes the
-     union; the node is rewritten only if something changed;
+   - **labels**: a newly created entity gets the intersection of the label sets of every
+     source in this extraction whose claims refer to it (as subject or object); an entity
+     referred to by no claim gets the intersection over all sources in the batch. A reused
+     entity's labels become the intersection of its current labels and that set (labels
+     only ever shrink);
+   - **scopes**: personal scopes (`PersonPrivate`, `PersonProfile`) restrict, organisational
+     ones (`Tenant`, `Team`, `Entity`) do not, so they are handled apart. A new entity whose
+     mentioning sources are all personally scoped gets the union of those personal scopes;
+     otherwise it gets the union of the organisational scopes only. A reused entity never
+     gains a personal scope; if it has only personal scopes and is now mentioned by an
+     unscoped or organisational source, its scopes are replaced by the organisational union
+     (it becomes visible); otherwise the organisational scopes are added;
+   - the node is rewritten only if something changed;
    - Person nodes are never relabelled.
-   So an entity mentioned only in confidential sources is confidential, and becomes visible
-   once a non-confidential source mentions it.
+   So an entity mentioned only in confidential or private sources is hidden, becomes visible
+   once an ordinary source mentions it, and a private mention never hides a visible entity.
 
 ## Acceptance tests
 
