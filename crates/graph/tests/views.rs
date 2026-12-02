@@ -181,3 +181,62 @@ async fn tenant_isolation_through_graph() {
     let av = graph.view(&a.admin_ctx(), &main_ref()).await.unwrap();
     assert!(av.node(in_a).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn view_hides_people_scoped_nodes_from_non_members() {
+    let e = env().await;
+    let main = BranchName::main();
+    let lead = e.add("Lee", Some(e.admin), &[ROLE_LEAD]).await;
+    let mia = e.add("Mia", Some(lead), &[ROLE_MEMBER]).await;
+    let ned = e.add("Ned", Some(lead), &[ROLE_MEMBER]).await;
+    let otto = e.add("Otto", Some(lead), &[ROLE_MEMBER]).await;
+
+    let kind = |members: &[PersonId]| ScopeKind::People(members.iter().copied().collect());
+    let scope_id = {
+        let mut tx = e.graph.tx(&e.system_ctx(), &main).await.unwrap();
+        let id = tx.ensure_scope(kind(&[mia, ned]), "thread").unwrap();
+        tx.commit_at(Cause::Human, "scope", Vec::new(), ts())
+            .await
+            .unwrap();
+        id
+    };
+    let note = e
+        .put_doc(&e.system_ctx(), &main, "chat", &[], &[scope_id])
+        .await;
+
+    let sees = |who: PersonId, id: NodeId| {
+        let ctx = e.ctx(who);
+        let graph = e.graph.clone();
+        async move {
+            let v = graph.view(&ctx, &main_ref()).await.unwrap();
+            v.node(id).await.unwrap().is_some()
+        }
+    };
+    assert!(sees(mia, note).await);
+    assert!(sees(ned, note).await);
+    assert!(!sees(otto, note).await);
+    assert!(!sees(lead, note).await);
+    assert!(!sees(e.admin, note).await);
+    let v = e.graph.view(&e.admin_ctx(), &main_ref()).await.unwrap();
+    assert!(
+        v.nodes_of_type(&TypeName::new("Doc"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(v.scope_for(&kind(&[mia, ned])), Some(scope_id));
+
+    // Rewriting the Scope node changes who is in the set.
+    let mut tx = e.graph.tx(&e.system_ctx(), &main).await.unwrap();
+    tx.put(Record::new(Scope {
+        id: scope_id,
+        kind: kind(&[mia, otto]),
+        name: "thread".into(),
+    }))
+    .unwrap();
+    tx.commit_at(Cause::Human, "share", Vec::new(), ts())
+        .await
+        .unwrap();
+    assert!(sees(otto, note).await);
+    assert!(!sees(ned, note).await);
+}

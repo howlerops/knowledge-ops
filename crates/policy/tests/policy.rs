@@ -304,3 +304,83 @@ fn authorized_try_map_keeps_proof() {
 fn default_policies_parse() {
     assert!(!PolicySet::default_policies().source().is_empty());
 }
+
+#[test]
+fn people_scope_members_only_even_for_admin_and_manager() {
+    let (a, b) = (PersonId::new(), PersonId::new());
+    let r = Resource::of_type("Thread").with_scope(ScopeKind::People(BTreeSet::from([a, b])));
+    for member in [a, b] {
+        let p = Principal::person(member).with_role("member");
+        for act in [Action::Read, Action::Write] {
+            assert!(authz().decide(&p, act, &r).is_allowed());
+        }
+    }
+    let boss = admin().with_report(a).with_report(b);
+    let lead = Principal::person(PersonId::new())
+        .with_role("lead")
+        .with_report(a);
+    for outsider in [boss, lead, Principal::person(PersonId::new())] {
+        for act in Action::ALL {
+            assert_eq!(
+                authz().decide(&outsider, *act, &r),
+                Decision::Deny(DenyReason::PrivateScope)
+            );
+        }
+    }
+    // Non-person principals (skills) are outside every set; system passes.
+    let skill = Principal {
+        person: None,
+        roles: BTreeSet::new(),
+        teams: BTreeSet::new(),
+        clearances: LabelSet::empty(),
+        reports: BTreeSet::new(),
+        system: false,
+    };
+    assert!(!authz().decide(&skill, Action::Read, &r).is_allowed());
+    assert!(
+        authz()
+            .decide(&Principal::system(), Action::Read, &r)
+            .is_allowed()
+    );
+    // An empty set admits nobody but the system.
+    let empty = Resource::of_type("Thread").with_scope(ScopeKind::People(BTreeSet::new()));
+    assert!(!authz().decide(&admin(), Action::Read, &empty).is_allowed());
+}
+
+#[test]
+fn people_scope_combined_with_labels() {
+    let (a, b) = (PersonId::new(), PersonId::new());
+    let owner = PersonId::new();
+    let r = Resource::of_type("Turn")
+        .with_labels(labels(&["confidential"]))
+        .with_scope(ScopeKind::People(BTreeSet::from([a, b])))
+        .with_scope(ScopeKind::PersonPrivate(owner));
+    let cleared_member = Principal::person(a)
+        .with_role("member")
+        .with_clearance(label("confidential"));
+    // Cleared and in the set, but not the private owner: all restrictive scopes must pass.
+    assert_eq!(
+        authz().decide(&cleared_member, Action::Read, &r),
+        Decision::Deny(DenyReason::PrivateScope)
+    );
+    let r = Resource::of_type("Turn")
+        .with_labels(labels(&["confidential"]))
+        .with_scope(ScopeKind::People(BTreeSet::from([a, b])));
+    assert!(
+        authz()
+            .decide(&cleared_member, Action::Read, &r)
+            .is_allowed()
+    );
+    // In the set but not cleared: label denial.
+    let uncleared = Principal::person(b).with_role("member");
+    assert_eq!(
+        authz().decide(&uncleared, Action::Read, &r),
+        Decision::Deny(DenyReason::MissingClearance(vec![label("confidential")]))
+    );
+    // Cleared admin outside the set: scope denial.
+    let boss = admin().with_clearance(label("confidential"));
+    assert_eq!(
+        authz().decide(&boss, Action::Read, &r),
+        Decision::Deny(DenyReason::PrivateScope)
+    );
+}

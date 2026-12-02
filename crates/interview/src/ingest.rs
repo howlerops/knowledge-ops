@@ -477,7 +477,11 @@ impl Extractor {
                 for sc in &rec.scopes {
                     if matches!(
                         scope_kinds.get(sc),
-                        Some(ScopeKind::PersonPrivate(_) | ScopeKind::PersonProfile(_))
+                        Some(
+                            ScopeKind::PersonPrivate(_)
+                                | ScopeKind::PersonProfile(_)
+                                | ScopeKind::People(_)
+                        )
                     ) {
                         personal.insert(*sc);
                     } else {
@@ -510,7 +514,11 @@ impl Extractor {
                     && node.scopes.iter().all(|sc| {
                         matches!(
                             scope_kinds.get(sc),
-                            Some(ScopeKind::PersonPrivate(_) | ScopeKind::PersonProfile(_))
+                            Some(
+                                ScopeKind::PersonPrivate(_)
+                                    | ScopeKind::PersonProfile(_)
+                                    | ScopeKind::People(_)
+                            )
                         )
                     });
                 let new_scopes: BTreeSet<ScopeId> = if only_personal {

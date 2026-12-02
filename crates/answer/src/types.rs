@@ -1,7 +1,9 @@
 //! Public data types.
 
 use ko_graph::GraphError;
-use ko_kernel::{ClaimId, ClaimKind, ConflictId, KernelError, PackId, QuestionId, SourceId};
+use ko_kernel::{
+    ClaimId, ClaimKind, ConflictId, KernelError, NodeId, PackId, QuestionId, SourceId,
+};
 use ko_models::ModelError;
 use ko_ontology::OntologyError;
 use ko_packs::PackError;
@@ -70,6 +72,10 @@ pub enum Step {
         /// `Some` when the question was queued (`ask`); `None` for `ask_read_only`.
         question: Option<QuestionId>,
     },
+    /// Terminal: the message stated a fact, correction or preference and asked nothing.
+    Noted {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,6 +87,92 @@ pub enum Outcome {
         /// `Some` when the question was queued (`ask`); `None` for `ask_read_only`.
         question: Option<QuestionId>,
     },
+    /// A message with nothing to answer.
+    Noted {
+        text: String,
+    },
+}
+
+/// One earlier exchange of a conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PriorTurn {
+    pub question: String,
+    pub answer: String,
+}
+
+/// Conversation context for `AnswerEngine::ask_with`. The caller guarantees that everything
+/// in it may be read by the asker.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AskContext {
+    /// Oldest first; already filtered to what the asker may read.
+    pub history: Vec<PriorTurn>,
+    /// Summary of turns older than `history`.
+    pub summary: Option<String>,
+    /// Entities the conversation is about.
+    pub focus: Vec<NodeId>,
+    /// Personal memories relevant to this person.
+    pub memories: Vec<String>,
+    /// False means read-only: an unanswerable question is not queued.
+    pub queue_unanswered: bool,
+}
+
+impl AskContext {
+    /// No history, summary, focus or memories.
+    pub fn empty(queue_unanswered: bool) -> Self {
+        Self {
+            queue_unanswered,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn has_conversation(&self) -> bool {
+        !self.history.is_empty() || self.summary.is_some()
+    }
+}
+
+/// What the router made of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    Question,
+    Statement,
+    Correction,
+    Preference,
+    Other,
+}
+
+impl Intent {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "question" => Some(Intent::Question),
+            "statement" => Some(Intent::Statement),
+            "correction" => Some(Intent::Correction),
+            "preference" => Some(Intent::Preference),
+            "other" => Some(Intent::Other),
+            _ => None,
+        }
+    }
+
+    /// Statement, correction or preference.
+    pub fn is_noting(self) -> bool {
+        matches!(
+            self,
+            Intent::Statement | Intent::Correction | Intent::Preference
+        )
+    }
+}
+
+/// The result of `AnswerEngine::ask_with`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub outcome: Outcome,
+    /// The follow-up rewritten to stand alone (the message itself when nothing was asked).
+    pub standalone_question: String,
+    pub intent: Intent,
+    /// The stated fact, correction or preference, taken from the message.
+    pub noted: Option<String>,
+    /// Subjects of cited claims plus the seeds used.
+    pub focus: Vec<NodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

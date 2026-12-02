@@ -413,6 +413,7 @@ impl Authorizer {
                     principal.person == Some(*p)
                         || (action == Action::Read && principal.reports.contains(p))
                 }
+                ScopeKind::People(set) => principal.person.is_some_and(|p| set.contains(&p)),
                 ScopeKind::Tenant | ScopeKind::Team(_) | ScopeKind::Entity(_) => true,
             };
             if !ok {

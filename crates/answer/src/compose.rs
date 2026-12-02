@@ -7,7 +7,7 @@ use ko_models::{ChatModel, ChatRequest, Purpose};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::types::AnswerError;
+use crate::types::{AnswerError, AskContext};
 use crate::walk::Cand;
 
 const SYSTEM: &str = "You answer a person's question from numbered statements taken from the \
@@ -18,6 +18,11 @@ disagreements and give both sides. A statement marked perception is someone's vi
 say whose view it is rather than stating it as fact. If the statements do not answer the \
 question, say so, set `answerable` to false and leave `used` empty. Put your confidence, 0 to 1, \
 in `confidence`.";
+
+const CONTEXT_RULE: &str = " The conversation so far and what is known about the person are \
+context only: use them to understand the question and to choose wording and relevance. Only the \
+numbered statements are evidence; never cite the conversation or the person's details and never \
+treat them as facts.";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ComposeOut {
@@ -54,6 +59,7 @@ pub(crate) struct Composed {
 pub(crate) async fn compose(
     chat: &dyn ChatModel,
     question: &str,
+    ctx: &AskContext,
     ranked: &[(ClaimId, &Cand)],
     packs: &[Pack],
     conflicts: &[Conflict],
@@ -66,6 +72,21 @@ pub(crate) async fn compose(
         .collect();
 
     let mut prompt = format!("Question: {question}\n");
+    if let Some(summary) = &ctx.summary {
+        prompt.push_str(&format!("\nEarlier in the conversation (context only):\n{summary}\n"));
+    }
+    if !ctx.history.is_empty() {
+        prompt.push_str("\nConversation so far (context only):\n");
+        for t in &ctx.history {
+            prompt.push_str(&format!("User: {}\nAssistant: {}\n", t.question, t.answer));
+        }
+    }
+    if !ctx.memories.is_empty() {
+        prompt.push_str("\nAbout the person you are answering (context only):\n");
+        for m in &ctx.memories {
+            prompt.push_str(&format!("- {m}\n"));
+        }
+    }
     if !packs.is_empty() {
         prompt.push_str("\nSummaries:\n");
         for p in packs {
@@ -106,8 +127,13 @@ pub(crate) async fn compose(
         sent_conflicts.push(c.clone());
     }
 
+    let system = if ctx.has_conversation() || !ctx.memories.is_empty() {
+        format!("{SYSTEM}{CONTEXT_RULE}")
+    } else {
+        SYSTEM.to_owned()
+    };
     let request = ChatRequest::new(Purpose::Answer, prompt)
-        .with_system(SYSTEM)
+        .with_system(system)
         .with_schema(schema())
         .with_max_tokens(2048);
     let out: ComposeOut = chat.chat(request).await?.parse()?;

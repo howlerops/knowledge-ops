@@ -157,6 +157,8 @@ fn record_roundtrip_all_types() {
         ScopeKind::PersonProfile(person),
         ScopeKind::PersonPrivate(person),
         ScopeKind::Entity(NodeId::new()),
+        ScopeKind::People(std::collections::BTreeSet::new()),
+        ScopeKind::People([person, PersonId::new()].into_iter().collect()),
     ] {
         rt(Scope {
             id: ScopeId::new(),
@@ -404,4 +406,18 @@ fn to_node_canonicalises_props() {
         serde_json::to_string(stored).unwrap(),
         r#"{"value":{"a":0,"z":{"a":2,"b":1}}}"#
     );
+}
+
+#[test]
+fn people_scope_roundtrip() {
+    let set: std::collections::BTreeSet<PersonId> =
+        [PersonId::new(), PersonId::new()].into_iter().collect();
+    let kind = ScopeKind::People(set);
+    let json = serde_json::to_string(&kind).unwrap();
+    assert_eq!(serde_json::from_str::<ScopeKind>(&json).unwrap(), kind);
+    rt(Scope {
+        id: ScopeId::new(),
+        kind,
+        name: "thread".into(),
+    });
 }

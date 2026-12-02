@@ -12,4 +12,7 @@ mod walk;
 
 pub use engine::AnswerEngine;
 pub use sink::{CollectSteps, NoSteps, StepSink};
-pub use types::{AnswerConfig, AnswerError, Answered, Citation, Outcome, Step, ToolName};
+pub use types::{
+    AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, Outcome, PriorTurn,
+    Step, ToolName,
+};

@@ -226,6 +226,7 @@ pub fn env_with(setup: Setup) -> Env {
         Purpose::Answer => reply(json!({
             "answerable": true, "answer": "Here you go [1].", "used": [1], "confidence": 0.9
         })),
+        Purpose::Memory => reply(json!({ "add": [], "update": [], "remove": [] })),
         Purpose::Skill => reply(skill.lock().unwrap().clone()),
         Purpose::Ontology => match ont.lock().unwrap().clone() {
             Some(v) => reply(v),

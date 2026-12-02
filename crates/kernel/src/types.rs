@@ -1,5 +1,7 @@
 //! The fixed kernel ontology as typed structs. Each converts to and from a graph `Node`.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -242,6 +244,9 @@ pub enum ScopeKind {
     PersonProfile(PersonId),
     PersonPrivate(PersonId),
     Entity(NodeId),
+    /// A private scope shared by an explicit set of people (a chat thread). Only members may
+    /// act on resources in it; no role grants an exception.
+    People(BTreeSet<PersonId>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

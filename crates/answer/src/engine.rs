@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use ko_graph::{Graph, View};
 use ko_kernel::{
     Actor, BranchName, Cause, Claim, ClaimId, Conflict, ConflictStatus, DERIVED_FROM, Node, Pack,
-    PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record, ScopeKind, TenantCtx,
+    NodeId, PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record, ScopeKind, TenantCtx,
     TypeName,
 };
 use ko_models::ModelSet;
@@ -17,7 +17,10 @@ use ko_store::Ref;
 use crate::compose::compose;
 use crate::router::route;
 use crate::sink::StepSink;
-use crate::types::{AnswerConfig, AnswerError, Answered, Citation, Outcome, Step, ToolName};
+use crate::types::{
+    AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent, Outcome, Step,
+    ToolName,
+};
 use crate::walk::Walker;
 
 const UNANSWERED_TEXT: &str = "I could not find a reliable answer to that in what we know yet. \
@@ -45,7 +48,25 @@ async fn tool(sink: &dyn StepSink, tool: ToolName, detail: String) {
     sink.emit(Step::Tool { tool, detail }).await;
 }
 
-async fn finish(sink: &dyn StepSink, outcome: Outcome) -> Result<Outcome, AnswerError> {
+/// What the router decided, carried to the result.
+struct Meta {
+    standalone: String,
+    intent: Intent,
+    noted: Option<String>,
+}
+
+/// Nodes worth keeping in focus: entities, not the knowledge records about them.
+const NOT_FOCUS: &[&str] = &[
+    "Claim", "Source", "Conflict", "Pack", "Scope", "Question", "Answer",
+];
+const MAX_FOCUS: usize = 12;
+
+async fn finish(
+    sink: &dyn StepSink,
+    outcome: Outcome,
+    meta: Meta,
+    focus: Vec<NodeId>,
+) -> Result<Asked, AnswerError> {
     let step = match &outcome {
         Outcome::Answered(a) => Step::Answer(a.clone()),
         Outcome::Clarify(q) => Step::Clarify {
@@ -55,9 +76,16 @@ async fn finish(sink: &dyn StepSink, outcome: Outcome) -> Result<Outcome, Answer
             text: text.clone(),
             question: *question,
         },
+        Outcome::Noted { text } => Step::Noted { text: text.clone() },
     };
     sink.emit(step).await;
-    Ok(outcome)
+    Ok(Asked {
+        outcome,
+        standalone_question: meta.standalone,
+        intent: meta.intent,
+        noted: meta.noted,
+        focus,
+    })
 }
 
 impl AnswerEngine {
@@ -78,7 +106,10 @@ impl AnswerEngine {
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Outcome, AnswerError> {
-        self.run(ctx, question, sink, now, true).await
+        let asked = self
+            .ask_with(ctx, question, &AskContext::empty(true), sink, now)
+            .await?;
+        Ok(asked.outcome)
     }
 
     /// Like `ask`, but never writes: an unanswerable question is not queued.
@@ -90,7 +121,10 @@ impl AnswerEngine {
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Outcome, AnswerError> {
-        self.run(ctx, question, sink, now, false).await
+        let asked = self
+            .ask_with(ctx, question, &AskContext::empty(false), sink, now)
+            .await?;
+        Ok(asked.outcome)
     }
 
     /// Unanswered outcome; queues the question only when `queue` is set.
@@ -115,16 +149,24 @@ impl AnswerEngine {
         }
     }
 
-    async fn run(
+    /// Answers a message in the context of a conversation. See spec 0032 section B.
+    ///
+    /// The router rewrites the message to stand alone and classifies it; search, relevance
+    /// and the queued question use the standalone question. History, summary and memories
+    /// are caller-supplied (the caller guarantees the asker may read them) and shape
+    /// wording only: they are never evidence. `context.focus` nodes seed retrieval, read
+    /// through the asker's view.
+    pub async fn ask_with(
         &self,
         ctx: &TenantCtx,
-        question: &str,
+        message: &str,
+        context: &AskContext,
         sink: &dyn StepSink,
         now: DateTime<Utc>,
-        queue: bool,
-    ) -> Result<Outcome, AnswerError> {
-        let question = question.trim();
-        if question.is_empty() {
+    ) -> Result<Asked, AnswerError> {
+        let queue = context.queue_unanswered;
+        let message = message.trim();
+        if message.is_empty() {
             return Err(AnswerError::EmptyQuestion);
         }
         let view = self.graph.view(ctx, &Ref::main()).await?;
@@ -135,16 +177,40 @@ impl AnswerEngine {
         let route = route(
             &*self.models.chat,
             &first_name,
-            question,
+            message,
+            context,
             &ontology.describe(),
         )
         .await;
+        let meta = Meta {
+            standalone: if route.standalone.is_empty() {
+                message.to_owned()
+            } else {
+                route.standalone.clone()
+            },
+            intent: route.intent,
+            noted: route.noted.clone(),
+        };
+        let question = meta.standalone.clone();
+        let question = question.as_str();
         sink.emit(Step::Ack {
             text: route.ack.clone(),
         })
         .await;
+        // A statement, correction or preference with nothing to answer: no retrieval.
+        if route.intent.is_noting() && route.standalone.is_empty() {
+            let text = match route.intent {
+                Intent::Correction => "Thanks for the correction, I have noted it.",
+                Intent::Preference => "Got it, I will keep that in mind.",
+                _ => "Thanks, I have noted that.",
+            };
+            let outcome = Outcome::Noted {
+                text: text.to_owned(),
+            };
+            return finish(sink, outcome, meta, Vec::new()).await;
+        }
         if let Some(q) = route.clarify {
-            return finish(sink, Outcome::Clarify(q)).await;
+            return finish(sink, Outcome::Clarify(q), meta, context.focus.clone()).await;
         }
 
         // Seeds.
@@ -161,7 +227,16 @@ impl AnswerEngine {
             format!("Searching for {}", shown.join(", "))
         };
         tool(sink, ToolName::Search, detail).await;
-        let seeds = self.seeds(&view, &queries).await?;
+        let mut seeds = self.seeds(&view, &queries).await?;
+        // Carried focus: read through the asker's view, unreadable ones dropped silently.
+        for id in &context.focus {
+            if seeds.iter().any(|(n, _)| n.id == *id) {
+                continue;
+            }
+            if let Some(node) = view.node(*id).await? {
+                seeds.push((node, 0.0));
+            }
+        }
         let types: Vec<String> =
             route
                 .types
@@ -186,6 +261,11 @@ impl AnswerEngine {
         );
         targets.push((PackTarget::Tenant, "the whole organisation".to_owned()));
         let mut walker = Walker::new(&view, &*self.models.embedder, question).await?;
+        let seed_focus: Vec<NodeId> = seeds
+            .iter()
+            .filter(|(n, _)| !NOT_FOCUS.contains(&n.ty.as_str()))
+            .map(|(n, _)| n.id)
+            .collect();
         let mut packs: Vec<Pack> = Vec::new();
         let mut seen_packs: BTreeSet<PackId> = BTreeSet::new();
         for (target, label) in targets {
@@ -252,7 +332,7 @@ impl AnswerEngine {
 
         if walker.claims.is_empty() {
             let outcome = self.unanswered(ctx, question, queue, now).await?;
-            return finish(sink, outcome).await;
+            return finish(sink, outcome, meta, cap(seed_focus)).await;
         }
 
         // Compose.
@@ -261,7 +341,15 @@ impl AnswerEngine {
             walker.claims.iter().map(|(id, c)| (*id, c)).collect();
         ranked.sort_by(|a, b| b.1.priority.total_cmp(&a.1.priority).then(a.0.cmp(&b.0)));
         ranked.truncate(self.config.max_claims);
-        let composed = compose(&*self.models.chat, question, &ranked, &packs, &conflicts).await?;
+        let composed = compose(
+            &*self.models.chat,
+            question,
+            context,
+            &ranked,
+            &packs,
+            &conflicts,
+        )
+        .await?;
 
         // Result.
         let mut citations: Vec<Citation> = Vec::new();
@@ -312,7 +400,21 @@ impl AnswerEngine {
             || confidence < self.config.min_confidence
         {
             let outcome = self.unanswered(ctx, question, queue, now).await?;
-            return finish(sink, outcome).await;
+            return finish(sink, outcome, meta, cap(seed_focus)).await;
+        }
+        // Focus: subjects of the cited claims first, then the seeds that were used.
+        let mut focus: Vec<NodeId> = Vec::new();
+        for c in &citations {
+            if let Some(cand) = walker.claims.get(&c.claim)
+                && !focus.contains(&cand.claim.subject)
+            {
+                focus.push(cand.claim.subject);
+            }
+        }
+        for id in seed_focus {
+            if !focus.contains(&id) {
+                focus.push(id);
+            }
         }
         let answered = Answered {
             text: composed.out.answer.clone(),
@@ -321,7 +423,7 @@ impl AnswerEngine {
             open_conflicts: composed.conflicts.iter().map(|c| c.id).collect(),
             packs_used: packs.iter().map(|p| p.id).collect(),
         };
-        finish(sink, Outcome::Answered(answered)).await
+        finish(sink, Outcome::Answered(answered), meta, cap(focus)).await
     }
 
     /// The asker's first name from their Person record; "there" for non-person actors.
@@ -370,6 +472,39 @@ impl AnswerEngine {
         Ok(best)
     }
 
+    /// Gap frequency: one more person hit this already queued question.
+    async fn bump_asks(
+        &self,
+        sys: &TenantCtx,
+        sys_view: &View,
+        id: QuestionId,
+        now: DateTime<Utc>,
+    ) -> Result<(), AnswerError> {
+        let Some(node) = sys_view.node(id.into()).await? else {
+            return Ok(());
+        };
+        let mut node = node.into_inner();
+        let asks = node
+            .props
+            .get("asks")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        node.props
+            .insert("asks".to_owned(), serde_json::json!(asks.saturating_add(1)));
+        let mut tx = self.graph.tx(sys, &BranchName::main()).await?;
+        tx.put_node(node)?;
+        tx.commit_at(
+            Cause::System {
+                job: "answer".to_owned(),
+            },
+            "count repeated unanswered question",
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Opens (or finds) the Question for `text`, as the system, scoped to the asker's profile.
     async fn queue_question(
         &self,
@@ -384,7 +519,9 @@ impl AnswerEngine {
             q.value.text == text
                 && matches!(q.value.status, QuestionStatus::Open | QuestionStatus::Asked)
         }) {
-            return Ok(q.value.id);
+            let id = q.value.id;
+            self.bump_asks(&sys, &sys_view, id, now).await?;
+            return Ok(id);
         }
         let derived =
             QuestionId::from_uuid(uuid::Uuid::new_v5(&QUESTION_NAMESPACE, text.as_bytes()));
@@ -406,8 +543,10 @@ impl AnswerEngine {
         {
             record = record.with_scope(scope);
         }
+        let mut node = record.to_node()?;
+        node.props.insert("asks".to_owned(), serde_json::json!(1));
         let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
-        tx.put(record)?;
+        tx.put_node(node)?;
         tx.commit_at(
             Cause::System {
                 job: "answer".to_owned(),
@@ -419,6 +558,11 @@ impl AnswerEngine {
         .await?;
         Ok(id)
     }
+}
+
+fn cap(mut focus: Vec<NodeId>) -> Vec<NodeId> {
+    focus.truncate(MAX_FOCUS);
+    focus
 }
 
 const QUESTION_NAMESPACE: uuid::Uuid =

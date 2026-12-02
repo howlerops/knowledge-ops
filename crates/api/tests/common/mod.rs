@@ -257,6 +257,7 @@ impl World {
                 }
                 reply(answer(req))
             }
+            Purpose::Memory => reply(json!({ "add": [], "update": [], "remove": [] })),
             Purpose::Skill => reply(skill_output(req)),
             Purpose::Ontology => match ont.lock().unwrap().clone() {
                 Some(v) => reply(v),
