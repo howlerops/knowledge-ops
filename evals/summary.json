@@ -13,11 +13,11 @@
     {
       "label": "openai",
       "model": "gpt-6.2-astra",
-      "runs": 1,
-      "fully_green_runs": 1,
-      "checks_passed": 33,
-      "checks_total": 33,
-      "mean_seconds": 458.9,
+      "runs": 3,
+      "fully_green_runs": 2,
+      "checks_passed": 98,
+      "checks_total": 99,
+      "mean_seconds": 516.0,
       "last_run": "2026-12-02"
     },
     {
