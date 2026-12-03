@@ -19,6 +19,8 @@
 //! - `KO_SLACK_SIGNING_SECRET`, `KO_SLACK_BOT_TOKEN`, optional `KO_SLACK_API_BASE`: mount the
 //!   Slack routes.
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
+//! - `KO_MODEL_MAX_CONCURRENCY` (1 to 32, default 8): most chat calls in flight at once to one
+//!   model; a 429 from the provider lowers it for a while (see `ko_models::RateLimiter`).
 //!
 //! Secrets are read here and never logged; error messages name a variable, never its value.
 
@@ -31,15 +33,17 @@ use ko_control::{HostPolicy, MemoryMeter, MemorySecrets, Meter, SecretStore, Ten
 use ko_control_pg::{JsonJobQueue, PgMeter, PgQueue, PgRegistry, PgSessions};
 use ko_index::MemoryIndex;
 use ko_kernel::TenantId;
-use ko_models::{Embedder, ModelSet, OpenAiCompatEmbedder, OpenAiCompatStt, OpenAiCompatTts};
+use ko_models::{
+    Embedder, ModelSet, OpenAiCompatEmbedder, OpenAiCompatStt, OpenAiCompatTts, RetryPolicy,
+};
 use ko_policy::PolicySet;
 use ko_skills::ActionRegistry;
 use ko_slack::{SlackConfig, SlackPost, SlackSurface};
 use ko_store::Store;
 use ko_vault::{DirBlobs, LocalKms, Vault};
 use ko_worker::{
-    FixedModels, Job, JobQueue, MemoryQueue, NoConnectors, QueueError, QueuedJob, Runtime,
-    RuntimeParts, TenantModels, VaultSecrets,
+    ChatRetry, FixedModels, Job, JobQueue, MemoryQueue, NoConnectors, QueueError, QueuedJob,
+    Runtime, RuntimeParts, TenantModels, VaultSecrets,
 };
 
 use crate::ApiExtras;
@@ -290,6 +294,21 @@ pub fn index_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<IndexPa
     Ok(Some((Arc::new(MemoryIndex::new()), embedder)))
 }
 
+/// How chat calls are retried and limited, from `KO_MODEL_MAX_CONCURRENCY` (1 to 32).
+fn chat_retry_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ChatRetry, ConfigError> {
+    let mut retry = ChatRetry::default();
+    if let Some(raw) = lookup(get)("KO_MODEL_MAX_CONCURRENCY") {
+        let n = raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=32).contains(n))
+            .ok_or_else(|| err("KO_MODEL_MAX_CONCURRENCY must be a whole number from 1 to 32"))?;
+        retry.policy = RetryPolicy::default().with_max_concurrency(n);
+    }
+    Ok(retry)
+}
+
 /// Slack's configuration from `KO_SLACK_*`, or `None` when no signing secret is set.
 pub fn slack_config_from(
     get: &dyn Fn(&str) -> Option<String>,
@@ -359,6 +378,7 @@ pub async fn assemble(
     let index = index_from(get)?;
     let quotas = Quotas::from_lookup(&get_).map_err(ConfigError)?;
     let slack_config = slack_config_from(get)?;
+    let chat_retry = chat_retry_from(get)?;
 
     let (registry, meter, queue, sessions): ControlPlane = match get_("KO_DATABASE_URL") {
         Some(url) => {
@@ -420,7 +440,8 @@ pub async fn assemble(
         allowed_actions: BTreeSet::new(),
         vault,
         index: index.map(|(i, e)| (i as Arc<dyn ko_index::EmbeddingIndex>, e)),
-    });
+    })
+    .with_chat_retry(chat_retry);
 
     let slack = slack_config
         .map(|c| SlackSurface::new(c, runtime.clone(), crate::slack::directory(runtime.clone())));
@@ -611,6 +632,20 @@ mod tests {
         )
         .unwrap();
         assert!(m.stt.is_some() && m.tts.is_none());
+    }
+
+    #[test]
+    fn model_concurrency_is_read_and_bounded() {
+        let none = chat_retry_from(&env(&[])).unwrap();
+        assert_eq!(none.policy, RetryPolicy::default());
+        let set = |v: &str| chat_retry_from(&env(&[("KO_MODEL_MAX_CONCURRENCY", v)]));
+        assert_eq!(set("4").unwrap().policy.max_concurrency, 4);
+        assert_eq!(set(" 32 ").unwrap().policy.max_concurrency, 32);
+        assert_eq!(set("1").unwrap().policy.max_concurrency, 1);
+        for bad in ["0", "33", "-1", "many", "2.5"] {
+            let e = set(bad).err().unwrap();
+            assert!(e.0.contains("KO_MODEL_MAX_CONCURRENCY"), "{bad}");
+        }
     }
 
     #[test]

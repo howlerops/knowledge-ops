@@ -50,6 +50,9 @@ server:
   # KO_ALLOW_PRIVATE_MODEL_HOSTS: lets a tenant point a self-hosted provider at a private address.
   # Link-local addresses (the cloud metadata address) are never allowed.
   allowPrivateModelHosts: false
+  # KO_MODEL_MAX_CONCURRENCY (1 to 32): most chat calls in flight at once to one model. A 429
+  # from the provider halves it for a while. Empty uses the default (8).
+  modelMaxConcurrency: ""
 
 # ---------------------------------------------------------------- secrets (references only)
 # Names of EXISTING Kubernetes Secrets and their keys. Values never appear in this chart.

@@ -2,6 +2,7 @@
 //! (including `NO_PROXY`), which is reqwest's default behaviour.
 
 use crate::ModelError;
+use crate::error::parse_retry_after;
 use serde_json::Value;
 
 pub(crate) fn client() -> reqwest::Client {
@@ -39,15 +40,21 @@ pub(crate) async fn send(
         .await
         .map_err(|e| ModelError::Http(redact(&e.without_url().to_string(), secret)))?;
     let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_retry_after);
     let body = resp
         .text()
         .await
         .map_err(|e| ModelError::Http(redact(&e.without_url().to_string(), secret)))?;
     if !status.is_success() {
-        return Err(ModelError::Status {
-            status: status.as_u16(),
-            body: redact(&body, secret),
-        });
+        return Err(ModelError::status_with_retry_after(
+            status.as_u16(),
+            redact(&body, secret),
+            retry_after,
+        ));
     }
     serde_json::from_str(&body)
         .map_err(|e| ModelError::InvalidResponse(format!("body is not JSON: {e}")))

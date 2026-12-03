@@ -31,10 +31,23 @@ implements it.
   else (400/401/403/404/`NotPermitted`/`InvalidResponse`/...). Backoff is exponential with full
   jitter (`RetryPolicy::ceiling`), the sleeper and the jitter seed are injectable
   (`with_sleeper`, `with_seed`): tests must inject both and never sleep. A violation retry adds
-  one user message naming the keys; reply content is never logged or echoed. `Status` has no
-  `retry_after` field (adding one would break every `Status { status, body }` pattern), so
-  `Retry-After` is ignored. Callers whose request has a schema get `SchemaViolation` after the
-  last attempt, so schema `required` lists must be what the code really needs.
+  one user message naming the keys; reply content is never logged or echoed. Callers whose
+  request has a schema get `SchemaViolation` after the last attempt, so schema `required` lists
+  must be what the code really needs.
+- Rate limits (spec 0058). Calls in flight are capped by a `RateLimiter` (`RetryPolicy::
+  max_concurrency`, default 8, `KO_MODEL_MAX_CONCURRENCY` 1 to 32 read in `ko-api`'s
+  `config.rs`). A 429 halves the limit (not below 1; a burst from one generation halves once);
+  `limit` consecutive successes raise it by one up to the maximum. Waiters queue FIFO; the place
+  is given back before any retry wait, and a cancelled waiter holds nothing. `ResilientChat::new`
+  takes the limiter from a process-wide map keyed by provider name, model and max, because the
+  worker builds a new `ResilientChat` for every request; `with_limiter` replaces it (tests must,
+  so they do not share state). A 429 has its own budget (`rate_limit_attempts`, default 6),
+  separate from `max_attempts` (every other failure). Its wait is the provider's `Retry-After`
+  (seconds form only, cut to 120 s) or full jitter on `rate_limit_base_delay` (2 s) doubling to
+  `rate_limit_max_delay` (30 s). `ModelError::Status` has no `retry_after` field (a field would
+  break every `Status { status, body }` literal and pattern in other crates), so the HTTP
+  clients append a `\n[retry-after-ms: N]` line to the body and `ModelError::retry_after()`
+  reads it; build such errors with `ModelError::status_with_retry_after`.
 - `ModelError::Truncated { purpose, max_tokens }`: every provider returns it when the reply hit the
   output limit (OpenAI-compatible `finish_reason == "length"`, Anthropic `stop_reason ==
   "max_tokens"`), checked before the content is parsed. `ResilientChat` never retries it and logs one

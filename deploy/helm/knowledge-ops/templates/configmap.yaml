@@ -20,6 +20,9 @@ data:
   {{- if .Values.server.allowPrivateModelHosts }}
   KO_ALLOW_PRIVATE_MODEL_HOSTS: "1"
   {{- end }}
+  {{- with .Values.server.modelMaxConcurrency }}
+  KO_MODEL_MAX_CONCURRENCY: {{ . | quote }}
+  {{- end }}
   {{- if .Values.oidc.enabled }}
   KO_PUBLIC_URL: {{ .Values.oidc.publicUrl | quote }}
   KO_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}

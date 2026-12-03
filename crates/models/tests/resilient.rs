@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ko_models::{
-    ChatModel, ChatRequest, ChatResponse, ModelError, ProviderInfo, Purpose, ResilientChat,
-    RetryPolicy, Usage,
+    ChatModel, ChatRequest, ChatResponse, ModelError, ProviderInfo, Purpose, RateLimiter,
+    ResilientChat, RetryPolicy, Usage,
 };
 use serde_json::{Value, json};
 
@@ -105,6 +105,8 @@ fn wrap(inner: Arc<Script>, policy: RetryPolicy, seed: u64) -> (ResilientChat, S
     let sleeps: Sleeps = Arc::default();
     let log = sleeps.clone();
     let chat = ResilientChat::new(inner, policy)
+        // Not the process-wide limiter: tests must not influence each other.
+        .with_limiter(RateLimiter::new(policy.max_concurrency))
         .with_seed(seed)
         .with_sleeper(Arc::new(move |d| {
             log.lock().unwrap().push(d);
@@ -281,6 +283,7 @@ fn backoff_ceiling_grows_and_is_capped() {
         max_attempts: 10,
         base_delay: Duration::from_millis(500),
         max_delay: Duration::from_secs(8),
+        ..RetryPolicy::default()
     };
     let ceilings: Vec<Duration> = (1..=8).map(|n| p.ceiling(n)).collect();
     assert_eq!(
@@ -297,6 +300,7 @@ async fn waits_are_jittered_within_the_ceiling_and_reproducible() {
         max_attempts: 7,
         base_delay: Duration::from_millis(500),
         max_delay: Duration::from_secs(8),
+        ..RetryPolicy::default()
     };
     let run = |seed: u64| async move {
         let inner = Script::new((0..7).map(|_| status(503)).collect());

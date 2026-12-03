@@ -1,13 +1,15 @@
 //! `ResilientChat`: retries transient provider failures and structured replies that miss a
 //! required field.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, ProviderInfo,
@@ -28,6 +30,15 @@ pub struct RetryPolicy {
     pub base_delay: Duration,
     /// No wait ceiling is ever above this.
     pub max_delay: Duration,
+    /// Most calls in flight at once per wrapped model (zero is treated as one). A 429 halves the
+    /// working limit and successes raise it again, never above this.
+    pub max_concurrency: u32,
+    /// Attempts a call may spend on 429s, counted apart from `max_attempts`.
+    pub rate_limit_attempts: u32,
+    /// Ceiling of the wait before the first retry of a 429 that carried no `Retry-After`.
+    pub rate_limit_base_delay: Duration,
+    /// No such wait ceiling is ever above this.
+    pub rate_limit_max_delay: Duration,
 }
 
 impl Default for RetryPolicy {
@@ -36,9 +47,16 @@ impl Default for RetryPolicy {
             max_attempts: 3,
             base_delay: Duration::from_millis(500),
             max_delay: Duration::from_secs(8),
+            max_concurrency: 8,
+            rate_limit_attempts: 6,
+            rate_limit_base_delay: Duration::from_secs(2),
+            rate_limit_max_delay: Duration::from_secs(30),
         }
     }
 }
+
+/// The longest `Retry-After` that is honoured; a larger one is cut to this.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
 
 impl RetryPolicy {
     /// The upper bound of the jittered wait before retry number `retry` (1 is the first
@@ -51,6 +69,149 @@ impl RetryPolicy {
             .unwrap_or(self.max_delay)
             .min(self.max_delay)
     }
+
+    /// Like [`ceiling`](Self::ceiling) for the waits after a 429 without `Retry-After`.
+    pub fn rate_limit_ceiling(&self, retry: u32) -> Duration {
+        let shift = retry.saturating_sub(1).min(32);
+        let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+        self.rate_limit_base_delay
+            .checked_mul(factor)
+            .unwrap_or(self.rate_limit_max_delay)
+            .min(self.rate_limit_max_delay)
+    }
+
+    /// Sets [`max_concurrency`](Self::max_concurrency).
+    pub fn with_max_concurrency(mut self, max: u32) -> Self {
+        self.max_concurrency = max;
+        self
+    }
+}
+
+/// Caps the calls in flight to one provider and adapts the cap to what the provider tolerates.
+///
+/// The limit starts at the maximum. A 429 halves it (never below one) once per drop: the 429s of
+/// calls that were already in flight when it was lowered do not lower it again. Every `limit`
+/// consecutive successes at the current limit raise it by one, up to the maximum. Callers above
+/// the limit wait in arrival order; nothing is dropped. Waiting holds nothing: a caller that is
+/// cancelled while it waits releases nothing.
+pub struct RateLimiter {
+    semaphore: Arc<Semaphore>,
+    state: Mutex<LimiterState>,
+}
+
+struct LimiterState {
+    max: u32,
+    limit: u32,
+    /// Permits that must be forgotten as their holders release them (the limit fell while they
+    /// were out).
+    debt: u32,
+    streak: u32,
+    /// Counts the drops, so that one burst of 429s lowers the limit once.
+    epoch: u64,
+}
+
+impl RateLimiter {
+    pub fn new(max: u32) -> Arc<Self> {
+        let max = max.max(1);
+        Arc::new(Self {
+            semaphore: Arc::new(Semaphore::new(max as usize)),
+            state: Mutex::new(LimiterState {
+                max,
+                limit: max,
+                debt: 0,
+                streak: 0,
+                epoch: 0,
+            }),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, LimiterState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The current limit.
+    pub fn limit(&self) -> u32 {
+        self.state().limit
+    }
+
+    /// The configured maximum.
+    pub fn max(&self) -> u32 {
+        self.state().max
+    }
+
+    async fn acquire(self: &Arc<Self>) -> Permit {
+        // The semaphore is never closed, so an error cannot happen; a permit-less guard would
+        // only mean one call goes unlimited.
+        let permit = self.semaphore.clone().acquire_owned().await.ok();
+        let epoch = self.state().epoch;
+        Permit {
+            limiter: self.clone(),
+            permit,
+            epoch,
+        }
+    }
+
+    fn succeeded(&self) {
+        let mut s = self.state();
+        if s.limit >= s.max {
+            return;
+        }
+        s.streak += 1;
+        if s.streak >= s.limit {
+            s.streak = 0;
+            s.limit += 1;
+            if s.debt > 0 {
+                s.debt -= 1;
+            } else {
+                self.semaphore.add_permits(1);
+            }
+        }
+    }
+
+    fn rate_limited(&self, epoch: u64) {
+        let mut s = self.state();
+        s.streak = 0;
+        if epoch != s.epoch || s.limit <= 1 {
+            return;
+        }
+        let lowered = (s.limit / 2).max(1);
+        let cut = s.limit - lowered;
+        s.limit = lowered;
+        s.epoch += 1;
+        let forgotten = u32::try_from(self.semaphore.forget_permits(cut as usize)).unwrap_or(cut);
+        s.debt += cut.saturating_sub(forgotten);
+    }
+}
+
+/// A place among the calls in flight; released on drop.
+struct Permit {
+    limiter: Arc<RateLimiter>,
+    permit: Option<OwnedSemaphorePermit>,
+    epoch: u64,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Some(permit) = self.permit.take() {
+            let mut s = self.limiter.state();
+            if s.debt > 0 {
+                s.debt -= 1;
+                permit.forget();
+            }
+        }
+    }
+}
+
+/// One limiter per provider and model, shared by every `ResilientChat` built for it: the
+/// runtime builds a `ResilientChat` for each request, and the limit must outlive them.
+fn shared_limiter(info: &ProviderInfo, max: u32) -> Arc<RateLimiter> {
+    type Key = (String, String, u32);
+    static LIMITERS: OnceLock<Mutex<HashMap<Key, Arc<RateLimiter>>>> = OnceLock::new();
+    let map = LIMITERS.get_or_init(Mutex::default);
+    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry((info.name.clone(), info.model.clone(), max.max(1)))
+        .or_insert_with(|| RateLimiter::new(max))
+        .clone()
 }
 
 /// Wraps a `ChatModel` and retries what is worth retrying.
@@ -64,6 +225,7 @@ pub struct ResilientChat {
     policy: RetryPolicy,
     sleeper: Sleeper,
     rng: Mutex<u64>,
+    limiter: Arc<RateLimiter>,
 }
 
 impl ResilientChat {
@@ -72,9 +234,11 @@ impl ResilientChat {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        let limiter = shared_limiter(&inner.info(), policy.max_concurrency);
         Self {
             inner,
             policy,
+            limiter,
             sleeper: Arc::new(|d| Box::pin(tokio::time::sleep(d))),
             rng: Mutex::new(seed),
         }
@@ -86,6 +250,13 @@ impl ResilientChat {
         sleep: Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>,
     ) -> Self {
         self.sleeper = sleep;
+        self
+    }
+
+    /// Replaces the limiter on calls in flight. By default `new` shares one per provider name and
+    /// model among all `ResilientChat`s with the same `max_concurrency`.
+    pub fn with_limiter(mut self, limiter: Arc<RateLimiter>) -> Self {
+        self.limiter = limiter;
         self
     }
 
@@ -107,13 +278,20 @@ impl ResilientChat {
 
     /// Full jitter: uniform in `[0, ceiling]`.
     fn delay(&self, retry: u32) -> Duration {
-        let ceiling = self.policy.ceiling(retry);
+        self.jitter(self.policy.ceiling(retry))
+    }
+
+    fn jitter(&self, ceiling: Duration) -> Duration {
         let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
         if nanos == 0 {
             return Duration::ZERO;
         }
         Duration::from_nanos(self.next_u64() % nanos.saturating_add(1))
     }
+}
+
+fn rate_limited(e: &ModelError) -> bool {
+    matches!(e, ModelError::Status { status: 429, .. })
 }
 
 fn retryable(e: &ModelError) -> bool {
@@ -229,14 +407,26 @@ impl ChatModel for ResilientChat {
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let attempts = self.policy.max_attempts.max(1);
+        let rate_attempts = self.policy.rate_limit_attempts.max(1);
         let mut remind: Option<Vec<String>> = None;
-        let mut attempt = 1u32;
+        // Failures so far, by budget: 429s are counted apart from everything else.
+        let mut failed = 0u32;
+        let mut limited = 0u32;
         loop {
             let mut sent = request.clone();
             if let Some(keys) = &remind {
                 sent.messages.push(reminder(keys));
             }
-            let (error, keys) = match self.inner.chat(sent).await {
+            let permit = self.limiter.acquire().await;
+            let outcome = self.inner.chat(sent).await;
+            match &outcome {
+                Err(e) if rate_limited(e) => self.limiter.rate_limited(permit.epoch),
+                Ok(_) => self.limiter.succeeded(),
+                Err(_) => {}
+            }
+            // The place is given back before any wait.
+            drop(permit);
+            let (error, keys) = match outcome {
                 Ok(reply) => {
                     let keys = request
                         .json_schema
@@ -261,22 +451,91 @@ impl ChatModel for ResilientChat {
                 }
                 Err(e) => return Err(e),
             };
-            if attempt >= attempts {
+            let (wait, attempt, max_attempts) = if rate_limited(&error) {
+                limited += 1;
+                // The provider's own word, else full jitter on a longer ladder.
+                let wait = match error.retry_after() {
+                    Some(d) => d.min(MAX_RETRY_AFTER),
+                    None => self.jitter(self.policy.rate_limit_ceiling(limited)),
+                };
+                (wait, limited, rate_attempts)
+            } else {
+                failed += 1;
+                (self.delay(failed), failed, attempts)
+            };
+            if attempt >= max_attempts {
                 return Err(error);
             }
             // Only the error kind is logged: never the reply or the prompt.
             tracing::warn!(
                 purpose = ?request.purpose,
                 attempt,
-                max_attempts = attempts,
+                max_attempts,
                 error_kind = %error_kind(&error),
+                retry_after_ms = error.retry_after().map(|d| d.as_millis() as u64),
+                wait_ms = wait.as_millis() as u64,
+                limit = self.limiter.limit(),
                 "model call failed; retrying"
             );
             if keys.is_some() {
                 remind = keys;
             }
-            (self.sleeper)(self.delay(attempt)).await;
-            attempt += 1;
+            (self.sleeper)(wait).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_burst_of_429s_from_one_generation_halves_once() {
+        let limiter = RateLimiter::new(8);
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            held.push(limiter.acquire().await);
+        }
+        for p in &held {
+            limiter.rate_limited(p.epoch);
+        }
+        assert_eq!(limiter.limit(), 4);
+        // Four places go away as their holders let go; four remain.
+        drop(held);
+        assert_eq!(limiter.semaphore.available_permits(), 4);
+    }
+
+    #[tokio::test]
+    async fn idle_places_are_removed_at_once_and_returned_by_successes() {
+        let limiter = RateLimiter::new(4);
+        let p = limiter.acquire().await;
+        limiter.rate_limited(p.epoch);
+        assert_eq!(limiter.limit(), 2);
+        // One held, three idle; two of the idle go at once.
+        assert_eq!(limiter.semaphore.available_permits(), 1);
+        drop(p);
+        assert_eq!(limiter.semaphore.available_permits(), 2);
+        limiter.succeeded();
+        limiter.succeeded();
+        assert_eq!(limiter.limit(), 3);
+        assert_eq!(limiter.semaphore.available_permits(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_raise_pays_off_a_debt_before_adding_places() {
+        let limiter = RateLimiter::new(4);
+        let held: Vec<Permit> = vec![
+            limiter.acquire().await,
+            limiter.acquire().await,
+            limiter.acquire().await,
+            limiter.acquire().await,
+        ];
+        limiter.rate_limited(held[0].epoch);
+        assert_eq!(limiter.limit(), 2);
+        limiter.succeeded();
+        limiter.succeeded();
+        assert_eq!(limiter.limit(), 3);
+        drop(held);
+        assert_eq!(limiter.semaphore.available_permits(), 3);
     }
 }
