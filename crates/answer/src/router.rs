@@ -223,15 +223,26 @@ fn user_prompt(first_name: &str, message: &str, ctx: &AskContext, ontology: &str
     user
 }
 
-/// Never fails: any model or parse problem yields the fallback route.
+/// Never fails: any model or parse problem yields the fallback route. `candidates` are the
+/// subjects the conversation has been about (empty on the first attempt); when given they are
+/// listed in the prompt (spec 0061).
 pub(crate) async fn route(
     chat: &dyn ChatModel,
     first_name: &str,
     question: &str,
     ctx: &AskContext,
     ontology: &str,
+    candidates: &[String],
 ) -> Route {
-    let user = user_prompt(first_name, question, ctx, ontology);
+    let mut user = user_prompt(first_name, question, ctx, ontology);
+    if !candidates.is_empty() {
+        user.push_str(&format!(
+            "\n\nThe message refers back to the conversation, but your last rewrite named no \
+             subject. Subjects the conversation has been about: {}.\nWrite `standalone_question` \
+             again, naming in full the ones the message refers to.\n",
+            candidates.join("; ")
+        ));
+    }
     let request = ChatRequest::new(Purpose::Router, user)
         .with_system(SYSTEM)
         .with_schema(schema())

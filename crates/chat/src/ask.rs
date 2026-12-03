@@ -163,12 +163,22 @@ impl ChatEngine {
             }
         }
 
+        // The subjects of the most recent answered turn (spec 0061), for a follow-up that
+        // refers back and still names nothing after the router's second attempt.
+        let last_subjects: Vec<NodeId> = visible
+            .iter()
+            .rev()
+            .find(|t| matches!(t.outcome, Outcome::Answered(_)) && !t.focus.is_empty())
+            .map(|t| t.focus.iter().take(MAX_FOCUS).copied().collect())
+            .unwrap_or_default();
+
         let memories = self.relevant_memories(&user, person, message).await?;
         Ok(Prepared {
             context: AskContext {
                 history,
                 summary: summary.map(|s| s.text),
                 focus,
+                last_subjects,
                 memories,
                 queue_unanswered: true,
             },

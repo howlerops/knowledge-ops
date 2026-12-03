@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use ko_kernel::{
     BranchName, Cause, CommitMeta, Goal, GoalId, KERNEL_EDGES, KERNEL_TYPES, TenantCtx,
 };
-use ko_models::{ChatModel, ChatRequest, Purpose};
+use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatRole, ModelError, Purpose};
 use ko_store::{Commit, Ref, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -109,7 +109,7 @@ fn system_prompt() -> String {
          - Type names are PascalCase, match ^[A-Z][A-Za-z0-9]{{0,63}}$ and are unique.\n\
          - A type name must not equal a kernel type ({kernel}), OntologyType or OntologyRelation.\n\
          - Relation names are snake_case, match ^[a-z][a-z0-9_]{{0,63}}$, are unique and must not equal a kernel edge ({edges}).\n\
-         - Prop names are unique within a type. A prop kind is \"text\", \"number\", \"bool\", \"date\" (RFC 3339), {{\"enum\": [values]}} or {{\"ref\": \"TypeName\"}}.\n\
+         - Prop names are unique within a type. A prop kind is exactly the string \"text\", \"number\", \"bool\" or \"date\" (nothing else inside the quotes; values of a date prop are written as RFC 3339 dates), or an object {{\"enum\": [values]}} or {{\"ref\": \"TypeName\"}}.\n\
          - Every entity automatically has a text prop `name`: never define a prop called `name`. The built-in type Topic exists; do not define it.\n\
          - Ref props must name a kernel type or a type you define. Relation ends (from, to) must be types you define or Person; never another kernel type such as Source or Document.\n\
          - serves_goals lists ids of the given goals that the type exists to serve.\n\
@@ -131,6 +131,41 @@ fn goals_text(goals: &[Goal]) -> String {
         .join("\n")
 }
 
+/// Replies that do not read as an ontology proposal are asked for again (the reply that did
+/// not parse is not repeated back, only what was wrong with it), so one stray value does not
+/// fail the proposal.
+const PROPOSAL_ATTEMPTS: usize = 3;
+
+async fn ask(model: &dyn ChatModel, mut request: ChatRequest) -> Result<Wire, ModelError> {
+    let mut attempt = 1;
+    loop {
+        let reply = model.chat(request.clone()).await?;
+        match reply.parse::<Wire>() {
+            Ok(wire) => return Ok(wire),
+            Err(ModelError::SchemaViolation(why)) if attempt < PROPOSAL_ATTEMPTS => {
+                tracing::warn!(
+                    purpose = "ontology",
+                    attempt,
+                    max_attempts = PROPOSAL_ATTEMPTS,
+                    error_kind = "schema_violation",
+                    "ontology proposal did not match the schema; asking again"
+                );
+                request.messages.push(ChatMessage {
+                    role: ChatRole::User,
+                    content: format!(
+                        "Your previous reply could not be read ({why}). Reply again with the \
+                         complete JSON object. A prop kind is exactly \"text\", \"number\", \
+                         \"bool\", \"date\", {{\"enum\": [values]}} or {{\"ref\": \"TypeName\"}}, \
+                         with nothing else inside it."
+                    ),
+                });
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 async fn run(
     store: &dyn Store,
     model: &dyn ChatModel,
@@ -140,8 +175,7 @@ async fn run(
     slug: &str,
     at: DateTime<Utc>,
 ) -> Result<Proposal, OntologyError> {
-    let reply = model.chat(request).await?;
-    let wire: Wire = reply.parse()?;
+    let wire = ask(model, request).await?;
     let ontology = Ontology {
         types: wire
             .types

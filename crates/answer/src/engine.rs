@@ -19,6 +19,7 @@ use ko_store::Ref;
 
 use crate::compose::compose;
 use crate::renumber::renumber;
+use crate::follow_up;
 use crate::router::route;
 use crate::sink::StepSink;
 use crate::types::{
@@ -94,7 +95,7 @@ struct Meta {
 }
 
 /// Lower-cased alphanumeric words with a plural `s` removed ("Farms" and "farm" agree).
-fn name_words(text: &str) -> Vec<String> {
+pub(crate) fn name_words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(|w| {
@@ -169,7 +170,7 @@ fn named_entities(
 
 /// Runs of capitalised words in the question ("Maple Leaf Farms"): extra search phrases, so a
 /// name is found by its own words even when the router's phrases are all generic.
-fn capitalised_runs(question: &str) -> Vec<String> {
+pub(crate) fn capitalised_runs(question: &str) -> Vec<String> {
     let mut runs: Vec<String> = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     let mut flush = |run: &mut Vec<&str>, first_run: bool| {
@@ -194,13 +195,13 @@ fn capitalised_runs(question: &str) -> Vec<String> {
 }
 
 /// Nodes worth keeping in focus: entities, not the knowledge records about them.
-const NOT_FOCUS: &[&str] = &[
+pub(crate) const NOT_FOCUS: &[&str] = &[
     "Claim", "Source", "Conflict", "Pack", "Scope", "Question", "Answer",
 ];
 
 /// Node types that hold conversations, memories and bookkeeping rather than company
 /// knowledge. They are searchable but are never seeds: a chat must not retrieve chats.
-const NOT_KNOWLEDGE: &[&str] = &[
+pub(crate) const NOT_KNOWLEDGE: &[&str] = &[
     "Thread",
     "ThreadSummary",
     "Turn",
@@ -441,14 +442,26 @@ impl AnswerEngine {
         let ontology = self.ontology(ctx).await?;
 
         // Router: the only model call that precedes the view-governed reads.
-        let route = route(
+        let mut route = route(
             &*self.models.chat,
             &first_name,
             message,
             context,
             &ontology.describe(),
+            &[],
         )
         .await;
+        // A follow-up that refers back must keep the subjects it refers to (spec 0061).
+        follow_up::keep_subjects(
+            &*self.models.chat,
+            &view,
+            &first_name,
+            message,
+            context,
+            &ontology.describe(),
+            &mut route,
+        )
+        .await?;
         let meta = Meta {
             standalone: if route.standalone.is_empty() {
                 message.to_owned()

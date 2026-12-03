@@ -17,22 +17,113 @@ pub const ONTOLOGY_TYPE: &str = "OntologyType";
 /// Node type holding a `RelationDef`.
 pub const ONTOLOGY_RELATION: &str = "OntologyRelation";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The kind of a prop. Serialises as `"text"`, `"number"`, `"bool"`, `"date"`,
+/// `{"enum": [..]}` or `{"ref": "Type"}`; on input the forms a model plausibly sends are
+/// accepted too (see `PropKind::from_json`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PropKind {
-    #[serde(alias = "Text")]
     Text,
-    #[serde(alias = "Number")]
     Number,
-    #[serde(alias = "Bool")]
     Bool,
-    #[serde(alias = "Date")]
     Date,
-    #[serde(alias = "Enum")]
     Enum(Vec<String>),
     /// Name of the referenced type.
-    #[serde(alias = "Ref")]
     Ref(String),
+}
+
+impl<'de> Deserialize<'de> for PropKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        PropKind::from_json(&value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl PropKind {
+    /// Reads a kind from what a model sends. Besides the canonical forms: any letter case and
+    /// the common names (`string`, `boolean`, `datetime`, `integer`, ...); a one-key object
+    /// naming a plain kind with a stray value (`{"date": "RFC 3339"}`, which a model writes
+    /// after the prompt's "date (RFC 3339)"); `{"type": "date"}` and `{"kind": "date"}`;
+    /// `{"enum": "a|b"}`; and the described forms `enum(a|b)` and `ref(Type)`.
+    pub fn from_json(value: &Value) -> Result<Self, String> {
+        match value {
+            Value::String(s) => Self::from_name(s).ok_or_else(|| format!("unknown prop kind {s:?}")),
+            Value::Object(map) => {
+                let lower: Vec<(String, &Value)> =
+                    map.iter().map(|(k, v)| (k.trim().to_lowercase(), v)).collect();
+                let get = |key: &str| lower.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
+                if let Some(v) = get("enum") {
+                    return match v {
+                        Value::Array(items) => Ok(PropKind::Enum(
+                            items
+                                .iter()
+                                .map(|i| match i {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                                .collect(),
+                        )),
+                        Value::String(s) => Ok(PropKind::Enum(split_values(s))),
+                        _ => Err("enum needs a list of values".to_owned()),
+                    };
+                }
+                if let Some(v) = get("ref") {
+                    return match v {
+                        Value::String(s) if !s.trim().is_empty() => {
+                            Ok(PropKind::Ref(s.trim().to_owned()))
+                        }
+                        _ => Err("ref needs a type name".to_owned()),
+                    };
+                }
+                for key in ["type", "kind"] {
+                    if let Some(v) = get(key) {
+                        return Self::from_json(v);
+                    }
+                }
+                // `{"date": ...}`: the key names the kind, the value is a stray note.
+                lower
+                    .iter()
+                    .find_map(|(k, _)| Self::from_name(k))
+                    .ok_or_else(|| "unknown prop kind object".to_owned())
+            }
+            other => Err(format!("prop kind must be a string or an object, got {other}")),
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        let n = name.trim().to_lowercase();
+        if let Some(inner) = n.strip_prefix("enum(").and_then(|r| r.strip_suffix(')')) {
+            return Some(PropKind::Enum(split_values(inner)));
+        }
+        if let Some(inner) = name
+            .trim()
+            .get(..4)
+            .filter(|p| p.eq_ignore_ascii_case("ref("))
+            .and_then(|_| name.trim()[4..].strip_suffix(')'))
+        {
+            let t = inner.trim();
+            return (!t.is_empty()).then(|| PropKind::Ref(t.to_owned()));
+        }
+        match n.as_str() {
+            "text" | "string" | "str" | "markdown" => Some(PropKind::Text),
+            "number" | "numeric" | "integer" | "int" | "float" | "double" | "decimal" => {
+                Some(PropKind::Number)
+            }
+            "bool" | "boolean" => Some(PropKind::Bool),
+            "date" | "datetime" | "date-time" | "date_time" | "timestamp" | "time" => {
+                Some(PropKind::Date)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn split_values(s: &str) -> Vec<String> {
+    s.split(['|', ','])
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

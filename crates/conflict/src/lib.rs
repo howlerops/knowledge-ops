@@ -6,6 +6,7 @@
 mod detect;
 mod error;
 mod resolve;
+mod sweep;
 mod withdraw;
 
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 pub use detect::{MAX_CONCURRENT_CHECKS, STRUCTURAL_HINT};
 pub use error::ConflictError;
+pub use sweep::{MAX_RECHECKS, SWEEP_MARKER_TYPE, Sweep};
 pub use withdraw::{CLOSED_REASON_PROP, Withdrawn};
 
 /// Why a conflict was closed because claims on its sides were retracted.
@@ -73,6 +75,7 @@ pub struct ConflictEngine {
     model: Arc<dyn ChatModel>,
     config: DetectConfig,
     index: Option<detect::NearIndex>,
+    retries: sweep::Retries,
 }
 
 impl ConflictEngine {
@@ -82,6 +85,7 @@ impl ConflictEngine {
             model,
             config,
             index: None,
+            retries: sweep::Retries::default(),
         }
     }
 
@@ -111,6 +115,7 @@ impl ConflictEngine {
                 model: &*self.model,
                 config: &self.config,
                 index: self.index.as_ref(),
+                retries: &self.retries,
             },
             ctx,
             branch,
@@ -133,7 +138,54 @@ impl ConflictEngine {
         branch: &BranchName,
         now: DateTime<Utc>,
     ) -> Result<Withdrawn, ConflictError> {
-        withdraw::close_withdrawn(&self.graph, ctx, branch, now).await
+        let mut out = withdraw::close_withdrawn(&self.graph, ctx, branch, now).await?;
+        // The settle-time net: every open conflict is offered to the claims about its
+        // subject that are not in it. Best effort: a failing model must not undo or hide the
+        // withdrawal above, and the next settle pass tries again.
+        match self.sweep(ctx, branch, now).await {
+            Ok(sweep) => {
+                if out.commit.is_none() {
+                    out.commit = sweep.commits.last().cloned();
+                }
+                out.sweep = sweep;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "conflict sweep failed; it runs again in the next settle pass");
+            }
+        }
+        Ok(out)
+    }
+
+    /// The settle-time sweep (spec 0063), run as the system after the pairwise checks.
+    ///
+    /// Claims whose pairwise check had an unusable reply are checked again first (at most
+    /// [`MAX_RECHECKS`] passes). Then, for every open conflict, each active fact claim about
+    /// the same subject as the conflict's claims that is not in it, and was asserted at or
+    /// after the conflict's oldest claim, is compared once against the conflict's claims
+    /// (one model call per claim and conflict, at most [`MAX_CONCURRENT_CHECKS`] at a time). A
+    /// contradiction joins the claim to that conflict; it never opens a second one. That the
+    /// sweep ran for a claim and conflict is stored in an internal node
+    /// ([`SWEEP_MARKER_TYPE`]), so a pass with nothing new makes no model call.
+    /// [`ConflictEngine::close_withdrawn`] runs it; `ctx` must be a system ctx.
+    pub async fn sweep(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        now: DateTime<Utc>,
+    ) -> Result<Sweep, ConflictError> {
+        sweep::sweep(
+            &self.graph,
+            detect::Setup {
+                model: &*self.model,
+                config: &self.config,
+                index: self.index.as_ref(),
+                retries: &self.retries,
+            },
+            ctx,
+            branch,
+            now,
+        )
+        .await
     }
 
     /// Resolves a conflict as `ctx`'s principal. `winner: None` means "both stand"

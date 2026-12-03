@@ -15,6 +15,8 @@ use ko_kernel::{
 };
 use ko_models::{ChatModel, ChatRequest, Embedder, ModelError, Purpose};
 use ko_store::{ChangeSet, Ref, Store, get_record, records_of};
+
+use crate::sweep::Retries;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -76,16 +78,16 @@ sentence. Reply with JSON only.";
 pub const MAX_CONCURRENT_CHECKS: usize = 8;
 
 /// One new claim's model check, prepared before any call is made.
-struct Job {
-    claim: ClaimId,
-    candidates: Vec<ClaimId>,
-    request: ChatRequest,
+pub(crate) struct Job {
+    pub claim: ClaimId,
+    pub candidates: Vec<ClaimId>,
+    pub request: ChatRequest,
 }
 
 /// One model call. A reply that lacks `results` after the retries, or was cut off, means
 /// "nothing found" for that claim only (`Ok(None)`): one unhelpful reply must not fail the
 /// whole detection (and with it the ingest job). Any other error is returned.
-async fn judge(
+pub(crate) async fn judge(
     model: &dyn ChatModel,
     request: ChatRequest,
 ) -> Result<Option<ModelReply>, ConflictError> {
@@ -112,16 +114,16 @@ async fn judge(
 }
 
 #[derive(Deserialize)]
-struct ModelReply {
+pub(crate) struct ModelReply {
     /// Absent means the model found nothing to report.
     #[serde(default)]
-    results: Vec<ModelResult>,
+    pub(crate) results: Vec<ModelResult>,
 }
 
 #[derive(Deserialize)]
-struct ModelResult {
-    index: i64,
-    relation: Relation,
+pub(crate) struct ModelResult {
+    pub(crate) index: i64,
+    pub(crate) relation: Relation,
     #[allow(dead_code)]
     #[serde(default)]
     explanation: String,
@@ -155,23 +157,23 @@ fn ordered(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-struct Run<'a> {
-    store: &'a dyn Store,
-    ctx: &'a TenantCtx,
-    at: Ref,
-    now: DateTime<Utc>,
-    claims: BTreeMap<ClaimId, Record<Claim>>,
-    conflicts: BTreeMap<ConflictId, Record<Conflict>>,
+pub(crate) struct Run<'a> {
+    pub(crate) store: &'a dyn Store,
+    pub(crate) ctx: &'a TenantCtx,
+    pub(crate) at: Ref,
+    pub(crate) now: DateTime<Utc>,
+    pub(crate) claims: BTreeMap<ClaimId, Record<Claim>>,
+    pub(crate) conflicts: BTreeMap<ConflictId, Record<Conflict>>,
     touched: BTreeSet<ConflictId>,
     /// Questions made in this run, by the conflict they follow up; written at the end.
     new_questions: BTreeMap<ConflictId, Record<Question>>,
     /// Stored nodes and edges to delete at the end (merged-away conflicts and questions).
     drop_nodes: Vec<NodeId>,
     drop_edges: Vec<EdgeId>,
-    changes: ChangeSet,
+    pub(crate) changes: ChangeSet,
     contradicts: BTreeSet<(NodeId, NodeId)>,
     supports: BTreeSet<(NodeId, NodeId)>,
-    out: Detection,
+    pub(crate) out: Detection,
 }
 
 impl Run<'_> {
@@ -237,7 +239,7 @@ impl Run<'_> {
         }
     }
 
-    fn open_conflict_of(&self, claim: ClaimId) -> Option<ConflictId> {
+    pub(crate) fn open_conflict_of(&self, claim: ClaimId) -> Option<ConflictId> {
         self.conflicts
             .values()
             .find(|c| {
@@ -388,7 +390,7 @@ impl Run<'_> {
         Ok(false)
     }
 
-    async fn record_contradiction(&mut self, n: ClaimId, e: ClaimId) -> Result<(), ConflictError> {
+    pub(crate) async fn record_contradiction(&mut self, n: ClaimId, e: ClaimId) -> Result<(), ConflictError> {
         let (nn, en): (NodeId, NodeId) = (n.into(), e.into());
         if self.contradicts.contains(&ordered(nn, en))
             || self.edge_exists(CONTRADICTS, nn, en, true).await?
@@ -661,6 +663,156 @@ pub(crate) struct Setup<'a> {
     pub model: &'a dyn ChatModel,
     pub config: &'a DetectConfig,
     pub index: Option<&'a NearIndex>,
+    pub retries: &'a Retries,
+}
+
+/// The conflict-check request for `n` against `candidates` (numbered from 0).
+pub(crate) fn check_request(n: &Claim, candidates: &[&Claim]) -> ChatRequest {
+    let mut prompt = format!("New statement:\n{}\n\nCandidates:\n", n.statement);
+    for (idx, c) in candidates.iter().enumerate() {
+        let hint = if structurally_contradict(n, c) {
+            STRUCTURAL_HINT
+        } else {
+            ""
+        };
+        prompt.push_str(&format!("[{idx}] {}{hint}\n", c.statement));
+    }
+    prompt.push_str("\nJudge every candidate by its index (0-based).");
+    ChatRequest::new(Purpose::ConflictCheck, prompt)
+        .with_system(SYSTEM_PROMPT)
+        .with_schema(schema())
+        .with_max_tokens(4096)
+}
+
+/// One info line per conflict check, ids only (never statement text), so that a missing side
+/// can be traced from the server log: the claim, its candidates, the verdict per candidate
+/// and whether the reply was unusable.
+pub(crate) fn log_check(
+    claim: ClaimId,
+    conflict: Option<ConflictId>,
+    candidates: &[ClaimId],
+    reply: Option<&ModelReply>,
+) {
+    let verdicts: Vec<String> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let relation = reply.and_then(|r| {
+                r.results
+                    .iter()
+                    .rev()
+                    .find(|x| usize::try_from(x.index).is_ok_and(|x| x == i))
+                    .map(|x| x.relation)
+            });
+            let word = match relation {
+                Some(Relation::Contradicts) => "contradicts",
+                Some(Relation::Supports) => "supports",
+                Some(Relation::Unrelated) => "unrelated",
+                None => "unjudged",
+            };
+            format!("{id}={word}")
+        })
+        .collect();
+    tracing::info!(
+        purpose = "conflict_check",
+        phase = if conflict.is_some() { "sweep" } else { "pairwise" },
+        claim = %claim,
+        conflict = conflict.map(|c| c.to_string()).unwrap_or_default(),
+        candidates = candidates.len(),
+        verdicts = %verdicts.join(","),
+        unusable = reply.is_none(),
+        "conflict check"
+    );
+}
+
+impl<'a> Run<'a> {
+    /// The claims and conflicts at `at`, with nothing recorded yet.
+    pub(crate) async fn load(
+        store: &'a dyn Store,
+        ctx: &'a TenantCtx,
+        at: Ref,
+        now: DateTime<Utc>,
+    ) -> Result<Run<'a>, ConflictError> {
+        let claims: BTreeMap<ClaimId, Record<Claim>> = records_of::<Claim>(store, ctx, &at)
+            .await?
+            .into_iter()
+            .map(|r| (r.value.id, r))
+            .collect();
+        let conflicts: BTreeMap<ConflictId, Record<Conflict>> =
+            records_of::<Conflict>(store, ctx, &at)
+                .await?
+                .into_iter()
+                .map(|r| (r.value.id, r))
+                .collect();
+        Ok(Run {
+            store,
+            ctx,
+            at,
+            now,
+            claims,
+            conflicts,
+            touched: BTreeSet::new(),
+            new_questions: BTreeMap::new(),
+            drop_nodes: Vec::new(),
+            drop_edges: Vec::new(),
+            changes: ChangeSet::new(),
+            contradicts: BTreeSet::new(),
+            supports: BTreeSet::new(),
+            out: Detection {
+                conflicts: Vec::new(),
+                questions: Vec::new(),
+                supports: Vec::new(),
+                commit: None,
+            },
+        })
+    }
+
+    /// Writes everything recorded as one commit on `branch` (expected head `head`), or
+    /// nothing when no change was recorded.
+    pub(crate) async fn finish(
+        mut self,
+        branch: &BranchName,
+        head: &ko_kernel::CommitId,
+        job: &str,
+        message: String,
+    ) -> Result<Detection, ConflictError> {
+        for cid in std::mem::take(&mut self.touched) {
+            if let Some(rec) = self.conflicts.get(&cid) {
+                self.changes.put_record(rec)?;
+            }
+        }
+        for (cid, question) in std::mem::take(&mut self.new_questions) {
+            // The question may follow a conflict that was merged away: those are removed above.
+            let qid = question.value.id;
+            self.changes.put_record(&question)?;
+            self.changes
+                .put_edge(Edge::new(SPAWNED_BY, qid.into(), cid.into()));
+        }
+        for id in std::mem::take(&mut self.drop_edges) {
+            self.changes.delete_edge(id);
+        }
+        for id in std::mem::take(&mut self.drop_nodes) {
+            self.changes.delete_node(id);
+        }
+        if self.changes.is_empty() {
+            return Ok(self.out);
+        }
+        let meta = CommitMeta {
+            actor: self.ctx.actor().clone(),
+            cause: Cause::System {
+                job: job.to_owned(),
+            },
+            message,
+            derived_from: Vec::new(),
+            at: self.now,
+        };
+        let commit = self
+            .store
+            .commit(self.ctx, branch, Some(head), self.changes, meta)
+            .await?;
+        self.out.commit = Some(commit);
+        Ok(self.out)
+    }
 }
 
 pub(crate) async fn detect(
@@ -675,44 +827,12 @@ pub(crate) async fn detect(
         model,
         config,
         index,
+        retries,
     } = setup;
     let store = graph.system_store(ctx)?;
     let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
     let at = Ref::Commit(head.clone());
-
-    let claims: BTreeMap<ClaimId, Record<Claim>> = records_of::<Claim>(&*store, ctx, &at)
-        .await?
-        .into_iter()
-        .map(|r| (r.value.id, r))
-        .collect();
-    let conflicts: BTreeMap<ConflictId, Record<Conflict>> =
-        records_of::<Conflict>(&*store, ctx, &at)
-            .await?
-            .into_iter()
-            .map(|r| (r.value.id, r))
-            .collect();
-
-    let mut run = Run {
-        store: &*store,
-        ctx,
-        at: at.clone(),
-        now,
-        claims,
-        conflicts,
-        touched: BTreeSet::new(),
-        new_questions: BTreeMap::new(),
-        drop_nodes: Vec::new(),
-        drop_edges: Vec::new(),
-        changes: ChangeSet::new(),
-        contradicts: BTreeSet::new(),
-        supports: BTreeSet::new(),
-        out: Detection {
-            conflicts: Vec::new(),
-            questions: Vec::new(),
-            supports: Vec::new(),
-            commit: None,
-        },
-    };
+    let mut run = Run::load(&*store, ctx, at, now).await?;
 
     // Distinct new claims, in call order. A new claim is compared with every other eligible
     // claim except new claims that come after it (those compare against it in their turn).
@@ -760,25 +880,10 @@ pub(crate) async fn detect(
         if candidates.is_empty() {
             continue;
         }
-
-        let mut prompt = format!("New statement:\n{}\n\nCandidates:\n", n.statement);
-        for (idx, c) in candidates.iter().enumerate() {
-            let hint = if structurally_contradict(&n, c) {
-                STRUCTURAL_HINT
-            } else {
-                ""
-            };
-            prompt.push_str(&format!("[{idx}] {}{hint}\n", c.statement));
-        }
-        prompt.push_str("\nJudge every candidate by its index (0-based).");
-        let request = ChatRequest::new(Purpose::ConflictCheck, prompt)
-            .with_system(SYSTEM_PROMPT)
-            .with_schema(schema())
-            .with_max_tokens(4096);
         jobs.push(Job {
             claim: n.id,
             candidates: candidates.iter().map(|c| c.id).collect(),
-            request,
+            request: check_request(&n, &candidates),
         });
     }
 
@@ -796,10 +901,16 @@ pub(crate) async fn detect(
     // Phase 3 (serial, original claim order): apply the verdicts. The first hard error, in
     // claim order, aborts before anything is written.
     for (job, verdict) in jobs.iter().zip(verdicts) {
-        // `None`: the reply was unusable for this claim alone, which means "no findings".
-        let Some(reply) = verdict? else {
+        let reply = verdict?;
+        log_check(job.claim, None, &job.candidates, reply.as_ref());
+        // `None`: the reply was unusable for this claim alone. That is no finding, but it is
+        // not "no contradiction" either: the claim is marked unchecked and the next settle
+        // pass checks it again.
+        let Some(reply) = reply else {
+            retries.unusable_pairwise(ctx.tenant(), job.claim);
             continue;
         };
+        retries.usable_pairwise(ctx.tenant(), job.claim);
         for r in reply.results {
             let Some(e) = usize::try_from(r.index)
                 .ok()
@@ -815,39 +926,11 @@ pub(crate) async fn detect(
         }
     }
 
-    for cid in std::mem::take(&mut run.touched) {
-        if let Some(rec) = run.conflicts.get(&cid) {
-            run.changes.put_record(rec)?;
-        }
-    }
-    for (cid, question) in std::mem::take(&mut run.new_questions) {
-        // The question may follow a conflict that was merged away: those are removed above.
-        let qid = question.value.id;
-        run.changes.put_record(&question)?;
-        run.changes
-            .put_edge(Edge::new(SPAWNED_BY, qid.into(), cid.into()));
-    }
-    for id in std::mem::take(&mut run.drop_edges) {
-        run.changes.delete_edge(id);
-    }
-    for id in std::mem::take(&mut run.drop_nodes) {
-        run.changes.delete_node(id);
-    }
-    if run.changes.is_empty() {
-        return Ok(run.out);
-    }
-    let meta = CommitMeta {
-        actor: ctx.actor().clone(),
-        cause: Cause::System {
-            job: JOB.to_owned(),
-        },
-        message: format!("detect conflicts for {} new claim(s)", order.len()),
-        derived_from: Vec::new(),
-        at: now,
-    };
-    let commit = store
-        .commit(ctx, branch, Some(&head), run.changes, meta)
-        .await?;
-    run.out.commit = Some(commit);
-    Ok(run.out)
+    run.finish(
+        branch,
+        &head,
+        JOB,
+        format!("detect conflicts for {} new claim(s)", order.len()),
+    )
+    .await
 }

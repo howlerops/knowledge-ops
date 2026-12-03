@@ -24,3 +24,4 @@ async-trait = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 futures = "0.3"
+uuid = { workspace = true, features = ["v5"] }

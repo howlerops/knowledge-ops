@@ -211,6 +211,7 @@ async fn history_and_memories_reach_models_but_are_not_cited() {
         focus: vec![],
         memories: vec!["MEMORYTEXT prefers short answers".into()],
         queue_unanswered: true,
+        ..AskContext::default()
     };
     let (out, _) = t.ask_with(&t.ctx(grace), "rebate?", &context).await;
     let a = answered(out.unwrap().outcome);

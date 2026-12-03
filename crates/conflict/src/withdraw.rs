@@ -23,8 +23,13 @@ pub struct Withdrawn {
     pub questions: Vec<QuestionId>,
     /// Open conflicts that lost a retracted claim and stay open with two or more sides.
     pub narrowed: Vec<ConflictId>,
-    /// `None` when nothing changed.
+    /// The commit to settle: the withdrawal's, or when there was none the sweep's last. `None`
+    /// when nothing changed. A sweep commit made in the same pass as a withdrawal is only in
+    /// `sweep.commits`.
     pub commit: Option<Commit>,
+    /// What the settle-time sweep did (see [`crate::ConflictEngine::sweep`]); filled by
+    /// `close_withdrawn` only.
+    pub sweep: crate::Sweep,
 }
 
 pub(crate) async fn close_withdrawn(

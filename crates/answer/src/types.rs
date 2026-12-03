@@ -215,6 +215,11 @@ pub struct AskContext {
     pub focus: Vec<NodeId>,
     /// Personal memories relevant to this person.
     pub memories: Vec<String>,
+    /// The subjects the most recent answered turn cited (spec 0061). A message that refers
+    /// back and still names no subject after rewriting gets these appended. Optional: empty
+    /// means "use the head of `focus`".
+    #[serde(default)]
+    pub last_subjects: Vec<NodeId>,
     /// False means read-only: an unanswerable question is not queued.
     pub queue_unanswered: bool,
 }
