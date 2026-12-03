@@ -174,6 +174,7 @@ function initialState() {
     // Spec 0052: the upload vault. `files` are items with their bytes; `noVault` answers 501.
     files: seedFiles(),
     fileSeq: 100,
+    tickets: new Map(),
     noVault: false,
     uploads: [],
     interviewFiles: {},
