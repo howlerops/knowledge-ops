@@ -61,9 +61,15 @@ pub struct TenantRuntime {
     indexer: Option<Indexer>,
     repaired: Arc<Mutex<BTreeSet<SourceId>>>,
     board: InterviewBoard,
+    purge_days: u32,
 }
 
+mod erasures;
 mod interview_work;
+
+pub use erasures::{
+    CANNOT_PURGE_REASON, ErasureEntry, PurgeInfo, PurgeState, PurgeTick,
+};
 
 pub use interview_work::{InterviewWork, WorkState};
 
@@ -158,6 +164,7 @@ pub(crate) struct Extras {
     pub repaired: Arc<Mutex<BTreeSet<SourceId>>>,
     pub board: InterviewBoard,
     pub vault: Option<Arc<ko_vault::Vault>>,
+    pub purge_days: u32,
 }
 
 impl TenantRuntime {
@@ -259,6 +266,7 @@ impl TenantRuntime {
             indexer,
             repaired: extras.repaired,
             board: extras.board,
+            purge_days: extras.purge_days,
         }
     }
 
@@ -911,6 +919,27 @@ impl TenantRuntime {
         Ok(n)
     }
 
+    /// Queues `Settle` for every erasure commit made on `main` after `before` (the erasures a
+    /// connector sync made for items deleted at the source; a settle done twice is harmless),
+    /// and brings the index up to date with them. The purge follows the settle.
+    async fn settle_erasures_since(&self, before: &CommitId) -> Result<(), RuntimeError> {
+        let sys = self.system_ctx();
+        let mut settle = Vec::new();
+        for commit in self.commits_since(before).await? {
+            if self.graph.is_erasure_commit(&sys, &commit).await? {
+                settle.push(commit.id);
+            }
+        }
+        if settle.is_empty() {
+            return Ok(());
+        }
+        self.index_since(before).await;
+        for commit in &settle {
+            self.enqueue_settle(commit).await?;
+        }
+        Ok(())
+    }
+
     /// Queues ingest of the sources of the connector commits made on `main` after `before`.
     /// Best effort: a failure to read the log leaves them for a later full re-ingest.
     async fn enqueue_committed(&self, name: &str, before: &CommitId) -> Result<(), RuntimeError> {
@@ -977,9 +1006,13 @@ impl TenantRuntime {
                 if let Err(queue_error) = self.enqueue_committed(connector.name(), &before).await {
                     tracing::warn!(error = %queue_error, "could not queue ingest after a failed sync");
                 }
+                if let Err(queue_error) = self.settle_erasures_since(&before).await {
+                    tracing::warn!(error = %queue_error, "could not queue settle after a failed sync");
+                }
                 return Err(e.into());
             }
         };
+        self.settle_erasures_since(&before).await?;
         if !report.new_sources.is_empty() {
             self.queue
                 .enqueue(Job::Ingest {

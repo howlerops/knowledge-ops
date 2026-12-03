@@ -377,6 +377,7 @@ impl OmnigraphStore {
             commit: commit.clone(),
             depth,
             og,
+            redacted: false,
         })
         .await?;
         Ok(commit)

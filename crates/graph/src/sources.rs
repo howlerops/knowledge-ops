@@ -14,6 +14,7 @@ use ko_vault::Sealed;
 
 use crate::error::GraphError;
 use crate::graph::Graph;
+use crate::mark::{ErasureMark, ErasureOrigin};
 
 /// The vault key id under which a source's content is sealed.
 pub fn source_key_id(id: SourceId) -> String {
@@ -152,6 +153,20 @@ impl Graph {
         id: SourceId,
         now: DateTime<Utc>,
     ) -> Result<Erasure, GraphError> {
+        self.erase_source_for(ctx, id, now, ErasureOrigin::Source)
+            .await
+    }
+
+    /// [`Graph::erase_source`] on behalf of a larger erasure (a person's sources, a file, a
+    /// connector deletion). The erasure commit carries an [`ErasureMark`] naming `origin`, which
+    /// is what the purge looks for.
+    pub async fn erase_source_for(
+        &self,
+        ctx: &TenantCtx,
+        id: SourceId,
+        now: DateTime<Utc>,
+        origin: ErasureOrigin,
+    ) -> Result<Erasure, GraphError> {
         let main = BranchName::main();
         let head = self.store.resolve(ctx, &Ref::Branch(main.clone())).await?;
         let at = Ref::Commit(head.clone());
@@ -259,6 +274,7 @@ impl Graph {
             }
         }
 
+        changes.put_node(ErasureMark::source(origin, id).to_node()?);
         let meta = CommitMeta {
             actor: ctx.actor().clone(),
             cause: match ctx.actor() {
@@ -313,7 +329,9 @@ impl Graph {
         }
         let mut total = PersonErasure::default();
         for id in ids {
-            let e = self.erase_source(ctx, id, now).await?;
+            let e = self
+                .erase_source_for(ctx, id, now, ErasureOrigin::Person(person))
+                .await?;
             if e.already_erased {
                 total.already_erased += 1;
                 total.already_erased_sources.push(id);

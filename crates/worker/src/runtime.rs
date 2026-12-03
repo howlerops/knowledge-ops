@@ -170,6 +170,8 @@ pub struct Runtime {
     repaired_sources: Arc<Mutex<BTreeSet<SourceId>>>,
     /// Interview work in progress in this process (spec 0062).
     interviews: InterviewBoard,
+    /// Days within which an erasure's purge must have run (`KO_ERASURE_PURGE_DAYS`).
+    purge_days: u32,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -201,7 +203,21 @@ impl Runtime {
             repaired_tenants: Arc::default(),
             repaired_sources: Arc::default(),
             interviews: InterviewBoard::default(),
+            purge_days: ko_graph::DEFAULT_PURGE_DAYS,
         }
+    }
+
+    /// The number of days within which an erasure's purge must have run and every backup taken
+    /// before it must have expired (1 to 365; anything else is clamped). Default
+    /// [`ko_graph::DEFAULT_PURGE_DAYS`]. After this, a purge still pending is overdue.
+    pub fn with_erasure_purge_days(mut self, days: u32) -> Self {
+        self.purge_days = days.clamp(1, 365);
+        self
+    }
+
+    /// See [`Runtime::with_erasure_purge_days`].
+    pub fn erasure_purge_days(&self) -> u32 {
+        self.purge_days
     }
 
     /// A counter that changes whenever a job working an interview ends (spec 0062): a client
@@ -383,6 +399,7 @@ impl Runtime {
                 repaired: self.repaired_sources.clone(),
                 board: self.interviews.clone(),
                 vault: self.vault.clone(),
+                purge_days: self.purge_days,
             },
         );
         // Crash repair, once per tenant after start. A failure is logged and tried again on

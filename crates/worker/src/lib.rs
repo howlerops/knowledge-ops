@@ -17,7 +17,10 @@ pub use runtime::{
     NoConnectors, Runtime, RuntimeParts, SyncSummary,
 };
 pub use secrets::VaultSecrets;
-pub use tenant::{InterviewWork, TenantRuntime, WorkState};
+pub use tenant::{
+    CANNOT_PURGE_REASON, ErasureEntry, InterviewWork, PurgeInfo, PurgeState, PurgeTick,
+    TenantRuntime, WorkState,
+};
 pub use tenant_models::{
     Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,
 };

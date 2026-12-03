@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use ko_graph::{Graph, GraphError};
+use ko_graph::{ErasureOrigin, Graph, GraphError};
 use ko_kernel::{
-    BranchName, Cause, DERIVED_FROM, Document, DocumentId, KernelType, Label, LabelSet, Node,
+    BranchName, Cause, CommitId, DERIVED_FROM, Document, DocumentId, KernelType, Label, LabelSet, Node,
     NodeId, Person, Props, Record, ScopeId, Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_store::{Ref, Store};
@@ -46,6 +46,9 @@ pub struct SyncReport {
     pub documents_updated: usize,
     pub unchanged: usize,
     pub shredded: usize,
+    /// The erasure commits made for items deleted at the source: (source, commit on `main`).
+    /// The caller settles each (beliefs, packs) and queues the purge.
+    pub erasures: Vec<(SourceId, CommitId)>,
     /// The cursor to resume from.
     pub cursor: Option<String>,
     pub done: bool,
@@ -189,34 +192,62 @@ impl SyncEngine {
         while pages < config.max_pages {
             pages += 1;
             let page = connector.pull(cursor.as_deref()).await?;
-            let head = store.resolve(ctx, &Ref::main()).await?;
-            let at = Ref::Commit(head.clone());
-            let people = people_by_email(&*store, ctx, &at).await?;
-            let mut tx = self.graph.tx_at(ctx, &main, &head).await?;
-            let mut page_sources = Vec::new();
 
             // Later duplicates of an item supersede earlier ones.
             let mut latest: BTreeMap<&str, &ExternalItem> = BTreeMap::new();
             for item in &page.items {
                 latest.insert(item.external_id.as_str(), item);
             }
-            for item in latest.values() {
-                let doc_id = document_id(name, &item.external_id);
-                let existing = load_existing(&self.graph, &*store, ctx, &at, doc_id).await?;
-                if item.deleted {
-                    let mut shredded = 0;
+
+            // Items deleted at the source are erased for real, before the page is written (so
+            // the page's own commit pins the head after them, and a failure here leaves the
+            // cursor where it was: the next run pulls the page again and finds the rest). Each
+            // source is erased by `Graph::erase_source_for`: its key is shredded, the claims
+            // left without a living source are redacted, and the commit carries the typed
+            // marker the purge looks for (spec 0068).
+            {
+                let head = store.resolve(ctx, &Ref::main()).await?;
+                let at = Ref::Commit(head);
+                for item in latest.values().filter(|i| i.deleted) {
+                    let doc_id = document_id(name, &item.external_id);
+                    let existing = load_existing(&self.graph, &*store, ctx, &at, doc_id).await?;
+                    let mut erased = 0;
                     for rec in existing.sources.values() {
                         if matches!(rec.value.content, SourceContent::Inline { .. }) {
-                            shred(&mut tx, rec, now)?;
-                            shredded += 1;
+                            let e = self
+                                .graph
+                                .erase_source_for(
+                                    ctx,
+                                    rec.value.id,
+                                    now,
+                                    ErasureOrigin::Connector,
+                                )
+                                .await?;
+                            if let Some(commit) = e.commit {
+                                report.erasures.push((rec.value.id, commit));
+                            }
+                            erased += 1;
                         }
                     }
-                    if existing.document.is_some() && shredded == 0 {
+                    if existing.document.is_some() && erased == 0 {
                         report.unchanged += 1;
                     }
-                    report.shredded += shredded;
+                    report.shredded += erased;
+                }
+            }
+
+            let head = store.resolve(ctx, &Ref::main()).await?;
+            let at = Ref::Commit(head.clone());
+            let people = people_by_email(&*store, ctx, &at).await?;
+            let mut tx = self.graph.tx_at(ctx, &main, &head).await?;
+            let mut page_sources = Vec::new();
+
+            for item in latest.values() {
+                let doc_id = document_id(name, &item.external_id);
+                if item.deleted {
                     continue;
                 }
+                let existing = load_existing(&self.graph, &*store, ctx, &at, doc_id).await?;
                 let labels = if item.restricted {
                     LabelSet::from_labels([restricted_label(name)])
                 } else {

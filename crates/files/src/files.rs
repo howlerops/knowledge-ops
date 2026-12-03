@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
-use ko_graph::{Graph, GraphError, ROLE_ADMIN, View};
+use ko_graph::{ErasureMark, ErasureOrigin, Graph, GraphError, ROLE_ADMIN, View};
 use ko_kernel::{
     ABOUT, ASSERTED_BY, Actor, BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject,
     ClaimStatus, CommitId, DERIVED_FROM, Document, DocumentId, IN_SCOPE, Interview,
@@ -1380,7 +1380,10 @@ impl Files {
         }
         doomed.extend(stored.item.sources.iter().copied());
         for source in doomed {
-            let e = self.graph.erase_source(&system, source, now).await?;
+            let e = self
+                .graph
+                .erase_source_for(&system, source, now, ErasureOrigin::File(item.into()))
+                .await?;
             if !e.already_erased {
                 erased.sources_erased += 1;
             }
@@ -1417,6 +1420,12 @@ impl Files {
                     tx.unlink(e.id);
                 }
             }
+            // The commit's typed marker: the purge rewrites every older stored version of the
+            // item and its document (the name, type, hash, uri) to the blank form written here.
+            tx.put_node(
+                ErasureMark::file(item.into(), vec![item.into(), stored.item.document.into()])
+                    .to_node()?,
+            )?;
             Ok(tx
                 .commit_at(Cause::Human, "erase file", Vec::new(), now)
                 .await?

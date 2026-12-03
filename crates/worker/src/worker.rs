@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use ko_chat::ChatError;
 use ko_control::Metric;
 use ko_files::{FilesError, Placement};
-use ko_graph::erased_source_of;
 use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx};
 use ko_packs::PackKey;
 use ko_skills::{SkillError, TriggerEvent};
@@ -86,7 +85,7 @@ impl Worker {
                 rt.index_since(&before).await;
                 trigger_since(&rt, &sys, &before).await?;
                 // An erasure has settled: its old text can now be removed from history.
-                if erased_source_of(&commit.meta.message).is_some() {
+                if rt.graph.is_erasure_commit(&sys, &commit).await? {
                     self.runtime
                         .queue()
                         .enqueue(Job::PurgeErased { tenant: job_tenant })
@@ -187,6 +186,11 @@ impl Worker {
                             connector: connector.name().to_owned(),
                         })
                         .await?;
+                }
+                // A purge that never ran (it failed for good, or was never queued) is queued
+                // again; a failure here must not stop the rest of the tick.
+                if let Err(e) = rt.purge_tick(now).await {
+                    tracing::warn!(%tenant, error = %e, "purge retry check failed");
                 }
                 refresh_popular(&rt, &sys, now).await?;
             }

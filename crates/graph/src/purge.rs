@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::error::GraphError;
 use crate::graph::Graph;
+use crate::mark::{ERASURE_MARK_TYPE, ErasureMark, ErasureOrigin};
 use crate::sources::{ERASED_STATEMENT, erased_source_of, is_erased_claim};
 
 /// Node type of the record that an erasure's purge ran. One node per erasure commit, with a
@@ -187,6 +188,42 @@ impl ErasureState {
     }
 }
 
+/// One erasure commit on `main` and the state of its purge, whatever kind of erasure it was
+/// (a source, a person's sources, a file's own commit, a connector deletion). Ids and times
+/// only. Found by the [`ErasureMark`] in the commit; an older commit with no mark is
+/// recognised by its message and is an [`ErasureOrigin::Source`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErasureRecord {
+    pub commit: CommitId,
+    pub origin: ErasureOrigin,
+    /// The sources this commit erased (none for a file's own commit).
+    pub sources: Vec<SourceId>,
+    /// The nodes this commit blanked (a file's item and document).
+    pub blanked: Vec<NodeId>,
+    pub erased_at: DateTime<Utc>,
+    pub purge: PurgeStatus,
+}
+
+impl ErasureRecord {
+    /// The time by which the purge must have run, given [`PURGE_DAYS_ENV`].
+    pub fn purge_due(&self, days: u32) -> DateTime<Utc> {
+        self.erased_at + chrono::Duration::days(i64::from(days))
+    }
+
+    /// One [`ErasureState`] per source this commit erased.
+    pub fn states(&self) -> Vec<ErasureState> {
+        self.sources
+            .iter()
+            .map(|source| ErasureState {
+                source: *source,
+                commit: self.commit.clone(),
+                erased_at: self.erased_at,
+                purge: self.purge,
+            })
+            .collect()
+    }
+}
+
 /// Text found that this purge could not safely remove, with the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retained {
@@ -200,6 +237,8 @@ pub struct Retained {
 pub struct PurgeReport {
     /// The erasures this call handled: `Done` when their purge ran, `Pending` when it could not.
     pub erasures: Vec<ErasureState>,
+    /// The same erasures as commits of any kind (see [`ErasureRecord`]).
+    pub records: Vec<ErasureRecord>,
     /// Why the erasures stay pending (the store cannot purge); `None` when the purge ran.
     pub pending_reason: Option<String>,
     /// Nodes whose old versions were targeted: redacted claims and removed entities (the
@@ -225,6 +264,9 @@ pub struct PurgeReport {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PurgePlan {
     pending: Vec<ErasureState>,
+    records: Vec<ErasureRecord>,
+    /// Nodes an erasure blanked, with the props it gave them.
+    blanked: BTreeMap<NodeId, ko_kernel::Props>,
     claims: BTreeSet<NodeId>,
     entities: BTreeSet<NodeId>,
     /// Every node an erasure deleted (entities and the packs that went with them).
@@ -236,12 +278,17 @@ pub struct PurgePlan {
 impl PurgePlan {
     /// Nothing is waiting for a purge.
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+        self.records.is_empty()
     }
 
-    /// The erasures this plan covers, oldest first.
+    /// The source erasures this plan covers, oldest first (one per source).
     pub fn erasures(&self) -> &[ErasureState] {
         &self.pending
+    }
+
+    /// Every erasure commit this plan covers, oldest first, of any kind.
+    pub fn records(&self) -> &[ErasureRecord] {
+        &self.records
     }
 
     /// The redacted claims and removed entities: the only nodes the retrieval index can hold
@@ -492,6 +539,20 @@ fn decide(plan: &PurgePlan, history: &History) -> Decisions {
         }
     }
 
+    // Nodes an erasure blanked (a file's item and document): every other stored version gets
+    // the props the erasure commit gave the node.
+    for (id, after) in &plan.blanked {
+        for node in history.versions.get(id).into_iter().flatten() {
+            if node.props != *after {
+                out.versions.push(VersionPurge {
+                    node: node.id,
+                    old: node.props.clone(),
+                    new: after.clone(),
+                });
+            }
+        }
+    }
+
     let mut turns_kept: BTreeSet<NodeId> = BTreeSet::new();
     for node in history.of("Turn") {
         if captured_turns.contains(&node.id.to_string()) {
@@ -524,17 +585,39 @@ fn decide(plan: &PurgePlan, history: &History) -> Decisions {
 }
 
 impl Graph {
-    /// Every erasure on `main`, oldest first, with the state of its purge.
+    /// Every erasure commit on `main`, oldest first, with the state of its purge. A commit is
+    /// an erasure when it carries an [`ErasureMark`] (read at that commit) or, for commits
+    /// written before marks existed, when its message is the one `Graph::erase_source` wrote.
     async fn erasure_states(
         &self,
         ctx: &TenantCtx,
         store: &dyn Store,
-    ) -> Result<Vec<(ErasureState, Commit)>, GraphError> {
+    ) -> Result<Vec<(ErasureRecord, Commit)>, GraphError> {
         let main = Ref::main();
+        let marks: BTreeSet<NodeId> = store
+            .nodes_by_type(ctx, &main, &TypeName::new(ERASURE_MARK_TYPE))
+            .await?
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
         let mut out = Vec::new();
         for commit in store.log(ctx, &main, usize::MAX).await? {
-            let Some(source) = erased_source_of(&commit.meta.message) else {
-                continue;
+            let at = Ref::Commit(commit.id.clone());
+            let mut mark = None;
+            for id in commit.changed_nodes.iter().filter(|id| marks.contains(id)) {
+                if let Some(node) = store.get_node(ctx, &at, *id).await? {
+                    mark = ErasureMark::from_node(&node);
+                    if mark.is_some() {
+                        break;
+                    }
+                }
+            }
+            let mark = match mark {
+                Some(m) => m,
+                None => match erased_source_of(&commit.meta.message) {
+                    Some(source) => ErasureMark::source(ErasureOrigin::Source, source),
+                    None => continue,
+                },
             };
             let purge = match store.get_node(ctx, &main, record_id(&commit.id)).await? {
                 Some(node) => PurgeStatus::Done {
@@ -548,9 +631,11 @@ impl Graph {
                 None => PurgeStatus::Pending,
             };
             out.push((
-                ErasureState {
-                    source,
+                ErasureRecord {
                     commit: commit.id.clone(),
+                    origin: mark.origin,
+                    sources: mark.sources,
+                    blanked: mark.blanked,
                     erased_at: commit.meta.at,
                     purge,
                 },
@@ -563,38 +648,69 @@ impl Graph {
 
     /// Erased at, and whether the purge of the old text has run, for one source (system ctx).
     /// `None` when the source was not erased by an erasure commit (never erased, or shredded
-    /// at write time by a connector deletion).
+    /// at write time by a connector deletion made before 0068).
     pub async fn purge_state(
         &self,
         ctx: &TenantCtx,
         source: SourceId,
     ) -> Result<Option<ErasureState>, GraphError> {
-        let store = self.system_store(ctx)?;
         Ok(self
-            .erasure_states(ctx, &*store)
+            .purge_states(ctx)
             .await?
             .into_iter()
-            .map(|(s, _)| s)
             .find(|s| s.source == source))
     }
 
-    /// The state of every erasure, oldest first (system ctx).
+    /// The state of every source erasure, oldest first (system ctx).
     pub async fn purge_states(&self, ctx: &TenantCtx) -> Result<Vec<ErasureState>, GraphError> {
+        Ok(self
+            .erasures(ctx)
+            .await?
+            .iter()
+            .flat_map(ErasureRecord::states)
+            .collect())
+    }
+
+    /// Every erasure commit of any kind, oldest first, with the state of its purge (system
+    /// ctx). Ids and times only.
+    pub async fn erasures(&self, ctx: &TenantCtx) -> Result<Vec<ErasureRecord>, GraphError> {
         let store = self.system_store(ctx)?;
         Ok(self
             .erasure_states(ctx, &*store)
             .await?
             .into_iter()
-            .map(|(s, _)| s)
+            .map(|(r, _)| r)
             .collect())
+    }
+
+    /// Whether `commit` is an erasure commit: it carries an [`ErasureMark`], or has the message
+    /// `Graph::erase_source` wrote before marks existed (system ctx).
+    pub async fn is_erasure_commit(
+        &self,
+        ctx: &TenantCtx,
+        commit: &Commit,
+    ) -> Result<bool, GraphError> {
+        if erased_source_of(&commit.meta.message).is_some() {
+            return Ok(true);
+        }
+        let store = self.system_store(ctx)?;
+        let at = Ref::Commit(commit.id.clone());
+        for id in &commit.changed_nodes {
+            if let Some(node) = store.get_node(ctx, &at, *id).await?
+                && node.ty.as_str() == ERASURE_MARK_TYPE
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Reads what the erasures not yet purged redacted and removed (system ctx). Reads only.
     pub async fn plan_purge(&self, ctx: &TenantCtx) -> Result<PurgePlan, GraphError> {
         let store = self.system_store(ctx)?;
         let mut plan = PurgePlan::default();
-        for (state, commit) in self.erasure_states(ctx, &*store).await? {
-            if state.purge != PurgeStatus::Pending {
+        for (record, commit) in self.erasure_states(ctx, &*store).await? {
+            if record.purge != PurgeStatus::Pending {
                 continue;
             }
             if let Some(parent) = commit.parents.first() {
@@ -617,11 +733,13 @@ impl Graph {
                             {
                                 plan.claims.insert(id);
                             } else if before.ty.as_str() == Source::TYPE
-                                && id == NodeId::from(state.source)
+                                && record.sources.iter().any(|s| NodeId::from(*s) == id)
                                 && let Some(content) = after.props.get("content")
                                 && content.get("shredded").is_some()
                             {
                                 plan.sources.insert(id, content.clone());
+                            } else if record.blanked.contains(&id) {
+                                plan.blanked.insert(id, after.props.clone());
                             }
                         }
                         (Some(ItemValue::Node(before)), None) => {
@@ -634,7 +752,8 @@ impl Graph {
                     }
                 }
             }
-            plan.pending.push(state);
+            plan.pending.extend(record.states());
+            plan.records.push(record);
         }
         Ok(plan)
     }
@@ -673,10 +792,11 @@ impl Graph {
     ) -> Result<PurgeReport, GraphError> {
         let store = self.system_store(ctx)?;
         let mut report = PurgeReport::default();
-        if plan.pending.is_empty() {
+        if plan.records.is_empty() {
             return Ok(report);
         }
         report.erasures = plan.pending.clone();
+        report.records = plan.records.clone();
         let pending = |reason: String, mut report: PurgeReport| {
             report.pending_reason = Some(reason);
             report
@@ -687,7 +807,8 @@ impl Graph {
             Err(e) => return Err(e.into()),
         }
 
-        let history = self.read_history(ctx, &*store).await?;
+        let blanked: BTreeSet<NodeId> = plan.blanked.keys().copied().collect();
+        let history = self.read_history(ctx, &*store, &blanked).await?;
         let decisions = decide(&plan, &history);
         report.retained = decisions.retained;
 
@@ -732,9 +853,18 @@ impl Graph {
         report.commits_redacted = purged.commits;
 
         let mut changes = ChangeSet::new();
-        for state in &plan.pending {
+        for state in &plan.records {
             let mut props = ko_kernel::Props::new();
-            props.insert("sources".to_owned(), json!([state.source.to_string()]));
+            props.insert(
+                "sources".to_owned(),
+                json!(
+                    state
+                        .sources
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                ),
+            );
             props.insert(
                 "erasure_commits".to_owned(),
                 json!([state.commit.to_string()]),
@@ -758,7 +888,7 @@ impl Graph {
             },
             message: format!(
                 "purged erased text from history of {} erasure(s): {} version(s) in {} commit(s)",
-                plan.pending.len(),
+                plan.records.len(),
                 purged.versions,
                 report.commits_redacted.len()
             ),
@@ -773,6 +903,9 @@ impl Graph {
         for state in &mut report.erasures {
             state.purge = PurgeStatus::Done { at: now };
         }
+        for record in &mut report.records {
+            record.purge = PurgeStatus::Done { at: now };
+        }
         Ok(report)
     }
 
@@ -782,6 +915,7 @@ impl Graph {
         &self,
         ctx: &TenantCtx,
         store: &dyn Store,
+        blanked: &BTreeSet<NodeId>,
     ) -> Result<History, GraphError> {
         let mut history = History::default();
         let mut seen: BTreeSet<CommitId> = BTreeSet::new();
@@ -802,7 +936,7 @@ impl Graph {
                 let Some(node) = store.get_node(ctx, &at, *node_id).await? else {
                     continue;
                 };
-                if !INTEREST.contains(&node.ty.as_str()) {
+                if !INTEREST.contains(&node.ty.as_str()) && !blanked.contains(&node.id) {
                     continue;
                 }
                 let versions = history.versions.entry(node.id).or_default();
