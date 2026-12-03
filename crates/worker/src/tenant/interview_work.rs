@@ -268,10 +268,7 @@ impl TenantRuntime {
             (WorkState::Done, None)
         } else if let Some(message) = flags.failed {
             (WorkState::Failed, Some(message))
-        } else if self
-            .board
-            .is_running(self.tenant.id, snap.interview.id)
-        {
+        } else if self.board.is_running(self.tenant.id, snap.interview.id) {
             (WorkState::Running, None)
         } else {
             (WorkState::Queued, None)
@@ -327,7 +324,12 @@ impl TenantRuntime {
                 .await?;
             tx.put_node(node)?;
             match tx
-                .commit_at(Cause::Interview(interview), "interview work", Vec::new(), now)
+                .commit_at(
+                    Cause::Interview(interview),
+                    "interview work",
+                    Vec::new(),
+                    now,
+                )
                 .await
             {
                 Ok(_) => return Ok(()),
@@ -469,11 +471,9 @@ impl TenantRuntime {
         let recorded = match outcome {
             Ok(()) => Ok(()),
             // Gone, or not this person's: nothing to work, nothing to record.
-            Err(
-                RuntimeError::Interview(
-                    InterviewError::UnknownInterview(_) | InterviewError::NotInterviewee,
-                ),
-            ) => {
+            Err(RuntimeError::Interview(
+                InterviewError::UnknownInterview(_) | InterviewError::NotInterviewee,
+            )) => {
                 tracing::warn!(%tenant, %interview, "interview work skipped: not found for this person");
                 Ok(())
             }
@@ -556,7 +556,10 @@ impl TenantRuntime {
         entries: &[Value],
     ) -> Result<TurnOut, RuntimeError> {
         let sys = self.system_ctx();
-        let view = self.graph.view(&sys, &Ref::Commit(snap.head.clone())).await?;
+        let view = self
+            .graph
+            .view(&sys, &Ref::Commit(snap.head.clone()))
+            .await?;
         let id = snap.interview.id;
         let mut questions = Vec::new();
         for (_, q) in view.out(id.into(), Some(ABOUT)).await? {

@@ -130,15 +130,9 @@
       ],
       "max_per_name": 1,
       "min_found": 14,
-      "type_any_words": [
-        "customer",
-        "client",
-        "company",
-        "account",
-        "organi",
-        "partner",
-        "business",
-        "buyer"
+      "per_type": true,
+      "exclude_type_any_words": [
+        "topic"
       ]
     },
     {

@@ -830,7 +830,11 @@ impl World {
             assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         }
         let r = self
-            .post(&format!("/v1/interviews/{id}/complete?wait=25"), token, json!({}))
+            .post(
+                &format!("/v1/interviews/{id}/complete?wait=25"),
+                token,
+                json!({}),
+            )
             .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         id

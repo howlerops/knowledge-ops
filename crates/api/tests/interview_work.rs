@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use axum::http::StatusCode;
 use common::*;
 use ko_kernel::{InterviewId, TenantId};
-use ko_worker::{Job, JobQueue, Worker};
+use ko_worker::{Job, Worker};
 use serde_json::{Value, json};
 
 struct Setup {
@@ -51,7 +51,9 @@ async fn setup(manual_worker: bool) -> Setup {
             if down.load(Ordering::SeqCst) {
                 return Some(Err("secret provider detail".to_owned()));
             }
-            Some(Ok(json!({ "message": format!("Question {n}."), "done": false })))
+            Some(Ok(
+                json!({ "message": format!("Question {n}."), "done": false }),
+            ))
         }));
     }
     let r = w
@@ -109,7 +111,13 @@ impl Setup {
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| format!("{}: {}", e["speaker"].as_str().unwrap(), e["text"].as_str().unwrap()))
+            .map(|e| {
+                format!(
+                    "{}: {}",
+                    e["speaker"].as_str().unwrap(),
+                    e["text"].as_str().unwrap()
+                )
+            })
             .collect()
     }
 
@@ -171,10 +179,9 @@ async fn wait_holds_the_request_until_the_work_is_done_and_the_answer_is_200() {
     assert_eq!(body["interviewer"], "Question 2.");
 
     // The same on a read: the request is held while the work is not settled.
-    let r = s
-        .w
-        .get(&format!("/v1/interviews/{}?wait=5", s.id), &s.ann)
-        .await;
+    let r =
+        s.w.get(&format!("/v1/interviews/{}?wait=5", s.id), &s.ann)
+            .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json()["work"]["state"], "done");
 
@@ -269,10 +276,9 @@ async fn a_failing_model_gives_failed_keeps_the_reply_and_retry_succeeds() {
     );
 
     s.down.store(false, Ordering::SeqCst);
-    let r = s
-        .w
-        .post(&format!("/v1/interviews/{}/retry", s.id), &s.ann, json!({}))
-        .await;
+    let r =
+        s.w.post(&format!("/v1/interviews/{}/retry", s.id), &s.ann, json!({}))
+            .await;
     assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text());
     assert_eq!(r.json()["work"]["state"], "queued");
     assert_eq!(r.json()["work"]["error"], Value::Null);
@@ -282,9 +288,8 @@ async fn a_failing_model_gives_failed_keeps_the_reply_and_retry_succeeds() {
     assert_eq!(body["transcript"].as_array().unwrap().len(), 3);
 
     // Nothing owed: retry answers 200 and queues nothing.
-    let r = s
-        .w
-        .post(
+    let r =
+        s.w.post(
             &format!("/v1/interviews/{}/retry?wait=1", s.id),
             &s.ann,
             json!({}),
@@ -333,9 +338,8 @@ async fn complete_is_worked_after_the_replies_and_done_means_the_knowledge_is_in
         "net30",
         "Acme pays net 30.",
     )]));
-    let r = s
-        .w
-        .post(
+    let r =
+        s.w.post(
             &format!("/v1/interviews/{}/complete", s.id),
             &s.ann,
             json!({}),
@@ -351,9 +355,8 @@ async fn complete_is_worked_after_the_replies_and_done_means_the_knowledge_is_in
     // Once asked, no more replies; asking again queues again and finishes once.
     let late = s.reply("", "Too late.").await;
     assert_eq!(late.status, StatusCode::CONFLICT, "{}", late.text());
-    let again = s
-        .w
-        .post(
+    let again =
+        s.w.post(
             &format!("/v1/interviews/{}/complete", s.id),
             &s.ann,
             json!({}),
@@ -378,9 +381,8 @@ async fn complete_is_worked_after_the_replies_and_done_means_the_knowledge_is_in
     );
 
     // A finished interview cannot be finished or replied to again.
-    let r = s
-        .w
-        .post(
+    let r =
+        s.w.post(
             &format!("/v1/interviews/{}/complete", s.id),
             &s.ann,
             json!({}),
@@ -402,9 +404,8 @@ async fn complete_with_wait_is_200_with_the_interview_completed() {
         s.reply("?wait=25", "Acme pays net 30.").await.status,
         StatusCode::OK
     );
-    let r = s
-        .w
-        .post(
+    let r =
+        s.w.post(
             &format!("/v1/interviews/{}/complete?wait=25", s.id),
             &s.ann,
             json!({}),
@@ -423,15 +424,11 @@ async fn another_person_and_another_tenant_cannot_read_or_drive_the_work() {
     let f = s.w.tenant("rival").await;
     let (_, rival) = s.w.member(&f, "Rae", None, &["member"]).await;
     for token in [&rival] {
-        let r = s
-            .w
-            .get(&format!("/v1/interviews/{}", s.id), token)
-            .await;
+        let r = s.w.get(&format!("/v1/interviews/{}", s.id), token).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
         for action in ["reply", "complete", "retry"] {
-            let r = s
-                .w
-                .post(
+            let r =
+                s.w.post(
                     &format!("/v1/interviews/{}/{action}", s.id),
                     token,
                     json!({ "text": "hi" }),
@@ -445,9 +442,12 @@ async fn another_person_and_another_tenant_cannot_read_or_drive_the_work() {
     let f2 = s.w.tenant("same").await;
     let (_, a) = s.w.member(&f2, "Ann2", None, &["member"]).await;
     let (_, b) = s.w.member(&f2, "Ben2", None, &["member"]).await;
-    let r = s
-        .w
-        .post("/v1/interviews", &a, json!({ "topic": "t", "mode": "text" }))
+    let r =
+        s.w.post(
+            "/v1/interviews",
+            &a,
+            json!({ "topic": "t", "mode": "text" }),
+        )
         .await;
     let theirs = r.json()["id"].as_str().unwrap().to_owned();
     s.w.post(&format!("/v1/interviews/{theirs}/start"), &a, json!({}))
@@ -485,10 +485,9 @@ async fn a_queue_that_refuses_gives_503_but_the_reply_is_kept_and_retry_queues_i
         ["interviewer: Question 1.", "interviewee: Acme pays net 30."]
     );
     assert_eq!(body["work"]["pending"], 1);
-    let r = s
-        .w
-        .post(&format!("/v1/interviews/{}/retry", s.id), &s.ann, json!({}))
-        .await;
+    let r =
+        s.w.post(&format!("/v1/interviews/{}/retry", s.id), &s.ann, json!({}))
+            .await;
     assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text());
     s.run_worker().await;
     assert_eq!(s.get().await["work"]["state"], "done");

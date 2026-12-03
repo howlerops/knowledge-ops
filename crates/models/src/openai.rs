@@ -11,6 +11,7 @@ pub struct OpenAiCompatChat {
     model: String,
     self_hosted: bool,
     covered: bool,
+    thinking: Option<bool>,
     client: reqwest::Client,
 }
 
@@ -38,6 +39,7 @@ impl OpenAiCompatChat {
             model: model.into(),
             self_hosted: false,
             covered: false,
+            thinking: None,
             client: http::client(),
         }
     }
@@ -49,6 +51,15 @@ impl OpenAiCompatChat {
 
     pub fn covered_by_agreement(mut self, yes: bool) -> Self {
         self.covered = yes;
+        self
+    }
+
+    /// Sends `thinking: {"type": "enabled" | "disabled"}` with every request, for servers
+    /// that take it (Z.ai's GLM models). `None`, the default, sends nothing. With thinking on,
+    /// glm-5.4 spent up to all 8,000 output tokens of an extraction on reasoning and returned
+    /// no content (spec 0060); OpenAI's own API rejects the field, so it is never sent there.
+    pub fn thinking(mut self, on: Option<bool>) -> Self {
+        self.thinking = on;
         self
     }
 
@@ -72,6 +83,11 @@ impl OpenAiCompatChat {
             "max_tokens"
         };
         body[limit_key] = json!(req.max_tokens);
+        if let Some(on) = self.thinking
+            && !self.base_url.contains("api.openai.com")
+        {
+            body["thinking"] = json!({"type": if on { "enabled" } else { "disabled" }});
+        }
         if let Some(t) = req.temperature {
             body["temperature"] = json!(t);
         }

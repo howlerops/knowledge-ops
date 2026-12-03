@@ -597,7 +597,9 @@ impl TenantRuntime {
         now: DateTime<Utc>,
     ) -> Result<Completed, RuntimeError> {
         let completed = self.sessions.complete(ctx, interview, now).await?;
-        let sources = self.interview_sources(ctx, interview, &completed.sources).await?;
+        let sources = self
+            .interview_sources(ctx, interview, &completed.sources)
+            .await?;
         if !sources.is_empty() {
             self.queue
                 .enqueue(Job::Ingest {

@@ -55,6 +55,7 @@ class Client:
         self.tokens = tokens
         self.timeout = timeout
         self.notes: list[str] = []
+        self.slowest: tuple[float, str] = (0.0, "")  # the longest request so far: seconds, "METHOD path"
 
     def _token(self, who: str) -> str:
         token = self.tokens.get(who)
@@ -74,6 +75,15 @@ class Client:
         return urllib.request.urlopen(req, timeout=self.timeout)
 
     def request(self, method: str, path: str, body=None, who: str = "primary"):
+        started = time.monotonic()
+        try:
+            return self._request(method, path, body, who)
+        finally:
+            took = time.monotonic() - started
+            if took > self.slowest[0]:
+                self.slowest = (took, f"{method} {path.split('?')[0]}")
+
+    def _request(self, method: str, path: str, body, who: str):
         try:
             with self._open(method, path, body, who) as resp:
                 raw = resp.read()
@@ -1690,6 +1700,8 @@ NEW_CHECK_TYPES = {"answer_cites_none", "answer_lacks", "no_uncited_answer", "st
 
 
 def self_test() -> int:
+    global INTERVIEW_PAUSE
+    INTERVIEW_PAUSE = 0.0  # the fake server answers at once; no waiting between looks
     failures: list[str] = []
 
     def expect(cond: bool, what: str):
@@ -1893,6 +1905,7 @@ def main(argv: list[str] | None = None) -> int:
     print(render_table(rows))
     for note in client.notes:
         print("note:", note)
+    print(f"longest request: {client.slowest[0]:.1f} s ({client.slowest[1]})")
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(rows, indent=2), encoding="utf-8")
     if args.markdown:

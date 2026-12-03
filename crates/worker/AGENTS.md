@@ -133,3 +133,7 @@ implements it.
   interview with the session.
 - Audit entries and metrics hold ids, sizes and counts only. `Metric::TranscriptionSeconds` meters
   speech-to-text (spec 0052).
+- Interview work (spec 0062, ADR 0013): `Job::InterviewWork` carries ids only. State is derived from
+  the transcript plus the interview's `work` prop, so jobs are idempotent; `InterviewBoard` holds
+  the per-interview lock and the wake counter for `?wait`. The prompt in `tenant/interview_work.rs`
+  duplicates `ko-interview`'s until that crate offers store-reply and next-message halves.

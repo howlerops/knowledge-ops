@@ -217,3 +217,10 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 - Thread reads show attachments the reader may see and a `hidden` count; names of files a reader
   may not see are `null` in `attachments_used`. `ko-server-scripted` answers a question with an
   attached file by citing it as `[A1]`.
+
+## Interview work (spec 0062, ADR 0013)
+
+- `POST /v1/interviews/{id}/reply`, `/complete`, `/retry` and `GET /v1/interviews/{id}` return the
+  interview with a `work` object. 202 while work is queued/running/failed, 200 when done.
+  `?wait=` holds the request (cap 25 s). Never log reply text.
+- The inline worker (`worker_inline`) drains the queue in a background task, not in a request.

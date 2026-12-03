@@ -1048,7 +1048,11 @@ async fn enqueue_failure_is_503() {
     w.queue_down
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let r = w
-        .post(&format!("/v1/interviews/{id}/complete?wait=25"), &bea_t, json!({}))
+        .post(
+            &format!("/v1/interviews/{id}/complete?wait=25"),
+            &bea_t,
+            json!({}),
+        )
         .await;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
 }

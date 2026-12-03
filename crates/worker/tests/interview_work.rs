@@ -9,7 +9,7 @@ use ko_control::Metric;
 use ko_kernel::*;
 use ko_models::ChatRole;
 use ko_store::Ref;
-use ko_worker::{Job, JobQueue, RuntimeError, Worker, WorkState};
+use ko_worker::{Job, JobQueue, RuntimeError, WorkState, Worker};
 use serde_json::Value;
 
 struct Started {
@@ -25,14 +25,13 @@ async fn started() -> Started {
     let t = env.tenant("acme-co").await;
     let person = t.add_person("Ann", &["member"]).await;
     let ctx = t.rt_ctx(person);
-    let id = t
-        .rt
-        .sessions
-        .self_start(&ctx, "Payment terms", InterviewMode::Text, "en", ts())
-        .await
-        .unwrap()
-        .value
-        .id;
+    let id =
+        t.rt.sessions
+            .self_start(&ctx, "Payment terms", InterviewMode::Text, "en", ts())
+            .await
+            .unwrap()
+            .value
+            .id;
     t.rt.sessions.start(&ctx, id, false, ts()).await.unwrap();
     Started {
         env,
@@ -105,7 +104,10 @@ async fn a_reply_is_stored_and_queued_and_the_job_answers_it() {
     let work = s.work().await;
     assert_eq!(work.state, WorkState::Done);
     assert_eq!(work.pending, 0);
-    assert_eq!(s.speakers().await, ["interviewer", "interviewee", "interviewer"]);
+    assert_eq!(
+        s.speakers().await,
+        ["interviewer", "interviewee", "interviewer"]
+    );
     assert_eq!(s.calls(), before + 1);
     // The answer carries the model's `done` flag.
     assert_eq!(s.transcript().await[2]["done"], false);
@@ -131,7 +133,10 @@ async fn a_duplicated_job_stores_and_asks_for_nothing_twice() {
     let before = s.calls();
     assert_eq!(s.drain().await, 4);
     assert_eq!(s.calls(), before + 1, "one model call for one reply");
-    assert_eq!(s.speakers().await, ["interviewer", "interviewee", "interviewer"]);
+    assert_eq!(
+        s.speakers().await,
+        ["interviewer", "interviewee", "interviewer"]
+    );
     assert_eq!(s.work().await.state, WorkState::Done);
 }
 
@@ -203,14 +208,25 @@ async fn a_failing_model_fails_the_work_keeps_the_reply_and_retry_finishes_it() 
 
     // The model comes back; retry queues the work again.
     s.env.interview_fails.store(false, Ordering::SeqCst);
-    let work = s.t.rt.retry_interview_work(&s.ctx, s.id, ts()).await.unwrap();
+    let work =
+        s.t.rt
+            .retry_interview_work(&s.ctx, s.id, ts())
+            .await
+            .unwrap();
     assert_eq!(work.state, WorkState::Queued);
     s.drain().await;
     assert_eq!(s.work().await.state, WorkState::Done);
-    assert_eq!(s.speakers().await, ["interviewer", "interviewee", "interviewer"]);
+    assert_eq!(
+        s.speakers().await,
+        ["interviewer", "interviewee", "interviewer"]
+    );
 
     // Retrying finished work queues nothing.
-    let work = s.t.rt.retry_interview_work(&s.ctx, s.id, ts()).await.unwrap();
+    let work =
+        s.t.rt
+            .retry_interview_work(&s.ctx, s.id, ts())
+            .await
+            .unwrap();
     assert_eq!(work.state, WorkState::Done);
     assert_eq!(s.env.queue.pending().await, 0);
 }
@@ -245,20 +261,18 @@ async fn complete_is_worked_after_every_reply_and_ingest_is_part_of_the_work() {
     let s = started().await;
     s.reply("Acme pays net 30.", 1).await;
     s.reply("Acme invoices monthly.", 2).await;
-    let work = s
-        .t
-        .rt
-        .queue_interview_complete(&s.ctx, s.id, ts())
-        .await
-        .unwrap();
+    let work =
+        s.t.rt
+            .queue_interview_complete(&s.ctx, s.id, ts())
+            .await
+            .unwrap();
     assert_eq!(work.pending, 3, "two replies to answer and the finish");
     assert_eq!(work.state, WorkState::Queued);
     // Nothing more is accepted once the finish is asked for.
-    let late = s
-        .t
-        .rt
-        .queue_interview_reply(&s.ctx, s.id, "Too late.", "en", false, ts())
-        .await;
+    let late =
+        s.t.rt
+            .queue_interview_reply(&s.ctx, s.id, "Too late.", "en", false, ts())
+            .await;
     assert!(matches!(late, Err(RuntimeError::Interview(_))), "{late:?}");
 
     s.env.script_ok(extraction(vec![
@@ -330,7 +344,10 @@ async fn a_failed_ingest_leaves_the_interview_completed_and_retry_ingests_only()
         "Acme pays net 30.",
         1,
     )]));
-    s.t.rt.retry_interview_work(&s.ctx, s.id, ts()).await.unwrap();
+    s.t.rt
+        .retry_interview_work(&s.ctx, s.id, ts())
+        .await
+        .unwrap();
     s.drain().await;
     assert_eq!(s.work().await.state, WorkState::Done);
     assert_eq!(s.t.claims().await.len(), 1);
@@ -344,14 +361,15 @@ async fn only_the_interviewee_can_queue_or_read_the_work() {
     let other = s.t.add_person("Ben", &["member"]).await;
     let ben = s.t.rt_ctx(other);
     assert!(s.t.rt.interview_work(&ben, s.id).await.is_err());
-    let reply = s
-        .t
-        .rt
-        .queue_interview_reply(&ben, s.id, "Impostor.", "en", false, ts())
-        .await;
+    let reply =
+        s.t.rt
+            .queue_interview_reply(&ben, s.id, "Impostor.", "en", false, ts())
+            .await;
     assert!(matches!(
         reply,
-        Err(RuntimeError::Interview(ko_interview::InterviewError::NotInterviewee))
+        Err(RuntimeError::Interview(
+            ko_interview::InterviewError::NotInterviewee
+        ))
     ));
     assert!(
         s.t.rt
@@ -378,7 +396,10 @@ async fn only_the_interviewee_can_queue_or_read_the_work() {
     // First the real job (queued first), then the impostor's.
     s.drain().await;
     assert_eq!(s.calls(), before + 1);
-    assert_eq!(s.speakers().await, ["interviewer", "interviewee", "interviewer"]);
+    assert_eq!(
+        s.speakers().await,
+        ["interviewer", "interviewee", "interviewer"]
+    );
     assert!(s.env.queue.dead().await.is_empty());
 }
 
@@ -386,11 +407,10 @@ async fn only_the_interviewee_can_queue_or_read_the_work() {
 async fn a_paused_interview_takes_no_reply() {
     let s = started().await;
     s.t.rt.sessions.pause(&s.ctx, s.id, ts()).await.unwrap();
-    let reply = s
-        .t
-        .rt
-        .queue_interview_reply(&s.ctx, s.id, "Hello?", "en", false, ts())
-        .await;
+    let reply =
+        s.t.rt
+            .queue_interview_reply(&s.ctx, s.id, "Hello?", "en", false, ts())
+            .await;
     assert!(matches!(reply, Err(RuntimeError::Interview(_))));
     assert_eq!(s.env.queue.pending().await, 0);
 }
@@ -404,7 +424,10 @@ async fn a_reply_whose_job_was_lost_shows_as_queued_and_retry_queues_it() {
     // Lose the job.
     while s.env.queue.next().await.is_some() {}
     assert_eq!(s.work().await.state, WorkState::Queued);
-    s.t.rt.retry_interview_work(&s.ctx, s.id, ts()).await.unwrap();
+    s.t.rt
+        .retry_interview_work(&s.ctx, s.id, ts())
+        .await
+        .unwrap();
     s.drain().await;
     assert_eq!(s.work().await.state, WorkState::Done);
 }

@@ -59,6 +59,14 @@ replaced by a per-run id):
 |---|---|
 | `ensure_ontology` | `transcript`, `slug`: propose and merge an ontology unless the tenant has types |
 | `interview` | `topic`, `replies` (strings or `{text, language, confidential}`), `language`, `as` |
+
+An `interview` step does not wait inside one request. Each reply and the completion answer 202
+at once with a `work` object; the harness then looks at `GET /v1/interviews/{id}?wait=20` until
+`work.state` is `done` (the next reply goes in after the interviewer answered the last one, and
+`done` after completion means the knowledge is ingested). A `failed` state is queued again with
+`POST /v1/interviews/{id}/retry` twice (each noted in the run's notes) and then fails the step
+with the state in its message. One interview may take 30 minutes in all; past that the step
+fails and says the state it was in. No single request lasts longer than the 25 s `wait` cap.
 | `thread` | `id`, `title`, `as` |
 | `ask` | `id`, `message`, `thread` (a thread id from a `thread` step; omitted = `/v1/ask`), `as` |
 | `save_capture` | `ask`: save the capture a turn offered |

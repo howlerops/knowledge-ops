@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use ko_chat::TurnId;
 use ko_files::ItemId;
-use ko_kernel::{
-    Cause, ClaimId, CommitId, InterviewId, PersonId, SkillId, SourceId, TenantId,
-};
+use ko_kernel::{Cause, ClaimId, CommitId, InterviewId, PersonId, SkillId, SourceId, TenantId};
 use ko_skills::TriggerEvent;
 use serde::{Deserialize, Serialize};
 

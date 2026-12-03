@@ -134,3 +134,25 @@ async fn openai_compat_embedder_roundtrip() {
         Err(ModelError::InvalidResponse(_))
     ));
 }
+
+#[tokio::test]
+async fn thinking_is_sent_only_when_set() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(completion("yo")))
+        .mount(&server)
+        .await;
+    for (set, want) in [
+        (None, None),
+        (Some(false), Some("disabled")),
+        (Some(true), Some("enabled")),
+    ] {
+        let m = OpenAiCompatChat::new(server.uri(), None, "m-1").thinking(set);
+        m.chat(ChatRequest::new(Purpose::Router, "hi"))
+            .await
+            .unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let b: serde_json::Value = serde_json::from_slice(&reqs[reqs.len() - 1].body).unwrap();
+        assert_eq!(b["thinking"]["type"].as_str(), want);
+    }
+}

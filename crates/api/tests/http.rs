@@ -258,7 +258,11 @@ async fn interview_flow_over_http() {
         "Acme pays net 30.",
     )]));
     let r = w
-        .post(&format!("/v1/interviews/{id}/complete?wait=25"), &ann, json!({}))
+        .post(
+            &format!("/v1/interviews/{id}/complete?wait=25"),
+            &ann,
+            json!({}),
+        )
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json()["status"], "completed");
@@ -275,7 +279,11 @@ async fn interview_flow_over_http() {
 
     // Completed interviews cannot be completed or replied to again.
     let r = w
-        .post(&format!("/v1/interviews/{id}/complete?wait=25"), &ann, json!({}))
+        .post(
+            &format!("/v1/interviews/{id}/complete?wait=25"),
+            &ann,
+            json!({}),
+        )
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
 
