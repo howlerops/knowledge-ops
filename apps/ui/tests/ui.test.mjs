@@ -1493,7 +1493,7 @@ test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filter
   await button("Filter: shared with me").click();
   await button("Type: PDF").click();
   await visible("Scan 0042.pdf");
-  assert.ok(!(await body()).includes("Returns policy.docx"));
+  await until(async () => !(await body()).includes("Returns policy.docx"), "the list to narrow to PDFs");
   // A search with no match says so and offers a way back.
   await button("Type: Any type").click();
   await field(page, "Search file names").fill("zzz");
