@@ -54,7 +54,7 @@ Crates may depend only on crates in a lower layer (enforced by `scripts/check_de
     store, policy, models, vault
     graph, ontology, control, auth, index
     belief, conflict, packs, control-pg
-    interview, answer
+    interview, answer, files
     skills, connectors, chat, voice
     worker
     slack

@@ -1,0 +1,13 @@
+[package]
+name = "ko-files"
+description = "The upload vault: files people add, their extracted text, perceptions on them, and attachments to interviews and chats."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }

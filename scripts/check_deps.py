@@ -11,7 +11,7 @@ LAYERS = [
     {"store", "policy", "models", "vault"},
     {"graph", "ontology", "control", "auth", "index"},
     {"belief", "conflict", "packs", "control-pg"},
-    {"interview", "answer"},
+    {"interview", "answer", "files"},
     {"skills", "connectors", "chat", "voice"},
     {"worker"},
     {"slack"},
