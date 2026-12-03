@@ -460,8 +460,9 @@ test("real_interviews_lists_what_can_be_resumed_and_resume_carries_on", async ()
   assert.equal(made.status, 201, JSON.stringify(made.json));
   const id = made.json.id;
   assert.equal((await api("ann-token", `/v1/interviews/${id}/start`, { method: "POST", body: "{}" })).status, 200);
-  const first = await api("ann-token", `/v1/interviews/${id}/reply`, { method: "POST", body: JSON.stringify({ text: "One thing.", language: "en", confidential: false }) });
+  const first = await api("ann-token", `/v1/interviews/${id}/reply?wait=25`, { method: "POST", body: JSON.stringify({ text: "One thing.", language: "en", confidential: false }) });
   assert.equal(first.status, 200, JSON.stringify(first.json));
+  assert.equal(first.json.work.state, "done");
   await signIn("ann-token");
   await button("Interviews").click();
   await visible("Your interviews");
@@ -482,6 +483,44 @@ test("real_interviews_lists_what_can_be_resumed_and_resume_carries_on", async ()
   assert.equal((await api("ben-token", "/v1/interviews")).json.interviews.filter((r) => r.topic.toLowerCase() === "resume me").length, 0);
   await settle();
   await page.screenshot({ path: path.join(shotDir, "real-interview-resume.png") });
+});
+
+test("real_interview_reply_is_202_with_the_work_then_done_and_only_the_interviewee_reads_it", async () => {
+  const made = await api("ann-token", "/v1/interviews", { method: "POST", body: JSON.stringify({ topic: "Queued work", mode: "text", language: "en" }) });
+  const id = made.json.id;
+  assert.equal((await api("ann-token", `/v1/interviews/${id}/start`, { method: "POST", body: "{}" })).status, 200);
+  const r = await api("ann-token", `/v1/interviews/${id}/reply`, { method: "POST", body: JSON.stringify({ text: "Acme onboarding takes six weeks.", language: "en", confidential: false }) });
+  assert.equal(r.status, 202, JSON.stringify(r.json));
+  assert.ok(["queued", "running"].includes(r.json.work.state), JSON.stringify(r.json.work));
+  assert.equal(r.json.work.pending, 1);
+  assert.equal(r.json.interviewer, null);
+  assert.equal(r.json.transcript.at(-1).text, "Acme onboarding takes six weeks.");
+  // The server holds the read until the work is done.
+  const done = await api("ann-token", `/v1/interviews/${id}?wait=25`);
+  assert.equal(done.status, 200);
+  assert.equal(done.json.work.state, "done");
+  assert.equal(done.json.transcript.length, 3);
+  assert.equal(done.json.interviewer, "Tell me more.");
+  // Nobody else reads it, in the same company or not.
+  assert.equal((await api("ben-token", `/v1/interviews/${id}`)).status, 404);
+  assert.equal((await api("ben-token", `/v1/interviews/${id}/retry`, { method: "POST", body: "{}" })).status, 404);
+  // Finishing is queued the same way and 200 with `wait` once the work is done.
+  const fin = await api("ann-token", `/v1/interviews/${id}/complete?wait=25`, { method: "POST", body: "{}" });
+  assert.equal(fin.status, 200, JSON.stringify(fin.json));
+  assert.equal(fin.json.status, "completed");
+  assert.equal(fin.json.work.state, "done");
+  // The same interview in the app: a reply shows, then the answer.
+  await signIn("ann-token");
+  await button("Interviews").click();
+  await field(page, "Topic").fill("Queued in the app");
+  await button("Start interview").click();
+  await visible("Tell me more.");
+  await field(page, "Your reply").fill("Seen in the app.");
+  await page.keyboard.press("Enter");
+  await visible("Seen in the app.");
+  await visible("Saved");
+  await until(async () => (await page.getByText("Tell me more.").count()) >= 2, "the next question");
+  assert.equal((await page.locator('[aria-label="Working"]').count()), 0, "still working");
 });
 
 // --- Settings > Models (spec 0038) -------------------------------------------------------------

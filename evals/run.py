@@ -204,8 +204,46 @@ def step_ensure_ontology(ctx: Context, step: dict):
     ctx.client.post(f"/v1/branches/{branch}/merge", {})
 
 
+# An interview's replies and its completion are worked on the server's queue (spec 0062, ADR 0013):
+# the requests answer 202 at once and the harness looks at the interview until its work is done.
+INTERVIEW_LIMIT = 30 * 60.0  # seconds one interview may take, every reply and the completion together
+INTERVIEW_HOLD = 20          # seconds each look asks the server to hold the request (it holds at most 25)
+INTERVIEW_PAUSE = 1.0        # seconds to wait when a look came back at once with the work not done
+INTERVIEW_RETRIES = 2        # how often a failed piece of work is queued again before the step fails
+
+
+def await_interview_work(ctx: Context, who: str, iid: str, body: dict, deadline: float, what: str) -> dict:
+    """Looks at interview `iid` (`GET ?wait=`) until its work is `done`; returns the interview.
+
+    A `failed` state is queued again (`POST .../retry`) up to INTERVIEW_RETRIES times, each noted in
+    the run's notes; after that, and when the deadline passes, the step fails and says the state."""
+    retries = 0
+    while True:
+        work = body.get("work") or {}
+        state = work.get("state")
+        if state == "done":
+            return body
+        if state == "failed":
+            if retries >= INTERVIEW_RETRIES:
+                raise RuntimeError(f"interview {iid}: {what}: the work failed (state failed): {work.get('error')}")
+            retries += 1
+            ctx.client.notes.append(f"interview {iid}: {what}: the work failed ({work.get('error')}); queued again ({retries}/{INTERVIEW_RETRIES})")
+            body = ctx.client.request("POST", f"/v1/interviews/{iid}/retry", {}, who)[1]
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(
+                f"interview {iid}: {what}: not done within {INTERVIEW_LIMIT:g} s "
+                f"(state {state}, {work.get('pending')} pending)")
+        asked = time.monotonic()
+        body = ctx.client.get(f"/v1/interviews/{iid}?wait={max(0, min(INTERVIEW_HOLD, int(remaining)))}", who)
+        if (body.get("work") or {}).get("state") not in ("done", "failed") and time.monotonic() - asked < 0.5:
+            time.sleep(INTERVIEW_PAUSE)
+
+
 def step_interview(ctx: Context, step: dict):
     who = step.get("as", "primary")
+    deadline = time.monotonic() + INTERVIEW_LIMIT
     iv = ctx.client.post(
         "/v1/interviews",
         {"topic": ctx.sub(step["topic"]), "language": step.get("language", "en")},
@@ -213,10 +251,10 @@ def step_interview(ctx: Context, step: dict):
     )
     iid = iv["id"]
     ctx.client.post(f"/v1/interviews/{iid}/start", {"consent": True}, who)
-    for reply in step["replies"]:
+    for n, reply in enumerate(step["replies"], 1):
         if isinstance(reply, str):
             reply = {"text": reply}
-        ctx.client.post(
+        body = ctx.client.post(
             f"/v1/interviews/{iid}/reply",
             {
                 "text": ctx.sub(reply["text"]),
@@ -225,7 +263,12 @@ def step_interview(ctx: Context, step: dict):
             },
             who,
         )
-    ctx.client.post(f"/v1/interviews/{iid}/complete", {}, who)
+        # The next reply goes in once the interviewer has answered this one, as in a conversation.
+        await_interview_work(ctx, who, iid, body, deadline, f"reply {n}")
+    body = ctx.client.post(f"/v1/interviews/{iid}/complete", {}, who)
+    body = await_interview_work(ctx, who, iid, body, deadline, "completion and ingest")
+    if body.get("status") != "completed":
+        raise RuntimeError(f"interview {iid}: the work is done but the interview is {body.get('status')}")
 
 
 def step_thread(ctx: Context, step: dict):
@@ -1215,10 +1258,30 @@ class FakeState:
         self.conflicts: list[dict] = []
         self.resolved: set[str] = set()   # entities whose conflict was resolved
         self.losers: set[str] = set()     # claim ids that lost a resolution
-        self.interviews: dict[str, list[str]] = {}
+        self.interviews: dict[str, dict] = {}
         self.threads: dict[str, list[str]] = {}
         self.captures: dict[str, dict] = {}
         self.extractions = 0
+
+    def interview_body(self, iid: str, iv: dict, answered: bool) -> dict:
+        """The interview as the real server shows it. The work is queued until the second look at it,
+        then done (the extraction of a completed interview happens when the work is done). Injected
+        bugs: `interview_stuck` never finishes, `interview_fails` always fails."""
+        replies = len(iv["replies"])
+        if "interview_stuck" in self.bugs:
+            work = {"state": "running", "pending": replies, "error": None}
+        elif "interview_fails" in self.bugs:
+            work = {"state": "failed", "pending": replies, "error": "The interviewer could not get an answer."}
+        elif not answered:
+            work = {"state": "queued", "pending": replies + int(iv["complete"]), "error": None}
+        else:
+            if iv["complete"] and iv["status"] != "completed":
+                for text in iv["replies"]:
+                    self.extract(text)
+                iv["status"] = "completed"
+            work = {"state": "done", "pending": 0, "error": None}
+        return {"id": iid, "status": iv["status"], "replies": replies, "work": work,
+                "interviewer": "Tell me more." if work["state"] == "done" else None}
 
     def nid(self, prefix: str) -> str:
         self.n += 1
@@ -1521,6 +1584,11 @@ class FakeHandler(BaseHTTPRequestHandler):
                 hits = [n for n in st.nodes
                         if any(w in json.dumps(n["props"]).lower() for w in words)]
                 return self._send(200, {"nodes": hits})
+            m = re.fullmatch(r"/v1/interviews/([^/]+)", url.path)
+            if m and m.group(1) in st.interviews:
+                iv = st.interviews[m.group(1)]
+                iv["looks"] += 1
+                return self._send(200, st.interview_body(m.group(1), iv, answered=iv["looks"] >= 2))
             if url.path == "/v1/memory":
                 return self._send(200, {"memories": [{"id": f"m{i}", "text": t} for i, t in enumerate(st.memories)]})
             if url.path == "/v1/questions":
@@ -1546,18 +1614,23 @@ class FakeHandler(BaseHTTPRequestHandler):
                 return self._send(200, {"outcome": "merged"})
             if path == "/v1/interviews":
                 iid = st.nid("iv")
-                st.interviews[iid] = []
+                st.interviews[iid] = {"replies": [], "complete": False, "status": "active", "looks": 0, "failed": 0}
                 return self._send(201, {"id": iid, "status": "created"})
-            m = re.fullmatch(r"/v1/interviews/([^/]+)/(start|reply|complete)", path)
+            m = re.fullmatch(r"/v1/interviews/([^/]+)/(start|reply|complete|retry)", path)
             if m:
                 iid, action = m.groups()
+                iv = st.interviews[iid]
+                if action == "start":
+                    return self._send(200, {"interviewer": "Tell me more.", "done": False})
                 if action == "reply":
-                    st.interviews[iid].append(body["text"])
+                    iv["replies"].append(body["text"])
                 if action == "complete":
-                    for text in st.interviews[iid]:
-                        st.extract(text)
-                    return self._send(200, {"id": iid, "status": "completed"})
-                return self._send(200, {"interviewer": "Tell me more.", "done": False})
+                    iv["complete"] = True
+                if action == "retry":
+                    iv["failed"] = 0
+                # Like the real server: 202 with the work, which is done after a look or two.
+                iv["looks"] = 0
+                return self._send(202, st.interview_body(iid, iv, answered=False))
             if path == "/v1/threads":
                 tid = st.nid("th")
                 st.threads[tid] = []
