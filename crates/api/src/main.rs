@@ -29,8 +29,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use ko_api::{
-    ApiState, Backend, DevBootstrap, SignIn, assemble, dev_bootstrap, env_lookup, models_from_env,
-    reindex_all, serve_with, ui_dir_from_env,
+    ApiState, Backend, DevBootstrap, SignIn, assemble, dev_bootstrap_in_memory, env_lookup,
+    models_from_env, reindex_all, serve_with, ui_dir_from_env,
 };
 use ko_control::MemoryRegistry;
 use ko_store::MemoryStore;
@@ -71,7 +71,7 @@ async fn run() -> Result<(), String> {
     .map_err(|e| e.0)?;
     let runtime = assembled.runtime.clone();
 
-    let tokens = dev_bootstrap(
+    let tokens = dev_bootstrap_in_memory(
         &runtime,
         &DevBootstrap {
             tenant_slug: slug.clone(),

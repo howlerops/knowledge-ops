@@ -5,10 +5,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use ko_graph::ROLE_ADMIN;
+use ko_graph::{GraphError, ROLE_ADMIN};
 use ko_kernel::{Person, PersonId, Region};
 use ko_models::{AnthropicChat, ModelSet, OpenAiCompatChat};
-use ko_store::Ref;
+use ko_store::{Ref, StoreError};
 use ko_worker::{NewTenant, Runtime, RuntimeError};
 
 use crate::auth::{DevTokens, Identity};
@@ -153,6 +153,32 @@ pub async fn dev_bootstrap(
     cfg: &DevBootstrap,
     now: DateTime<Utc>,
 ) -> Result<DevTokens, ApiError> {
+    dev_bootstrap_with(runtime, cfg, now, false).await
+}
+
+/// [`dev_bootstrap`] for a host whose graphs live in this process's memory (`ko-server`).
+///
+/// With a shared registry (`KO_DATABASE_URL`) the tenant outlives the process, its graph does
+/// not: after a restart, or on a second server process, the registry names a tenant whose graph
+/// this process does not have. Here that graph is created again, empty, with the admin in it
+/// (the same person id every time, see [`admin_id`]), so a cookie session or a download ticket
+/// made by one process names the same admin on another. Nothing is copied between processes:
+/// each still holds its own graph (spec 0070). A host with persistent graphs must use
+/// [`dev_bootstrap`], where a missing graph is an error.
+pub async fn dev_bootstrap_in_memory(
+    runtime: &Runtime,
+    cfg: &DevBootstrap,
+    now: DateTime<Utc>,
+) -> Result<DevTokens, ApiError> {
+    dev_bootstrap_with(runtime, cfg, now, true).await
+}
+
+async fn dev_bootstrap_with(
+    runtime: &Runtime,
+    cfg: &DevBootstrap,
+    now: DateTime<Utc>,
+    rebuild_graph: bool,
+) -> Result<DevTokens, ApiError> {
     let (local, domain) = cfg
         .admin_email
         .rsplit_once('@')
@@ -166,7 +192,7 @@ pub async fn dev_bootstrap(
         .map_err(RuntimeError::from)?
     {
         None => {
-            let admin = new_admin(local, &cfg.admin_email);
+            let admin = new_admin(&cfg.tenant_slug, local, &cfg.admin_email);
             let admin_id = admin.id;
             let tenant = runtime
                 .provision(
@@ -192,7 +218,20 @@ pub async fn dev_bootstrap(
         Some(tenant) => {
             let rt = runtime.tenant(tenant.id).await?;
             let ctx = rt.system_ctx();
-            let view = rt.graph.view(&ctx, &Ref::main()).await?;
+            let view = match rt.graph.view(&ctx, &Ref::main()).await {
+                Ok(view) => view,
+                Err(GraphError::Store(StoreError::GraphNotFound)) if rebuild_graph => {
+                    tracing::warn!(
+                        tenant = %cfg.tenant_slug,
+                        "the tenant is registered but this process has no graph for it: \
+                         creating an empty one"
+                    );
+                    let admin = new_admin(&cfg.tenant_slug, local, &cfg.admin_email);
+                    rt.graph.bootstrap(&ctx, admin).await?;
+                    rt.graph.view(&ctx, &Ref::main()).await?
+                }
+                Err(e) => return Err(e.into()),
+            };
             let found = view
                 .records::<Person>()
                 .await?
@@ -207,7 +246,7 @@ pub async fn dev_bootstrap(
             let person = match found {
                 Some(id) => id,
                 None => {
-                    let admin = new_admin(local, &cfg.admin_email);
+                    let admin = new_admin(&cfg.tenant_slug, local, &cfg.admin_email);
                     let id = admin.id;
                     rt.graph.add_person(&ctx, admin, &[ROLE_ADMIN], &[]).await?;
                     id
@@ -243,9 +282,20 @@ fn display_name_of(local: &str) -> String {
     }
 }
 
-fn new_admin(local: &str, email: &str) -> Person {
+/// The id of a tenant's dev admin: fixed by the tenant slug and the email, so the processes of
+/// one deployment that each create the admin in their own graph agree on who they are.
+fn admin_id(slug: &str, email: &str) -> PersonId {
+    const NAMESPACE: uuid::Uuid = uuid::Uuid::from_bytes([
+        0x6b, 0x6f, 0x2d, 0x64, 0x65, 0x76, 0x2d, 0x61, 0x64, 0x6d, 0x69, 0x6e, 0x2d, 0x30, 0x37,
+        0x30,
+    ]);
+    let name = format!("{slug}\0{}", email.to_ascii_lowercase());
+    PersonId::from_uuid(uuid::Uuid::new_v5(&NAMESPACE, name.as_bytes()))
+}
+
+fn new_admin(slug: &str, local: &str, email: &str) -> Person {
     Person {
-        id: PersonId::new(),
+        id: admin_id(slug, email),
         display_name: display_name_of(local),
         email: Some(email.to_owned()),
         manager: None,

@@ -15,7 +15,7 @@
 //! - IPv4 addresses embedded in IPv6 (mapped, NAT64, 6to4, compatible) are judged as the IPv4
 //!   address.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -226,12 +226,26 @@ pub async fn check_resolved_with(
     self_hosted: bool,
     policy: HostPolicy,
 ) -> Result<(), BaseUrlError> {
+    resolve_checked_with(resolver, raw, self_hosted, policy)
+        .await
+        .map(|_| ())
+}
+
+/// [`check_resolved_with`], returning the addresses that passed (with the URL's port) so the
+/// caller can connect to exactly those and look nothing up again. Empty for an address literal:
+/// there is no name to resolve, and the literal itself was checked.
+pub async fn resolve_checked_with(
+    resolver: &dyn Resolver,
+    raw: &str,
+    self_hosted: bool,
+    policy: HostPolicy,
+) -> Result<Vec<SocketAddr>, BaseUrlError> {
     check_base_url(raw, self_hosted, policy)?;
     let private_ok = self_hosted && policy.allow_private;
     let (url, host) = parse(raw)?;
     let https = url.scheme() == "https";
     let Host::Domain(name) = host else {
-        return Ok(()); // an address literal was fully checked above
+        return Ok(Vec::new()); // an address literal was fully checked above
     };
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs = resolver
@@ -241,13 +255,19 @@ pub async fn check_resolved_with(
     if addrs.is_empty() {
         return Err(BaseUrlError::Unresolvable);
     }
-    for a in addrs {
-        check_ip(a, https, private_ok)?;
+    for a in &addrs {
+        check_ip(*a, https, private_ok)?;
     }
-    Ok(())
+    Ok(addrs
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect())
 }
 
-/// Checks the endpoint's resolved address before every call of the wrapped model.
+/// Checks the endpoint's resolved address before every call of the wrapped model and makes the
+/// call connect to the addresses that passed (`ChatModel::chat_pinned`): the name is looked up
+/// once per call, here, and the HTTP client does no lookup of its own and follows no redirect.
+/// The wrapped model must be able to pin (`OpenAiCompatChat`); one that cannot refuses.
 pub struct GuardedChat {
     inner: Arc<dyn ChatModel>,
     base_url: String,
@@ -286,7 +306,7 @@ impl ChatModel for GuardedChat {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
-        check_resolved_with(
+        let addrs = resolve_checked_with(
             &*self.resolver,
             &self.base_url,
             self.self_hosted,
@@ -294,7 +314,7 @@ impl ChatModel for GuardedChat {
         )
         .await
         .map_err(|e| ModelError::NotPermitted(e.to_string()))?;
-        self.inner.chat(request).await
+        self.inner.chat_pinned(request, &addrs).await
     }
 }
 
@@ -531,5 +551,174 @@ mod tests {
             Err(BaseUrlError::Blocked)
         );
         assert_eq!(check_resolved("http://127.0.0.1:9", true, ON).await, Ok(()));
+    }
+
+    // --- spec 0071: the checked address is the dialled address -------------------------------
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const CHAT_OK: &str = r#"{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1},"model":"m"}"#;
+
+    /// Serves `reply` (a full HTTP response) to every connection on `addr` and counts them.
+    fn serve(addr: &str, reply: String) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind(addr).unwrap();
+        let local = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (local, hits)
+    }
+
+    fn ok_reply() -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{CHAT_OK}",
+            CHAT_OK.len()
+        )
+    }
+
+    fn redirect_to(url: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nlocation: {url}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        )
+    }
+
+    /// Counts lookups and answers from a script (the last answer repeats).
+    struct Counting {
+        answers: std::sync::Mutex<Vec<Vec<IpAddr>>>,
+        calls: AtomicUsize,
+    }
+
+    impl Counting {
+        fn new(answers: Vec<Vec<IpAddr>>) -> Arc<Self> {
+            Arc::new(Self {
+                answers: std::sync::Mutex::new(answers),
+                calls: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl Resolver for Counting {
+        async fn resolve(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut all = self.answers.lock().unwrap();
+            Ok(if all.len() > 1 {
+                all.remove(0)
+            } else {
+                all[0].clone()
+            })
+        }
+    }
+
+    fn guarded(base: &str, resolver: Arc<Counting>) -> GuardedChat {
+        use ko_models::OpenAiCompatChat;
+        GuardedChat::new(
+            Arc::new(OpenAiCompatChat::new(base, None, "m").self_hosted(true)),
+            base.to_owned(),
+            true,
+            ON,
+        )
+        .with_resolver(resolver)
+    }
+
+    fn ask() -> ChatRequest {
+        ChatRequest::new(ko_models::Purpose::Summary, "hello")
+    }
+
+    #[tokio::test]
+    async fn the_address_dialled_is_the_address_that_was_checked() {
+        let (a, hits_a) = serve("127.0.0.1:0", ok_reply());
+        // The second answer of the script is another loopback address with the same port.
+        let (_, hits_b) = serve(&format!("127.0.0.2:{}", a.port()), ok_reply());
+        let resolver = Counting::new(vec![vec![ip("127.0.0.1")], vec![ip("127.0.0.2")]]);
+        // The name does not exist in any DNS: only the checked address can be reached.
+        let chat = guarded(
+            &format!("http://rebinding-model.invalid:{}", a.port()),
+            resolver.clone(),
+        );
+        let reply = chat.chat(ask()).await.unwrap();
+        assert_eq!(reply.text, "hi");
+        assert_eq!(hits_a.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_b.load(Ordering::SeqCst), 0);
+        // One lookup per call, and no second one by the client.
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_answer_that_is_not_allowed_is_refused_and_nothing_is_dialled() {
+        let (a, hits_a) = serve("127.0.0.1:0", ok_reply());
+        let resolver = Counting::new(vec![vec![ip("127.0.0.1")], vec![ip("169.254.169.254")]]);
+        let chat = guarded(&format!("http://m.invalid:{}", a.port()), resolver);
+        chat.chat(ask()).await.unwrap();
+        let err = chat.chat(ask()).await.unwrap_err();
+        assert!(matches!(err, ModelError::NotPermitted(_)), "{err}");
+        assert_eq!(hits_a.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_private_address_is_refused() {
+        let (target, hits_target) = serve("127.0.0.2:0", ok_reply());
+        let location = format!("http://127.0.0.2:{}/v1/chat/completions", target.port());
+        // A name that resolves to a checked address, and an address literal.
+        for base_host in ["redirecting-model.invalid", "127.0.0.1"] {
+            let (a, hits_a) = serve("127.0.0.1:0", redirect_to(&location));
+            let resolver = Counting::new(vec![vec![ip("127.0.0.1")]]);
+            let chat = guarded(&format!("http://{base_host}:{}", a.port()), resolver);
+            let err = chat.chat(ask()).await.unwrap_err();
+            assert!(matches!(err, ModelError::NotPermitted(_)), "{err}");
+            assert_eq!(hits_a.load(Ordering::SeqCst), 1, "{base_host}");
+        }
+        assert_eq!(hits_target.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_address_literal_endpoint_is_dialled_without_any_lookup() {
+        let (a, hits) = serve("127.0.0.1:0", ok_reply());
+        let resolver = Counting::new(vec![vec![ip("8.8.8.8")]]);
+        let chat = guarded(&format!("http://127.0.0.1:{}", a.port()), resolver.clone());
+        chat.chat(ask()).await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_cannot_pin_is_refused_not_called_unpinned() {
+        struct Plain(AtomicUsize);
+        #[async_trait]
+        impl ChatModel for Plain {
+            fn info(&self) -> ProviderInfo {
+                ProviderInfo {
+                    name: "plain".into(),
+                    model: "m".into(),
+                    self_hosted: false,
+                    covered_by_agreement: false,
+                }
+            }
+            async fn chat(&self, _r: ChatRequest) -> Result<ChatResponse, ModelError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(ModelError::Scripted("called".into()))
+            }
+        }
+        let inner = Arc::new(Plain(AtomicUsize::new(0)));
+        let chat = GuardedChat::new(
+            inner.clone(),
+            "https://models.example.com".into(),
+            false,
+            OFF,
+        )
+        .with_resolver(Counting::new(vec![vec![ip("8.8.8.8")]]));
+        let err = chat.chat(ask()).await.unwrap_err();
+        assert!(matches!(err, ModelError::NotPermitted(_)), "{err}");
+        assert_eq!(inner.0.load(Ordering::SeqCst), 0);
     }
 }

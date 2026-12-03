@@ -8,15 +8,21 @@
 //! ids of the entities that answer was about, read back as the follow-up guard's `focus` and
 //! `last_subjects`, spec 0065), it carries the
 //! `internal` label so no human can read it, it is written by the system, and it has no
-//! top-level string prop so it is never embedded. Nodes untouched for `KEEP_DAYS` are deleted
+//! top-level string prop so it is never embedded. Each turn also records `asker` (the person
+//! who asked it, spec 0069) so erasing that person can blank their turns. Nodes untouched for `KEEP_DAYS` are deleted
 //! on the next write, so nothing lingers (an answer later made from an erased source ages out).
 
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Duration, Utc};
 use ko_answer::{PriorTurn, public_principal};
-use ko_kernel::{BranchName, Cause, Label, LabelSet, Node, NodeId, TenantCtx, TenantId, TypeName};
-use ko_store::Ref;
+use ko_graph::{ERASED_STATEMENT, ErasureMark, GraphError};
+use ko_kernel::{
+    BranchName, Cause, CommitId, Label, LabelSet, Node, NodeId, PersonId, TenantCtx, TenantId,
+    TypeName,
+};
+use ko_policy::{Action, PolicyError, Resource};
+use ko_store::{Ref, StoreError};
 use ko_worker::TenantRuntime;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -46,6 +52,8 @@ fn node_id(key: &Key) -> NodeId {
 struct Kept {
     turn: PriorTurn,
     focus: Vec<NodeId>,
+    /// Who asked it. `None` for a turn kept before spec 0069: it cannot be attributed.
+    asker: Option<PersonId>,
 }
 
 fn turns_of(node: &Node) -> Vec<Kept> {
@@ -61,7 +69,10 @@ fn turns_of(node: &Node) -> Vec<Kept> {
                 .get("focus")
                 .and_then(|f| serde_json::from_value(f.clone()).ok())
                 .unwrap_or_default();
-            Some(Kept { turn, focus })
+            let asker = v
+                .get("asker")
+                .and_then(|a| serde_json::from_value(a.clone()).ok());
+            Some(Kept { turn, focus, asker })
         })
         .collect()
 }
@@ -151,10 +162,15 @@ pub(crate) async fn remember(
     key: &Key,
     turn: PriorTurn,
     mut focus: Vec<NodeId>,
+    asker: PersonId,
     now: DateTime<Utc>,
 ) {
     focus.truncate(MAX_FOCUS);
-    let kept = Kept { turn, focus };
+    let kept = Kept {
+        turn,
+        focus,
+        asker: Some(asker),
+    };
     for _ in 0..ATTEMPTS {
         match try_remember(tenant, key, &kept, now).await {
             Ok(()) => return,
@@ -183,6 +199,7 @@ async fn try_remember(
     turns.push(Kept {
         turn: turn.turn.clone(),
         focus: turn.focus.clone(),
+        asker: turn.asker,
     });
     if turns.len() > HISTORY_TURNS {
         let extra = turns.len() - HISTORY_TURNS;
@@ -202,7 +219,12 @@ async fn try_remember(
             turns
                 .iter()
                 .map(|t| {
-                    json!({ "question": t.turn.question, "answer": t.turn.answer, "focus": t.focus })
+                    json!({
+                        "question": t.turn.question,
+                        "answer": t.turn.answer,
+                        "focus": t.focus,
+                        "asker": t.asker,
+                    })
                 })
                 .collect(),
         ),
@@ -252,4 +274,134 @@ async fn try_remember(
             ko_graph::GraphError::Store(ko_store::StoreError::HeadMoved { .. })
         )
     })
+}
+
+/// Keeps one public exchange in the thread `(tenant, channel, thread_ts)`, as the surface does
+/// after a channel answer. Public so tools and tests can write a conversation the way the
+/// surface does; failures are swallowed like the surface's.
+pub async fn keep_exchange(
+    tenant: &TenantRuntime,
+    channel: &str,
+    thread_ts: &str,
+    asker: PersonId,
+    exchange: PriorTurn,
+    focus: Vec<NodeId>,
+    now: DateTime<Utc>,
+) {
+    let key = (tenant.tenant.id, channel.to_owned(), thread_ts.to_owned());
+    remember(tenant, &key, exchange, focus, asker, now).await;
+}
+
+/// Why [`erase_person`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum SlackEraseError {
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+    #[error("a stored conversation turn is malformed")]
+    Malformed,
+}
+
+/// What [`erase_person`] blanked. Counts and ids only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlackErasure {
+    /// Turns blanked (question and answer become `[erased]`).
+    pub turns: usize,
+    /// The commit that carries the erasure mark (`None` when nothing was blanked).
+    pub commit: Option<CommitId>,
+}
+
+fn is_blank(v: &Value) -> bool {
+    v.get("question").and_then(Value::as_str) == Some(ERASED_STATEMENT)
+        && v.get("answer").and_then(Value::as_str) == Some(ERASED_STATEMENT)
+}
+
+/// Blanks every `SlackConversation` turn whose asker is `person`: the question and the answer
+/// become `[erased]`; ids, times, channel, thread and focus stay. One commit with an
+/// `ErasureMark`, so the purge rewrites every older stored version of each conversation node
+/// (those versions take the props of the blanked one, so another person's earlier turns in the
+/// same thread also appear in them, as the thread has them now). Needs `Action::Erase`
+/// (admins) or the system. Idempotent. Other tenants are never read: the runtime is the
+/// tenant's. A turn kept before spec 0069 has no asker and cannot be attributed; those age out
+/// with the conversation after 14 days.
+pub async fn erase_person(
+    tenant: &TenantRuntime,
+    ctx: &TenantCtx,
+    person: PersonId,
+    now: DateTime<Utc>,
+) -> Result<SlackErasure, SlackEraseError> {
+    let graph = &tenant.graph;
+    let caller = graph.view(ctx, &Ref::main()).await?;
+    graph.authorizer().authorize(
+        caller.principal(),
+        Action::Erase,
+        &Resource::of_type(TYPE),
+        (),
+    )?;
+    let sys = sys(tenant);
+    for _ in 0..ATTEMPTS {
+        let view = graph.view(&sys, &Ref::main()).await?;
+        let mut changed: Vec<Node> = Vec::new();
+        let mut turns = 0;
+        for node in view.nodes_of_type(&TypeName::new(TYPE)).await? {
+            let Some(Value::Array(items)) = node.props.get("turns") else {
+                continue;
+            };
+            let mut items = items.clone();
+            let mut hit = 0;
+            for item in &mut items {
+                let mine = item
+                    .get("asker")
+                    .and_then(|a| serde_json::from_value::<PersonId>(a.clone()).ok())
+                    == Some(person);
+                if mine && !is_blank(item) {
+                    let Some(map) = item.as_object_mut() else {
+                        return Err(SlackEraseError::Malformed);
+                    };
+                    map.insert("question".to_owned(), json!(ERASED_STATEMENT));
+                    map.insert("answer".to_owned(), json!(ERASED_STATEMENT));
+                    hit += 1;
+                }
+            }
+            if hit > 0 {
+                let mut n = (*node).clone();
+                n.props.insert("turns".to_owned(), Value::Array(items));
+                turns += hit;
+                changed.push(n);
+            }
+        }
+        if changed.is_empty() {
+            return Ok(SlackErasure::default());
+        }
+        let mut tx = graph
+            .tx_at(&sys, &BranchName::main(), view.commit())
+            .await?;
+        let ids: Vec<NodeId> = changed.iter().map(|n| n.id).collect();
+        for n in changed {
+            tx.put_node(n)?;
+        }
+        tx.put_node(ErasureMark::text(person, ids, now.timestamp_millis()).to_node()?)?;
+        match tx
+            .commit_at(
+                Cause::Human,
+                "erase person's slack conversation text",
+                Vec::new(),
+                now,
+            )
+            .await
+        {
+            Ok(commit) => {
+                return Ok(SlackErasure {
+                    turns,
+                    commit: Some(commit.id),
+                });
+            }
+            Err(GraphError::Store(StoreError::HeadMoved { .. })) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(StoreError::Backend("commit retries exhausted".into()).into())
 }

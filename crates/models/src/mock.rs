@@ -104,6 +104,15 @@ fn reply(text: String, json: Option<Value>) -> ChatResponse {
 
 #[async_trait]
 impl ChatModel for MockChat {
+    /// Offline: nothing is dialled, so there is nothing to pin.
+    async fn chat_pinned(
+        &self,
+        request: ChatRequest,
+        _addrs: &[std::net::SocketAddr],
+    ) -> Result<ChatResponse, ModelError> {
+        self.chat(request).await
+    }
+
     fn info(&self) -> ProviderInfo {
         ProviderInfo {
             name: "mock".into(),

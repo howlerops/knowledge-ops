@@ -453,6 +453,7 @@ impl World {
                         Arc::new(ko_api::ApiSlackDirectory::new(rt.clone())),
                     )
                 }),
+                ..ApiExtras::default()
             },
         );
         Self {

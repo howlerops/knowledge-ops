@@ -4,6 +4,7 @@
 //! - [`PgRegistry`]: `ko_control::TenantRegistry` including model settings.
 //! - [`PgMeter`]: `ko_control::Meter`, an append-only `usage_events` table.
 //! - [`PgSessions`]: `ko_auth::SessionStore`; only a SHA-256 of the session id is stored.
+//! - [`PgTickets`]: one-time download tickets shared by every server process (spec 0070).
 //! - [`PgQueue`]: the durable job queue (ADR 0011) behind the local [`JsonJobQueue`] trait.
 //!
 //! Queries are runtime-checked (no `query!` macros), so building needs no database.
@@ -14,6 +15,7 @@ mod migrate;
 mod queue;
 mod registry;
 mod sessions;
+mod tickets;
 
 pub use error::PgError;
 pub use meter::PgMeter;
@@ -22,3 +24,4 @@ pub use queue::{DEFAULT_LEASE, JsonJobQueue, MAX_ATTEMPTS, PgQueue, QueuedValue}
 pub use registry::PgRegistry;
 pub use sessions::PgSessions;
 pub use sqlx::PgPool;
+pub use tickets::{MAX_TICKETS, PgTickets, TICKET_TTL};

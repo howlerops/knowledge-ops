@@ -35,7 +35,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ko_auth::{Secret, SessionStore};
 use ko_control::{HostPolicy, MemoryMeter, MemorySecrets, Meter, SecretStore, TenantRegistry};
-use ko_control_pg::{JsonJobQueue, PgMeter, PgQueue, PgRegistry, PgSessions};
+use ko_control_pg::{JsonJobQueue, PgMeter, PgQueue, PgRegistry, PgSessions, PgTickets};
 use ko_index::MemoryIndex;
 use ko_kernel::TenantId;
 use ko_models::{
@@ -52,6 +52,7 @@ use ko_worker::{
 };
 
 use crate::ApiExtras;
+use crate::download::{MemoryTickets, PgTicketStore, TicketStore};
 use crate::quota::Quotas;
 
 /// A configuration problem, as a message that names a variable and never a value.
@@ -221,6 +222,16 @@ impl JobQueue for PgJobQueue {
             0
         })
     }
+
+    async fn unfinished(&self) -> Vec<QueuedJob> {
+        match self.inner.unfinished().await {
+            Ok(rows) => rows.iter().filter_map(to_job).collect(),
+            Err(e) => {
+                tracing::error!(error = %e, "job queue unfinished list failed");
+                Vec::new()
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- speech, embeddings, slack
@@ -353,12 +364,14 @@ pub fn slack_config_from(
 
 // ---------------------------------------------------------------- assembling
 
-/// The registry, meter, job queue and cookie sessions, from Postgres or from memory.
+/// The registry, meter, job queue, cookie sessions and download tickets, from Postgres or from
+/// memory.
 type ControlPlane = (
     Arc<dyn TenantRegistry>,
     Arc<dyn Meter>,
     Arc<dyn JobQueue>,
     Option<Arc<dyn SessionStore>>,
+    Arc<dyn TicketStore>,
 );
 
 /// What the host binary brings: where graphs and tenants live by default.
@@ -401,7 +414,7 @@ pub async fn assemble(
     let chat_retry = chat_retry_from(get)?;
     let purge_days = erasure_purge_days_from(get)?;
 
-    let (registry, meter, queue, sessions): ControlPlane = match get_("KO_DATABASE_URL") {
+    let (registry, meter, queue, sessions, tickets): ControlPlane = match get_("KO_DATABASE_URL") {
         Some(url) => {
             let pool = ko_control_pg::connect(&url)
                 .await
@@ -409,12 +422,15 @@ pub async fn assemble(
             ko_control_pg::migrate(&pool)
                 .await
                 .map_err(|e| err(format!("database migrations failed: {e}")))?;
-            tracing::info!("control plane on Postgres: registry, meter, sessions and job queue");
+            tracing::info!(
+                "control plane on Postgres: registry, meter, sessions, download tickets and job queue"
+            );
             (
                 Arc::new(PgRegistry::new(pool.clone())),
                 Arc::new(PgMeter::new(pool.clone())),
                 Arc::new(PgJobQueue::new(Arc::new(PgQueue::new(pool.clone())))),
-                Some(Arc::new(PgSessions::new(pool))),
+                Some(Arc::new(PgSessions::new(pool.clone()))),
+                Arc::new(PgTicketStore::new(PgTickets::new(pool))),
             )
         }
         None => (
@@ -422,6 +438,7 @@ pub async fn assemble(
             Arc::new(MemoryMeter::new()),
             Arc::new(MemoryQueue::new()),
             None,
+            Arc::new(MemoryTickets::new()),
         ),
     };
 
@@ -471,7 +488,11 @@ pub async fn assemble(
         runtime,
         secrets,
         sessions,
-        extras: ApiExtras { quotas, slack },
+        extras: ApiExtras {
+            quotas,
+            slack,
+            tickets,
+        },
         indexed,
     })
 }
@@ -567,6 +588,36 @@ mod tests {
         async fn pending(&self) -> Result<usize, PgError> {
             Ok(self.jobs.lock().unwrap().len())
         }
+        async fn unfinished(&self) -> Result<Vec<QueuedValue>, PgError> {
+            if *self.fail.lock().unwrap() {
+                return Err(PgError::Corrupt("unreachable".to_owned()));
+            }
+            Ok(self.jobs.lock().unwrap().clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_queue_adapter_lists_unfinished_jobs_and_skips_unreadable_ones() {
+        let fake = Arc::new(Fake::default());
+        let queue = PgJobQueue::new(fake.clone());
+        let tenant = TenantId::new();
+        assert!(queue.unfinished().await.is_empty());
+        let id = queue.enqueue(Job::PurgeErased { tenant }).await.unwrap();
+        fake.jobs.lock().unwrap().push(QueuedValue {
+            id: 99,
+            tenant,
+            job: serde_json::json!({ "NoSuchJob": {} }),
+            attempts: 0,
+        });
+        let listed = queue.unfinished().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id, &listed[0].job),
+            (id, &Job::PurgeErased { tenant })
+        );
+        // A backend that cannot answer looks like an empty list (and is logged).
+        *fake.fail.lock().unwrap() = true;
+        assert!(queue.unfinished().await.is_empty());
     }
 
     #[tokio::test]

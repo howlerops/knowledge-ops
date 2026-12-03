@@ -719,17 +719,18 @@ pub struct ContentParams {
 /// that cannot send the caller's bearer token on a navigation. The caller must be able to read
 /// the file now (a hidden file is the same 404 as a missing one); the ticket names nothing
 /// the caller could not already fetch, and is read again as them when it is used.
-pub async fn download_link(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn download_link(
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
     let id = parse_item(&id)?;
     let ctx = auth.ctx();
     auth.rt.files()?.get(&ctx, id).await?;
-    let ticket = crate::download::Tickets::global()
-        .issue(
-            auth.identity.tenant,
-            auth.identity.person,
-            id,
-            std::time::Instant::now(),
-        )
+    let ticket = extras
+        .tickets
+        .issue(auth.identity.tenant, auth.identity.person, id)
+        .await
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -745,10 +746,17 @@ pub async fn download_link(auth: Authed, Path(id): Path<String>) -> ApiResult<Js
 
 /// The caller of a download made with a ticket: the person who asked for it, with their own
 /// view of the tenant, like any bearer request.
-async fn authed_by_ticket(state: &ApiState, ticket: &str, item: ItemId) -> ApiResult<Authed> {
+async fn authed_by_ticket(
+    state: &ApiState,
+    extras: &ApiExtras,
+    ticket: &str,
+    item: ItemId,
+) -> ApiResult<Authed> {
     use ko_kernel::Actor;
-    let (tenant, person) = crate::download::Tickets::global()
-        .redeem(ticket, item, std::time::Instant::now())
+    let (tenant, person) = extras
+        .tickets
+        .take(ticket, item)
+        .await
         .ok_or_else(ApiError::unauthorized)?;
     let rt = state.runtime.tenant(tenant).await?;
     let ctx = rt.ctx(Actor::Person(person));
@@ -767,6 +775,7 @@ async fn authed_by_ticket(state: &ApiState, ticket: &str, item: ItemId) -> ApiRe
 /// three read the file as the person they stand for, and the response is the same.
 pub async fn content(
     State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
     headers: HeaderMap,
     auth: Result<Authed, ApiError>,
     ApiQuery(params): ApiQuery<ContentParams>,
@@ -778,7 +787,7 @@ pub async fn content(
     let auth = match (auth, params.ticket) {
         (Ok(auth), _) => auth,
         (Err(_), Some(ticket)) if !headers.contains_key(header::AUTHORIZATION) => {
-            authed_by_ticket(&state, &ticket, id).await?
+            authed_by_ticket(&state, &extras, &ticket, id).await?
         }
         (Err(e), _) => return Err(e),
     };

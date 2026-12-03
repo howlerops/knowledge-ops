@@ -158,3 +158,11 @@ implements it.
   `Unsupported` is not retried and is logged at warn once per tick (tenant id, no text).
 - `Runtime::with_erasure_purge_days` (1..=365, default 30); `TenantRuntime::erasure_entries` and
   `purge_info` feed the API (`pending`, `done`, `overdue`; `reason` when the store cannot purge).
+
+## Credential scope per source (spec 0071)
+
+- `ModelSource::limit_scope(&Tenant)` (default: empty, the platform's shared credential) names whose
+  rate limit the tenant's model set uses; `Runtime::tenant` passes it to `ResilientChat::with_limit_scope`.
+  `TenantModels` returns `tenant:<id>` for a tenant with its own provider settings, otherwise its
+  default source's scope. A source that hands a tenant its own key must override it; never a key or
+  anything derived from one. Test: `tests/model_scope.rs`.

@@ -75,6 +75,9 @@ pub struct ErasureMark {
     /// Nodes this commit rewrote to a blank form (a file's item and document). The purge gives
     /// every older stored version of each the props the commit gave it.
     pub blanked: Vec<NodeId>,
+    /// Makes the id of a text erasure ([`ErasureMark::text`]) unique per erasure (milliseconds).
+    /// Not stored: a mark read back has `None`.
+    pub salt: Option<i64>,
 }
 
 impl ErasureMark {
@@ -84,6 +87,7 @@ impl ErasureMark {
             origin,
             sources: vec![source],
             blanked: Vec::new(),
+            salt: None,
         }
     }
 
@@ -93,6 +97,20 @@ impl ErasureMark {
             origin: ErasureOrigin::File(item),
             sources: Vec::new(),
             blanked,
+            salt: None,
+        }
+    }
+
+    /// The mark of a commit that blanks text a person wrote themselves (Slack conversation
+    /// turns, chat turns, thread summaries, memories; spec 0069). No source is involved: the
+    /// purge gives every older stored version of each blanked node the props this commit
+    /// gave it. `at_ms` keeps the id of each such erasure distinct.
+    pub fn text(person: PersonId, blanked: Vec<NodeId>, at_ms: i64) -> Self {
+        Self {
+            origin: ErasureOrigin::Person(person),
+            sources: Vec::new(),
+            blanked,
+            salt: Some(at_ms),
         }
     }
 
@@ -101,7 +119,13 @@ impl ErasureMark {
         let name = match (self.sources.first(), &self.origin) {
             (Some(s), _) => format!("source/{s}"),
             (None, ErasureOrigin::File(n)) => format!("file/{n}"),
-            (None, o) => format!("{}/{:?}", o.kind(), self.blanked),
+            (None, o) => format!(
+                "{}/{:?}/{:?}/{:?}",
+                o.kind(),
+                o.subject(),
+                self.blanked,
+                self.salt
+            ),
         };
         NodeId::from_uuid(Uuid::new_v5(&MARK_NAMESPACE, name.as_bytes()))
     }
@@ -163,6 +187,7 @@ impl ErasureMark {
             origin,
             sources: parsed(&node.props, "sources"),
             blanked: parsed(&node.props, "blanked"),
+            salt: None,
         })
     }
 }

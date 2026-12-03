@@ -150,6 +150,25 @@ pub struct ProviderInfo {
 pub trait ChatModel: Send + Sync {
     fn info(&self) -> ProviderInfo;
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError>;
+
+    /// Like `chat`, for an endpoint a tenant chose (spec 0071): the connection goes to one of
+    /// `addrs`, which the caller has already checked, and the provider does no lookup of its own
+    /// and follows no redirect. An empty `addrs` means the endpoint is an address literal (nothing
+    /// to look up); redirects are still not followed. TLS still verifies the host name in the URL.
+    ///
+    /// The default refuses: a provider that cannot pin must not be put behind a check that
+    /// promises it. `OpenAiCompatChat`, `MockChat` and replaying `RecordedChat` (offline: nothing to dial)
+    /// implement it.
+    async fn chat_pinned(
+        &self,
+        request: ChatRequest,
+        addrs: &[std::net::SocketAddr],
+    ) -> Result<ChatResponse, ModelError> {
+        let _ = (request, addrs);
+        Err(ModelError::NotPermitted(
+            "this provider cannot be pinned to a checked address".into(),
+        ))
+    }
 }
 
 #[async_trait]

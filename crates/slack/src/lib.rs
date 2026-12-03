@@ -20,4 +20,5 @@ mod verify;
 pub use action::SlackPost;
 pub use api::SlackError;
 pub use config::{SlackConfig, SlackDirectory};
+pub use conversation::{SlackEraseError, SlackErasure, erase_person, keep_exchange};
 pub use surface::{SlackSurface, router};

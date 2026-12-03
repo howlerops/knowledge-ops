@@ -869,6 +869,7 @@ impl Inner {
                         answer,
                     },
                     focus,
+                    who.person,
                     now,
                 )
                 .await;

@@ -50,6 +50,11 @@ pub trait JsonJobQueue: Send + Sync {
     async fn dead(&self) -> Result<Vec<(QueuedValue, String)>, PgError>;
     /// Jobs waiting to be leased (a job under a live lease is not counted).
     async fn pending(&self) -> Result<usize, PgError>;
+    /// Jobs waiting or leased, live lease or not (not dead), oldest first. The default lists
+    /// none, for a queue that cannot; `PgQueue` lists them (spec 0070).
+    async fn unfinished(&self) -> Result<Vec<QueuedValue>, PgError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Postgres-backed queue. Cheap to clone (it shares the pool).
@@ -212,5 +217,15 @@ impl JsonJobQueue for PgQueue {
         .fetch_one(&self.pool)
         .await?;
         Ok(usize::try_from(row.try_get::<i64, _>("n")?).unwrap_or(0))
+    }
+
+    async fn unfinished(&self) -> Result<Vec<QueuedValue>, PgError> {
+        let rows = sqlx::query(
+            "SELECT id, tenant_id, payload, attempts FROM jobs
+             WHERE state IN ('queued', 'leased') ORDER BY position",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_job).collect()
     }
 }

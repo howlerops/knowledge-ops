@@ -33,6 +33,17 @@ pub trait ModelSource: Send + Sync {
     fn tenant_models(&self) -> Option<&crate::TenantModels> {
         None
     }
+
+    /// Whose provider credential the set `models_for` returns for this tenant uses, as the
+    /// opaque name of the rate limit that credential owns (`ResilientChat::with_limit_scope`).
+    /// Empty (the default) is the platform's shared credential: every such tenant takes turns on
+    /// one limiter. A source that gives a tenant a credential of its own (its key, not the
+    /// platform's) must return a scope no other tenant has, for example `tenant:<id>`. Never a
+    /// key or anything derived from one. Existing implementors keep the default.
+    async fn limit_scope(&self, tenant: &Tenant) -> Result<String, RuntimeError> {
+        let _ = tenant;
+        Ok(String::new())
+    }
 }
 
 /// The same model set for every tenant (dev, tests).
@@ -370,13 +381,7 @@ impl Runtime {
         models.validate(tenant.regulated)?;
         // A tenant's own provider settings mean its own credential, so its own rate limit; every
         // other tenant calls with the platform's credential and shares one limiter.
-        let limit_scope = if self.models.tenant_models().is_some()
-            && self.registry.model_settings(tenant.id).await?.is_some()
-        {
-            format!("tenant:{}", tenant.id)
-        } else {
-            String::new()
-        };
+        let limit_scope = self.models.limit_scope(&tenant).await?;
         let connectors = self.connectors.connectors_for(&tenant).await?;
         let settings = SkillSettings {
             allowed_actions: self.allowed_actions.clone(),

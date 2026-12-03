@@ -13,6 +13,7 @@ workspace = true
 ko-kernel = { workspace = true }
 ko-store = { workspace = true }
 ko-graph = { workspace = true }
+ko-policy = { workspace = true }
 ko-control = { workspace = true }
 ko-answer = { workspace = true }
 ko-chat = { workspace = true }

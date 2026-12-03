@@ -19,8 +19,9 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
+sha2 = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 ko-models = { workspace = true }
-uuid = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

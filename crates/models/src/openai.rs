@@ -3,6 +3,11 @@ use crate::{ChatModel, ChatRequest, ChatResponse, ModelError, ProviderInfo, Usag
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::fmt;
+use std::net::SocketAddr;
+use std::sync::Mutex;
+
+/// Pinned clients kept per provider: one per distinct checked address set (usually one).
+const MAX_PINNED_CLIENTS: usize = 8;
 
 /// Any OpenAI-compatible `/v1/chat/completions` endpoint.
 pub struct OpenAiCompatChat {
@@ -13,6 +18,9 @@ pub struct OpenAiCompatChat {
     covered: bool,
     thinking: Option<bool>,
     client: reqwest::Client,
+    /// Clients for `chat_pinned`, by the sorted address set they dial. A call whose checked
+    /// addresses are unchanged reuses its client (and its connections).
+    pinned: Mutex<Vec<(Vec<SocketAddr>, reqwest::Client)>>,
 }
 
 impl fmt::Debug for OpenAiCompatChat {
@@ -41,7 +49,45 @@ impl OpenAiCompatChat {
             covered: false,
             thinking: None,
             client: http::client(),
+            pinned: Mutex::default(),
         }
+    }
+
+    /// How many pinned clients this provider holds. A provider only ever called through `chat`
+    /// (the platform's own) holds none: it does nothing a plain client does not.
+    pub fn pinned_client_count(&self) -> usize {
+        self.pinned.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// The client for this address set: no redirects, no proxy (a proxy would resolve the name
+    /// itself), and the URL's host mapped to exactly `addrs`.
+    fn pinned_client(&self, addrs: &[SocketAddr]) -> Result<reqwest::Client, ModelError> {
+        let mut key = addrs.to_vec();
+        key.sort();
+        key.dedup();
+        let mut cache = self.pinned.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, c)) = cache.iter().find(|(k, _)| *k == key) {
+            return Ok(c.clone());
+        }
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy();
+        if !key.is_empty() {
+            let url = reqwest::Url::parse(&self.base_url)
+                .map_err(|_| ModelError::NotPermitted("the base URL is not valid".into()))?;
+            let host = url
+                .host_str()
+                .ok_or_else(|| ModelError::NotPermitted("the base URL has no host".into()))?;
+            builder = builder.resolve_to_addrs(host, &key);
+        }
+        let client = builder
+            .build()
+            .map_err(|_| ModelError::Http("could not build the HTTP client".into()))?;
+        if cache.len() >= MAX_PINNED_CLIENTS {
+            cache.remove(0);
+        }
+        cache.push((key, client.clone()));
+        Ok(client)
     }
 
     pub fn self_hosted(mut self, yes: bool) -> Self {
@@ -113,8 +159,32 @@ impl ChatModel for OpenAiCompatChat {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
-        let mut rb = self
-            .client
+        self.chat_with(&self.client, request).await
+    }
+
+    async fn chat_pinned(
+        &self,
+        request: ChatRequest,
+        addrs: &[SocketAddr],
+    ) -> Result<ChatResponse, ModelError> {
+        let client = self.pinned_client(addrs)?;
+        match self.chat_with(&client, request).await {
+            // A redirect is never followed: its target was not checked.
+            Err(ModelError::Status { status, .. }) if (300..400).contains(&status) => Err(
+                ModelError::NotPermitted("the endpoint answered with a redirect".into()),
+            ),
+            other => other,
+        }
+    }
+}
+
+impl OpenAiCompatChat {
+    async fn chat_with(
+        &self,
+        client: &reqwest::Client,
+        request: ChatRequest,
+    ) -> Result<ChatResponse, ModelError> {
+        let mut rb = client
             .post(http::join(&self.base_url, "/v1/chat/completions"))
             .header("content-type", "application/json")
             .body(self.body(&request).to_string());

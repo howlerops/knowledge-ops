@@ -338,4 +338,14 @@ impl ModelSource for TenantModels {
     fn tenant_models(&self) -> Option<&TenantModels> {
         Some(self)
     }
+
+    /// A tenant with its own provider settings calls with its own key: its own limit. Every other
+    /// tenant gets whatever scope the default source says (the platform's, unless it differs).
+    async fn limit_scope(&self, tenant: &Tenant) -> Result<String, RuntimeError> {
+        if self.registry.model_settings(tenant.id).await?.is_some() {
+            Ok(format!("tenant:{}", tenant.id))
+        } else {
+            self.default.limit_scope(tenant).await
+        }
+    }
 }

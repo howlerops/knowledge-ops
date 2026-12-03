@@ -7,11 +7,13 @@
 mod ask;
 mod capture;
 mod engine;
+mod erase;
 mod memory;
 mod threads;
 mod types;
 
 pub use engine::ChatEngine;
+pub use erase::TextErasure;
 pub use types::{
     Asked, CaptureProposal, ChatConfig, ChatError, ChatSettings, Feedback, Memory, MemoryId,
     MemoryKind, ProposalId, ProposalKind, ProposalStatus, Rating, Saved, Thread, ThreadId,

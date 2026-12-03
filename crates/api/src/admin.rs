@@ -142,7 +142,28 @@ pub async fn erase_person(
     if view.record::<Person>(person.into()).await?.is_none() {
         return Err(ApiError::not_found());
     }
-    let erasure = auth.rt.erase_person(&ctx, person, Utc::now()).await?;
+    let now = Utc::now();
+    let erasure = auth.rt.erase_person(&ctx, person, now).await?;
+    // What the person typed themselves (spec 0069): their Slack conversation turns and their
+    // chat turns, titles, thread summaries and memories. Each is blanked in a commit with an
+    // erasure mark; the purge then rewrites the older versions.
+    let slack = ko_slack::erase_person(&auth.rt, &ctx, person, now)
+        .await
+        .map_err(slack_error)?;
+    let chat = auth.rt.chat.erase_person_text(&ctx, person, now).await?;
+    let mut commits = erasure.commits.clone();
+    commits.extend(slack.commit.iter().cloned());
+    commits.extend(chat.commits.iter().cloned());
+    if slack.commit.is_some() || !chat.commits.is_empty() {
+        state
+            .runtime
+            .queue()
+            .enqueue(Job::PurgeErased {
+                tenant: auth.rt.tenant.id,
+            })
+            .await
+            .map_err(|e| ApiError::from(ko_worker::RuntimeError::from(e)))?;
+    }
     audit::record(
         &auth,
         "erase_person",
@@ -150,13 +171,15 @@ pub async fn erase_person(
             "person": person,
             "sources_erased": erasure.sources_erased.len(),
             "already_erased": erasure.already_erased,
+            "slack_turns": slack.turns,
+            "chat_turns": chat.turns.len(),
         }),
     )
     .await?;
     settle(&state).await;
     let mut done: Vec<SourceId> = erasure.sources_erased.clone();
     done.extend(erasure.already_erased_sources.iter().copied());
-    let purge = purge_of(&auth, &done, &erasure.commits).await?;
+    let purge = purge_of(&auth, &done, &commits).await?;
     Ok(Json(json!({
         "person": person,
         "sources_erased": erasure.sources_erased,
@@ -164,7 +187,18 @@ pub async fn erase_person(
         "retracted_claims": erasure.retracted_claims,
         "purge": purge,
         "purge_days": auth.rt.erasure_purge_days(),
+        "slack_turns": slack.turns,
+        "chat_turns": chat.turns.len(),
     })))
+}
+
+fn slack_error(e: ko_slack::SlackEraseError) -> ApiError {
+    match e {
+        ko_slack::SlackEraseError::Graph(g) => g.into(),
+        ko_slack::SlackEraseError::Store(s) => s.into(),
+        ko_slack::SlackEraseError::Policy(p) => p.into(),
+        ko_slack::SlackEraseError::Malformed => ApiError::internal(),
+    }
 }
 
 // ---------------------------------------------------------------- roles

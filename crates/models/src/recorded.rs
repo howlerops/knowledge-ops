@@ -38,6 +38,21 @@ impl RecordedChat {
 
 #[async_trait]
 impl ChatModel for RecordedChat {
+    /// Replaying is offline (nothing to pin); recording would dial through `inner`, which is
+    /// refused here.
+    async fn chat_pinned(
+        &self,
+        request: ChatRequest,
+        _addrs: &[std::net::SocketAddr],
+    ) -> Result<ChatResponse, ModelError> {
+        if self.inner.is_some() {
+            return Err(ModelError::NotPermitted(
+                "a recording provider cannot be pinned to a checked address".into(),
+            ));
+        }
+        self.chat(request).await
+    }
+
     fn info(&self) -> ProviderInfo {
         match &self.inner {
             Some(inner) => inner.info(),

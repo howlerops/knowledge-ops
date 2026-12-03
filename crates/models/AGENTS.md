@@ -62,3 +62,9 @@ implements it.
   tenant; `ChatRequest` carries no tenant, so the wrapper (built per tenant) names it. A dated
   `Retry-After` (IMF-fixdate) is stored in the error body as an instant and read with
   `ModelError::retry_after_at(now)`; `ResilientChat::with_clock` injects the clock.
+- Pinned calls (spec 0071). `ChatModel::chat_pinned(request, addrs)` has a refusing default;
+  `OpenAiCompatChat` implements it with a client built for the address set (`resolve_to_addrs` for
+  the URL's host, `redirect(none)`, `no_proxy`), kept per sorted address set (at most 8) so unchanged
+  addresses reuse connections; `pinned_client_count()` is for tests. A 3xx on a pinned call is
+  `NotPermitted`. `chat` (the platform's own providers) is untouched: one client, default
+  redirects and proxy, no extra lookup. `MockChat` and replaying `RecordedChat` pass through.

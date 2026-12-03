@@ -40,12 +40,13 @@ pub use config::{
     Assembled, Backend, ConfigError, PgJobQueue, assemble, env_lookup, erasure_purge_days_from,
     index_from, reindex_all, slack_config_from, vault_from, with_speech,
 };
+pub use download::{MemoryTickets, PgTicketStore, TicketStore};
 pub use error::ApiError;
 pub use mcp::PROTOCOL_VERSION;
 pub use quota::Quotas;
 pub use serve::{
-    DevBootstrap, dev_bootstrap, models_from, models_from_env, serve, serve_with, serve_with_ui,
-    ui_dir_from_env,
+    DevBootstrap, dev_bootstrap, dev_bootstrap_in_memory, models_from, models_from_env, serve,
+    serve_with, serve_with_ui, ui_dir_from_env,
 };
 pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};
 pub use slack::ApiSlackDirectory;
@@ -63,11 +64,24 @@ pub struct ApiState {
 /// What a host adds to the router beyond [`ApiState`] (which stays as it is, so existing
 /// hosts keep compiling): per-tenant daily quotas and the Slack routes. `Default` is no
 /// quotas and no Slack, which is what [`router`] uses.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ApiExtras {
     pub quotas: Quotas,
     /// Mounts `POST /slack/events` and `POST /slack/commands` (spec 0049).
     pub slack: Option<ko_slack::SlackSurface>,
+    /// Where one-time download tickets are kept (spec 0070): Postgres when `KO_DATABASE_URL` is
+    /// set, so any server process can redeem a ticket another issued; memory otherwise.
+    pub tickets: Arc<dyn TicketStore>,
+}
+
+impl Default for ApiExtras {
+    fn default() -> Self {
+        Self {
+            quotas: Quotas::default(),
+            slack: None,
+            tickets: Arc::new(MemoryTickets::new()),
+        }
+    }
 }
 
 impl std::fmt::Debug for ApiExtras {

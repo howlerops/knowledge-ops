@@ -45,7 +45,14 @@ implements it.
   names `localhost`, `*.localhost`, `*.local`, `*.internal` need a self-hosted endpoint **and**
   `HostPolicy { allow_private: true }` (`KO_ALLOW_PRIVATE_MODEL_HOSTS=1`, `HostPolicy::from_env`).
   IPv6 forms that embed IPv4 (mapped, compatible, NAT64, 6to4) are judged as the IPv4 address.
-- `build_tenant_models` = `build_models` (regulated check) + base-URL check + `GuardedChat`, which
-  re-resolves and re-checks the host before every call. Known gap: reqwest resolves again when it
-  connects and follows redirects, so the check narrows but does not close a DNS-rebinding race;
-  closing it needs a filtering resolver and `redirect(none)` in `ko-models`' client.
+- `build_tenant_models` = `build_models` (regulated check) + base-URL check + `GuardedChat` (spec 0071).
+  `GuardedChat` resolves the host once per call (`resolve_checked_with`, every address checked) and
+  calls `ChatModel::chat_pinned` with exactly those addresses; `OpenAiCompatChat` maps the URL's host
+  to them in a per-address-set client (no second lookup, TLS still verifies the name), follows no
+  redirect (a 3xx is `NotPermitted`) and ignores `HTTPS_PROXY` (a proxy would resolve the name
+  itself). An address-literal URL does no lookup but also gets the no-redirect client. A provider
+  that cannot pin (default `chat_pinned`) is refused, never called unpinned. Remaining gap: the
+  check and the dial are two steps on one resolver answer, so a rebinding between them cannot
+  matter, but the *answer itself* is only as good as the resolver (a hostile resolver is out of
+  scope). Embeddings and speech clients are platform-configured and not behind this guard; tenant
+  settings hold a chat provider only.
