@@ -2,8 +2,8 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use ko_answer::{AskContext, PriorTurn};
@@ -64,7 +64,9 @@ async fn unchanged_router_output_gets_a_second_attempt_listing_candidates() {
         router("Which of Vantage Corp and Orbit Systems renews first in the year?"),
     ])
     .await;
-    let (out, _) = t.ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![])).await;
+    let (out, _) = t
+        .ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![]))
+        .await;
     let asked = out.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(asked.standalone_question.contains("Vantage Corp"));
@@ -98,7 +100,9 @@ async fn a_fine_standalone_question_costs_no_second_call() {
         "Which of Vantage Corp and Orbit Systems renews first in the year?",
     )])
     .await;
-    let (out, _) = t.ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![])).await;
+    let (out, _) = t
+        .ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![]))
+        .await;
     out.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -107,7 +111,9 @@ async fn a_fine_standalone_question_costs_no_second_call() {
 async fn a_topic_switch_is_untouched() {
     let msg = "How long is the standard pallet warranty?";
     let (t, v, o, grace, calls) = tenant(vec![router(msg)]).await;
-    let (out, _) = t.ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![v, o])).await;
+    let (out, _) = t
+        .ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![v, o]))
+        .await;
     assert_eq!(out.unwrap().standalone_question, msg);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -116,7 +122,9 @@ async fn a_topic_switch_is_untouched() {
 async fn a_message_naming_its_subject_is_untouched() {
     let msg = "And Orbit Systems' payment terms?";
     let (t, v, o, grace, calls) = tenant(vec![router(msg)]).await;
-    let (out, _) = t.ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![v])).await;
+    let (out, _) = t
+        .ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![v]))
+        .await;
     assert_eq!(out.unwrap().standalone_question, msg);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -128,7 +136,9 @@ async fn german_and_spanish_referring_words_trigger_the_guard() {
         "¿Cuál de los dos renueva primero?",
     ] {
         let (t, v, o, grace, calls) = tenant(vec![router(msg)]).await;
-        let (out, _) = t.ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![v, o])).await;
+        let (out, _) = t
+            .ask_with(&t.ctx(grace), msg, &convo(vec![v, o], vec![v, o]))
+            .await;
         let q = out.unwrap().standalone_question;
         assert_eq!(calls.load(Ordering::SeqCst), 2, "{msg}");
         assert!(q.ends_with("(about Vantage Corp and Orbit Systems)"), "{q}");
@@ -139,7 +149,9 @@ async fn german_and_spanish_referring_words_trigger_the_guard() {
 async fn without_conversation_nothing_is_guarded() {
     let msg = "Which of the two renews first?";
     let (t, _v, _o, grace, calls) = tenant(vec![router(msg)]).await;
-    let (out, _) = t.ask_with(&t.ctx(grace), msg, &AskContext::empty(true)).await;
+    let (out, _) = t
+        .ask_with(&t.ctx(grace), msg, &AskContext::empty(true))
+        .await;
     assert_eq!(out.unwrap().standalone_question, msg);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

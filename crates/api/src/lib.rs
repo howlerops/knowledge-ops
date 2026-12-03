@@ -150,8 +150,10 @@ fn api_routes() -> Router<ApiState> {
             post(files::attach_interview).get(files::interview_attachments),
         )
         .route("/v1/interviews/{id}/start", post(start_interview))
-        .route("/v1/interviews/{id}/reply", post(reply_interview))
-        .route("/v1/interviews/{id}/complete", post(complete_interview))
+        .route("/v1/interviews/{id}", get(interviews::get))
+        .route("/v1/interviews/{id}/reply", post(interviews::reply))
+        .route("/v1/interviews/{id}/complete", post(interviews::complete))
+        .route("/v1/interviews/{id}/retry", post(interviews::retry))
         .route("/v1/interviews/{id}/decline", post(decline_interview))
         .route("/v1/interviews/{id}/approve", post(approve_interview))
         .route("/v1/interviews/{id}/reject", post(reject_interview))

@@ -121,10 +121,7 @@ impl Retries {
 }
 
 fn marker_id(claim: ClaimId) -> NodeId {
-    NodeId::from_uuid(Uuid::new_v5(
-        &claim.as_uuid(),
-        b"ko-conflict/sweep-marker",
-    ))
+    NodeId::from_uuid(Uuid::new_v5(&claim.as_uuid(), b"ko-conflict/sweep-marker"))
 }
 
 /// The conflicts already swept for `claim`, as stored in its marker.
@@ -245,9 +242,8 @@ pub(crate) async fn sweep(
             if retries.sweep_exhausted(tenant, claim.id, conflict.id) {
                 continue;
             }
-            if !markers.contains_key(&claim.id) {
-                let swept = swept_of(&run, claim.id).await?;
-                markers.insert(claim.id, swept);
+            if let std::collections::btree_map::Entry::Vacant(slot) = markers.entry(claim.id) {
+                slot.insert(swept_of(&run, claim.id).await?);
             }
             if markers
                 .get(&claim.id)

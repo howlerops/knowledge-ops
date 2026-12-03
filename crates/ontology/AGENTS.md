@@ -30,3 +30,9 @@ implements it.
   (`TOPIC_TYPE`) is a built-in domain type with only `name`; it cannot be defined by a proposal.
   Relations may join domain types or `Person` only (`KernelRelationEnd`). Dates accept RFC 3339
   and `YYYY-MM-DD`. `value_matches_kind` is exported for per-prop tolerance in ingest.
+
+- (0060) `PropKind` is read leniently (`PropKind::from_json`): any case, `string`/`boolean`/
+  `datetime`/`integer`, a one-key object naming a plain kind with a stray value
+  (`{"date": "RFC 3339"}`, the shape glm-5.4 sent), `{"type": "date"}`, `enum(a|b)`, `ref(T)`.
+  It still serialises canonically. `propose*` asks the model again (at most three requests in
+  all) when a reply does not parse (`SchemaViolation`), with the reason, before failing.

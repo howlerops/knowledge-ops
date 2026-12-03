@@ -390,7 +390,11 @@ impl Run<'_> {
         Ok(false)
     }
 
-    pub(crate) async fn record_contradiction(&mut self, n: ClaimId, e: ClaimId) -> Result<(), ConflictError> {
+    pub(crate) async fn record_contradiction(
+        &mut self,
+        n: ClaimId,
+        e: ClaimId,
+    ) -> Result<(), ConflictError> {
         let (nn, en): (NodeId, NodeId) = (n.into(), e.into());
         if self.contradicts.contains(&ordered(nn, en))
             || self.edge_exists(CONTRADICTS, nn, en, true).await?

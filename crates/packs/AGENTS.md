@@ -45,3 +45,11 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
   `refresh_many` takes several commits and builds each stale pack once; ingest uses it.
 - `build` is plan, summarise, write for one key; the single-key path and the batch share them.
 - Futures are boxed and collected before `buffered` (see `ko-conflict`'s AGENTS.md for why).
+
+## Summary replies (spec 0060)
+
+- A summary is read from `{"summary": ".."}`, from the schema echoed back
+  (`{"type":"object","properties":{"summary":".."}}`, what gpt-5.4-mini often sent), or from a
+  bare string; empty text is none. A reply with none is asked for once more, then the pack is
+  skipped. The request schema has no `required` list on purpose: the model layer retried on the
+  echoed shape (8 or 9 schema_violation retries per run). The system prompt states the shape.

@@ -74,3 +74,19 @@ implements it.
   either order, when exactly one matches. A claim from a non-English source that still has
   a word of the source (`translate.rs`) is sent back once for rewording; the result is
   stored whatever it is.
+
+## Extraction that loses nothing (spec 0060)
+
+- A cut reply (`ModelError::Truncated`; on glm-5.4 the reasoning tokens use the 8,000-token
+  budget, the content is not long) splits the window: by source, then at a sentence boundary,
+  then (one sentence of 160 characters or more) at a clause. Depth is bounded by
+  `MAX_SPLIT_DEPTH`; after a cut, windows over three quarters of the cut one are split before
+  they are sent. What cannot be split is in `skipped` ("too long ... skipped").
+- `resolve_entity` finds the entity a name in a claim means: an exact name, else the 0056
+  extension rule and the 0059 twin rule, among the entities of the reply and the stored domain
+  entities. Subjects and objects both use it, so a claim in a later part that names an entity
+  of an earlier part (not declared again) does not make a Topic. An object that still does not
+  resolve keeps the claim as a value claim with the name (reported in `skipped`).
+- Every item of a reply is stored or has a line in `skipped`: also a claim that only
+  corroborates an existing one ("already recorded") and an entity reference used twice.
+- Tests: `tests/ingest_loses_nothing.rs` (the fifteen customers, the Redwood names).

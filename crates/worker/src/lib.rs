@@ -1,6 +1,7 @@
 //! Runtime composition (per-tenant engines over shared infrastructure) and the background
 //! worker that runs queued jobs.
 
+mod board;
 mod error;
 mod queue;
 mod runtime;
@@ -16,7 +17,7 @@ pub use runtime::{
     NoConnectors, Runtime, RuntimeParts, SyncSummary,
 };
 pub use secrets::VaultSecrets;
-pub use tenant::TenantRuntime;
+pub use tenant::{InterviewWork, TenantRuntime, WorkState};
 pub use tenant_models::{
     Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,
 };

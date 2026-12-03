@@ -151,3 +151,18 @@ implements it.
   the answer says the records do not define it (may add, cited, who has it) instead of explaining
   it from the model's knowledge. Real calls of "What does net 30 mean?" in a crowded tenant went
   from 3 of 5 own-knowledge definitions to 0 of 5, the model now returning not answerable.
+
+## Follow-ups keep their subjects (spec 0061)
+
+- History does reach the router (captured request: the raw earlier questions and the answers,
+  which name both companies), so the miss is the model copying "Which of the two ..." unchanged.
+  `follow_up.rs` guards it after routing, in code: when the message has a referring word (small
+  English/German/Spanish list, or a bare opening "and X?"), names no subject of its own, and the
+  standalone question names none of the focus entities nor a name of its own, the router is
+  called once more with the candidate subjects (the readable names of `AskContext.focus`) listed;
+  if that still names none, ` (about A and B)` is appended, from `AskContext.last_subjects`
+  (the chat sets it to the focus of the most recent answered turn; empty means the head of
+  `focus`). No candidates, no conversation, no referring word, or a fine first answer: no extra
+  call. A lone capitalised word in a German text is not read as a name (nouns are capitalised).
+- `AskContext.last_subjects` is new (`#[serde(default)]`; build contexts with `..Default`).
+- Tests: `tests/follow_up.rs` (scripted router counts its calls).

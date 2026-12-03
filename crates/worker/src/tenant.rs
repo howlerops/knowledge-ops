@@ -26,6 +26,7 @@ use ko_policy::{Action, Resource};
 use ko_skills::{ActionRegistry, SkillEngine, SkillSettings, TriggerEvent};
 use ko_store::{Commit, Ref, records_of};
 
+use crate::board::InterviewBoard;
 use crate::error::RuntimeError;
 use crate::queue::{Job, JobQueue};
 use crate::runtime::{ChatRetry, IndexParts, record};
@@ -59,7 +60,12 @@ pub struct TenantRuntime {
     queue: Arc<dyn JobQueue>,
     indexer: Option<Indexer>,
     repaired: Arc<Mutex<BTreeSet<SourceId>>>,
+    board: InterviewBoard,
 }
+
+mod interview_work;
+
+pub use interview_work::{InterviewWork, WorkState};
 
 /// Node type of the marker that says a source has been through ingest.
 const MARKER_TYPE: &str = "IngestMarker";
@@ -147,6 +153,7 @@ pub(crate) struct Extras {
     pub retry: ChatRetry,
     pub index: Option<IndexParts>,
     pub repaired: Arc<Mutex<BTreeSet<SourceId>>>,
+    pub board: InterviewBoard,
     pub vault: Option<Arc<ko_vault::Vault>>,
 }
 
@@ -244,6 +251,7 @@ impl TenantRuntime {
             queue,
             indexer,
             repaired: extras.repaired,
+            board: extras.board,
         }
     }
 
@@ -589,9 +597,37 @@ impl TenantRuntime {
         now: DateTime<Utc>,
     ) -> Result<Completed, RuntimeError> {
         let completed = self.sessions.complete(ctx, interview, now).await?;
-        // Files the interviewee attached are ingested with the session. Files uploaded
-        // straight into the interview are ingested when extracted (`Job::ExtractFile`).
-        let mut sources = completed.sources.clone();
+        let sources = self.interview_sources(ctx, interview, &completed.sources).await?;
+        if !sources.is_empty() {
+            self.queue
+                .enqueue(Job::Ingest {
+                    tenant: self.tenant.id,
+                    sources,
+                    cause: Cause::Interview(interview),
+                })
+                .await?;
+            record(
+                &*self.meter,
+                self.tenant.id,
+                Metric::InterviewTurns,
+                completed.sources.len() as u64,
+                now,
+            )
+            .await;
+        }
+        Ok(completed)
+    }
+
+    /// The sources an interview's ingest covers: its replies, then the files the interviewee
+    /// attached. Files uploaded straight into the interview are ingested when extracted
+    /// (`Job::ExtractFile`), and a source that already went through ingest is left out.
+    async fn interview_sources(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        replies: &[SourceId],
+    ) -> Result<Vec<SourceId>, RuntimeError> {
+        let mut sources = replies.to_vec();
         if let Some(files) = &self.files {
             for item in files
                 .attachments(ctx, Target::Interview(interview))
@@ -608,24 +644,11 @@ impl TenantRuntime {
                 }
             }
         }
-        if !sources.is_empty() {
-            self.queue
-                .enqueue(Job::Ingest {
-                    tenant: self.tenant.id,
-                    sources: sources.clone(),
-                    cause: Cause::Interview(interview),
-                })
-                .await?;
-            record(
-                &*self.meter,
-                self.tenant.id,
-                Metric::InterviewTurns,
-                completed.sources.len() as u64,
-                now,
-            )
-            .await;
-        }
-        Ok(completed)
+        Ok(sources)
+    }
+
+    pub(crate) fn meter(&self) -> &Arc<dyn Meter> {
+        &self.meter
     }
 
     async fn is_marked(&self, source: SourceId) -> Result<bool, RuntimeError> {

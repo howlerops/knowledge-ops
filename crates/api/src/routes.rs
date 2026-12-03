@@ -47,6 +47,19 @@ pub(crate) async fn settle(state: &ApiState) {
     }
 }
 
+/// With `worker_inline`, starts a background run of the queue and returns at once: the
+/// interview routes answer 202 while the job is worked (spec 0062).
+pub(crate) fn spawn_worker(state: &ApiState) {
+    if state.worker_inline {
+        let runtime = state.runtime.clone();
+        tokio::spawn(async move {
+            ko_worker::Worker::new(runtime)
+                .run_until_idle(Utc::now())
+                .await;
+        });
+    }
+}
+
 fn now() -> DateTime<Utc> {
     Utc::now()
 }
@@ -122,7 +135,7 @@ fn default_mode() -> InterviewMode {
     InterviewMode::Text
 }
 
-fn default_language() -> String {
+pub(crate) fn default_language() -> String {
     "en".to_owned()
 }
 
@@ -169,56 +182,6 @@ pub async fn start_interview(
     Ok(Json(
         json!({ "interviewer": turn.interviewer, "done": turn.done }),
     ))
-}
-
-#[derive(Deserialize)]
-pub struct ReplyBody {
-    text: String,
-    #[serde(default = "default_language")]
-    language: String,
-    #[serde(default)]
-    confidential: bool,
-}
-
-pub async fn reply_interview(
-    State(state): State<ApiState>,
-    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
-    auth: Authed,
-    Path(id): Path<String>,
-    ApiJson(body): ApiJson<ReplyBody>,
-) -> ApiResult<Json<Value>> {
-    let id: InterviewId = parse_id(&id)?;
-    non_empty(&body.text, "text")?;
-    quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
-    let turn = auth
-        .rt
-        .sessions
-        .reply(
-            &auth.ctx(),
-            id,
-            &body.text,
-            &body.language,
-            body.confidential,
-            now(),
-        )
-        .await?;
-    settle(&state).await;
-    Ok(Json(
-        json!({ "interviewer": turn.interviewer, "done": turn.done }),
-    ))
-}
-
-pub async fn complete_interview(
-    State(state): State<ApiState>,
-    auth: Authed,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    let id: InterviewId = parse_id(&id)?;
-    let done = auth.rt.complete_interview(&auth.ctx(), id, now()).await?;
-    settle(&state).await;
-    Ok(Json(json!({
-        "id": done.interview, "status": "completed", "replies": done.sources.len(),
-    })))
 }
 
 #[derive(Clone, Copy)]

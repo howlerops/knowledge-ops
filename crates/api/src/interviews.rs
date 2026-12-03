@@ -1,4 +1,8 @@
-//! Interview listing and voice turns (spec 0048).
+//! Interview listing, reading, replies, completion and voice turns (specs 0048, 0062).
+//!
+//! `reply` and `complete` store what the person said and queue the work (ADR 0013): they
+//! answer 202 with the interview and a `work` object, or 200 once nothing is left to do.
+//! `?wait=seconds` (at most 25) holds the request until the work settles or the time passes.
 //!
 //! The voice route is ordered for safety: every check that needs no speech provider runs
 //! first (who the caller is, the interview's state, the audio's type and size, the quota),
@@ -21,11 +25,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ApiState;
-use crate::auth::Authed;
+use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
 use crate::quota::{self, Use};
-use crate::routes::settle;
+use crate::routes::{default_language, settle, spawn_worker};
 use crate::views::parse_id;
+use ko_worker::{InterviewWork, WorkState};
 
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -283,4 +288,260 @@ pub async fn voice(
         "audio_mime": turn.audio_mime,
         "done": turn.done,
     })))
+}
+
+// ---------------------------------------------------------------- reading and queued work
+
+/// The longest `?wait=` a request may ask for, in seconds.
+const MAX_WAIT_SECONDS: f64 = 25.0;
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+#[derive(Deserialize, Default)]
+pub struct WaitParams {
+    wait: Option<f64>,
+}
+
+fn wait_of(params: &WaitParams) -> ApiResult<Option<std::time::Duration>> {
+    match params.wait {
+        None => Ok(None),
+        Some(w) if w.is_finite() && w >= 0.0 => Ok(Some(std::time::Duration::from_secs_f64(
+            w.min(MAX_WAIT_SECONDS),
+        ))),
+        Some(_) => Err(ApiError::bad_request(
+            "wait must be a number of seconds, from 0 to 25",
+        )),
+    }
+}
+
+fn work_json(work: &InterviewWork) -> Value {
+    json!({ "state": work.state.as_str(), "pending": work.pending, "error": work.error })
+}
+
+/// Holds the request until the work has settled (done or failed) or `wait` has passed.
+/// `changes` was subscribed before the work was queued, so no end of a job is missed.
+async fn wait_for(
+    auth: &Authed,
+    id: InterviewId,
+    mut changes: tokio::sync::watch::Receiver<u64>,
+    wait: Option<std::time::Duration>,
+    mut work: InterviewWork,
+) -> ApiResult<InterviewWork> {
+    let Some(wait) = wait else {
+        return Ok(work);
+    };
+    let deadline = tokio::time::Instant::now() + wait;
+    while !work.settled() {
+        match tokio::time::timeout_at(deadline, changes.changed()).await {
+            Ok(Ok(())) => work = auth.rt.interview_work(&auth.ctx(), id).await?,
+            _ => break,
+        }
+    }
+    Ok(work)
+}
+
+/// The interview as its interviewee sees it: the transcript so far, the interviewer's latest
+/// message and the work. `show_latest` false leaves `interviewer` null (a 202 does not yet
+/// carry the answer to the reply that was just posted).
+async fn interview_json(
+    auth: &Authed,
+    id: InterviewId,
+    work: &InterviewWork,
+    show_latest: bool,
+) -> ApiResult<Value> {
+    let ctx = auth.ctx();
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let node = view
+        .node(id.into())
+        .await?
+        .filter(|n| n.ty.as_str() == Interview::TYPE)
+        .ok_or_else(ApiError::not_found)?
+        .into_inner();
+    let iv = ko_kernel::Record::<Interview>::from_node(&node)
+        .map_err(|_| ApiError::internal())?
+        .value;
+    let mut transcript = Vec::new();
+    let mut latest: Option<(String, bool)> = None;
+    for entry in node
+        .props
+        .get("transcript")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match entry.get("speaker").and_then(Value::as_str) {
+            Some("interviewer") => {
+                let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
+                let done = entry.get("done").and_then(Value::as_bool) == Some(true);
+                latest = Some((text.to_owned(), done));
+                transcript.push(json!({ "speaker": "interviewer", "text": text }));
+            }
+            Some("interviewee") => {
+                let source = entry
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<ko_kernel::SourceId>().ok());
+                let text = match source {
+                    Some(source) => match view.node(source.into()).await? {
+                        Some(n) => match ko_kernel::Record::<ko_kernel::Source>::from_node(&n) {
+                            Ok(r) => match r.value.content {
+                                ko_kernel::SourceContent::Inline { text, .. } => Some(text),
+                                _ => None,
+                            },
+                            Err(_) => None,
+                        },
+                        None => None,
+                    },
+                    None => None,
+                };
+                transcript.push(json!({ "speaker": "interviewee", "text": text }));
+            }
+            _ => {}
+        }
+    }
+    let (message, done) = match (&latest, show_latest) {
+        (Some((text, done)), true) => (json!(text), *done),
+        _ => (Value::Null, false),
+    };
+    // The person asked to finish and the finish is not done yet.
+    let finishing = work.state != WorkState::Done
+        && node
+            .props
+            .get("work")
+            .and_then(|w| w.get("complete"))
+            .and_then(Value::as_bool)
+            == Some(true);
+    Ok(json!({
+        "id": iv.id,
+        "topic": iv.topic,
+        "mode": iv.mode,
+        "status": iv.status,
+        "language": iv.language,
+        "created_at": iv.created_at,
+        "replies": replies(&node.props),
+        "transcript": transcript,
+        "interviewer": message,
+        "done": done,
+        "finishing": finishing,
+        "work": work_json(work),
+    }))
+}
+
+async fn answer(
+    auth: &Authed,
+    id: InterviewId,
+    work: InterviewWork,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let done = work.state == WorkState::Done;
+    let body = interview_json(auth, id, &work, done).await?;
+    let status = if done {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((status, Json(body)))
+}
+
+/// `GET /v1/interviews/{id}?wait=`: the interview, its transcript and its `work`. Only the
+/// interviewee reads it (anyone else sees a missing interview). With `wait`, the request is
+/// held until the work settles or the time passes; the status is 200 either way.
+pub async fn get(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiQuery(params): ApiQuery<WaitParams>,
+) -> ApiResult<Json<Value>> {
+    let id: InterviewId = parse_id(&id)?;
+    let wait = wait_of(&params)?;
+    let changes = state.runtime.interview_changes();
+    let work = auth.rt.interview_work(&auth.ctx(), id).await?;
+    let work = wait_for(&auth, id, changes, wait, work).await?;
+    Ok(Json(interview_json(&auth, id, &work, true).await?))
+}
+
+#[derive(Deserialize)]
+pub struct ReplyBody {
+    text: String,
+    #[serde(default = "default_language")]
+    language: String,
+    #[serde(default)]
+    confidential: bool,
+}
+
+/// `POST /v1/interviews/{id}/reply?wait=`: stores the reply, queues the interviewer's answer
+/// and returns. 202 with the interview and `work`; 200 when the answer is already there.
+pub async fn reply(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiQuery(params): ApiQuery<WaitParams>,
+    ApiJson(body): ApiJson<ReplyBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let id: InterviewId = parse_id(&id)?;
+    let wait = wait_of(&params)?;
+    if body.text.trim().is_empty() {
+        return Err(ApiError::bad_request("text must not be empty"));
+    }
+    if body.text.len() > MAX_TEXT_BYTES {
+        return Err(ApiError::bad_request("text is too long"));
+    }
+    quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
+    let changes = state.runtime.interview_changes();
+    let work = auth
+        .rt
+        .queue_interview_reply(
+            &auth.ctx(),
+            id,
+            &body.text,
+            &body.language,
+            body.confidential,
+            Utc::now(),
+        )
+        .await?;
+    spawn_worker(&state);
+    let work = wait_for(&auth, id, changes, wait, work).await?;
+    answer(&auth, id, work).await
+}
+
+/// `POST /v1/interviews/{id}/complete?wait=`: asks for the interview to be finished once
+/// every reply has been answered, then completes it and ingests what was said. 202 with the
+/// interview and `work`; 200 when all of it is done.
+pub async fn complete(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiQuery(params): ApiQuery<WaitParams>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let id: InterviewId = parse_id(&id)?;
+    let wait = wait_of(&params)?;
+    let changes = state.runtime.interview_changes();
+    let work = auth
+        .rt
+        .queue_interview_complete(&auth.ctx(), id, Utc::now())
+        .await?;
+    spawn_worker(&state);
+    let work = wait_for(&auth, id, changes, wait, work).await?;
+    answer(&auth, id, work).await
+}
+
+/// `POST /v1/interviews/{id}/retry?wait=`: queues the interview's work again (after it
+/// failed, or when it was never queued). Nothing owed: 200 and nothing queued.
+pub async fn retry(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiQuery(params): ApiQuery<WaitParams>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let id: InterviewId = parse_id(&id)?;
+    let wait = wait_of(&params)?;
+    let changes = state.runtime.interview_changes();
+    let work = auth
+        .rt
+        .retry_interview_work(&auth.ctx(), id, Utc::now())
+        .await?;
+    if work.pending > 0 {
+        spawn_worker(&state);
+    }
+    let work = wait_for(&auth, id, changes, wait, work).await?;
+    answer(&auth, id, work).await
 }

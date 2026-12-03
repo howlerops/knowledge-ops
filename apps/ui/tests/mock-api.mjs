@@ -133,6 +133,22 @@ function conflictTwo() {
   };
 }
 
+const IV1_LINES = ["That is useful. When a payment is late, what happens next on your side?", "Thank you. Is there anything about their terms that people often get wrong?"];
+
+function seedInterviews() {
+  const you = (text) => ({ speaker: "interviewee", text });
+  const bot = (text) => ({ speaker: "interviewer", text });
+  const fresh = (id, topic, status, transcript) => ({ id, topic, status, language: "en", transcript, finishRequested: false, work: { state: "done", pending: 0, error: null }, lines: null });
+  return {
+    "iv-act": fresh("iv-act", "Supplier onboarding", "active", [
+      bot("Tell me how a new supplier gets onboarded."), you("We collect a form and check references."),
+      bot("What do you check in the references?"), you("Credit and delivery history."),
+      bot("Who signs off a supplier before the first order?"),
+    ]),
+    "iv-sched": fresh("iv-sched", "Returns policy", "scheduled", []),
+  };
+}
+
 function initialState() {
   return {
     log: [], // every API request: { method, path, body, auth }
@@ -141,6 +157,11 @@ function initialState() {
     ontologyTypes: ONTOLOGY.types.map((t) => ({ ...t })),
     branches: [{ name: "main", head: "c0" }, { name: "ontology/add-renewal", head: "c9" }],
     interviewReplies: 0,
+    // Spec 0062: replies and completion are worked after the request. `hold` keeps the work from
+    // starting until the test calls finishInterviewWork(); `fail` makes the next work fail;
+    // `sync` answers at once with 200 (nothing slow was needed).
+    ivwork: { hold: false, fail: false, sync: false },
+    ivs: seedInterviews(),
     corrections: [],
     ratings: [],
     // Spec 0048: interviews to resume, a voice provider, erasure, roles, audit and the index.
@@ -583,6 +604,48 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     return err(res, 404, "not_found", "not found");
   }
 
+  // --- Interview work (spec 0062) --------------------------------------------------------
+  const ivWaiters = [];
+  const ivWake = () => { for (const w of ivWaiters.splice(0)) w(); };
+  const ivUnanswered = (iv) => iv.transcript.map((e, i) => (e.speaker === "interviewee" && iv.transcript[i + 1]?.speaker !== "interviewer" ? i : -1)).filter((i) => i >= 0);
+  const ivPending = (iv) => ivUnanswered(iv).length + (iv.finishRequested && iv.status !== "completed" ? 1 : 0);
+  const ivSettled = (iv) => iv.work.state === "done" || iv.work.state === "failed";
+  const ivBody = (iv) => {
+    const said = iv.transcript.filter((e) => e.speaker === "interviewer");
+    const last = said.at(-1);
+    return {
+      id: iv.id, topic: iv.topic, mode: "text", status: iv.status, language: iv.language, created_at: "2026-12-02T09:00:00Z",
+      replies: iv.transcript.filter((e) => e.speaker === "interviewee").length, transcript: iv.transcript,
+      interviewer: last?.text ?? null, done: !!iv.done, finishing: iv.finishRequested && iv.work.state !== "done", work: iv.work,
+    };
+  };
+  /** Does the work of one interview now: answers every reply in order, then finishes. */
+  const ivProcess = (iv) => {
+    if (state.ivwork.fail) {
+      iv.work = { state: "failed", pending: ivPending(iv), error: "The interviewer could not get an answer from the language model. Your replies are saved." };
+      return ivWake();
+    }
+    for (const at of ivUnanswered(iv).reverse()) {
+      const n = iv.transcript.slice(0, at + 1).filter((e) => e.speaker === "interviewee").length;
+      const lines = iv.lines ?? ["And what happens after that?"];
+      iv.transcript.splice(at + 1, 0, { speaker: "interviewer", text: lines[Math.min(n - 1, lines.length - 1)] });
+      iv.done = iv.lines !== null && iv.lines !== undefined && n >= lines.length;
+    }
+    if (iv.finishRequested) { iv.status = "completed"; const row = state.interviews.find((x) => x.id === iv.id); if (row) { row.status = "completed"; row.resumable = false; } }
+    iv.work = { state: "done", pending: 0, error: null };
+    ivWake();
+  };
+  const ivQueued = (res, iv) => {
+    if (ivPending(iv) === 0) { iv.work = { state: "done", pending: 0, error: null }; return json(res, 200, ivBody(iv)); }
+    iv.work = { state: "queued", pending: ivPending(iv), error: null };
+    if (state.ivwork.sync) { ivProcess(iv); return json(res, 200, ivBody(iv)); }
+    if (!state.ivwork.hold) setTimeout(() => ivProcess(iv), 40);
+    else iv.work = { state: "running", pending: ivPending(iv), error: null };
+    const body = ivBody(iv);
+    body.interviewer = null;
+    return json(res, 202, body);
+  };
+
   async function api(req, res, url) {
     const auth = (req.headers.authorization || "").replace(/^Bearer /, "");
     const body = req.method === "GET" ? undefined : await readBody(req);
@@ -873,17 +936,45 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const rows = state.interviews.map((r) => (r.own && r.interviewee === who.person ? r : { ...r, own: false, resumable: false }));
       return json(res, 200, { interviews: rows.filter((r) => r.own || reviewer) });
     }
-    if ((r = p.match(/^\/v1\/interviews\/(iv-act|iv-sched)\/(start|reply|voice|complete)$/)) && m === "POST") {
+    // Interviews (specs 0048 and 0062): start is immediate; reply and complete store and queue.
+    if ((r = p.match(/^\/v1\/interviews\/(iv-1|iv-act|iv-sched)$/)) && m === "GET") {
+      const iv = state.ivs[r[1]];
+      if (!iv || iv.interviewee !== undefined && iv.interviewee !== who.person) return err(res, 404, "not_found", "not found");
+      const wait = Math.min(Number(url.searchParams.get("wait") || 0), 1.5) * 1000;
+      if (wait > 0 && !ivSettled(iv)) await new Promise((done) => { const t = setTimeout(done, wait); ivWaiters.push(() => { clearTimeout(t); done(); }); });
+      return json(res, 200, ivBody(iv));
+    }
+    if ((r = p.match(/^\/v1\/interviews\/(iv-1|iv-act|iv-sched)\/(start|reply|voice|complete|retry)$/)) && m === "POST") {
+      const iv = state.ivs[r[1]];
       const row = state.interviews.find((x) => x.id === r[1]);
-      if (r[2] === "start") { row.status = "active"; return json(res, 200, { interviewer: "Let's pick the returns policy apart: who decides when a return is refused?", done: false }); }
-      if (r[2] === "reply") { row.replies += 1; return json(res, 200, { interviewer: "And what happens after that?", done: false }); }
-      if (r[2] === "complete") { row.status = "completed"; row.resumable = false; return json(res, 200, { id: row.id, status: "completed", replies: row.replies }); }
-      // voice: the recording is the body.
+      if (!iv) return err(res, 404, "not_found", "not found");
+      if (r[2] === "start") {
+        iv.status = "active"; if (row) row.status = "active";
+        const text = r[1] === "iv-1"
+          ? "Thanks for making time. Let's start with the basics: how does Contoso usually pay its invoices, and who do you deal with there?"
+          : "Let's pick the returns policy apart: who decides when a return is refused?";
+        iv.transcript.push({ speaker: "interviewer", text });
+        return json(res, 200, { interviewer: text, done: false });
+      }
+      if (r[2] === "reply") {
+        if (iv.finishRequested || iv.status === "completed") return err(res, 409, "wrong_status", "the interview is not in a status that allows this");
+        iv.transcript.push({ speaker: "interviewee", text: body.text });
+        if (r[1] === "iv-1") state.interviewReplies += 1;
+        if (row) row.replies += 1;
+        return ivQueued(res, iv);
+      }
+      if (r[2] === "complete") {
+        iv.finishRequested = true;
+        return ivQueued(res, iv);
+      }
+      if (r[2] === "retry") return ivQueued(res, iv);
+      // voice: the recording is the body (still answered in the request).
       const type = String(req.headers["content-type"] ?? "").split(";")[0];
       state.voice.uploads.push({ id: row.id, type, bytes: req.rawBytes, query: url.search });
       if (!type.startsWith("audio/")) return err(res, 415, "unsupported_audio", "this audio type is not supported");
       if (!state.voice.available) return err(res, 501, "voice_unavailable", "this server has no speech-to-text provider configured");
       row.replies += 1;
+      iv.transcript.push({ speaker: "interviewee", text: "They usually pay in 45 days." }, { speaker: "interviewer", text: "Thanks. Who approves the exceptions?" });
       return json(res, 200, {
         transcript: { text: "They usually pay in 45 days.", language: "en" },
         interviewer: "Thanks. Who approves the exceptions?",
@@ -932,17 +1023,10 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       return json(res, 202, { job: state.reindexJobs, index: true });
     }
 
-    if (p === "/v1/interviews" && m === "POST")
+    if (p === "/v1/interviews" && m === "POST") {
+      state.ivs["iv-1"] = { id: "iv-1", topic: body.topic, status: "scheduled", language: body.language ?? "en", interviewee: who.person, transcript: [], finishRequested: false, work: { state: "done", pending: 0, error: null }, lines: IV1_LINES };
       return json(res, 201, { id: "iv-1", status: "scheduled", topic: body.topic, mode: "text", language: body.language ?? "en" });
-    if (p === "/v1/interviews/iv-1/start" && m === "POST")
-      return json(res, 200, { interviewer: "Thanks for making time. Let's start with the basics: how does Contoso usually pay its invoices, and who do you deal with there?", done: false });
-    if (p === "/v1/interviews/iv-1/reply" && m === "POST") {
-      state.interviewReplies += 1;
-      const lines = ["That is useful. When a payment is late, what happens next on your side?", "Thank you. Is there anything about their terms that people often get wrong?"];
-      return json(res, 200, { interviewer: lines[Math.min(state.interviewReplies - 1, 1)], done: state.interviewReplies >= 2 });
     }
-    if (p === "/v1/interviews/iv-1/complete" && m === "POST")
-      return json(res, 200, { id: "iv-1", status: "completed", replies: state.interviewReplies });
 
     if (p === "/v1/questions" && m === "GET") {
       const first = [
@@ -1047,6 +1131,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     releaseAsk: () => { toolsOpen(); answerOpen(); },
     /** A file that is still being read finishes (spec 0052). */
     finishReading: (id) => { const f = state.files.find((x) => x.id === id); if (f) { f.extraction = { state: "done", chars: 20, parts: 1 }; f.text = "Read at last."; } },
+    /** Interview work that was held (state.ivwork.hold) is worked now, and fails if state.ivwork.fail. */
+    finishInterviewWork: () => { state.ivwork.hold = false; for (const iv of Object.values(state.ivs)) if (iv.work.state !== "done") ivProcess(iv); },
     addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
     /** Mock state the tests look at: corrections, ratings, memories, threads. */
     get state() { return state; },

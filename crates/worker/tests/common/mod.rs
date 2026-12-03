@@ -54,6 +54,10 @@ pub struct Env {
     pub router_reply: Arc<Mutex<Value>>,
     /// When not empty, the answer cites the numbered statement containing this text.
     pub cite: Arc<Mutex<String>>,
+    /// Every request made with `Purpose::Interview`, in order.
+    pub interview_requests: Arc<Mutex<Vec<ko_models::ChatRequest>>>,
+    /// While true, interview calls fail.
+    pub interview_fails: Arc<std::sync::atomic::AtomicBool>,
     pub registry: Arc<MemoryRegistry>,
     pub models: ModelSet,
     /// Shared by every runtime of this env, so sealed sources open in all of them.
@@ -250,6 +254,10 @@ pub fn env_with(setup: Setup) -> Env {
     let cite_in = cite.clone();
     let ontology_reply: Arc<Mutex<Option<Value>>> = Arc::default();
     let ont = ontology_reply.clone();
+    let interview_requests: Arc<Mutex<Vec<ko_models::ChatRequest>>> = Arc::default();
+    let interview_log = interview_requests.clone();
+    let interview_fails: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    let interview_down = interview_fails.clone();
     let chat = Arc::new(MockChat::new().with_handler(move |req| match req.purpose {
         Purpose::Extraction => match queue_script.lock().unwrap().pop_front() {
             Some(Ok(v)) => reply(v),
@@ -258,7 +266,14 @@ pub fn env_with(setup: Setup) -> Env {
         },
         Purpose::ConflictCheck => reply(conflict_verdicts(req)),
         Purpose::Summary => reply(json!({ "summary": "Summary [1]" })),
-        Purpose::Interview => reply(json!({ "message": "Tell me more.", "done": false })),
+        Purpose::Interview => {
+            let mut log = interview_log.lock().unwrap();
+            log.push(req.clone());
+            if interview_down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(ModelError::Scripted("interview model is down".into()));
+            }
+            reply(json!({ "message": format!("Question {}.", log.len()), "done": false }))
+        }
         Purpose::Router => reply(router.lock().unwrap().clone()),
         Purpose::Answer => {
             let wanted = cite_in.lock().unwrap().clone();
@@ -297,6 +312,8 @@ pub fn env_with(setup: Setup) -> Env {
         skill_reply,
         router_reply,
         cite,
+        interview_requests,
+        interview_fails,
         registry,
         models,
         vault: Arc::new(Vault::in_memory()),
@@ -405,6 +422,10 @@ impl T {
 
     pub fn admin_ctx(&self) -> TenantCtx {
         self.rt.ctx(Actor::Person(self.admin))
+    }
+
+    pub fn rt_ctx(&self, person: PersonId) -> TenantCtx {
+        self.rt.ctx(Actor::Person(person))
     }
 
     pub fn graph(&self) -> &Graph {

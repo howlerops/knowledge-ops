@@ -757,11 +757,12 @@ async fn refresh_skips_a_pack_whose_summary_fails_and_continues() {
     let n = t.node("Team", "Alpha", &[s]).await;
     let (_, commit) = t.claim(n, "first", 0.9, &[], &[s]).await;
 
-    // The first summary comes back without its `summary` field; the others are fine.
+    // The first summary comes back without its `summary` field, also when asked again (spec
+    // 0060 asks once more); the others are fine.
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let model = Arc::new(MockChat::new().with_handler(move |_| {
-        let json = if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+        let json = if seen.fetch_add(1, Ordering::SeqCst) < 2 {
             serde_json::json!({})
         } else {
             serde_json::json!({ "summary": "Summary [1]" })
@@ -776,8 +777,8 @@ async fn refresh_skips_a_pack_whose_summary_fails_and_continues() {
     let builder = PackBuilder::new(t.graph.clone(), model.clone(), PackConfig::default());
 
     let packs = builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
-    // 3 targets x 2 profiles were stale; one could not be summarised.
-    assert_eq!(model.requests().len(), 6);
+    // 3 targets x 2 profiles were stale; one could not be summarised, after a second ask.
+    assert_eq!(model.requests().len(), 7);
     assert_eq!(packs.len(), 5);
     let view = t.graph.view(&t.sys(), &Ref::main()).await.unwrap();
     assert_eq!(view.records::<Pack>().await.unwrap().len(), 5);
@@ -1092,4 +1093,82 @@ mod concurrent {
         let packs = t.builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
         assert_eq!(packs.len(), 12);
     }
+}
+
+/// Replies a small model wrote for a summary (spec 0060): the schema echoed with the text one
+/// level down, a bare string, the right shape, and nothing usable.
+#[tokio::test]
+async fn a_summary_in_the_shape_the_model_chose_is_read_without_asking_again() {
+    use ko_models::{ChatResponse, MockChat, Usage};
+
+    let replies = [
+        serde_json::json!({
+            "type": "object",
+            "properties": { "summary": "Alpha renews in May [1]." }
+        }),
+        serde_json::json!("Alpha renews in May [1]."),
+        serde_json::json!({ "summary": "  Alpha renews in May [1].  " }),
+    ];
+    for reply in replies {
+        let t = setup().await;
+        let s = t.tenant_scope();
+        let n = t.node("Team", "Alpha", &[s]).await;
+        t.claim(n, "Alpha renews in May.", 0.9, &[], &[s]).await;
+        let model = Arc::new(MockChat::new().with_handler(move |_| {
+            Ok(ChatResponse {
+                text: String::new(),
+                json: Some(reply.clone()),
+                usage: Usage::default(),
+                model: "mock".into(),
+            })
+        }));
+        let builder = PackBuilder::new(t.graph.clone(), model.clone(), PackConfig::default());
+        let key = t.key(s, PackTarget::Node(n), &[]);
+        let pack = builder.build(&t.sys(), &key, ts()).await.unwrap().unwrap();
+        assert_eq!(pack.summary, "Alpha renews in May [1].");
+        assert_eq!(model.requests().len(), 1, "no second ask");
+    }
+}
+
+#[tokio::test]
+async fn a_summary_request_has_no_required_list_for_the_model_layer_to_retry_on() {
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    t.claim(n, "Alpha renews in May.", 0.9, &[], &[s]).await;
+    let key = t.key(s, PackTarget::Node(n), &[]);
+    t.builder.build(&t.sys(), &key, ts()).await.unwrap();
+    let request = t.model.requests().remove(0);
+    let schema = request.json_schema.unwrap();
+    assert!(schema.get("required").is_none());
+    assert!(schema["properties"]["summary"].is_object());
+    assert!(request.system.unwrap().contains("{\"summary\""));
+}
+
+#[tokio::test]
+async fn an_empty_summary_is_asked_for_once_more_and_then_the_pack_is_skipped() {
+    use ko_models::{ChatResponse, MockChat, Usage};
+    let t = setup().await;
+    let s = t.tenant_scope();
+    let n = t.node("Team", "Alpha", &[s]).await;
+    t.claim(n, "Alpha renews in May.", 0.9, &[], &[s]).await;
+    let model = Arc::new(MockChat::new().with_handler(|_| {
+        Ok(ChatResponse {
+            text: String::new(),
+            json: Some(serde_json::json!({ "summary": "   " })),
+            usage: Usage::default(),
+            model: "mock".into(),
+        })
+    }));
+    let builder = PackBuilder::new(t.graph.clone(), model.clone(), PackConfig::default());
+    let key = t.key(s, PackTarget::Node(n), &[]);
+    assert!(
+        builder
+            .build_or_skip(&t.sys(), &key, ts())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(model.requests().len(), 2);
+    assert!(model.requests()[1].messages.len() == 2);
 }

@@ -30,7 +30,12 @@ const REFERRING_WORDS: &[&str] = &[
 
 /// Two-word phrases that refer back ("the two", "los dos").
 const REFERRING_PHRASES: &[&str] = &[
-    "the two", "the 2", "die zwei", "los dos", "las dos", "die beiden",
+    "the two",
+    "the 2",
+    "die zwei",
+    "los dos",
+    "las dos",
+    "die beiden",
 ];
 
 /// Words that open a bare "and X?" follow-up.
@@ -82,7 +87,10 @@ fn has_own_name(text: &str) -> bool {
     if runs.iter().any(|r| r.contains(' ')) {
         return true;
     }
-    !runs.is_empty() && !words(text).iter().any(|w| GERMAN_MARKERS.contains(&w.as_str()))
+    !runs.is_empty()
+        && !words(text)
+            .iter()
+            .any(|w| GERMAN_MARKERS.contains(&w.as_str()))
 }
 
 /// True when `text` names an entity: one of the known subjects, or a name of its own.
@@ -170,7 +178,11 @@ pub(crate) async fn keep_subjects(
     } else {
         last
     };
-    route_out.standalone = format!("{} (about {})", route_out.standalone.trim(), join_names(&last));
+    route_out.standalone = format!(
+        "{} (about {})",
+        route_out.standalone.trim(),
+        join_names(&last)
+    );
     Ok(())
 }
 
@@ -205,8 +217,14 @@ mod tests {
 
     #[test]
     fn names_are_matched_whole() {
-        assert!(contains_name("Which of Vantage Corp and Orbit renews?", "Vantage Corp"));
+        assert!(contains_name(
+            "Which of Vantage Corp and Orbit renews?",
+            "Vantage Corp"
+        ));
         assert!(!contains_name("Which of the two renews?", "Vantage Corp"));
-        assert!(!names_entity("Which of the two renews first?", &["Orbit Systems".into()]));
+        assert!(!names_entity(
+            "Which of the two renews first?",
+            &["Orbit Systems".into()]
+        ));
     }
 }

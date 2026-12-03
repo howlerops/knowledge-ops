@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use ko_graph::Graph;
 use ko_kernel::{
-    BranchName, Cause, Claim, ClaimId, ClaimStatus, Conflict, ConflictId, ConflictStatus, Question,
-    QuestionStatus, Record, Resolution, SPAWNED_BY, SUPERSEDES, ScopeId, ScopeKind, TenantCtx,
+    BranchName, CONTRADICTS, Cause, Claim, ClaimId, ClaimKind, ClaimStatus, Conflict, ConflictId,
+    ConflictStatus, Question, QuestionStatus, Record, Resolution, SPAWNED_BY, SUPERSEDES, ScopeId,
+    ScopeKind, TenantCtx,
 };
 use ko_policy::Action;
 use ko_store::{Commit, Ref};
@@ -81,13 +82,16 @@ pub(crate) async fn resolve(
     });
     tx.put(updated)?;
 
-    if let Some(w) = winner {
-        let already: Vec<_> = view
+    let already: Vec<_> = match winner {
+        Some(w) => view
             .out(w.into(), Some(SUPERSEDES))
             .await?
             .into_iter()
             .map(|(e, _)| e.to)
-            .collect();
+            .collect(),
+        None => Vec::new(),
+    };
+    if let Some(w) = winner {
         for loser in record.value.claims.iter().filter(|c| **c != w) {
             let claim: Record<Claim> = view
                 .record::<Claim>((*loser).into())
@@ -99,6 +103,51 @@ pub(crate) async fn resolve(
             tx.put(claim)?;
             if !already.contains(&(*loser).into()) {
                 tx.link(SUPERSEDES, w.into(), (*loser).into());
+            }
+        }
+    }
+
+    if let Some(w) = winner {
+        // An active claim about the winner's subject that was found to contradict the winner
+        // cannot stay current beside it, even if it never joined this conflict: the
+        // resolution is applied to it too.
+        let winning: Record<Claim> = view
+            .record::<Claim>(w.into())
+            .await?
+            .ok_or(ConflictError::NotInConflict(w))?
+            .into_inner();
+        let mut others: Vec<_> = view
+            .out(w.into(), Some(CONTRADICTS))
+            .await?
+            .into_iter()
+            .map(|(e, _)| e.to)
+            .collect();
+        others.extend(
+            view.inn(w.into(), Some(CONTRADICTS))
+                .await?
+                .into_iter()
+                .map(|(e, _)| e.from),
+        );
+        others.sort();
+        others.dedup();
+        for other in others {
+            let Some(rec) = view.record::<Claim>(other).await? else {
+                continue;
+            };
+            let mut claim: Record<Claim> = rec.into_inner();
+            if claim.value.status != ClaimStatus::Active
+                || claim.value.kind != ClaimKind::Fact
+                || claim.value.subject != winning.value.subject
+                || claim.value.id == w
+                || record.value.claims.contains(&claim.value.id)
+            {
+                continue;
+            }
+            claim.value.status = ClaimStatus::Superseded;
+            let loser = claim.value.id;
+            tx.put(claim)?;
+            if !already.contains(&loser.into()) {
+                tx.link(SUPERSEDES, w.into(), loser.into());
             }
         }
     }

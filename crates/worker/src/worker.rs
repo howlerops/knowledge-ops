@@ -68,38 +68,13 @@ impl Worker {
                 tenant,
                 sources,
                 cause,
+            } => run_ingest(&rt, &sys, tenant, &sources, cause, now).await?,
+            Job::InterviewWork {
+                tenant,
+                interview,
+                person,
             } => {
-                let before = head(&rt, &sys).await?;
-                let ingested = rt.pipeline.ingest(&sys, &sources, cause, now).await;
-                // Commits made before a failure are indexed too; a retry resumes after them.
-                rt.index_since(&before).await;
-                let report = ingested?;
-                tracing::info!(
-                    %tenant,
-                    entities = report.extracted.entities_created.len(),
-                    claims = report.extracted.claims.len(),
-                    questions = report.extracted.questions.len(),
-                    skipped = report.extracted.skipped.len(),
-                    conflicts = report.conflicts.len(),
-                    "ingest finished"
-                );
-                // Reasons only: they describe what the model proposed, never source text.
-                for reason in &report.extracted.skipped {
-                    tracing::warn!(%tenant, %reason, "extraction item skipped");
-                }
-                record(
-                    &**self.runtime.meter(),
-                    tenant,
-                    Metric::SourcesIngested,
-                    sources.len() as u64,
-                    now,
-                )
-                .await;
-                if let Err(e) = rt.mark_ingested(&sources, now).await {
-                    // Only repair relies on the marker; the ingest itself is done.
-                    tracing::warn!(%tenant, error = %e, "could not mark sources ingested");
-                }
-                trigger_since(&rt, &sys, &before).await?;
+                rt.work_interview(tenant, interview, person, now).await?;
             }
             Job::Settle { commit, .. } => {
                 let store = rt.graph.system_store(&sys)?;
@@ -243,6 +218,50 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+/// One ingest: extraction, conflict checks, packs, the index and the graph events of the
+/// commits it made. Idempotent. Shared by `Job::Ingest` and the completion of an interview,
+/// which runs it inside its own job so that "done" means the knowledge is in.
+pub(crate) async fn run_ingest(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    tenant: ko_kernel::TenantId,
+    sources: &[ko_kernel::SourceId],
+    cause: Cause,
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let before = head(rt, sys).await?;
+    let ingested = rt.pipeline.ingest(sys, sources, cause, now).await;
+    // Commits made before a failure are indexed too; a retry resumes after them.
+    rt.index_since(&before).await;
+    let report = ingested?;
+    tracing::info!(
+        %tenant,
+        entities = report.extracted.entities_created.len(),
+        claims = report.extracted.claims.len(),
+        questions = report.extracted.questions.len(),
+        skipped = report.extracted.skipped.len(),
+        conflicts = report.conflicts.len(),
+        "ingest finished"
+    );
+    // Reasons only: they describe what the model proposed, never source text.
+    for reason in &report.extracted.skipped {
+        tracing::warn!(%tenant, %reason, "extraction item skipped");
+    }
+    record(
+        &**rt.meter(),
+        tenant,
+        Metric::SourcesIngested,
+        sources.len() as u64,
+        now,
+    )
+    .await;
+    if let Err(e) = rt.mark_ingested(sources, now).await {
+        // Only repair relies on the marker; the ingest itself is done.
+        tracing::warn!(%tenant, error = %e, "could not mark sources ingested");
+    }
+    trigger_since(rt, sys, &before).await
 }
 
 async fn head(rt: &TenantRuntime, sys: &TenantCtx) -> Result<ko_kernel::CommitId, RuntimeError> {

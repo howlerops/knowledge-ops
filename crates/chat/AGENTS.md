@@ -53,3 +53,7 @@ same layer as `skills` and `connectors`.
   adds, rewords and removes nothing. A message that mixes a fact about the person with a
   question and is routed as a question is therefore not remembered.
 - A removal needs a `because` that occurs word for word in the message; others are dropped.
+
+- (0061) `prepare` sets `AskContext.last_subjects` to the focus of the newest visible turn that was
+  answered; the answer crate appends those subjects to a referring follow-up whose rewrite names
+  nobody (see `crates/answer/AGENTS.md`).

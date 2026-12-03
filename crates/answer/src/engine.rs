@@ -18,8 +18,8 @@ use ko_policy::{Authorized, Principal};
 use ko_store::Ref;
 
 use crate::compose::compose;
-use crate::renumber::renumber;
 use crate::follow_up;
+use crate::renumber::renumber;
 use crate::router::route;
 use crate::sink::StepSink;
 use crate::types::{

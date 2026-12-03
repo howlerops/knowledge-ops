@@ -13,7 +13,7 @@ use ko_kernel::{
     ConflictStatus, LabelSet, LogOdds, Node, NodeId, Pack, PackTarget, Record, Role, SERVES_GOAL,
     TenantCtx, TypeName,
 };
-use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
+use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, Purpose};
 use ko_policy::Authorized;
 use ko_store::{Item, Ref, Store, get_record, records_of};
 use serde::Deserialize;
@@ -25,7 +25,8 @@ const SYSTEM_PROMPT: &str = "You write short, factual summaries of what an organ
 about one subject. Use only the numbered claims you are given. Cite every statement with its \
 claim number in square brackets, like [1]. Mark perceptions as opinions rather than facts. \
 When claims or listed conflicts disagree, state the disagreement instead of choosing a side. \
-Do not add outside knowledge.";
+Do not add outside knowledge. Reply with a JSON object whose one field `summary` holds the \
+summary text, like {\"summary\": \"...\"}; the text goes in that field, not in a copy of the schema.";
 
 /// What a contradicting claim takes off a claim's log-odds at most (the belief engine's
 /// `contradict_weight`, whose default this mirrors). Added back when ranking a claim that sits
@@ -171,7 +172,6 @@ impl PackBuilder {
             .with_schema(serde_json::json!({
                 "type": "object",
                 "properties": { "summary": { "type": "string" } },
-                "required": ["summary"],
                 "additionalProperties": false
             }))
             .with_max_tokens(1024);
@@ -335,8 +335,54 @@ struct Pending {
     head: ko_kernel::CommitId,
 }
 
-async fn summarise(model: &dyn ChatModel, request: ChatRequest) -> Result<SummaryReply, PackError> {
-    Ok(model.chat(request).await?.parse()?)
+/// The summary text of a reply. Besides `{"summary": "..."}`, the shapes small models send
+/// when they echo the schema: `{"type": "object", "properties": {"summary": "..."}}`, and a bare
+/// string. Empty text is no summary.
+fn summary_of(reply: &ChatResponse) -> Option<String> {
+    let parsed;
+    let value = match &reply.json {
+        Some(v) => v,
+        None => {
+            parsed = serde_json::from_str::<serde_json::Value>(&reply.text).ok()?;
+            &parsed
+        }
+    };
+    let text = match value {
+        serde_json::Value::String(s) => Some(s.as_str()),
+        serde_json::Value::Object(map) => map
+            .get("summary")
+            .or_else(|| map.get("properties").and_then(|p| p.get("summary")))
+            .and_then(serde_json::Value::as_str),
+        _ => None,
+    }?
+    .trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Asks for the summary; a reply with no summary in it is asked for once more. (The request has
+/// no `required` list on purpose: the model layer would retry a reply whose summary sits one
+/// level down, which `summary_of` reads as it is.)
+async fn summarise(
+    model: &dyn ChatModel,
+    mut request: ChatRequest,
+) -> Result<SummaryReply, PackError> {
+    for attempt in 0..2 {
+        let reply = model.chat(request.clone()).await?;
+        if let Some(summary) = summary_of(&reply) {
+            return Ok(SummaryReply { summary });
+        }
+        if attempt == 0 {
+            request.messages.push(ChatMessage {
+                role: ChatRole::User,
+                content: "Your previous reply had no summary text in it. Reply with a single JSON \
+                          object {\"summary\": \"...\"} holding the summary."
+                    .to_owned(),
+            });
+        }
+    }
+    Err(PackError::Model(ModelError::SchemaViolation(
+        "the reply holds no summary".to_owned(),
+    )))
 }
 
 /// A pack whose summary the model could not produce is skipped (logged, `Ok(None)`); every

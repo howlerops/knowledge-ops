@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use ko_chat::TurnId;
 use ko_files::ItemId;
-use ko_kernel::{Cause, ClaimId, CommitId, PersonId, SkillId, SourceId, TenantId};
+use ko_kernel::{
+    Cause, ClaimId, CommitId, InterviewId, PersonId, SkillId, SourceId, TenantId,
+};
 use ko_skills::TriggerEvent;
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +78,15 @@ pub enum Job {
         tenant: TenantId,
         item: ItemId,
     },
+    /// Works an interview's backlog in order (spec 0062): the interviewer's answer to each
+    /// stored reply nobody has answered yet, then, when the person asked to finish, the
+    /// completion and the ingest of its sources. Carries no text. The person is the
+    /// interviewee the request was made as; the job checks it again.
+    InterviewWork {
+        tenant: TenantId,
+        interview: InterviewId,
+        person: PersonId,
+    },
 }
 
 impl Job {
@@ -91,7 +102,8 @@ impl Job {
             | Job::Detect { tenant, .. }
             | Job::Reindex { tenant }
             | Job::Repair { tenant }
-            | Job::ExtractFile { tenant, .. } => *tenant,
+            | Job::ExtractFile { tenant, .. }
+            | Job::InterviewWork { tenant, .. } => *tenant,
         }
     }
 }

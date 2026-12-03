@@ -19,6 +19,7 @@ use ko_skills::{ActionRegistry, SkillSettings};
 use ko_store::{MemoryStore, Store};
 use ko_vault::Vault;
 
+use crate::board::InterviewBoard;
 use crate::error::RuntimeError;
 use crate::queue::{JobQueue, MemoryQueue};
 use crate::tenant::{Extras, TenantRuntime};
@@ -167,6 +168,8 @@ pub struct Runtime {
     repaired_tenants: Arc<Mutex<BTreeSet<TenantId>>>,
     /// Sources repair has queued in this process (so a repair run twice queues them once).
     repaired_sources: Arc<Mutex<BTreeSet<SourceId>>>,
+    /// Interview work in progress in this process (spec 0062).
+    interviews: InterviewBoard,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -197,7 +200,14 @@ impl Runtime {
                 .map(|(index, embedder)| IndexParts { index, embedder }),
             repaired_tenants: Arc::default(),
             repaired_sources: Arc::default(),
+            interviews: InterviewBoard::default(),
         }
+    }
+
+    /// A counter that changes whenever a job working an interview ends (spec 0062): a client
+    /// that waits for interview work looks again each time it changes.
+    pub fn interview_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.interviews.subscribe()
     }
 
     /// The vault that seals sources and holds secrets, when the runtime has one.
@@ -361,6 +371,7 @@ impl Runtime {
                 retry: self.chat_retry.clone(),
                 index: self.index.clone(),
                 repaired: self.repaired_sources.clone(),
+                board: self.interviews.clone(),
                 vault: self.vault.clone(),
             },
         );

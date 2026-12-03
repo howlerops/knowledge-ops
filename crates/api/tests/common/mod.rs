@@ -68,6 +68,8 @@ pub struct WorldOptions {
     pub policy: HostPolicy,
     /// Mount the Slack routes (signing secret [`SLACK_SECRET`]).
     pub slack: bool,
+    /// Nobody runs the queue unless the test does (`worker_inline` false).
+    pub manual_worker: bool,
 }
 
 pub const SLACK_SECRET: &str = "slack-signing-secret-for-tests";
@@ -319,6 +321,7 @@ impl World {
             connectors,
             policy,
             slack,
+            manual_worker,
         } = options;
         let script: Script = Arc::default();
         let queue_script = script.clone();
@@ -434,7 +437,7 @@ impl World {
             ApiState {
                 runtime: rt.clone(),
                 auth: Arc::new(tokens.clone()),
-                worker_inline: true,
+                worker_inline: !manual_worker,
             },
             ApiExtras {
                 quotas,
@@ -819,7 +822,7 @@ impl World {
         for (text, confidential) in replies {
             let r = self
                 .post(
-                    &format!("/v1/interviews/{id}/reply"),
+                    &format!("/v1/interviews/{id}/reply?wait=25"),
                     token,
                     json!({ "text": text, "language": "en", "confidential": confidential }),
                 )
@@ -827,7 +830,7 @@ impl World {
             assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         }
         let r = self
-            .post(&format!("/v1/interviews/{id}/complete"), token, json!({}))
+            .post(&format!("/v1/interviews/{id}/complete?wait=25"), token, json!({}))
             .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         id

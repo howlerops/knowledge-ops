@@ -90,6 +90,8 @@ compared.";
 const WINDOW_CHARS: usize = 1_800;
 /// Output budget of one extraction request.
 const MAX_TOKENS: u32 = 8_000;
+/// How often a window whose reply is cut may be halved (so at most 2^6 parts).
+const MAX_SPLIT_DEPTH: usize = 6;
 /// Most already-known entities listed in a request.
 const KNOWN_LIMIT: usize = 150;
 /// Most current claims about known entities listed in a request, and per entity.
@@ -446,7 +448,11 @@ impl Extractor {
     /// Source text is cut into windows of about 1,800 characters (short sources share a
     /// window) and each window is one request and one commit, in order, so a failure in a
     /// late window keeps the earlier ones. A window whose reply is truncated is split in half
-    /// and both halves are retried; a single sentence that still truncates is skipped.
+    /// (by source, then at a sentence boundary, then for one long sentence at a clause) and
+    /// both halves are retried, at most `MAX_SPLIT_DEPTH` times deep; after one cut reply, a
+    /// later window longer than three quarters of the cut one is split before it is sent. A
+    /// part that cannot be split further is reported in `skipped`, never dropped silently.
+    /// Entities declared in an earlier part are known to the later ones by name.
     pub async fn extract(
         &self,
         ctx: &TenantCtx,
@@ -460,7 +466,10 @@ impl Extractor {
         let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
         let at = Ref::Commit(head);
         let loaded = load_sources(&self.graph, store, ctx, &at, sources).await?;
-        let mut queue: VecDeque<Vec<Segment>> = batches(window_segments(&loaded)).into();
+        let mut queue: VecDeque<(Vec<Segment>, usize)> = batches(window_segments(&loaded))
+            .into_iter()
+            .map(|b| (b, 0))
+            .collect();
         if queue.is_empty() {
             return Ok(Extracted::default());
         }
@@ -468,7 +477,21 @@ impl Extractor {
 
         let mut out = Extracted::default();
         let mut known_entities: Vec<KnownEntity> = Vec::new();
-        while let Some(batch) = queue.pop_front() {
+        // Once a request of N characters has had its reply cut, a later request longer than
+        // three quarters of N is split before it is sent: a cut reply costs a whole request
+        // (a reasoning model spends the budget thinking), and the next one would likely be
+        // cut as well.
+        let mut cap: Option<usize> = None;
+        while let Some((batch, depth)) = queue.pop_front() {
+            if let Some(limit) = cap
+                && depth < MAX_SPLIT_DEPTH
+                && batch_chars(&batch) > limit
+                && let Ok((first, second)) = split_batch(batch.clone())
+            {
+                queue.push_front((second, depth + 1));
+                queue.push_front((first, depth + 1));
+                continue;
+            }
             let part = match self
                 .extract_batch(
                     ctx,
@@ -484,10 +507,17 @@ impl Extractor {
             {
                 Ok(part) => part,
                 Err(IngestError::Model(ModelError::Truncated { .. })) => {
-                    match split_batch(batch) {
+                    let size = batch_chars(&batch);
+                    cap = Some(cap.map_or(size * 3 / 4, |c| c.min(size * 3 / 4)));
+                    let split = if depth < MAX_SPLIT_DEPTH {
+                        split_batch(batch)
+                    } else {
+                        Err(batch)
+                    };
+                    match split {
                         Ok((first, second)) => {
-                            queue.push_front(second);
-                            queue.push_front(first);
+                            queue.push_front((second, depth + 1));
+                            queue.push_front((first, depth + 1));
                         }
                         Err(whole) => {
                             for seg in whole {
@@ -659,6 +689,8 @@ impl Extractor {
         // labels can be derived from the sources that mention them. `None` = new node.
         let mut entities: BTreeMap<NodeId, Entity> = BTreeMap::new();
         let mut people: Option<Vec<Node>> = None;
+        // Stored domain entities, read once and only when a name needs them (`resolve_entity`).
+        let mut stored: Option<Vec<Node>> = None;
         // Local reference -> entity name, for every proposed entity (also rejected ones), so a
         // claim about an entity that could not be created is attached to a Topic of that name.
         let ref_names: BTreeMap<String, String> = reply
@@ -686,8 +718,18 @@ impl Extractor {
         // a claim whose object is such an entity keeps that value instead of pointing at its
         // own subject, and a statement that names the reference gets the value.
         let mut derived_values: BTreeMap<String, String> = BTreeMap::new();
+        let mut declared_refs: BTreeSet<String> = BTreeSet::new();
         for entity in reply.entities {
             let name = entity.name.trim().to_owned();
+            // Two entities under one local reference: the claims name the later one, the
+            // earlier one is still stored (when it can be), and the reply says so.
+            if !declared_refs.insert(entity.reference.clone()) {
+                out.skipped.push(format!(
+                    "entity \"{name}\": the reference \"{}\" was already used for another entity; \
+                     claims that name it mean this one",
+                    entity.reference
+                ));
+            }
             if name.is_empty() {
                 out.skipped
                     .push(format!("entity \"{}\": empty name", entity.reference));
@@ -1013,50 +1055,91 @@ impl Extractor {
             {
                 claim.subject = r.clone();
             }
-            // A subject that is only a known entity's name plus more words ("Meridian Foods Ltd"
-            // for "Meridian Foods") is that entity, by the same rule as a declared entity
-            // (`derives_from`): a Topic of its own would be a second, empty copy.
-            if !refs.contains_key(&claim.subject) {
-                let wanted = norm(&claim.subject);
-                let base = proposed
-                    .iter()
-                    .filter(|(r, ty, n)| {
-                        refs.contains_key(r)
-                            && ty != Person::TYPE
-                            && ontology.is_domain_type(ty)
-                            && derives_from(&wanted, ty, n, ty)
-                    })
-                    .max_by_key(|(_, _, n)| n.len());
-                if let Some((r, _, n)) = base {
+            // A subject that is another entity's name, or only its name plus or minus a
+            // generic word ("Meridian Foods Ltd" for "Meridian Foods", "Rotterdam depot" for
+            // "Rotterdam"), is that entity, by the same rules as a declared entity: a Topic of
+            // its own would be a second, empty copy. The entity may be one of this reply or
+            // one stored by an earlier window or interview.
+            if !refs.contains_key(&claim.subject)
+                && let Some(hit) = resolve_entity(
+                    &claim.subject,
+                    &mut entities,
+                    &mut stored,
+                    store,
+                    ctx,
+                    &at,
+                    ontology,
+                )
+                .await?
+            {
+                if !hit.exact {
                     out.skipped.push(format!(
-                        "claim \"{label}\": subject \"{}\" is a variant of \"{n}\"; attached to that entity",
-                        claim.subject
+                        "claim \"{label}\": subject \"{}\" is a variant of \"{}\"; attached to that entity",
+                        claim.subject, hit.name
                     ));
-                    claim.subject = r.clone();
                 }
+                refs.insert(claim.subject.clone(), hit.id);
             }
-            if let Some(r) = claim.object_ref.as_ref()
-                && !refs.contains_key(r)
-                && let Some(by_name) = name_refs.get(&norm(r))
+            // The same for an object, by its own name or by the name its local reference was
+            // declared with (also when that declaration could not be stored).
+            if let Some(r) = claim.object_ref.clone()
+                && !refs.contains_key(&r)
+                && let Some(by_name) = name_refs.get(&norm(&r))
                 && refs.contains_key(by_name)
             {
                 claim.object_ref = Some(by_name.clone());
             }
+            if let Some(r) = claim.object_ref.clone()
+                && !r.trim().is_empty()
+                && !refs.contains_key(&r)
+            {
+                let mut names = vec![r.clone()];
+                names.extend(ref_names.get(&r).filter(|n| norm(n) != norm(&r)).cloned());
+                for wanted in names {
+                    if let Some(hit) = resolve_entity(
+                        &wanted,
+                        &mut entities,
+                        &mut stored,
+                        store,
+                        ctx,
+                        &at,
+                        ontology,
+                    )
+                    .await?
+                    {
+                        if !hit.exact {
+                            out.skipped.push(format!(
+                                "claim \"{label}\": object \"{wanted}\" is a variant of \"{}\"; linked to that entity",
+                                hit.name
+                            ));
+                        }
+                        refs.insert(r.clone(), hit.id);
+                        break;
+                    }
+                }
+            }
             let mut object = match (&claim.object_ref, claim.object_value.clone()) {
-                (Some(r), value) => match refs.get(r) {
+                (Some(r), value) if !r.trim().is_empty() => match refs.get(r) {
                     Some(id) => ClaimObject::Node(*id),
                     None => match value {
                         Some(v) if !v.is_null() => ClaimObject::Value(v),
                         _ => {
+                            // The claim is worth more than its link: kept, with the name.
+                            let name = ref_names
+                                .get(r)
+                                .filter(|n| !n.is_empty())
+                                .cloned()
+                                .unwrap_or_else(|| r.trim().to_owned());
                             out.skipped.push(format!(
-                                "claim \"{label}\": object \"{r}\" does not resolve to an entity"
+                                "claim \"{label}\": object \"{r}\" does not resolve to an entity; \
+                                 kept without the object link"
                             ));
-                            continue;
+                            ClaimObject::Value(Value::String(name))
                         }
                     },
                 },
-                (None, Some(v)) => ClaimObject::Value(v),
-                (None, None) => ClaimObject::Value(Value::Null),
+                (_, Some(v)) => ClaimObject::Value(v),
+                (_, None) => ClaimObject::Value(Value::Null),
             };
             let predicate = norm(&claim.predicate);
             let subject = match refs.get(&claim.subject).copied() {
@@ -1178,6 +1261,9 @@ impl Extractor {
                 if !out.claims.contains(&eid) {
                     out.claims.push(eid);
                 }
+                out.skipped.push(format!(
+                    "claim \"{label}\": already recorded; this source is linked to the existing claim"
+                ));
                 continue;
             }
 
@@ -1444,6 +1530,92 @@ impl Extractor {
         }
         Ok(out)
     }
+}
+
+/// The entity a name in a claim stands for.
+struct Resolved {
+    id: NodeId,
+    /// The entity's own name.
+    name: String,
+    /// The name is the entity's name as it is, not a variant of it.
+    exact: bool,
+}
+
+/// Finds the entity `wanted` names among the entities this reply touched and the stored
+/// domain entities (read on first use). An exact name (first the reply's, then the store's) is
+/// that entity. Otherwise a name that is another entity's name of its own type plus more words
+/// (`derives_from`, 0056) or plus or minus only a generic word (`same_entity_name`, 0059) is that
+/// entity, when one entity (or one longest name) fits. A stored entity found is added to
+/// `entities`, so its labels and scopes follow the sources that mention it. Never reads a
+/// person: people are matched by `display_name` when declared.
+async fn resolve_entity(
+    wanted: &str,
+    entities: &mut BTreeMap<NodeId, Entity>,
+    stored: &mut Option<Vec<Node>>,
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    ontology: &Ontology,
+) -> Result<Option<Resolved>, IngestError> {
+    let wanted = norm(wanted);
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    if stored.is_none() {
+        let mut nodes = Vec::new();
+        let types = ontology
+            .types
+            .iter()
+            .map(|t| t.name.clone())
+            .chain(std::iter::once(TOPIC_TYPE.to_owned()));
+        for ty in types {
+            nodes.extend(store.nodes_by_type(ctx, at, &TypeName::new(ty)).await?);
+        }
+        *stored = Some(nodes);
+    }
+    let mut candidates: Vec<(Node, String, String)> = Vec::new();
+    for node in entities
+        .values()
+        .map(|e| &e.node)
+        .chain(stored.iter().flatten())
+    {
+        let Some(name) = name_of(node, "name") else {
+            continue;
+        };
+        if candidates.iter().all(|(n, _, _)| n.id != node.id) {
+            candidates.push((node.clone(), name.to_owned(), norm(name)));
+        }
+    }
+    let hit = candidates
+        .iter()
+        .find(|(_, _, n)| *n == wanted)
+        .map(|c| (c, true))
+        .or_else(|| {
+            let mut fits: Vec<&(Node, String, String)> = candidates
+                .iter()
+                .filter(|(n, _, base)| {
+                    let ty = n.ty.as_str();
+                    ty != TOPIC_TYPE
+                        && (same_entity_name(&wanted, base, ty)
+                            || derives_from(&wanted, ty, base, ty))
+                })
+                .collect();
+            fits.sort_by_key(|(_, _, base)| std::cmp::Reverse(base.len()));
+            match fits.as_slice() {
+                [only] => Some((*only, false)),
+                [longest, next, ..] if longest.2.len() > next.2.len() => Some((*longest, false)),
+                _ => None,
+            }
+        });
+    let Some(((node, name, _), exact)) = hit else {
+        return Ok(None);
+    };
+    let (id, name) = (node.id, name.clone());
+    entities.entry(id).or_insert_with(|| Entity {
+        node: node.clone(),
+        is_new: false,
+    });
+    Ok(Some(Resolved { id, name, exact }))
 }
 
 /// A comparable form of a claim's plain value.
@@ -1796,6 +1968,10 @@ fn batches(segments: Vec<Segment>) -> Vec<Vec<Segment>> {
 
 /// Splits a request whose reply was truncated: several segments by count, one segment in
 /// half on a sentence boundary. `Err` returns a segment that cannot be split further.
+fn batch_chars(batch: &[Segment]) -> usize {
+    batch.iter().map(|s| s.text.chars().count()).sum()
+}
+
 fn split_batch(mut batch: Vec<Segment>) -> Result<(Vec<Segment>, Vec<Segment>), Vec<Segment>> {
     if batch.len() > 1 {
         let tail = batch.split_off(batch.len() / 2);
@@ -1911,7 +2087,7 @@ fn windows(text: &str, max: usize) -> Vec<String> {
 fn halve(text: &str) -> Option<(String, String)> {
     let ranges = sentence_ranges(text, 0, text.len());
     if ranges.len() < 2 {
-        return None;
+        return halve_clauses(text);
     }
     let half = text.chars().count() / 2;
     let (mut best, mut best_gap) = (1, usize::MAX);
@@ -1924,6 +2100,46 @@ fn halve(text: &str) -> Option<(String, String)> {
     }
     let cut = ranges[best].0;
     Some((text[..cut].trim().to_owned(), text[cut..].trim().to_owned()))
+}
+
+/// Longest single sentence still cut into clauses when its reply is truncated; a shorter one
+/// is not worth another request.
+const MIN_CLAUSE_SPLIT_CHARS: usize = 160;
+
+/// Halves one long sentence at the clause break (`;`, `,` or `:` followed by a space, else
+/// the word break) nearest its middle; `None` for a short one. The halves keep every word.
+fn halve_clauses(text: &str) -> Option<(String, String)> {
+    let total = text.chars().count();
+    if total < MIN_CLAUSE_SPLIT_CHARS {
+        return None;
+    }
+    let half = total / 2;
+    let nearest = |breaks: &[usize]| {
+        breaks
+            .iter()
+            .copied()
+            .filter(|b| {
+                let before = text[..*b].chars().count();
+                before >= total / 5 && before <= total - total / 5
+            })
+            .min_by_key(|b| text[..*b].chars().count().abs_diff(half))
+    };
+    let after = |pred: fn(char) -> bool| -> Vec<usize> {
+        text.char_indices()
+            .filter(|(i, c)| pred(*c) && text[*i + c.len_utf8()..].starts_with(char::is_whitespace))
+            .map(|(i, c)| i + c.len_utf8())
+            .collect()
+    };
+    let cut = nearest(&after(|c| matches!(c, ';' | ',' | ':'))).or_else(|| {
+        let spaces: Vec<usize> = text
+            .char_indices()
+            .filter(|(_, c)| c.is_whitespace())
+            .map(|(i, _)| i)
+            .collect();
+        nearest(&spaces)
+    })?;
+    let (a, b) = (text[..cut].trim(), text[cut..].trim());
+    (!a.is_empty() && !b.is_empty()).then(|| (a.to_owned(), b.to_owned()))
 }
 
 fn build_request(

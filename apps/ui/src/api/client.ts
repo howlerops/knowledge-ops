@@ -27,7 +27,7 @@ import type {
   Erased,
   HistoryTurn,
   Interview,
-  InterviewDone,
+  InterviewState,
   InterviewRow,
   InterviewTurn,
   LedgerCommit,
@@ -289,14 +289,25 @@ export const api = {
     json<Interview>("POST", "/v1/interviews", { topic, language }),
   startInterview: (id: string) =>
     json<InterviewTurn>("POST", `/v1/interviews/${encodeURIComponent(id)}/start`, { consent: false }),
+  /** Stores the reply and queues the interviewer's answer: 202 with the work, or 200 once it is done. */
   replyInterview: (id: string, text: string, language: string, confidential: boolean) =>
-    json<InterviewTurn>("POST", `/v1/interviews/${encodeURIComponent(id)}/reply`, {
+    json<InterviewState>("POST", `/v1/interviews/${encodeURIComponent(id)}/reply`, {
       text,
       language,
       confidential,
     }),
+  /** Asks for the interview to be finished once every reply is answered; 202 with the work. */
   completeInterview: (id: string) =>
-    json<InterviewDone>("POST", `/v1/interviews/${encodeURIComponent(id)}/complete`),
+    json<InterviewState>("POST", `/v1/interviews/${encodeURIComponent(id)}/complete`),
+  /** Queues the interview's work again after it failed. */
+  retryInterview: (id: string) =>
+    json<InterviewState>("POST", `/v1/interviews/${encodeURIComponent(id)}/retry`),
+  /** The interview and its work. With `waitSeconds` (at most 25) the server holds the request until the work settles. */
+  getInterview: (id: string, waitSeconds = 0) =>
+    json<InterviewState>(
+      "GET",
+      `/v1/interviews/${encodeURIComponent(id)}${waitSeconds > 0 ? `?wait=${waitSeconds}` : ""}`,
+    ),
   async interviews(): Promise<InterviewRow[]> {
     return (await json<{ interviews: InterviewRow[] }>("GET", "/v1/interviews")).interviews;
   },

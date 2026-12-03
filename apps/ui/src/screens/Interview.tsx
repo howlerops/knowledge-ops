@@ -1,7 +1,7 @@
 import { batch, createMotion, effect, Picker, Scroll, signal, Sound, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { api, describeError } from "../api";
-import type { FileChip, InterviewRow } from "../api";
+import type { FileChip, InterviewRow, InterviewState, InterviewWork } from "../api";
 import { Button, TextButton } from "../ui/Button";
 import { AttachBar } from "../ui/Attach";
 import { Composer } from "../ui/Composer";
@@ -33,6 +33,10 @@ interface Message {
   heard?: boolean;
   /** The interviewer's message as base64 audio, when the server could speak it. */
   audio?: string;
+  /** On a reply: its number among the interview's replies (1 is the first). Set once the server has stored it. */
+  reply?: number;
+  /** On an interviewer message: the reply it answers (0 is the opening message). */
+  answers?: number;
 }
 
 // Module-level so the conversation survives navigating away and back.
@@ -46,6 +50,10 @@ const busy = signal(false);
 const finished = signal(false); // the interviewer has no more questions
 const completed = signal(false);
 const failure = signal<string | null>(null);
+/** The interview's queued work (spec 0062); null before there is any. */
+const work = signal<InterviewWork | null>(null);
+/** The person asked to finish; the interviewer is catching up, then what was said is added to the knowledge. */
+const finishing = signal(false);
 /** Said above the conversation of a resumed interview. */
 const resumedNote = signal<string | null>(null);
 const playError = signal<string | null>(null);
@@ -55,6 +63,97 @@ function say(who: Message["who"], text: string, conf = false, saved = true, extr
   const id = nextId++;
   messages.update((l) => [...l, { id, who, text, confidential: conf, saved, ...extra }]);
   return id;
+}
+
+const settled = (w: InterviewWork) => w.state === "done" || w.state === "failed";
+const working = () => {
+  const w = work();
+  return w !== null && !settled(w);
+};
+
+/** Stops following the interview that was open and clears what was known about its work. */
+function forget() {
+  followId++;
+  batch(() => {
+    work.set(null);
+    finishing.set(false);
+  });
+}
+
+/** The conversation as the server has it: used when an interview is picked up again. */
+function load(iv: InterviewState) {
+  let answers = 0;
+  let replies = 0;
+  const list: Message[] = iv.transcript.map((line) =>
+    line.speaker === "interviewer"
+      ? { id: nextId++, who: "interviewer", text: line.text ?? "", confidential: false, saved: true, answers: answers++ }
+      : { id: nextId++, who: "you", text: line.text ?? "", confidential: false, saved: true, reply: ++replies },
+  );
+  batch(() => {
+    messages.set(list);
+    take(iv);
+  });
+}
+
+/**
+ * Takes in what the server says: the work, whether the interview is over, and any interviewer
+ * message not shown yet, put right after the reply it answers (two quick replies are answered in order).
+ */
+function take(iv: InterviewState) {
+  batch(() => {
+    work.set(iv.work);
+    finishing.set(iv.finishing);
+    finished.set(iv.done);
+    const said = iv.transcript.filter((l) => l.speaker === "interviewer");
+    messages.update((list) => {
+      let out = list;
+      said.forEach((line, j) => {
+        if (out.some((m) => m.who === "interviewer" && m.answers === j)) return;
+        const msg: Message = { id: nextId++, who: "interviewer", text: line.text ?? "", confidential: false, saved: true, answers: j };
+        const after = j === 0 ? -1 : out.findIndex((m) => m.reply === j);
+        out = j === 0 ? [msg, ...out] : after < 0 ? [...out, msg] : [...out.slice(0, after + 1), msg, ...out.slice(after + 1)];
+      });
+      return out;
+    });
+    if (iv.status === "completed" && iv.work.state === "done") {
+      completed.set(true);
+      finishing.set(false);
+    }
+  });
+}
+
+/** Which interview the polling loop is for; a new number stops the old loop. */
+let followId = 0;
+
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/**
+ * Looks at the interview until its work is done or failed. Each request asks the server to hold it
+ * (up to 20 s) until something changes, so this is not a tight loop; a server that answers at once
+ * is looked at once a second.
+ */
+async function follow(id: string) {
+  const mine = ++followId;
+  let errors = 0;
+  while (mine === followId && interviewId() === id) {
+    const asked = Date.now();
+    try {
+      const iv = await api.getInterview(id, 20);
+      if (mine !== followId) return;
+      errors = 0;
+      take(iv);
+      if (settled(iv.work)) return;
+      if (Date.now() - asked < 500) await pause(1000);
+    } catch (e) {
+      if (mine !== followId) return;
+      errors += 1;
+      if (errors >= 5) {
+        failure.set(describeError(e));
+        return;
+      }
+      await pause(2000);
+    }
+  }
 }
 
 async function start() {
@@ -74,7 +173,8 @@ async function start() {
       messages.set([]);
       completed.set(false);
       finished.set(turn.done);
-      say("interviewer", turn.interviewer);
+      forget();
+      say("interviewer", turn.interviewer, false, true, { answers: 0 });
     });
   } catch (e) {
     failure.set(describeError(e));
@@ -83,7 +183,7 @@ async function start() {
   }
 }
 
-/** Picks an interview up again: a scheduled one is started, an active one carries on where it stopped. */
+/** Picks an interview up again: a scheduled one is started, an active one is read back from the server and carries on. */
 async function resume(row: InterviewRow) {
   if (busy()) return;
   busy.set(true);
@@ -99,22 +199,28 @@ async function resume(row: InterviewRow) {
         messages.set([]);
         completed.set(false);
         finished.set(turn.done);
-        say("interviewer", turn.interviewer);
+        forget();
+        say("interviewer", turn.interviewer, false, true, { answers: 0 });
       });
     } else {
-      const n = row.replies ?? 0;
+      const iv = await api.getInterview(row.id);
+      const n = iv.replies;
       batch(() => {
         topic.set(row.topic);
         language.set(row.language);
         interviewId.set(row.id);
         resumedNote.set(
-          `Picked up again. ${n === 0 ? "You have not replied yet." : `Your ${n} earlier ${n === 1 ? "reply is" : "replies are"} saved.`} The interviewer's last message is below.`,
+          `Picked up again. ${n === 0 ? "You have not replied yet." : `Your ${n} earlier ${n === 1 ? "reply is" : "replies are"} saved.`} ${
+            n === 0 ? "The interviewer's last message is below." : "The conversation so far is below."
+          }`,
         );
         messages.set([]);
         completed.set(false);
         finished.set(false);
-        say("interviewer", row.last_interviewer ?? "Welcome back. Carry on when you are ready.");
+        forget();
+        load(iv);
       });
+      if (!settled(iv.work)) void follow(row.id);
     }
   } catch (e) {
     failure.set(describeError(e));
@@ -155,8 +261,9 @@ async function sendRecording() {
   try {
     const turn = await api.voiceInterview(id, f.file, mime, conf);
     batch(() => {
-      say("you", turn.transcript.text, conf, true, { heard: true });
-      say("interviewer", turn.interviewer, false, true, turn.audio ? { audio: turn.audio } : {});
+      const replies = messages().filter((m) => m.reply !== undefined).length + 1;
+      say("you", turn.transcript.text, conf, true, { heard: true, reply: replies });
+      say("interviewer", turn.interviewer, false, true, { answers: replies, ...(turn.audio ? { audio: turn.audio } : {}) });
       finished.set(turn.done);
     });
   } catch (e) {
@@ -198,6 +305,7 @@ export function startOn(text: string): void {
     completed.set(false);
     failure.set(null);
     resumedNote.set(null);
+    forget();
   });
   go({ screen: "interview", branch: null });
   void start();
@@ -206,19 +314,20 @@ export function startOn(text: string): void {
 async function reply() {
   const id = interviewId();
   const text = draft().trim();
-  if (id === null || text === "" || busy() || completed()) return;
+  if (id === null || text === "" || busy() || completed() || finishing()) return;
   busy.set(true);
   failure.set(null);
   const conf = confidential();
   const mine = say("you", text, conf, false);
   draft.set("");
   try {
-    const turn = await api.replyInterview(id, text, language().trim() || "en", conf);
+    // The server stores the words and queues the interviewer's answer: the reply is saved when this returns.
+    const iv = await api.replyInterview(id, text, language().trim() || "en", conf);
     batch(() => {
-      messages.update((l) => l.map((m) => (m.id === mine ? { ...m, saved: true } : m)));
-      say("interviewer", turn.interviewer);
-      finished.set(turn.done);
+      messages.update((l) => l.map((m) => (m.id === mine ? { ...m, saved: true, reply: iv.replies } : m)));
+      take(iv);
     });
+    if (!settled(iv.work)) void follow(id);
   } catch (e) {
     batch(() => {
       messages.update((l) => l.filter((m) => m.id !== mine));
@@ -236,8 +345,29 @@ async function finish() {
   busy.set(true);
   failure.set(null);
   try {
-    await api.completeInterview(id);
-    completed.set(true);
+    const iv = await api.completeInterview(id);
+    batch(() => {
+      take(iv);
+      if (!(iv.status === "completed" && iv.work.state === "done")) finishing.set(true);
+    });
+    if (!settled(iv.work)) void follow(id);
+  } catch (e) {
+    failure.set(describeError(e));
+  } finally {
+    busy.set(false);
+  }
+}
+
+/** "Try again" after the interview's work failed: the stored replies are worked again. */
+async function retry() {
+  const id = interviewId();
+  if (id === null || busy()) return;
+  busy.set(true);
+  failure.set(null);
+  try {
+    const iv = await api.retryInterview(id);
+    take(iv);
+    if (!settled(iv.work)) void follow(id);
   } catch (e) {
     failure.set(describeError(e));
   } finally {
@@ -256,8 +386,44 @@ function reset() {
     confidential.set(false);
     resumedNote.set(null);
     playError.set(null);
+    forget();
   });
   void refreshInterviewList();
+}
+
+/** While the interviewer's answer (or the finish) is being worked on the server. */
+function Working() {
+  const label = () => {
+    const w = work();
+    if (finishing()) return "Finishing up: the interviewer is catching up, then what you said is added to what the company knows.";
+    return w !== null && w.pending > 1 ? `The interviewer is reading your ${w.pending} replies…` : "The interviewer is reading your reply…";
+  };
+  return (
+    <If when={working() && !completed()}>
+      <View class="flex-row items-center gap-2" accessibilityLabel="Working">
+        <View class="h-2 w-2 rounded-full bg-accent animate-pulse" />
+        <Text class="text-ui text-text-2">{label()}</Text>
+      </View>
+    </If>
+  );
+}
+
+/** The work failed: what was said is saved, and one press queues it again. */
+function Failed() {
+  return (
+    <If when={work()?.state === "failed" && !completed()}>
+      <Card>
+        <View class="flex-row items-center gap-2">
+          <Icon name="alert" tone="warn" size={20} />
+          <Text class="text-ui font-semibold text-text">The interviewer could not continue</Text>
+        </View>
+        <Text class="text-prose text-text">{work()?.error ?? "The work could not be finished. Your replies are saved."}</Text>
+        <View class="flex-row">
+          <Button label="Try again" onPress={() => void retry()} busy={busy()} />
+        </View>
+      </Card>
+    </If>
+  );
 }
 
 function Bubble(props: { message: Message }) {
@@ -380,6 +546,7 @@ function Conversation() {
   effect(() => {
     messages();
     completed();
+    work();
     setTimeout(() => end?.reveal({ vertical: "end", animated: false }), 0);
   });
   return (
@@ -390,7 +557,7 @@ function Conversation() {
             {topic()}
           </Text>
         </View>
-        <If when={!completed()}>
+        <If when={!completed() && !finishing()}>
           <Button label="Finish" variant="secondary" small onPress={() => void finish()} disabled={busy()} />
         </If>
       </View>
@@ -403,7 +570,9 @@ function Conversation() {
             <Each of={messages()} key={(m) => m.id}>
               {(m) => <Bubble message={m()} />}
             </Each>
-            <If when={finished() && !completed()}>
+            <Working />
+            <Failed />
+            <If when={finished() && !completed() && !finishing() && !working()}>
               <Text class="text-ui text-text-2">The interviewer has no more questions. You can finish now.</Text>
             </If>
             <If when={completed()}>
@@ -423,7 +592,7 @@ function Conversation() {
             <View ref={end} class="h-40" />
           </Column>
         </Scroll>
-        <If when={!completed()}>
+        <If when={!completed() && !finishing()}>
           <View
             class="absolute inset-x-0 bottom-0 items-center gap-2 bg-linear-to-t from-bg via-bg/95 to-bg/0 px-4 pb-4 pt-8"
             style={{ pointerEvents: "box-none" }}

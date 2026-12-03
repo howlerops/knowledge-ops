@@ -69,7 +69,13 @@ async fn follow_up_uses_history_and_focus() {
     assert!(sent.contains("their rebate"));
     // Retrieval found the rebate claim only through the carried focus.
     assert_eq!(cited(&second), vec!["Acme rebate is three percent"]);
-    assert_eq!(second.turn.standalone_question, "What discount applies?");
+    // The router's rewrite names nobody although "their" refers back: the guard (spec 0061)
+    // asked again, got the same, and appended the subjects of the last answered turn.
+    assert_eq!(
+        second.turn.standalone_question,
+        "What discount applies? (about Acme)"
+    );
+    assert_eq!(w.requests_since(mark, Purpose::Router).len(), 2);
     assert_eq!(second.turn.index, 1);
 
     // A fresh thread has no focus: the same message finds nothing and is queued.

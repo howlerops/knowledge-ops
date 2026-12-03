@@ -47,10 +47,14 @@ impl PropKind {
     /// `{"enum": "a|b"}`; and the described forms `enum(a|b)` and `ref(Type)`.
     pub fn from_json(value: &Value) -> Result<Self, String> {
         match value {
-            Value::String(s) => Self::from_name(s).ok_or_else(|| format!("unknown prop kind {s:?}")),
+            Value::String(s) => {
+                Self::from_name(s).ok_or_else(|| format!("unknown prop kind {s:?}"))
+            }
             Value::Object(map) => {
-                let lower: Vec<(String, &Value)> =
-                    map.iter().map(|(k, v)| (k.trim().to_lowercase(), v)).collect();
+                let lower: Vec<(String, &Value)> = map
+                    .iter()
+                    .map(|(k, v)| (k.trim().to_lowercase(), v))
+                    .collect();
                 let get = |key: &str| lower.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
                 if let Some(v) = get("enum") {
                     return match v {
@@ -86,7 +90,9 @@ impl PropKind {
                     .find_map(|(k, _)| Self::from_name(k))
                     .ok_or_else(|| "unknown prop kind object".to_owned())
             }
-            other => Err(format!("prop kind must be a string or an object, got {other}")),
+            other => Err(format!(
+                "prop kind must be a string or an object, got {other}"
+            )),
         }
     }
 

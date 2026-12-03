@@ -54,3 +54,24 @@ implements it.
   error aborts the whole detection before anything is written (the first one in claim order).
 - The futures are boxed (`.boxed()`) and collected into a `Vec` before `buffered`: a lazy
   `iter().map(..)` stream makes the caller's `tokio::spawn` fail with "Send is not general enough".
+
+## No side left out (spec 0063)
+
+- `ConflictEngine::sweep(sys_ctx, branch, now)` (also run at the end of `close_withdrawn`, which the
+  worker's settle already calls; best effort there, errors are logged at warn): for every open
+  conflict, active `Fact` claims with the same subject as any of its claims, not in it, with
+  `asserted_at >= ` the conflict's oldest claim, are compared once against the conflict's eligible
+  claims (cap `neighbours`), one model call per claim and conflict, concurrency `MAX_CONCURRENT_CHECKS`.
+  A contradiction goes through `record_contradiction`, so the claim joins that conflict (or merges
+  two), never opens a second one. Supports are ignored. `use_model == false`: structural rule.
+- "Already swept" is the internal node `ConflictSweepMarker` (id = uuid v5 of the claim id, label
+  `internal`, prop `swept` = conflict ids), written in the sweep's own commit (`conflict-sweep`).
+  Only a usable reply marks it; a pass with nothing new makes no call and no commit.
+- An unusable pairwise reply (truncated, schema violation) is remembered IN MEMORY in the engine
+  (`Retries`): the next `sweep` runs `detect` for that claim again, at most `MAX_RECHECKS` (3)
+  passes, then a warn line. Sweep checks with unusable replies stop after 3 attempts too. A restart
+  forgets both counters (the pairwise reply is not stored: `detect` stays commit-free then).
+- `resolve` also supersedes active facts about the winner's subject linked to the winner by a
+  `contradicts` edge that are not sides of the conflict (and links `supersedes`).
+- One info line per check (`purpose=conflict_check`, `phase` pairwise|sweep, claim, conflict,
+  candidate count, `verdicts` = `claimid=relation,..`, `unusable`): ids only, no statement text.

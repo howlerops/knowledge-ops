@@ -517,7 +517,7 @@ async fn interviews_list_is_scoped() {
     assert_eq!(r.status, StatusCode::OK);
     let r = w
         .post(
-            &format!("/v1/interviews/{b1}/reply"),
+            &format!("/v1/interviews/{b1}/reply?wait=25"),
             &bea_t,
             json!({ "text": "hello" }),
         )
@@ -899,7 +899,7 @@ async fn over_the_token_quota_is_429_for_every_model_call() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let r = w
         .post(
-            &format!("/v1/interviews/{id}/reply"),
+            &format!("/v1/interviews/{id}/reply?wait=25"),
             &bea_t,
             json!({ "text": "hello" }),
         )
@@ -907,7 +907,7 @@ async fn over_the_token_quota_is_429_for_every_model_call() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let r = w
         .post(
-            &format!("/v1/interviews/{id}/reply"),
+            &format!("/v1/interviews/{id}/reply?wait=25"),
             &bea_t,
             json!({ "text": "again" }),
         )
@@ -1040,7 +1040,7 @@ async fn enqueue_failure_is_503() {
     w.post(&format!("/v1/interviews/{id}/start"), &bea_t, json!({}))
         .await;
     w.post(
-        &format!("/v1/interviews/{id}/reply"),
+        &format!("/v1/interviews/{id}/reply?wait=25"),
         &bea_t,
         json!({ "text": "Acme pays net 30." }),
     )
@@ -1048,7 +1048,7 @@ async fn enqueue_failure_is_503() {
     w.queue_down
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let r = w
-        .post(&format!("/v1/interviews/{id}/complete"), &bea_t, json!({}))
+        .post(&format!("/v1/interviews/{id}/complete?wait=25"), &bea_t, json!({}))
         .await;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
 }

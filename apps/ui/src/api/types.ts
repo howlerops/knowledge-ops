@@ -259,10 +259,41 @@ export interface InterviewTurn {
   done: boolean;
 }
 
-export interface InterviewDone {
+/** Where an interview's queued work stands (spec 0062): `GET /v1/interviews/{id}` and the 202s. */
+export interface InterviewWork {
+  state: "queued" | "running" | "done" | "failed";
+  /** Replies still to be answered, plus one while the finish is still to be done. */
+  pending: number;
+  /** A plain message, only when `state` is "failed". */
+  error: string | null;
+}
+
+/** One line of the conversation as the interviewee sees it. */
+export interface InterviewLine {
+  speaker: "interviewer" | "interviewee";
+  text: string | null;
+}
+
+/**
+ * The interview with its transcript and work: `GET /v1/interviews/{id}`, and what `reply`,
+ * `complete` and `retry` answer (202 while there is work left, 200 once there is none).
+ */
+export interface InterviewState {
   id: string;
+  topic: string;
+  mode: string;
   status: string;
+  language: string;
+  created_at: string;
+  /** How many replies are stored; the reply just posted is the last of them. */
   replies: number;
+  transcript: InterviewLine[];
+  /** The interviewer's latest message; null in a 202 (the answer is not there yet). */
+  interviewer: string | null;
+  done: boolean;
+  /** The person asked to finish and it is not done yet. */
+  finishing: boolean;
+  work: InterviewWork;
 }
 
 export interface Question {

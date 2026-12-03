@@ -318,6 +318,120 @@ test("ui_interview_bubbles_confidential_lock_and_saved_tick", async () => {
   await button("Start interview").waitFor({ state: "visible" });
 });
 
+// --- Interview work on the queue (spec 0062) -------------------------------------------------------
+async function startContoso() {
+  await signIn("ann-token");
+  await nav("Interviews");
+  await field(page, "Topic").fill("Contoso payments");
+  await button("Start interview").click();
+  await visible("how does Contoso usually pay its invoices");
+}
+const sendReply = async (t) => {
+  await field(page, "Your reply").fill(t);
+  await page.keyboard.press("Enter");
+};
+/** Where `a` and `b` stand in the page text, to check their order. */
+const order = async (a, b) => {
+  const t = await body();
+  return [t.indexOf(a), t.indexOf(b)];
+};
+
+test("ui_interview_working_shows_the_reply_at_once_then_the_next_question_when_done", async () => {
+  await startContoso();
+  mock.state.ivwork.hold = true;
+  await sendReply("They pay in 30 days.");
+  // The reply is on screen and saved while the interviewer is still working on it.
+  await visible("They pay in 30 days.");
+  await visible("Saved");
+  await visible("The interviewer is reading your reply");
+  assert.ok(!(await body()).includes("When a payment is late"), "the next question came before the work was done");
+  // The reply went out once and the client looks at the interview, asking the server to hold the request.
+  assert.equal(requests("POST", "/v1/interviews/iv-1/reply").length, 1);
+  await until(() => mock.log.some((r) => r.method === "GET" && /^\/v1\/interviews\/iv-1\?wait=\d+$/.test(r.path)), "a poll with wait");
+  // It is done: the question appears and the working line goes away.
+  mock.finishInterviewWork();
+  await visible("When a payment is late");
+  await until(async () => !(await body()).includes("The interviewer is reading your reply"), "the working line to go");
+  assert.equal(requests("POST", "/v1/interviews/iv-1/reply").length, 1, "the reply was sent again");
+});
+
+test("ui_interview_a_200_answer_needs_no_polling", async () => {
+  await startContoso();
+  mock.state.ivwork.sync = true;
+  await sendReply("They pay in 30 days.");
+  await visible("When a payment is late");
+  assert.ok(!(await body()).includes("The interviewer is reading"), "a working line for an answer that was already there");
+  assert.equal(mock.log.filter((r) => r.method === "GET" && r.path.startsWith("/v1/interviews/iv-1")).length, 0, "polled for work that was done");
+});
+
+test("ui_interview_two_quick_replies_are_answered_in_order", async () => {
+  await startContoso();
+  mock.state.ivwork.hold = true;
+  await sendReply("They pay in 30 days.");
+  await visible("Saved");
+  await sendReply("Mostly by bank transfer.");
+  await visible("The interviewer is reading your 2 replies");
+  mock.finishInterviewWork();
+  await visible("Is there anything about their terms");
+  const [a, b] = await order("They pay in 30 days.", "When a payment is late");
+  const [c, d] = await order("Mostly by bank transfer.", "Is there anything about their terms");
+  assert.ok(a >= 0 && a < b && b < c && c < d, `out of order: ${[a, b, c, d]}`);
+  assert.equal(requests("POST", "/v1/interviews/iv-1/reply").length, 2);
+});
+
+test("ui_interview_failed_keeps_the_reply_and_retry_brings_the_question", async () => {
+  await startContoso();
+  mock.state.ivwork.hold = true;
+  mock.state.ivwork.fail = true;
+  await sendReply("They pay in 30 days.");
+  await visible("The interviewer is reading your reply");
+  mock.finishInterviewWork();
+  await visible("The interviewer could not continue");
+  await visible("Your replies are saved");
+  await button("Try again").waitFor({ state: "visible" });
+  assert.ok((await body()).includes("They pay in 30 days."), "the reply is gone");
+  assert.ok(!(await body()).includes("The interviewer is reading your reply"), "working and failed at once");
+  // The model is back; one press queues the work again.
+  mock.state.ivwork.fail = false;
+  await button("Try again").click();
+  await visible("When a payment is late");
+  assert.equal(requests("POST", "/v1/interviews/iv-1/retry").length, 1);
+  await until(async () => !(await body()).includes("The interviewer could not continue"), "the failed card to go");
+  assert.equal(requests("POST", "/v1/interviews/iv-1/reply").length, 1, "retry sent the reply again");
+});
+
+test("ui_interview_finish_waits_for_the_work_then_shows_it_finished", async () => {
+  await startContoso();
+  await sendReply("They pay in 30 days.");
+  await visible("When a payment is late");
+  mock.state.ivwork.hold = true;
+  await button("Finish").click();
+  await visible("Finishing up");
+  // While finishing there is no composer and no second Finish.
+  assert.equal(await field(page, "Your reply").count(), 0, "a composer while finishing");
+  assert.equal(await button("Finish").count(), 0);
+  assert.ok(!(await body()).includes("Interview finished"), "finished before the work was done");
+  mock.finishInterviewWork();
+  await visible("Thanks. What you said is being added to what the company knows.");
+  assert.equal(requests("POST", "/v1/interviews/iv-1/complete").length, 1);
+});
+
+test("ui_interview_picked_up_again_while_its_work_runs_follows_it_to_the_end", async () => {
+  await signIn("ann-token");
+  mock.state.ivwork.hold = true;
+  // The person replied from another window: the work is still running.
+  mock.state.ivs["iv-act"].transcript.push({ speaker: "interviewee", text: "The purchasing lead signs off." });
+  mock.state.ivs["iv-act"].work = { state: "running", pending: 1, error: null };
+  await nav("Interviews");
+  await button("Resume Supplier onboarding").click();
+  await visible("Your 3 earlier replies are saved");
+  await visible("The purchasing lead signs off.");
+  await visible("The interviewer is reading your reply");
+  mock.finishInterviewWork();
+  await visible("And what happens after that?");
+  assert.equal(requests("POST", "/v1/interviews/iv-act/reply").length, 0);
+});
+
 test("ui_enter_during_ime_composition_does_not_submit", async () => {
   await signIn("ann-token");
   await nav("Interviews");

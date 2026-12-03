@@ -637,8 +637,9 @@ async fn ingest_extract_skips_unknown_types_and_bad_refs_with_reasons() {
         .unwrap();
     // Spec 0034: Acme, MSA (required prop missing) and Wonky (bad prop dropped) are created;
     // well-formed claims about unresolvable subjects attach to Topics ("nobody", "Voyager").
+    // Spec 0060: a claim whose object does not resolve is kept, without the object link.
     assert_eq!(out.entities_created.len(), 5);
-    assert_eq!(out.claims.len(), 3);
+    assert_eq!(out.claims.len(), 4);
     let skipped = out.skipped.join("\n");
     for needle in [
         "Spaceship",
@@ -671,7 +672,13 @@ async fn ingest_extract_skips_unknown_types_and_bad_refs_with_reasons() {
     assert_eq!(w.nodes_of("Contract").await.len(), 1);
     assert_eq!(w.nodes_of("Topic").await.len(), 2);
     // The valid claims are still written, plus gap questions and the model's (target dropped).
-    assert_eq!(w.claims().await.len(), 3);
+    assert_eq!(w.claims().await.len(), 4);
+    let kept = out
+        .skipped
+        .iter()
+        .find(|s| s.contains("Bad object."))
+        .unwrap();
+    assert!(kept.contains("kept without the object link"), "{kept}");
     assert_eq!(out.questions.len(), 3);
     let mut texts = Vec::new();
     for id in &out.questions {

@@ -49,7 +49,10 @@ fn kinds_a_model_plausibly_sends_all_parse() {
             json!({"enum": "a|b"}),
             PropKind::Enum(vec!["a".into(), "b".into()]),
         ),
-        (json!("enum(a|b)"), PropKind::Enum(vec!["a".into(), "b".into()])),
+        (
+            json!("enum(a|b)"),
+            PropKind::Enum(vec!["a".into(), "b".into()]),
+        ),
         (json!({"ref": "Customer"}), PropKind::Ref("Customer".into())),
         (json!({"Ref": "Customer"}), PropKind::Ref("Customer".into())),
         (json!("ref(Customer)"), PropKind::Ref("Customer".into())),
@@ -58,8 +61,16 @@ fn kinds_a_model_plausibly_sends_all_parse() {
         let got: PropKind = serde_json::from_value(input.clone()).unwrap();
         assert_eq!(got, expected, "{input}");
     }
-    for bad in [json!("colour"), json!({"colour": 1}), json!(3), json!({"enum": 3})] {
-        assert!(serde_json::from_value::<PropKind>(bad.clone()).is_err(), "{bad}");
+    for bad in [
+        json!("colour"),
+        json!({"colour": 1}),
+        json!(3),
+        json!({"enum": 3}),
+    ] {
+        assert!(
+            serde_json::from_value::<PropKind>(bad.clone()).is_err(),
+            "{bad}"
+        );
     }
 }
 
@@ -108,7 +119,11 @@ async fn a_proposal_that_does_not_parse_is_asked_for_again() {
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].messages.len(), 2);
-    assert!(requests[1].messages[1].content.contains("could not be read"));
+    assert!(
+        requests[1].messages[1]
+            .content
+            .contains("could not be read")
+    );
     // Nothing was written for the first reply.
     assert_eq!(
         load(&store, &ctx, &ko_store::Ref::main()).await.unwrap(),
