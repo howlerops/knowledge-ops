@@ -4142,9 +4142,11 @@ dependencies = [
  "ko-control",
  "ko-kernel",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4332,6 +4334,7 @@ dependencies = [
  "ko-graph",
  "ko-interview",
  "ko-kernel",
+ "ko-policy",
  "ko-skills",
  "ko-store",
  "ko-worker",
