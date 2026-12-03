@@ -70,7 +70,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0043 | Deployment artefacts | 19 | tooling | claude-code-economy | landed | ddadeb5 |
 | 0044 | Postgres control plane: registry, durable job queue, meter | 19 | code | claude-code-standard | ready |  |
 | 0045 | Harder evals | 19 | tooling | claude-code-standard | ready |  |
-| 0046 | ADLC fixes found in use | 19 | tooling | claude-code-economy | ready |  |
+| 0046 | ADLC fixes found in use | 19 | tooling | claude-code-economy | landed | 621975d |
 
 <!-- adlc:end -->
 
