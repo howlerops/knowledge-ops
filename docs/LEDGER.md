@@ -67,7 +67,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0039 | Vault: envelope encryption, a persistent secret store, and erasure of sources | 19 | code | claude-code-standard | ready |  |
 | 0040 | Sign-in: OIDC, cookie sessions and SCIM | 19 | code | claude-code-standard | ready |  |
 | 0042 | Semantic retrieval and voice | 19 | code | claude-code-standard | ready |  |
-| 0043 | Deployment artefacts | 19 | tooling | claude-code-economy | ready |  |
+| 0043 | Deployment artefacts | 19 | tooling | claude-code-economy | landed | ddadeb5 |
 | 0044 | Postgres control plane: registry, durable job queue, meter | 19 | code | claude-code-standard | ready |  |
 | 0045 | Harder evals | 19 | tooling | claude-code-standard | ready |  |
 | 0046 | ADLC fixes found in use | 19 | tooling | claude-code-economy | ready |  |
