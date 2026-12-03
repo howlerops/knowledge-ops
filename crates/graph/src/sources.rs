@@ -371,13 +371,28 @@ impl Graph {
         erasing: SourceId,
         erased_claims: &BTreeSet<NodeId>,
     ) -> Result<Vec<(NodeId, Vec<EdgeId>)>, GraphError> {
+        let log = self.store.log(ctx, at, usize::MAX).await?;
+        // Candidates: everything written by commits derived from this source, and whatever
+        // the claims drawn from it are about.
         let mut candidates = BTreeSet::new();
-        for claim in erased_claims {
-            for edge in self.store.edges_from(ctx, at, *claim, Some(ABOUT)).await? {
-                candidates.insert(edge.to);
+        for commit in &log {
+            if commit.meta.derived_from.contains(&erasing) {
+                candidates.extend(commit.changed_nodes.iter().copied());
             }
         }
-        let mut log = None;
+        for edge in self
+            .store
+            .edges_to(ctx, at, erasing.into(), Some(DERIVED_FROM))
+            .await?
+        {
+            for about in self
+                .store
+                .edges_from(ctx, at, edge.from, Some(ABOUT))
+                .await?
+            {
+                candidates.insert(about.to);
+            }
+        }
         let mut out = Vec::new();
         for entity in candidates {
             let Some(node) = self.store.get_node(ctx, at, entity).await? else {
@@ -406,15 +421,8 @@ impl Graph {
             for edge in self.store.edges_from(ctx, at, entity, None).await? {
                 edges.push(edge.id);
             }
-            if log.is_none() {
-                log = Some(self.store.log(ctx, at, usize::MAX).await?);
-            }
             // The oldest commit that wrote the node created it.
-            let creator = log
-                .iter()
-                .flatten()
-                .filter(|c| c.changed_nodes.contains(&entity))
-                .next_back();
+            let creator = log.iter().rfind(|c| c.changed_nodes.contains(&entity));
             let Some(creator) = creator else { continue };
             if creator.meta.derived_from.is_empty() {
                 continue;
