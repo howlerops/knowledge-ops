@@ -1,0 +1,190 @@
+# Values for the Knowledge Ops persistent server (ko-server-omnigraph).
+#
+# Read docs/DEPLOY.md first. Summary of what this chart runs and what it does not do:
+#   - ONE writer. The server is a StatefulSet with replicas: 1 on a ReadWriteOnce volume.
+#     Omnigraph allows one writer process per graph (docs/adr/0006-omnigraph-store-mapping.md,
+#     decision D6). Horizontal scaling of writers is not supported yet, so do not raise replicas.
+#   - No secret values here. Every secret is read from an existing Kubernetes Secret named in
+#     `secrets`. Create that Secret yourself (or with your secret manager).
+#   - Settings marked "being added" are wired so the release is ready, but the server does not
+#     read them until the named spec lands. They are noted inline.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Region this release serves. Plan: one release per region, each tenant pinned to one region
+# (docs/PLAN.md section 7). The label is informational: no code reads it yet.
+region: us-east-1
+
+image:
+  # Image you built and pushed (deploy/docker/Dockerfile.server-omnigraph). CI publishing is out
+  # of scope for this chart. Replace the placeholder registry path.
+  repository: registry.example.com/knowledge-ops/server-omnigraph
+  # Defaults to Chart.appVersion when empty. Pin a specific tag or digest in production.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+#  - name: registry-credentials
+
+# ---------------------------------------------------------------- server settings
+# Non-secret environment, written to a ConfigMap. See docs/DEPLOY.md for each variable.
+server:
+  # KO_BIND. The container port is fixed at 8080 (see the Service and probes).
+  bind: "0.0.0.0:8080"
+  # KO_DATA_DIR. Fixed to the volume mount; do not change it without changing the mount.
+  dataDir: /data
+  # KO_DEV_TENANT and KO_DEV_ADMIN_EMAIL: the bootstrap tenant and its admin. Only the bootstrap
+  # tenant exists in this build; more tenants come from the control plane (spec 0044).
+  devTenant: dev
+  devAdminEmail: admin@dev.example
+  # RUST_LOG filter (default info).
+  logLevel: info
+  # KO_PROVIDER: anthropic (default) or openai. Tenants can choose their own in Settings, but
+  # this is the environment default.
+  provider: anthropic
+  # KO_MODEL. Empty uses the server default for the provider (anthropic: claude-fable-5-2).
+  model: ""
+  # KO_OPENAI_BASE_URL, for provider openai only (any OpenAI-compatible endpoint).
+  openaiBaseUrl: ""
+
+# ---------------------------------------------------------------- secrets (references only)
+# Names of EXISTING Kubernetes Secrets and their keys. Values never appear in this chart.
+# Each key below becomes the environment variable of the same name.
+secrets:
+  # The Secret that holds the values. Create it before installing the chart.
+  name: knowledge-ops-secrets
+  # KO_DEV_TOKEN: bearer token of the dev admin. Required: the server refuses to start without it.
+  devToken: KO_DEV_TOKEN
+  # ANTHROPIC_API_KEY: read when server.provider is anthropic.
+  anthropicApiKey: ANTHROPIC_API_KEY
+  # OPENAI_API_KEY: optional, read when server.provider is openai (a placeholder is used if absent).
+  openaiApiKey: OPENAI_API_KEY
+
+# ---------------------------------------------------------------- sign-in (being added: spec 0040)
+oidc:
+  # When true, KO_OIDC_* and KO_PUBLIC_URL are set. Being added: the server does not read them
+  # yet. Keep false until spec 0040 lands.
+  enabled: false
+  issuer: ""          # KO_OIDC_ISSUER, e.g. https://login.example.com/realms/ko
+  clientId: ""        # KO_OIDC_CLIENT_ID
+  name: "Sign in"     # KO_OIDC_NAME: label of the sign-in button
+  publicUrl: ""       # KO_PUBLIC_URL: https://ko.example.com (for the redirect URI)
+  clientSecretKey: KO_OIDC_CLIENT_SECRET   # key in secrets.name holding KO_OIDC_CLIENT_SECRET
+
+# ---------------------------------------------------------------- vault (being added: spec 0039)
+vault:
+  # When true, KO_MASTER_KEY is read from the Secret. Being added: the local key provider
+  # (LocalKms) reads it. A cloud KMS replaces it in production (not built).
+  enabled: false
+  masterKeyKey: KO_MASTER_KEY   # key in secrets.name holding the base64 32-byte key
+
+# ---------------------------------------------------------------- control plane (being added: spec 0044)
+postgres:
+  # When true, the database URL is read from the Secret. Being added: spec 0044 does not yet name
+  # the runtime variable; KO_DATABASE_URL is a placeholder name.
+  enabled: false
+  urlKey: KO_DATABASE_URL       # key in secrets.name holding the connection URL
+
+# ---------------------------------------------------------------- storage
+persistence:
+  # The graph volume (KO_DATA_DIR). One per replica; with replicas: 1 this is the only one.
+  size: 20Gi
+  # Empty uses the cluster default StorageClass. Choose one that supports ReadWriteOnce.
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+
+# ---------------------------------------------------------------- workload
+# Do not raise replicas above 1 (see the header). A second pod would be a second writer.
+replicas: 1
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    # Omnigraph caches per open graph handle (docs/adr/0003: 6 GiB index and 1 GiB metadata
+    # capacities per handle, not preallocated). Size the limit from measured use.
+    memory: 4Gi
+
+# The startup probe allows a slow first open of a large data directory.
+probes:
+  startup:
+    periodSeconds: 5
+    failureThreshold: 60
+  liveness:
+    periodSeconds: 20
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 10
+    failureThreshold: 3
+
+terminationGracePeriodSeconds: 30
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podAnnotations: {}
+podLabels: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Pod security: non-root, no privilege escalation, read-only root filesystem, all capabilities
+# dropped. Writes go only to the /data volume and a /tmp emptyDir.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  # The public host name. It must match KO_PUBLIC_URL when sign-in lands.
+  host: ko.example.com
+  # TLS: the Secret holds the certificate for `host`. Create it, or let cert-manager issue it
+  # (add its annotation under `annotations`). TLS is required: do not expose the API over plain HTTP.
+  tls:
+    secretName: ko-example-com-tls
+
+# NetworkPolicy. The policy limits egress to DNS plus the CIDRs listed below. NetworkPolicy
+# matches IP addresses, not host names: list the IP ranges of the model provider and of the
+# identity provider. Hostname-based egress needs a CNI with FQDN policies (for example Cilium).
+networkPolicy:
+  enabled: true
+  ingress:
+    # Namespace labels allowed to reach the API port. Empty allows any source. Set this to the
+    # labels of your ingress controller's namespace.
+    fromNamespaceLabels: {}
+    #  kubernetes.io/metadata.name: ingress-nginx
+  egress:
+    # Provider and IdP address ranges, e.g. ["203.0.113.0/24"]. Empty: DNS only, so model calls
+    # and sign-in fail. Use your provider's published ranges, or a proxy with a fixed address.
+    cidrs: []
+    ports:
+      - 443
+
+# PodDisruptionBudget. With one replica, maxUnavailable: 1 lets a node drain evict the pod (the
+# server is down until it restarts). minAvailable: 1 would block drains indefinitely.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1

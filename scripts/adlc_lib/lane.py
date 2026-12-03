@@ -6,6 +6,7 @@ from pathlib import Path
 from .claims import cached_commit, fetch_claims, read_claims
 from .gitx import git, rev_exists
 from .model import Config, Item
+from .started import is_started_record
 from .util import EXIT_USAGE, AdlcError, glob_match
 
 
@@ -63,3 +64,29 @@ def changed_files(root: Path, base: str) -> list[str]:
 
 def violations(files: list[str], globs: list[str]) -> list[str]:
     return [f for f in files if not any(glob_match(g, f) for g in globs)]
+
+
+def classify_shared(files: list[str], own: list[str], others: dict[str, tuple[str, ...]],
+                    active: set[str], mine: list[str]) -> list[tuple[str, str, str]]:
+    """Shared-tree classification for `--owned-only`: (file, label, detail) per changed file.
+
+    label is "ok" (in your lane, or an adlc started record), "other" (inside the lane of another
+    item that is started or claimed: a note, not a failure) or "outside" (a failure: in your lane
+    nowhere, or listed with --mine but outside your lane).
+    """
+    rows: list[tuple[str, str, str]] = []
+    for f in files:
+        if is_started_record(f):
+            rows.append((f, "ok", "adlc state"))
+        elif any(glob_match(g, f) for g in own):
+            rows.append((f, "ok", ""))
+        elif any(f == m or f.startswith(m + "/") for m in mine):
+            rows.append((f, "outside", "given with --mine but outside your lane"))
+        else:
+            owners = sorted(i for i, globs in others.items()
+                            if i in active and any(glob_match(g, f) for g in globs))
+            if owners:
+                rows.append((f, "other", "lane of " + ", ".join(owners)))
+            else:
+                rows.append((f, "outside", "in no active item's lane"))
+    return rows

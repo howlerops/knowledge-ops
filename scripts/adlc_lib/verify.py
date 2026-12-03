@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -40,3 +41,32 @@ def run_cargo(root: Path, crates: tuple[str, ...]) -> tuple[bool, int, list[str]
                 report.extend("        " + line for line in tail)
                 break  # later steps for this crate add nothing
     return ok, total, report
+
+
+def run_commands(root: Path, commands: tuple[str, ...]) -> tuple[bool, int, list[str]]:
+    """Run an item's extra `verify` commands (no shell; each is split with shlex).
+
+    Every command runs and is reported as ok or FAIL, even after an earlier failure.
+    Return (all passed, number passed, report lines).
+    """
+    ok = True
+    passed = 0
+    report: list[str] = []
+    for cmd in commands:
+        try:
+            argv = shlex.split(cmd)
+            proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace")
+        except (ValueError, OSError) as exc:
+            ok = False
+            report.append(f"  FAIL  {cmd} ({exc})")
+            continue
+        if proc.returncode == 0:
+            passed += 1
+            report.append(f"  ok    {cmd}")
+        else:
+            ok = False
+            report.append(f"  FAIL  {cmd} (exit {proc.returncode})")
+            tail = (proc.stdout + proc.stderr).strip().splitlines()[-30:]
+            report.extend("        " + line for line in tail)
+    return ok, passed, report

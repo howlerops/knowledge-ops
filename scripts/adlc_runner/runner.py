@@ -198,12 +198,17 @@ class Runner:
         try:
             how = gitops.prepare_worktree(self.root, self.cfg.remote, self.get_default(), branch, task.worktree)
             gitops.add_local_exclude(task.worktree, f"{STATE_DIR}/")
+            gitops.add_local_exclude(task.worktree, "work/started/")  # local start records (adlc_lib/started.py)
             self.write_brief(task)
         except AdlcError as exc:
             self.log(f"{item_id}: setup failed ({exc.message}); releasing the claim")
             self.adlc(["release", item_id, "--agent", agent])
             return None
         self.log(f"{item_id}: worktree {task.worktree} on {branch} ({how})")
+        # The lane base for this worktree is its own start commit, not the claim's base.
+        started = self.adlc(["start", item_id, "--agent", agent], cwd=task.worktree)
+        if started.returncode != 0:
+            self.log(f"{item_id}: could not record the start commit ({redact(started.stderr.strip())})")
         self.tasks[item_id] = task
         self.save_state(task)
         self.launch_agent(task)

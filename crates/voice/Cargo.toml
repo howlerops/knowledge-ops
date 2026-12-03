@@ -11,3 +11,14 @@ workspace = true
 
 [dependencies]
 ko-kernel = { workspace = true }
+ko-models = { workspace = true }
+ko-interview = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+ko-graph = { workspace = true }
+ko-store = { workspace = true }
+ko-policy = { workspace = true }
+tokio = { workspace = true }

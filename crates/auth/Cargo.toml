@@ -9,5 +9,31 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# An in-process fake OpenID Connect provider (generated-key JWTs, discovery, JWKS, authorize
+# and token endpoints on 127.0.0.1). TEST ONLY: ko-api enables it for its tests and for the
+# scripted server.
+testkit = ["dep:axum", "dep:tokio"]
+
 [dependencies]
 ko-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+base64 = "0.22"
+url = "2"
+subtle = "2"
+getrandom = "0.4"
+axum = { version = "0.8", optional = true }
+tokio = { workspace = true, features = ["net"], optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net"] }
+axum = "0.8"

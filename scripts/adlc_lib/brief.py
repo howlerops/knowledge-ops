@@ -26,9 +26,13 @@ def render_brief(item: Item, cfg: Config) -> str:
         *([f"  - {g}" for g in cfg.shared_paths] or ["  - (none)"]),
         "",
         "Never edit anything else. If you need a change outside your lane, stop and report it.",
+        "Other agents share this working tree. A file the lane check reports as another item's",
+        "is not yours: do not edit, revert or stage it.",
         "",
         "Verify before you report:",
-        f"  scripts/adlc lane {item.id}      # every changed file must be inside your lane",
+        f"  scripts/adlc lane {item.id} --owned-only    # your changes since you started; other items' files are noted, not failed",
+        "  (`claim` records the commit you started from; if you did not claim, run",
+        f"   `scripts/adlc start {item.id} --agent NAME` before you edit. Lane checks compare against it.)",
     ]
     if item.crates:
         for crate in item.crates:
@@ -38,6 +42,8 @@ def render_brief(item: Item, cfg: Config) -> str:
         lines.append(f"  scripts/adlc verify {item.id}    # runs the lane check and the commands above")
     else:
         lines.append(f"  scripts/adlc verify {item.id} --no-cargo    # this item has no crate to build")
+    for cmd in item.verify:
+        lines.append(f"  {cmd}    # extra command listed for this item (run by `scripts/adlc verify`)")
     lines += [
         "",
         "Final report format:",

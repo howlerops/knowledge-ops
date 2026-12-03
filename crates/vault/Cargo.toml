@@ -11,3 +11,19 @@ workspace = true
 
 [dependencies]
 ko-kernel = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true }
+aes-gcm = "0.11.1"
+rand = "0.10"
+hkdf = "0.13"
+sha2 = "0.11"
+base64 = "0.22"
+zeroize = "1"
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = "3"

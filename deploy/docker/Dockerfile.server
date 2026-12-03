@@ -1,0 +1,68 @@
+# syntax=docker/dockerfile:1
+#
+# ko-server: the IN-MEMORY demo server (crates/api, binary `ko-server`). Nothing persists:
+# tenants, knowledge and sessions are lost on restart. For data that survives a restart, use
+# Dockerfile.server-omnigraph.
+#
+# Build from the repository root (see docs/DEPLOY.md):
+#   docker build -f deploy/docker/Dockerfile.server -t knowledge-ops/server:dev .
+#
+# With the prebuilt web UI (apps/ui is built with nsh outside this image; the image only copies it):
+#   docker build -f deploy/docker/Dockerfile.server \
+#     --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps -t knowledge-ops/server:dev .
+#
+# No secret is baked in. KO_DEV_TOKEN and ANTHROPIC_API_KEY are supplied at run time.
+
+# Base images are pinned by digest. To refresh: `docker buildx imagetools inspect <tag>` (or
+# `docker pull <tag>` then `docker image inspect --format '{{index .RepoDigests 0}}' <tag>`), and
+# replace the digest below. The placeholder makes the build fail on purpose until it is set; for a
+# quick local build without pinning, pass --build-arg RUST_IMAGE=rust:1.100-bookworm (and the
+# runtime one likewise).
+ARG RUST_IMAGE=rust:1.100-bookworm@sha256:REPLACE-WITH-DIGEST
+ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:REPLACE-WITH-DIGEST
+# Directory with the built web UI (its index.html must be at the top). The default is an empty
+# directory, so the image then serves the API only.
+ARG UI_DIR=deploy/docker/no-ui
+
+# ---------------------------------------------------------------- build
+FROM ${RUST_IMAGE} AS build
+# Use the toolchain this image ships, not a rust-toolchain.toml file in the repository.
+ENV RUSTUP_TOOLCHAIN=stable
+WORKDIR /src
+COPY . .
+# Cache mounts keep the cargo registry and target directory between builds. The binary is copied
+# out inside the same RUN, because the target directory is not part of the image layer.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target \
+    cargo build --locked --release -p ko-api --bin ko-server \
+ && install -D -m 0755 /src/target/release/ko-server /out/ko-server
+
+# ---------------------------------------------------------------- runtime
+FROM ${RUNTIME_IMAGE} AS runtime
+ARG UI_DIR
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 ko \
+ && useradd --system --uid 10001 --gid ko --no-create-home --shell /usr/sbin/nologin ko
+
+COPY --from=build /out/ko-server /usr/local/bin/ko-server
+COPY --chmod=0555 deploy/docker/entrypoint.sh /usr/local/bin/ko-entrypoint
+# The UI is optional: entrypoint.sh sets KO_UI_DIR only when index.html is present.
+COPY ${UI_DIR}/ /opt/ko/ui/
+
+# Reads: KO_BIND, KO_DEV_TENANT, KO_DEV_TENANT_NAME, KO_DEV_ADMIN_EMAIL, KO_DEV_TOKEN (required),
+# KO_ALLOW_PRIVATE_MODEL_HOSTS, KO_PROVIDER, ANTHROPIC_API_KEY, KO_MODEL, KO_OPENAI_BASE_URL,
+# OPENAI_API_KEY, KO_UI_DIR. See docs/DEPLOY.md for the full reference.
+ENV KO_BIND=0.0.0.0:8080 \
+    RUST_LOG=info
+
+USER 10001:10001
+EXPOSE 8080
+
+# /healthz is answered without authentication (crates/api/src/routes.rs).
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+
+ENTRYPOINT ["/usr/local/bin/ko-entrypoint"]
+CMD ["/usr/local/bin/ko-server"]

@@ -84,8 +84,28 @@ pub enum SourceKind {
 pub enum SourceContent {
     /// `language` is a BCP 47 tag, e.g. "en".
     Inline { text: String, language: String },
+    /// Encrypted under the source's own key (`ko-vault`). Only the graph produces and opens
+    /// this; callers above the graph see `Inline` or `Shredded`.
+    Sealed { sealed: SealedText, language: String },
     /// Erased; tombstone only.
     Shredded { at: DateTime<Utc> },
+}
+
+/// A ciphertext envelope as stored in the graph: base64 strings, no key material.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedText {
+    pub nonce: String,
+    pub ciphertext: String,
+    pub alg: String,
+}
+
+impl std::fmt::Debug for SealedText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedText")
+            .field("alg", &self.alg)
+            .field("len", &self.ciphertext.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

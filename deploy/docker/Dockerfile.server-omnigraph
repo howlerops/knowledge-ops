@@ -1,0 +1,87 @@
+# syntax=docker/dockerfile:1
+#
+# ko-server-omnigraph: the PERSISTENT single-node server (backends/omnigraph, binary
+# `ko-server-omnigraph`). Tenant graphs live in Omnigraph under $KO_DATA_DIR/graphs and the
+# tenant registry in $KO_DATA_DIR/tenants.json. The meter and job queue are still in memory.
+#
+# ONE writer process per data directory (docs/adr/0006-omnigraph-store-mapping.md, D6). Run exactly
+# one container per volume. Never mount the same volume into two containers.
+#
+# COLD BUILD: about 40 minutes (the Omnigraph engine and Lance/DataFusion/Arrow dependency tree,
+# see docs/adr/0003 and 0006), and the release binary is large. Every later build reuses the
+# dependency layer (cargo-chef) unless Cargo.lock or a manifest changes.
+#
+# Build from the repository root (see docs/DEPLOY.md):
+#   docker build -f deploy/docker/Dockerfile.server-omnigraph -t knowledge-ops/server-omnigraph:dev .
+#
+# With the prebuilt web UI (built with nsh outside this image; the image only copies it):
+#   docker build -f deploy/docker/Dockerfile.server-omnigraph \
+#     --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps -t knowledge-ops/server-omnigraph:dev .
+#
+# No secret is baked in. KO_DEV_TOKEN, ANTHROPIC_API_KEY and friends are supplied at run time.
+
+# Base images are pinned by digest. To refresh, see the comment in Dockerfile.server. The
+# placeholder fails the build on purpose; pass --build-arg RUST_IMAGE=... to build with a tag.
+ARG RUST_IMAGE=rust:1.100-bookworm@sha256:REPLACE-WITH-DIGEST
+ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:REPLACE-WITH-DIGEST
+# Release of cargo-chef, pinned. Refresh deliberately: `cargo search cargo-chef` or the crate page.
+ARG CARGO_CHEF_VERSION=0.1.68
+ARG UI_DIR=deploy/docker/no-ui
+
+# ---------------------------------------------------------------- chef: tool
+FROM ${RUST_IMAGE} AS chef
+ARG CARGO_CHEF_VERSION
+ENV RUSTUP_TOOLCHAIN=stable
+RUN cargo install cargo-chef --version ${CARGO_CHEF_VERSION} --locked
+WORKDIR /src
+
+# ---------------------------------------------------------------- planner: recipe
+# The recipe lists the dependency graph only. Editing a source file does not change it.
+FROM chef AS planner
+COPY . .
+WORKDIR /src/backends/omnigraph
+RUN cargo chef prepare --recipe-path /recipe.json
+
+# ---------------------------------------------------------------- build
+FROM chef AS build
+COPY --from=planner /recipe.json /recipe.json
+WORKDIR /src/backends/omnigraph
+# Dependency layer: built from the recipe alone, so it is cached until Cargo.lock or a manifest
+# changes. backends/omnigraph is its own workspace (excluded from the root one) and depends on
+# crates/* by path, so the recipe includes those manifests too.
+RUN cargo chef cook --release --locked --recipe-path /recipe.json
+COPY . /src
+RUN cargo build --locked --release --bin ko-server-omnigraph \
+ && install -D -m 0755 /src/backends/omnigraph/target/release/ko-server-omnigraph /out/ko-server-omnigraph
+
+# ---------------------------------------------------------------- runtime
+FROM ${RUNTIME_IMAGE} AS runtime
+ARG UI_DIR
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 ko \
+ && useradd --system --uid 10001 --gid ko --no-create-home --shell /usr/sbin/nologin ko \
+ && install -d -o 10001 -g 10001 -m 0750 /data
+
+COPY --from=build /out/ko-server-omnigraph /usr/local/bin/ko-server-omnigraph
+COPY --chmod=0555 deploy/docker/entrypoint.sh /usr/local/bin/ko-entrypoint
+COPY ${UI_DIR}/ /opt/ko/ui/
+
+# Reads: KO_DATA_DIR (required; the image sets /data), KO_BIND, KO_DEV_TENANT, KO_DEV_ADMIN_EMAIL,
+# KO_DEV_TOKEN (required), KO_PROVIDER, ANTHROPIC_API_KEY, KO_MODEL, KO_OPENAI_BASE_URL,
+# OPENAI_API_KEY, KO_UI_DIR, RUST_LOG. See docs/DEPLOY.md for the full reference.
+ENV KO_DATA_DIR=/data \
+    KO_BIND=0.0.0.0:8080 \
+    RUST_LOG=info
+
+# The graph volume. Mount a named volume or a host directory here, owned by uid 10001.
+VOLUME ["/data"]
+USER 10001:10001
+EXPOSE 8080
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+
+ENTRYPOINT ["/usr/local/bin/ko-entrypoint"]
+CMD ["/usr/local/bin/ko-server-omnigraph"]

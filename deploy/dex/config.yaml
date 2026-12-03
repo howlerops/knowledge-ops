@@ -1,0 +1,38 @@
+# Dex (OIDC broker) for LOCAL TRIES ONLY. Used by deploy/compose.yaml.
+#
+# Static test user: test@example.com / password
+# The hash below is bcrypt (cost 10) of "password". Do not reuse this user or client secret
+# anywhere reachable from outside your machine. Regenerate a hash with:
+#   htpasswd -bnBC 10 "" 'your-password' | tr -d ':\n'
+#
+# The issuer host is "dex" (the compose service name), so the server container and your browser
+# must both resolve it: add "127.0.0.1 dex" to your hosts file (see docs/DEPLOY.md).
+#
+# Sign-in in Knowledge Ops is being added (docs/specs/0040-auth.md). Until it lands the server
+# does not read these settings, and the dev token (KO_DEV_TOKEN) is the only way in.
+
+issuer: http://dex:5556/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  - id: knowledge-ops
+    name: Knowledge Ops (local)
+    secret: local-only-client-secret
+    redirectURIs:
+      - http://localhost:8080/auth/callback
+
+enablePasswordDB: true
+
+staticPasswords:
+  - email: test@example.com
+    hash: "$2b$10$D0tH8MV6jUnoDQ6AvEWip.vZKKMLA1GMhXQmbtzsXcVDyf0rG7xQC"
+    username: test
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"

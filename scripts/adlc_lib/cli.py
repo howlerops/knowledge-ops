@@ -13,11 +13,12 @@ from . import ledger as ledgerlib
 from . import tomlw
 from .brief import render_brief
 from .gitx import git, rev_exists, repo_root
-from .lane import allowed_globs, changed_files, default_base, resolve_base_ref, violations
+from .lane import allowed_globs, changed_files, classify_shared, default_base, resolve_base_ref, violations
 from .model import (STATUSES, World, derive_status, doctor, item_sort_key, load_world, require_item)
+from .started import head_commit, is_started_record, read_started, remove_started, write_started
 from .util import (EXIT_GIT, EXIT_OK, EXIT_PROBLEM, EXIT_REFUSED, EXIT_USAGE, AdlcError, check_id,
                    format_time, parse_time, utcnow)
-from .verify import run_cargo
+from .verify import run_cargo, run_commands
 
 
 _HEX = re.compile(r"^[0-9a-f]{4,}$")
@@ -45,6 +46,20 @@ def _world(args, lenient: bool = False) -> World:
 
 def _out(text: str = "") -> None:
     print(text)
+
+
+def _age(since: datetime, now: datetime) -> str:
+    secs = max(0, int((now - since).total_seconds()))
+    if secs < 3600:
+        return f"{secs // 60}m"
+    if secs < 86400:
+        return f"{secs // 3600}h{(secs % 3600) // 60:02d}m"
+    return f"{secs // 86400}d{(secs % 86400) // 3600}h"
+
+
+def _clean_path(text: str) -> str:
+    text = text.strip().rstrip("/")
+    return text[2:] if text.startswith("./") else text
 
 
 # ---- commands --------------------------------------------------------------
@@ -127,8 +142,66 @@ def cmd_claim(args) -> int:
     cfg = world.config
     base = claimlib.resolve_base(world.root, cfg)
     claim = claimlib.claim_item(world.root, cfg, item_id, agent, now, base)
+    try:  # the claim stands even if the local start record cannot be written
+        write_started(world.root, item_id, agent, now, head_commit(world.root))
+    except AdlcError as exc:
+        sys.stderr.write(f"adlc: warning: {item_id} is claimed, but no start record was written: "
+                         f"{exc.message}\n")
     sys.stdout.write(claim.to_toml())
     return EXIT_OK
+
+
+def cmd_start(args) -> int:
+    item_id = check_id(args.id)
+    agent = _agent(args)
+    world = _world(args, lenient=True)
+    require_item(world, item_id)
+    if item_id in world.done:
+        raise AdlcError(f"{item_id} has already landed", EXIT_REFUSED)
+    rec = write_started(world.root, item_id, agent, _now(args), head_commit(world.root), force=args.force)
+    _out(f"started {item_id} as {rec.agent} from {rec.base[:12]} (work/started/{item_id}.toml)")
+    return EXIT_OK
+
+
+def cmd_status(args) -> int:
+    world = _world(args, lenient=True)
+    now, claims, status = _listing(args, world)
+    started, started_problems = read_started(world.root)
+    doctor_problems = doctor(world.root)[0]
+    counts = {s: sum(1 for v in status.values() if v == s) for s in STATUSES}
+    _out(f"adlc status at {format_time(now)}: " + ", ".join(f"{counts[s]} {s}" for s in
+                                                          ("landed", "claimed", "ready", "blocked")))
+    in_progress = []
+    for item_id in sorted(set(started) | {i for i, v in status.items() if v == "claimed"}, key=_id_key):
+        if status.get(item_id) == "landed":
+            continue  # a stale record; `land` removes it
+        claim = claims.get(item_id) if status.get(item_id) == "claimed" else None
+        rec = started.get(item_id)
+        bits = []
+        if claim is not None:
+            bits.append(f"claimed by {claim.agent} for {_age(claim.claimed_at, now)}")
+        if rec is not None:
+            bits.append(f"started here by {rec.agent} for {_age(rec.started_at, now)}")
+        in_progress.append(f"  {item_id}  " + "; ".join(bits))
+    _out("in progress:" if in_progress else "in progress: (nothing)")
+    for line in in_progress:
+        _out(line)
+    ready = [i for i in sorted(world.items, key=_id_key) if status[i] == "ready"]
+    _out(f"ready ({len(ready)}): " + (", ".join(ready) if ready else "none"))
+    blocked = [i for i in sorted(world.items, key=_id_key) if status[i] == "blocked"]
+    _out(f"blocked ({len(blocked)}):" if blocked else "blocked (0)")
+    for i in blocked:
+        waits = [d for d in world.items[i].depends_on if d not in world.done]
+        _out(f"  {i}  waits for {', '.join(waits)}")
+    for problem in started_problems + doctor_problems:
+        _out(f"problem: {problem}")
+    if doctor_problems:
+        _out("run `scripts/adlc doctor` for details")
+    return EXIT_OK
+
+
+def _id_key(item_id: str) -> tuple:
+    return (0, int(item_id), "") if item_id.isdigit() else (1, 0, item_id)
 
 
 def cmd_heartbeat(args) -> int:
@@ -165,25 +238,61 @@ def cmd_brief(args) -> int:
     return EXIT_OK
 
 
-def _lane(args, world: World, quiet: bool = False) -> tuple[int, str]:
+def _lane_base(args, world: World, item) -> tuple[str, str]:
+    """--base, else the commit recorded when the item was started here, else the claim base or merge-base."""
+    if args.base:
+        return resolve_base_ref(world.root, args.base), f"--base {args.base}"
+    rec = read_started(world.root)[0].get(item.id)
+    if rec is not None and rev_exists(world.root, rec.base):
+        return rec.base, f"started {_age(rec.started_at, _now(args))} ago"
+    base = default_base(world.root, world.config, item.id, offline=getattr(args, "offline", False))
+    return base, "claim base or merge-base"
+
+
+def _active_ids(world: World, args) -> tuple[set[str], str | None]:
+    """Items that are started here or hold an unexpired claim, and not landed."""
+    active = set(read_started(world.root)[0])
+    note = None
+    try:
+        claims = claimlib.load_claims(world.root, world.config, getattr(args, "offline", False))
+    except AdlcError as exc:
+        claims = {}
+        note = f"claims ref unavailable ({exc.message}); other items are known from start records only"
+    now = _now(args)
+    active |= {i for i, c in claims.items() if not c.expired(now)}
+    return {i for i in active if i in world.items and i not in world.done}, note
+
+
+def _lane(args, world: World) -> tuple[int, str]:
     item = require_item(world, check_id(args.id))
     root = world.root
-    if args.base:
-        base = resolve_base_ref(root, args.base)
-    else:
-        base = default_base(root, world.config, item.id, offline=getattr(args, "offline", False))
+    mine = [_clean_path(p) for p in (args.mine or [])]
+    owned_only = bool(args.owned_only or mine)
+    base, how = _lane_base(args, world, item)
     files = changed_files(root, base)
     globs = allowed_globs(item, world.config)
-    bad = set(violations(files, globs))
-    _out(f"lane {item.id}: {len(files)} changed file(s) since {base[:12]}")
-    for f in files:
-        _out(f"  {'OUTSIDE' if f in bad else 'ok     '} {f}")
-    if bad:
-        _out(f"lane {item.id}: FAILED, {len(bad)} file(s) outside the lane (owns + shared paths):")
-        for f in sorted(bad):
+    _out(f"lane {item.id}: {len(files)} changed file(s) since {base[:12]} ({how})")
+    if owned_only:
+        active, note = _active_ids(world, args)
+        if note:
+            _out(f"lane {item.id}: note: {note}")
+        others = {o.id: tuple(allowed_globs(o, world.config)) for o in world.items.values() if o.id != item.id}
+        rows = classify_shared(files, globs, others, active, mine)
+    else:
+        bad = set(violations([f for f in files if not is_started_record(f)], globs))
+        rows = [(f, "outside" if f in bad else "ok", "") for f in files]
+    label = {"ok": "ok     ", "other": "other  ", "outside": "OUTSIDE"}
+    for f, kind, detail in rows:
+        _out(f"  {label[kind]} {f}" + (f"  ({detail})" if detail else ""))
+    outside = sorted(f for f, kind, _ in rows if kind == "outside")
+    noted = sum(1 for _, kind, _ in rows if kind == "other")
+    if outside:
+        _out(f"lane {item.id}: FAILED, {len(outside)} file(s) outside the lane:")
+        for f in outside:
             _out(f"  outside lane: {f}")
         return EXIT_PROBLEM, base
-    _out(f"lane {item.id}: ok")
+    extra = f" ({noted} file(s) belong to other active items: noted, not failed)" if noted else ""
+    _out(f"lane {item.id}: ok{extra}")
     return EXIT_OK, base
 
 
@@ -197,19 +306,30 @@ def cmd_verify(args) -> int:
     code, _ = _lane(args, world)
     if code != EXIT_OK:
         return code
-    if args.no_cargo:
-        _out(f"verify {item.id}: lane ok (cargo skipped)")
-        return EXIT_OK
-    if not item.crates:
-        _out(f"verify {item.id}: lane ok (no crates to verify)")
-        return EXIT_OK
-    ok, tests, report = run_cargo(world.root, item.crates)
-    for line in report:
-        _out(line)
+    ok = True
+    summary: list[str] = []
+    if not args.no_cargo and item.crates:
+        cargo_ok, tests, report = run_cargo(world.root, item.crates)
+        for line in report:
+            _out(line)
+        ok = ok and cargo_ok
+        if cargo_ok:
+            summary.append(f"{tests} tests passed across {len(item.crates)} crate(s)")
+    if item.verify:
+        cmds_ok, passed, report = run_commands(world.root, item.verify)
+        for line in report:
+            _out(line)
+        ok = ok and cmds_ok
+        if cmds_ok:
+            summary.append(f"{passed} extra command(s) passed")
     if not ok:
         _out(f"verify {item.id}: FAILED")
         return EXIT_PROBLEM
-    _out(f"verify {item.id}: ok, {tests} tests passed across {len(item.crates)} crate(s)")
+    if not summary:
+        _out(f"verify {item.id}: lane ok ({'cargo skipped' if args.no_cargo else 'no crates to verify'})")
+        return EXIT_OK
+    note = " (cargo skipped)" if args.no_cargo and item.crates else ""
+    _out(f"verify {item.id}: ok, " + ", ".join(summary) + note)
     return EXIT_OK
 
 
@@ -241,6 +361,8 @@ def cmd_land(args) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(tomlw.dumps(record), encoding="utf-8")
     _out(f"wrote work/done/{item_id}.toml (not committed)")
+    if remove_started(world.root, item_id):
+        _out(f"removed work/started/{item_id}.toml")
     if held is not None and held.agent == agent:
         claimlib.release_item(world.root, cfg, item_id, agent)
         _out(f"released claim on {item_id}")
@@ -296,6 +418,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("claim", cmd_claim, "atomically claim an item (exit 3 if taken, landed or not ready)")
     sp.add_argument("id")
     sp.add_argument("--agent", required=True)
+    sp = add("start", cmd_start, "record the commit an item is started from (claim does this too)")
+    sp.add_argument("id")
+    sp.add_argument("--agent", required=True)
+    sp.add_argument("--force", action="store_true", help="take over a start record another agent holds")
+    sp = add("status", cmd_status, "one screen: counts, what is in progress, ready and blocked items")
+    sp.add_argument("--offline", action="store_true", help="do not fetch; use the last fetched claims")
     sp = add("heartbeat", cmd_heartbeat, "extend your claim's lease")
     sp.add_argument("id")
     sp.add_argument("--agent", required=True)
@@ -311,9 +439,13 @@ def build_parser() -> argparse.ArgumentParser:
         sp = add(name, fn, h)
         sp.add_argument("id")
         sp.add_argument("--base", metavar="REF",
-                        help="compare against merge-base(REF, HEAD); default: the claim's base, else the "
-                             "merge-base with the default branch")
-        sp.add_argument("--offline", action="store_true", help="do not fetch the claims ref to find the base")
+                        help="compare against merge-base(REF, HEAD); default: the commit recorded by `start` "
+                             "(or the claim's base), else the merge-base with the default branch")
+        sp.add_argument("--offline", action="store_true", help="do not fetch the claims ref")
+        sp.add_argument("--owned-only", action="store_true",
+                        help="shared working tree: files of other active items are noted, not failed")
+        sp.add_argument("--mine", metavar="PATH", nargs="+", action="extend",
+                        help="paths you changed; they must be inside your lane (implies --owned-only)")
         if name == "verify":
             sp.add_argument("--no-cargo", action="store_true", help="run only the lane check")
     sp = add("land", cmd_land, "write work/done/<id>.toml (not committed) and release the claim")

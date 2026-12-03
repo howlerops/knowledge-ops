@@ -183,8 +183,10 @@ class ClaimTests(GitTestCase):
         git(a, "add", "staged.txt")                          # staged addition
         write_file(a, "untracked.txt", "u\n")                # untracked
         def snapshot():
+            # work/started/ is the start record that claim writes (spec 0046); nothing else may change
             files = {str(p.relative_to(a)): (p.read_bytes(), p.stat().st_mtime_ns)
-                     for p in sorted(a.rglob("*")) if p.is_file() and ".git" not in p.relative_to(a).parts}
+                     for p in sorted(a.rglob("*")) if p.is_file() and ".git" not in p.relative_to(a).parts
+                     and p.relative_to(a).parts[:2] != ("work", "started")}
             return {
                 "files": files,
                 "index": (a / ".git/index").read_bytes(),

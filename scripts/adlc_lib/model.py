@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import re
+import shlex
 import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .started import read_started
 from .util import EXIT_PROBLEM, AdlcError, ID_RE, glob_problem, parse_time
 
 KINDS = ("code", "spike", "fix", "docs", "tooling")
@@ -14,6 +16,7 @@ STATUSES = ("blocked", "ready", "claimed", "landed")
 
 ITEM_KEYS = {"id": str, "title": str, "spec": str, "wave": str, "kind": str,
              "depends_on": list, "owns": list, "crates": list, "harness": str}
+OPTIONAL_ITEM_KEYS = {"verify": list}  # extra commands run by `adlc verify`, after the cargo steps
 DONE_REQUIRED = {"id": str, "commit": str, "landed_at": str, "agent": str}
 DONE_OPTIONAL = {"tests_passed": int, "notes": str}
 CONFIG_KEYS = {"claims_ref", "remote", "lease_minutes", "shared_paths", "harness"}
@@ -39,11 +42,12 @@ class Item:
     owns: tuple[str, ...]
     crates: tuple[str, ...]
     harness: str
+    verify: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {"id": self.id, "title": self.title, "spec": self.spec, "wave": self.wave,
                 "kind": self.kind, "depends_on": list(self.depends_on), "owns": list(self.owns),
-                "crates": list(self.crates), "harness": self.harness}
+                "crates": list(self.crates), "harness": self.harness, "verify": list(self.verify)}
 
 
 def wave_key(wave: str) -> tuple:
@@ -134,7 +138,7 @@ def load_config_checked(root: Path) -> tuple[Config | None, list[str]]:
 def _check_item(raw: dict, stem: str) -> list[str]:
     problems: list[str] = []
     for key in raw:
-        if key not in ITEM_KEYS:
+        if key not in ITEM_KEYS and key not in OPTIONAL_ITEM_KEYS:
             problems.append(f"unknown key {key!r}")
     for key, typ in ITEM_KEYS.items():
         if key not in raw:
@@ -168,6 +172,18 @@ def _check_item(raw: dict, stem: str) -> list[str]:
             p = glob_problem(g)
             if p:
                 problems.append(f"owns: {p}")
+    if "verify" in raw:
+        if not _is_str_list(raw["verify"]):
+            problems.append("verify must be a list of strings")
+        else:
+            for cmd in raw["verify"]:
+                try:
+                    parts = shlex.split(cmd)
+                except ValueError as exc:
+                    problems.append(f"verify entry {cmd!r} does not parse: {exc}")
+                    continue
+                if not parts:
+                    problems.append("verify entries must not be blank")
     return problems
 
 
@@ -188,7 +204,7 @@ def load_items(root: Path) -> tuple[dict[str, Item], list[str]]:
         items[raw["id"]] = Item(
             id=raw["id"], title=raw["title"], spec=raw["spec"], wave=raw["wave"], kind=raw["kind"],
             depends_on=tuple(raw["depends_on"]), owns=tuple(raw["owns"]), crates=tuple(raw["crates"]),
-            harness=raw["harness"])
+            harness=raw["harness"], verify=tuple(raw.get("verify", [])))
     return items, problems
 
 
@@ -351,4 +367,9 @@ def doctor(root: Path) -> tuple[list[str], int, int]:
     for done_id in done:
         if done_id not in items:
             problems.append(f"work/done/{done_id}.toml: refers to unknown item {done_id}")
+    started, started_problems = read_started(root)
+    problems += started_problems
+    for started_id in started:
+        if started_id not in items:
+            problems.append(f"work/started/{started_id}.toml: refers to unknown item {started_id}")
     return problems, len(items), len(done)
