@@ -68,7 +68,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0040 | Sign-in: OIDC, cookie sessions and SCIM | 19 | code | claude-code-standard | ready |  |
 | 0042 | Semantic retrieval and voice | 19 | code | claude-code-standard | ready |  |
 | 0043 | Deployment artefacts | 19 | tooling | claude-code-economy | landed | ddadeb5 |
-| 0044 | Postgres control plane: registry, durable job queue, meter | 19 | code | claude-code-standard | ready |  |
+| 0044 | Postgres control plane: registry, durable job queue, meter | 19 | code | claude-code-standard | landed | 90d9201 |
 | 0045 | Harder evals | 19 | tooling | claude-code-standard | landed | b07b508 |
 | 0046 | ADLC fixes found in use | 19 | tooling | claude-code-economy | landed | 621975d |
 
