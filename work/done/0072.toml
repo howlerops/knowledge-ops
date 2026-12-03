@@ -1,0 +1,6 @@
+id = "0072"
+commit = "c223bc1"
+landed_at = "2026-12-03T21:07:19Z"
+agent = "worker72"
+tests_passed = 1010
+notes = "Erasing a person also blanks their capture proposals, feedback comments, skill runs, typed conflict resolution notes and the interviewer's side of their interviews, with the purge. Questions have no typed note; the interviewee's own replies are sources and were already erased. Tests seed most records directly through the graph. Left: other people's text that quotes the person; a non-resolver's part in a conflict."

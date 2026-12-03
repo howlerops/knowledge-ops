@@ -31,7 +31,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 | Area | Verified by |
 |---|---|
-| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: 974 Rust tests with scripted models, three end-to-end demos over HTTP |
+| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: 1,010 Rust tests with scripted models, three end-to-end demos over HTTP |
 | Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. On the 0059 build: gpt-5.4-mini 162 of 164, 162 of 163, 163; glm-5.4 163 of 164, 163 of 164, 161 of 163; gpt-6.2-astra one run, 163 of 163, before the OpenAI account ran out of credit (all three of its runs were green on the 0058 build) |
 | Persistent storage | `backends/omnigraph`: store conformance cases; `restart_keeps_knowledge` |
 | Web UI | `node apps/ui/tests/run.mjs` (97 tests, mock API) and `run-real.mjs` (27 tests, real server, scripted model); screenshots in `apps/ui/docs/` |
@@ -88,13 +88,13 @@ shape of the real one (`evals/results/superseded/README.md`).
   and a second copy on disk for a moment; Omnigraph on object storage cannot purge and the
   erasure then reads "pending", later "overdue", with the reason). Since spec 0068 every
   erase path is purged (source, person, file, and an item deleted at a connector's source,
-  which is now a real erasure; since spec 0069 erasing a person also blanks their own chat
-  turns, memories and Slack turns), the worker retries a purge left pending over an hour, and
+  which is now a real erasure; since specs 0069 and 0072 erasing a person also blanks their own chat
+  turns, memories, Slack turns, capture proposals, feedback, skill runs, typed resolution
+  notes and the interviewer's side of their interviews), the worker retries a purge left pending over an hour, and
   admins see each erasure's state under Settings and at `GET /v1/admin/erasures`. Text can
   still remain in: backups (operators must keep retention within `KO_ERASURE_PURGE_DAYS`;
-  nothing enforces it); interviewer messages and typed resolution notes; capture proposals and feedback comments
-  the person wrote; chat answers that quoted an attached file that was later erased
-  on its own; Slack turns kept before spec 0069 (no asker recorded; they age out in
+  nothing enforces it); chat answers that quoted an attached file that was later erased on its own;
+  other people's text that quotes the person; Slack turns kept before spec 0069 (no asker recorded; they age out in
   14 days) and the bot's replies inside Slack itself (reply ids are not stored, so they
   cannot be deleted there); the title and address of a connector document deleted
   at its source; claims from connector chunks replaced by an update; skill runs
@@ -131,7 +131,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 ## How this was built
 
-Seventy-one specs, each implemented by a cheaper worker agent against acceptance tests and
+Seventy-three specs, each implemented by a cheaper worker agent against acceptance tests and
 verified by the lead before landing. The lesson that held throughout: nothing was known to
 work until it ran for real, and every time something first ran for real it found faults
 that green tests had missed. The eval history in `evals/results/superseded/README.md` is the

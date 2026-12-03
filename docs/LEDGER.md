@@ -97,8 +97,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0069 | Erasing a person reaches Slack conversations and their own messages | 32 | code | claude-code-standard | landed | c75da46 |
 | 0070 | Several server processes on one database | 32 | code | claude-code-standard | landed | c75da46 |
 | 0071 | Tenant model URL pinned to the checked address; credential scope for every source | 32 | code | claude-code-standard | landed | c75da46 |
-| 0072 | Erasing a person reaches the rest of what they wrote | 33 | code | claude-code-standard | ready |  |
-| 0073 | The interview crate offers the two halves of a reply | 33 | code | claude-code-standard | ready |  |
+| 0072 | Erasing a person reaches the rest of what they wrote | 33 | code | claude-code-standard | landed | c223bc1 |
+| 0073 | The interview crate offers the two halves of a reply | 33 | code | claude-code-standard | landed | c223bc1 |
 
 <!-- adlc:end -->
 
@@ -299,3 +299,8 @@ Append-only. Newest last.
   person reaches their chat and Slack turns; two server processes share sessions, download
   tickets and the queue; a tenant's model URL is dialled at the checked address. Base image
   digests are pinned. Limits are in each land note and `docs/HANDOFF.md`.
+
+- 2026-12-03 — 0072 and 0073 landed together (1,010 Rust tests; 195 with a real Postgres;
+  Omnigraph 11; mock UI 97; real UI 27). Person erasure reaches capture proposals,
+  feedback, skill runs, resolution notes and interviewer messages; the interviewer prompt
+  exists once. The server image was rebuilt and seen healthy on a non-default port.
