@@ -45,3 +45,12 @@ not describe as current:
   of a disagreement were dropped as duplicates; generic search phrases ("payment terms")
   crowded the named customer out of the answer's seeds; and claims were attached to a new
   Topic when the model named the subject instead of using its ref.
+- **`5/`: runs on the build with 0055, 07:59 onward** (gpt-5.4-mini three runs, 484 of 489;
+  gpt-6.2-astra two runs, 322 of 330; glm-5.4 two runs, 325 of 332). No run was fully green.
+  What they showed: a question the records could answer was met with a clarifying question;
+  a definition was given from the model's own knowledge; an entity check depended on the
+  type name the model chose and counted "Antwerp site canteen" as a duplicate of "Antwerp
+  depot" (the check's fault); a correct translation ("discount" for "Rabatt") was marked
+  wrong (the check's fault); and on both large models finishing an interview took longer
+  than the 300 second request limit because about 80 model calls ran one after another.
+  Fixed by specs 0056 and 0057.
