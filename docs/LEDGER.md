@@ -64,9 +64,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0036 | Resilient model calls, and saying why a question went unanswered | 16 | fix | claude-code-standard | landed | e90c65b |
 | 0037 | What the first live run showed (real UI, real server, flagship model) | 17 | fix | claude-code-standard | landed | fcd5468 |
 | 0038 | Model providers as a tenant setting, with evaluated examples in the UI | 18 | code | claude-code-standard | landed | 1a4cc8b |
-| 0039 | Vault: envelope encryption, a persistent secret store, and erasure of sources | 19 | code | claude-code-standard | ready |  |
-| 0040 | Sign-in: OIDC, cookie sessions and SCIM | 19 | code | claude-code-standard | ready |  |
-| 0042 | Semantic retrieval and voice | 19 | code | claude-code-standard | ready |  |
+| 0039 | Vault: envelope encryption, a persistent secret store, and erasure of sources | 19 | code | claude-code-standard | landed | 609effc |
+| 0040 | Sign-in: OIDC, cookie sessions and SCIM | 19 | code | claude-code-standard | landed | 609effc |
+| 0042 | Semantic retrieval and voice | 19 | code | claude-code-standard | landed | 609effc |
 | 0043 | Deployment artefacts | 19 | tooling | claude-code-economy | landed | ddadeb5 |
 | 0044 | Postgres control plane: registry, durable job queue, meter | 19 | code | claude-code-standard | landed | 90d9201 |
 | 0045 | Harder evals | 19 | tooling | claude-code-standard | landed | b07b508 |
