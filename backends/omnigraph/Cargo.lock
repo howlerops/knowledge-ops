@@ -3951,6 +3951,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "ko-graph",
+ "ko-index",
  "ko-kernel",
  "ko-models",
  "ko-policy",

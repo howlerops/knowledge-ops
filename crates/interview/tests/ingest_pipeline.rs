@@ -25,6 +25,20 @@ fn main_branch() -> BranchName {
     BranchName::main()
 }
 
+/// A scripted judge that agrees with the structural rule: a candidate the detector marked as
+/// "same subject and attribute, different value" contradicts; everything else is left alone.
+fn conflict_verdicts(req: &ko_models::ChatRequest) -> Value {
+    let results: Vec<Value> = req
+        .messages
+        .iter()
+        .flat_map(|m| m.content.lines())
+        .filter(|l| l.contains(ko_conflict::STRUCTURAL_HINT))
+        .filter_map(|l| l.strip_prefix('[')?.split_once(']')?.0.parse::<i64>().ok())
+        .map(|i| json!({ "index": i, "relation": "contradicts", "explanation": "scripted" }))
+        .collect();
+    json!({ "results": results })
+}
+
 fn json_reply(v: Value) -> ChatResponse {
     ChatResponse {
         text: String::new(),
@@ -287,7 +301,7 @@ async fn world() -> World {
                 .pop_front()
                 .map(json_reply)
                 .ok_or_else(|| ModelError::Scripted("no extraction reply queued".to_owned())),
-            Purpose::ConflictCheck => Ok(json_reply(json!({ "results": [] }))),
+            Purpose::ConflictCheck => Ok(json_reply(conflict_verdicts(req))),
             Purpose::Summary => Ok(json_reply(json!({ "summary": "Summary [1]" }))),
             other => Err(ModelError::Scripted(format!(
                 "unexpected purpose {other:?}"

@@ -23,6 +23,13 @@ implements it.
   list, so a pair of new claims is handled once (earlier claim is "E", later is "N").
 - Conflict `claims` = `[E, N, ...]`; labels/scopes are the union over claims (widened when a
   conflict is extended); owner and question target come from E's subject at creation only.
+- With `use_model` and `neighbours > 0` the structural rule only nominates candidates: the model's
+  `contradicts` is the verdict (`use_model == false` or `neighbours == 0`: structural verdict as before).
+  Candidates (cap `neighbours`, default 12): structural matches, then round-robin over same subject,
+  linked subjects (any edge), statements naming the subject, lexical neighbours, and
+  `with_index` nearest-by-meaning claims (best effort). A truncated or schema-violating check is "no findings".
+- A new contradiction between claims in two open conflicts merges the newer into the older (claims,
+  labels, scopes unioned; newer conflict, its spawn edge and open question deleted).
 - Model prompt numbers candidates 0-based (`[0] statement`); out-of-range indexes are ignored.
 - `resolve`/`open` act as a person through `Graph::view`/`Graph::tx`: unreadable conflict =
   `UnknownConflict`; check order is permission (`ResolveConflict`), owner/admin, already

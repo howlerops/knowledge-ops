@@ -21,6 +21,7 @@ use ko_policy::Authorized;
 use ko_store::Commit;
 use serde::{Deserialize, Serialize};
 
+pub use detect::STRUCTURAL_HINT;
 pub use error::ConflictError;
 
 /// How a model judges a candidate against a new claim.

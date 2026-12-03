@@ -304,7 +304,15 @@ async fn detect_idempotent_and_no_commit_when_clean() {
     let model = MockChat::new().with_handler(|req| {
         let results: Vec<_> = candidates_of(req)
             .into_iter()
-            .map(|(i, _)| json!({"index": i, "relation": "supports", "explanation": "agrees"}))
+            .map(|(i, t)| {
+                // The structural match is only a candidate now: the model gives the verdict.
+                let rel = if t.contains("net 30") {
+                    "contradicts"
+                } else {
+                    "supports"
+                };
+                json!({"index": i, "relation": rel, "explanation": "judged"})
+            })
             .collect();
         Ok(reply(json!({ "results": results })))
     });

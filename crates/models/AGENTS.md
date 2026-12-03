@@ -35,3 +35,8 @@ implements it.
   `retry_after` field (adding one would break every `Status { status, body }` pattern), so
   `Retry-After` is ignored. Callers whose request has a schema get `SchemaViolation` after the
   last attempt, so schema `required` lists must be what the code really needs.
+- `ModelError::Truncated { purpose, max_tokens }`: every provider returns it when the reply hit the
+  output limit (OpenAI-compatible `finish_reason == "length"`, Anthropic `stop_reason ==
+  "max_tokens"`), checked before the content is parsed. `ResilientChat` never retries it and logs one
+  `warn`. `MockChat::push_truncated` scripts it. `ChatResponse` has NO `finish` field (adding one
+  breaks every struct literal in other crates; successful replies are always complete).

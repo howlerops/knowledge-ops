@@ -54,6 +54,20 @@ pub struct World {
     pub clock_offset: Arc<Mutex<std::time::Duration>>,
 }
 
+/// A scripted judge that agrees with the structural rule: a candidate the detector marked as
+/// "same subject and attribute, different value" contradicts; everything else is left alone.
+fn conflict_verdicts(req: &ko_models::ChatRequest) -> Value {
+    let results: Vec<Value> = req
+        .messages
+        .iter()
+        .flat_map(|m| m.content.lines())
+        .filter(|l| l.contains(ko_conflict::STRUCTURAL_HINT))
+        .filter_map(|l| l.strip_prefix('[')?.split_once(']')?.0.parse::<i64>().ok())
+        .map(|i| json!({ "index": i, "relation": "contradicts", "explanation": "scripted" }))
+        .collect();
+    json!({ "results": results })
+}
+
 fn reply(v: Value) -> Result<ChatResponse, ModelError> {
     Ok(ChatResponse {
         text: String::new(),
@@ -250,7 +264,7 @@ impl World {
                 Some(Err(m)) => Err(ModelError::Scripted(m)),
                 None => Err(ModelError::Scripted("no extraction reply queued".into())),
             },
-            Purpose::ConflictCheck => reply(json!({ "results": [] })),
+            Purpose::ConflictCheck => reply(conflict_verdicts(req)),
             Purpose::Summary => reply(json!({ "summary": "Summary [1]" })),
             Purpose::Interview => reply(json!({ "message": "Tell me more.", "done": false })),
             Purpose::Router => {
@@ -870,7 +884,7 @@ fn scripted_content(req: &ChatRequest, required: &[String]) -> Result<Value, Str
         Purpose::Answer => Ok(answer(req)),
         Purpose::Memory => Ok(json!({ "add": [], "update": [], "remove": [] })),
         Purpose::Summary => Ok(json!({ "summary": "Summary [1]" })),
-        Purpose::ConflictCheck => Ok(json!({ "results": [] })),
+        Purpose::ConflictCheck => Ok(conflict_verdicts(req)),
         _ => Err("the fake provider has no reply for this".to_owned()),
     }
 }

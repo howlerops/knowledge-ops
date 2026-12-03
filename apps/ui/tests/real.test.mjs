@@ -309,7 +309,7 @@ test("real_this_is_wrong_opens_a_conflict_on_the_conflicts_screen", async () => 
 
 test("real_seeded_conflict_callout_leads_to_the_conflict", async () => {
   await signIn("cara-token");
-  await ask("When does Acme renew?");
+  await ask("What are Globex's payment terms?");
   await visible("People disagree about this");
   await button("See the disagreement").click();
   assert.equal(threadPath(), "/conflicts");

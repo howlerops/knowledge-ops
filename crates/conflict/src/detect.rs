@@ -20,11 +20,14 @@ use crate::{ConflictError, DetectConfig, Detection, Relation, eligible, structur
 
 const JOB: &str = "conflict-detect";
 
+/// Appended to a candidate the structural rule matched. Scripted models in tests key on it.
+pub const STRUCTURAL_HINT: &str = " (filed: same subject and attribute, different value)";
+
 const SYSTEM_PROMPT: &str = "You compare a new statement with numbered existing statements \
 from a company knowledge base. For each candidate decide whether it contradicts the new \
 statement, supports it, or is unrelated.\n\
 \n\
-Two statements contradict ONLY IF THEY CANNOT BOTH BE TRUE about the same thing at the same \
+Two statements contradict only if they cannot both be true about the same thing at the same \
 time. Everything else is not a contradiction. In particular these do not contradict:\n\
 \n\
 1. Different attributes of one entity. Example: \"Acme has payment terms of net 30\" and \
@@ -51,7 +54,9 @@ attribute, same period); \"Zed's headquarters is in Oslo\" and \"Zed's headquart
 Bergen\". A statement may be about the same thing as the new one even when it is phrased \
 around a different subject (a customer and its contract, a person and their statement about \
 the customer): judge the meaning, not the wording. A candidate that agrees with the new \
-statement supports it. When unsure, answer unrelated. Keep each explanation to one short \
+statement supports it. A candidate marked \"(filed: same subject and attribute, different \
+value)\" was recorded that way by an automatic step, which can file things wrongly: treat the \
+mark as a hint to look closely, not as a verdict. When unsure, answer unrelated. Keep each explanation to one short \
 sentence. Reply with JSON only.";
 
 #[derive(Deserialize)]
@@ -470,7 +475,7 @@ async fn gather_candidates<'a>(
         }
     }
 
-    // The structural list is taken whole first; the rest round-robin up to the cap.
+    // Structural matches first; the rest take turns, all up to the cap.
     let mut picked: Vec<&Claim> = Vec::new();
     let mut seen: BTreeSet<ClaimId> = BTreeSet::new();
     let mut take = |id: &ClaimId, picked: &mut Vec<&'a Claim>| {
@@ -496,7 +501,7 @@ async fn gather_candidates<'a>(
         }
         depth += 1;
     }
-    picked.truncate(config.neighbours.max(sources[0].len()));
+    picked.truncate(config.neighbours);
     Ok(picked)
 }
 
@@ -607,7 +612,12 @@ pub(crate) async fn detect(
 
         let mut prompt = format!("New statement:\n{}\n\nCandidates:\n", n.statement);
         for (idx, c) in candidates.iter().enumerate() {
-            prompt.push_str(&format!("[{idx}] {}\n", c.statement));
+            let hint = if structurally_contradict(&n, c) {
+                STRUCTURAL_HINT
+            } else {
+                ""
+            };
+            prompt.push_str(&format!("[{idx}] {}{hint}\n", c.statement));
         }
         prompt.push_str("\nJudge every candidate by its index (0-based).");
         let request = ChatRequest::new(Purpose::ConflictCheck, prompt)
