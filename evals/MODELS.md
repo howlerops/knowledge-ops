@@ -8,10 +8,23 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
+| openai | `gpt-6.2-astra` | 1 | 1 of 1 | 163 of 163 (100.0%) | 33 of 33 (100.0%) | 130 of 130 (100.0%) | 1262 s | 0 | 0 | 2026-12-03 |
+| openai | `gpt-5.4-mini-2026-03-17` | 3 | 2 of 3 | 487 of 489 (99.6%) | 99 of 99 (100.0%) | 388 of 390 (99.5%) | 443 s | 3 | 0 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
 ## Failures by model
+
+### openai `gpt-5.4-mini-2026-03-17`
+
+| Scenario | Check | Failed in |
+|---|---|---|
+| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 3 runs |
+| long_interview | the opinion about Pinecrest is a perception | 1 of 3 runs |
+
+### openai `gpt-6.2-astra`
+
+No check failed in any run.
 
 ## Hard scenarios: who failed what
 
@@ -19,46 +32,65 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### conflicting_sources_three_way
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### crowded_tenant
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### long_interview
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 3 runs |
+| openai `gpt-5.4-mini-2026-03-17` | the opinion about Pinecrest is a perception | 1 of 3 runs |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### many_entities_precision
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### multilingual_mixed
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### opinion_vs_resolved_fact
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### preference_adherence
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### refusal_and_honesty
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ## Not evaluated
 
