@@ -11,6 +11,7 @@ use ko_chat::ChatError;
 use ko_conflict::ConflictError;
 use ko_connectors::ConnectorError;
 use ko_control::ControlError;
+use ko_files::FilesError;
 use ko_graph::GraphError;
 use ko_interview::InterviewError;
 use ko_ontology::OntologyError;
@@ -330,6 +331,90 @@ fn connector(e: &ConnectorError) -> ApiError {
     )
 }
 
+fn no_vault() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_IMPLEMENTED,
+        "files_unavailable",
+        "this server has no vault, so it cannot store files",
+    )
+}
+
+/// File errors never carry a file name or content, but the messages here are fixed anyway.
+/// An item the caller may not read, one that was erased and one that never existed are all
+/// the same 404.
+fn files(e: &FilesError) -> ApiError {
+    match e {
+        FilesError::Graph(g) => graph(g),
+        FilesError::Store(s) => store(s),
+        FilesError::Policy(p) => policy(p),
+        FilesError::Model(m) => upstream(m),
+        FilesError::Kernel(_) => ApiError::bad_request("invalid request"),
+        FilesError::Vault(_) | FilesError::Corrupt(_) => internal(e),
+        FilesError::UnknownItem(_) | FilesError::BadTarget => ApiError::not_found(),
+        FilesError::BadPlacement => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "unknown_place",
+            "that place does not exist, or you may not put files there",
+        ),
+        FilesError::NotAPerson => ApiError::forbidden(),
+        FilesError::NotUploader => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_uploader",
+            "only the person who added the file, or an admin, can do that",
+        ),
+        FilesError::Empty => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "empty_file",
+            "the file is empty",
+        ),
+        FilesError::TooLarge { limit, .. } => too_large_file(*limit),
+        FilesError::ReadOnly => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "read_only",
+            "viewers may read this conversation but not add files to it",
+        ),
+        FilesError::NotCleared(_) => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_cleared",
+            "you are not cleared to remove that label",
+        ),
+        FilesError::NotWider(_) => ApiError::conflict(
+            "not_wider",
+            "sharing can only widen who sees a file; it is already visible to that audience or wider",
+        ),
+        FilesError::EmptyPerception => ApiError::bad_request("the view is empty"),
+        FilesError::ContentGone => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "content_gone",
+            "the file's content is no longer available",
+        ),
+        FilesError::Transcription => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "transcription_unavailable",
+            "the recording could not be transcribed right now; try again",
+        ),
+    }
+}
+
+/// 413 for a file over the server's limit.
+pub(crate) fn too_large_file(limit: usize) -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "file_too_large",
+        format!(
+            "the file is larger than the limit of {} MB",
+            (limit / (1024 * 1024)).max(1)
+        ),
+    )
+    .with_details(json!({ "limit": limit }))
+}
+
+impl From<FilesError> for ApiError {
+    fn from(e: FilesError) -> Self {
+        files(&e)
+    }
+}
+
 impl From<RuntimeError> for ApiError {
     fn from(e: RuntimeError) -> Self {
         match &e {
@@ -362,9 +447,9 @@ impl From<RuntimeError> for ApiError {
             | RuntimeError::Kernel(_)
             | RuntimeError::Vault(_)
             | RuntimeError::Index(_)
-            // Part B maps file errors to their own responses (spec 0051).
-            | RuntimeError::Files(_)
-            | RuntimeError::NoVault => internal(&e),
+            => internal(&e),
+            RuntimeError::Files(f) => files(f),
+            RuntimeError::NoVault => no_vault(),
         }
     }
 }

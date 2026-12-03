@@ -312,8 +312,8 @@ async fn orphaned_entity_from_erased_sources_is_deleted_but_shared_entity_stays(
     );
     // No edge dangles: the head reads cleanly and the entity's old state is still a commit.
     let v = graph.view(&ctx, &Ref::main()).await.unwrap();
-    assert!(v.node(orphan.into()).await.unwrap().is_none());
-    assert_eq!(v.inn(shared.into(), Some(ABOUT)).await.unwrap().len(), 2);
+    assert!(v.node(orphan).await.unwrap().is_none());
+    assert_eq!(v.inn(shared, Some(ABOUT)).await.unwrap().len(), 2);
 
     // Erasing the second source now orphans what only it held: `mixed` (both gone) goes,
     // `shared` loses its last living claim and goes, `foreign` was created from `b` and goes.

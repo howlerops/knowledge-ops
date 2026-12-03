@@ -5,6 +5,11 @@
 //! UTC day. Unset means unlimited. A request over the limit is a 429 with a plain reason and
 //! reaches no model. The check runs before the work, so the call that crosses the limit
 //! completes; the next one is refused.
+//!
+//! `KO_QUOTA_STORAGE_BYTES` limits the bytes a tenant keeps in uploaded files (spec 0052). It is
+//! a total, not a daily figure, and it counts what is stored now: erasing a file frees its
+//! bytes. An upload that would take the total over the limit is refused (429) before it is
+//! stored.
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -21,6 +26,8 @@ use crate::error::ApiError;
 pub struct Quotas {
     pub questions_per_day: Option<u64>,
     pub tokens_per_day: Option<u64>,
+    /// Total bytes of uploaded files a tenant may keep.
+    pub storage_bytes: Option<u64>,
 }
 
 /// What a request is about to spend.
@@ -51,11 +58,14 @@ impl Quotas {
         Ok(Self {
             questions_per_day: number("KO_QUOTA_QUESTIONS_PER_DAY")?,
             tokens_per_day: number("KO_QUOTA_TOKENS_PER_DAY")?,
+            storage_bytes: number("KO_QUOTA_STORAGE_BYTES")?,
         })
     }
 
     pub fn is_unlimited(&self) -> bool {
-        self.questions_per_day.is_none() && self.tokens_per_day.is_none()
+        self.questions_per_day.is_none()
+            && self.tokens_per_day.is_none()
+            && self.storage_bytes.is_none()
     }
 }
 
@@ -116,6 +126,26 @@ pub(crate) async fn enforce(
     Ok(())
 }
 
+/// Refuses an upload of `incoming` bytes when the tenant's stored files plus it would pass the
+/// storage limit. `stored` is what the tenant keeps now.
+pub(crate) fn enforce_storage(
+    extras: &ApiExtras,
+    stored: u64,
+    incoming: u64,
+) -> Result<(), ApiError> {
+    match extras.quotas.storage_bytes {
+        Some(limit) if stored.saturating_add(incoming) > limit => Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "quota_exceeded",
+            format!(
+                "this workspace has reached its storage limit of {limit} bytes for uploaded files; erase a file you no longer need or ask an admin to raise the limit"
+            ),
+        )
+        .with_details(json!({ "limit": limit, "resource": "storage bytes", "stored": stored }))),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +159,7 @@ mod tests {
         let q = Quotas::from_lookup(&get).unwrap_or_default();
         assert_eq!(q.questions_per_day, Some(25));
         assert_eq!(q.tokens_per_day, None);
+        assert_eq!(q.storage_bytes, None);
         let bad = |_: &str| Some("lots".to_owned());
         assert!(Quotas::from_lookup(&bad).is_err());
         assert!(Quotas::default().is_unlimited());

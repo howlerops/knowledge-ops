@@ -10,6 +10,7 @@ mod chat;
 mod config;
 mod directory;
 mod error;
+mod files;
 mod interviews;
 mod mcp;
 mod model_settings;
@@ -144,6 +145,10 @@ fn api_routes() -> Router<ApiState> {
             post(create_interview).get(interviews::list),
         )
         .route("/v1/interviews/{id}/voice", post(interviews::voice))
+        .route(
+            "/v1/interviews/{id}/attachments",
+            post(files::attach_interview).get(files::interview_attachments),
+        )
         .route("/v1/interviews/{id}/start", post(start_interview))
         .route("/v1/interviews/{id}/reply", post(reply_interview))
         .route("/v1/interviews/{id}/complete", post(complete_interview))
@@ -183,6 +188,21 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/people", get(chat::people))
         .route("/v1/conflicts", get(list_conflicts))
         .route("/v1/conflicts/{id}/resolve", post(resolve_conflict))
+        .route("/v1/conflicts/{id}/evidence", post(files::conflict_evidence))
+        // Files (spec 0052). The upload route reads a large body, bounded in the handler; the
+        // layer closest to the route wins over the router's small default.
+        .route(
+            "/v1/files",
+            post(files::upload)
+                .layer(files::upload_limit_layer())
+                .get(files::list),
+        )
+        .route("/v1/files/{id}", get(files::get).delete(files::erase))
+        .route("/v1/files/{id}/text", get(files::text))
+        .route("/v1/files/{id}/content", get(files::content))
+        .route("/v1/files/{id}/perceptions", post(files::perceive))
+        .route("/v1/files/{id}/share", post(files::share))
+        .route("/v1/files/{id}/labels", put(files::put_labels))
         .route("/v1/search", get(search))
         .route("/v1/nodes/{id}", get(get_node))
         .route("/v1/ontology", get(get_ontology))

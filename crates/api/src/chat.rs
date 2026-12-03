@@ -147,6 +147,73 @@ async fn display_names(
     Ok(out)
 }
 
+/// In a stored answer, replaces the names of attached files the reader may not read with null
+/// (the position stays, so `[A2]` still means the second).
+fn scrub_attachments_used(turn: &mut Value, readable: &std::collections::BTreeSet<String>) {
+    let Some(steps) = turn.get_mut("steps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for step in steps {
+        let Some(used) = step
+            .get_mut("data")
+            .and_then(|d| d.get_mut("attachments_used"))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for name in used.iter_mut() {
+            let visible = name.as_str().is_some_and(|n| readable.contains(n));
+            if !visible {
+                *name = Value::Null;
+            }
+        }
+    }
+}
+
+/// Which `[A1]` marker each used file carries. The answer engine numbers the files it read
+/// in the order of the conversation's attachments that had text; that is rebuilt here from
+/// the files this reader can see. It is exact only for the asker when nothing is hidden from
+/// them: otherwise the marker is null and the UI names the file without a number.
+fn attachment_refs(
+    turn: &Value,
+    thread_files: Option<&ko_files::Attachments>,
+    exact: bool,
+) -> Value {
+    let used: Vec<Option<String>> = turn
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("data")?.get("attachments_used")?.as_array())
+        .flatten()
+        .map(|n| n.as_str().map(str::to_owned))
+        .collect();
+    let numbered: Vec<&str> = thread_files
+        .map(|t| {
+            t.items
+                .iter()
+                .filter(|i| matches!(i.extraction, ko_files::Extraction::Done { .. }))
+                .map(|i| i.title.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    let exact = exact && thread_files.is_some_and(|t| t.hidden == 0);
+    let refs: Vec<Value> = used
+        .iter()
+        .map(|name| {
+            let marker = match name {
+                Some(n) if exact => numbered
+                    .iter()
+                    .position(|t| t == n)
+                    .map(|i| format!("A{}", i + 1)),
+                _ => None,
+            };
+            json!({ "marker": marker, "name": name })
+        })
+        .collect();
+    json!(refs)
+}
+
 async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
     let me = auth.identity.person;
     let ctx = auth.ctx();
@@ -181,22 +248,44 @@ async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
         })
         .collect();
 
-    let turns: Vec<Value> = view
-        .turns
-        .iter()
-        .map(|turn| match turn {
+    // Files on the conversation and on each turn, as this reader may see them. A name the
+    // reader may not see never leaves the server: an answer that used such a file shows a
+    // null in its `attachments_used`, and the turn counts it under `hidden`.
+    let thread_files = crate::files::thread_attachments(auth, t.id).await;
+    let mut turns: Vec<Value> = Vec::new();
+    for turn in &view.turns {
+        turns.push(match turn {
             TurnView::Visible(turn) => {
-                turn_json(turn, captures.get(&turn.id), ratings.get(&turn.id).copied())
+                let mut v =
+                    turn_json(turn, captures.get(&turn.id), ratings.get(&turn.id).copied());
+                if let Some(files) = crate::files::turn_attachments(auth, turn.id).await {
+                    let mut readable: std::collections::BTreeSet<String> =
+                        files.items.iter().map(|i| i.title.clone()).collect();
+                    if let Some(tf) = &thread_files {
+                        readable.extend(tf.items.iter().map(|i| i.title.clone()));
+                    }
+                    scrub_attachments_used(&mut v, &readable);
+                    v["attachment_refs"] = attachment_refs(
+                        &v,
+                        thread_files.as_ref(),
+                        turn.asker == me,
+                    );
+                    v["attachments"] = crate::files::attachments_json(&files);
+                }
+                v
             }
             TurnView::Hidden { index, asker, at } => {
                 json!({ "hidden": true, "index": index, "asker": asker, "at": at })
             }
-        })
-        .collect();
+        });
+    }
 
     let mut out = thread_summary(t, view.role);
     out["people"] = json!(people);
     out["turns"] = json!(turns);
+    if let Some(files) = &thread_files {
+        out["attachments"] = crate::files::attachments_json(files);
+    }
     Ok(out)
 }
 
@@ -310,6 +399,10 @@ pub async fn unshare_thread(
 #[derive(Deserialize)]
 pub struct ThreadAskBody {
     message: String,
+    /// Files (item ids) to attach to the thread and read for this question. The asker must be
+    /// able to read each; anything else is a 404 before a model is called.
+    #[serde(default)]
+    attachments: Vec<String>,
 }
 
 pub async fn ask_thread(
@@ -328,14 +421,24 @@ pub async fn ask_thread(
     if view.role == ThreadRole::Viewer {
         return Err(ko_chat::ChatError::ReadOnly.into());
     }
+    let attach = crate::files::checked_attachments(&auth, &body.attachments).await?;
+    // Files already attached to the thread are read for every later question too; a thread
+    // with none is asked exactly as before.
+    let with_files = !attach.is_empty()
+        || crate::files::thread_attachments(&auth, id)
+            .await
+            .is_some_and(|a| !a.items.is_empty());
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
         let sink = ChannelSink(tx.clone());
-        match auth
-            .rt
-            .chat_ask(&ctx, id, &body.message, &sink, now())
-            .await
-        {
+        let asked = if with_files {
+            auth.rt
+                .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, now())
+                .await
+        } else {
+            auth.rt.chat_ask(&ctx, id, &body.message, &sink, now()).await
+        };
+        match asked {
             Ok(asked) => {
                 let turn = turn_json(&asked.turn, asked.capture.as_ref(), None);
                 let _ = tx.send(Ok(event("turn", &turn))).await;

@@ -748,6 +748,7 @@ async fn over_quota_is_429() {
         quotas: Quotas {
             questions_per_day: Some(1),
             tokens_per_day: None,
+            ..Quotas::default()
         },
         ..WorldOptions::default()
     });
@@ -820,6 +821,7 @@ async fn over_the_token_quota_is_429_for_every_model_call() {
         quotas: Quotas {
             questions_per_day: None,
             tokens_per_day: Some(20),
+            storage_bytes: None,
         },
         ..WorldOptions::default()
     });

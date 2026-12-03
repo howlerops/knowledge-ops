@@ -30,6 +30,7 @@ ko-skills = { workspace = true }
 ko-connectors = { workspace = true }
 ko-auth = { workspace = true }
 ko-vault = { workspace = true }
+ko-files = { workspace = true }
 ko-index = { workspace = true }
 ko-voice = { workspace = true }
 ko-slack = { workspace = true }
@@ -43,7 +44,7 @@ uuid = { workspace = true, features = ["v5"] }
 sha2 = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["net", "signal", "fs"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 hmac = "0.12"
 subtle = "2"
 base64 = "0.22"

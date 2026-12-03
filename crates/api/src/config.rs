@@ -14,7 +14,8 @@
 //!   their keys as `KO_STT_KEY_NAME` / `KO_STT_API_KEY` and `KO_TTS_KEY_NAME` / `KO_TTS_API_KEY`,
 //!   `KO_TTS_VOICE` (default `alloy`) and `KO_STT_SELF_HOSTED` / `KO_TTS_SELF_HOSTED` (`1`):
 //!   speech for voice interviews.
-//! - `KO_QUOTA_QUESTIONS_PER_DAY`, `KO_QUOTA_TOKENS_PER_DAY`: see [`crate::Quotas`].
+//! - `KO_QUOTA_QUESTIONS_PER_DAY`, `KO_QUOTA_TOKENS_PER_DAY`, `KO_QUOTA_STORAGE_BYTES`: see
+//!   [`crate::Quotas`].
 //! - `KO_SLACK_SIGNING_SECRET`, `KO_SLACK_BOT_TOKEN`, optional `KO_SLACK_API_BASE`: mount the
 //!   Slack routes.
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.

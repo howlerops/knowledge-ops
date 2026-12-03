@@ -19,6 +19,9 @@ pub enum Metric {
     Questions,
     SkillRuns,
     StorageBytes,
+    /// Seconds of audio sent to a speech-to-text provider (uploaded audio files). Recorded by
+    /// the part of the upload vault that calls the provider; additive, so older rows still parse.
+    TranscriptionSeconds,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

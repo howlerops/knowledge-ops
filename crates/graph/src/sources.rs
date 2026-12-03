@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use ko_kernel::{
     ABOUT, Actor, BranchName, Cause, Claim, ClaimId, ClaimObject, ClaimStatus, CommitId,
-    CommitMeta, DERIVED_FROM, EdgeId, KERNEL_TYPES, KernelType, Node, NodeId, PersonId, Record,
-    Source, SourceContent, SourceId, TenantCtx, TypeName,
+    CommitMeta, DERIVED_FROM, EdgeId, KERNEL_TYPES, KernelType, Node, NodeId, Pack, PackTarget,
+    PersonId, Record, Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_policy::{Action, Resource};
 use ko_store::{ChangeSet, Diff, ItemValue, Ref};
@@ -220,6 +220,32 @@ impl Graph {
                 }
             }
             changes.delete_node(*entity);
+        }
+        // A pack about a deleted entity is a summary of what was erased and can no longer be
+        // rebuilt: it goes with the entity.
+        if !orphans.is_empty() {
+            let gone: BTreeSet<NodeId> = orphans.iter().map(|(n, _)| *n).collect();
+            for node in self
+                .store
+                .nodes_by_type(ctx, &at, &TypeName::new(Pack::TYPE))
+                .await?
+            {
+                let pack = Record::<Pack>::from_node(&node)?;
+                if matches!(pack.value.target, PackTarget::Node(n) if gone.contains(&n)) {
+                    for edge in self
+                        .store
+                        .edges_from(ctx, &at, node.id, None)
+                        .await?
+                        .into_iter()
+                        .chain(self.store.edges_to(ctx, &at, node.id, None).await?)
+                    {
+                        if deleted_edges.insert(edge.id) {
+                            changes.delete_edge(edge.id);
+                        }
+                    }
+                    changes.delete_node(node.id);
+                }
+            }
         }
 
         let meta = CommitMeta {

@@ -66,3 +66,29 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0008-graph.md`.
   (one commit per source). The Person node stays: the directory entry is not knowledge, so erasing a
   person's knowledge does not remove the person from the directory.
 - Search never sees source text: the stored node holds only base64 ciphertext.
+
+## Erasure completeness (spec 0053)
+
+- `erase_source` also redacts, in the same commit, every claim that has no living source left
+  (including one already retracted for another reason, which is then not reported again as newly
+  retracted): `statement` becomes `ERASED_STATEMENT` (`[erased]`), the object becomes
+  `Value(null)`, and the node gets an `erased_at` prop (RFC 3339). The claim keeps its subject,
+  predicate, `derived_from` edges and belief. A claim node is "erased" when it has `erased_at` or the
+  fixed statement (so a later rewrite of the record that drops the prop stays erased).
+- Domain entities (any non-kernel type) are deleted in the same commit when the commit that created
+  them has a non-empty `derived_from` made only of erased sources, no living claim is about them and
+  no edge other than the `about` edges of erased or retracted claims points at them. Their outgoing
+  edges, those `about` edges, and any `Pack` targeting them go with them. An entity made by a commit
+  without `derived_from`, or touched by a living source's commit, is kept.
+- History: `View` hands out a Claim at any commit in its erased form when the claim is erased at the
+  head of `main` (one extra head lookup per claim read). `Graph::diff(system_ctx, from, to)` is the
+  ledger diff with the same redaction on both sides; use it instead of `system_store().diff` for
+  anything shown to a person. `Graph::erasure_commit(system_ctx, source)` finds the commit that erased
+  a source (by its message). `PersonErasure.already_erased_sources` lists the already-erased sources.
+- LIMIT, plainly: the old statement bytes still exist in the store's history. A raw store read
+  (`system_store`, a backup, a store snapshot or log of old commits) at a commit before the erasure
+  returns the original statement and object value; only the views and `Graph::diff` redact. They go
+  away only with a store-level compaction. Sealing claim statements under per-source keys, so that
+  shredding the key covers them, is the complete fix and is not done. Entity names and claim
+  predicates are not redacted; a deleted entity's old node is likewise still in old commits. Text
+  search at an old commit can still match words of the old statement (the node returned is redacted).

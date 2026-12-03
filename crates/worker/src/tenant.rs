@@ -315,6 +315,10 @@ impl TenantRuntime {
     /// Erases a source (see `Graph::erase_source`), then queues `Settle` for the erasure's
     /// commit and drops the retracted claims from the index. The erasure's commit on `main`
     /// is the ledger entry: it names the actor and the source id, never text.
+    ///
+    /// Idempotent, and safe to retry after a queue failure: once the settle is queued a marker
+    /// node records it, and a call that finds the source already erased without that marker
+    /// queues the settle again.
     pub async fn erase_source(
         &self,
         ctx: &TenantCtx,
@@ -324,14 +328,20 @@ impl TenantRuntime {
         let before = self.head().await?;
         let erasure = self.graph.erase_source(ctx, id, now).await?;
         self.index_since(&before).await;
-        if let Some(commit) = &erasure.commit {
-            self.enqueue_settle(commit).await?;
+        match &erasure.commit {
+            Some(commit) => {
+                self.enqueue_settle(commit).await?;
+                self.mark_erasure_settled(&[(id, commit.clone())], now)
+                    .await?;
+            }
+            None => self.settle_unsettled_erasures(&[id], now).await?,
         }
         Ok(erasure)
     }
 
     /// Erases every source the person authored, as [`TenantRuntime::erase_source`] does for
-    /// one: one `Settle` per erasure commit.
+    /// one: one `Settle` per erasure commit, and a retry settles what an earlier call erased
+    /// but could not queue.
     pub async fn erase_person(
         &self,
         ctx: &TenantCtx,
@@ -343,9 +353,19 @@ impl TenantRuntime {
         // Some sources may be gone even if a later one failed: index and settle what happened.
         self.index_since(&before).await;
         let erasure = erasure?;
+        // `sources_erased` and `commits` are parallel: one commit per source erased by the call.
         for commit in &erasure.commits {
             self.enqueue_settle(commit).await?;
         }
+        let marked: Vec<(SourceId, CommitId)> = erasure
+            .sources_erased
+            .iter()
+            .copied()
+            .zip(erasure.commits.iter().cloned())
+            .collect();
+        self.mark_erasure_settled(&marked, now).await?;
+        self.settle_unsettled_erasures(&erasure.already_erased_sources, now)
+            .await?;
         Ok(erasure)
     }
 
@@ -357,6 +377,86 @@ impl TenantRuntime {
             })
             .await?;
         Ok(())
+    }
+
+    /// Node type of the marker saying that the `Settle` for a source's erasure was queued.
+    const ERASURE_MARKER_TYPE: &'static str = "ErasureSettleMarker";
+
+    fn erasure_marker_id(source: SourceId) -> NodeId {
+        NodeId::from_uuid(uuid::Uuid::new_v5(
+            &source.as_uuid(),
+            b"ko-worker/erasure-settle-marker",
+        ))
+    }
+
+    /// Records that the settle of each erasure commit was queued. One commit; the marker
+    /// nodes are internal and carry only ids.
+    async fn mark_erasure_settled(
+        &self,
+        erasures: &[(SourceId, CommitId)],
+        now: DateTime<Utc>,
+    ) -> Result<(), RuntimeError> {
+        if erasures.is_empty() {
+            return Ok(());
+        }
+        let sys = self.system_ctx();
+        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+        for (source, commit) in erasures {
+            let mut props = ko_kernel::Props::new();
+            props.insert(
+                "sources".to_owned(),
+                serde_json::json!([source.to_string()]),
+            );
+            props.insert(
+                "commits".to_owned(),
+                serde_json::json!([commit.to_string()]),
+            );
+            tx.put_node(Node {
+                id: Self::erasure_marker_id(*source),
+                ty: TypeName::new(Self::ERASURE_MARKER_TYPE),
+                props,
+                labels: LabelSet::from_labels([Label::new("internal")?]),
+                scopes: BTreeSet::new(),
+            })?;
+        }
+        tx.commit_at(
+            Cause::System {
+                job: "erasure_marker".to_owned(),
+            },
+            "mark erasures settled",
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// For sources found already erased: queues `Settle` for the erasure commit of each one
+    /// whose settle was never queued (no marker), then marks it. A source that was shredded
+    /// without an erasure commit of its own (a connector deletion) has nothing to settle here.
+    async fn settle_unsettled_erasures(
+        &self,
+        sources: &[SourceId],
+        now: DateTime<Utc>,
+    ) -> Result<(), RuntimeError> {
+        let sys = self.system_ctx();
+        let store = self.graph.system_store(&sys)?;
+        let mut marked = Vec::new();
+        for source in sources {
+            if store
+                .get_node(&sys, &Ref::main(), Self::erasure_marker_id(*source))
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            let Some(commit) = self.graph.erasure_commit(&sys, *source).await? else {
+                continue;
+            };
+            self.enqueue_settle(&commit).await?;
+            marked.push((*source, commit));
+        }
+        self.mark_erasure_settled(&marked, now).await
     }
 
     /// Records that `sources` went through ingest, so crash repair leaves them alone even

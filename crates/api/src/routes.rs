@@ -91,9 +91,16 @@ pub async fn me(auth: Authed) -> ApiResult<Json<Value>> {
     })
     .map(|(name, _, _)| name)
     .collect();
+    let mut teams = Vec::new();
+    for id in &principal.teams {
+        if let Some(t) = view.record::<ko_kernel::Team>((*id).into()).await? {
+            teams.push(json!({ "id": id, "name": t.value.name }));
+        }
+    }
     Ok(Json(json!({
         "person": auth.identity.person,
         "display_name": name,
+        "teams": teams,
         "roles": principal.roles,
         "can": can,
         "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },
@@ -365,7 +372,22 @@ pub async fn ask(
 
 pub async fn list_conflicts(auth: Authed) -> ApiResult<Json<Value>> {
     let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
-    let items = views::conflicts(&auth.rt, &view).await?;
+    let mut items = views::conflicts(&auth.rt, &view).await?;
+    // Files attached as evidence, as the caller may read them.
+    for item in &mut items {
+        let conflict: Option<ConflictId> = item["id"].as_str().and_then(|s| s.parse().ok());
+        let sides: Vec<ClaimId> = item["claims"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c["id"].as_str().and_then(|s| s.parse().ok()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(conflict) = conflict {
+            item["evidence"] = crate::files::conflict_evidence_json(&auth, conflict, &sides).await;
+        }
+    }
     Ok(Json(json!({ "conflicts": items })))
 }
 
