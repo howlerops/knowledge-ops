@@ -47,3 +47,20 @@ implements it.
   is called (no new `InterviewError` variant: `ko-api` matches it exhaustively). `complete` still works.
 - `Pipeline::with_index(index, embedder)` gives the ingest conflict check the same
   nearest-by-meaning candidates as `Detect` jobs. `embedder` must be the one the index uses.
+
+## Ingest rules from the eval passes (specs 0054, 0055)
+
+- A claim whose object would be its own subject (a derived entity folded into its base node) is
+  kept as a value claim: `object_value`, else the derived entity's `value` prop, else the
+  statement. Before this, every later statement of the same shape was discarded as a duplicate
+  and the second side of a disagreement was lost.
+- A derived-entity claim that restates a plain value claim of the same source and subject is
+  skipped. Local refs such as `e2` never appear in a stored statement (`fill_refs`).
+- `supersedes` is honoured only when the new source has the same author as every source of the
+  old claim and the same "according to X" attribution (`same_voice`). Another person's statement
+  is never a correction; it is its own claim and conflict detection decides the rest.
+- A `subject` or `object_ref` that is not a known ref is resolved by entity name (`name_refs`),
+  so claims attach to the entity and not to a new Topic of the same name.
+- Statements that only say something is absent from the source are not stored
+  (`is_absence_statement`).
+- Tests: `tests/ingest_second_side.rs`.

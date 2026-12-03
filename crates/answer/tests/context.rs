@@ -455,6 +455,36 @@ async fn a_standing_instruction_the_model_calls_a_question_is_still_a_preference
 }
 
 #[tokio::test]
+async fn a_standing_instruction_is_not_answered_as_the_previous_question() {
+    // Captured 2026-12-03: after "and what about their rebate?" the model read "I run renewals
+    // for the EMEA accounts, keep answers short." as intent question with the standalone
+    // question "What about Contoso's rebate?", and answered the rebate again.
+    let msg = "I run renewals for the EMEA accounts, keep answers short.";
+    let (t, _acme, grace) = tenant_with(
+        router(
+            "What about Contoso's rebate?",
+            "question",
+            json!(null),
+            &["Contoso rebate"],
+        ),
+        answer_reply(&[1], 0.9),
+    )
+    .await;
+    let (out, _) = t
+        .ask_with(&t.ctx(grace), msg, &ctx_with(vec![], vec![]))
+        .await;
+    let asked = out.unwrap();
+    assert_eq!(asked.intent, Intent::Preference);
+    assert!(
+        matches!(asked.outcome, Outcome::Noted { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    assert!(t.requests_for(Purpose::Answer).is_empty());
+    assert!(t.questions().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_question_about_answers_is_not_taken_for_a_preference() {
     let msg = "Can you answer in German?";
     let (t, _acme, grace) = tenant_with(

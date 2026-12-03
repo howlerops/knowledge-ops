@@ -278,20 +278,24 @@ pub(crate) async fn route(
         .unwrap_or_default();
     // Code guard: a standing instruction about how to answer ("Always answer in one
     // sentence.") is a preference even when the model called it a question.
-    let intent = if intent == Intent::Question && looks_like_preference(question) {
+    let forced_preference = intent == Intent::Question && looks_like_preference(question);
+    let intent = if forced_preference {
         Intent::Preference
     } else {
         intent
     };
     // Code guard: a noting message with no question in it is noted only, even when the model
     // filled `standalone_question`.
-    let standalone = if intent.is_noting() && !asks_something(question, standalone) {
-        String::new()
-    } else if standalone.is_empty() && !intent.is_noting() {
-        question.to_owned()
-    } else {
-        standalone.to_owned()
-    };
+    // A forced preference asks nothing, whatever the model made of the history (it rewrote the
+    // previous question into `standalone_question`).
+    let standalone =
+        if forced_preference || (intent.is_noting() && !asks_something(question, standalone)) {
+            String::new()
+        } else if standalone.is_empty() && !intent.is_noting() {
+            question.to_owned()
+        } else {
+            standalone.to_owned()
+        };
     // `noted` must come from the message itself: a model may not put words in the person's mouth.
     let noted = out
         .noted

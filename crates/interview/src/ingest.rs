@@ -60,8 +60,9 @@ the listed claim's is never a correction, whatever it says: record it as its own
 people giving two values for one attribute are two claims, and someone relaying another \
 person's words is a different voice). The listed claims are context only and never reduce what \
 you extract: record every statement of the sources, also one that repeats or contradicts a \
-listed claim (the one exception stays a speaker's own correction, in the sources as well as \
-against a listed claim: then only the corrected fact is recorded). \
+listed claim. The one exception is a speaker's own correction, which holds between two sources \
+of this very request as well as against a listed claim: when a later source corrects an earlier \
+one, record only the corrected fact and leave the corrected value out. \
 Completeness: every checkable statement of a source is a claim, one claim per fact, including \
 a fact the ontology has no prop for (a fee, a discount, a depot): give it its own descriptive \
 predicate (annual_platform_fee) and the value as `object_value`; never leave a stated fact out \
