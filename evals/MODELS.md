@@ -8,10 +8,29 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
+| openai | `gpt-5.4-mini-2026-03-17` | 3 | 0 of 3 | 484 of 489 (99.0%) | 99 of 99 (100.0%) | 385 of 390 (98.7%) | 928 s | 1 | 0 | 2026-12-03 |
+| openai | `gpt-6.2-astra` | 1 | 0 of 1 | 161 of 165 (97.6%) | 33 of 33 (100.0%) | 128 of 132 (97.0%) | 2525 s | 0 | 0 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
 ## Failures by model
+
+### openai `gpt-5.4-mini-2026-03-17`
+
+| Scenario | Check | Failed in |
+|---|---|---|
+| ambiguous_follow_ups | f5 cites the 12 month warranty | 2 of 3 runs |
+| refusal_and_honesty | r2 'net 30' definition: unanswered, or only from cited claims | 2 of 3 runs |
+| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 3 runs |
+
+### openai `gpt-6.2-astra`
+
+| Scenario | Check | Failed in |
+|---|---|---|
+| crowded_tenant | step 4: interview | 1 of 1 runs |
+| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 1 runs |
+| many_entities_precision | step 2: interview | 1 of 1 runs |
+| multilingual_mixed | claim in English from the German reply: two percent rebate | 1 of 1 runs |
 
 ## Hard scenarios: who failed what
 
@@ -19,46 +38,64 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | f5 cites the 12 month warranty | 2 of 3 runs |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### conflicting_sources_three_way
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### crowded_tenant
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | step 4: interview | 1 of 1 runs |
 
 ### long_interview
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 3 runs |
+| openai `gpt-6.2-astra` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 1 runs |
 
 ### many_entities_precision
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | step 2: interview | 1 of 1 runs |
 
 ### multilingual_mixed
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | claim in English from the German reply: two percent rebate | 1 of 1 runs |
 
 ### opinion_vs_resolved_fact
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### preference_adherence
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ### refusal_and_honesty
 
 | Model | Check | Failed in |
 |---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | r2 'net 30' definition: unanswered, or only from cited claims | 2 of 3 runs |
+| openai `gpt-6.2-astra` | no check failed in 1 runs | |
 
 ## Not evaluated
 
