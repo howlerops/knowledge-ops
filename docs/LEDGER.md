@@ -222,3 +222,9 @@ Append-only. Newest last.
   the same runs, as in earlier builds), and two failures were the check's fault ("not in
   Q2" read as asserting Q2; corrected). An out-of-credit 429 is no longer retried as a
   rate limit (lead's change in `ko-models`).
+
+- 2026-12-03 — `ko-control-pg` ran against a real database for the first time: Postgres 16
+  is installed in the build container (`/usr/lib/postgresql/16/bin`; start it as the
+  `postgres` user with `initdb -A trust` on a spare port), and all 28 tests (registry,
+  meter, queue, sessions) pass with `KO_TEST_DATABASE_URL` set. The whole server on
+  `KO_DATABASE_URL` has not been run yet. Specs 0060 to 0063 dispatched in parallel.
