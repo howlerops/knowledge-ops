@@ -94,9 +94,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0066 | Purge erased text from stored history (ADR 0014) | 30 | code | claude-code-standard | landed | 8387910 |
 | 0067 | Purge erased history on the Omnigraph backend | 30 | code | claude-code-standard | landed | a967022 |
 | 0068 | Erasure purge followed through: file erasure, retry, state in API and UI, image health check | 31 | code | claude-code-standard | landed | 1ad766e |
-| 0069 | Erasing a person reaches Slack conversations and their own messages | 32 | code | claude-code-standard | ready |  |
-| 0070 | Several server processes on one database | 32 | code | claude-code-standard | ready |  |
-| 0071 | Tenant model URL pinned to the checked address; credential scope for every source | 32 | code | claude-code-standard | ready |  |
+| 0069 | Erasing a person reaches Slack conversations and their own messages | 32 | code | claude-code-standard | landed | c75da46 |
+| 0070 | Several server processes on one database | 32 | code | claude-code-standard | landed | c75da46 |
+| 0071 | Tenant model URL pinned to the checked address; credential scope for every source | 32 | code | claude-code-standard | landed | c75da46 |
 
 <!-- adlc:end -->
 
@@ -291,3 +291,9 @@ Append-only. Newest last.
   itself were found and fixed by the lead (a sign-in locator that matched two buttons, and
   an address read before it changed); four clean runs followed. Where erased text can still
   be is listed in `docs/HANDOFF.md`.
+
+- 2026-12-03 — 0069, 0070 and 0071 landed together (1,000 Rust tests; 190 in `ko-control-pg`
+  and `ko-api` with a real Postgres; Omnigraph 11; mock UI 97; real UI 27 twice). Erasing a
+  person reaches their chat and Slack turns; two server processes share sessions, download
+  tickets and the queue; a tenant's model URL is dialled at the checked address. Base image
+  digests are pinned. Limits are in each land note and `docs/HANDOFF.md`.

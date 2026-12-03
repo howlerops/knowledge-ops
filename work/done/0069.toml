@@ -1,0 +1,6 @@
+id = "0069"
+commit = "c75da46"
+landed_at = "2026-12-03T20:39:13Z"
+agent = "worker69"
+tests_passed = 1000
+notes = "Erasing a person blanks their chat turns, memories and Slack turns (Slack turns now record the asker) and queues the purge. Left: capture proposals, feedback, skill runs; Slack turns kept before this spec; the bot's replies inside Slack (reply ids not stored). In a shared Slack thread the purge gives older versions the current blanked content, so other people's later turns appear earlier in history."
