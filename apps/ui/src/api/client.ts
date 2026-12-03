@@ -370,6 +370,12 @@ export const api = {
     const res = await send("GET", `/v1/files/${encodeURIComponent(id)}/content`);
     return await res.blob();
   },
+  /**
+   * A one-time address for the file's bytes, for a browser that opens the download itself and so
+   * cannot send the bearer token (spec 0065). Good for one use and a minute; the token is never in it.
+   */
+  fileDownloadLink: (id: string) =>
+    json<{ url: string; expires_in_seconds: number }>("POST", `/v1/files/${encodeURIComponent(id)}/download-link`, {}),
   /** Widens who sees a file: `company` or `team:<id>`. The person who added it, or an admin. */
   shareFile: (id: string, placement: string) =>
     json<VaultItem>("POST", `/v1/files/${encodeURIComponent(id)}/share`, { placement }),

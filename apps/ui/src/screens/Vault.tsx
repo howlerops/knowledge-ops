@@ -380,7 +380,7 @@ function LabelsBlock() {
             <Button label="Save labels" small busy={busyAction() === "labels"} onPress={() => void saveLabels()} />
             <TextButton label="Cancel" onPress={() => labelDraft.set(null)} />
           </View>
-          <Text class="text-meta text-text-2">Adding a label you are not cleared for hides the file from you too.</Text>
+          <Text class="text-meta text-text-2">You can only add a label you are cleared for yourself; someone who is, such as a lead or an admin, can add the others.</Text>
         </If>
       </If>
     </Section>
@@ -519,7 +519,7 @@ function ItemBody() {
           <View class="flex-row flex-wrap items-center gap-2">
             <If
               when={canDownload()}
-              else={<Text class="text-meta text-text-2">Download needs a sign-in with your organisation account; a developer token cannot save a file.</Text>}
+              else={<Text class="text-meta text-text-2">Download is not available here: the page does not know its own address.</Text>}
             >
               <Button label="Download the original" variant="secondary" icon="share" onPress={() => void download(d().id)} />
             </If>

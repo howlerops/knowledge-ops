@@ -648,6 +648,17 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
   async function api(req, res, url) {
     const auth = (req.headers.authorization || "").replace(/^Bearer /, "");
+    // A one-time download link (spec 0065): the browser opens it without any credential.
+    const ticketed = req.method === "GET" && !auth && url.searchParams.get("ticket") && /^\/v1\/files\/([^/]+)\/content$/.exec(url.pathname);
+    if (ticketed) {
+      state.log.push({ method: req.method, path: url.pathname + url.search, body: undefined, auth, cookie: false, header: null });
+      const t = state.tickets.get(url.searchParams.get("ticket"));
+      state.tickets.delete(url.searchParams.get("ticket"));
+      const f = state.files.find((x) => x.id === ticketed[1]);
+      if (!t || t.item !== ticketed[1] || !f || f.erased) return err(res, 401, "unauthorized", "missing or invalid bearer token");
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${f.name}"`, "x-content-type-options": "nosniff" });
+      return res.end(f.bytes);
+    }
     const body = req.method === "GET" ? undefined : await readBody(req);
     const cookie = (req.headers.cookie || "").split(/;\s*/).includes(SESSION_COOKIE) && state.auth.session;
     state.log.push({ method: req.method, path: url.pathname + url.search, body, auth, cookie: !!cookie, header: req.headers["x-requested-with"] ?? null });
@@ -864,7 +875,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       state.files.push(f);
       return json(res, 201, { ...itemJson(f), duplicate: false });
     }
-    if ((r = p.match(/^\/v1\/files\/([^/]+)(?:\/(text|content|perceptions|share|labels))?$/))) {
+    if ((r = p.match(/^\/v1\/files\/([^/]+)(?:\/(text|content|download-link|perceptions|share|labels))?$/))) {
       const f = fileOf(r[1]);
       if (!f) return noFile();
       const sub = r[2];
@@ -878,6 +889,11 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
           attached_to: attached, knowledge: f.knowledge, can_share: manage && f.placement !== "company", can_relabel: manage, can_erase: manage });
       }
       if (sub === "text" && m === "GET") return json(res, 200, { id: f.id, extraction: f.extraction, text: f.text });
+      if (sub === "download-link" && m === "POST") {
+        const ticket = `t-${state.tickets.size + 1}-${f.id}`;
+        state.tickets.set(ticket, { item: f.id, person: who.person });
+        return json(res, 200, { url: `/v1/files/${f.id}/content?ticket=${ticket}`, expires_in_seconds: 60 });
+      }
       if (sub === "content" && m === "GET") {
         res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${f.name}"`, "x-content-type-options": "nosniff" });
         return res.end(f.bytes);

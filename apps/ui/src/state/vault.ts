@@ -436,7 +436,7 @@ function resetItemActions(): void {
 /** What the person is told when the server refuses an action on an item. */
 function refusal(e: unknown, what: string): string {
   if (e instanceof ApiError && e.status === 404) return `You cannot ${what} this file. It may have been erased, or it is not yours.`;
-  if (e instanceof ApiError && e.status === 403) return `You cannot ${what} this file. ${e.message}`;
+  if (e instanceof ApiError && e.status === 403) return `You cannot ${what} this file. ${e.message.charAt(0).toUpperCase()}${e.message.slice(1)}`;
   return describeError(e);
 }
 
@@ -478,7 +478,7 @@ export async function saveLabels(): Promise<void> {
       actionNotice.set(labels.length === 0 ? "Labels removed." : `Labels saved: ${labels.join(", ")}.`);
     });
   } catch (e) {
-    // Adding a label you are not cleared for can hide the file from you, so a 404 is possible.
+    // A label you are not cleared for is refused (403, "label_not_held"): the file would be hidden from you.
     actionError.set(refusal(e, "relabel"));
   } finally {
     busyAction.set(null);
@@ -554,19 +554,22 @@ function origin(): string | null {
 
 /**
  * nsh cannot save a file it built, so the download is the server's own response, opened in the
- * browser: it is sent as an attachment. That needs the session cookie; a dev token is not one.
+ * browser: it is sent as an attachment. A cookie session opens the file's address and the browser
+ * sends the cookie. A dev-token session cannot send its token on a navigation, and the token must
+ * never be put in an address, so it first asks for a one-time link (`fileDownloadLink`) and opens that.
  */
 export function canDownload(): boolean {
-  return !hasToken() && origin() !== null;
+  return origin() !== null;
 }
 
 export async function download(id: string): Promise<void> {
   const base = origin();
   if (base === null) return;
   try {
-    await openUrl(`${base}/v1/files/${encodeURIComponent(id)}/content`);
+    const path = hasToken() ? (await api.fileDownloadLink(id)).url : `/v1/files/${encodeURIComponent(id)}/content`;
+    await openUrl(`${base}${path}`);
   } catch (e) {
-    actionError.set(describeError(e));
+    actionError.set(refusal(e, "download"));
   }
 }
 
