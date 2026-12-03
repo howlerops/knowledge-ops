@@ -44,6 +44,7 @@ has been run against real infrastructure yet.
 | Spec | Human approves the spec PR | `scripts/adlc doctor` |
 | Ready | All `depends_on` items are landed | `scripts/adlc ready` |
 | Claimed | Claim pushed to the claims ref; exactly one winner | `scripts/adlc claim <id> --agent <name>` |
+| Started | Start commit recorded in this working tree (`claim` does it) | `scripts/adlc start <id> --agent <name>` |
 | Implemented | Agent reports; lease kept alive while working | `scripts/adlc heartbeat <id>` |
 | Verified | Only owned files changed; format, lint and tests pass | `scripts/adlc verify <id>` |
 | Reviewed | Reviewer agent has no blocking findings | PR review |
@@ -55,6 +56,29 @@ item to ready. Nothing is lost because unfinished work lives on the agent's bran
 **Status is derived, never stored**: a done record means landed; an unexpired claim means
 claimed; landed dependencies mean ready; otherwise blocked. `docs/LEDGER.md`'s table is
 generated from these files (`scripts/adlc ledger`).
+
+**Lanes on a long-lived branch.** `lane` and `verify` compare against the commit an item was
+started from. `start` (and `claim`) writes `work/started/<id>.toml` with HEAD at that moment.
+That record is local state: it is never committed, and `land` removes it. Without a record,
+the base is the claim's base, then the merge-base with the default branch. `--base REF` overrides
+both.
+
+**Shared working tree.** Several agents may share one checkout. `lane <id> --owned-only` (or
+`--mine <path>...`, which implies it) classifies each changed file:
+
+- in your lane, or a shared path: ok;
+- inside the lane of another item that is started or claimed: "other", noted, not a failure;
+- in no active item's lane: a failure.
+
+`--mine` paths must be inside your lane, or the check fails. Without `--owned-only` the strict
+rule applies and any file outside your lane fails. Start records are never counted as changes.
+
+`verify` also runs the item's optional `verify` list (commands such as
+`node apps/ui/tests/run.mjs`) after the cargo steps. Each is reported ok or FAIL. `--no-cargo`
+skips only the cargo steps.
+
+`scripts/adlc status` prints one screen: counts by status, what is claimed or started here and
+for how long, what is ready, and what is blocked and on which items.
 
 ## 4. What a worker is told
 
