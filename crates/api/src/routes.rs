@@ -541,6 +541,7 @@ async fn diff_json(auth: &Authed, name: &str) -> ApiResult<Json<Value>> {
     let sys = auth.rt.system_ctx();
     let store = auth.rt.graph.system_store(&sys)?;
     let target = Ref::Branch(branch);
+    // The graph's diff shows an erased claim without its statement or value.
     let diff = store.diff(&sys, &Ref::main(), &target).await?;
     let authz = auth.rt.graph.authorizer();
     let scopes = ViewScopes(&view);

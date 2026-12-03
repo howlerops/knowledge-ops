@@ -123,6 +123,46 @@ async fn erase_source_as_author_and_as_admin_and_refused_for_others() {
 }
 
 #[tokio::test]
+async fn diff_of_an_erased_claim_shows_no_text() {
+    let w = vault_world();
+    let f = w.tenant("acme").await;
+    let (bea, bea_t) = w.member(&f, "Bea", None, &["member"]).await;
+    w.tenant_claim(
+        &f,
+        bea,
+        "Memo gamma: Acme pays net 30 on every invoice.",
+        claim("payment_terms", "net30", "Acme pays net 30 on every invoice."),
+    )
+    .await;
+    // A review branch taken while the claim was still readable, then the source is erased on
+    // main: the diff between them must not bring the statement back.
+    let rt = w.rt.tenant(f.tenant).await.unwrap();
+    let sys = rt.system_ctx();
+    rt.graph
+        .create_branch(
+            &sys,
+            &ko_kernel::BranchName::new("review/old").unwrap(),
+            &ko_store::Ref::main(),
+        )
+        .await
+        .unwrap();
+    let source = w.sources(&f).await.iter().find(|(_, a)| *a == Some(bea)).unwrap().0;
+    let r = w.delete(&format!("/v1/sources/{source}"), &bea_t).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+
+    let r = w.get("/v1/branches/review/old/diff", &f.admin_token).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let entries = r.json()["entries"].as_array().unwrap().clone();
+    assert!(
+        entries.iter().any(|e| e["type"] == "Claim"),
+        "the claim is part of the diff: {entries:?}"
+    );
+    let text = r.text();
+    assert!(!text.contains("net 30"), "an erased claim's text is in the diff: {text}");
+    assert!(!text.contains("net30"), "an erased claim's value is in the diff: {text}");
+}
+
+#[tokio::test]
 async fn erase_person_erases_every_source_they_authored_and_only_for_admins() {
     let w = vault_world();
     let f = w.tenant("acme").await;
