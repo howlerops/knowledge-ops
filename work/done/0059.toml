@@ -1,0 +1,6 @@
+id = "0059"
+commit = "1a93d58"
+landed_at = "2026-12-03T14:36:08Z"
+agent = "worker59"
+tests_passed = 865
+notes = "Memory removal reproduced 1 of 3 and fixed (6 of 6 after); untranslated claim 2 of 9 before, 0 of 29 after; duplicate declared entity not reproduced, rule implemented; third side of a disagreement not reproduced in 30 runs, no change, still open."

@@ -69,3 +69,8 @@ implements it.
   (`in_reply_corrections`); nothing is guessed from wording. A corrected claim is handled
   after the others and written superseded only when its correction was actually stored.
   `ingest` refreshes packs once for all its commits (`PackBuilder::refresh_many`).
+- **0059.** A declared entity whose name is another entity's name of the same type plus or
+  minus only the type's name or a generic noun (`GENERIC_NAME_WORDS`) is that entity, in
+  either order, when exactly one matches. A claim from a non-English source that still has
+  a word of the source (`translate.rs`) is sent back once for rewording; the result is
+  stored whatever it is.

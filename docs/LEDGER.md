@@ -84,6 +84,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0056 | What the runs after 0055 showed: needless clarifying, own-knowledge definitions, slow interviews | 24 | fix | claude-code-standard | landed | f5f24c5 |
 | 0057 | Interview completion that fits a request (concurrent conflict checks and pack summaries); corrections that hold | 25 | fix | claude-code-standard | landed | 3078dae |
 | 0058 | Model calls that respect a provider's rate limit (adaptive concurrency, Retry-After) | 26 | fix | claude-code-standard | landed | 4f61f84 |
+| 0059 | Fourth eval pass: memory removal, duplicate declared entities, a third side, untranslated claims | 27 | fix | claude-code-standard | landed | 1a93d58 |
 
 <!-- adlc:end -->
 
@@ -202,3 +203,10 @@ Append-only. Newest last.
   claim was not put into English. Spec 0059 dispatched for those and for duplicate
   declared entities ("Rotterdam", "Rotterdam depot"). The limiter is shared process-wide
   per provider and model name, not per tenant.
+
+- 2026-12-03 — 0059 landed. Captured requests showed the memory step returning
+  `remove: [0, 1]` on "Give me a full summary…"; questions no longer reach it and a removal
+  must quote the message. Untranslated claims: 2 of 9 runs before, 0 of 29 after. The
+  missed third side of a disagreement did not recur in 30 runs and is unexplained; 3.4% of
+  conflict-check replies were schema-invalid on first attempt and all were recovered by
+  retry.

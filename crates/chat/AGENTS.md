@@ -46,3 +46,10 @@ same layer as `skills` and `connectors`.
   pack's own labels are a clearance profile, not content, so they are not used; packs and focus
   entities contribute restrictive scopes only. Memory extraction output passes `rejection_kind`
   (credentials, sensitive categories) before it is stored; only the kind is logged.
+
+## Memory curator (spec 0059)
+
+- The curator is not called on a turn whose intent is `Question` or `Other`: such a turn
+  adds, rewords and removes nothing. A message that mixes a fact about the person with a
+  question and is routed as a question is therefore not remembered.
+- A removal needs a `because` that occurs word for word in the message; others are dropped.

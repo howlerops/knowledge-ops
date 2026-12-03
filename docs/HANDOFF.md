@@ -59,12 +59,12 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 ## Known gaps (none are hidden behind passing tests)
 
-- **Open eval faults after 0058** (spec 0059, in progress when this was written; all seen
-  on gpt-5.4-mini unless said): a later question made the memory step delete stored
-  preferences; the third side of a disagreement was once left out of the conflict; a claim
-  from a Spanish reply was once stored in Spanish; on glm-5.4 "Rotterdam" and "Rotterdam
-  depot" were both stored as depots. A question asking for a definition is always "not
-  answerable from the records", which is safe and blunt.
+- **Open eval faults after 0059**: on gpt-5.4-mini the third side of a three-way
+  disagreement was once left out of the conflict and could not be reproduced in 30 runs;
+  an opinion is sometimes recorded as a fact; a follow-up question is sometimes rewritten
+  without its subject. A message that mixes a fact about the person with a question is not
+  remembered. A question asking for a definition is always "not answerable from the
+  records", which is safe and blunt.
 - **The model rate limiter is shared per provider and model name across the process**, so
   one tenant's burst slows another tenant using the same model. A per-tenant limiter needs
   a change in `ko-worker`. `Retry-After` given as a date (not seconds) is ignored.
@@ -88,7 +88,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 ## Suggested order
 
-1. The Claude eval above, then whatever spec 0059 left open.
+1. The Claude eval above, then the open eval faults below.
 2. Merge this branch to `main` through a pull request, so lane checks and CI mean something.
 3. Run the Postgres tests against a real database; build the images; apply `deploy/` to a
    cluster with object storage.
