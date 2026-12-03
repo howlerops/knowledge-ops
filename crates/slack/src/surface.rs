@@ -802,11 +802,17 @@ impl Inner {
             .thread
             .as_ref()
             .map(|root| (who.tenant, place.channel.clone(), root.clone()));
+        // The earlier exchanges of the Slack thread and what they were about (spec 0065, as
+        // `ko-chat` does for a thread), so that "and the month after?" is not left without a
+        // subject; all of it from what a plain member may read.
+        let earlier = match &key {
+            Some(k) => conversation::earlier(tenant, k).await,
+            None => conversation::Earlier::default(),
+        };
         let context = AskContext {
-            history: match &key {
-                Some(k) => conversation::history(tenant, k).await,
-                None => Vec::new(),
-            },
+            history: earlier.history,
+            focus: earlier.focus,
+            last_subjects: earlier.last_subjects,
             queue_unanswered: false,
             ..AskContext::default()
         };
@@ -830,6 +836,7 @@ impl Inner {
                 at: now,
             })
             .await;
+        let focus = asked.focus;
         let mut outcome = asked.outcome;
         if matches!(outcome, Outcome::Unanswered { .. })
             && self
@@ -861,6 +868,7 @@ impl Inner {
                         question: text.to_owned(),
                         answer,
                     },
+                    focus,
                     now,
                 )
                 .await;

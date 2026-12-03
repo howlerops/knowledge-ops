@@ -71,3 +71,9 @@ not describe as current:
   could not be reproduced). Two checks were at fault and were corrected: a date written
   2025-05-01 is May, and a queued question about other customers' renewals is not about
   the stated preference.
+- **`8/`: glm-5.4 on the build with 0059, 14:43 onward** (163 of 164, 163 of 164, 161 of
+  163, about 26 minutes a run). Two interview requests passed the 300 s limit: the model
+  spent its output limit on reasoning (7,999 of 8,000 tokens in one captured call), fixed
+  by queued interview work (0062) and `KO_MODEL_THINKING=off`. Two failures were the
+  check's fault ("not in Q2"). The OpenAI results of the same build stay in `results/`
+  because the account ran out of credit and they could not be rerun.

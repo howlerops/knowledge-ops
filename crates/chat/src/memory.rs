@@ -520,6 +520,20 @@ impl ChatEngine {
                 return Err(e.into());
             }
         };
+        let mut out = out;
+        // A stated preference is remembered whether or not the model thought to add it: the
+        // person was told it was noted (seen on glm-5.4: "Please give all amounts in euros."
+        // noted, nothing added). The duplicate check below still applies.
+        if turn_rec.intent == Intent::Preference
+            && out.add.is_empty()
+            && out.update.is_empty()
+            && let Some(noted) = &turn_rec.noted
+        {
+            out.add.push(Added {
+                kind: "preference".to_owned(),
+                text: noted.clone(),
+            });
+        }
         let out = &out;
         let existing = &existing;
         let thread = turn_rec.thread;

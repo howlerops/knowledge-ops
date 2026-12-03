@@ -509,6 +509,123 @@ async fn follow_up_in_thread_carries_context() {
     assert_eq!(dm_posts[0].body["thread_ts"], "1700000010.000100");
 }
 
+// ---- 6b. follow-ups in a channel thread get the subject guard (spec 0061, 0065) ----------------
+
+/// The Router prompts of channel questions so far (`Person: there`: a plain member; the
+/// asker's own probe for a direct-message hint says `Person: Ann` and is not counted).
+fn router_prompts(w: &World) -> Vec<String> {
+    w.model_requests()
+        .iter()
+        .filter(|r| r.purpose == ko_models::Purpose::Router)
+        .map(prompt_of)
+        .filter(|p| p.starts_with("Person: there"))
+        .collect()
+}
+
+const GUARD: &str = "Subjects the conversation has been about";
+
+#[tokio::test]
+async fn a_channel_follow_up_that_names_nothing_is_given_the_thread_subject() {
+    let mut w = World::new().await;
+    let (_t, _, _) = acme(&w, false).await;
+    w.cite("January");
+    w.script.lock().unwrap().router_echo = true;
+    w.event(app_mention(
+        "Ev1",
+        "UANN",
+        "<@UBOT> When does Acme renew?",
+        "1700000001.000100",
+        None,
+    ))
+    .await;
+    assert_eq!(router_prompts(&w).len(), 1);
+    // A new surface (a restart): the subject must have been kept with the thread.
+    w.new_surface();
+    w.event(app_mention(
+        "Ev2",
+        "UANN",
+        "<@UBOT> when does it renew again?",
+        "1700000002.000100",
+        Some("1700000001.000100"),
+    ))
+    .await;
+    let routers = router_prompts(&w);
+    // The router was asked twice about the follow-up; the second time with the subject listed.
+    assert_eq!(routers.len(), 3, "{routers:?}");
+    assert!(!routers[1].contains(GUARD), "{}", routers[1]);
+    assert!(routers[2].contains(GUARD), "{}", routers[2]);
+    assert!(routers[2].contains("Acme"), "{}", routers[2]);
+
+    // A question that is not a follow-up, or one that names its subject, is not second-guessed.
+    w.event(app_mention(
+        "Ev3",
+        "UANN",
+        "<@UBOT> when does Acme renew again?",
+        "1700000003.000100",
+        Some("1700000001.000100"),
+    ))
+    .await;
+    assert_eq!(router_prompts(&w).len(), 4);
+    // A different thread starts with no subject: nothing to hand the router.
+    w.event(app_mention(
+        "Ev4",
+        "UANN",
+        "<@UBOT> when does it renew again?",
+        "1700000004.000100",
+        None,
+    ))
+    .await;
+    let routers = router_prompts(&w);
+    assert_eq!(routers.len(), 5, "{routers:?}");
+    assert!(!routers[4].contains(GUARD), "{}", routers[4]);
+}
+
+#[tokio::test]
+async fn the_thread_subject_is_only_used_while_a_plain_member_may_read_it() {
+    let w = World::new().await;
+    let (t, _, _) = acme(&w, false).await;
+    w.cite("January");
+    w.script.lock().unwrap().router_echo = true;
+    w.event(app_mention(
+        "Ev1",
+        "UANN",
+        "<@UBOT> When does Acme renew?",
+        "1700000001.000100",
+        None,
+    ))
+    .await;
+    // Acme becomes unreadable to members (a label only leads and admins hold, as `internal`
+    // is for no one): the thread's remembered subject must not reach the router.
+    {
+        use ko_kernel::{BranchName, Cause, Label, LabelSet};
+        let sys = t.ctx(Actor::System);
+        let view = t.rt.graph.view(&sys, &ko_store::Ref::main()).await.unwrap();
+        let mut node = view
+            .nodes_of_type(&TypeName::new("Company"))
+            .await
+            .unwrap()
+            .remove(0)
+            .into_inner();
+        node.labels = LabelSet::from_labels([Label::new("internal").unwrap()]);
+        let mut tx = t.rt.graph.tx(&sys, &BranchName::main()).await.unwrap();
+        tx.put_node(node).unwrap();
+        tx.commit_at(Cause::Human, "hide", Vec::new(), ts())
+            .await
+            .unwrap();
+    }
+    w.event(app_mention(
+        "Ev2",
+        "UANN",
+        "<@UBOT> when does it renew again?",
+        "1700000002.000100",
+        Some("1700000001.000100"),
+    ))
+    .await;
+    let routers = router_prompts(&w);
+    assert_eq!(routers.len(), 2, "no second attempt: {routers:?}");
+    assert!(!routers[1].contains(GUARD), "{}", routers[1]);
+}
+
 // ---- 7. channels never use restricted knowledge --------------------------------------------------
 
 #[tokio::test]

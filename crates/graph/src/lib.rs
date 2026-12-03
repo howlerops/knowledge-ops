@@ -2,13 +2,20 @@
 
 mod error;
 mod graph;
+mod purge;
 mod sources;
 mod tx;
 mod view;
 
 pub use error::GraphError;
 pub use graph::{Bootstrap, Graph, LABEL_CONFIDENTIAL, ROLE_ADMIN, ROLE_LEAD, ROLE_MEMBER};
-pub use sources::{ERASED_AT, ERASED_STATEMENT, Erasure, PersonErasure, source_key_id};
+pub use purge::{
+    DEFAULT_PURGE_DAYS, DERIVED_TEXT, DerivedText, ErasureState, PURGE_DAYS_ENV, PURGE_RECORD_TYPE,
+    PurgePlan, PurgeReport, PurgeStatus, Retained, Treatment, purge_days_from,
+};
+pub use sources::{
+    ERASED_AT, ERASED_STATEMENT, Erasure, PersonErasure, erased_source_of, source_key_id,
+};
 pub use tx::Tx;
 pub use view::View;
 

@@ -7,7 +7,8 @@ use ko_kernel::{
 };
 
 use crate::types::{
-    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Ref, StoreError,
+    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Purge, Purged, Ref,
+    StoreError,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +102,27 @@ pub trait Store: Send + Sync {
         types: Option<&[TypeName]>,
         limit: usize,
     ) -> Result<Vec<SearchHit>, StoreError>;
+
+    // erasure (ADR 0014)
+
+    /// Rewrites stored history in place so that the text named by `purge` is gone from every
+    /// older version, on every branch (see [`Purge`] for what "older" means). Commit ids,
+    /// parents, metadata and order do not change; the commits whose stored content was
+    /// rewritten are remembered (see [`Store::redacted_commits`]). Idempotent and atomic: on
+    /// an error nothing was rewritten. Never touches another tenant's graph.
+    ///
+    /// This is a system operation: the store does not authorize, the caller (`ko-graph`)
+    /// does. A backend that cannot do it returns [`StoreError::Unsupported`], which is the
+    /// default, so the erasure stays visibly pending.
+    async fn purge_history(&self, _ctx: &TenantCtx, _purge: &Purge) -> Result<Purged, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// The commits whose stored content was rewritten by a purge, sorted by id. Anything that
+    /// verifies commit hashes must skip these and say so. `Unsupported` by default.
+    async fn redacted_commits(&self, _ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+        Err(StoreError::Unsupported)
+    }
 }
 
 /// Typed read helper.

@@ -26,7 +26,7 @@ pub const ERASED_STATEMENT: &str = "[erased]";
 pub const ERASED_AT: &str = "erased_at";
 
 /// Whether this claim node is in its erased form.
-fn is_erased_claim(node: &Node) -> bool {
+pub(crate) fn is_erased_claim(node: &Node) -> bool {
     node.ty.as_str() == Claim::TYPE
         && (node.props.contains_key(ERASED_AT)
             || node.props.get("statement").and_then(|v| v.as_str()) == Some(ERASED_STATEMENT))
@@ -48,8 +48,19 @@ fn redact_claim_node(node: &mut Node, erased_at: Option<serde_json::Value>) {
 }
 
 /// The message of the commit that erases `source` (the graph's ledger entry for it).
-fn erase_message_prefix(source: SourceId) -> String {
+pub(crate) fn erase_message_prefix(source: SourceId) -> String {
     format!("erase source {source};")
+}
+
+/// The source an erasure commit message names, if `message` is one (the message
+/// `Graph::erase_source` writes). Lets a caller tell an erasure commit from any other.
+pub fn erased_source_of(message: &str) -> Option<SourceId> {
+    message
+        .strip_prefix("erase source ")?
+        .split(';')
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// What [`Graph::erase_source`] did.

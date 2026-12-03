@@ -85,6 +85,12 @@ pub enum Job {
         interview: InterviewId,
         person: PersonId,
     },
+    /// Removes erased text from stored history (ADR 0014, spec 0066): `Graph::purge_erased`,
+    /// then the purged nodes leave the retrieval index. Queued when the settle of an erasure
+    /// commit is done. Carries no text. Idempotent: it finds what is still pending itself.
+    PurgeErased {
+        tenant: TenantId,
+    },
 }
 
 impl Job {
@@ -101,7 +107,8 @@ impl Job {
             | Job::Reindex { tenant }
             | Job::Repair { tenant }
             | Job::ExtractFile { tenant, .. }
-            | Job::InterviewWork { tenant, .. } => *tenant,
+            | Job::InterviewWork { tenant, .. }
+            | Job::PurgeErased { tenant } => *tenant,
         }
     }
 }

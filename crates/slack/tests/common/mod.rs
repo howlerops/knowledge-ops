@@ -215,6 +215,9 @@ pub struct Script {
     pub interview_done: bool,
     /// Reply of every skill run.
     pub skill: Value,
+    /// The router returns the message unchanged as the standalone question (a model that did
+    /// not resolve "it" from the history), so only the follow-up guard can supply a subject.
+    pub router_echo: bool,
 }
 
 fn reply(v: Value) -> Result<ChatResponse, ModelError> {
@@ -259,8 +262,8 @@ fn handler(script: &Script, req: &ChatRequest) -> Result<ChatResponse, ModelErro
                 .find_map(|l| l.strip_prefix("User: "))
                 .map(str::to_owned);
             let standalone = match &previous {
-                Some(p) => format!("{message} ({p})"),
-                None => message.clone(),
+                Some(p) if !script.router_echo => format!("{message} ({p})"),
+                _ => message.clone(),
             };
             reply(json!({
                 "ack": "Looking into it.", "plan": "answer", "clarifying_question": null,
@@ -323,6 +326,7 @@ impl World {
             cite: String::new(),
             interview_done: false,
             skill: json!({ "output": "ok", "actions": [] }),
+            router_echo: false,
         }));
         let s = script.clone();
         let chat =

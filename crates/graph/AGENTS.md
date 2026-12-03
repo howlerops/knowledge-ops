@@ -92,3 +92,44 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0008-graph.md`.
   shredding the key covers them, is the complete fix and is not done. Entity names and claim
   predicates are not redacted; a deleted entity's old node is likewise still in old commits. Text
   search at an old commit can still match words of the old statement (the node returned is redacted).
+
+## Purging erased text from history (spec 0066, ADR 0014)
+
+`purge.rs`. `Graph::purge_erased(system ctx, now) -> PurgeReport` = `plan_purge` (reads the
+erasure commits on `main` that have no record yet, and from each commit's diff what it redacted
+or removed) then `apply_purge`. Only the system ctx may call any of it (`NotSystem`). Nothing logs
+text; reports hold ids and counts.
+
+- Pending/done: one `ErasurePurge` node per erasure commit (id = v5 of the commit id, `internal`
+  label, ids/counts/`purged_at_ms` only, no string props so the index never embeds it), written
+  last in a commit of its own. No record = pending. `purge_state(ctx, source)` /
+  `purge_states(ctx)` give `ErasureState { source, commit, erased_at, purge: Pending | Done{at} }`.
+  A second `purge_erased` finds nothing pending and writes nothing.
+- Order in `apply_purge`: (1) probe `redacted_commits`; `Unsupported` -> nothing is written, the
+  report has `pending_reason`, the state stays pending. (2) read every version of the derived
+  types from all commits reachable from any branch head (via `get_commit` parents). (3) decide
+  affected versions by content (below). (4) "scrub": live nodes at the head of `main` whose props
+  equal an affected version (a pack not rebuilt yet, a conflict, a turn) are rewritten in one
+  commit; the purge boundary `before` is that commit (else the head), so the head is clean too.
+  (5) `Store::purge_history`. (6) the records. A crash is repaired by the next call.
+- Which versions are affected is decided by what a version's own fields refer to, never by
+  guessing at text. `DERIVED_TEXT` is the table (type, fields, `Purged`/`Reported`, how):
+  Claim (redacted claims: all older versions, statement/object), domain entities removed by the
+  erasure (all older versions -> tombstone), Source (older plain `inline` versions of the erased
+  source -> the shredded form; sealed versions are ciphertext and left), Pack (citations include an
+  erased claim, or target a removed entity), Conflict (claims include an erased claim; the summary
+  quotes both sides), Question (spawned_by edge, anywhere in history, to such a conflict; or target
+  an erased claim/removed entity), Answer (source erased), Turn (an answer, anywhere in
+  `outcome`/`steps`, with a citation of an erased claim: that answer's text and the cited statement),
+  ThreadSummary (thread has an affected turn below `through`), CaptureProposal (saved as an erased
+  source). Turn and ThreadSummary are matched by JSON shape (`citations[].claim`), because `ko-chat`
+  is above this crate; the worker test builds a real `ko_chat::Turn` to keep the two in step.
+- Reported, not purged (`DERIVED_TEXT` `Reported`, `PurgeReport.retained`): the person's own turn
+  message when it was captured as an erased source, a conflict's human resolution note, interviewer
+  messages, and types with no structural link (SkillRun, SlackConversation, Memory, Feedback,
+  Document, FileItem).
+- Per-version precision uses `VersionPurge { node, old, new }` (exact props), so other versions of
+  the same pack/conflict/turn are untouched. Claims and entities use whole-node replacements.
+- `PurgePlan::index_nodes()` (redacted claims, removed entities) is what the worker removes from the
+  retrieval index before `apply_purge`. `KO_ERASURE_PURGE_DAYS` (`purge_days_from`, default 30) and
+  `ErasureState::purge_due(days)` state the period; nothing here enforces it.

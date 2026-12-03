@@ -1472,7 +1472,23 @@ test("ui_voice_upload_without_audio_back_has_no_play_button_and_confidential_is_
   await pickRecording(recording("answer.wav", "audio/wav"));
   await visible("Thanks. Who approves the exceptions?");
   assert.equal(await button("Play the interviewer's message").count(), 0);
-  assert.equal(mock.state.voice.uploads[0].query, "?confidential=true");
+  assert.equal(mock.state.voice.uploads[0].query, "?confidential=true&wait=20");
+});
+
+test("ui_voice_reply_is_queued_and_followed_like_a_text_reply", async () => {
+  // The server stores what was heard and answers 202 with the work; the interviewer's answer
+  // comes when the work is done (spec 0065), with no spoken audio for it.
+  mock.state.ivwork.hold = true;
+  await resumeActive();
+  await pickRecording(recording("answer.mp3", "audio/mpeg", 12));
+  await visible("They usually pay in 45 days.");
+  await visible("Heard from your recording");
+  await visible("The interviewer is reading your reply");
+  assert.ok(!(await body()).includes("Thanks. Who approves the exceptions?"), "the answer is shown before it exists");
+  assert.equal(await button("Play the interviewer's message").count(), 0);
+  mock.finishInterviewWork();
+  await visible("Thanks. Who approves the exceptions?");
+  assert.equal(await button("Play the interviewer's message").count(), 0, "no audio for a message that came after the request");
 });
 
 test("ui_voice_upload_says_why_it_cannot_be_sent", async () => {
@@ -1633,16 +1649,16 @@ test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filter
 });
 
 test("ui_vault_upload_says_each_state_and_sends_who_sees_and_labels", async () => {
-  await openVault();
+  await openVault("lea-token");
   await button("Add for: Everyone in the company").click();
-  await field(page, "Sensitivity labels (optional)").fill("confidential, hr");
+  await field(page, "Sensitivity labels (optional)").fill("confidential");
   await pickInto("Upload files", [doc("terms.txt")]);
   await visible("Added and read.");
   const up = mock.state.uploads;
   assert.equal(up.length, 1);
   assert.deepEqual(
     { name: up[0].name, type: up[0].type, placement: up[0].placement, labels: up[0].labels, auth: up[0].auth, header: up[0].header },
-    { name: "terms.txt", type: "text/plain", placement: "company", labels: "confidential,hr", auth: "ann-token", header: "ko" },
+    { name: "terms.txt", type: "text/plain", placement: "company", labels: "confidential", auth: "lea-token", header: "ko" },
   );
   await visible("terms.txt");
   await field(page, "Sensitivity labels (optional)").fill("");
@@ -1668,6 +1684,29 @@ test("ui_vault_upload_says_each_state_and_sends_who_sees_and_labels", async () =
   await visible("terms.txt");
 });
 
+test("ui_vault_a_label_you_are_not_cleared_for_is_refused_with_a_reason", async () => {
+  // A member holds no label: the file would be hidden from them, so the server refuses (spec 0065).
+  await openVault();
+  await button("Add for: Everyone in the company").click();
+  await field(page, "Sensitivity labels (optional)").fill("confidential");
+  await pickInto("Upload files", [doc("hr-notes.txt")]);
+  await visible("you are not cleared for that label");
+  await visible("ask someone who is cleared");
+  assert.equal(mock.state.uploads.length, 0, "the refused upload was stored");
+  assert.ok(!(await body()).includes("Added and read."));
+  // The same for relabelling a file of one's own.
+  await field(page, "Sensitivity labels (optional)").fill("");
+  await pickInto("Upload files", [doc("mine.txt", "my own notes")]);
+  await visible("Added and read.");
+  await button("Open mine.txt").click();
+  await button("Change labels").click();
+  await field(page, "Labels, separated by commas").fill("confidential");
+  await button("Save labels").click();
+  await visible("You cannot relabel this file. You are not cleared for that label");
+  assert.deepEqual(mock.state.files.find((f) => f.name === "mine.txt").labels, []);
+  await visible("You can only add a label you are cleared for yourself");
+});
+
 test("ui_vault_item_page_shows_text_views_knowledge_and_adds_a_view", async () => {
   await openVault();
   await button("Open Returns policy.docx").click();
@@ -1689,8 +1728,19 @@ test("ui_vault_item_page_shows_text_views_knowledge_and_adds_a_view", async () =
   await visible("Your view was added");
   await visible("The warehouse applies 14 days in practice.");
   assert.deepEqual(mock.state.perceptionBodies.at(-1), { text: "The warehouse applies 14 days in practice.", scope: "item" });
-  // A dev-token session cannot download (no cookie), and says so; a member cannot erase a file that is not theirs.
-  await visible("Download needs a sign-in");
+  // A dev-token session downloads through a one-time link (its token is never in an address); a
+  // member cannot erase a file that is not theirs.
+  const popup = ctx.waitForEvent("page");
+  await button("Download the original").click();
+  await popup;
+  const link = requests("POST", "/v1/files/f-policy/download-link");
+  assert.equal(link.length, 1, "no one-time link was asked for");
+  assert.equal(link[0].auth, "ann-token");
+  await until(() => mock.log.some((r) => r.method === "GET" && r.path.startsWith("/v1/files/f-policy/content")), "the browser to fetch the file");
+  const fetched = mock.log.find((r) => r.method === "GET" && r.path.startsWith("/v1/files/f-policy/content"));
+  assert.match(fetched.path, /\?ticket=t-/);
+  assert.equal(fetched.auth, "", "the browser sent a token");
+  assert.ok(!fetched.path.includes("ann-token"), "the token is in the address");
   assert.equal(await button("Erase Returns policy.docx").count(), 0);
   assert.equal(await button("Share with everyone in the company").count(), 0, "a company file offers sharing");
 });

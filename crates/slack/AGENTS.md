@@ -26,7 +26,10 @@ mounts `router(surface)`.
   queue a question and never use chat threads, memories or captures.
 - Channel thread context (`conversation.rs`) is a `SlackConversation` node per (tenant, channel,
   thread_ts), id = UUIDv5, written by the system, label `internal` (no human reads it), no
-  top-level string prop (never embedded), `turns` = last 6 public `{question, answer}` pairs.
+  top-level string prop (never embedded), `turns` = last 6 public `{question, answer, focus}`
+  entries (`focus` = ids of what the answer was about; spec 0065). A follow-up is given `history`,
+  `focus` (newest first, at most 12) and `last_subjects` (the latest answer's), as `ko-chat` does for a
+  thread, so the spec 0061 guard works in channels; ids the plain-member view cannot read are dropped.
   A dedicated node, not a chat thread: chat threads are a person's, carry turns/memories/
   popularity counts and queue `Remember` jobs. Nodes untouched for 14 days are deleted on the
   next write. Survives a restart.

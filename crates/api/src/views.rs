@@ -4,7 +4,9 @@
 use std::str::FromStr;
 
 use ko_graph::View;
-use ko_kernel::{Claim, Conflict, ConflictStatus, Edge, KernelType, Node, NodeId, Record, TypeName};
+use ko_kernel::{
+    Claim, Conflict, ConflictStatus, Edge, KernelType, Node, NodeId, Record, TypeName,
+};
 use ko_ontology::TOPIC_TYPE;
 use ko_store::Ref;
 use ko_worker::TenantRuntime;

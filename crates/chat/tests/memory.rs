@@ -470,7 +470,9 @@ async fn a_justified_removal_removes_and_an_unjustified_one_is_dropped() {
     )
     .await;
     assert_eq!(calls, 1);
-    assert_eq!(left, ["Always answer in one sentence."]);
+    // The removed memory is gone; the newly stated preference is remembered although the
+    // model added nothing (a noted preference is always kept).
+    assert_eq!(left, ["Always answer in one sentence.", message]);
 
     // A quote that is not in the message, an empty quote and a bare index: all dropped.
     for remove in [
@@ -486,8 +488,39 @@ async fn a_justified_removal_removes_and_an_unjustified_one_is_dropped() {
         )
         .await;
         assert_eq!(calls, 1);
-        assert_eq!(left.len(), 2, "{remove}");
+        // Both old memories stay, and the stated preference itself is added.
+        assert_eq!(left.len(), 3, "{remove}");
+        assert!(
+            left.contains(&"Gives amounts in euros.".to_owned()),
+            "{remove}"
+        );
     }
+}
+
+#[tokio::test]
+async fn a_noted_preference_is_remembered_when_the_model_adds_nothing() {
+    let message = "Please give all dates in ISO format.";
+    let (left, calls, made) = curated(
+        "preference",
+        message,
+        json!({ "add": [], "update": [], "remove": [] }),
+    )
+    .await;
+    assert_eq!(calls, 1);
+    assert_eq!(made.len(), 1);
+    assert_eq!(left.len(), 3);
+    assert!(left.contains(&message.to_owned()));
+
+    // When the model does add it, nothing is added twice.
+    let (left, _, made) = curated(
+        "preference",
+        message,
+        json!({ "add": [{ "kind": "preference", "text": "Give all dates in ISO format." }],
+                "update": [], "remove": [] }),
+    )
+    .await;
+    assert_eq!(made.len(), 1);
+    assert_eq!(left.len(), 3);
 }
 
 #[tokio::test]

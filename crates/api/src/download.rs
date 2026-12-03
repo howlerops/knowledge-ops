@@ -94,6 +94,7 @@ impl Tickets {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn ids() -> (TenantId, PersonId, ItemId) {
@@ -126,9 +127,15 @@ mod tests {
         let (tenant, person, item) = ids();
         let now = Instant::now();
         let ticket = t.issue(tenant, person, item, now).unwrap();
-        assert_eq!(t.redeem(&ticket, item, now + TTL + Duration::from_secs(1)), None);
+        assert_eq!(
+            t.redeem(&ticket, item, now + TTL + Duration::from_secs(1)),
+            None
+        );
         let again = t.issue(tenant, person, item, now).unwrap();
-        assert!(t.redeem(&again, item, now + TTL - Duration::from_secs(1)).is_some());
+        assert!(
+            t.redeem(&again, item, now + TTL - Duration::from_secs(1))
+                .is_some()
+        );
     }
 
     #[test]
@@ -142,6 +149,9 @@ mod tests {
         }
         assert!(t.issue(tenant, person, item, now).is_none());
         // Expired ones make room again.
-        assert!(t.issue(tenant, person, item, now + TTL + Duration::from_secs(1)).is_some());
+        assert!(
+            t.issue(tenant, person, item, now + TTL + Duration::from_secs(1))
+                .is_some()
+        );
     }
 }

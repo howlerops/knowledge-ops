@@ -248,3 +248,11 @@ Append-only. Newest last.
   table empty at the end, 207 usage events, one tenant). Cookie sessions in Postgres were
   not exercised (the run used a bearer token), and only one server process ran, so
   competing workers on one queue are covered by `ko-control-pg`'s own tests only.
+
+- 2026-12-03 — glm-5.4 on the build with 0060 to 0063, `KO_MODEL_THINKING=off`: 161, 159
+  and 163 of 163 in about 15 minutes a run (26 before), no cut replies, no request over
+  the limit, no failed job. Failures: a noted preference the memory step did not add
+  (fixed by the lead: a noted preference is always remembered); one comparative question
+  unanswered and one claim missing from a German reply, both in the same run and possibly
+  the price of turning reasoning off (not established). The OpenAI rows in
+  `evals/MODELS.md` are still from the 0059 build: the account has no credit.

@@ -368,7 +368,7 @@ async fn voice_turn_round_trip() {
 
     let r = w
         .post_bytes(
-            &format!("/v1/interviews/{id}/voice?confidential=false"),
+            &format!("/v1/interviews/{id}/voice?confidential=false&wait=25"),
             &bea_t,
             "audio/webm;codecs=opus",
             audio.clone(),
@@ -384,6 +384,8 @@ async fn voice_turn_round_trip() {
     assert_eq!(body["interviewer"], "Tell me more.");
     assert_eq!(body["done"], false);
     assert_eq!(body["audio_mime"], "audio/mpeg");
+    assert_eq!(body["work"]["state"], "done");
+    assert_eq!(body["status"], "active");
     let back = base64::engine::general_purpose::STANDARD
         .decode(body["audio"].as_str().unwrap())
         .unwrap();
@@ -412,7 +414,7 @@ async fn voice_turn_round_trip() {
     speech.set_reply_audio(b"");
     let r = w
         .post_bytes(
-            &format!("/v1/interviews/{id}/voice"),
+            &format!("/v1/interviews/{id}/voice?wait=25"),
             &bea_t,
             "audio/mp4",
             audio,
@@ -1289,4 +1291,103 @@ async fn a_conflict_closed_by_erasure_says_a_side_was_withdrawn() {
     assert_eq!(list[0]["closed_reason"], ko_conflict::WITHDRAWN_REASON);
     // The erased side's text is not shown by the view.
     assert!(!closed.to_string().contains("net 30"), "{closed}");
+}
+
+#[tokio::test]
+async fn voice_reply_is_queued_like_a_text_reply() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let speech = FakeSpeech::start().await;
+    let w = World::with_options(WorldOptions {
+        vault: true,
+        speech: Some(speech.base_url.clone()),
+        manual_worker: true,
+        ..WorldOptions::default()
+    });
+    let f = w.tenant("acme").await;
+    let (bea, bea_t) = w.member(&f, "Bea", None, &["member"]).await;
+    let id = start_voice_interview(&w, &bea_t).await;
+    // From here on count what the interviewer model is asked, and by whom.
+    let asked: Arc<AtomicUsize> = Arc::default();
+    {
+        let asked = asked.clone();
+        *w.hook.lock().unwrap() = Some(Box::new(move |req| {
+            if req.purpose != ko_models::Purpose::Interview {
+                return None;
+            }
+            asked.fetch_add(1, Ordering::SeqCst);
+            Some(Ok(
+                json!({ "message": "What happened next?", "done": false }),
+            ))
+        }));
+    }
+    let before = asked.load(Ordering::SeqCst);
+
+    // The request transcribes and stores; the model is not asked inside it.
+    let r = w
+        .post_bytes(
+            &format!("/v1/interviews/{id}/voice"),
+            &bea_t,
+            "audio/webm",
+            b"some audio".to_vec(),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text());
+    let body = r.json();
+    assert_eq!(
+        body["transcript"]["text"],
+        "I ran the Acme onboarding in 2019."
+    );
+    assert_eq!(body["work"]["state"], "queued");
+    assert_eq!(body["work"]["pending"], 1);
+    assert_eq!(body["interviewer"], Value::Null);
+    assert_eq!(body["audio"], Value::Null, "nothing to speak yet");
+    assert_eq!(body["replies"], 1);
+    assert_eq!(
+        body["conversation"][1]["text"],
+        "I ran the Acme onboarding in 2019."
+    );
+    assert_eq!(body["conversation"][1]["speaker"], "interviewee");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        before,
+        "model work in the request"
+    );
+    assert_eq!(speech.synthesis_calls(), 0);
+    // The transcript is stored as the person's reply, attributed to them.
+    let sources = w.sources(&f).await;
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].1, Some(bea));
+
+    // A worker does the rest, as for a text reply; the question is then on the interview.
+    let ran = ko_worker::Worker::new(w.rt.clone())
+        .run_until_idle(ts())
+        .await;
+    assert!(ran >= 1);
+    assert_eq!(asked.load(Ordering::SeqCst), before + 1);
+    let r = w.get(&format!("/v1/interviews/{id}"), &bea_t).await;
+    let body = r.json();
+    assert_eq!(body["work"]["state"], "done");
+    assert_eq!(body["interviewer"], "What happened next?");
+
+    // `?wait=` is the text route's: with nobody working the queue the request gives up at the
+    // time and answers 202, and the reply is stored once.
+    let r = w
+        .post_bytes(
+            &format!("/v1/interviews/{id}/voice?wait=0"),
+            &bea_t,
+            "audio/webm",
+            b"some more audio".to_vec(),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text());
+    let r = w
+        .post_bytes(
+            &format!("/v1/interviews/{id}/voice?wait=abc"),
+            &bea_t,
+            "audio/webm",
+            b"x".to_vec(),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+    assert_eq!(w.sources(&f).await.len(), 2);
 }

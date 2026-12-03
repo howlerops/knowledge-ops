@@ -28,3 +28,7 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
 - Erasure leaves a tombstone node (id, labels, scopes, time) because edges forbid deleting a
   node; the document is blanked; perception sources are erased with the item's.
 - Team scopes are not enforced by policy, so `Files` filters team items itself (`visible`).
+- A label may only be added (at upload or by relabelling) by someone cleared for it
+  (`FilesError::LabelNotHeld`). A read has no exception for the uploader, so a file under a label its
+  uploader lacks would disappear from their list and they could not erase it (spec 0065). Removing
+  a label still needs clearance (`NotCleared`).

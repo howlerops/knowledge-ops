@@ -169,8 +169,19 @@ async fn kit_flags_a_deliberately_broken_store() {
     let make: MakeStore = Arc::new(|| {
         Box::pin(async { Arc::new(broken::Broken(MemoryStore::new())) as Arc<dyn Store> })
     });
-    let failed: Vec<&str> = run_all(make)
-        .await
+    let results = run_all(make).await;
+    // A backend without purge support is a declared gap: the cases fail and say so.
+    for case in [
+        "purge_history_rewrites_old_versions",
+        "purge_history_remove_leaves_tombstones",
+    ] {
+        let result = results.iter().find(|(n, _)| *n == case).map(|(_, r)| r);
+        assert!(
+            matches!(result, Some(Err(e)) if e.starts_with("declared gap")),
+            "{case} must report a declared gap, got {result:?}"
+        );
+    }
+    let failed: Vec<&str> = results
         .into_iter()
         .filter(|(_, r)| r.is_err())
         .map(|(n, _)| n)

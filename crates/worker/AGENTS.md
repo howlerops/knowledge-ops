@@ -137,3 +137,15 @@ implements it.
   the transcript plus the interview's `work` prop, so jobs are idempotent; `InterviewBoard` holds
   the per-interview lock and the wake counter for `?wait`. The prompt in `tenant/interview_work.rs`
   duplicates `ko-interview`'s until that crate offers store-reply and next-message halves.
+
+## Purging erased history (spec 0066, ADR 0014)
+
+- `Job::PurgeErased { tenant }`: queued by the `Settle` handler when the settled commit is an
+  erasure commit (`ko_graph::erased_source_of(message)`), so it runs after the settle. Handler =
+  `TenantRuntime::purge_erased(now)`: `plan_purge`; `Indexer::forget` of the plan's redacted claims
+  and removed entities (a failure here retries with nothing written); `apply_purge`. A store that
+  cannot purge leaves the erasures pending: the job logs one fixed line (no text) and completes,
+  since a retry cannot help; `Graph::purge_state` shows `Pending`. Nothing re-queues it later
+  (a later erasure's job covers older pending ones).
+- Idempotent: nothing pending, nothing written. Erasure by `erase_file` has its own commit message
+  and is not purged by this job.

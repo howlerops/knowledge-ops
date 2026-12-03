@@ -13,8 +13,8 @@ use crate::merge::{Merge, three_way};
 use crate::snapshot::{Snapshot, changes_from_diff};
 use crate::store::{SearchHit, Store};
 use crate::types::{
-    BranchInfo, Change, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution, Ref,
-    StoreError,
+    BranchInfo, Change, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution,
+    Purge, Purged, Ref, Replacement, StoreError,
 };
 
 struct CommitRec {
@@ -28,6 +28,8 @@ struct CommitRec {
 struct Graph {
     commits: HashMap<CommitId, CommitRec>,
     branches: BTreeMap<BranchName, CommitId>,
+    /// Commits whose stored content a purge rewrote.
+    redacted: BTreeSet<CommitId>,
 }
 
 /// Canonical JSON: object keys sorted, no whitespace.
@@ -117,6 +119,88 @@ impl Graph {
             }
         }
         seen
+    }
+
+    /// The commit and every commit that descends from it.
+    fn descendants(&self, id: &CommitId) -> HashSet<CommitId> {
+        let mut children: HashMap<&CommitId, Vec<&CommitId>> = HashMap::new();
+        for rec in self.commits.values() {
+            for p in &rec.commit.parents {
+                children.entry(p).or_default().push(&rec.commit.id);
+            }
+        }
+        let mut seen: HashSet<CommitId> = HashSet::new();
+        let mut stack = vec![id];
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c.clone()) {
+                continue;
+            }
+            if let Some(kids) = children.get(c) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        seen
+    }
+
+    /// Rewrites every stored version the purge names, in every commit that is not `before`
+    /// or its descendant. Computes everything first and applies it at the end, so a failure
+    /// leaves the graph as it was.
+    fn purge(&mut self, purge: &Purge) -> Result<Purged, StoreError> {
+        self.rec(&purge.before)?;
+        let keep = self.descendants(&purge.before);
+        let mut rewritten: Vec<(CommitId, Snapshot)> = Vec::new();
+        let mut versions = 0usize;
+        let mut redacted: BTreeSet<CommitId> = BTreeSet::new();
+        for (id, rec) in &self.commits {
+            if keep.contains(id) {
+                continue;
+            }
+            let mut snap: Option<Snapshot> = None;
+            for node in rec.snap.nodes.values() {
+                let mut new = node.clone();
+                if let Some(replacement) = purge.nodes.get(&node.id) {
+                    match replacement {
+                        Replacement::Props(set) => {
+                            for (k, v) in set {
+                                if let Some(slot) = new.props.get_mut(k) {
+                                    *slot = v.clone();
+                                }
+                            }
+                        }
+                        Replacement::Remove => new.props.clear(),
+                    }
+                } else if let Some(v) = purge
+                    .versions
+                    .iter()
+                    .find(|v| v.node == node.id && v.old == node.props)
+                {
+                    new.props = v.new.clone();
+                }
+                if new == *node {
+                    continue;
+                }
+                if rec.commit.changed_nodes.binary_search(&node.id).is_ok() {
+                    versions += 1;
+                    redacted.insert(id.clone());
+                }
+                snap.get_or_insert_with(|| (*rec.snap).clone())
+                    .nodes
+                    .insert(node.id, new);
+            }
+            if let Some(snap) = snap {
+                rewritten.push((id.clone(), snap));
+            }
+        }
+        for (id, snap) in rewritten {
+            if let Some(rec) = self.commits.get_mut(&id) {
+                rec.snap = Arc::new(snap);
+            }
+        }
+        self.redacted.extend(redacted.iter().cloned());
+        Ok(Purged {
+            versions,
+            commits: redacted.into_iter().collect(),
+        })
     }
 
     fn write_commit(
@@ -521,5 +605,13 @@ impl Store for MemoryStore {
             hits.truncate(limit);
             Ok(hits)
         })
+    }
+
+    async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
+        self.with(ctx, |g| g.purge(purge))
+    }
+
+    async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+        self.with(ctx, |g| Ok(g.redacted.iter().cloned().collect()))
     }
 }

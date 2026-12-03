@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ko_chat::ChatError;
 use ko_control::Metric;
 use ko_files::{FilesError, Placement};
+use ko_graph::erased_source_of;
 use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx};
 use ko_packs::PackKey;
 use ko_skills::{SkillError, TriggerEvent};
@@ -61,7 +62,8 @@ impl Worker {
     }
 
     async fn handle(&self, job: Job, now: DateTime<Utc>) -> Result<(), RuntimeError> {
-        let rt = self.runtime.tenant(job.tenant()).await?;
+        let job_tenant = job.tenant();
+        let rt = self.runtime.tenant(job_tenant).await?;
         let sys = rt.system_ctx();
         match job {
             Job::Ingest {
@@ -80,9 +82,19 @@ impl Worker {
                 let store = rt.graph.system_store(&sys)?;
                 let commit = store.get_commit(&sys, &commit).await?;
                 let before = head(&rt, &sys).await?;
-                settle_commits(&rt, &sys, &[commit], &[], now).await?;
+                settle_commits(&rt, &sys, std::slice::from_ref(&commit), &[], now).await?;
                 rt.index_since(&before).await;
                 trigger_since(&rt, &sys, &before).await?;
+                // An erasure has settled: its old text can now be removed from history.
+                if erased_source_of(&commit.meta.message).is_some() {
+                    self.runtime
+                        .queue()
+                        .enqueue(Job::PurgeErased { tenant: job_tenant })
+                        .await?;
+                }
+            }
+            Job::PurgeErased { .. } => {
+                rt.purge_erased(now).await?;
             }
             Job::Detect { claims, .. } => {
                 let before = head(&rt, &sys).await?;

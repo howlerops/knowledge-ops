@@ -16,3 +16,9 @@ Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
   so only feed it commits of the branch being indexed (main). `rebuild` re-reads every node the
   ledger of `main` ever touched.
 - `rrf(lists, limit)`: k = 60, rank from 1, repeats in a list count once, ties by id.
+
+## Forgetting purged nodes (spec 0066)
+
+- `Indexer::forget(system ctx, ids)` removes the vectors of the given nodes whatever the graph says
+  (the redacted claims and removed entities of an erasure's purge). Idempotent, unknown ids ignored,
+  `NotSystem` otherwise. Vectors are derived from erased text, so they go with it.

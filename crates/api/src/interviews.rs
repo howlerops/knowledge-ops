@@ -15,12 +15,11 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use base64::Engine as _;
 use chrono::Utc;
-use ko_interview::{AutonomyPolicy, Sessions};
 use ko_kernel::{Interview, InterviewId, InterviewStatus, KernelType, Person};
 use ko_models::ModelError;
 use ko_policy::{Action, Resource};
 use ko_store::Ref;
-use ko_voice::{MAX_AUDIO_BYTES, SUPPORTED_MIME, VoiceError, VoiceSessions};
+use ko_voice::{MAX_AUDIO_BYTES, SUPPORTED_MIME, VoiceError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -28,7 +27,7 @@ use crate::ApiState;
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
 use crate::quota::{self, Use};
-use crate::routes::{default_language, settle, spawn_worker};
+use crate::routes::{default_language, spawn_worker};
 use crate::views::parse_id;
 use ko_worker::{InterviewWork, WorkState};
 
@@ -123,6 +122,8 @@ pub async fn list(auth: Authed) -> ApiResult<Json<Value>> {
 pub struct VoiceParams {
     #[serde(default)]
     confidential: bool,
+    #[serde(default)]
+    wait: Option<f64>,
 }
 
 fn base_mime(raw: &str) -> String {
@@ -192,10 +193,17 @@ fn unsupported() -> ApiError {
     )
 }
 
-/// `POST /v1/interviews/{id}/voice?confidential=`: one voice turn. The body is the recording
-/// itself (`Content-Type: audio/...`, at most 25 MB). The reply carries the transcript (so the
-/// person can review what was heard), the interviewer's next message, and, when the server has
-/// a text-to-speech provider, that message as base64 audio. Only the interviewee may do this.
+/// `POST /v1/interviews/{id}/voice?confidential=&wait=`: one voice turn. The body is the
+/// recording itself (`Content-Type: audio/...`, at most 25 MB). Only the interviewee may do
+/// this. Transcribing stays in the request (it is the person's own words being stored); what
+/// follows is the same interview work as a text reply (spec 0065, ADR 0013): the transcript is
+/// stored as the reply, the interviewer's answer is queued, and the response is the interview
+/// with its `work` (202 while work is queued, 200 when done), `?wait=` holding it like the
+/// text route. The body is the text route's plus `transcript` (what was heard, so the person
+/// can review it), `conversation` (the interview's lines, the text routes' `transcript`), and
+/// `audio` / `audio_mime`: the interviewer's message spoken, only when the
+/// server has a text-to-speech provider and the message is already there (that is, the work
+/// was done within `wait`); otherwise null, and the message is read from the interview.
 pub async fn voice(
     State(state): State<ApiState>,
     auth: Authed,
@@ -203,8 +211,9 @@ pub async fn voice(
     Path(id): Path<String>,
     Query(params): Query<VoiceParams>,
     request: Request<Body>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<(StatusCode, Json<Value>)> {
     let id: InterviewId = parse_id(&id)?;
+    let wait = wait_of(&WaitParams { wait: params.wait })?;
     let ctx = auth.ctx();
 
     // 1. Who: only the interviewee. Anyone else sees a missing interview.
@@ -246,11 +255,16 @@ pub async fn voice(
     if declared.is_some_and(|n| n > MAX_AUDIO_BYTES) {
         return Err(too_large());
     }
-    // 4. The workspace's limits, then whether speech is configured at all.
+    // 4. The workspace's limits, then whether speech is configured at all, and whether this
+    //    workspace may use the providers it has.
     quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
-    if auth.rt.models.stt.is_none() {
+    let Some(stt) = auth.rt.models.stt.clone() else {
         return Err(no_speech());
-    }
+    };
+    auth.rt
+        .models
+        .validate(auth.rt.tenant.regulated)
+        .map_err(|e| voice_error(VoiceError::Model(e)))?;
     // Only now is the body read (still bounded), and then handed to the provider.
     let audio = to_bytes(request.into_body(), MAX_AUDIO_BYTES)
         .await
@@ -262,32 +276,54 @@ pub async fn voice(
             "nothing was heard in the recording",
         ));
     }
-
-    let sessions = Sessions::new(
-        auth.rt.graph.clone(),
-        auth.rt.models.chat.clone(),
-        AutonomyPolicy::default(),
-    );
-    let voice = VoiceSessions::new(sessions, auth.rt.models.clone())
-        .and_then(|v| v.with_regulated(auth.rt.tenant.regulated))
-        .map_err(voice_error)?;
-    let turn = voice
-        .reply(&ctx, id, &audio, &mime, params.confidential, Utc::now())
+    let mut transcript = stt
+        .transcribe(&audio, &mime, None)
         .await
-        .map_err(voice_error)?;
+        .map_err(|e| voice_error(VoiceError::Model(e)))?;
     drop(audio);
-    settle(&state).await;
-    let audio_b64 = turn
-        .interviewer_audio
-        .as_ref()
-        .map(|a| base64::engine::general_purpose::STANDARD.encode(a));
-    Ok(Json(json!({
-        "transcript": { "text": turn.transcript.text, "language": turn.transcript.language },
-        "interviewer": turn.interviewer_text,
-        "audio": audio_b64,
-        "audio_mime": turn.audio_mime,
-        "done": turn.done,
-    })))
+    transcript.text = transcript.text.trim().to_owned();
+    if transcript.text.is_empty() {
+        return Err(voice_error(VoiceError::NothingHeard));
+    }
+    if transcript.text.len() > MAX_TEXT_BYTES {
+        return Err(ApiError::bad_request("the transcript is too long"));
+    }
+
+    // Everything after the transcript is the text route's work: store it, queue the answer.
+    let changes = state.runtime.interview_changes();
+    let work = auth
+        .rt
+        .queue_interview_reply(
+            &ctx,
+            id,
+            &transcript.text,
+            &transcript.language,
+            params.confidential,
+            Utc::now(),
+        )
+        .await?;
+    spawn_worker(&state);
+    let work = wait_for(&auth, id, changes, wait, work).await?;
+    let (status, Json(mut body)) = answer(&auth, id, work).await?;
+    // `transcript` keeps its voice meaning (what was heard, an object); the interview's own
+    // lines, which the text routes call `transcript`, are `conversation` here.
+    body["conversation"] = body["transcript"].take();
+    body["transcript"] = json!({ "text": transcript.text, "language": transcript.language });
+    body["audio"] = Value::Null;
+    body["audio_mime"] = Value::Null;
+    if status == StatusCode::OK
+        && let (Some(tts), Some(text)) = (auth.rt.models.tts.clone(), body["interviewer"].as_str())
+    {
+        // Best effort: the turn is whole without it.
+        match tts.synthesize(text, &transcript.language).await {
+            Ok(spoken) => {
+                body["audio"] = json!(base64::engine::general_purpose::STANDARD.encode(spoken));
+                body["audio_mime"] = json!(ko_models::TTS_AUDIO_MIME);
+            }
+            Err(e) => tracing::warn!(error = %e, "speech synthesis failed; returning text only"),
+        }
+    }
+    Ok((status, Json(body)))
 }
 
 // ---------------------------------------------------------------- reading and queued work

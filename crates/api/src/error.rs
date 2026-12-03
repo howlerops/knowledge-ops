@@ -143,6 +143,11 @@ fn store(e: &StoreError) -> ApiError {
             internal(e)
         }
         StoreError::Backend(_) => internal(e),
+        StoreError::Unsupported => ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "unsupported",
+            "this store does not support that operation",
+        ),
     }
 }
 

@@ -105,6 +105,20 @@ impl Indexer {
         self.sync(ctx, &ids, &main).await
     }
 
+    /// Removes the given nodes from the index whatever the graph says about them (system
+    /// ctx). Used after an erasure's purge (ADR 0014): the vectors of redacted claims and
+    /// removed entities are derived from erased text and must go. Unknown ids are ignored;
+    /// idempotent. Returns the number of ids asked for.
+    pub async fn forget(&self, ctx: &TenantCtx, ids: &[NodeId]) -> Result<usize, IndexError> {
+        if !matches!(ctx.actor(), Actor::System) {
+            return Err(IndexError::NotSystem);
+        }
+        if !ids.is_empty() {
+            self.index.remove(ctx.tenant(), ids).await?;
+        }
+        Ok(ids.len())
+    }
+
     async fn sync(&self, ctx: &TenantCtx, ids: &[NodeId], at: &Ref) -> Result<usize, IndexError> {
         if !matches!(ctx.actor(), Actor::System) {
             return Err(IndexError::NotSystem);

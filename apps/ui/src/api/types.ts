@@ -226,13 +226,17 @@ export interface InterviewRow {
 }
 
 /** `POST /v1/interviews/{id}/voice` (spec 0048): what was heard, and the next question. */
-export interface VoiceTurn {
+export interface VoiceTurn extends Omit<InterviewState, "transcript"> {
+  /** What was heard in the recording. */
   transcript: { text: string; language: string };
-  interviewer: string;
-  /** The interviewer's message as base64 audio, when the server has a text-to-speech provider. */
+  /** The interview's own lines (the text routes call these `transcript`). */
+  conversation: InterviewLine[];
+  /**
+   * The interviewer's message as base64 audio: only when the server has a text-to-speech provider
+   * and the work was done before the request returned (spec 0065). Otherwise null.
+   */
   audio: string | null;
   audio_mime: string | null;
-  done: boolean;
 }
 
 /** `DELETE /v1/sources/{id}`. */

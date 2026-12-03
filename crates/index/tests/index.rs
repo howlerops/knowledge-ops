@@ -306,3 +306,58 @@ fn rrf_properties() {
         rrf(&[vec![a, b], vec![c, d]], 10)
     );
 }
+
+#[tokio::test]
+async fn forget_removes_vectors_for_system_only_and_is_idempotent() {
+    let f = fixture().await;
+    let (a, b) = (ClaimId::new(), ClaimId::new());
+    let mut ch = ChangeSet::new();
+    ch.put_record(&claim(
+        a,
+        "quarterly invoices for Zebulon",
+        ClaimStatus::Active,
+    ))
+    .unwrap();
+    ch.put_record(&claim(b, "the Berlin office", ClaimStatus::Active))
+        .unwrap();
+    let c = f.commit(ch).await;
+    assert_eq!(f.indexer.apply(&f.ctx, &c).await.unwrap(), 2);
+    assert_eq!(f.index.len(f.tenant).await.unwrap(), 2);
+
+    // Not a system context: refused, nothing removed.
+    let person = TenantCtx::new(
+        f.tenant,
+        Region::new("us-east"),
+        Actor::Person(PersonId::new()),
+    );
+    assert!(matches!(
+        f.indexer.forget(&person, &[a.into()]).await,
+        Err(IndexError::NotSystem)
+    ));
+    assert_eq!(f.index.len(f.tenant).await.unwrap(), 2);
+
+    // Forgotten whatever the graph still says (the claim is Active here).
+    assert_eq!(f.indexer.forget(&f.ctx, &[a.into()]).await.unwrap(), 1);
+    assert_eq!(f.index.len(f.tenant).await.unwrap(), 1);
+    let ids: Vec<NodeId> = f
+        .index
+        .nearest(f.tenant, &vec![1.0; 64], 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids, vec![NodeId::from(b)]);
+    // Idempotent, and an empty list does nothing.
+    f.indexer.forget(&f.ctx, &[a.into()]).await.unwrap();
+    f.indexer.forget(&f.ctx, &[]).await.unwrap();
+    assert_eq!(f.index.len(f.tenant).await.unwrap(), 1);
+    // Another tenant's index is untouched.
+    let other = TenantId::new();
+    f.index
+        .upsert(other, vec![(a.into(), vec![1.0; 64])])
+        .await
+        .unwrap();
+    f.indexer.forget(&f.ctx, &[a.into()]).await.unwrap();
+    assert_eq!(f.index.len(other).await.unwrap(), 1);
+}

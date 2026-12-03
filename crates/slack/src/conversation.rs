@@ -4,7 +4,9 @@
 //! carry turns, memories and popularity counts, and queue `Remember` jobs, none of which a
 //! public channel exchange should do. This node is a plain bookkeeping record: the id is a
 //! UUIDv5 of (tenant, channel, thread), the only prop that holds text is `turns` (an array of
-//! `{question, answer}` objects, public answers only, last `HISTORY_TURNS`), it carries the
+//! `{question, answer, focus}` objects, public answers only, last `HISTORY_TURNS`; `focus` is the
+//! ids of the entities that answer was about, read back as the follow-up guard's `focus` and
+//! `last_subjects`, spec 0065), it carries the
 //! `internal` label so no human can read it, it is written by the system, and it has no
 //! top-level string prop so it is never embedded. Nodes untouched for `KEEP_DAYS` are deleted
 //! on the next write, so nothing lingers (an answer later made from an erased source ages out).
@@ -12,7 +14,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Duration, Utc};
-use ko_answer::PriorTurn;
+use ko_answer::{PriorTurn, public_principal};
 use ko_kernel::{BranchName, Cause, Label, LabelSet, Node, NodeId, TenantCtx, TenantId, TypeName};
 use ko_store::Ref;
 use ko_worker::TenantRuntime;
@@ -25,6 +27,8 @@ pub(crate) const HISTORY_TURNS: usize = 6;
 pub(crate) const HISTORY_ANSWER_CHARS: usize = 1_200;
 /// Days a conversation is kept after its last exchange.
 const KEEP_DAYS: i64 = 14;
+/// Entities carried as the focus of a conversation (the same bound as `ko-chat`'s threads).
+pub(crate) const MAX_FOCUS: usize = 12;
 /// Attempts to write when another commit lands first.
 const ATTEMPTS: usize = 4;
 
@@ -38,26 +42,105 @@ fn node_id(key: &Key) -> NodeId {
     NodeId::from_uuid(Uuid::new_v5(&NAMESPACE, name.as_bytes()))
 }
 
-fn turns_of(node: &Node) -> Vec<PriorTurn> {
-    node.props
-        .get("turns")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default()
+/// One kept exchange: the public question and answer, and what the answer was about.
+struct Kept {
+    turn: PriorTurn,
+    focus: Vec<NodeId>,
+}
+
+fn turns_of(node: &Node) -> Vec<Kept> {
+    let Some(Value::Array(items)) = node.props.get("turns") else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|v| {
+            let turn: PriorTurn = serde_json::from_value(v.clone()).ok()?;
+            // Older nodes have no `focus`: an empty one.
+            let focus = v
+                .get("focus")
+                .and_then(|f| serde_json::from_value(f.clone()).ok())
+                .unwrap_or_default();
+            Some(Kept { turn, focus })
+        })
+        .collect()
 }
 
 fn sys(tenant: &TenantRuntime) -> TenantCtx {
     tenant.system_ctx()
 }
 
-/// The earlier exchanges of a Slack thread, oldest first.
-pub(crate) async fn history(tenant: &TenantRuntime, key: &Key) -> Vec<PriorTurn> {
+/// What `ask_with` is given for a follow-up in a channel thread.
+#[derive(Debug, Default)]
+pub(crate) struct Earlier {
+    /// The earlier exchanges, oldest first.
+    pub history: Vec<PriorTurn>,
+    /// Entities the thread has been about, the latest first (`AskContext::focus`).
+    pub focus: Vec<NodeId>,
+    /// What the most recent answer was about (`AskContext::last_subjects`).
+    pub last_subjects: Vec<NodeId>,
+}
+
+/// The earlier exchanges of a Slack thread with what they were about, built the way
+/// `ko-chat` builds them for a thread (`prepare`): the focus is every earlier answer's, newest
+/// first, without repeats, up to [`MAX_FOCUS`]; `last_subjects` is the latest answer's. Only
+/// entities a plain member may read are returned, because the answer is made with that view
+/// (and the asker's own view includes it): an entity erased or restricted since is dropped.
+pub(crate) async fn earlier(tenant: &TenantRuntime, key: &Key) -> Earlier {
     let sys = sys(tenant);
     let Ok(view) = tenant.graph.view(&sys, &Ref::main()).await else {
-        return Vec::new();
+        return Earlier::default();
     };
-    match view.node(node_id(key)).await {
+    let kept = match view.node(node_id(key)).await {
         Ok(Some(node)) => turns_of(&node),
-        _ => Vec::new(),
+        _ => return Earlier::default(),
+    };
+    let member = tenant
+        .graph
+        .view_as(&sys, &Ref::main(), public_principal())
+        .await
+        .ok();
+    let mut ids: Vec<NodeId> = Vec::new();
+    for k in &kept {
+        for f in &k.focus {
+            if !ids.contains(f) {
+                ids.push(*f);
+            }
+        }
+    }
+    let mut ok: Vec<NodeId> = Vec::new();
+    if let Some(member) = &member {
+        for id in ids {
+            if matches!(member.node(id).await, Ok(Some(_))) {
+                ok.push(id);
+            }
+        }
+    }
+    let mut focus: Vec<NodeId> = Vec::new();
+    for k in kept.iter().rev() {
+        for f in &k.focus {
+            if ok.contains(f) && !focus.contains(f) && focus.len() < MAX_FOCUS {
+                focus.push(*f);
+            }
+        }
+    }
+    let last_subjects = kept
+        .iter()
+        .rev()
+        .map(|k| {
+            k.focus
+                .iter()
+                .filter(|f| ok.contains(f))
+                .take(MAX_FOCUS)
+                .copied()
+                .collect::<Vec<_>>()
+        })
+        .find(|f| !f.is_empty())
+        .unwrap_or_default();
+    Earlier {
+        history: kept.into_iter().map(|k| k.turn).collect(),
+        focus,
+        last_subjects,
     }
 }
 
@@ -67,10 +150,13 @@ pub(crate) async fn remember(
     tenant: &TenantRuntime,
     key: &Key,
     turn: PriorTurn,
+    mut focus: Vec<NodeId>,
     now: DateTime<Utc>,
 ) {
+    focus.truncate(MAX_FOCUS);
+    let kept = Kept { turn, focus };
     for _ in 0..ATTEMPTS {
-        match try_remember(tenant, key, &turn, now).await {
+        match try_remember(tenant, key, &kept, now).await {
             Ok(()) => return,
             Err(retry) if retry => {}
             Err(_) => break,
@@ -83,7 +169,7 @@ pub(crate) async fn remember(
 async fn try_remember(
     tenant: &TenantRuntime,
     key: &Key,
-    turn: &PriorTurn,
+    turn: &Kept,
     now: DateTime<Utc>,
 ) -> Result<(), bool> {
     let sys = sys(tenant);
@@ -94,7 +180,10 @@ async fn try_remember(
         Some(node) => turns_of(&node),
         None => Vec::new(),
     };
-    turns.push(turn.clone());
+    turns.push(Kept {
+        turn: turn.turn.clone(),
+        focus: turn.focus.clone(),
+    });
     if turns.len() > HISTORY_TURNS {
         let extra = turns.len() - HISTORY_TURNS;
         turns.drain(..extra);
@@ -112,7 +201,9 @@ async fn try_remember(
         Value::Array(
             turns
                 .iter()
-                .map(|t| json!({ "question": t.question, "answer": t.answer }))
+                .map(|t| {
+                    json!({ "question": t.turn.question, "answer": t.turn.answer, "focus": t.focus })
+                })
                 .collect(),
         ),
     );

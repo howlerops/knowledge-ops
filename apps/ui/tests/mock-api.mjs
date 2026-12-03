@@ -629,7 +629,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     for (const at of ivUnanswered(iv).reverse()) {
       const n = iv.transcript.slice(0, at + 1).filter((e) => e.speaker === "interviewee").length;
       const lines = iv.lines ?? ["And what happens after that?"];
-      iv.transcript.splice(at + 1, 0, { speaker: "interviewer", text: lines[Math.min(n - 1, lines.length - 1)] });
+      iv.transcript.splice(at + 1, 0, { speaker: "interviewer", text: iv.nextLine ?? lines[Math.min(n - 1, lines.length - 1)] });
+      iv.nextLine = undefined;
       iv.done = iv.lines !== null && iv.lines !== undefined && n >= lines.length;
     }
     if (iv.finishRequested) { iv.status = "completed"; const row = state.interviews.find((x) => x.id === iv.id); if (row) { row.status = "completed"; row.resumable = false; } }
@@ -854,12 +855,18 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const page = rows.slice(start, start + limit);
       return json(res, 200, { items: page.map(itemJson), next_cursor: start + limit < rows.length ? String(start + limit) : null });
     }
+    // A person may only put on a file labels they are cleared for (as the server does, spec 0065):
+    // admins and leads hold "confidential" and nothing else.
+    const notHeld = (labels) => labels.find((l) => !(l === "confidential" && who.roles.some((x) => x === "admin" || x === "lead")));
+    const LABEL_REFUSAL = "you are not cleared for that label, so you cannot put it on a file (the file would be hidden from you too); ask someone who is cleared, such as a lead or an admin";
     if (p === "/v1/files" && m === "POST") {
       const parts = parseMultipart(req.rawBuffer ?? Buffer.alloc(0), req.headers["content-type"]);
       if (!parts) return err(res, 415, "unsupported_media_type", "send the file as multipart form data");
       const file = parts.find((x) => x.name === "file");
       if (!file) return err(res, 400, "bad_request", "the form has no `file` field with the file to upload");
       const field = (n) => parts.find((x) => x.name === n)?.data.toString("utf8");
+      const asked = (field("labels") ?? "").split(",").map((l) => l.trim()).filter(Boolean);
+      if (notHeld(asked) !== undefined) return err(res, 403, "label_not_held", LABEL_REFUSAL);
       state.uploads.push({ name: file.filename, type: file.type, bytes: file.data.length, placement: field("placement"), labels: field("labels") ?? null, auth: auth ?? "cookie", header: req.headers["x-requested-with"] ?? null });
       if (/oversize/i.test(file.filename)) return err(res, 413, "file_too_large", "the file is larger than the limit of 25 MB", { limit: 25 * 1024 * 1024 });
       if (/quota/i.test(file.filename)) return err(res, 429, "quota_exceeded", "this workspace has reached its storage limit for uploaded files; erase a file you no longer need or ask an admin to raise the limit");
@@ -915,6 +922,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       }
       if (sub === "labels" && m === "PUT") {
         if (!manage) return err(res, 403, "forbidden", "not permitted");
+        if (notHeld((body.labels ?? []).filter((l) => !f.labels.includes(l))) !== undefined) return err(res, 403, "label_not_held", LABEL_REFUSAL);
         f.labels = body.labels ?? [];
         return json(res, 200, itemJson(f));
       }
@@ -990,12 +998,21 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       state.voice.uploads.push({ id: row.id, type, bytes: req.rawBytes, query: url.search });
       if (!type.startsWith("audio/")) return err(res, 415, "unsupported_audio", "this audio type is not supported");
       if (!state.voice.available) return err(res, 501, "voice_unavailable", "this server has no speech-to-text provider configured");
+      // Spec 0065: the transcript is the stored reply and the answer is queued like a text reply.
       row.replies += 1;
-      iv.transcript.push({ speaker: "interviewee", text: "They usually pay in 45 days." }, { speaker: "interviewer", text: "Thanks. Who approves the exceptions?" });
-      return json(res, 200, {
-        transcript: { text: "They usually pay in 45 days.", language: "en" },
-        interviewer: "Thanks. Who approves the exceptions?",
-        audio: state.voice.withAudio ? tinyWavBase64() : null, audio_mime: state.voice.withAudio ? "audio/wav" : null, done: false,
+      iv.transcript.push({ speaker: "interviewee", text: "They usually pay in 45 days." });
+      const heard = { text: "They usually pay in 45 days.", language: "en" };
+      iv.nextLine = "Thanks. Who approves the exceptions?";
+      const wait = Math.min(Number(url.searchParams.get("wait") || 0), 1.5) * 1000;
+      iv.work = { state: "queued", pending: ivPending(iv), error: null };
+      if (!state.ivwork.hold) setTimeout(() => ivProcess(iv), 40);
+      if (wait > 0 && !state.ivwork.hold) await new Promise((done) => { const t = setTimeout(done, wait); ivWaiters.push(() => { clearTimeout(t); done(); }); });
+      const settled = ivSettled(iv);
+      const out = ivBody(iv);
+      const spoken = settled && state.voice.withAudio;
+      return json(res, settled ? 200 : 202, {
+        ...out, conversation: out.transcript, transcript: heard, interviewer: settled ? out.interviewer : null,
+        audio: spoken ? tinyWavBase64() : null, audio_mime: spoken ? "audio/wav" : null,
       });
     }
     if ((r = p.match(/^\/v1\/sources\/([^/]+)$/)) && m === "DELETE") {

@@ -27,8 +27,8 @@ use ko_kernel::{
 use serde_json::{Value, json};
 
 use crate::{
-    ChangeSet, Choice, Commit, Item, ItemValue, MergeConflict, MergeOutcome, MergeResolution, Ref,
-    Store, StoreError, get_record, records_of,
+    ChangeSet, Choice, Commit, Item, ItemValue, MergeConflict, MergeOutcome, MergeResolution,
+    Purge, Ref, Replacement, Store, StoreError, VersionPurge, get_record, records_of,
 };
 
 /// A boxed, sendable future.
@@ -1910,6 +1910,379 @@ async fn props_and_fields_roundtrip(make: MakeStore) -> R {
 // Registry
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// Purging history (ADR 0014, spec 0066)
+// ---------------------------------------------------------------------------------------------
+
+/// Every commit reachable from any branch head, with its parents.
+async fn all_commits(store: &Arc<dyn Store>, ctx: &TenantCtx) -> Result<Vec<Commit>, String> {
+    let mut seen: BTreeSet<CommitId> = BTreeSet::new();
+    let mut stack: Vec<CommitId> = store
+        .branches(ctx)
+        .await
+        .must()?
+        .into_iter()
+        .map(|b| b.head)
+        .collect();
+    let mut out = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let c = store.get_commit(ctx, &id).await.must()?;
+        stack.extend(c.parents.iter().cloned());
+        out.push(c);
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// Everything the store can return about the graph, as one string: every commit, every node
+/// and edge at every commit (by type listing and by id), every diff between two commits, every
+/// log, and text search for `needle` at every commit.
+async fn everything(
+    store: &Arc<dyn Store>,
+    ctx: &TenantCtx,
+    types: &[&str],
+    needle: &str,
+) -> Result<String, String> {
+    let commits = all_commits(store, ctx).await?;
+    let mut out = String::new();
+    for c in &commits {
+        out.push_str(&format!(
+            "{:?}\n",
+            store.get_commit(ctx, &c.id).await.must()?
+        ));
+        let at = Ref::Commit(c.id.clone());
+        out.push_str(&format!("{:?}\n", store.log(ctx, &at, 1000).await.must()?));
+        for ty in types {
+            let ty = TypeName::new(*ty);
+            out.push_str(&format!(
+                "{:?}\n",
+                store.nodes_by_type(ctx, &at, &ty).await.must()?
+            ));
+        }
+        for id in &c.changed_nodes {
+            out.push_str(&format!(
+                "{:?}\n",
+                store.get_node(ctx, &at, *id).await.must()?
+            ));
+            for dir in [true, false] {
+                let edges = if dir {
+                    store.edges_from(ctx, &at, *id, None).await.must()?
+                } else {
+                    store.edges_to(ctx, &at, *id, None).await.must()?
+                };
+                out.push_str(&format!("{edges:?}\n"));
+            }
+        }
+        let hits = store
+            .search_text(ctx, &at, needle, None, 100)
+            .await
+            .must()?;
+        if !hits.is_empty() {
+            out.push_str(&format!("search hit for {needle:?} at {}\n", c.id));
+        }
+        for d in &commits {
+            let to = Ref::Commit(d.id.clone());
+            out.push_str(&format!("{:?}\n", store.diff(ctx, &at, &to).await.must()?));
+        }
+    }
+    Ok(out)
+}
+
+/// A backend that cannot purge reports a declared gap (a failure its known-gaps table lists),
+/// never a pass.
+fn purge_gap<T>(r: Result<T, StoreError>) -> Result<T, String> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(StoreError::Unsupported) => {
+            Err("declared gap: this backend does not support purge_history".to_owned())
+        }
+        Err(e) => Err(format!("unexpected error {e:?}")),
+    }
+}
+
+/// Rule 16: a purge rewrites every older version (commits and snapshots) of the named nodes,
+/// on every branch, and nothing else; ids and order stay; the rewritten commits are listed.
+async fn purge_history_rewrites_old_versions(make: MakeStore) -> R {
+    const SECRET: &str = "zebrafish";
+    let (store, ctx) = setup(&make).await?;
+    let other_ctx = ctx_for(TenantId::new());
+    store.create_graph(&other_ctx, meta(0)).await.must()?;
+
+    let lab = LabelSet::from_labels([label("confidential")?]);
+    let mut a = node(
+        "Claim",
+        &[
+            ("statement", json!(format!("the {SECRET} is blue"))),
+            ("keep", json!("kept")),
+        ],
+    );
+    a.labels = lab.clone();
+    let b = node("Doc", &[("t", json!(format!("{SECRET} elsewhere")))]);
+    let c = node("Doc", &[("t", json!("plain"))]);
+    let e = Edge::new("about", a.id, c.id);
+    let c1 = put(&store, &ctx, &main_b(), 1, |s| {
+        s.put_node(a.clone())
+            .put_node(b.clone())
+            .put_node(c.clone())
+            .put_edge(e.clone());
+    })
+    .await?;
+    // A side branch forked now keeps writing the old text after the purge boundary in time.
+    store
+        .create_branch(&ctx, &br("side")?, &Ref::main())
+        .await
+        .must()?;
+    let a2 = setprop(&a, "statement", json!(format!("now the {SECRET} is red")));
+    let c2 = put(&store, &ctx, &main_b(), 2, |s| {
+        s.put_node(a2.clone());
+    })
+    .await?;
+    let a_side = setprop(&a, "statement", json!(format!("{SECRET} on a side branch")));
+    let c_side = put(&store, &ctx, &br("side")?, 3, |s| {
+        s.put_node(a_side.clone());
+    })
+    .await?;
+    let a3 = setprop(&a2, "statement", json!("[erased]"));
+    let b3 = setprop(&b, "t", json!("[erased]"));
+    let c3 = put(&store, &ctx, &main_b(), 4, |s| {
+        s.put_node(a3.clone()).put_node(b3.clone());
+    })
+    .await?;
+    let c4 = put(&store, &ctx, &main_b(), 5, |s| {
+        s.put_node(setprop(&c, "t", json!("later")));
+    })
+    .await?;
+    // The same ids in another tenant must never be touched.
+    store
+        .commit(
+            &other_ctx,
+            &main_b(),
+            None,
+            cs(|s| {
+                s.put_node(a.clone());
+            }),
+            meta(1),
+        )
+        .await
+        .must()?;
+    let other_before = everything(&store, &other_ctx, &["Claim", "Doc"], SECRET).await?;
+    ensure!(
+        other_before.contains(SECRET),
+        "fixture: other tenant holds the text"
+    );
+
+    let types = ["Claim", "Doc"];
+    let before_text = everything(&store, &ctx, &types, SECRET).await?;
+    ensure!(before_text.contains(SECRET), "fixture: the text is stored");
+    let log_before: Vec<CommitId> = store
+        .log(&ctx, &Ref::main(), 100)
+        .await
+        .must()?
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    let b_before = store
+        .get_node(&ctx, &Ref::Commit(c1.id.clone()), b.id)
+        .await
+        .must()?;
+    let meta_before = store.get_commit(&ctx, &c2.id).await.must()?;
+
+    let mut purge = Purge::new(c3.id.clone());
+    purge.nodes.insert(
+        a.id,
+        Replacement::Props(
+            [("statement".to_owned(), json!("[erased]"))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    // An exact-version rewrite: only the version whose props equal `old` changes.
+    purge.versions.push(VersionPurge {
+        node: b.id,
+        old: b.props.clone(),
+        new: [("t".to_owned(), json!("[erased]"))].into_iter().collect(),
+    });
+    purge.versions.push(VersionPurge {
+        node: c.id,
+        old: [("t".to_owned(), json!("not a stored version"))]
+            .into_iter()
+            .collect(),
+        new: [("t".to_owned(), json!("[erased]"))].into_iter().collect(),
+    });
+    let done = purge_gap(store.purge_history(&ctx, &purge).await)?;
+    ensure!(
+        done.versions >= 3,
+        "claim versions on main and the side branch, and b: {done:?}"
+    );
+    ensure!(
+        done.commits.contains(&c1.id)
+            && done.commits.contains(&c2.id)
+            && done.commits.contains(&c_side.id),
+        "the commits that wrote the old text are reported: {done:?}"
+    );
+    ensure!(
+        !done.commits.contains(&c3.id) && !done.commits.contains(&c4.id),
+        "the boundary and later commits are untouched: {done:?}"
+    );
+
+    let after_text = everything(&store, &ctx, &types, SECRET).await?;
+    ensure!(!after_text.contains(SECRET), "text remains after the purge");
+    // Ids, parents, metadata and order are unchanged.
+    let log_after: Vec<CommitId> = store
+        .log(&ctx, &Ref::main(), 100)
+        .await
+        .must()?
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    ensure_eq!(log_before, log_after);
+    ensure_eq!(store.get_commit(&ctx, &c2.id).await.must()?, meta_before);
+    // Everything else about the rewritten nodes stays.
+    let old = store
+        .get_node(&ctx, &Ref::Commit(c1.id.clone()), a.id)
+        .await
+        .must()?
+        .some()?;
+    ensure_eq!(old.props.get("statement"), Some(&json!("[erased]")));
+    ensure_eq!(old.props.get("keep"), Some(&json!("kept")));
+    ensure_eq!(old.labels, lab);
+    ensure_eq!(old.ty, TypeName::new("Claim"));
+    let side = store
+        .get_node(&ctx, &Ref::Branch(br("side")?), a.id)
+        .await
+        .must()?
+        .some()?;
+    ensure_eq!(side.props.get("statement"), Some(&json!("[erased]")));
+    ensure_eq!(
+        store
+            .edges_from(&ctx, &Ref::Commit(c1.id.clone()), a.id, None)
+            .await
+            .must()?,
+        vec![e.clone()]
+    );
+    // Unrelated nodes are byte-equal; a version that did not match is not rewritten.
+    ensure_eq!(
+        store
+            .get_node(&ctx, &Ref::Commit(c1.id.clone()), c.id)
+            .await
+            .must()?,
+        Some(c.clone())
+    );
+    let b_after = store
+        .get_node(&ctx, &Ref::Commit(c1.id.clone()), b.id)
+        .await
+        .must()?
+        .some()?;
+    ensure_eq!(b_after.props.get("t"), Some(&json!("[erased]")));
+    ensure!(b_before.is_some(), "fixture");
+    // The head is unchanged.
+    ensure_eq!(
+        store.get_node(&ctx, &Ref::main(), a.id).await.must()?,
+        Some(a3.clone())
+    );
+
+    // Redacted commits are listed, and only those.
+    let listed = purge_gap(store.redacted_commits(&ctx).await)?;
+    ensure_eq!(listed, sorted(&done.commits));
+
+    // Idempotent: a second run rewrites nothing and lists nothing new.
+    let again = purge_gap(store.purge_history(&ctx, &purge).await)?;
+    ensure_eq!(again.versions, 0);
+    ensure!(
+        again.commits.is_empty(),
+        "second purge touched commits: {again:?}"
+    );
+    ensure_eq!(purge_gap(store.redacted_commits(&ctx).await)?, listed);
+
+    // The other tenant is untouched, and has no redacted commits.
+    ensure_eq!(
+        everything(&store, &other_ctx, &["Claim", "Doc"], SECRET).await?,
+        other_before
+    );
+    ensure!(
+        purge_gap(store.redacted_commits(&other_ctx).await)?.is_empty(),
+        "another tenant's commits were marked"
+    );
+
+    // An unknown boundary is an error and rewrites nothing.
+    let bogus = Purge::new(CommitId::new("nope"));
+    expect_err!(
+        store.purge_history(&ctx, &bogus).await,
+        StoreError::CommitNotFound(_)
+    );
+    Ok(())
+}
+
+/// Rule 17: `Remove` turns every older version into a tombstone of the same id and type with
+/// no props; edges stay; the node stays deleted where it was deleted.
+async fn purge_history_remove_leaves_tombstones(make: MakeStore) -> R {
+    const SECRET: &str = "marmalade";
+    let (store, ctx) = setup(&make).await?;
+    let mut person = node("Entity", &[("name", json!(format!("{SECRET} Jones")))]);
+    person.scopes = [ScopeId::new()].into_iter().collect();
+    let other = node("Entity", &[("name", json!("Plain"))]);
+    let e = Edge::new("knows", other.id, person.id);
+    let c1 = put(&store, &ctx, &main_b(), 1, |s| {
+        s.put_node(person.clone())
+            .put_node(other.clone())
+            .put_edge(e.clone());
+    })
+    .await?;
+    let c2 = put(&store, &ctx, &main_b(), 2, |s| {
+        s.put_node(setprop(&person, "name", json!(format!("{SECRET} J."))));
+    })
+    .await?;
+    // The erasure removes the node and its edges.
+    let c3 = put(&store, &ctx, &main_b(), 3, |s| {
+        s.delete_edge(e.id).delete_node(person.id);
+    })
+    .await?;
+
+    let mut purge = Purge::new(c3.id.clone());
+    purge.nodes.insert(person.id, Replacement::Remove);
+    purge_gap(store.purge_history(&ctx, &purge).await)?;
+
+    let text = everything(&store, &ctx, &["Entity"], SECRET).await?;
+    ensure!(!text.contains(SECRET), "text remains after Remove");
+    for at in [&c1.id, &c2.id] {
+        let n = store
+            .get_node(&ctx, &Ref::Commit(at.clone()), person.id)
+            .await
+            .must()?
+            .some()?;
+        ensure!(n.props.is_empty(), "tombstone keeps props: {n:?}");
+        ensure_eq!(n.ty, person.ty);
+        ensure_eq!(n.id, person.id);
+        ensure_eq!(n.scopes, person.scopes);
+    }
+    ensure_eq!(
+        store
+            .edges_to(&ctx, &Ref::Commit(c1.id.clone()), person.id, None)
+            .await
+            .must()?,
+        vec![e]
+    );
+    ensure!(
+        store
+            .get_node(&ctx, &Ref::main(), person.id)
+            .await
+            .must()?
+            .is_none(),
+        "deleted at the boundary stays deleted"
+    );
+    ensure_eq!(
+        store
+            .get_node(&ctx, &Ref::Commit(c1.id.clone()), other.id)
+            .await
+            .must()?,
+        Some(other)
+    );
+    Ok(())
+}
+
 macro_rules! case {
     ($f:ident) => {
         Case {
@@ -1945,6 +2318,8 @@ pub fn cases() -> Vec<Case> {
         case!(typed_record_helpers),
         case!(commit_meta_roundtrip),
         case!(props_and_fields_roundtrip),
+        case!(purge_history_rewrites_old_versions),
+        case!(purge_history_remove_leaves_tombstones),
     ]
 }
 

@@ -1,7 +1,10 @@
 //! Public value types of the store contract.
 
+use std::collections::BTreeMap;
+
 use ko_kernel::{
-    BranchName, CommitId, CommitMeta, Edge, EdgeId, KernelError, KernelType, Node, NodeId, Record,
+    BranchName, CommitId, CommitMeta, Edge, EdgeId, KernelError, KernelType, Node, NodeId, Props,
+    Record,
 };
 use serde::{Deserialize, Serialize};
 
@@ -162,6 +165,67 @@ pub enum MergeOutcome {
     Conflicts(Vec<MergeConflict>),
 }
 
+/// What a purge puts in place of the text stored for one node (see [`Purge`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Replacement {
+    /// These props are overwritten in every older stored version that has them (a prop the
+    /// version does not have holds no text and is not added). Other props, labels, scopes,
+    /// the type and all edges stay.
+    Props(BTreeMap<String, serde_json::Value>),
+    /// Every older version becomes a tombstone: the same id, type, labels and scopes, and no
+    /// props. Edges stay (they need their endpoints).
+    Remove,
+}
+
+/// One exact version of a node and what replaces it: every older stored version whose props
+/// equal `old` gets props `new` (labels, scopes and type stay). Versions with other props are
+/// never touched, so a purge can target only the versions that hold some text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VersionPurge {
+    pub node: NodeId,
+    pub old: Props,
+    pub new: Props,
+}
+
+/// A request to rewrite stored history so that text is no longer in it (ADR 0014).
+///
+/// "Older" means every commit of the tenant's graph (on any branch) that is neither `before`
+/// nor one of its descendants; a commit on a side branch is therefore rewritten even when it
+/// was made after `before` in time, as long as it does not descend from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Purge {
+    pub before: CommitId,
+    /// Whole-node replacements: every older version of each node.
+    pub nodes: BTreeMap<NodeId, Replacement>,
+    /// Exact-version replacements (see [`VersionPurge`]).
+    pub versions: Vec<VersionPurge>,
+}
+
+impl Purge {
+    pub fn new(before: CommitId) -> Self {
+        Self {
+            before,
+            nodes: BTreeMap::new(),
+            versions: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.versions.is_empty()
+    }
+}
+
+/// What a purge rewrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Purged {
+    /// Node versions rewritten: a (commit, node) pair counts when the commit wrote that
+    /// version and its stored value changed. A second identical purge reports 0.
+    pub versions: usize,
+    /// The commits that wrote a rewritten version, sorted. Their ids are unchanged but no
+    /// longer name what is stored: they are listed by [`crate::Store::redacted_commits`].
+    pub commits: Vec<CommitId>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("graph not found for tenant")]
@@ -186,4 +250,7 @@ pub enum StoreError {
     Kernel(#[from] KernelError),
     #[error("backend error: {0}")]
     Backend(String),
+    /// The backend does not implement this optional operation (for example purging history).
+    #[error("this store backend does not support the operation")]
+    Unsupported,
 }

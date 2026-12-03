@@ -316,7 +316,8 @@ export const api = {
    * The server transcribes it, stores the transcript as the reply and answers with the next question.
    */
   async voiceInterview(id: string, audio: Blob, mime: string, confidential: boolean): Promise<VoiceTurn> {
-    const q = confidential ? "?confidential=true" : "";
+    // The server stores what was heard and queues the answer; `wait` holds the request up to 20 s for it.
+    const q = `${confidential ? "?confidential=true&" : "?"}wait=20`;
     const res = await sendRaw("POST", `/v1/interviews/${encodeURIComponent(id)}/voice${q}`, audio, mime);
     return (await res.json()) as VoiceTurn;
   },

@@ -11,7 +11,7 @@ use ko_conflict::{ConflictEngine, DetectConfig};
 use ko_connectors::{Connector, SyncConfig, SyncEngine, SyncReport};
 use ko_control::{Meter, MeteredChat, Metric, Tenant};
 use ko_files::{Changed, Erased, Files, ItemId, Placement, Target, Upload, Uploaded};
-use ko_graph::{Erasure, Graph, PersonErasure};
+use ko_graph::{Erasure, Graph, PersonErasure, PurgeReport};
 use ko_index::Indexer;
 use ko_interview::{Agenda, AutonomyPolicy, Completed, Pipeline, Sessions};
 use ko_kernel::{
@@ -325,6 +325,32 @@ impl TenantRuntime {
             Some(indexer) => Ok(indexer.rebuild(&self.system_ctx()).await?),
             None => Ok(0),
         }
+    }
+
+    /// Removes erased text from stored history (`Job::PurgeErased`, ADR 0014): the redacted
+    /// claims and removed entities leave the retrieval index first (so a failure there retries
+    /// with nothing written), then `Graph::apply_purge` rewrites history and records the purge.
+    /// A store that cannot purge leaves the erasures pending: that is logged (never any text)
+    /// and the job completes, since a retry cannot help; `Graph::purge_state` shows `Pending`.
+    /// Idempotent: nothing pending, nothing done.
+    pub async fn purge_erased(&self, now: DateTime<Utc>) -> Result<PurgeReport, RuntimeError> {
+        let sys = self.system_ctx();
+        let plan = self.graph.plan_purge(&sys).await?;
+        if plan.is_empty() {
+            return Ok(PurgeReport::default());
+        }
+        if let Some(indexer) = &self.indexer {
+            indexer.forget(&sys, &plan.index_nodes()).await?;
+        }
+        let report = self.graph.apply_purge(&sys, plan, now).await?;
+        if report.pending_reason.is_some() {
+            tracing::warn!(
+                tenant = %self.tenant.id,
+                erasures = report.erasures.len(),
+                "erasure purge is pending: the store backend cannot purge history"
+            );
+        }
+        Ok(report)
     }
 
     /// Erases a source (see `Graph::erase_source`), then queues `Settle` for the erasure's

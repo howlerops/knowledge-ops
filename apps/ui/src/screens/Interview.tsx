@@ -261,11 +261,16 @@ async function sendRecording() {
   try {
     const turn = await api.voiceInterview(id, f.file, mime, conf);
     batch(() => {
-      const replies = messages().filter((m) => m.reply !== undefined).length + 1;
+      const replies = turn.replies;
       say("you", turn.transcript.text, conf, true, { heard: true, reply: replies });
-      say("interviewer", turn.interviewer, false, true, { answers: replies, ...(turn.audio ? { audio: turn.audio } : {}) });
-      finished.set(turn.done);
+      // The same state as after a text reply: the interviewer's answer is there, or the work is followed.
+      take({ ...turn, transcript: turn.conversation, interviewer: turn.interviewer });
+      if (turn.audio) {
+        const spoken = turn.audio;
+        messages.update((l) => l.map((m) => (m.who === "interviewer" && m.answers === replies ? { ...m, audio: spoken } : m)));
+      }
     });
+    if (!settled(turn.work)) void follow(id);
   } catch (e) {
     failure.set(describeError(e));
   } finally {

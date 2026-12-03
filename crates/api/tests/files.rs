@@ -1158,11 +1158,7 @@ async fn audit_entries_carry_no_content() {
 
 // ---- spec 0065: labels at upload, and download with a token
 
-fn labelled_upload(
-    labels: &str,
-    name: &str,
-    bytes: &[u8],
-) -> (String, Vec<u8>) {
+fn labelled_upload(labels: &str, name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
     multipart(
         &[("placement", "personal"), ("labels", labels)],
         Some((name, "text/plain", bytes)),
@@ -1231,9 +1227,7 @@ async fn download_with_a_bearer_token_is_checked_as_the_person_and_hides_what_th
     // The owner's token: the bytes, as an attachment that can never run in the app's origin.
     assert_safe_download(&w.get(&uri, &bea).await, html);
     // Someone who may not read the file gets what a missing file gets.
-    let missing = w
-        .get(&format!("/v1/files/{UNKNOWN}/content"), &cy)
-        .await;
+    let missing = w.get(&format!("/v1/files/{UNKNOWN}/content"), &cy).await;
     let denied = w.get(&uri, &cy).await;
     assert_eq!(denied.status, StatusCode::NOT_FOUND);
     assert_eq!(denied.body, missing.body);
@@ -1302,7 +1296,11 @@ async fn a_download_link_lets_a_browser_fetch_once_without_the_token_in_the_url(
         )
         .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(link(&cy).await.status, StatusCode::NOT_FOUND, "not Cy's file");
+    assert_eq!(
+        link(&cy).await.status,
+        StatusCode::NOT_FOUND,
+        "not Cy's file"
+    );
     assert_eq!(
         link(&f.admin_token).await.status,
         StatusCode::NOT_FOUND,
@@ -1319,7 +1317,10 @@ async fn a_download_link_lets_a_browser_fetch_once_without_the_token_in_the_url(
     assert!(url.starts_with(&format!("/v1/files/{id}/content?ticket=")));
     assert!(!url.contains(&bea), "the token is not in the URL");
     assert_safe_download(&get_plain(url.clone()).await, TERMS);
-    assert_eq!(get_plain(url.clone()).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        get_plain(url.clone()).await.status,
+        StatusCode::UNAUTHORIZED
+    );
 
     // A bearer token and a ticket together: the token decides (a wrong one is a 401 and does
     // not fall back to the ticket), and a good one does not spend the ticket.
@@ -1332,16 +1333,25 @@ async fn a_download_link_lets_a_browser_fetch_once_without_the_token_in_the_url(
     assert_safe_download(&get_plain(url).await, TERMS);
 
     // A ticket is for its own file; a made-up one is nothing.
-    let other = id_of(&upload(&w, &bea, "other.md", "text/markdown", b"other file", "personal").await);
+    let other = id_of(
+        &upload(
+            &w,
+            &bea,
+            "other.md",
+            "text/markdown",
+            b"other file",
+            "personal",
+        )
+        .await,
+    );
     let url = link(&bea).await;
     assert_eq!(url.status, StatusCode::OK);
-    let wrong_file = url.json()["url"]
-        .as_str()
-        .unwrap()
-        .replace(&id, &other);
+    let wrong_file = url.json()["url"].as_str().unwrap().replace(&id, &other);
     assert_eq!(get_plain(wrong_file).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(
-        get_plain(format!("/v1/files/{id}/content?ticket=guess")).await.status,
+        get_plain(format!("/v1/files/{id}/content?ticket=guess"))
+            .await
+            .status,
         StatusCode::UNAUTHORIZED
     );
 

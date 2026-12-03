@@ -224,3 +224,27 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   interview with a `work` object. 202 while work is queued/running/failed, 200 when done.
   `?wait=` holds the request (cap 25 s). Never log reply text.
 - The inline worker (`worker_inline`) drains the queue in a background task, not in a request.
+
+## Surface gaps (spec 0065)
+
+- `GET /v1/conflicts` lists open conflicts; `?include=closed` lists the others (resolved, or
+  `dismissed`). Every conflict row has `closed_reason` (null when open). A conflict closed because a
+  side was erased or corrected is `dismissed` with `closed_reason` = `ko_conflict::WITHDRAWN_REASON`
+  ("a side was withdrawn"), no owner decision and no resolver. Its `summary` was written from both
+  statements, so a closed conflict whose side is gone shows a fixed line instead of the summary.
+- File bytes: `GET /v1/files/{id}/content` always worked with a bearer token (same checks as a cookie:
+  the caller's own view, a 404 for what they may not read). What was cookie-only was the browser: a
+  download is a navigation, which cannot send `Authorization`, and a token must not go in a URL.
+  `POST /v1/files/{id}/download-link` (`download.rs`) gives a ticket URL (`...?ticket=`), 256 random
+  bits, kept as a SHA-256, one file, one use, 60 s, in this process only. Redeeming it makes the same
+  reads as that person's bearer token; an `Authorization` header always wins over a ticket (a bad token
+  is 401, never a fall back). Same response headers on every path (attachment, nosniff, sandbox CSP).
+- A person may only put labels they are cleared for on a file (`403 label_not_held`, at upload and
+  relabel): the clearance check on a read has no exception for the uploader, so the file would vanish
+  from their list. Someone cleared (lead, admin) can add it; a cleared person relabelling someone
+  else's file hides it from them, as intended.
+- `POST /v1/interviews/{id}/voice?wait=` transcribes in the request, then is the text route: the
+  transcript is stored as the reply, the answer is queued, the response is the interview with `work`
+  (202 or 200). `transcript` keeps its voice meaning (what was heard); the interview's lines are
+  `conversation`. `audio` is only set when the work was done within `wait` (the one synthesis call
+  made in the request); otherwise null.

@@ -34,12 +34,12 @@ use serde_json::{Value, json};
 
 use crate::audit;
 use crate::auth::{ApiJson, ApiQuery, Authed};
-use sha2::Digest as _;
 use crate::error::{ApiError, too_large_file};
 use crate::quota;
 use crate::routes::settle;
 use crate::views::parse_id;
 use crate::{ApiExtras, ApiState};
+use sha2::Digest as _;
 
 type ApiResult<T> = Result<T, ApiError>;
 
