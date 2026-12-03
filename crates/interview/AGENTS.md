@@ -98,3 +98,16 @@ implements it.
   `interviewee` is the person (and any `summary`/`summaries` prop; none is written today). An
   `interviewee` entry holds only a source id (the words are in the source, shredded by the person's
   erasure) and stays. One commit with `ErasureMark::text`. Idempotent.
+
+## Reply halves (spec 0073)
+
+- `Sessions::reply` = `store_reply` (checks, Source and transcript entry, no model call; returns the
+  `SourceId`) then `next_message(ctx, interview, upto, now) -> Option<Turn>`. `ask_model` is the one
+  place the interviewer prompt is built; `start` uses it too.
+- `next_message` shows the model the transcript up to and including reply `upto`, writes the
+  interviewer entry (`{speaker, text, done}`) right after it pinned to the head it checked
+  (`tx_on_behalf_at`, retried on `HeadMoved`), and returns `None` without a model call when the reply
+  is gone, already answered, or the interview is not `Active`. It does not check `paused`: a reply
+  stored before a pause is still answered. A failed call stores nothing, so it can be retried.
+- The worker (`interview_work.rs`) calls both halves and carries no prompt. Tests:
+  `tests/session_reply_halves.rs`.

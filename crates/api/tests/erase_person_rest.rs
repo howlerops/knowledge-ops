@@ -12,8 +12,8 @@ use chrono::Utc;
 use common::*;
 use ko_chat::{CaptureProposal, Feedback, ProposalId, ProposalKind, ProposalStatus, Rating};
 use ko_kernel::{
-    Interview, InterviewId, InterviewMode, InterviewStatus, LabelSet, Node, NodeId, PersonId,
-    Record, SkillId, SourceId, TypeName,
+    CommitId, Interview, InterviewId, InterviewMode, InterviewStatus, LabelSet, Node, NodeId,
+    PersonId, Record, SkillId, SourceId, TypeName,
 };
 use ko_skills::{ActionOutcome, ActionRecord, SkillRun};
 use ko_store::Ref;

@@ -138,8 +138,9 @@ implements it.
   speech-to-text (spec 0052).
 - Interview work (spec 0062, ADR 0013): `Job::InterviewWork` carries ids only. State is derived from
   the transcript plus the interview's `work` prop, so jobs are idempotent; `InterviewBoard` holds
-  the per-interview lock and the wake counter for `?wait`. The prompt in `tenant/interview_work.rs`
-  duplicates `ko-interview`'s until that crate offers store-reply and next-message halves.
+  the per-interview lock and the wake counter for `?wait`. Spec 0073: the job holds no
+  prompt text; the request calls `Sessions::store_reply` and the job `Sessions::next_message`
+  (prompt, model call and pinned write live in `ko-interview`). Test: `the_worker_request_is_unchanged_by_the_move_into_ko_interview`.
 
 ## Purging erased history (spec 0066, ADR 0014)
 
