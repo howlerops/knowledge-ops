@@ -57,3 +57,11 @@ same layer as `skills` and `connectors`.
 - (0061) `prepare` sets `AskContext.last_subjects` to the focus of the newest visible turn that was
   answered; the answer crate appends those subjects to a referring follow-up whose rewrite names
   nobody (see `crates/answer/AGENTS.md`).
+
+- (0069) `ChatEngine::erase_person_text(ctx, person, now)` (needs `Action::Erase`): every turn the
+  person asked, in threads of any owner, gets message, rewritten question, `noted`, step text, answer
+  text and cited statements set to `[erased]`; a thread they own gets title `[erased]` (a `slack:` key
+  title is not words and stays); the summary of a thread with a blanked turn is blanked; their memories
+  are blanked in the marked commit and deleted in the next (the purge only reaches nodes that still
+  exist after the marked commit). One `ErasureMark::text`. Not touched: `CaptureProposal.text`,
+  `Feedback.comment`, other people's turns (also when they quote the person).

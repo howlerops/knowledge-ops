@@ -254,3 +254,11 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 - Erase responses (source, person, file) gain `purge` and `purge_days`; `GET /v1/admin/erasures` (admin)
   lists ids and times newest first. `KO_ERASURE_PURGE_DAYS` (1..=365, default 30; outside is a
   startup error) is read in `config.rs`. The scripted server needs no seed: the UI test erases first.
+
+## Erasing what a person typed (spec 0069)
+
+- `POST /v1/people/{id}/erase` also blanks the person's Slack conversation turns
+  (`ko_slack::erase_person`) and their chat turns, thread titles, thread summaries and memories
+  (`ChatEngine::erase_person_text`), each in a commit with an `ErasureMark`, then queues
+  `Job::PurgeErased`. The response gains `slack_turns` and `chat_turns` (counts blanked now; a repeat
+  says 0). `purge` covers those commits too. Test: `tests/erase_person_text.rs`.

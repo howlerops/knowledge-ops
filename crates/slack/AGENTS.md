@@ -52,3 +52,12 @@ mounts `router(surface)`.
   snake_case). No message text is logged; logs say what failed, never what was said.
 - Tests are offline (`World::new_surface` simulates a restart): a fake Slack Web API on 127.0.0.1:0, a scripted `MockChat`, a manual
   clock, the router driven in-process with `tower::oneshot`.
+
+- (0069) Each kept `SlackConversation` turn records `asker` (the person). `erase_person(tenant, ctx,
+  person, now)` (needs `Action::Erase`) sets question and answer of that person's turns to `[erased]` in one
+  commit with an `ErasureMark::text`; ids, focus, channel, thread and other askers' turns stay. A turn kept
+  before 0069 has no asker and cannot be attributed (it ages out after 14 days). The purge gives older versions
+  of the node the props of the blanked one, so in a shared thread an older version also shows the
+  other people's later turns. `keep_exchange` is the public writer used by tests. Calling Slack to delete
+  the bot's posted messages is not done: `chat.delete` needs the message `ts` and the bot token, and
+  the `ts` of replies is not stored.

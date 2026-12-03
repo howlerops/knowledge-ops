@@ -61,3 +61,5 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 # Paused time, so a request that waits is tested without waiting.
 tokio = { workspace = true, features = ["test-util"] }
+# Spec 0070: the two-process test makes its own schema in the test database.
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
