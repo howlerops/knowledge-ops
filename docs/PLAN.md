@@ -183,6 +183,27 @@ backfill, incremental sync, map to Sources, carry source permissions as sensitiv
 The same extraction pipeline produces Claims, with lower default priors for chatter than for
 systems of record. Raw content stays in the tenant's storage prefix.
 
+### 5.3 Vault (uploaded files)
+
+Added at the owner's request on 2026-12-03 (specs 0051, 0052; crate `ko-files`, not to be
+confused with `ko-vault`, which holds keys and sealed bytes).
+
+- Anyone can upload a file. It is stored sealed under its own key, its text is read (plain
+  text, Markdown, CSV, DOCX, PDF; audio through speech-to-text), and it becomes a Source.
+- An upload starts **personal**. Its owner can share it to a team or the company, or change
+  its labels; nothing is shared by default.
+- People record **perceptions** on a file (what they think of it, how far they trust it),
+  with the same visibility choices as perceptions elsewhere.
+- A file can be **attached** to a chat thread, an interview reply or one side of a conflict.
+  In chat the answer cites it as `[A1]`; an attachment stays with its thread and writes
+  nothing to the graph on its own.
+- A file is **evidence, not truth**: claims extracted from it go through the same pipeline
+  and belief model as any other source, and erasing the file erases what only it supported.
+- Surfaces: Vault screen and composer attachments in the UI, `/v1/files`, MCP
+  (`list_files`, `read_file`, `attach_file`), and files sent to the bot in a Slack DM.
+- Not built: text from images and scanned PDFs (no OCR), drag and drop (the UI framework
+  has no drop event).
+
 ## 6. Answering
 
 1. **Packs**: for each ontology scope (a domain object, a type, a goal) and each label set, a

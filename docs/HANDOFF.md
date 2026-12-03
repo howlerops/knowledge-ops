@@ -1,7 +1,7 @@
 # Handoff: state of the build and what the next session should do first
 
-Written by the lead on 2026-12-02 for the next session, which will have an Anthropic key.
-Read `AGENTS.md`, `docs/PLAN.md`, `docs/ADLC.md` and `docs/LEDGER.md` for the rest.
+Rewritten by the lead on 2026-12-03, after spec 0055. Read `AGENTS.md`, `docs/PLAN.md`,
+`docs/ADLC.md` and `docs/LEDGER.md` for the rest.
 
 ## First task: evaluate the product's default model
 
@@ -17,76 +17,86 @@ In a session whose environment has `ANTHROPIC_API_KEY` set as an environment var
         --model claude-fable-5-2 --runs 3 -- KO_PROVIDER=anthropic
     python3 evals/compare.py          # rewrites evals/MODELS.md and evals/summary.json
 
+A full run is 12 scenarios and 163 checks in one tenant; it takes 15 minutes on a small
+model and 45 to 50 on a large one, so three runs of a large model do not fit one two-hour
+background task. Copy the server binary out of `target/` first if agents are building.
+
 Then read the failures in `evals/MODELS.md`. A check that fails in one run and passes in
-another is a weakness to fix, not noise. Before trusting any failure, read its `detail` in the
-result file: twice on 2026-12-02 a "model failure" turned out to be a flawed eval question or
-a bug in our own rule (see `evals/results/superseded/README.md`).
+another is a weakness to fix, not noise. Before trusting any failure, read its `detail` in
+the result file, and before changing code, capture the model requests: three times a
+scripted test passed while real models failed, because the scripted model did not have the
+shape of the real one (`evals/results/superseded/README.md`).
 
 ## What works, and how it was verified
 
 | Area | Verified by |
 |---|---|
-| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory) | `./scripts/check.sh`: 477 Rust tests, three end-to-end demos over HTTP (`m1_demo`, `m2_demo`, `m3_demo`) with a scripted model |
-| Real models through the whole pipeline | `evals/`: 33 checks in three scenarios, three runs per model; see `evals/MODELS.md` |
-| Persistent storage | `backends/omnigraph`: 23/23 store conformance cases; `restart_keeps_knowledge` |
-| Web UI | `node apps/ui/tests/run.mjs` (mock API) and `run-real.mjs` (real server, scripted model); screenshots in `apps/ui/docs/` |
-| Real UI + real server + real model in a browser | Done once by hand on 2026-12-02 (`apps/ui/docs/live-flagship-*.png`) |
-| Agent lifecycle tooling | `scripts/adlc` (work items, atomic claims, lane checks, ledger), 54 Python tests; Herdr adapter verified against a real Herdr 0.9.5 |
+| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: about 810 Rust tests with scripted models, three end-to-end demos over HTTP |
+| Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. No model has had a fully green run on any build before 0055 |
+| Persistent storage | `backends/omnigraph`: store conformance cases; `restart_keeps_knowledge` |
+| Web UI | `node apps/ui/tests/run.mjs` (87 tests, mock API) and `run-real.mjs` (22 tests, real server, scripted model); screenshots in `apps/ui/docs/` |
+| Real UI + real server + real model in a browser | Done once by hand on 2026-12-02 (`apps/ui/docs/live-flagship-*.png`), before most of the current screens existed |
+| Agent lifecycle tooling | `scripts/adlc`, 65 Python tests; Herdr adapter verified against a real Herdr 0.9.5 |
 
 ## Not verified: do not describe these as working
 
 - **Claude**, as above.
-- **Connectors against live services.** Slack, Notion, Google Drive, Jira and Linear are
-  tested only against in-process mocks written from memory of each API. GitHub's request
-  shape follows a pinned API version but has not been run live either. Known Jira risks:
-  JQL dates are read in the user's time zone; an unbounded first query may be rejected.
-- **The agent-host runner on a real host**: no SSH remote, Tailscale, Herdr app, systemd
-  unit or real agent CLI has been exercised. `adlc/host/provision.sh` has only been
-  syntax-checked.
-- **`ko-server-omnigraph` as a process**: built, never launched. Object storage (S3, R2)
-  and per-tenant credentials untested; local disk only.
-- **Voice**: not built.
+- **Postgres control plane** (`ko-control-pg`: registry, meter, queue, sessions). Its tests
+  need `KO_TEST_DATABASE_URL`, which was never set; they have not run against a database.
+- **Container images and the Kubernetes manifests** (`deploy/`): never built or applied.
+- **OIDC sign-in and SCIM against a real identity provider.** Tested against an in-process
+  provider only.
+- **Slack surface against Slack.** Signature checks, events and file handling are tested
+  with recorded shapes. One bot token serves all tenants.
+- **Speech providers through the voice endpoint.** Voice is file upload only (the UI
+  framework has no microphone); playback is limited to five seconds.
+- **Embeddings provider at scale.** Hybrid retrieval is tested with a deterministic index.
+- **Connectors against live services** (Slack, Notion, Google Drive, Jira, Linear, GitHub):
+  in-process mocks only.
+- **PDF extraction on real-world files**; images and scanned PDFs give no text (no OCR).
+- **The agent-host runner on a real host**, and **`ko-server-omnigraph` on object storage**
+  (S3, R2): local disk only.
 
 ## Known gaps (none are hidden behind passing tests)
 
-- **Sign-in is a dev token.** No OIDC, SAML or SCIM. The UI holds the token in memory.
-- **Secrets are in memory.** Provider keys entered in Settings are lost on restart; there is
-  no production secret store.
-- **Model settings are not wired into `ko-server-omnigraph`** (it returns 501 for them).
-- **DNS rebinding** on a tenant-supplied model URL is narrowed, not closed (the HTTP client
-  resolves again when it connects). Needs a filtering resolver and no redirects in
-  `ko-models`.
-- **Retrieval is lexical.** No vector search yet; embeddings are a local hash.
+- **Open eval faults after 0055** (seen on gpt-5.4-mini): the router asks for clarification
+  on a question that names its own subject; "what does net 30 mean" is answered from the
+  model's own knowledge; a correction within one interview is not always marked as one; the
+  memory curator once removed both preference memories after a later question.
+- **Erasure is complete through every read path, not in raw storage.** Erased claims read
+  `[erased]` in views and diffs at every commit; store history and backups keep the old
+  bytes until compaction. The full fix is sealing claim statements under per-source keys.
+  The settle marker records that settling was queued, not that it ran.
+- **A withdrawn conflict** is stored as `Dismissed` with a `closed_reason` property; the API
+  and UI do not yet say "a side was withdrawn". **Pause** is a flag, not a kernel status.
+- **File download needs a cookie session**; it does not work with a developer token.
+- **A label the uploader is not cleared for hides the file from the uploader.**
+- **DNS rebinding** on a tenant-supplied model URL is narrowed, not closed.
 - **Merge, diff and search on the Omnigraph backend load whole snapshots.**
-- **No erasure** (crypto-shredding is planned, not built); chat delete removes nodes from
-  the head only.
-- **Memory content rules** have a keyword filter and a prompt; it is deliberately blunt.
-- **Unanswered questions go on a tenant-wide agenda** with the asker's wording.
+- **Memory content rules** are a keyword filter and a prompt; deliberately blunt.
 - **`scripts/adlc lane`** compares against the default branch, so on this long-lived branch
-  it reports every earlier item as out of lane. Pass `--base <commit>` or merge to `main`.
-- **Tenant crash repair**: a crash between registering a tenant and bootstrapping its graph
-  leaves it in `Provisioning`; the next start reports an error instead of repairing.
-- **UI**: the nsh toolchain was built from source into scratch space in the build session
-  (the released CLI could not fetch its web component through that environment's proxy). A
-  new session must rebuild it following `docs/adr/0008-ui-build-notes.md` before it can
-  change the UI. Three screens (sign-in, open questions, collapsed rail) have had no
-  visual review.
+  pass `--base <commit>` or `--owned-only`.
+- **UI toolchain**: nsh was built from source into scratch space. A new session must
+  rebuild it following `docs/adr/0008-ui-build-notes.md` before it can change the UI.
+  No drag and drop, no save-file dialog, no microphone.
+- **Disk**: build with `CARGO_INCREMENTAL=0`; see the ledger log for what to delete.
 
-## Suggested order after the Claude eval
+## Suggested order
 
-1. Merge this branch to `main` through a pull request, so lane checks and CI mean something.
-2. Real sign-in (OIDC) and cookie sessions; then a persistent secret store.
-3. Wire model settings and the file registry's settings into `ko-server-omnigraph`, launch
-   it for real, and run the evals against it (they have only run on the in-memory store).
-4. One real agent host (ADR 0005, ADR 0007): provision, log in to a harness, run one item.
-5. Run each connector against its real service with a read-only token.
-6. Vector search behind the existing `search` contract, measured with the evals.
+1. The Claude eval above, then the open eval faults (retrieve before asking for
+   clarification changes a documented order in `crates/answer/AGENTS.md`; write an ADR).
+2. Merge this branch to `main` through a pull request, so lane checks and CI mean something.
+3. Run the Postgres tests against a real database; build the images; apply `deploy/` to a
+   cluster with object storage.
+4. One real identity provider, one real Slack workspace, one connector with a read-only
+   token.
+5. Seal claim statements under per-source keys.
+6. One real agent host (ADR 0005, ADR 0007).
 
 ## How this was built
 
-Thirty-eight specs, each implemented by a cheaper worker agent against acceptance tests and
-verified by the lead before landing. Four of the lead's own spec decisions were wrong and
-were caught by agents, end-to-end tests or real-model runs; each is recorded in
-`docs/LEDGER.md`. The lesson that held throughout: nothing was actually known to work until
-it ran for real, and every time something first ran for real it found faults that green
-tests had missed.
+Fifty-five specs, each implemented by a cheaper worker agent against acceptance tests and
+verified by the lead before landing. The lesson that held throughout: nothing was known to
+work until it ran for real, and every time something first ran for real it found faults
+that green tests had missed. The eval history in `evals/results/superseded/README.md` is the
+record of that.

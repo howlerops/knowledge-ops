@@ -155,3 +155,28 @@ Append-only. Newest last.
   and 31 GB). Agents now build with `CARGO_INCREMENTAL=0`.
 - 2026-12-03 — Wave 20 dispatched: 0041 (runtime wiring), 0047 part B (ingest windows,
   reported speech), 0049 (Slack surface). 0048 (HTTP wiring, server parity) follows 0041.
+- 2026-12-03 — Wave 20 landed: 0041 (the runtime uses the vault, index and erasure), 0047
+  part B, 0049 (Slack surface), then 0048 (HTTP routes for erasure, voice, audit export,
+  quotas, Slack settings; both servers assembled from one `config::assemble`) and 0050
+  (engine follow-ups). 0053 closed erasure gaps: a claim with no living source reads
+  `[erased]` at every commit through views and `Graph::diff`. Raw store history keeps the
+  old bytes until compaction; sealing claim statements under per-source keys is not built.
+- 2026-12-03 — Owner request: a Vault for uploaded files that can carry perceptions and be
+  attached to chats, interviews and conflicts. Built as its own ledger entries: 0051 (crate
+  `ko-files`) and 0052 (HTTP, MCP, Slack, UI). Lead decisions the owner may overrule:
+  uploads start personal, chat attachments stay with their thread, a file is evidence and
+  not truth.
+- 2026-12-03 — Running all eval scenarios in one tenant found the most serious fault so
+  far: with about a hundred claims the answer engine never read the subject of the
+  question. Every scenario had passed alone. Fixed by 0054, whose scripted test passed
+  while real models still failed. 0055 was therefore briefed to capture real-model requests
+  before changing code, and found three causes no scripted test had the shape to show
+  (self-referencing derived-entity claims swallowing later sides, generic search phrases
+  crowding out the named entity, subjects given by name becoming new Topics). Worker runs
+  on the small model then scored 156 to 161 of 163. Still open after 0055: the router asks
+  for clarification on questions that name their own subject; a definition answered from
+  the model's own knowledge; corrections within one interview not always marked.
+- 2026-12-03 — The disk filled twice more. `backends/omnigraph/target/debug/build/
+  ko-store-omnigraph/` accumulates stale first-party outputs (24 GB); delete only its old
+  subdirectories, never `cargo clean` there (the third-party build takes 40 minutes).
+
