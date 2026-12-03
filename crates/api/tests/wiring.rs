@@ -1003,6 +1003,30 @@ async fn missing_vault_is_a_startup_error_without_a_dev_token() {
     .err()
     .expect("must not start");
     assert!(e.0.contains("KO_QUOTA_QUESTIONS_PER_DAY"), "{e}");
+    // The purge period: 30 days unless set, and the runtime carries what was set.
+    let a = assemble(&env(vec![]), backend(), models(), true)
+        .await
+        .unwrap();
+    assert_eq!(a.runtime.erasure_purge_days(), 30);
+    let a = assemble(
+        &env(vec![("KO_ERASURE_PURGE_DAYS", "7".to_owned())]),
+        backend(),
+        models(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(a.runtime.erasure_purge_days(), 7);
+    let e = assemble(
+        &env(vec![("KO_ERASURE_PURGE_DAYS", "400".to_owned())]),
+        backend(),
+        models(),
+        true,
+    )
+    .await
+    .err()
+    .expect("must not start");
+    assert!(e.0.contains("KO_ERASURE_PURGE_DAYS"), "{e}");
 }
 
 // ---------------------------------------------------------------- queue

@@ -671,6 +671,24 @@ mod tests {
     }
 
     #[test]
+    fn erasure_purge_days_default_to_thirty_and_must_be_one_to_365() {
+        assert_eq!(erasure_purge_days_from(&env(&[])).unwrap(), 30);
+        // Blank is unset, like every other setting.
+        assert_eq!(
+            erasure_purge_days_from(&env(&[("KO_ERASURE_PURGE_DAYS", "  ")])).unwrap(),
+            30
+        );
+        let set = |v: &str| erasure_purge_days_from(&env(&[("KO_ERASURE_PURGE_DAYS", v)]));
+        assert_eq!(set("1").unwrap(), 1);
+        assert_eq!(set(" 14 ").unwrap(), 14);
+        assert_eq!(set("365").unwrap(), 365);
+        for bad in ["0", "366", "-1", "soon", "1.5", "30d"] {
+            let e = set(bad).err().unwrap();
+            assert!(e.0.contains("KO_ERASURE_PURGE_DAYS"), "{bad}");
+        }
+    }
+
+    #[test]
     fn slack_is_off_without_a_signing_secret_and_needs_a_token_with_one() {
         assert!(slack_config_from(&env(&[])).unwrap().is_none());
         assert!(slack_config_from(&env(&[("KO_SLACK_SIGNING_SECRET", "s")])).is_err());

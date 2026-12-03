@@ -575,6 +575,16 @@ async fn deleted_item_is_shredded_with_a_vault() {
         .unwrap()
         .unwrap();
     assert_eq!(opened.value.content, SourceContent::Shredded { at: ts(50) });
+    // The deletion is an erasure like any other: one commit per source, carrying the typed
+    // marker (spec 0068), reported so the caller can settle it, and pending its purge.
+    assert_eq!(r.erasures.len(), 1);
+    assert_eq!(r.erasures[0].0, id);
+    let records = env.graph.erasures(&env.sys()).await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].origin, ko_graph::ErasureOrigin::Connector);
+    assert_eq!(records[0].sources, vec![id]);
+    assert_eq!(records[0].commit, r.erasures[0].1);
+    assert_eq!(records[0].purge, ko_graph::PurgeStatus::Pending);
     // deleting again is a no-op
     let mut gone = item("a#1", "", 6);
     gone.deleted = true;
