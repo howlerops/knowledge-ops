@@ -54,3 +54,12 @@ not describe as current:
   wrong (the check's fault); and on both large models finishing an interview took longer
   than the 300 second request limit because about 80 model calls ran one after another.
   Fixed by specs 0056 and 0057.
+- **`6/`: runs on the build with 0057, 10:26 onward** (gpt-5.4-mini three runs, 487 of 489,
+  two of them fully green, the first green runs on any build; gpt-6.2-astra three runs, 487
+  of 489, two fully green; glm-5.4 two runs, 321 of 332). A small-model run took about
+  seven and a half minutes and a large-model run about 22. What they showed: on glm-5.4,
+  eight calls at a time met the provider's rate limit (217 retries and 8 failed jobs in one
+  run), fixed by spec 0058; a correction the speaker attributed to themselves was not
+  treated as their own voice (fixed by the lead); "Rotterdam" and "Rotterdam depot" both
+  stored as depots on glm-5.4 (spec 0059); and a check wanted "Q3" where the answer said
+  "third quarter" (the check's fault).

@@ -1,0 +1,9 @@
+id = "0059"
+title = "Fourth eval pass: memory removal, duplicate declared entities, a third side, untranslated claims"
+spec = "docs/specs/0059-fourth-eval-pass.md"
+wave = "27"
+kind = "fix"
+depends_on = ["0058"]
+owns = ["crates/chat/**", "crates/interview/**", "crates/conflict/**"]
+crates = ["ko-chat", "ko-interview", "ko-conflict"]
+harness = "claude-code-standard"
