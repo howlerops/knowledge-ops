@@ -8,8 +8,9 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
-| openai | `gpt-6.2-astra` | 1 | 1 of 1 | 163 of 163 (100.0%) | 33 of 33 (100.0%) | 130 of 130 (100.0%) | 1262 s | 0 | 0 | 2026-12-03 |
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 2 of 3 | 487 of 489 (99.6%) | 99 of 99 (100.0%) | 388 of 390 (99.5%) | 443 s | 3 | 0 | 2026-12-03 |
+| openai | `gpt-6.2-astra` | 3 | 2 of 3 | 487 of 489 (99.6%) | 99 of 99 (100.0%) | 388 of 390 (99.5%) | 1303 s | 0 | 0 | 2026-12-03 |
+| zai | `glm-5.4` | 1 | 0 of 1 | 160 of 166 (96.4%) | 32 of 33 (97.0%) | 128 of 133 (96.2%) | 2162 s | 217 | 8 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
@@ -24,7 +25,21 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 ### openai `gpt-6.2-astra`
 
-No check failed in any run.
+| Scenario | Check | Failed in |
+|---|---|---|
+| long_interview | l1 cites the corrected Q3 claim | 1 of 3 runs |
+| long_interview | the correction is captured: Meridian renewal in Q3 | 1 of 3 runs |
+
+### zai `glm-5.4`
+
+| Scenario | Check | Failed in |
+|---|---|---|
+| crowded_tenant | step 4: interview | 1 of 1 runs |
+| long_interview | l1 does not cite the superseded Q2 claim | 1 of 1 runs |
+| long_interview | step 2: interview | 1 of 1 runs |
+| long_interview | the superseded Q2 renewal is not asserted as current | 1 of 1 runs |
+| many_entities_precision | step 2: interview | 1 of 1 runs |
+| northwind_contoso | a3 preference: noted, remembered, no capture, nothing queued | 1 of 1 runs |
 
 ## Hard scenarios: who failed what
 
@@ -33,21 +48,24 @@ No check failed in any run.
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### conflicting_sources_three_way
 
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### crowded_tenant
 
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | step 4: interview | 1 of 1 runs |
 
 ### long_interview
 
@@ -55,42 +73,51 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 3 runs |
 | openai `gpt-5.4-mini-2026-03-17` | the opinion about Pinecrest is a perception | 1 of 3 runs |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | l1 cites the corrected Q3 claim | 1 of 3 runs |
+| openai `gpt-6.2-astra` | the correction is captured: Meridian renewal in Q3 | 1 of 3 runs |
+| zai `glm-5.4` | l1 does not cite the superseded Q2 claim | 1 of 1 runs |
+| zai `glm-5.4` | step 2: interview | 1 of 1 runs |
+| zai `glm-5.4` | the superseded Q2 renewal is not asserted as current | 1 of 1 runs |
 
 ### many_entities_precision
 
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | step 2: interview | 1 of 1 runs |
 
 ### multilingual_mixed
 
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### opinion_vs_resolved_fact
 
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### preference_adherence
 
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### refusal_and_honesty
 
 | Model | Check | Failed in |
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 1 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ## Not evaluated
 

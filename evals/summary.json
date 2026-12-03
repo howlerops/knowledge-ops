@@ -13,11 +13,21 @@
     {
       "label": "openai",
       "model": "gpt-6.2-astra",
+      "runs": 3,
+      "fully_green_runs": 2,
+      "checks_passed": 487,
+      "checks_total": 489,
+      "mean_seconds": 1303.2,
+      "last_run": "2026-12-03"
+    },
+    {
+      "label": "zai",
+      "model": "glm-5.4",
       "runs": 1,
-      "fully_green_runs": 1,
-      "checks_passed": 163,
-      "checks_total": 163,
-      "mean_seconds": 1261.6,
+      "fully_green_runs": 0,
+      "checks_passed": 160,
+      "checks_total": 166,
+      "mean_seconds": 2162.5,
       "last_run": "2026-12-03"
     }
   ]

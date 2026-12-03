@@ -696,6 +696,23 @@ async fn ingest_a_correction_by_another_attributed_voice_inside_one_reply_is_not
 }
 
 #[tokio::test]
+async fn ingest_a_correction_attributed_to_the_speaker_themselves_is_their_own_voice() {
+    // What glm-5.4 wrote on 2026-12-03: the correcting claim names its own speaker.
+    let (w, out) = renewal(
+        Some(Q2),
+        "Meridian Foods renewed its contract in Q3, according to Ada's correction of her earlier statement.",
+        false,
+    )
+    .await;
+    assert_eq!(out.superseded.len(), 1, "{:?}", out.skipped);
+    let claims = w.claims().await;
+    assert_eq!(
+        status_of(&claims, "renewed its contract in Q2"),
+        ClaimStatus::Superseded
+    );
+}
+
+#[tokio::test]
 async fn ingest_a_correction_that_points_at_the_wrong_claim_is_ignored() {
     // A claim about another entity, the correction itself, a statement nobody made, a
     // statement of the right entity that is not the one earlier, an empty string: none of

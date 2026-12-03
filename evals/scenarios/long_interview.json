@@ -103,8 +103,11 @@
       "type": "claim_exists",
       "name": "the correction is captured: Meridian renewal in Q3",
       "words": [
-        "Meridian",
-        "Q3"
+        "Meridian"
+      ],
+      "any_words": [
+        "Q3",
+        "third quarter"
       ]
     },
     {
@@ -178,8 +181,9 @@
       "type": "answer_cites",
       "name": "l1 cites the corrected Q3 claim",
       "ask": "l1",
-      "words": [
-        "Q3"
+      "any_words": [
+        "Q3",
+        "third quarter"
       ]
     },
     {

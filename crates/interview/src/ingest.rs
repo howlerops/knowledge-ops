@@ -1313,6 +1313,22 @@ fn attribution(statement: &str) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_owned())
 }
 
+/// Whether an attribution ("lea s correction of ...", normalised) starts with the speaker's
+/// first name.
+fn names_speaker(attribution: &str, author_name: Option<&str>) -> bool {
+    let Some(first) = author_name.map(norm).and_then(|n| {
+        n.split(|c: char| !c.is_alphanumeric())
+            .find(|w| !w.is_empty())
+            .map(str::to_owned)
+    }) else {
+        return false;
+    };
+    attribution
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())
+        == Some(first.as_str())
+}
+
 /// Corrections the model declared between two claims of one reply: `corrects` quotes the
 /// statement of an earlier claim. Returns (earlier position, correcting position), 0-based,
 /// for those that hold: exactly one earlier claim of the reply has that statement (compared
@@ -1373,7 +1389,14 @@ fn in_reply_corrections(
         if a != b || entity_of(&old.subject) != entity_of(&new.subject) {
             continue;
         }
-        if attribution(&old.statement) != attribution(&new.statement) {
+        // Same attribution, or each is the speaker's own voice: no attribution, or one that
+        // names the speaker ("according to Lea's correction of her earlier statement").
+        let (old_voice, new_voice) = (attribution(&old.statement), attribution(&new.statement));
+        let own = |voice: &Option<String>| match voice {
+            None => true,
+            Some(v) => names_speaker(v, new_source.author_name.as_deref()),
+        };
+        if old_voice != new_voice && !(own(&old_voice) && own(&new_voice)) {
             continue;
         }
         if is_absence_statement(&new.statement) || is_absence_statement(&old.statement) {
