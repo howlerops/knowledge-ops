@@ -83,6 +83,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0055 | What the first runs after 0054 showed: lost second sides, unanswered named subjects | 23 | fix | claude-code-standard | landed | 5b79815 |
 | 0056 | What the runs after 0055 showed: needless clarifying, own-knowledge definitions, slow interviews | 24 | fix | claude-code-standard | landed | f5f24c5 |
 | 0057 | Interview completion that fits a request (concurrent conflict checks and pack summaries); corrections that hold | 25 | fix | claude-code-standard | landed | 3078dae |
+| 0058 | Model calls that respect a provider's rate limit (adaptive concurrency, Retry-After) | 26 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
