@@ -95,7 +95,12 @@ async fn commit(
 /// Main, a side branch merged back, a branch made from an old commit that keeps writing the
 /// text after the boundary, and a fast-forward. Node ids are fixed by `seed` so two stores get
 /// identical histories (commit ids are content hashes).
-async fn build(store: &dyn Store, ctx: &TenantCtx, ids: &[NodeId; 5], eids: &[EdgeId; 2]) -> History {
+async fn build(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    ids: &[NodeId; 5],
+    eids: &[EdgeId; 2],
+) -> History {
     let mut commits = Vec::new();
     commits.push(store.create_graph(ctx, meta(0)).await.unwrap());
     let mk = |i: usize, ty: &str, props: &[(&str, Value)]| {

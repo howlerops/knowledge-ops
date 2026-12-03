@@ -48,6 +48,7 @@ RUN apt-get update \
 
 COPY --from=build /out/ko-server /usr/local/bin/ko-server
 COPY --chmod=0555 deploy/docker/entrypoint.sh /usr/local/bin/ko-entrypoint
+COPY --chmod=0555 deploy/docker/healthcheck.sh /usr/local/bin/ko-healthcheck
 # The UI is optional: entrypoint.sh sets KO_UI_DIR only when index.html is present.
 COPY ${UI_DIR}/ /opt/ko/ui/
 
@@ -62,7 +63,7 @@ EXPOSE 8080
 
 # /healthz is answered without authentication (crates/api/src/routes.rs).
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+  CMD ["/usr/local/bin/ko-healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/ko-entrypoint"]
 CMD ["/usr/local/bin/ko-server"]

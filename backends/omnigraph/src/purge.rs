@@ -348,7 +348,9 @@ pub(crate) async fn sync_dir(dir: PathBuf) -> Result<(), StoreError> {
 /// The pointer is written beside itself and renamed over, so it is the old one or the new one.
 pub(crate) async fn switch_to(tenant_dir: &Path, name: &str) -> Result<(), StoreError> {
     let tmp = tenant_dir.join(format!("{POINTER}.tmp"));
-    tokio::fs::write(&tmp, format!("{name}\n")).await.map_err(be)?;
+    tokio::fs::write(&tmp, format!("{name}\n"))
+        .await
+        .map_err(be)?;
     sync_tree(tmp.clone()).await?;
     tokio::fs::rename(&tmp, tenant_dir.join(POINTER))
         .await

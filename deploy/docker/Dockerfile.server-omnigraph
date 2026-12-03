@@ -66,6 +66,7 @@ RUN apt-get update \
 
 COPY --from=build /out/ko-server-omnigraph /usr/local/bin/ko-server-omnigraph
 COPY --chmod=0555 deploy/docker/entrypoint.sh /usr/local/bin/ko-entrypoint
+COPY --chmod=0555 deploy/docker/healthcheck.sh /usr/local/bin/ko-healthcheck
 COPY ${UI_DIR}/ /opt/ko/ui/
 
 # Reads: KO_DATA_DIR (required; the image sets /data), KO_BIND, KO_DEV_TENANT, KO_DEV_ADMIN_EMAIL,
@@ -81,7 +82,7 @@ USER 10001:10001
 EXPOSE 8080
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+  CMD ["/usr/local/bin/ko-healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/ko-entrypoint"]
 CMD ["/usr/local/bin/ko-server-omnigraph"]

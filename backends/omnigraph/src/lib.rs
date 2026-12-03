@@ -19,8 +19,8 @@ use ko_kernel::{
     BranchName, CommitId, CommitMeta, Edge, EdgeId, Node, NodeId, TenantCtx, TenantId, TypeName,
 };
 use ko_store::{
-    BranchInfo, Change, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution, Ref,
-    Purge, Purged, SearchHit, Store, StoreError,
+    BranchInfo, Change, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution,
+    Purge, Purged, Ref, SearchHit, Store, StoreError,
 };
 use serde_json::{Value, json};
 
@@ -298,7 +298,9 @@ impl OmnigraphStore {
             // The new graph must open before anything points at it.
             let fresh = Graph::open(&new_uri, Arc::clone(&g.g.write)).await?;
             if !fresh.is_created().await? {
-                return Err(StoreError::Backend("rebuilt graph is incomplete".to_owned()));
+                return Err(StoreError::Backend(
+                    "rebuilt graph is incomplete".to_owned(),
+                ));
             }
             Ok::<_, StoreError>(Arc::new(fresh))
         }
@@ -314,7 +316,9 @@ impl OmnigraphStore {
         // No reader holds the old directory while it is switched away and deleted.
         let _gate = Arc::clone(&g.g.gate).write_owned().await;
         let fail = |e: StoreError| (e, true);
-        purge::switch_to(&tenant_dir, &new_name).await.map_err(fail)?;
+        purge::switch_to(&tenant_dir, &new_name)
+            .await
+            .map_err(fail)?;
         g.g.mark_stale();
         self.failpoint(PurgeStep::Switched).map_err(fail)?;
         purge::sweep(&tenant_dir, &new_name).await.map_err(fail)?;
