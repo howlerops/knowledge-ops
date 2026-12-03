@@ -4,7 +4,9 @@
 //! API that rewrites a past version, and its only way of dropping old versions (`cleanup_as`)
 //! also drops the graph commits our history is mapped to. So a purge is a **rebuild**: every
 //! commit of ours is replayed, with the erased text replaced, into a fresh graph beside the
-//! old one; the new graph then replaces the old directory and the old directory is deleted.
+//! old one; a one-line pointer file is then atomically switched to the new directory and the
+//! old directory is deleted. (The engine records absolute paths inside a graph, so a graph
+//! directory cannot be renamed; the pointer is what makes the swap one atomic step.)
 //! This module holds the pure rewrite rule, the replay, and the directory swap with its crash
 //! recovery. The store (`lib.rs`) drives them under the tenant's writer lock.
 
@@ -23,36 +25,18 @@ use crate::graph::{Graph, Rec, be, edge_key, node_key, og_branch, our_branch};
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PurgeStep {
-    /// The rebuilt graph is complete; nothing is marked yet.
+    /// The rebuilt graph is complete and flushed; the pointer still names the old graph.
     Built,
-    /// The swap marker is durable; the old graph is still in place.
-    Marked,
-    /// The old graph was moved aside; no graph is in place.
-    OldMoved,
-    /// The new graph is in place; the old one still exists beside it.
-    NewInstalled,
-    /// The old graph is deleted; the marker is still there.
+    /// The pointer names the new graph; the old directory still exists.
+    Switched,
+    /// The old directory is deleted.
     OldRemoved,
 }
 
-/// The paths of one tenant's graph and of a purge's working copies.
-pub(crate) struct Paths {
-    pub live: PathBuf,
-    pub new: PathBuf,
-    pub old: PathBuf,
-    pub marker: PathBuf,
-}
-
-impl Paths {
-    pub(crate) fn of(tenant_dir: &Path) -> Self {
-        Self {
-            live: tenant_dir.join("graph.omni"),
-            new: tenant_dir.join("graph.omni.new"),
-            old: tenant_dir.join("graph.omni.old"),
-            marker: tenant_dir.join("graph.omni.purge"),
-        }
-    }
-}
+/// The file in a tenant directory that names the live graph directory.
+pub(crate) const POINTER: &str = "graph.current";
+/// The directory name used when there is no pointer (every graph before the first purge).
+pub(crate) const BASE: &str = "graph.omni";
 
 /// What a purge does to one version of a node (the rule of `MemoryStore`).
 pub(crate) fn rewrite(purge: &Purge, node: &Node) -> Node {
@@ -299,20 +283,34 @@ pub(crate) async fn rebuild(
 
 // ---- the directory swap ---------------------------------------------------------------------
 
-async fn exists(p: &Path) -> bool {
-    tokio::fs::try_exists(p).await.unwrap_or(false)
-}
-
-pub(crate) async fn remove_dir(p: &Path) -> Result<(), StoreError> {
-    match tokio::fs::remove_dir_all(p).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+/// The live graph directory name of a tenant: what the pointer says, else [`BASE`].
+pub(crate) async fn current_name(tenant_dir: &Path) -> Result<String, StoreError> {
+    match tokio::fs::read_to_string(tenant_dir.join(POINTER)).await {
+        Ok(s) => {
+            let name = s.trim();
+            let ok = name.starts_with(BASE) && !name.contains(['/', '\\']) && !name.contains("..");
+            if ok {
+                Ok(name.to_owned())
+            } else {
+                Err(StoreError::Backend(format!("bad graph pointer {name:?}")))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BASE.to_owned()),
         Err(e) => Err(be(e)),
     }
 }
 
-async fn remove_file(p: &Path) -> Result<(), StoreError> {
-    match tokio::fs::remove_file(p).await {
+/// The directory name that follows `current` (`graph.omni` then `graph.omni.g1`, `.g2`, ...).
+pub(crate) fn next_name(current: &str) -> String {
+    let n = current
+        .strip_prefix("graph.omni.g")
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    format!("{BASE}.g{}", n + 1)
+}
+
+pub(crate) async fn remove_dir(p: &Path) -> Result<(), StoreError> {
+    match tokio::fs::remove_dir_all(p).await {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(be(e)),
@@ -346,44 +344,40 @@ pub(crate) async fn sync_dir(dir: PathBuf) -> Result<(), StoreError> {
         .map_err(be)
 }
 
-/// Writes the swap marker durably: from here on a recovery rolls the swap forward.
-pub(crate) async fn write_marker(paths: &Paths, tenant_dir: &Path) -> Result<(), StoreError> {
-    tokio::fs::write(&paths.marker, b"swap\n")
+/// The commit point of a purge: from the rename of the pointer on, `name` is the live graph.
+/// The pointer is written beside itself and renamed over, so it is the old one or the new one.
+pub(crate) async fn switch_to(tenant_dir: &Path, name: &str) -> Result<(), StoreError> {
+    let tmp = tenant_dir.join(format!("{POINTER}.tmp"));
+    tokio::fs::write(&tmp, format!("{name}\n")).await.map_err(be)?;
+    sync_tree(tmp.clone()).await?;
+    tokio::fs::rename(&tmp, tenant_dir.join(POINTER))
         .await
         .map_err(be)?;
-    sync_tree(paths.marker.clone()).await?;
     sync_dir(tenant_dir.to_path_buf()).await
 }
 
-/// Brings a tenant directory to a consistent state after a purge that stopped anywhere.
-///
-/// With a marker the new graph was complete, so the swap is rolled forward to its end (the old
-/// graph, which holds the erased text, is deleted). Without one the purge never reached the
-/// swap: the half-built copy is deleted and the live graph is untouched. Either way a graph is
-/// in place afterwards if one ever was.
-pub(crate) async fn recover(tenant_dir: &Path) -> Result<(), StoreError> {
-    let p = Paths::of(tenant_dir);
-    if exists(&p.marker).await {
-        if exists(&p.new).await {
-            if exists(&p.live).await {
-                remove_dir(&p.old).await?;
-                tokio::fs::rename(&p.live, &p.old).await.map_err(be)?;
-            }
-            tokio::fs::rename(&p.new, &p.live).await.map_err(be)?;
-            sync_dir(tenant_dir.to_path_buf()).await?;
-        }
-        if !exists(&p.live).await {
-            return Err(StoreError::Backend(
-                "purge recovery found no graph to keep".to_owned(),
-            ));
-        }
-        remove_dir(&p.old).await?;
-        remove_file(&p.marker).await?;
-    } else {
-        remove_dir(&p.new).await?;
-        if exists(&p.live).await {
-            remove_dir(&p.old).await?;
+/// Deletes every graph directory of the tenant except `keep` (and a stray pointer temp file).
+pub(crate) async fn sweep(tenant_dir: &Path, keep: &str) -> Result<(), StoreError> {
+    let mut rd = match tokio::fs::read_dir(tenant_dir).await {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(be(e)),
+    };
+    while let Some(entry) = rd.next_entry().await.map_err(be)? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == format!("{POINTER}.tmp") {
+            tokio::fs::remove_file(entry.path()).await.map_err(be)?;
+        } else if name.starts_with(BASE) && name != keep {
+            remove_dir(&entry.path()).await?;
         }
     }
-    Ok(())
+    sync_dir(tenant_dir.to_path_buf()).await
+}
+
+/// Brings a tenant directory to a consistent state after a purge that stopped anywhere. The
+/// pointer decides: its target is the graph, everything else (a half-built copy, or the old
+/// graph that still holds the erased text) is deleted.
+pub(crate) async fn recover(tenant_dir: &Path) -> Result<(), StoreError> {
+    let keep = current_name(tenant_dir).await?;
+    sweep(tenant_dir, &keep).await
 }

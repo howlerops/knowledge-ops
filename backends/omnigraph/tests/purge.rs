@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use ko_kernel::{
-    Actor, BranchName, Cause, CommitId, CommitMeta, Edge, LabelSet, Node, NodeId, Region,
+    Actor, BranchName, Cause, CommitId, CommitMeta, Edge, EdgeId, LabelSet, Node, NodeId, Region,
     TenantCtx, TenantId, TypeName,
 };
 use ko_store::{
@@ -75,6 +75,8 @@ struct History {
     /// The commit that holds the erased forms; the purge boundary.
     before: CommitId,
     purge: Purge,
+    ids: [NodeId; 5],
+    eids: [EdgeId; 2],
 }
 
 async fn commit(
@@ -93,7 +95,7 @@ async fn commit(
 /// Main, a side branch merged back, a branch made from an old commit that keeps writing the
 /// text after the boundary, and a fast-forward. Node ids are fixed by `seed` so two stores get
 /// identical histories (commit ids are content hashes).
-async fn build(store: &dyn Store, ctx: &TenantCtx, ids: &[NodeId; 5]) -> History {
+async fn build(store: &dyn Store, ctx: &TenantCtx, ids: &[NodeId; 5], eids: &[EdgeId; 2]) -> History {
     let mut commits = Vec::new();
     commits.push(store.create_graph(ctx, meta(0)).await.unwrap());
     let mk = |i: usize, ty: &str, props: &[(&str, Value)]| {
@@ -112,8 +114,10 @@ async fn build(store: &dyn Store, ctx: &TenantCtx, ids: &[NodeId; 5]) -> History
     let b = mk(1, "Doc", &[("t", json!(format!("{SECRET} elsewhere")))]);
     let c = mk(2, "Doc", &[("t", json!("plain"))]);
     let d = mk(3, "Entity", &[("name", json!(format!("{SECRET} Jones")))]);
-    let e = Edge::new("about", a.id, c.id);
-    let e2 = Edge::new("knows", c.id, d.id);
+    let mut e = Edge::new("about", a.id, c.id);
+    e.id = eids[0];
+    let mut e2 = Edge::new("knows", c.id, d.id);
+    e2.id = eids[1];
     commits.push(
         commit(store, ctx, "main", 1, |s| {
             s.put_node(a.clone())
@@ -223,7 +227,13 @@ async fn build(store: &dyn Store, ctx: &TenantCtx, ids: &[NodeId; 5]) -> History
         commits,
         before: before.id,
         purge,
+        ids: *ids,
+        eids: *eids,
     }
+}
+
+fn eids() -> [EdgeId; 2] {
+    [EdgeId::new(), EdgeId::new()]
 }
 
 fn ids() -> [NodeId; 5] {
@@ -323,7 +333,7 @@ async fn purge_removes_the_text_from_every_file() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await;
     let ctx = ctx_of(TenantId::new());
-    let h = build(&store, &ctx, &ids()).await;
+    let h = build(&store, &ctx, &ids(), &eids()).await;
 
     // Another tenant with the same text, made first, to be left alone.
     let other = ctx_of(TenantId::new());
@@ -350,9 +360,11 @@ async fn purge_removes_the_text_from_every_file() {
     // The acceptance test: no byte of the erased text anywhere under the tenant's directory.
     let left = scan(&mine, SECRET);
     assert!(left.is_empty(), "text left in {left:?}");
-    for leftover in ["graph.omni.new", "graph.omni.old", "graph.omni.purge"] {
-        assert!(!mine.join(leftover).exists(), "{leftover} left behind");
-    }
+    assert_eq!(
+        graph_entries(&mine),
+        ["graph.current", "graph.omni.g1"],
+        "only the new graph and the pointer remain"
+    );
     // Other tenants are byte-for-byte untouched.
     assert_eq!(tree(&other_dir), other_before);
 
@@ -396,11 +408,11 @@ async fn purge_removes_the_text_from_every_file() {
 async fn purge_matches_the_memory_store() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx_of(TenantId::new());
-    let ids = ids();
+    let (ids, eids) = (ids(), eids());
     let mem = MemoryStore::new();
     let og = open(dir.path()).await;
-    let hm = build(&mem, &ctx, &ids).await;
-    let ho = build(&og, &ctx, &ids).await;
+    let hm = build(&mem, &ctx, &ids, &eids).await;
+    let ho = build(&og, &ctx, &ids, &eids).await;
     let a: Vec<_> = hm.commits.iter().map(|c| &c.id).collect();
     let b: Vec<_> = ho.commits.iter().map(|c| &c.id).collect();
     assert_eq!(a, b, "same history, same commit ids");
@@ -446,7 +458,7 @@ async fn restart_keeps_everything_after_a_purge() {
     let ctx = ctx_of(TenantId::new());
     let h = {
         let store = open(dir.path()).await;
-        let h = build(&store, &ctx, &ids()).await;
+        let h = build(&store, &ctx, &ids(), &eids()).await;
         store.purge_history(&ctx, &h.purge).await.unwrap();
         h
     };
@@ -472,51 +484,33 @@ async fn restart_keeps_everything_after_a_purge() {
     assert!(scan(&tenant_dir(dir.path(), &ctx), SECRET).is_empty());
 }
 
-/// The same node ids and ops as `h` on a fresh `MemoryStore`, purged.
+/// The same ids and ops as `h` on a fresh `MemoryStore`, purged.
 async fn rebuild_memory(mem: &MemoryStore, h: &History) -> History {
-    // Node ids are in the purge: recover them by position (a, b, c, d in key order is not
-    // stable), so rebuild from the purge's own ids.
-    let mut ids: Vec<NodeId> = h.purge.nodes.keys().copied().collect();
-    ids.extend(h.purge.versions.iter().map(|v| v.node));
-    let c = h.purge.versions[0].node;
-    let a = h
-        .purge
-        .nodes
-        .iter()
-        .find_map(|(k, v)| matches!(v, Replacement::Props(p) if p.contains_key("statement")).then_some(*k))
-        .unwrap();
-    let b = h
-        .purge
-        .nodes
-        .iter()
-        .find_map(|(k, v)| matches!(v, Replacement::Props(p) if p.contains_key("t")).then_some(*k))
-        .unwrap();
-    let d = h
-        .purge
-        .nodes
-        .iter()
-        .find_map(|(k, v)| matches!(v, Replacement::Remove).then_some(*k))
-        .unwrap();
-    let hm = build(mem, &h.ctx, &[a, b, c, d, NodeId::new()]).await;
+    let hm = build(mem, &h.ctx, &h.ids, &h.eids).await;
     mem.purge_history(&hm.ctx, &hm.purge).await.unwrap();
     hm
+}
+
+/// The graph directories (and pointer files) of a tenant, by name.
+fn graph_entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("graph."))
+        .collect();
+    v.sort();
+    v
 }
 
 /// What each step leaves on disk when the purge stops right after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_purge_stopped_at_any_step_leaves_a_graph() {
     use PurgeStep::*;
-    for (step, rolled_forward) in [
-        (Built, false),
-        (Marked, true),
-        (OldMoved, true),
-        (NewInstalled, true),
-        (OldRemoved, true),
-    ] {
+    for (step, rolled_forward) in [(Built, false), (Switched, true), (OldRemoved, true)] {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_of(TenantId::new());
         let store = open(dir.path()).await;
-        let h = build(&store, &ctx, &ids()).await;
+        let h = build(&store, &ctx, &ids(), &eids()).await;
         let mine = tenant_dir(dir.path(), &ctx);
         let before = fingerprint(&store, &h).await;
 
@@ -527,17 +521,12 @@ async fn a_purge_stopped_at_any_step_leaves_a_graph() {
         );
         // The disk is as a crash would leave it.
         match step {
-            Built => {
-                assert!(mine.join("graph.omni").exists());
-                assert!(mine.join("graph.omni.new").exists());
-                assert!(!mine.join("graph.omni.purge").exists());
-            }
-            Marked => assert!(mine.join("graph.omni.purge").exists()),
-            OldMoved => assert!(!mine.join("graph.omni").exists(), "{step:?}"),
-            NewInstalled | OldRemoved => {
-                assert!(mine.join("graph.omni").exists());
-                assert!(mine.join("graph.omni.purge").exists());
-            }
+            Built => assert_eq!(graph_entries(&mine), ["graph.omni", "graph.omni.g1"]),
+            Switched => assert_eq!(
+                graph_entries(&mine),
+                ["graph.current", "graph.omni", "graph.omni.g1"]
+            ),
+            OldRemoved => assert_eq!(graph_entries(&mine), ["graph.current", "graph.omni.g1"]),
         }
 
         // The same process keeps working: the next access recovers.
@@ -547,23 +536,26 @@ async fn a_purge_stopped_at_any_step_leaves_a_graph() {
             restarted.graph_exists(&ctx).await.unwrap(),
             "{step:?}: neither graph survived"
         );
-        for leftover in ["graph.omni.new", "graph.omni.old", "graph.omni.purge"] {
-            assert!(!mine.join(leftover).exists(), "{step:?}: {leftover}");
-        }
+        assert_eq!(
+            graph_entries(&mine).len(),
+            if rolled_forward { 2 } else { 1 },
+            "{step:?}: {:?}",
+            graph_entries(&mine)
+        );
         let found = scan(&mine, SECRET);
         if rolled_forward {
             assert!(found.is_empty(), "{step:?}: text left in {found:?}");
-            assert_eq!(
-                restarted.redacted_commits(&ctx).await.unwrap().len(),
-                6,
-                "{step:?}"
-            );
             // Commit ids, parents, metadata and order survive; the erased forms read.
             let mem = MemoryStore::new();
             let hm = rebuild_memory(&mem, &h).await;
             assert_eq!(
                 fingerprint(&restarted, &h).await,
                 fingerprint(&mem, &hm).await,
+                "{step:?}"
+            );
+            assert_eq!(
+                restarted.redacted_commits(&ctx).await.unwrap(),
+                mem.redacted_commits(&ctx).await.unwrap(),
                 "{step:?}"
             );
         } else {
@@ -593,8 +585,8 @@ async fn the_same_store_recovers_after_a_failed_swap() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx_of(TenantId::new());
     let store = open(dir.path()).await;
-    let h = build(&store, &ctx, &ids()).await;
-    store.fail_purge_after(Some(PurgeStep::OldMoved));
+    let h = build(&store, &ctx, &ids(), &eids()).await;
+    store.fail_purge_after(Some(PurgeStep::Switched));
     assert!(store.purge_history(&ctx, &h.purge).await.is_err());
     assert!(store.graph_exists(&ctx).await.unwrap());
     let c1 = Ref::Commit(h.commits[1].id.clone());
@@ -616,7 +608,7 @@ async fn reads_and_writes_during_a_purge_succeed() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx_of(TenantId::new());
     let store = Arc::new(open(dir.path()).await);
-    let h = build(store.as_ref(), &ctx, &ids()).await;
+    let h = build(store.as_ref(), &ctx, &ids(), &eids()).await;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut tasks = Vec::new();
     for i in 0..3 {

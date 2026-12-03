@@ -13,7 +13,10 @@ use ko_models::{ChatResponse, Embedder, MockChat, ModelError, ModelSet, Purpose,
 use ko_ontology::{Ontology, PropDef, PropKind, TypeDef};
 use ko_policy::PolicySet;
 use ko_skills::{Action, ActionRegistry};
-use ko_store::{MemoryStore, Ref, Store};
+use ko_store::{
+    BranchInfo, ChangeSet, Commit, Diff, MemoryStore, MergeOutcome, MergeResolution, Ref,
+    SearchHit, Store, StoreError,
+};
 use ko_vault::Vault;
 use ko_worker::{
     ChatRetry, ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime,
@@ -335,13 +338,18 @@ pub fn admin_person(name: &str) -> Person {
 impl Env {
     /// A runtime over this env's shared store, registry, meter and queue.
     pub fn runtime(&self, setup: Setup) -> Runtime {
+        self.runtime_over(self.store.clone(), setup)
+    }
+
+    /// Like [`Env::runtime`] over another store (one that cannot purge, say).
+    pub fn runtime_over(&self, store: Arc<dyn Store>, setup: Setup) -> Runtime {
         let regulated: BTreeSet<String> = setup
             .regulated_actions
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
         Runtime::new(RuntimeParts {
-            store: self.store.clone(),
+            store,
             registry: self.registry.clone(),
             meter: self.meter.clone(),
             models: Arc::new(FixedModels(self.models.clone())),
@@ -568,4 +576,123 @@ pub fn acme_claim(predicate: &str, object: &str, statement: &str, source: i64) -
 
 pub fn extraction(claims: Vec<Value>) -> Value {
     json!({ "entities": [acme_entity()], "claims": claims, "questions": [] })
+}
+
+/// A store that cannot purge (the trait defaults), over a `MemoryStore`.
+pub struct NoPurge(pub MemoryStore);
+
+#[async_trait::async_trait]
+impl Store for NoPurge {
+    async fn create_graph(&self, c: &TenantCtx, m: CommitMeta) -> Result<Commit, StoreError> {
+        self.0.create_graph(c, m).await
+    }
+    async fn graph_exists(&self, c: &TenantCtx) -> Result<bool, StoreError> {
+        self.0.graph_exists(c).await
+    }
+    async fn branches(&self, c: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
+        self.0.branches(c).await
+    }
+    async fn create_branch(
+        &self,
+        c: &TenantCtx,
+        n: &BranchName,
+        f: &Ref,
+    ) -> Result<BranchInfo, StoreError> {
+        self.0.create_branch(c, n, f).await
+    }
+    async fn delete_branch(&self, c: &TenantCtx, n: &BranchName) -> Result<(), StoreError> {
+        self.0.delete_branch(c, n).await
+    }
+    async fn resolve(&self, c: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
+        self.0.resolve(c, at).await
+    }
+    async fn commit(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        h: Option<&CommitId>,
+        ch: ChangeSet,
+        m: CommitMeta,
+    ) -> Result<Commit, StoreError> {
+        self.0.commit(c, b, h, ch, m).await
+    }
+    async fn merge(
+        &self,
+        c: &TenantCtx,
+        s: &BranchName,
+        t: &BranchName,
+        r: &[MergeResolution],
+        m: CommitMeta,
+    ) -> Result<MergeOutcome, StoreError> {
+        self.0.merge(c, s, t, r, m).await
+    }
+    async fn get_commit(&self, c: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {
+        self.0.get_commit(c, id).await
+    }
+    async fn log(&self, c: &TenantCtx, at: &Ref, l: usize) -> Result<Vec<Commit>, StoreError> {
+        self.0.log(c, at, l).await
+    }
+    async fn commit_at(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        at: DateTime<Utc>,
+    ) -> Result<Option<CommitId>, StoreError> {
+        self.0.commit_at(c, b, at).await
+    }
+    async fn diff(&self, c: &TenantCtx, f: &Ref, t: &Ref) -> Result<Diff, StoreError> {
+        self.0.diff(c, f, t).await
+    }
+    async fn get_node(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+    ) -> Result<Option<Node>, StoreError> {
+        self.0.get_node(c, at, id).await
+    }
+    async fn get_edge(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: EdgeId,
+    ) -> Result<Option<Edge>, StoreError> {
+        self.0.get_edge(c, at, id).await
+    }
+    async fn nodes_by_type(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.0.nodes_by_type(c, at, ty).await
+    }
+    async fn edges_from(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.0.edges_from(c, at, n, ty).await
+    }
+    async fn edges_to(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.0.edges_to(c, at, n, ty).await
+    }
+    async fn search_text(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        q: &str,
+        t: Option<&[TypeName]>,
+        l: usize,
+    ) -> Result<Vec<SearchHit>, StoreError> {
+        self.0.search_text(c, at, q, t, l).await
+    }
 }
