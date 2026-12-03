@@ -1,0 +1,6 @@
+id = "0063"
+commit = "3d6e6a1"
+landed_at = "2026-12-03T17:51:44Z"
+agent = "worker63"
+tests_passed = 928
+notes = "Sweep made no model call in six real runs (every side already in the conflict); scripted tests only. Lead wired it into interview ingest and settle scoring. Unchecked state is in memory only."

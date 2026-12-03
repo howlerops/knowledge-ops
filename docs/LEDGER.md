@@ -85,6 +85,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0057 | Interview completion that fits a request (concurrent conflict checks and pack summaries); corrections that hold | 25 | fix | claude-code-standard | landed | 3078dae |
 | 0058 | Model calls that respect a provider's rate limit (adaptive concurrency, Retry-After) | 26 | fix | claude-code-standard | landed | 4f61f84 |
 | 0059 | Fourth eval pass: memory removal, duplicate declared entities, a third side, untranslated claims | 27 | fix | claude-code-standard | landed | 1a93d58 |
+| 0060 | Extraction that loses nothing | 28 | fix | claude-code-standard | landed | 3d6e6a1 |
+| 0061 | A follow-up question keeps the subjects it refers to | 28 | fix | claude-code-standard | landed | 3d6e6a1 |
+| 0062 | Interview replies and completion do their model work on the queue | 28 | fix | claude-code-standard | landed | 3d6e6a1 |
+| 0063 | No side of a disagreement is left out | 28 | fix | claude-code-standard | landed | 3d6e6a1 |
 
 <!-- adlc:end -->
 
@@ -228,3 +232,12 @@ Append-only. Newest last.
   `postgres` user with `initdb -A trust` on a spare port), and all 28 tests (registry,
   meter, queue, sessions) pass with `KO_TEST_DATABASE_URL` set. The whole server on
   `KO_DATABASE_URL` has not been run yet. Specs 0060 to 0063 dispatched in parallel.
+
+- 2026-12-03 — 0060 to 0063 landed together (928 Rust tests, mock UI 93, real UI 23).
+  What the evidence showed: the "502" was our ontology parser rejecting `{"date": "RFC
+  3339"}`; the "missing customers" were created by ingest and most likely hidden by the
+  eval check's type-name filter (check changed; not confirmed, OpenAI has no credit);
+  glm-5.4's slow extraction is reasoning tokens using the whole output limit
+  (`KO_MODEL_THINKING=off` added by the lead, 7 s against 15 s on a captured request).
+  Interview replies and completion are now queued work with a pollable state (ADR 0013).
+  The conflict sweep and the follow-up guard were never triggered on a real model.

@@ -1,0 +1,6 @@
+id = "0060"
+commit = "3d6e6a1"
+landed_at = "2026-12-03T17:51:42Z"
+agent = "worker60"
+tests_passed = 928
+notes = "Only the cut extraction reply reproduced on glm-5.4 (cause: reasoning tokens use the output limit; lead added KO_MODEL_THINKING). Other faults came from small-model logs and are covered by scripted tests only."
