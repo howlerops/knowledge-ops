@@ -25,4 +25,4 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
   failed attempt, dead-letter after `MAX_ATTEMPTS` (3). `JsonJobQueue` mirrors
   `ko_worker::JobQueue` with `serde_json::Value` jobs and explicit tenant; the adapter lives
   in `ko-worker`.
-- `PgSessions` is not implemented (`ko-auth`'s `SessionStore` was not stable when written).
+- `PgSessions` implements `ko_auth::SessionStore` (migration 0004): only the SHA-256 of the id is stored; time comes from an injected `ko_auth::Clock`.

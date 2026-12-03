@@ -161,7 +161,10 @@ fn graph(e: &GraphError) -> ApiError {
             "this change must be made on a branch and merged",
         ),
         GraphError::UnknownSource(_) | GraphError::UnknownScope(_) => ApiError::not_found(),
-        GraphError::UnknownRole(_) | GraphError::NotSystem => internal(e),
+        GraphError::UnknownRole(_)
+        | GraphError::NotSystem
+        | GraphError::Vault(_)
+        | GraphError::VaultMissing => internal(e),
     }
 }
 

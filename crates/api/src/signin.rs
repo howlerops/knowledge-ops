@@ -1,0 +1,654 @@
+//! Sign-in (spec 0040): OpenID Connect login, cookie sessions and their CSRF defence.
+//!
+//! - `GET /auth/login` starts the flow. `state`, `nonce`, the PKCE verifier and `return_to`
+//!   stay on the server; the browser carries only a short-lived `ko_login` cookie holding an
+//!   opaque id and its HMAC, so a callback can only complete in the browser that started it.
+//! - `GET /auth/callback` validates the ID token, resolves the person (see `ko_auth`),
+//!   opens a session and sets `ko_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`). A
+//!   refused sign-in redirects to `/?signin_error=<code>`.
+//! - A request authenticates by bearer token or by that cookie. A cookie request that changes
+//!   state must carry `X-Requested-With: ko` and a same-origin `Origin`.
+//! - Nothing secret is logged: not the code, tokens, session ids or the client secret.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use axum::Json;
+use axum::extract::{ConnectInfo, FromRequestParts, Query, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Duration, Utc};
+use hmac::{Hmac, Mac};
+use ko_auth::{
+    AuthError, Clock, MemorySessions, OidcClient, OidcProvider, Scim,
+    ScimConfig, Secret, SessionId, SessionStore, SignInError, SystemClock, TokenError,
+    random_token, resolve_sign_in,
+};
+use ko_control::SecretStore;
+use ko_worker::Runtime;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+
+use crate::auth::{Authenticator, Identity};
+use crate::directory::ApiDirectory;
+use crate::error::ApiError;
+use crate::ApiState;
+
+/// The session cookie.
+pub const SESSION_COOKIE: &str = "ko_session";
+/// The cookie that ties a callback to the browser that started the login.
+pub const LOGIN_COOKIE: &str = "ko_login";
+/// A started login must finish within this.
+const LOGIN_TTL: Duration = Duration::minutes(10);
+const MAX_PENDING: usize = 10_000;
+/// Requests per client address per window on `/auth/*`.
+const RATE_LIMIT: u32 = 60;
+const RATE_WINDOW: Duration = Duration::minutes(1);
+const MAX_RETURN_TO: usize = 2048;
+
+type HmacSha256 = Hmac<Sha256>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Oidc {
+    client: OidcClient,
+    name: String,
+}
+
+struct Pending {
+    state: String,
+    nonce: String,
+    verifier: Secret,
+    return_to: String,
+    created: DateTime<Utc>,
+}
+
+/// A small fixed-window limiter per client address.
+struct RateLimiter {
+    windows: Mutex<HashMap<String, (DateTime<Utc>, u32)>>,
+}
+
+impl RateLimiter {
+    /// `Err(seconds to wait)` when `who` is over the limit.
+    fn hit(&self, who: &str, now: DateTime<Utc>) -> Result<(), i64> {
+        let mut map = lock(&self.windows);
+        if map.len() > 10_000 {
+            map.retain(|_, (start, _)| now - *start < RATE_WINDOW);
+        }
+        let entry = map.entry(who.to_owned()).or_insert((now, 0));
+        if now - entry.0 >= RATE_WINDOW {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        if entry.1 > RATE_LIMIT {
+            Err((RATE_WINDOW - (now - entry.0)).num_seconds().max(1))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Everything sign-in needs. Built by the host and attached to the router's authenticator
+/// with [`SignIn::wrap`], so `ApiState` keeps its shape.
+pub struct SignIn {
+    oidc: Option<Oidc>,
+    sessions: Arc<dyn SessionStore>,
+    directory: Arc<ApiDirectory>,
+    pub(crate) scim: Scim,
+    pub(crate) secrets: Arc<dyn SecretStore>,
+    dev_tokens: bool,
+    secure_cookies: bool,
+    public_origin: Option<String>,
+    login_key: String,
+    pending: Mutex<HashMap<String, Pending>>,
+    limiter: RateLimiter,
+    clock: Arc<dyn Clock>,
+}
+
+impl SignIn {
+    /// Sign-in without a provider yet (cookies, SCIM). `secrets` holds the SCIM tokens.
+    pub fn new(runtime: Runtime, secrets: Arc<dyn SecretStore>) -> Result<Self, ApiError> {
+        let sessions: Arc<dyn SessionStore> = Arc::new(MemorySessions::default());
+        let directory = Arc::new(ApiDirectory::new(runtime, secrets.clone()));
+        let scim = Scim::new(directory.clone(), sessions.clone(), ScimConfig::default());
+        // No randomness means no safe cookies: refuse to build rather than sign with a
+        // predictable key.
+        let login_key = random_token(32).ok_or_else(|| {
+            tracing::error!("no source of randomness for the login cookie key");
+            ApiError::internal()
+        })?;
+        Ok(Self {
+            oidc: None,
+            sessions,
+            directory,
+            scim,
+            secrets,
+            dev_tokens: false,
+            secure_cookies: true,
+            public_origin: None,
+            login_key,
+            pending: Mutex::default(),
+            limiter: RateLimiter {
+                windows: Mutex::default(),
+            },
+            clock: Arc::new(SystemClock),
+        })
+    }
+
+    /// Configuration from the process environment: `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`,
+    /// `KO_OIDC_CLIENT_SECRET`, `KO_OIDC_NAME`, `KO_OIDC_ALLOWED_DOMAINS` (comma separated),
+    /// `KO_PUBLIC_URL`, `KO_INSECURE_COOKIES=1`. `dev_tokens` says whether the host also
+    /// accepts dev bearer tokens (it is only reported to the sign-in page).
+    pub fn from_env(
+        runtime: Runtime,
+        secrets: Arc<dyn SecretStore>,
+        dev_tokens: bool,
+    ) -> Result<Self, ApiError> {
+        Self::from_lookup(runtime, secrets, dev_tokens, &|name| {
+            std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+        })
+    }
+
+    /// [`SignIn::from_env`] with the variable lookup injected.
+    pub fn from_lookup(
+        runtime: Runtime,
+        secrets: Arc<dyn SecretStore>,
+        dev_tokens: bool,
+        get: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, ApiError> {
+        let get = |name: &str| get(name).filter(|v| !v.trim().is_empty());
+        let mut s = Self::new(runtime, secrets)?.with_dev_tokens(dev_tokens);
+        if let Some(url) = get("KO_PUBLIC_URL") {
+            s = s.with_public_url(&url)?;
+        }
+        if get("KO_INSECURE_COOKIES").as_deref() == Some("1") {
+            s = s.insecure_cookies();
+        }
+        if let Some(issuer) = get("KO_OIDC_ISSUER") {
+            let client_id = get("KO_OIDC_CLIENT_ID").ok_or_else(|| {
+                ApiError::bad_request("KO_OIDC_CLIENT_ID is not set: KO_OIDC_ISSUER needs a client id")
+            })?;
+            let public = s.public_origin.clone().ok_or_else(|| {
+                ApiError::bad_request("KO_PUBLIC_URL is not set: sign-in needs the server's public URL")
+            })?;
+            let mut provider = OidcProvider::new(issuer, client_id);
+            provider.name = get("KO_OIDC_NAME").unwrap_or_else(|| "your identity provider".to_owned());
+            provider.client_secret = get("KO_OIDC_CLIENT_SECRET").map(Secret::new);
+            if let Some(domains) = get("KO_OIDC_ALLOWED_DOMAINS") {
+                provider.allowed_domains = domains
+                    .split(',')
+                    .map(|d| d.trim().to_ascii_lowercase())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+            }
+            let client = OidcClient::new(provider, format!("{}/auth/callback", public.trim_end_matches('/')))
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            s = s.with_oidc(client);
+        }
+        Ok(s)
+    }
+
+    pub fn with_oidc(mut self, client: OidcClient) -> Self {
+        let name = client.provider().name.clone();
+        self.oidc = Some(Oidc { client, name });
+        self
+    }
+
+    /// The server's public URL (`https://ko.example.com`): the origin cookie requests must
+    /// come from. Without it the `Host` header of the request is the reference.
+    pub fn with_public_url(mut self, url: &str) -> Result<Self, ApiError> {
+        let parsed = url::Url::parse(url)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+            .ok_or_else(|| ApiError::bad_request("KO_PUBLIC_URL is not a valid http(s) URL"))?;
+        self.public_origin = Some(parsed.origin().ascii_serialization());
+        Ok(self)
+    }
+
+    pub fn with_dev_tokens(mut self, on: bool) -> Self {
+        self.dev_tokens = on;
+        self
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Replaces the in-memory sessions (a persistent store, or one with a test clock).
+    pub fn with_sessions(mut self, sessions: Arc<dyn SessionStore>) -> Self {
+        self.scim = Scim::new(self.directory.clone(), sessions.clone(), ScimConfig::default());
+        self.sessions = sessions;
+        self
+    }
+
+    /// Omits `Secure` from cookies, for local http development only. Logged loudly.
+    pub fn insecure_cookies(mut self) -> Self {
+        tracing::warn!(
+            "KO_INSECURE_COOKIES=1: session cookies are sent WITHOUT the Secure flag. \
+             Use this for local http development only, never in production."
+        );
+        self.secure_cookies = false;
+        self
+    }
+
+    /// The authenticator to put in `ApiState`: bearer tokens go to `bearer` (or are all
+    /// refused when `None`), and the router gains cookie sessions and SCIM.
+    pub fn wrap(self, bearer: Option<Arc<dyn Authenticator>>) -> Arc<dyn Authenticator> {
+        Arc::new(WithSignIn {
+            bearer,
+            sign_in: self,
+        })
+    }
+
+    pub fn sessions(&self) -> &Arc<dyn SessionStore> {
+        &self.sessions
+    }
+
+    fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    // ---- cookies ----
+
+    fn cookie(&self, name: &str, value: &str, path: &str, max_age: i64) -> HeaderValue {
+        let secure = if self.secure_cookies { "; Secure" } else { "" };
+        let text = format!("{name}={value}; HttpOnly{secure}; SameSite=Lax; Path={path}; Max-Age={max_age}");
+        HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
+    }
+
+    fn mac(&self, id: &str) -> Option<String> {
+        let mut mac = HmacSha256::new_from_slice(self.login_key.as_bytes()).ok()?;
+        mac.update(id.as_bytes());
+        Some(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+    }
+
+    /// The pending-login id in a `ko_login` cookie value, if its MAC verifies.
+    fn login_id<'a>(&self, value: &'a str) -> Option<&'a str> {
+        let (id, tag) = value.split_once('.')?;
+        let expected = self.mac(id)?;
+        let same: bool = expected.as_bytes().ct_eq(tag.as_bytes()).into();
+        same.then_some(id)
+    }
+
+    fn rate_limit(&self, who: &str) -> Result<(), ApiError> {
+        self.limiter.hit(who, self.now()).map_err(|wait| {
+            ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many sign-in requests; try again shortly",
+            )
+            .with_details(json!({ "retry_after_seconds": wait }))
+        })
+    }
+
+    // ---- request authentication ----
+
+    /// The identity of a request that carries a valid session cookie, or `None` without one.
+    /// A state-changing request also has to pass the CSRF check.
+    pub(crate) async fn authenticate_cookie(
+        &self,
+        parts: &Parts,
+    ) -> Result<Option<(Identity, [u8; 32])>, ApiError> {
+        let Some(id) = cookie_value(&parts.headers, SESSION_COOKIE).and_then(SessionId::parse) else {
+            return Ok(None);
+        };
+        let session = self.sessions.get(&id).await.map_err(|e| {
+            tracing::error!(error = %e, "session store failure");
+            ApiError::internal()
+        })?;
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            self.check_csrf(parts)?;
+        }
+        Ok(Some((
+            Identity {
+                tenant: session.tenant,
+                person: session.person,
+            },
+            id.digest(),
+        )))
+    }
+
+    /// CSRF defence without tokens: the custom header cannot be sent cross-site without a
+    /// CORS preflight (which this server never approves), and `Origin` must be our own.
+    pub(crate) fn check_csrf(&self, parts: &Parts) -> Result<(), ApiError> {
+        let refuse = || {
+            ApiError::new(
+                StatusCode::FORBIDDEN,
+                "csrf",
+                "cross-site request refused",
+            )
+        };
+        let header_ok = parts
+            .headers
+            .get("x-requested-with")
+            .and_then(|v| v.to_str().ok())
+            == Some("ko");
+        if !header_ok {
+            return Err(refuse());
+        }
+        let origin = parts
+            .headers
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(refuse)?;
+        let same = match &self.public_origin {
+            Some(public) => origin.eq_ignore_ascii_case(public),
+            None => {
+                let host = parts
+                    .headers
+                    .get(header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(refuse)?;
+                origin
+                    .strip_prefix("https://")
+                    .or_else(|| origin.strip_prefix("http://"))
+                    .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+            }
+        };
+        if same { Ok(()) } else { Err(refuse()) }
+    }
+
+    pub(crate) fn directory(&self) -> &Arc<ApiDirectory> {
+        &self.directory
+    }
+}
+
+/// The value of cookie `name` among all `Cookie` headers.
+pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v)
+}
+
+/// A `return_to` that stays on this origin: an absolute path, not `//host`, not a backslash
+/// form, no control characters.
+pub(crate) fn safe_return_to(raw: &str) -> bool {
+    raw.len() <= MAX_RETURN_TO
+        && raw.starts_with('/')
+        && !raw.starts_with("//")
+        && !raw.contains('\\')
+        && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+struct WithSignIn {
+    bearer: Option<Arc<dyn Authenticator>>,
+    sign_in: SignIn,
+}
+
+#[async_trait]
+impl Authenticator for WithSignIn {
+    async fn authenticate(&self, bearer: &str) -> Option<Identity> {
+        match &self.bearer {
+            Some(a) => a.authenticate(bearer).await,
+            None => None,
+        }
+    }
+
+    fn sign_in(&self) -> Option<&SignIn> {
+        Some(&self.sign_in)
+    }
+}
+
+/// The caller's address as the server sees it (the socket peer; proxies are not trusted).
+pub(crate) struct ClientAddr(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientAddr {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|c| c.0.ip().to_string())
+                .unwrap_or_else(|| "unknown".to_owned()),
+        ))
+    }
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn redirect(to: &str, cookies: Vec<HeaderValue>) -> Response {
+    let mut r = Response::new(axum::body::Body::empty());
+    *r.status_mut() = StatusCode::FOUND;
+    if let Ok(v) = HeaderValue::from_str(to) {
+        r.headers_mut().insert(header::LOCATION, v);
+    }
+    for c in cookies {
+        r.headers_mut().append(header::SET_COOKIE, c);
+    }
+    no_store(r)
+}
+
+fn refused(si: &SignIn, code: &str) -> Response {
+    redirect(
+        &format!("/?signin_error={code}"),
+        vec![si.cookie(LOGIN_COOKIE, "", "/auth", 0)],
+    )
+}
+
+fn not_configured() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "not_configured",
+        "sign-in is not configured on this server",
+    )
+}
+
+// ---------------------------------------------------------------- routes
+
+/// `GET /auth/config`: what the sign-in page offers.
+pub async fn config(State(state): State<ApiState>) -> Response {
+    let body = match state.auth.sign_in() {
+        Some(si) => json!({
+            "oidc": si.oidc.is_some(),
+            "provider_name": si.oidc.as_ref().map(|o| o.name.clone()),
+            "dev_tokens": si.dev_tokens,
+        }),
+        // A bearer-only server (tests, dev): the token field is all there is.
+        None => json!({ "oidc": false, "provider_name": null, "dev_tokens": true }),
+    };
+    no_store(Json(body).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct LoginQuery {
+    return_to: Option<String>,
+}
+
+/// `GET /auth/login?return_to=/path`
+pub async fn login(
+    State(state): State<ApiState>,
+    ClientAddr(addr): ClientAddr,
+    Query(q): Query<LoginQuery>,
+) -> Result<Response, ApiError> {
+    let si = state.auth.sign_in().ok_or_else(not_configured)?;
+    si.rate_limit(&addr)?;
+    let oidc = si.oidc.as_ref().ok_or_else(not_configured)?;
+    let return_to = q.return_to.unwrap_or_else(|| "/".to_owned());
+    if !safe_return_to(&return_to) {
+        return Err(ApiError::bad_request("return_to must be a path on this site"));
+    }
+    let request = oidc.client.begin().await.map_err(|e| {
+        tracing::error!(error = %e, "could not start sign-in");
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "sign_in_unavailable",
+            "the identity provider is not reachable",
+        )
+    })?;
+    let id = random_token(24).ok_or_else(ApiError::internal)?;
+    let now = si.now();
+    {
+        let mut pending = lock(&si.pending);
+        pending.retain(|_, p| now - p.created < LOGIN_TTL);
+        if pending.len() >= MAX_PENDING {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many sign-in requests; try again shortly",
+            ));
+        }
+        pending.insert(
+            id.clone(),
+            Pending {
+                state: request.state.clone(),
+                nonce: request.nonce.clone(),
+                verifier: Secret::new(request.code_verifier.clone()),
+                return_to,
+                created: now,
+            },
+        );
+    }
+    let tag = si.mac(&id).ok_or_else(ApiError::internal)?;
+    let cookie = si.cookie(
+        LOGIN_COOKIE,
+        &format!("{id}.{tag}"),
+        "/auth",
+        LOGIN_TTL.num_seconds(),
+    );
+    Ok(redirect(&request.url, vec![cookie]))
+}
+
+#[derive(Deserialize)]
+pub struct CallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+fn token_code(e: TokenError) -> &'static str {
+    match e {
+        TokenError::UnverifiedEmail => "email_unverified",
+        TokenError::DomainNotAllowed => "domain_not_allowed",
+        _ => "token_invalid",
+    }
+}
+
+/// `GET /auth/callback`
+pub async fn callback(
+    State(state): State<ApiState>,
+    ClientAddr(addr): ClientAddr,
+    headers: HeaderMap,
+    Query(q): Query<CallbackQuery>,
+) -> Result<Response, ApiError> {
+    let si = state.auth.sign_in().ok_or_else(not_configured)?;
+    si.rate_limit(&addr)?;
+    let oidc = si.oidc.as_ref().ok_or_else(not_configured)?;
+
+    // The login this browser started, used up whatever happens next.
+    let pending = cookie_value(&headers, LOGIN_COOKIE)
+        .and_then(|v| si.login_id(v))
+        .and_then(|id| lock(&si.pending).remove(id))
+        .filter(|p| si.now() - p.created < LOGIN_TTL);
+    let Some(pending) = pending else {
+        return Ok(refused(si, "login_expired"));
+    };
+    let state_ok: bool = q
+        .state
+        .as_deref()
+        .map(|s| s.as_bytes().ct_eq(pending.state.as_bytes()).into())
+        .unwrap_or(false);
+    if !state_ok {
+        tracing::warn!("sign-in callback with a state that does not match");
+        return Ok(refused(si, "state_mismatch"));
+    }
+    if q.error.is_some() {
+        // The provider refused or the person cancelled; its text is not shown.
+        return Ok(refused(si, "provider_denied"));
+    }
+    let Some(code) = q.code.as_deref().filter(|c| !c.is_empty() && c.len() <= 2048) else {
+        return Ok(refused(si, "provider_error"));
+    };
+    let claims = match oidc
+        .client
+        .complete(code, pending.verifier.expose(), &pending.nonce)
+        .await
+    {
+        Ok(c) => c,
+        Err(AuthError::Token(e)) => {
+            tracing::warn!(reason = e.code(), "ID token refused");
+            return Ok(refused(si, token_code(e)));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "sign-in failed at the provider");
+            return Ok(refused(si, "provider_error"));
+        }
+    };
+    let signed_in = match resolve_sign_in(&*si.directory, &claims).await {
+        Ok(s) => s,
+        Err(SignInError::Refused(r)) => {
+            tracing::info!(reason = r.code(), "sign-in refused");
+            return Ok(refused(si, r.code()));
+        }
+        Err(SignInError::Directory(e)) => {
+            tracing::error!(error = %e, "sign-in directory failure");
+            return Ok(refused(si, "server_error"));
+        }
+    };
+    let id = si
+        .sessions
+        .create(signed_in.tenant, signed_in.person)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "could not create a session");
+            ApiError::internal()
+        })?;
+    tracing::info!(tenant = %signed_in.tenant, person = %signed_in.person, "signed in");
+    let max_age = ko_auth::ABSOLUTE_LIFETIME.num_seconds();
+    let target = if safe_return_to(&pending.return_to) {
+        pending.return_to
+    } else {
+        "/".to_owned()
+    };
+    Ok(redirect(
+        &target,
+        vec![
+            si.cookie(SESSION_COOKIE, id.as_str(), "/", max_age),
+            si.cookie(LOGIN_COOKIE, "", "/auth", 0),
+        ],
+    ))
+}
+
+/// `POST /auth/logout`: ends the session in the cookie and clears it.
+pub async fn logout(
+    State(state): State<ApiState>,
+    ClientAddr(addr): ClientAddr,
+    parts: Parts,
+) -> Result<Response, ApiError> {
+    let si = state.auth.sign_in().ok_or_else(not_configured)?;
+    si.rate_limit(&addr)?;
+    if let Some(id) = cookie_value(&parts.headers, SESSION_COOKIE).and_then(SessionId::parse) {
+        si.check_csrf(&parts)?;
+        si.sessions.revoke(&id).await.map_err(|e| {
+            tracing::error!(error = %e, "could not revoke a session");
+            ApiError::internal()
+        })?;
+    }
+    let mut r = StatusCode::NO_CONTENT.into_response();
+    r.headers_mut()
+        .append(header::SET_COOKIE, si.cookie(SESSION_COOKIE, "", "/", 0));
+    Ok(no_store(r))
+}

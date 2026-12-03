@@ -28,20 +28,28 @@ ko-chat = { workspace = true }
 ko-worker = { workspace = true }
 ko-skills = { workspace = true }
 ko-connectors = { workspace = true }
+ko-auth = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
 sha2 = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["net", "signal", "fs"] }
 axum = "0.8"
+hmac = "0.12"
+subtle = "2"
+base64 = "0.22"
+url = "2"
 tokio-stream = "0.1"
 futures = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
+# The fake OpenID Connect provider, for the sign-in tests and the scripted server.
+ko-auth = { workspace = true, features = ["testkit"] }
+reqwest = { version = "0.12", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
