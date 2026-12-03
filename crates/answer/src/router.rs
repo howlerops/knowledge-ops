@@ -48,8 +48,18 @@ Write `standalone_question`: the message rewritten so it can be understood with 
 history, resolving pronouns and ellipsis from the history given. Keep the question's scope: only add \
 what the history supplies (who \"their\" is) and never narrow, sharpen or reinterpret what is \
 asked; \"How reliable are their deliveries?\" becomes \"How reliable are Contoso's deliveries?\", \
-not a question about one metric such as the share delivered by a deadline. When the message \
-contains no question, leave it empty. Classify the message in `intent` as one of question, statement, \
+not a question about one metric such as the share delivered by a deadline. When the \
+conversation so far is given and the message leans on it (\"that\", \"before that\", \"what about\", \
+\"and ...?\", \"it\", \"their\", \"the two\", \"both\", \"those companies\", \"which one\"), the \
+standalone question must name in full the companies, products or topics the history supplies, \
+each of them when the message says \"the two\" or \"both\" or \"those\": copying such a message \
+unchanged is wrong, and so is a clarifying question when the history already says who or what \
+is meant (\"What about before that?\" after a question about Vantage Corp's current contract \
+becomes \"What about Vantage Corp's contract before the current one?\"; \"Which of the two renews \
+first?\" after questions about Vantage Corp and Orbit Systems becomes \"Which of Vantage Corp and \
+Orbit Systems renews first in the year?\"). A message that names its own subject stands alone: \
+copy it, whatever the history says, and do not ask to clarify it. When the message contains no \
+question, leave it empty. Classify the message in `intent` as one of question, statement, \
 correction, preference or other. Copy a stated fact, correction or preference verbatim from the \
 message into `noted` (null when there is none). A message can be both a statement and a \
 question: then give the statement intent, fill `noted` and still write `standalone_question`. \
@@ -125,6 +135,40 @@ pub(crate) fn asks_something(message: &str, standalone: &str) -> bool {
         .split(|c: char| !c.is_alphabetic())
         .find(|w| !w.is_empty())
         .is_some_and(|w| INTERROGATIVES.contains(&w.to_lowercase().as_str()))
+}
+
+/// Phrases of a standing instruction about how answers should look.
+const PREFERENCE_MARKERS: &[&str] = &[
+    "always answer",
+    "always give",
+    "always reply",
+    "always use",
+    "always write",
+    "always respond",
+    "never answer",
+    "never give",
+    "never use",
+    "from now on",
+    "answer in",
+    "reply in",
+    "respond in",
+    "give all",
+    "keep answers",
+    "keep your answers",
+    "i prefer",
+];
+
+/// True for a message that asks nothing and only states how the person wants answers.
+pub(crate) fn looks_like_preference(message: &str) -> bool {
+    if message.contains('?') || message.contains('\u{ff1f}') {
+        return false;
+    }
+    let m = message.to_lowercase();
+    let first = m
+        .split(|c: char| !c.is_alphabetic())
+        .find(|w| !w.is_empty())
+        .unwrap_or_default();
+    !INTERROGATIVES.contains(&first) && PREFERENCE_MARKERS.iter().any(|p| m.contains(p))
 }
 
 pub(crate) fn default_ack(first_name: &str) -> String {
@@ -232,6 +276,13 @@ pub(crate) async fn route(
         .as_deref()
         .map(str::trim)
         .unwrap_or_default();
+    // Code guard: a standing instruction about how to answer ("Always answer in one
+    // sentence.") is a preference even when the model called it a question.
+    let intent = if intent == Intent::Question && looks_like_preference(question) {
+        Intent::Preference
+    } else {
+        intent
+    };
     // Code guard: a noting message with no question in it is noted only, even when the model
     // filled `standalone_question`.
     let standalone = if intent.is_noting() && !asks_something(question, standalone) {

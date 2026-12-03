@@ -55,7 +55,23 @@ Corrections: when a speaker corrects their own earlier statement (\"no wait, it 
 net 30\"), record only the corrected fact: do not record the superseded value as a claim, and do \
 not apply the reported-speech rule to a speaker's own earlier words. When the request lists \
 current claims about known entities and a source corrects one of them, give that listed claim's \
-number as `supersedes` on the new claim. \
+number as `supersedes` on the new claim. A statement by a different person or document than \
+the listed claim's is never a correction, whatever it says: record it as its own claim (two \
+people giving two values for one attribute are two claims, and someone relaying another \
+person's words is a different voice). The listed claims are context only and never reduce what \
+you extract: record every statement of the sources, also one that repeats or contradicts a \
+listed claim (the one exception stays a speaker's own correction, in the sources as well as \
+against a listed claim: then only the corrected fact is recorded). \
+Completeness: every checkable statement of a source is a claim, one claim per fact, including \
+a fact the ontology has no prop for (a fee, a discount, a depot): give it its own descriptive \
+predicate (annual_platform_fee) and the value as `object_value`; never leave a stated fact out \
+because the ontology lacks a field for it. \
+Values: a plain value (payment terms, a date, a rebate, a month) is `object_value` on a claim \
+about the entity, with `object_ref` null; use `object_ref` only for a different entity of the \
+ontology. Never use a claim's own subject as its object, and never write a local reference such \
+as e1 or e2 inside a statement: statements use names and values. \
+Absence: never record that something is missing, unknown or not stated (\"X's renewal status is \
+not stated in the source\") as a claim; leave it out, or ask a question if it matters. \
 Reported speech: when a source relays what someone else said or what a document states, record \
 the underlying fact as a claim about the entity (subject, predicate and object exactly as for \
 any other fact) and keep the attribution inside the statement, for example \"Initech's payment \
@@ -465,6 +481,11 @@ impl Extractor {
             .iter()
             .map(|e| (e.reference.clone(), e.name.trim().to_owned()))
             .collect();
+        // Normalised entity name -> its local reference (the first proposed wins).
+        let mut name_refs: BTreeMap<String, String> = BTreeMap::new();
+        for (r, n) in &ref_names {
+            name_refs.entry(norm(n)).or_insert_with(|| r.clone());
+        }
         // Gap questions: (entity, text).
         let mut gaps: Vec<(NodeId, String)> = Vec::new();
         let mut person_names: Vec<(String, String)> = Vec::new();
@@ -476,6 +497,10 @@ impl Extractor {
             .collect();
         // Derived entities of this reply: (their ref, base ref, name, type).
         let mut deferred: Vec<(String, String, String, String)> = Vec::new();
+        // The value a derived entity ("Acme payment terms") carries, by its local reference:
+        // a claim whose object is such an entity keeps that value instead of pointing at its
+        // own subject, and a statement that names the reference gets the value.
+        let mut derived_values: BTreeMap<String, String> = BTreeMap::new();
         for entity in reply.entities {
             let name = entity.name.trim().to_owned();
             if name.is_empty() {
@@ -548,6 +573,9 @@ impl Extractor {
                 .max_by_key(|(_, _, n)| n.len())
                 .map(|(r, _, _)| r.clone());
             if let Some(base_ref) = base_ref {
+                if let Some(v) = entity.props.get("value").and_then(Value::as_str) {
+                    derived_values.insert(entity.reference.clone(), v.trim().to_owned());
+                }
                 deferred.push((entity.reference, base_ref, name, entity.ty));
                 continue;
             }
@@ -578,6 +606,9 @@ impl Extractor {
                 }
             }
             if let Some(n) = base {
+                if let Some(v) = entity.props.get("value").and_then(Value::as_str) {
+                    derived_values.insert(entity.reference.clone(), v.trim().to_owned());
+                }
                 out.skipped.push(format!(
                     "entity \"{name}\" ({}): derived from \"{}\"; its claims are about that entity",
                     entity.ty,
@@ -694,7 +725,27 @@ impl Extractor {
         let mut linked: BTreeSet<(ClaimId, SourceId)> = BTreeSet::new();
         // Indexes (into `loaded`) of the sources whose claims refer to each entity.
         let mut mentions: BTreeMap<NodeId, BTreeSet<usize>> = BTreeMap::new();
-        for claim in reply.claims {
+        // (subject ref, normalised value, source) of the plain value claims of this reply, and
+        // of the self-referential claims kept so far: a claim that only restates one of them
+        // through a derived entity ("Acme payment terms") adds nothing and is dropped.
+        let mut stated: BTreeSet<(String, String, i64)> = reply
+            .claims
+            .iter()
+            .filter(|c| c.object_ref.is_none())
+            .filter_map(|c| {
+                let v = c.object_value.as_ref().filter(|v| !v.is_null())?;
+                Some((c.subject.clone(), value_key(v), c.source))
+            })
+            .collect();
+        for mut claim in reply.claims {
+            claim.statement = fill_refs(&claim.statement, &derived_values, &ref_names);
+            if is_absence_statement(&claim.statement) {
+                out.skipped.push(format!(
+                    "claim \"{}\": states that something is not stated; not a fact",
+                    claim.statement.trim()
+                ));
+                continue;
+            }
             let label = if claim.statement.trim().is_empty() {
                 claim.predicate.clone()
             } else {
@@ -713,7 +764,22 @@ impl Extractor {
                 ));
                 continue;
             };
-            let object = match (&claim.object_ref, claim.object_value) {
+            // Models often write the entity's name where the reference belongs ("subject":
+            // "Acme" for entity ref "c1"). That is the entity, not a new Topic.
+            if !refs.contains_key(&claim.subject)
+                && let Some(r) = name_refs.get(&norm(&claim.subject))
+                && refs.contains_key(r)
+            {
+                claim.subject = r.clone();
+            }
+            if let Some(r) = claim.object_ref.as_ref()
+                && !refs.contains_key(r)
+                && let Some(by_name) = name_refs.get(&norm(r))
+                && refs.contains_key(by_name)
+            {
+                claim.object_ref = Some(by_name.clone());
+            }
+            let mut object = match (&claim.object_ref, claim.object_value.clone()) {
                 (Some(r), value) => match refs.get(r) {
                     Some(id) => ClaimObject::Node(*id),
                     None => match value {
@@ -796,6 +862,30 @@ impl Extractor {
                     id
                 }
             };
+            // An object that is the subject itself comes from a derived entity ("Acme payment
+            // terms" is Acme): keep what it says as a value, so that two sources that disagree
+            // are two claims and not one claim "corroborated" by the other.
+            if object == ClaimObject::Node(subject) {
+                let value = claim
+                    .object_value
+                    .clone()
+                    .filter(|v| !v.is_null())
+                    .or_else(|| {
+                        claim
+                            .object_ref
+                            .as_ref()
+                            .and_then(|r| derived_values.get(r))
+                            .map(|v| Value::String(v.clone()))
+                    })
+                    .unwrap_or_else(|| Value::String(claim.statement.trim().to_owned()));
+                if !stated.insert((claim.subject.clone(), value_key(&value), claim.source)) {
+                    out.skipped.push(format!(
+                        "claim \"{label}\": restates a claim of the same source about the same value"
+                    ));
+                    continue;
+                }
+                object = ClaimObject::Value(value);
+            }
             for node in std::iter::once(subject).chain(match &object {
                 ClaimObject::Node(n) => Some(*n),
                 ClaimObject::Value(_) => None,
@@ -874,6 +964,13 @@ impl Extractor {
                 ));
                 continue;
             };
+            if !same_voice(store, ctx, &at, old, &claim.statement, source).await? {
+                out.skipped.push(format!(
+                    "claim \"{label}\": supersedes {n}, which another person or document stated; \
+                     recorded as its own claim"
+                ));
+                continue;
+            }
             if old.subject != subject || out.superseded.contains(&old.id) {
                 out.skipped.push(format!(
                     "claim \"{label}\": supersedes {n}, which is about something else or already superseded"
@@ -1071,6 +1168,116 @@ impl Extractor {
         }
         Ok(out)
     }
+}
+
+/// A comparable form of a claim's plain value.
+fn value_key(v: &Value) -> String {
+    match v {
+        Value::String(s) => norm(s),
+        other => other.to_string(),
+    }
+}
+
+/// Replaces local references (`e2`, `term1`) a model left inside a statement with what they
+/// stand for: the value of a derived entity, else the entity's name. Only references that
+/// contain a digit are touched, so ordinary words are never replaced.
+fn fill_refs(
+    statement: &str,
+    derived: &BTreeMap<String, String>,
+    names: &BTreeMap<String, String>,
+) -> String {
+    let mut out = String::with_capacity(statement.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.is_empty() {
+            return;
+        }
+        let text = if word.chars().any(|c| c.is_ascii_digit()) {
+            derived
+                .get(word.as_str())
+                .or_else(|| names.get(word.as_str()))
+                .filter(|t| !t.is_empty())
+        } else {
+            None
+        };
+        out.push_str(text.map_or(word.as_str(), String::as_str));
+        word.clear();
+    };
+    for c in statement.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// A statement that only says the sources are silent ("Fabrikam's renewal status is not stated
+/// in the source"): not a fact about anything.
+fn is_absence_statement(statement: &str) -> bool {
+    let s = norm(statement);
+    let words: BTreeSet<&str> = s
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let silent = [
+        "stated",
+        "mentioned",
+        "specified",
+        "provided",
+        "given",
+        "recorded",
+    ];
+    let negated = words.contains("not") || words.contains("no") || words.contains("neither");
+    let about_source = words.contains("source")
+        || words.contains("sources")
+        || words.contains("transcript")
+        || words.contains("reply");
+    negated && about_source && silent.iter().any(|w| words.contains(w))
+}
+
+/// Who a statement is attributed to ("according to Tom from sales ..."), normalised.
+fn attribution(statement: &str) -> Option<String> {
+    let s = norm(statement);
+    let at = s.find(" according to ")?;
+    let rest = s[at + " according to ".len()..]
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .trim();
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// A correction may only replace a claim that the same person (or document author) stated:
+/// another voice contradicting an earlier statement is a disagreement, never a correction.
+async fn same_voice(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    old: &ListedClaim,
+    new_statement: &str,
+    new_source: &LoadedSource,
+) -> Result<bool, IngestError> {
+    if let (Some(a), Some(b)) = (attribution(&old.text), attribution(new_statement))
+        && a != b
+    {
+        return Ok(false);
+    }
+    let Some(author) = new_source.record.value.author else {
+        return Ok(false);
+    };
+    let edges = store
+        .edges_from(ctx, at, old.id.into(), Some(DERIVED_FROM))
+        .await?;
+    for e in edges {
+        if let Some(src) = get_record::<Source>(store, ctx, at, e.to).await?
+            && src.value.author != Some(author)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The current active claims about the known entities (newest first, bounded), numbered by
@@ -1371,8 +1578,11 @@ fn build_request(
     }
     if !listed.is_empty() {
         prompt.push_str(
-            "\nCurrent claims about those entities (when a source below corrects one of them, \
-             record only the corrected fact and give the listed number as \"supersedes\"):\n",
+            "\nCurrent claims about those entities (context only: still extract every statement \
+             of the sources below, also one that repeats or contradicts a listed claim. Only \
+             when the SAME person corrects their own earlier statement, record only the \
+             corrected fact and give the listed number as \"supersedes\"; a different person \
+             or document is never a correction):\n",
         );
         for (i, c) in listed.iter().enumerate() {
             prompt.push_str(&format!("[C{}] {}\n", i + 1, c.text));

@@ -424,6 +424,83 @@ async fn preference_is_noted_never_queued_even_if_the_model_fills_a_standalone_q
 }
 
 #[tokio::test]
+async fn a_standing_instruction_the_model_calls_a_question_is_still_a_preference() {
+    // What gpt-5.4-mini did once on 2026-12-03: "Always answer in one sentence." came back as
+    // intent question with the message as its standalone question, and was answered.
+    let msg = "Always answer in one sentence.";
+    let (t, _acme, grace) = tenant_with(
+        router(msg, "question", json!(null), &["answer"]),
+        answer_reply(&[1], 0.9),
+    )
+    .await;
+    let (out, steps) = t
+        .ask_with(&t.ctx(grace), msg, &ctx_with(vec![], vec![]))
+        .await;
+    let asked = out.unwrap();
+    assert_eq!(asked.intent, Intent::Preference);
+    assert!(
+        matches!(asked.outcome, Outcome::Noted { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    assert!(matches!(
+        steps.last(),
+        Some(Step::Noted {
+            kind: ko_answer::NotedKind::Preference,
+            ..
+        })
+    ));
+    assert!(t.requests_for(Purpose::Answer).is_empty());
+    assert!(t.questions().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_question_about_answers_is_not_taken_for_a_preference() {
+    let msg = "Can you answer in German?";
+    let (t, _acme, grace) = tenant_with(
+        router(msg, "question", json!(null), &["German"]),
+        answer_reply(&[1], 0.9),
+    )
+    .await;
+    let (out, _) = t
+        .ask_with(&t.ctx(grace), msg, &ctx_with(vec![], vec![]))
+        .await;
+    assert_eq!(out.unwrap().intent, Intent::Question);
+}
+
+#[tokio::test]
+async fn the_router_is_told_to_name_what_a_follow_up_refers_to() {
+    let (t, _acme, grace) = tenant_with(
+        router(
+            "What about Vantage Corp's earlier contract?",
+            "question",
+            json!(null),
+            &["Vantage"],
+        ),
+        answer_reply(&[1], 0.9),
+    )
+    .await;
+    let _ = t
+        .ask_with(
+            &t.ctx(grace),
+            "What about before that?",
+            &ctx_with(vec![], vec![]),
+        )
+        .await;
+    let system = t.requests_for(Purpose::Router)[0]
+        .system
+        .clone()
+        .unwrap_or_default();
+    for rule in [
+        "must name in full the companies, products or topics the history supplies",
+        "each of them when the message says \"the two\"",
+        "A message that names its own subject stands alone",
+    ] {
+        assert!(system.contains(rule), "missing {rule:?}: {system}");
+    }
+}
+
+#[tokio::test]
 async fn noting_message_with_interrogative_standalone_is_answered() {
     // A `?`-free message whose standalone question opens with an interrogative word is a question.
     let (t, _acme, grace) = tenant_with(

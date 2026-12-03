@@ -93,6 +93,106 @@ struct Meta {
     noted: Option<String>,
 }
 
+/// Lower-cased alphanumeric words with a plural `s` removed ("Farms" and "farm" agree).
+fn name_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let w = w.to_lowercase();
+            match w.strip_suffix('s') {
+                Some(stem) if stem.chars().count() >= 3 => stem.to_owned(),
+                _ => w,
+            }
+        })
+        .collect()
+}
+
+/// The entities among `hits` the question names: all of the entity's name occurs in the question
+/// or in a search phrase (any order, plural `s` ignored), or the entity's name extends a
+/// capitalised phrase of the question ("Zenith Logistics" in "Zenith Logistics contract").
+/// Whole-name matches come first, longest names first; within a class an entity whose name is
+/// part of a longer matched name ("Maple Leaf" next to "Maple Leaf Farms") is left out, so a
+/// shared word never brings in a sibling. At most `limit`.
+fn named_entities(
+    hits: &[(Authorized<Node>, f32)],
+    queries: &[String],
+    question: &str,
+    limit: usize,
+) -> Vec<NodeId> {
+    let in_question: BTreeSet<String> = name_words(question).into_iter().collect();
+    let phrases: Vec<Vec<String>> = queries.iter().map(|q| name_words(q)).collect();
+    let runs: Vec<Vec<String>> = capitalised_runs(question)
+        .iter()
+        .map(|r| name_words(r))
+        .collect();
+    // (name words, score, id, whole name occurs in the question)
+    let mut found: Vec<(Vec<String>, f32, NodeId, bool)> = Vec::new();
+    for (node, score) in hits {
+        if NOT_FOCUS.contains(&node.ty.as_str()) || NOT_KNOWLEDGE.contains(&node.ty.as_str()) {
+            continue;
+        }
+        let Some(name) = node.props.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let words = name_words(name);
+        if words.is_empty() || words.iter().all(|w| w.chars().count() < 3) {
+            continue;
+        }
+        let whole = words.iter().all(|w| in_question.contains(w)) || phrases.contains(&words);
+        let extends = runs
+            .iter()
+            .any(|r| !r.is_empty() && r.iter().all(|w| words.contains(w)));
+        if whole || extends {
+            found.push((words, *score, node.id, whole));
+        }
+    }
+    found.sort_by(|a, b| {
+        b.3.cmp(&a.3)
+            .then(b.0.len().cmp(&a.0.len()))
+            .then(b.1.total_cmp(&a.1))
+            .then(a.2.cmp(&b.2))
+    });
+    let all: Vec<(Vec<String>, bool)> = found.iter().map(|f| (f.0.clone(), f.3)).collect();
+    found
+        .into_iter()
+        .filter(|(words, _, _, whole)| {
+            !all.iter().any(|(other, other_whole)| {
+                other_whole == whole
+                    && other.len() > words.len()
+                    && words.iter().all(|w| other.contains(w))
+            })
+        })
+        .map(|(_, _, id, _)| id)
+        .take(limit)
+        .collect()
+}
+
+/// Runs of capitalised words in the question ("Maple Leaf Farms"): extra search phrases, so a
+/// name is found by its own words even when the router's phrases are all generic.
+fn capitalised_runs(question: &str) -> Vec<String> {
+    let mut runs: Vec<String> = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    let mut flush = |run: &mut Vec<&str>, first_run: bool| {
+        // A lone capitalised first word is just the start of the sentence.
+        if run.len() > 1 || (run.len() == 1 && !first_run) {
+            runs.push(run.join(" "));
+        }
+        run.clear();
+    };
+    let mut first_run = true;
+    for word in question.split_whitespace() {
+        let w = word.trim_matches(|c: char| !c.is_alphanumeric());
+        if w.chars().next().is_some_and(char::is_uppercase) {
+            run.push(w);
+        } else {
+            flush(&mut run, first_run);
+            first_run = false;
+        }
+    }
+    flush(&mut run, first_run);
+    runs
+}
+
 /// Nodes worth keeping in focus: entities, not the knowledge records about them.
 const NOT_FOCUS: &[&str] = &[
     "Claim", "Source", "Conflict", "Pack", "Scope", "Question", "Answer",
@@ -726,6 +826,13 @@ impl AnswerEngine {
         question: &str,
     ) -> Result<Vec<(Authorized<Node>, f32)>, AnswerError> {
         let mut best: Vec<(Authorized<Node>, f32)> = Vec::new();
+        let mut queries: Vec<String> = queries.to_vec();
+        for run in capitalised_runs(question) {
+            if !queries.contains(&run) {
+                queries.push(run);
+            }
+        }
+        let queries = &queries[..];
         for q in queries {
             // Over-fetch: conversation nodes are filtered out below.
             let hits = view.search(q, None, self.config.max_seeds * 4).await?;
@@ -744,9 +851,21 @@ impl AnswerEngine {
             }
         }
         best.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.id.cmp(&b.0.id)));
+        // An entity the question names is always a seed. Generic phrases ("payment terms")
+        // match any number of older statements as well as the entity's own words, and a
+        // score tie is broken by age: without this the named entity is crowded out by the top
+        // `max_seeds`, and the answer is built from other customers' claims.
+        let named = named_entities(&best, queries, question, self.config.max_seeds);
         let Some(index) = &self.index else {
-            best.truncate(self.config.max_seeds);
-            return Ok(best);
+            let mut out: Vec<(Authorized<Node>, f32)> = Vec::new();
+            for id in &named {
+                if let Some(i) = best.iter().position(|(n, _)| n.id == *id) {
+                    out.push(best.remove(i));
+                }
+            }
+            out.extend(best);
+            out.truncate(self.config.max_seeds);
+            return Ok(out);
         };
         // Hybrid: the vector neighbours join the lexical hits, every one read through the view.
         let vector = self.vector_hits(ctx, view, index, question).await?;
@@ -759,7 +878,15 @@ impl AnswerEngine {
             }
         }
         let mut out = Vec::new();
-        for (id, _) in rrf(&[lexical_ids, vector_ids], self.config.max_seeds) {
+        let fused = rrf(&[lexical_ids, vector_ids], self.config.max_seeds);
+        let order = named
+            .iter()
+            .copied()
+            .chain(fused.into_iter().map(|(id, _)| id));
+        for id in order {
+            if out.len() >= self.config.max_seeds {
+                break;
+            }
             if let Some(i) = pool.iter().position(|(n, _)| n.id == id) {
                 out.push(pool.swap_remove(i));
             }

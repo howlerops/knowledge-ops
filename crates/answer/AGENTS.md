@@ -123,3 +123,18 @@ implements it.
   position, so `[A2]` still means the second. Nothing about an attachment is written to the graph.
 - A file whose name matches the question's words enters the answer focus; a turn that did so is
   hidden from readers who cannot read that file.
+
+## Second eval pass (spec 0055)
+
+- Seeds: an entity whose whole name occurs in the question (or equals a search phrase) is always a
+  seed, ahead of score order (`named_entities`, longest names first; a name that is part of a longer
+  matched name is left out, so "Maple Leaf Farms" never brings in "Maple Leaf Foods"). Cause found
+  from captured requests: the router's generic phrases ("payment terms") match dozens of claims at
+  score 1.0, ties broke by id (age), and the top `max_seeds` were the oldest claims of other
+  customers. Capitalised runs of the question ("Maple Leaf Farms") are searched too.
+- `tests/scale.rs` now has the real shape: the router returns the name plus generic phrases, and
+  forty older claims use the same words. It failed with `ModelSaidNotAnswerable` before the fix.
+- Router: a `?`-free message with a standing-instruction marker ("Always answer in one sentence.")
+  is a preference even when the model said question (`looks_like_preference`). The prompt tells the
+  small model to name what a follow-up refers to ("before that", "the two") and not to clarify a
+  message that names its own subject.

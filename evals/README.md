@@ -225,6 +225,15 @@ forgets the preference after the first answer, lists facts as separate sentences
 dollars. The data is recorded in euros on purpose: "give amounts in euros" over dollar data would
 require an exchange rate the system cannot know, so there is no correct answer to check.
 
+**Spec 0055 notes.** The word list of `conflicting_sources_three_way`'s "says the sources
+disagree" check also accepts `disput` ("the payment terms are disputed"), which a real model wrote
+next to a correct three-sided answer. To diagnose a real-model failure, point `KO_OPENAI_BASE_URL`
+at a small local forwarder that logs request and reply bodies (with
+`KO_ALLOW_PRIVATE_MODEL_HOSTS=1`), keep the log outside the repository, and read the router,
+extraction and answer requests of the failing turn: the two faults of that pass (a second side
+lost at ingest, a named customer unanswered in a crowded tenant) were found that way and not from
+the scripted tests.
+
 ### Sentence count
 
 `answer_sentences` uses `count_sentences`: it removes citation markers (`[1]`, `[1, 2]`), keeps

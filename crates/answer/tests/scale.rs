@@ -36,6 +36,12 @@ const CUSTOMERS: [&str; 15] = [
     "Silverline Foods",
 ];
 
+/// Names the scripted router and composer look for: the customers and one entity whose name
+/// extends what people say ("Zenith Logistics contract").
+fn known_names() -> impl Iterator<Item = &'static str> {
+    CUSTOMERS.iter().copied().chain(["Zenith Logistics"])
+}
+
 const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -89,11 +95,16 @@ fn model(cite_first: usize) -> impl Fn(&ChatRequest) -> Result<ChatResponse, Mod
         match req.purpose {
             Purpose::Router => {
                 let question = line_after(prompt, "Question: ").unwrap_or_default();
-                let terms: Vec<&str> = CUSTOMERS
-                    .iter()
-                    .copied()
-                    .filter(|c| question.contains(c))
-                    .collect();
+                // The shape a real router returns (captured from gpt-5.4-mini): the named
+                // entity first, then generic phrases of the question's topic that match many
+                // stored statements as well as they match the entity's own.
+                let mut terms: Vec<&str> = known_names().filter(|c| question.contains(c)).collect();
+                if question.contains("payment terms") {
+                    terms.extend(["payment terms", "customer account"]);
+                }
+                if question.contains("renew") {
+                    terms.extend(["renewal date", "renews"]);
+                }
                 reply(json!({
                     "ack": "One moment.", "plan": "answer", "clarifying_question": null,
                     "search_terms": terms, "types": []
@@ -101,11 +112,7 @@ fn model(cite_first: usize) -> impl Fn(&ChatRequest) -> Result<ChatResponse, Mod
             }
             Purpose::Answer => {
                 let question = line_after(prompt, "Question: ").unwrap_or_default();
-                let asked: Vec<&str> = CUSTOMERS
-                    .iter()
-                    .copied()
-                    .filter(|c| question.contains(c))
-                    .collect();
+                let asked: Vec<&str> = known_names().filter(|c| question.contains(c)).collect();
                 let mut used: Vec<i64> = numbered(prompt)
                     .into_iter()
                     .filter(|(_, s)| asked.iter().any(|c| s.contains(c)))
@@ -236,6 +243,26 @@ async fn big_tenant(cite_first: usize) -> Big {
         sides: [ClaimId::new(), ClaimId::new()],
         grace,
     };
+    // What earlier work left in the tenant: older claims that use the same words as the
+    // question ("payment terms", "renews"). A search for those words ties with a customer's own
+    // claims and, by id, ranks the older ones first.
+    for k in 0..40 {
+        let early = big
+            .t
+            .node("Customer", &format!("Pioneer Works {}", k % 8))
+            .await;
+        big.claim(
+            early,
+            &format!("early_{k}"),
+            &format!(
+                "Pioneer Works {} has payment terms of net 30 and renews every May, item {k}",
+                k % 8
+            ),
+            0.9,
+            base - Duration::days(100 - k),
+        )
+        .await;
+    }
     // Customers, oldest first; customer 0 carries the open conflict (two beliefs lowered by it).
     for (i, name) in CUSTOMERS.iter().enumerate() {
         let node = big.t.node("Customer", name).await;
@@ -436,4 +463,57 @@ async fn pack_summary_markers_do_not_collide_with_statement_numbers() {
         !summaries.contains("[1]") && !summaries.contains("[2]"),
         "{summaries}"
     );
+}
+
+#[tokio::test]
+async fn a_name_that_shares_words_with_siblings_is_answered_from_its_own_claims() {
+    // "Maple Leaf Farms" next to Maple Leaf Foods and Maple Leaf Paper, with the router's
+    // generic phrases ("renewal date", "renews") matching forty older statements as well.
+    let big = big_tenant(0).await;
+    let name = "Maple Leaf Farms";
+    let (out, _) = big.ask(&format!("When does {name} renew?")).await;
+    let a = answered_citing(out);
+    assert!(
+        a.citations.iter().all(|c| c.statement.contains(name)),
+        "{:?}",
+        a.citations
+    );
+    assert!(a.citations.iter().any(|c| c.statement.contains("renews")));
+}
+
+#[tokio::test]
+async fn an_entity_whose_name_extends_the_asked_name_is_a_seed() {
+    // What the real model did when the ontology had a contract type: the entity is named
+    // "Zenith Logistics contract", the question says "Zenith Logistics".
+    let big = big_tenant(0).await;
+    let node = big.t.node("Customer", "Zenith Logistics contract").await;
+    let at = big.base + Duration::days(300);
+    big.claim(
+        node,
+        "payment_terms",
+        "Zenith Logistics has payment terms of net 30.",
+        0.9,
+        at,
+    )
+    .await;
+    big.claim(
+        node,
+        "platform_fee",
+        "Zenith Logistics pays an annual platform fee of 12,000 euros.",
+        0.9,
+        at,
+    )
+    .await;
+    let (out, _) = big
+        .ask("What are the payment terms of Zenith Logistics?")
+        .await;
+    let a = answered_citing(out);
+    assert!(
+        a.citations
+            .iter()
+            .all(|c| c.statement.contains("Zenith Logistics")),
+        "{:?}",
+        a.citations
+    );
+    assert!(!a.citations.is_empty());
 }
