@@ -93,7 +93,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0065 | Gaps at the surface: withdrawn conflicts, file download, uploader's file, voice, Slack follow-ups | 29 | fix | claude-code-standard | landed | 8387910 |
 | 0066 | Purge erased text from stored history (ADR 0014) | 30 | code | claude-code-standard | landed | 8387910 |
 | 0067 | Purge erased history on the Omnigraph backend | 30 | code | claude-code-standard | landed | a967022 |
-| 0068 | Erasure purge followed through: file erasure, retry, state in API and UI, image health check | 31 | code | claude-code-standard | ready |  |
+| 0068 | Erasure purge followed through: file erasure, retry, state in API and UI, image health check | 31 | code | claude-code-standard | landed | 1ad766e |
 
 <!-- adlc:end -->
 
@@ -279,3 +279,12 @@ Append-only. Newest last.
   directory is then deleted. A byte scan of every file of the tenant finds none of the
   erased text; stopping at each step recovers. The engine has no in-place rewrite and its
   own cleanup would destroy our commit mapping. Object-storage roots cannot purge.
+
+
+- 2026-12-03 — 0068 landed (974 Rust tests, mock UI 97, real UI 27): one typed marker on
+  every erase path, file and connector erasures purged, the tick retries a pending purge,
+  `KO_ERASURE_PURGE_DAYS` read at startup, purge state in the erase responses, the admin
+  Erasures view, and a health check that follows `KO_BIND`. Two faults in the real UI suite
+  itself were found and fixed by the lead (a sign-in locator that matched two buttons, and
+  an address read before it changed); four clean runs followed. Where erased text can still
+  be is listed in `docs/HANDOFF.md`.

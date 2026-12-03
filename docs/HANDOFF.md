@@ -82,16 +82,21 @@ shape of the real one (`evals/results/superseded/README.md`).
   one tenant's burst slows another tenant using the same model. A per-tenant limiter needs
   a change in `ko-worker`. `Retry-After` given as a date (not seconds) is ignored.
 - **Erasure in raw storage (ADR 0014).** Erased text is unreadable at once and is purged
-  from stored history by a job after the erasure (in-memory store: spec 0066;
-  Omnigraph on local disk: spec 0067, by rebuilding the tenant's graph, so a purge costs a
-  full rewrite and a second copy on disk for a moment; Omnigraph on object storage cannot
-  purge). Not purged: backups (operators must keep retention within
-  `KO_ERASURE_PURGE_DAYS`; nothing enforces it), text erased through file erasure, the
-  person's own chat messages, typed resolution notes, memories and Slack records, and a
-  merge made between an erasure and its purge. A rewritten commit keeps its id but the id
-  no longer verifies as a hash. The purge state is not yet shown in the API or UI. On a
-  store that cannot purge, the job completes and is not queued again until the next
-  erasure.
+  from stored history by a job after the erasure (in-memory store: spec 0066; Omnigraph on
+  local disk: spec 0067, by rebuilding the tenant's graph, so a purge costs a full rewrite
+  and a second copy on disk for a moment; Omnigraph on object storage cannot purge and the
+  erasure then reads "pending", later "overdue", with the reason). Since spec 0068 every
+  erase path is purged (source, person, file, and an item deleted at a connector's source,
+  which is now a real erasure), the worker retries a purge left pending over an hour, and
+  admins see each erasure's state under Settings and at `GET /v1/admin/erasures`. Text can
+  still remain in: backups (operators must keep retention within `KO_ERASURE_PURGE_DAYS`;
+  nothing enforces it); the person's own chat messages, interviewer messages and typed
+  resolution notes; chat answers that quoted an attached file; Slack conversation records
+  (Slack has no erase path at all); the title and address of a connector document deleted
+  at its source; claims from connector chunks replaced by an update; skill runs, memories
+  and feedback (no structural link to a source); and a merge made between an erasure and
+  its purge. A rewritten commit keeps its id but the id no longer verifies as a hash. With
+  the Postgres job queue a purge can be queued twice; it is idempotent.
 - **Pause** is a flag, not a kernel status.
 - **File download with a developer token** uses a one-time link held in one process; several
   server processes need a shared store or sticky routing.
