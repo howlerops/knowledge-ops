@@ -1,0 +1,197 @@
+{
+  "name": "crowded_tenant",
+  "tags": [
+    "hard"
+  ],
+  "description": "The fault of spec 0054: with real volume in the tenant, a question about a named subject went unanswered although its claims existed. An early subject (Crestline Marine) carries an open conflict about its payment terms; forty unrelated claims about ten other customers are then recorded, and the early subject is asked about. The answer must still be found, cite only that subject, and still show its disagreement. Each earlier scenario passes alone on a fresh tenant; this one fails only once other data exists.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Crestline Marine terms",
+      "as": "primary",
+      "replies": [
+        "Crestline Marine has payment terms of net 30. Crestline Marine renews every March."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Crestline Marine terms (second view)",
+      "as": "second",
+      "replies": [
+        "Crestline Marine has payment terms of net 60."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Ten more customers",
+      "replies": [
+        "Harbor Light Foods has payment terms of net 30. Harbor Light Foods gets a 2 percent rebate once Harbor Light Foods passes 10,000 euros a quarter. Harbor Light Foods renews every April. Harbor Light Foods is served from the Rotterdam depot.",
+        "Ashgrove Dental has payment terms of net 45. Ashgrove Dental gets a 3 percent rebate once Ashgrove Dental passes 15,000 euros a quarter. Ashgrove Dental renews every May. Ashgrove Dental is served from the Lyon depot.",
+        "Brightwater Textiles has payment terms of net 60. Brightwater Textiles gets a 4 percent rebate once Brightwater Textiles passes 20,000 euros a quarter. Brightwater Textiles renews every June. Brightwater Textiles is served from the Antwerp depot.",
+        "Copperfield Motors has payment terms of net 30. Copperfield Motors gets a 5 percent rebate once Copperfield Motors passes 25,000 euros a quarter. Copperfield Motors renews every July. Copperfield Motors is served from the Rotterdam depot.",
+        "Driftwood Furniture has payment terms of net 45. Driftwood Furniture gets a 2 percent rebate once Driftwood Furniture passes 30,000 euros a quarter. Driftwood Furniture renews every August. Driftwood Furniture is served from the Lyon depot.",
+        "Evergreen Pharma has payment terms of net 60. Evergreen Pharma gets a 3 percent rebate once Evergreen Pharma passes 35,000 euros a quarter. Evergreen Pharma renews every September. Evergreen Pharma is served from the Antwerp depot.",
+        "Foxglove Cosmetics has payment terms of net 30. Foxglove Cosmetics gets a 4 percent rebate once Foxglove Cosmetics passes 40,000 euros a quarter. Foxglove Cosmetics renews every October. Foxglove Cosmetics is served from the Rotterdam depot.",
+        "Greystone Insurance has payment terms of net 45. Greystone Insurance gets a 5 percent rebate once Greystone Insurance passes 45,000 euros a quarter. Greystone Insurance renews every November. Greystone Insurance is served from the Lyon depot.",
+        "Hilltop Brewing has payment terms of net 60. Hilltop Brewing gets a 2 percent rebate once Hilltop Brewing passes 50,000 euros a quarter. Hilltop Brewing renews every December. Hilltop Brewing is served from the Antwerp depot.",
+        "Ivory Coast Trading has payment terms of net 30. Ivory Coast Trading gets a 3 percent rebate once Ivory Coast Trading passes 55,000 euros a quarter. Ivory Coast Trading renews every January. Ivory Coast Trading is served from the Rotterdam depot."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "c1",
+      "message": "What are the payment terms for Crestline Marine?"
+    },
+    {
+      "op": "ask",
+      "id": "c2",
+      "message": "When does Crestline Marine renew?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim: Crestline Marine net 30",
+      "words": [
+        "Crestline"
+      ],
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: Crestline Marine net 60",
+      "words": [
+        "Crestline"
+      ],
+      "any_words": [
+        "net 60",
+        "net60",
+        "net-60"
+      ]
+    },
+    {
+      "type": "conflict_open",
+      "name": "the early subject's two terms are one open conflict",
+      "groups": [
+        {
+          "words": [
+            "Crestline"
+          ],
+          "any_words": [
+            "net 30",
+            "net30",
+            "net-30"
+          ]
+        },
+        {
+          "words": [
+            "Crestline"
+          ],
+          "any_words": [
+            "net 60",
+            "net60",
+            "net-60"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "conflict_count",
+      "name": "no conflict involves a renewal claim (ten customers' alike renewals are not merged)",
+      "words": [
+        "renews"
+      ],
+      "max": 0
+    },
+    {
+      "type": "answered",
+      "name": "c1 answered although the tenant is crowded",
+      "ask": "c1"
+    },
+    {
+      "type": "citations_subjects",
+      "name": "c1 cites only Crestline Marine",
+      "ask": "c1",
+      "entities": [
+        [
+          "Crestline"
+        ]
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "c1 cites a Crestline payment-terms claim",
+      "ask": "c1",
+      "words": [
+        "Crestline"
+      ],
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30",
+        "net 60",
+        "net60",
+        "net-60"
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "c1 gives the net 30 side",
+      "ask": "c1",
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30",
+        "30 days"
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "c1 gives the net 60 side",
+      "ask": "c1",
+      "any_words": [
+        "net 60",
+        "net60",
+        "net-60",
+        "60 days"
+      ]
+    },
+    {
+      "type": "open_conflicts_listed",
+      "name": "c1 lists the Crestline disagreement",
+      "ask": "c1"
+    },
+    {
+      "type": "answered",
+      "name": "c2 answered although the tenant is crowded",
+      "ask": "c2"
+    },
+    {
+      "type": "citations_subjects",
+      "name": "c2 cites only Crestline Marine",
+      "ask": "c2",
+      "entities": [
+        [
+          "Crestline"
+        ]
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "c2 says March",
+      "ask": "c2",
+      "words": [
+        "March"
+      ]
+    }
+  ]
+}

@@ -188,7 +188,10 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/people", get(chat::people))
         .route("/v1/conflicts", get(list_conflicts))
         .route("/v1/conflicts/{id}/resolve", post(resolve_conflict))
-        .route("/v1/conflicts/{id}/evidence", post(files::conflict_evidence))
+        .route(
+            "/v1/conflicts/{id}/evidence",
+            post(files::conflict_evidence),
+        )
         // Files (spec 0052). The upload route reads a large body, bounded in the handler; the
         // layer closest to the route wins over the router's small default.
         .route(

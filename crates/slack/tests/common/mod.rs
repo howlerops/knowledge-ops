@@ -50,7 +50,27 @@ pub struct FakeSlack {
     /// When set, every call answers this HTTP status with an empty body.
     pub status: Arc<Mutex<Option<u16>>>,
     counter: Arc<AtomicU64>,
+    /// Files Slack would serve, by name, and the `Authorization` header of each fetch.
+    pub files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    pub file_fetches: Arc<Mutex<Vec<(String, String)>>>,
     pub base: Url,
+}
+
+async fn slack_file(
+    State(s): State<FakeSlack>,
+    Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> (StatusCode, Vec<u8>) {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    s.file_fetches.lock().unwrap().push((name.clone(), auth));
+    match s.files.lock().unwrap().get(&name) {
+        Some(bytes) => (StatusCode::OK, bytes.clone()),
+        None => (StatusCode::NOT_FOUND, Vec::new()),
+    }
 }
 
 async fn slack_method(
@@ -100,15 +120,30 @@ impl FakeSlack {
             fail: Arc::default(),
             status: Arc::default(),
             counter: Arc::default(),
+            files: Arc::default(),
+            file_fetches: Arc::default(),
             base: Url::parse(&format!("http://127.0.0.1:{port}/api/")).unwrap(),
         };
         let app = Router::new()
             .route("/api/{method}", post(slack_method))
+            .route("/files/{name}", axum::routing::get(slack_file))
             .with_state(fake.clone());
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
         fake
+    }
+
+    /// Makes `bytes` fetchable and returns the private URL Slack would put in the event.
+    pub fn serve_file(&self, name: &str, bytes: &[u8]) -> String {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), bytes.to_vec());
+        self.base
+            .join(&format!("../files/{name}"))
+            .unwrap()
+            .to_string()
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -519,6 +554,35 @@ pub fn event(
         ev["thread_ts"] = json!(t);
     }
     json!({ "type": "event_callback", "team_id": team, "event_id": id, "event": ev })
+}
+
+/// A message event with files shared in it: `(name, mimetype, url, size)` each.
+#[allow(clippy::too_many_arguments)]
+pub fn file_event(
+    id: &str,
+    team: &str,
+    user: &str,
+    channel: &str,
+    text: &str,
+    ts: &str,
+    dm: bool,
+    files: &[(&str, &str, &str, u64)],
+) -> Value {
+    let mut body = event(id, team, user, channel, text, ts, None, dm);
+    let list: Vec<Value> = files
+        .iter()
+        .map(|(name, mime, url, size)| {
+            json!({
+                "id": format!("F{name}"), "name": name, "mimetype": mime,
+                "url_private_download": url, "size": size,
+            })
+        })
+        .collect();
+    body["event"]["files"] = json!(list);
+    if dm {
+        body["event"]["subtype"] = json!("file_share");
+    }
+    body
 }
 
 impl T {

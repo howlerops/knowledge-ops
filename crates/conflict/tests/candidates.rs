@@ -4,6 +4,8 @@ mod common;
 
 use std::sync::Arc;
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use chrono::Duration;
 use common::*;
@@ -242,7 +244,9 @@ async fn index_supplied_candidates_are_used() {
         ))
         .await;
         let n = w
-            .assert(claim(s2, "q", "b", "kiwi monthly billing applies"))
+            // About Alpha under Omega's node: the statement names Alpha, so the two are about
+            // one matter, but only the index brings the candidate.
+            .assert(claim(s2, "q", "b", "Alpha: kiwi monthly billing applies"))
             .await;
         let engine = if with_index {
             let index = Arc::new(MemoryIndex::new());
@@ -310,10 +314,13 @@ async fn a_truncated_check_is_no_findings() {
     assert!(d.conflicts.is_empty());
 }
 
-/// Four claims on distinct subjects so only the model links them; verdicts by statement.
+/// Five claims on one subject and one attribute, with different values and different
+/// labels and scopes; only the model links them (verdicts by statement). Conflicts merge
+/// only when they are about one subject and one attribute (spec 0054), hence the shared ones.
 async fn four(w: &World) -> [ClaimId; 5] {
     let mut ids = Vec::new();
     let (sc1, sc2) = (w.scope("one").await, w.scope("two").await);
+    let s = w.subject("Subject", None).await;
     for (name, labels) in [
         ("a", "confidential"),
         ("b", "confidential"),
@@ -321,13 +328,12 @@ async fn four(w: &World) -> [ClaimId; 5] {
         ("d", ""),
         ("e", ""),
     ] {
-        let s = w.subject(&format!("Subject {name}"), None).await;
         let ls: Vec<&str> = if labels.is_empty() {
             vec![]
         } else {
             vec![labels]
         };
-        let c = claim(s, name, name, &format!("S-{name} wording"));
+        let c = claim(s, "attr", name, &format!("S-{name} wording"));
         let scopes = match name {
             "a" | "b" => vec![sc1],
             "c" | "d" => vec![sc2],
@@ -477,4 +483,202 @@ async fn merging_inside_one_call_leaves_one_conflict_and_one_question() {
     assert_eq!(w.conflicts().await.len(), 1);
     assert_eq!(w.questions().await.len(), 1);
     assert_eq!(w.conflicts().await[0].value.claims.len(), 5);
+}
+
+// ---- spec 0054 part C --------------------------------------------------------------------
+
+/// The "mega-conflict": ten customers' renewal statements, alike in wording and different in
+/// their dates, found as neighbours of each other and (wrongly) judged to contradict.
+#[tokio::test]
+async fn claims_about_different_customers_never_form_a_conflict() {
+    let w = world_with(flagging(&["renews"]), DetectConfig::default()).await;
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+    ];
+    let mut ids = Vec::new();
+    for (i, month) in months.iter().enumerate() {
+        let customer = w
+            .subject(
+                &format!(
+                    "Customer {}",
+                    ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'][i]
+                ),
+                None,
+            )
+            .await;
+        ids.push(
+            w.assert(claim(
+                customer,
+                "contract_end_date",
+                &format!("2025-{:02}-28", i + 1),
+                &format!(
+                    "Account {i} renews every {month}, so its contract end date is recorded as 2025-{:02}-28",
+                    i + 1
+                ),
+            ))
+            .await,
+        );
+    }
+    let d = w
+        .engine
+        .detect(&w.sys(), &main(), &ids, ts())
+        .await
+        .unwrap();
+    assert!(!w.model.requests().is_empty(), "the judge was asked");
+    assert!(d.conflicts.is_empty() && d.questions.is_empty(), "{d:?}");
+    assert!(w.conflicts().await.is_empty());
+    assert!(w.questions().await.is_empty());
+    for id in &ids {
+        assert!(w.edges(CONTRADICTS, *id).await.is_empty());
+    }
+}
+
+/// Alike claims judged to support each other across customers do not lend each other belief.
+#[tokio::test]
+async fn claims_about_different_customers_never_support_each_other() {
+    let model = MockChat::new().with_handler(|req| {
+        let results: Vec<_> = candidates_of(req)
+            .into_iter()
+            .map(|(i, _)| json!({"index": i, "relation": "supports", "explanation": "alike"}))
+            .collect();
+        Ok(reply(json!({ "results": results })))
+    });
+    let w = world_with(model, DetectConfig::default()).await;
+    let a = w.subject("Customer A", None).await;
+    let b = w.subject("Customer B", None).await;
+    w.assert(claim(
+        a,
+        "renewal",
+        "march",
+        "Account one renews every March",
+    ))
+    .await;
+    let n = w
+        .assert(claim(
+            b,
+            "renewal",
+            "march",
+            "Account two renews every March",
+        ))
+        .await;
+    let d = w
+        .engine
+        .detect(&w.sys(), &main(), &[n], ts())
+        .await
+        .unwrap();
+    assert!(!w.model.requests().is_empty());
+    assert!(d.supports.is_empty());
+    assert!(w.edges(SUPPORTS, n).await.is_empty());
+}
+
+#[tokio::test]
+async fn conflicts_on_different_attributes_of_one_subject_do_not_merge() {
+    // Terms: a vs b. Rebate: c vs d. The new claim e "contradicts" one claim of each.
+    let model = MockChat::new().with_handler(|req| {
+        let new = new_statement(req);
+        let flags: &[&str] = if new.starts_with("Acme pays net 60") {
+            &["Acme pays net 30"]
+        } else if new.starts_with("Acme gets a 4 percent rebate") {
+            &["Acme gets a 2 percent rebate"]
+        } else if new.starts_with("Acme is a difficult account") {
+            &["Acme pays net 30", "Acme gets a 2 percent rebate"]
+        } else {
+            &[]
+        };
+        let results: Vec<_> = candidates_of(req)
+            .into_iter()
+            .map(|(i, t)| {
+                let rel = if flags.iter().any(|f| t.starts_with(f)) {
+                    "contradicts"
+                } else {
+                    "unrelated"
+                };
+                json!({"index": i, "relation": rel, "explanation": "judged"})
+            })
+            .collect();
+        Ok(reply(json!({ "results": results })))
+    });
+    let w = world_with(model, DetectConfig::default()).await;
+    let acme = w.subject("Acme", None).await;
+    w.assert(claim(acme, "terms", "net30", "Acme pays net 30"))
+        .await;
+    let b = w
+        .assert(claim(acme, "terms", "net60", "Acme pays net 60"))
+        .await;
+    w.assert(claim(acme, "rebate", "2", "Acme gets a 2 percent rebate"))
+        .await;
+    let d = w
+        .assert(claim(acme, "rebate", "4", "Acme gets a 4 percent rebate"))
+        .await;
+    w.engine
+        .detect(&w.sys(), &main(), &[b], at(1))
+        .await
+        .unwrap();
+    w.engine
+        .detect(&w.sys(), &main(), &[d], at(2))
+        .await
+        .unwrap();
+    assert_eq!(w.conflicts().await.len(), 2);
+    // A claim bridging both attributes is judged against one claim of each conflict.
+    let e = w
+        .assert(claim(
+            acme,
+            "standing",
+            "difficult",
+            "Acme is a difficult account",
+        ))
+        .await;
+    w.engine
+        .detect(&w.sys(), &main(), &[e], at(3))
+        .await
+        .unwrap();
+    let confs = w.conflicts().await;
+    assert_eq!(confs.len(), 2, "terms and rebate stay separate: {confs:?}");
+    assert_eq!(w.questions().await.len(), 2);
+    for c in &confs {
+        let predicates: BTreeSet<String> = {
+            let mut p = BTreeSet::new();
+            for id in &c.value.claims {
+                p.insert(w.claim_rec(*id).await.value.predicate);
+            }
+            p
+        };
+        assert!(
+            !(predicates.contains("terms") && predicates.contains("rebate")),
+            "{predicates:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_prompt_treats_a_self_correction_as_a_supersession() {
+    let w = world_with(flagging(&[]), DetectConfig::default()).await;
+    let acme = w.subject("Acme", None).await;
+    w.assert(claim(acme, "region", "emea", "Acme sells in Europe"))
+        .await;
+    let n = w
+        .assert(claim(acme, "markets", "global", "Acme sells everywhere"))
+        .await;
+    w.engine
+        .detect(&w.sys(), &main(), &[n], ts())
+        .await
+        .unwrap();
+    let system = w.model.requests()[0].system.clone().unwrap();
+    assert!(
+        system.contains("an earlier account and then corrects it")
+            || system.contains("then corrects it")
+    );
+    assert!(system.contains("a supersession, not a disagreement between people"));
+    assert!(system.contains("answer unrelated"));
+    assert!(system.contains("Two different people or documents that give different values"));
+    assert!(system.contains("Different customers or other different things never contradict"));
 }

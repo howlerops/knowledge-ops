@@ -18,6 +18,10 @@ pub enum SlackError {
     Api(String),
     #[error("Slack sent a reply that could not be read")]
     Malformed,
+    #[error("that file is larger than the limit")]
+    FileTooLarge,
+    #[error("that file is not on a Slack file host")]
+    BadFileUrl,
     #[error("that Slack user is not mapped to that person")]
     UnknownIdentity,
     #[error("the request could not be completed")]
@@ -125,6 +129,53 @@ impl SlackApi {
         // An update without blocks must clear the ones of the acknowledgement.
         body["blocks"] = blocks.cloned().unwrap_or_else(|| json!([]));
         self.call("chat.update", body).await.map(|_| ())
+    }
+
+    /// Whether `url` is somewhere the bot token may be sent: Slack's file host over HTTPS, or
+    /// the configured API host itself.
+    fn file_url_ok(&self, url: &url::Url) -> bool {
+        let own = url::Url::parse(&self.base).ok();
+        let same_origin = own.as_ref().is_some_and(|o| {
+            o.scheme() == url.scheme()
+                && o.host_str() == url.host_str()
+                && o.port_or_known_default() == url.port_or_known_default()
+        });
+        let slack = url.scheme() == "https"
+            && url
+                .host_str()
+                .is_some_and(|h| h == "files.slack.com" || h.ends_with(".slack.com"));
+        (same_origin || slack) && url.username().is_empty() && url.password().is_none()
+    }
+
+    /// Fetches a file shared with the bot, with the bot token. Refuses a URL that is not
+    /// Slack's, does not follow redirects, and stops reading at `max` bytes.
+    pub(crate) async fn download(&self, url: &str, max: usize) -> Result<Vec<u8>, SlackError> {
+        let url = url::Url::parse(url).map_err(|_| SlackError::BadFileUrl)?;
+        if !self.file_url_ok(&url) {
+            return Err(SlackError::BadFileUrl);
+        }
+        let mut response = self
+            .http
+            .get(url)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(|_| SlackError::Transport)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(SlackError::Status(status.as_u16()));
+        }
+        if response.content_length().is_some_and(|n| n > max as u64) {
+            return Err(SlackError::FileTooLarge);
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| SlackError::Transport)? {
+            if out.len() + chunk.len() > max {
+                return Err(SlackError::FileTooLarge);
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
     }
 
     /// `conversations.open`: the direct-message channel with a user.

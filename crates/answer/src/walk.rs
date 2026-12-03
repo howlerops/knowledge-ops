@@ -70,6 +70,9 @@ pub(crate) struct Walker<'a> {
     embedder: &'a dyn Embedder,
     question_vec: Vec<f32>,
     pub claims: BTreeMap<ClaimId, Cand>,
+    /// Claims the walk itself reached (seeds, expansions, conflict sides), as opposed to
+    /// background claims that packs cite. Only these count towards "enough evidence".
+    walked: BTreeSet<ClaimId>,
 }
 
 impl<'a> Walker<'a> {
@@ -85,11 +88,30 @@ impl<'a> Walker<'a> {
             embedder,
             question_vec,
             claims: BTreeMap::new(),
+            walked: BTreeSet::new(),
         })
     }
 
+    /// Evidence the walk has found for the question: summed relevance*probability of the
+    /// claims it reached. Claims only a pack cites are background and never count.
     pub fn sum(&self) -> f64 {
-        self.claims.values().map(|c| c.priority).sum()
+        self.walked
+            .iter()
+            .filter_map(|id| self.claims.get(id))
+            .map(|c| c.priority)
+            .sum()
+    }
+
+    /// Like [`Walker::collect`], and the claims count as found by the walk.
+    pub async fn collect_walked(&mut self, claims: Vec<Claim>) -> Result<(), AnswerError> {
+        let ids: Vec<ClaimId> = claims
+            .iter()
+            .filter(|c| c.status == ClaimStatus::Active)
+            .map(|c| c.id)
+            .collect();
+        self.collect(claims).await?;
+        self.walked.extend(ids);
+        Ok(())
     }
 
     /// Adds Active claims as candidates (existing ones keep their priority).
@@ -146,7 +168,7 @@ impl<'a> Walker<'a> {
             .filter(|c| c.status == ClaimStatus::Active)
             .map(|c| c.id)
             .collect();
-        self.collect(claims).await?;
+        self.collect_walked(claims).await?;
         for id in ids {
             if let Some(p) = self.priority_of(id) {
                 frontier.push(id.into(), p, true);
@@ -172,12 +194,44 @@ impl<'a> Walker<'a> {
                         continue;
                     }
                     let id = c.id;
-                    self.collect(vec![c]).await?;
+                    self.collect_walked(vec![c]).await?;
                     if let Some(p) = self.priority_of(id) {
                         frontier.push(id.into(), p, true);
                     }
                 }
                 None => frontier.push(node.id, f64::from(*score), false),
+            }
+        }
+        // The seeds are always read, before any stopping rule: every claim about a seed
+        // entity is a candidate whatever packs already cite. Their expansion still follows
+        // best-first below.
+        for (node, _) in seeds {
+            if claim_of(node)?.is_some() {
+                continue;
+            }
+            let about: Vec<Authorized<Node>> = self
+                .view
+                .inn(node.id, Some(ABOUT))
+                .await?
+                .into_iter()
+                .map(|x| x.1)
+                .collect();
+            let mut claims = Vec::new();
+            for n in &about {
+                if let Some(c) = claim_of(n)? {
+                    claims.push(c);
+                }
+            }
+            let ids: Vec<ClaimId> = claims
+                .iter()
+                .filter(|c| c.status == ClaimStatus::Active)
+                .map(|c| c.id)
+                .collect();
+            self.collect_walked(claims).await?;
+            for id in ids {
+                if let Some(p) = self.priority_of(id) {
+                    frontier.push(id.into(), p, true);
+                }
             }
         }
         let mut expansions = 0;

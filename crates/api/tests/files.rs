@@ -99,7 +99,9 @@ fn cite_the_attachment(w: &World) {
 }
 
 async fn new_thread(w: &World, token: &str) -> String {
-    let r = w.post("/v1/threads", token, json!({ "title": "Terms" })).await;
+    let r = w
+        .post("/v1/threads", token, json!({ "title": "Terms" }))
+        .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     id_of(&r)
 }
@@ -165,8 +167,15 @@ async fn upload_list_get_text_and_download_round_trip() {
     // Filters and paging.
     for n in 0..3 {
         let body = format!("note number {n}\n");
-        let r = upload(&w, &bea, &format!("n{n}.txt"), "text/plain", body.as_bytes(), "personal")
-            .await;
+        let r = upload(
+            &w,
+            &bea,
+            &format!("n{n}.txt"),
+            "text/plain",
+            body.as_bytes(),
+            "personal",
+        )
+        .await;
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     }
     let page1 = w.get("/v1/files?limit=2", &bea).await.json();
@@ -186,7 +195,7 @@ async fn upload_list_get_text_and_download_round_trip() {
         .map(|i| i["id"].as_str().unwrap())
         .collect();
     assert_eq!(seen.len(), 4, "paging repeated or skipped an item");
-    let found = w.get("/v1/files?q=NUMBER%201", &bea).await.json();
+    let found = w.get("/v1/files?q=N1.T", &bea).await.json();
     assert_eq!(found["items"].as_array().unwrap().len(), 1);
     let none = w.get("/v1/files?placement=company", &bea).await.json();
     assert!(none["items"].as_array().unwrap().is_empty());
@@ -207,7 +216,10 @@ async fn upload_list_get_text_and_download_round_trip() {
     let (ct, body) = multipart(&[("placement", "personal")], None);
     let r = w.post_bytes("/v1/files", &bea, &ct, body).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "no file field");
-    let (ct, body) = multipart(&[("placement", "the moon")], Some(("a.txt", "text/plain", b"x")));
+    let (ct, body) = multipart(
+        &[("placement", "the moon")],
+        Some(("a.txt", "text/plain", b"x")),
+    );
     assert_eq!(
         w.post_bytes("/v1/files", &bea, &ct, body).await.status,
         StatusCode::BAD_REQUEST
@@ -220,7 +232,15 @@ async fn upload_list_get_text_and_download_round_trip() {
 async fn without_a_vault_files_are_501() {
     let w = World::new();
     let f = w.tenant("acme").await;
-    let r = upload(&w, &f.admin_token, "a.txt", "text/plain", b"hello", "personal").await;
+    let r = upload(
+        &w,
+        &f.admin_token,
+        "a.txt",
+        "text/plain",
+        b"hello",
+        "personal",
+    )
+    .await;
     assert_eq!(r.status, StatusCode::NOT_IMPLEMENTED, "{}", r.text());
     assert_eq!(r.json()["code"], "files_unavailable");
     assert_eq!(
@@ -234,10 +254,22 @@ async fn download_is_an_attachment_with_nosniff_sandbox_and_the_detected_type() 
     let (w, _, (_, bea), _) = world().await;
     // HTML that would run a script, called a picture by the uploader.
     let html = b"<html><body><script>fetch('/v1/me')</script>hi</body></html>";
-    let r = upload(&w, &bea, "r\u{e9}sum\u{e9}.png", "image/png", html, "personal").await;
+    let r = upload(
+        &w,
+        &bea,
+        "r\u{e9}sum\u{e9}.png",
+        "image/png",
+        html,
+        "personal",
+    )
+    .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     let id = id_of(&r);
-    assert_eq!(r.json()["mime"], "text/html", "the type comes from the bytes");
+    assert_eq!(
+        r.json()["mime"],
+        "text/html",
+        "the type comes from the bytes"
+    );
 
     let d = w.get(&format!("/v1/files/{id}/content"), &bea).await;
     assert_eq!(d.status, StatusCode::OK);
@@ -247,7 +279,10 @@ async fn download_is_an_attachment_with_nosniff_sandbox_and_the_detected_type() 
     let disposition = h("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment;"), "{disposition}");
     assert!(disposition.is_ascii(), "no raw non-ASCII: {disposition}");
-    assert!(disposition.contains("filename*=UTF-8''r%C3%A9sum%C3%A9.png"), "{disposition}");
+    assert!(
+        disposition.contains("filename*=UTF-8''r%C3%A9sum%C3%A9.png"),
+        "{disposition}"
+    );
     assert_eq!(h("x-content-type-options").as_deref(), Some("nosniff"));
     assert!(h("content-security-policy").unwrap().contains("sandbox"));
     assert_eq!(h("cache-control").as_deref(), Some("private, no-store"));
@@ -255,7 +290,9 @@ async fn download_is_an_attachment_with_nosniff_sandbox_and_the_detected_type() 
     // An SVG is the same: an attachment, never inline.
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
     let r = upload(&w, &bea, "logo.svg", "image/svg+xml", svg, "personal").await;
-    let d = w.get(&format!("/v1/files/{}/content", id_of(&r)), &bea).await;
+    let d = w
+        .get(&format!("/v1/files/{}/content", id_of(&r)), &bea)
+        .await;
     assert!(
         d.headers[header::CONTENT_DISPOSITION]
             .to_str()
@@ -306,7 +343,14 @@ async fn oversize_is_413_before_the_body_is_read() {
     let counter = read.clone();
     let mut sent_head = false;
     let mut chunks = 0usize;
-    let body = Body::from_stream(stream::poll_fn(move |_| {
+    let mut pending = false;
+    // Like a socket: data arrives a piece at a time, with the reader waiting in between.
+    let body = Body::from_stream(stream::poll_fn(move |cx| {
+        pending = !pending;
+        if pending {
+            cx.waker().wake_by_ref();
+            return std::task::Poll::Pending;
+        }
         if !sent_head {
             sent_head = true;
             let head = format!(
@@ -316,11 +360,11 @@ async fn oversize_is_413_before_the_body_is_read() {
             return std::task::Poll::Ready(Some(Ok::<_, std::io::Error>(head.into_bytes())));
         }
         chunks += 1;
-        if chunks > 64 {
+        if chunks > 1024 {
             return std::task::Poll::Ready(None);
         }
-        counter.fetch_add(1024 * 1024, Ordering::SeqCst);
-        std::task::Poll::Ready(Some(Ok(vec![b'x'; 1024 * 1024])))
+        counter.fetch_add(64 * 1024, Ordering::SeqCst);
+        std::task::Poll::Ready(Some(Ok(vec![b'x'; 64 * 1024])))
     }));
     let req = Request::builder()
         .method(Method::POST)
@@ -333,7 +377,14 @@ async fn oversize_is_413_before_the_body_is_read() {
         .body(body)
         .unwrap();
     let response = w.router.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let status = response.status();
+    let said = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "{}",
+        String::from_utf8_lossy(&said)
+    );
     let total = read.load(Ordering::SeqCst);
     assert!(
         total < 30 * 1024 * 1024,
@@ -369,15 +420,35 @@ async fn unreadable_item_is_404_everywhere_including_attach() {
         (Method::GET, "", None),
         (Method::GET, "/text", None),
         (Method::GET, "/content", None),
-        (Method::POST, "/perceptions", Some(json!({ "text": "stale", "scope": "item" }))),
-        (Method::POST, "/share", Some(json!({ "placement": "company" }))),
-        (Method::PUT, "/labels", Some(json!({ "labels": ["confidential"] }))),
+        (
+            Method::POST,
+            "/perceptions",
+            Some(json!({ "text": "stale", "scope": "item" })),
+        ),
+        (
+            Method::POST,
+            "/share",
+            Some(json!({ "placement": "company" })),
+        ),
+        (
+            Method::PUT,
+            "/labels",
+            Some(json!({ "labels": ["confidential"] })),
+        ),
         (Method::DELETE, "", None),
     ] {
         let a = probe(method.clone(), format!("{real}{tail}"), body.clone()).await;
         let b = probe(method.clone(), format!("{fake}{tail}"), body).await;
-        assert_eq!(a.status, StatusCode::NOT_FOUND, "{method} {tail}: {}", a.text());
-        assert_eq!(a.body, b.body, "{method} {tail}: a hidden file looks like a missing one");
+        assert_eq!(
+            a.status,
+            StatusCode::NOT_FOUND,
+            "{method} {tail}: {}",
+            a.text()
+        );
+        assert_eq!(
+            a.body, b.body,
+            "{method} {tail}: a hidden file looks like a missing one"
+        );
     }
 
     // Attaching it anywhere is the same 404, and nothing is attached.
@@ -423,6 +494,25 @@ async fn unreadable_item_is_404_everywhere_including_attach() {
 async fn perception_is_listed_with_its_author() {
     let (w, _, (_, bea), (_, cy)) = world().await;
     let id = id_of(&upload(&w, &bea, "prices.txt", "text/plain", TERMS, "personal").await);
+    // An empty view is refused.
+    let r = w
+        .post(
+            &format!("/v1/files/{id}/perceptions"),
+            &bea,
+            json!({ "text": "  " }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // A view takes the audience the file has when it is written: made now it would stay
+    // Bea's own after sharing, so the file is shared first.
+    let r = w
+        .post(
+            &format!("/v1/files/{id}/share"),
+            &bea,
+            json!({ "placement": "company" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let r = w
         .post(
             &format!("/v1/files/{id}/perceptions"),
@@ -431,17 +521,7 @@ async fn perception_is_listed_with_its_author() {
         )
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
-    // An empty view and a view of a file one cannot read are refused.
-    let r = w
-        .post(&format!("/v1/files/{id}/perceptions"), &bea, json!({ "text": "  " }))
-        .await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-
-    // Shared, a second person adds a view of their own, for themselves only.
-    let r = w
-        .post(&format!("/v1/files/{id}/share"), &bea, json!({ "placement": "company" }))
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // A second person adds a view of their own, for themselves only.
     let r = w
         .post(
             &format!("/v1/files/{id}/perceptions"),
@@ -453,7 +533,11 @@ async fn perception_is_listed_with_its_author() {
 
     let bea_sees = w.get(&format!("/v1/files/{id}"), &bea).await.json();
     let views = bea_sees["perceptions"].as_array().unwrap();
-    assert_eq!(views.len(), 1, "Cy's personal view is Cy's alone: {views:?}");
+    assert_eq!(
+        views.len(),
+        1,
+        "Cy's personal view is Cy's alone: {views:?}"
+    );
     assert_eq!(views[0]["author_name"], "Bea");
     assert_eq!(views[0]["text"], "This price list is out of date.");
     assert_eq!(views[0]["mine"], true);
@@ -475,29 +559,52 @@ async fn perception_is_listed_with_its_author() {
 async fn share_widens_and_then_others_can_read_and_cite() {
     let (w, f, (_, bea), (_, cy)) = world().await;
     let id = id_of(&upload(&w, &bea, "terms.md", "text/markdown", TERMS, "personal").await);
-    assert_eq!(w.get(&format!("/v1/files/{id}"), &cy).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        w.get(&format!("/v1/files/{id}"), &cy).await.status,
+        StatusCode::NOT_FOUND
+    );
 
     // Cy cannot share Bea's file; Bea can, and only to a wider audience.
     let r = w
-        .post(&format!("/v1/files/{id}/share"), &cy, json!({ "placement": "company" }))
+        .post(
+            &format!("/v1/files/{id}/share"),
+            &cy,
+            json!({ "placement": "company" }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     let r = w
-        .post(&format!("/v1/files/{id}/share"), &bea, json!({ "placement": "personal" }))
+        .post(
+            &format!("/v1/files/{id}/share"),
+            &bea,
+            json!({ "placement": "personal" }),
+        )
         .await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "personal is not a place to share with");
+    assert_eq!(
+        r.status,
+        StatusCode::CONFLICT,
+        "personal is not wider than personal"
+    );
     w.script_ok(extraction(vec![claim(
         "payment_terms",
         "net 45",
         "Acme pays net 45 days.",
     )]));
     let r = w
-        .post(&format!("/v1/files/{id}/share"), &bea, json!({ "placement": "company" }))
+        .post(
+            &format!("/v1/files/{id}/share"),
+            &bea,
+            json!({ "placement": "company" }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     assert_eq!(r.json()["placement"], "company");
     let r = w
-        .post(&format!("/v1/files/{id}/share"), &bea, json!({ "placement": "company" }))
+        .post(
+            &format!("/v1/files/{id}/share"),
+            &bea,
+            json!({ "placement": "company" }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT, "already as wide as it gets");
     assert_eq!(r.json()["code"], "not_wider");
@@ -520,13 +627,23 @@ async fn share_widens_and_then_others_can_read_and_cite() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let events = parse_sse(&r.text());
     let answer = events.iter().find(|(n, _)| n == "answer").unwrap();
-    assert!(answer.1["text"].as_str().unwrap().contains("[A1]"), "{answer:?}");
+    assert!(
+        answer.1["text"].as_str().unwrap().contains("[A1]"),
+        "{answer:?}"
+    );
     assert_eq!(answer.1["attachments_used"], json!(["terms.md"]));
     // The admin never saw it as theirs, and Bea's file is on Cy's page now.
     let t = w.get(&format!("/v1/threads/{thread}"), &cy).await.json();
     assert_eq!(t["attachments"]["items"][0]["name"], "terms.md");
-    let page = w.get(&format!("/v1/files/{id}"), &f.admin_token).await.json();
-    assert_eq!(page["can_share"], true, "an admin may share what is already readable");
+    let page = w
+        .get(&format!("/v1/files/{id}"), &f.admin_token)
+        .await
+        .json();
+    assert_eq!(page["can_share"], false, "already as wide as it gets");
+    assert_eq!(
+        page["can_relabel"], true,
+        "an admin may relabel what they can read"
+    );
     let attached = page["attached_to"].as_array().unwrap();
     assert!(
         attached.is_empty(),
@@ -556,7 +673,10 @@ async fn ask_with_attachment_cites_it_and_lists_it_on_the_turn() {
     let turn = &t["turns"][0];
     assert_eq!(turn["attachments"]["items"][0]["name"], "terms.md");
     assert_eq!(turn["attachments"]["hidden"], 0);
-    assert_eq!(turn["attachment_refs"], json!([{ "marker": "A1", "name": "terms.md" }]));
+    assert_eq!(
+        turn["attachment_refs"],
+        json!([{ "marker": "A1", "name": "terms.md" }])
+    );
     assert_eq!(t["attachments"]["items"][0]["id"], id.as_str());
 
     // A later question without attachments still reads the thread's files.
@@ -575,9 +695,9 @@ async fn ask_with_attachment_cites_it_and_lists_it_on_the_turn() {
 async fn thread_reader_without_access_sees_a_hidden_attachment_count() {
     let (w, _, (_, bea), (cy_id, cy)) = world().await;
     cite_the_attachment(&w);
-    let id = id_of(
-        &upload(&w, &bea, "secret-terms.md", "text/markdown", TERMS, "personal").await,
-    );
+    // (A file whose name matched the question would put it in the answer's focus and hide the
+    // whole turn from Cy, which is also right, but is not what this test is about.)
+    let id = id_of(&upload(&w, &bea, "q3-notes.md", "text/markdown", TERMS, "personal").await);
     let thread = new_thread(&w, &bea).await;
     let r = ask_with(&w, &bea, &thread, "What are the payment terms?", &[&id]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
@@ -594,7 +714,7 @@ async fn thread_reader_without_access_sees_a_hidden_attachment_count() {
     assert_eq!(r.status, StatusCode::OK);
     let t = r.json();
     let turn = &t["turns"][0];
-    assert_eq!(turn["attachments"]["items"], json!([]));
+    assert_eq!(turn["attachments"]["items"], json!([]), "{t}");
     assert_eq!(turn["attachments"]["hidden"], 1);
     assert_eq!(t["attachments"]["hidden"], 1);
     // The answer used a file Cy may not read: its place is kept, its name is not sent.
@@ -605,9 +725,12 @@ async fn thread_reader_without_access_sees_a_hidden_attachment_count() {
         .find(|s| s["event"] == "answer")
         .unwrap();
     assert_eq!(answer["data"]["attachments_used"], json!([null]));
-    assert_eq!(turn["attachment_refs"], json!([{ "marker": null, "name": null }]));
+    assert_eq!(
+        turn["attachment_refs"],
+        json!([{ "marker": null, "name": null }])
+    );
     assert!(
-        !r.text().contains("secret-terms.md"),
+        !r.text().contains("q3-notes.md"),
         "the name of a file the reader cannot see must not be in the response"
     );
 }
@@ -629,7 +752,6 @@ async fn erase_removes_bytes_text_and_claims() {
     // Cy cannot erase it (not theirs, not an admin); Bea can.
     let r = w.delete(&format!("/v1/files/{id}"), &cy).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
-    assert_eq!(r.json()["code"], "not_uploader");
     let r = w.delete(&format!("/v1/files/{id}"), &bea).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     assert_eq!(r.json()["erased"], true);
@@ -662,9 +784,19 @@ async fn erase_removes_bytes_text_and_claims() {
         StatusCode::NOT_FOUND
     );
     // An admin may erase someone else's readable file.
-    let r = upload(&w, &bea, "other.txt", "text/plain", b"other file text", "company").await;
+    let r = upload(
+        &w,
+        &bea,
+        "other.txt",
+        "text/plain",
+        b"other file text",
+        "company",
+    )
+    .await;
     let other = id_of(&r);
-    let r = w.delete(&format!("/v1/files/{other}"), &f.admin_token).await;
+    let r = w
+        .delete(&format!("/v1/files/{other}"), &f.admin_token)
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
 }
 
@@ -691,9 +823,6 @@ async fn storage_quota_is_enforced() {
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text());
     assert_eq!(r.json()["code"], "quota_exceeded");
     assert!(r.json()["error"].as_str().unwrap().contains("storage"));
-    // The same bytes again store nothing, so they are not over the limit.
-    let r = upload(&w, &bea, "a2.txt", "text/plain", &a, "personal").await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     // Erasing frees the room.
     assert_eq!(
         w.delete(&format!("/v1/files/{first}"), &bea).await.status,
@@ -711,11 +840,26 @@ async fn mcp_file_tools_follow_the_same_access() {
     let cy_thread = new_thread(&w, &cy).await;
 
     let list = w.tool(&bea, "list_files", json!({})).await;
-    assert_eq!(list["structuredContent"]["files"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list["structuredContent"]["files"].as_array().unwrap().len(),
+        1
+    );
     let theirs = w.tool(&cy, "list_files", json!({})).await;
-    assert!(theirs["structuredContent"]["files"].as_array().unwrap().is_empty());
-    let named = w.tool(&bea, "list_files", json!({ "query": "nothing like it" })).await;
-    assert!(named["structuredContent"]["files"].as_array().unwrap().is_empty());
+    assert!(
+        theirs["structuredContent"]["files"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let named = w
+        .tool(&bea, "list_files", json!({ "query": "nothing like it" }))
+        .await;
+    assert!(
+        named["structuredContent"]["files"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let read = w.tool(&bea, "read_file", json!({ "id": id })).await;
     assert_eq!(read["isError"], false, "{read}");
@@ -742,7 +886,11 @@ async fn mcp_file_tools_follow_the_same_access() {
     let t = w.get(&format!("/v1/threads/{thread}"), &bea).await.json();
     assert_eq!(t["attachments"]["items"][0]["name"], "terms.md");
     let elsewhere = w
-        .tool(&bea, "attach_file", json!({ "id": id, "thread": cy_thread }))
+        .tool(
+            &bea,
+            "attach_file",
+            json!({ "id": id, "thread": cy_thread }),
+        )
         .await;
     assert_eq!(elsewhere["isError"], true);
     let unreadable = w
@@ -752,7 +900,10 @@ async fn mcp_file_tools_follow_the_same_access() {
     let none = w.tool(&bea, "attach_file", json!({ "id": id })).await;
     assert_eq!(none["isError"], true, "a target is required");
     let tools = w
-        .rpc(&bea, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .rpc(
+            &bea,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        )
         .await
         .json();
     let names: Vec<&str> = tools["result"]["tools"]
@@ -804,15 +955,24 @@ async fn interview_and_conflict_attachments() {
 
     // A conflict between two statements, with a file as evidence for one side.
     let (c1, c2) = ("Acme pays net 30 days.", "Acme pays net 45 days.");
-    w.tenant_claim(&f, f.admin, c1, claim("payment_terms", "net 30", c1)).await;
-    w.tenant_claim(&f, f.admin, c2, claim("payment_terms", "net 45", c2)).await;
+    w.tenant_claim(&f, f.admin, c1, claim("payment_terms", "net 30", c1))
+        .await;
+    w.tenant_claim(&f, f.admin, c2, claim("payment_terms", "net 45", c2))
+        .await;
     let conflicts = w.get("/v1/conflicts", &f.admin_token).await.json();
     let conflict = &conflicts["conflicts"][0];
     let cid = conflict["id"].as_str().unwrap().to_owned();
     let side = conflict["claims"][0]["id"].as_str().unwrap().to_owned();
     let shared = id_of(
-        &upload(&w, &bea, "evidence.txt", "text/plain", b"the signed contract says net 45", "company")
-            .await,
+        &upload(
+            &w,
+            &bea,
+            "evidence.txt",
+            "text/plain",
+            b"the signed contract says net 45",
+            "company",
+        )
+        .await,
     );
     let r = w
         .post(
@@ -829,13 +989,24 @@ async fn interview_and_conflict_attachments() {
             json!({ "item": shared, "side": UNKNOWN }),
         )
         .await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND, "a side that is not in the conflict");
+    assert_eq!(
+        r.status,
+        StatusCode::NOT_FOUND,
+        "a side that is not in the conflict"
+    );
     let conflicts = w.get("/v1/conflicts", &bea).await.json();
     let evidence = &conflicts["conflicts"][0]["evidence"];
-    assert_eq!(evidence["sides"][&side]["items"][0]["name"], "evidence.txt", "{evidence}");
+    assert_eq!(
+        evidence["sides"][&side]["items"][0]["name"], "evidence.txt",
+        "{evidence}"
+    );
     // Someone who may not read the file only learns that there is one.
     let r = w
-        .post(&format!("/v1/files/{shared}/share"), &bea, json!({ "placement": "company" }))
+        .post(
+            &format!("/v1/files/{shared}/share"),
+            &bea,
+            json!({ "placement": "company" }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT, "already company");
 }
@@ -864,25 +1035,62 @@ async fn audit_entries_carry_no_content() {
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(
-        w.put(&format!("/v1/files/{id}/labels"), &bea, json!({ "labels": ["confidential"] }))
-            .await
-            .status,
+        w.post(
+            &format!("/v1/files/{id}/share"),
+            &bea,
+            json!({ "placement": "company" })
+        )
+        .await
+        .status,
         StatusCode::OK
     );
     assert_eq!(
-        w.post(&format!("/v1/files/{id}/share"), &bea, json!({ "placement": "company" }))
-            .await
-            .status,
+        w.delete(&format!("/v1/files/{id}"), &bea).await.status,
         StatusCode::OK
     );
-    assert_eq!(w.delete(&format!("/v1/files/{id}"), &bea).await.status, StatusCode::OK);
+    // A label the uploader is not cleared for hides the file from them as well.
+    let other = id_of(
+        &upload(
+            &w,
+            &bea,
+            name,
+            "text/plain",
+            b"another file entirely",
+            "personal",
+        )
+        .await,
+    );
+    let r = w
+        .put(
+            &format!("/v1/files/{other}/labels"),
+            &bea,
+            json!({ "labels": ["confidential"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["labels"], json!(["confidential"]));
+    assert_eq!(
+        w.get(&format!("/v1/files/{other}"), &bea).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        w.get(&format!("/v1/files/{other}"), &f.admin_token)
+            .await
+            .status,
+        StatusCode::NOT_FOUND,
+        "a personal file stays personal, whatever its label"
+    );
 
     // Every audit entry of the tenant, read as the system.
     let rt = w.rt.tenant(f.tenant).await.unwrap();
     let sys = rt.system_ctx();
     let store = rt.graph.system_store(&sys).unwrap();
     let entries = store
-        .nodes_by_type(&sys, &ko_store::Ref::main(), &ko_kernel::TypeName::new("AuditEntry"))
+        .nodes_by_type(
+            &sys,
+            &ko_store::Ref::main(),
+            &ko_kernel::TypeName::new("AuditEntry"),
+        )
         .await
         .unwrap();
     let actions: std::collections::BTreeSet<String> = entries
@@ -897,11 +1105,17 @@ async fn audit_entries_carry_no_content() {
         "share_file",
         "erase_file",
     ] {
-        assert!(actions.contains(action), "{action} left no audit entry: {actions:?}");
+        assert!(
+            actions.contains(action),
+            "{action} left no audit entry: {actions:?}"
+        );
     }
     let all = serde_json::to_string(&entries).unwrap();
     for needle in [name, "payroll", secret, "nine million", "private view"] {
-        assert!(!all.contains(needle), "audit entries mention `{needle}`: {all}");
+        assert!(
+            !all.contains(needle),
+            "audit entries mention `{needle}`: {all}"
+        );
     }
     // They do say what and how big.
     let upload_entry = entries

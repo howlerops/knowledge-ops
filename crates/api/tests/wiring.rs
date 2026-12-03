@@ -131,7 +131,11 @@ async fn diff_of_an_erased_claim_shows_no_text() {
         &f,
         bea,
         "Memo gamma: Acme pays net 30 on every invoice.",
-        claim("payment_terms", "net30", "Acme pays net 30 on every invoice."),
+        claim(
+            "payment_terms",
+            "net30",
+            "Acme pays net 30 on every invoice.",
+        ),
     )
     .await;
     // A review branch taken while the claim was still readable, then the source is erased on
@@ -146,7 +150,13 @@ async fn diff_of_an_erased_claim_shows_no_text() {
         )
         .await
         .unwrap();
-    let source = w.sources(&f).await.iter().find(|(_, a)| *a == Some(bea)).unwrap().0;
+    let source = w
+        .sources(&f)
+        .await
+        .iter()
+        .find(|(_, a)| *a == Some(bea))
+        .unwrap()
+        .0;
     let r = w.delete(&format!("/v1/sources/{source}"), &bea_t).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
 
@@ -158,8 +168,14 @@ async fn diff_of_an_erased_claim_shows_no_text() {
         "the claim is part of the diff: {entries:?}"
     );
     let text = r.text();
-    assert!(!text.contains("net 30"), "an erased claim's text is in the diff: {text}");
-    assert!(!text.contains("net30"), "an erased claim's value is in the diff: {text}");
+    assert!(
+        !text.contains("net 30"),
+        "an erased claim's text is in the diff: {text}"
+    );
+    assert!(
+        !text.contains("net30"),
+        "an erased claim's value is in the diff: {text}"
+    );
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@ import type { ViewRef } from "nsh";
 import { Button as BaseButton, Sheet } from "nsh/base";
 import { go } from "../state/router";
 import { openConflicts } from "../state/shell";
-import { activeThread, closeEvidence, evidence, highlight } from "../state/thread";
+import { activeThread, closeEvidence, evidence, highlight, usedFiles } from "../state/thread";
 import type { Turn } from "../state/thread";
 import type { Citation } from "../api";
 import { askErase, eraseAsk, eraseOutcome, eraseSource, erasing, keepSource, shortId } from "../state/erase";
@@ -150,6 +150,30 @@ function Block(props: { turn: number; citation: Citation }) {
   );
 }
 
+/** The attached files the answer read: "A1 · name", and "An attachment you don't have access to" for one the reader may not see. */
+function FilesBlock() {
+  const used = () => (turnOf() ? usedFiles(turnOf()!) : []);
+  return (
+    <If when={used().length > 0}>
+      <View class="gap-2 border-b border-border px-4 py-4" role="group" accessibilityLabel="Attached files used">
+        <Text class="text-meta font-medium text-text-2">Attached files the answer read</Text>
+        <Each of={used()} key={(u, i) => `${i}:${u.name ?? "hidden"}`}>
+          {(u, i) => (
+            <View class="flex-row items-center gap-2 rounded-control bg-surface-2 px-3 py-2">
+              <View class="h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5">
+                <Text class="text-meta font-medium text-accent">{u().marker ?? `A${i() + 1}`}</Text>
+              </View>
+              <Text class="flex-1 text-ui text-text">
+                {`${u().marker ?? `A${i() + 1}`} · ${u().name ?? "An attachment you don't have access to"}`}
+              </Text>
+            </View>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
 function PanelBody(props: { sheet: boolean }) {
   const turn = turnOf;
   const m = createMotion({ initial: { opacity: 0, translateX: 24 } });
@@ -176,6 +200,7 @@ function PanelBody(props: { sheet: boolean }) {
         <IconButton icon="close" label="Close evidence" onPress={closePanel} />
       </View>
       <Scroll class="flex-1">
+        <FilesBlock />
         <View class="py-2">
           <Each of={citations()} key={(c) => c.index}>
             {(c) => (

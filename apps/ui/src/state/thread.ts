@@ -10,6 +10,7 @@ import type {
   Answered,
   AskEvent,
   CaptureProposal,
+  FileChip,
   HiddenTurn,
   Rating,
   StoredTurn,
@@ -78,6 +79,15 @@ export interface Turn {
   stepsOpen: boolean;
   capture: Capture | null;
   feedback: Feedback;
+  /** Files attached to this question that the reader may see (spec 0052). */
+  files: FileChip[];
+  /** How many more are attached that the reader may not see. */
+  filesHidden: number;
+  /**
+   * Each file the answer read: its `[A1]` marker (null when the number cannot be told) and name
+   * (null: a file this reader may not see).
+   */
+  fileRefs: { marker: string | null; name: string | null }[];
 }
 
 export interface Thread {
@@ -152,6 +162,9 @@ function fresh(question: string): Turn {
     stepsOpen: true,
     capture: null,
     feedback: emptyFeedback(),
+    files: [],
+    filesHidden: 0,
+    fileRefs: [],
   };
 }
 
@@ -231,6 +244,9 @@ function fromStored(s: StoredTurn): Turn {
     stepsOpen: false,
     capture: s.capture ? captureOf(s.capture) : null,
     feedback: emptyFeedback(s.rating ?? null),
+    files: s.attachments?.items ?? [],
+    filesHidden: s.attachments?.hidden ?? 0,
+    fileRefs: s.attachment_refs ?? [],
   };
   return t;
 }
@@ -241,6 +257,12 @@ function hiddenTurn(h: HiddenTurn): Turn {
 
 function patch(turnId: number, fn: (t: Turn) => Turn): void {
   current.update((th) => (th === null ? th : { ...th, turns: th.turns.map((t) => (t.id === turnId ? fn(t) : t)) }));
+}
+
+/** The files an answer read, as the panel lists them: the marker when known, and the name (null: not visible). */
+export function usedFiles(t: Turn): { marker: string | null; name: string | null }[] {
+  if (t.fileRefs.length > 0) return t.fileRefs;
+  return (t.answer?.attachments_used ?? []).map((name) => ({ marker: null, name }));
 }
 
 export function turnById(id: number): Turn | null {
@@ -321,6 +343,8 @@ function clearThread(): void {
     current.set(null);
     evidence.set(null);
     draft.set("");
+    pendingFiles.set([]);
+    attachNote.set(null);
     threadLoad.set("idle");
     threadLoadError.set(null);
   });
@@ -396,7 +420,7 @@ async function ensureThread(title: string): Promise<string> {
   return made.id;
 }
 
-async function stream(turnId: number, message: string): Promise<void> {
+async function stream(turnId: number, message: string, attach: string[] = []): Promise<void> {
   const mine = ++run;
   const started = Date.now();
   controller?.abort();
@@ -420,11 +444,14 @@ async function stream(turnId: number, message: string): Promise<void> {
   try {
     const id = await ensureThread(message);
     if (mine !== run) return;
-    await api.askThread(id, message, onEvent, ctl.signal);
+    await api.askThread(id, message, onEvent, ctl.signal, attach);
     if (mine === run && !terminal) {
       finish((t) => ({ ...t, status: "error", error: "The stream ended before an answer arrived." }));
     }
-    if (mine === run) void refreshThreads();
+    if (mine === run) {
+      void refreshThreads();
+      if ((turnById(turnId)?.answer?.attachments_used ?? []).length > 0) void refreshFileRefs(turnId, id);
+    }
   } catch (e) {
     if (mine !== run) return;
     // Everything that arrived stays; the error (or the stop) is added below it.
@@ -457,11 +484,63 @@ async function checkRemembered(turnId: number): Promise<void> {
   }
 }
 
+/**
+ * After an answer that read attached files, the server's own account of them: which `[A1]` is
+ * which file, and which files this reader may see. One read of the thread; a failure leaves the
+ * names the answer carried.
+ */
+async function refreshFileRefs(turnId: number, thread: string): Promise<void> {
+  const serverId = turnById(turnId)?.serverId;
+  if (!serverId) return;
+  try {
+    const d = await api.thread(thread);
+    const stored = d.turns.find((t) => !("hidden" in t && t.hidden) && (t as StoredTurn).id === serverId) as StoredTurn | undefined;
+    if (stored === undefined) return;
+    patch(turnId, (t) => ({
+      ...t,
+      files: stored.attachments?.items ?? t.files,
+      filesHidden: stored.attachments?.hidden ?? t.filesHidden,
+      fileRefs: stored.attachment_refs ?? t.fileRefs,
+    }));
+  } catch (_) {
+    // The names the answer carried stay.
+  }
+}
+
+// --- Files attached to the question being written (spec 0052) -------------------------------------
+
+/** The files chosen for the next question: from the Vault, or just uploaded. */
+export const pendingFiles = signal<FileChip[]>([]);
+/** Said under the composer: an upload that failed, a file already attached. */
+export const attachNote = signal<string | null>(null);
+export const attachBusy = signal(false);
+const MAX_ATTACH = 10;
+
+export function addPending(chip: FileChip): void {
+  if (pendingFiles().some((f) => f.id === chip.id)) {
+    attachNote.set(`${chip.name} is already attached to this question.`);
+    return;
+  }
+  if (pendingFiles().length >= MAX_ATTACH) {
+    attachNote.set(`At most ${MAX_ATTACH} files can go with one question.`);
+    return;
+  }
+  batch(() => {
+    pendingFiles.update((l) => [...l, chip]);
+    attachNote.set(null);
+  });
+}
+
+export function removePending(id: string): void {
+  pendingFiles.update((l) => l.filter((f) => f.id !== id));
+}
+
 /** Asks the composer's text: a new turn at the end of the open thread (or a new thread). */
 export function ask(): void {
   const q = draft().trim();
   if (q === "" || running() || !canAsk()) return;
-  const turn = fresh(q);
+  const turn = { ...fresh(q), files: pendingFiles() };
+  const attach = pendingFiles().map((f) => f.id);
   batch(() => {
     current.update((th) =>
       th === null
@@ -469,10 +548,12 @@ export function ask(): void {
         : { ...th, turns: [...th.turns, turn] },
     );
     draft.set("");
+    pendingFiles.set([]);
+    attachNote.set(null);
     hintSeen.set(true);
     evidence.set(null);
   });
-  void stream(turn.id, q);
+  void stream(turn.id, q, attach);
 }
 
 /**
@@ -486,10 +567,10 @@ export function reask(turnId: number): void {
   if (!turn) return;
   if (turn.status === "error" || turn.status === "stopped") {
     batch(() => {
-      patch(turnId, (t) => ({ ...fresh(t.question), id: t.id }));
+      patch(turnId, (t) => ({ ...fresh(t.question), id: t.id, files: t.files, filesHidden: t.filesHidden }));
       evidence.set(null);
     });
-    void stream(turnId, turn.question);
+    void stream(turnId, turn.question, turn.files.map((f) => f.id));
     return;
   }
   draft.set(turn.question);
@@ -522,6 +603,8 @@ export function resetThreads(): void {
     threadLoad.set("idle");
     threadLoadError.set(null);
     corrections.set({});
+    pendingFiles.set([]);
+    attachNote.set(null);
   });
 }
 

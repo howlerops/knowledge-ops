@@ -37,7 +37,7 @@ person plays every part and the harness prints a note), `--scenarios <file|dir>`
 `--scenario-tags core|hard|core,hard` (default all), `--json <file>`, `--timeout`.
 
 Every scenario has a `tags` list: `core` for the three original scenarios (the quick run, 33
-checks), `hard` for the seven added by spec 0045 and `opinion_vs_resolved_fact` added by spec 0047. `--scenario-tags core` is the old suite.
+checks), `hard` for the seven added by spec 0045, `opinion_vs_resolved_fact` added by spec 0047 and `crowded_tenant` added by spec 0054. `--scenario-tags core` is the old suite.
 
 Use a **fresh server** for a clean result (the dev server is in-memory, so a restart is a reset).
 Scenarios share one tenant: they propose an ontology only if the tenant has none, and use
@@ -69,7 +69,10 @@ replaced by a per-run id):
 `as` is `primary` (default) or `second`.
 
 Checks, run after the steps. Word lists are case-insensitive: `words` must all appear,
-`any_words` needs at least one.
+`any_words` needs at least one. A payment term is matched with `any_words` covering every spelling
+a model writes (`net 30`, `net30`, `net-30`), never with the literal `net 30` in `words`. A
+`conflict_open` group is a list of words that must all appear, or an object with `words` and
+`any_words`.
 
 | `type` | passes when |
 |---|---|
@@ -175,6 +178,15 @@ net 45 claim with kind `perception`, answers net 30 and, if it mentions net 45 a
 someone's impression (`answer_attributes` with `if_present`: a pair is also satisfied when the value
 is not mentioned). A weak system opens a conflict against the resolved fact or states net 45 as
 current.
+
+**crowded_tenant.** The fault of spec 0054: each scenario passes alone on a fresh tenant and
+fails once other data exists. Crestline Marine is recorded first, with two different payment terms
+from two people (an open conflict) and a renewal month. Forty claims about ten other customers
+follow. A correct system still answers a question about Crestline Marine from Crestline's own
+claims (`citations_subjects`), gives both sides and lists the disagreement, answers the renewal
+question, and opens no conflict between the ten customers' alike renewal statements
+(`conflict_count`). A weak system looks only at what was recorded last, or at what summaries cite;
+the self-test's fake has that bug (`crowded_blind`) and the scenario catches it.
 
 **many_entities_precision.** Fifteen customers in five families of similar names (Tailwind
 Traders/Foods/Logistics, Bluebird Bakery/Bank/Bikes, Maple Leaf Foods/Farms/Paper, Granite Peak

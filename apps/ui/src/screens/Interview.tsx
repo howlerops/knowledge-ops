@@ -1,8 +1,9 @@
 import { batch, createMotion, effect, Picker, Scroll, signal, Sound, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { api, describeError } from "../api";
-import type { InterviewRow } from "../api";
+import type { FileChip, InterviewRow } from "../api";
 import { Button, TextButton } from "../ui/Button";
+import { AttachBar } from "../ui/Attach";
 import { Composer } from "../ui/Composer";
 import { Icon } from "../ui/Icon";
 import { Card, Chip, Column } from "../ui/Parts";
@@ -163,6 +164,14 @@ async function sendRecording() {
   } finally {
     busy.set(false);
   }
+}
+
+/** A file shared with the interview: it is attached on the server and noted in the conversation. */
+async function shareFile(chip: FileChip): Promise<void> {
+  const id = interviewId();
+  if (id === null) return;
+  await api.attachToInterview(id, chip.id);
+  say("you", `Shared a file: ${chip.name}`, false, true);
 }
 
 /** Plays the interviewer's spoken message (base64 audio from the server). */
@@ -431,6 +440,7 @@ function Conversation() {
                 onPress={() => void sendRecording()}
               />
             </View>
+            <AttachBar kind="interview" where={() => `interview:${interviewId() ?? ""}`} onAttach={shareFile} disabled={busy()} />
             <Composer
               value={draft()}
               onChange={(v) => draft.set(v)}

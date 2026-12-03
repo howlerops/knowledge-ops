@@ -10,6 +10,14 @@
 import { SseParser } from "./sse";
 import type {
   AskEvent,
+  Attachments,
+  FileChip,
+  FileDetail,
+  FileErased,
+  FileText,
+  Uploaded,
+  VaultItem,
+  VaultPage,
   Branch,
   BranchDiff,
   AuditPage,
@@ -210,8 +218,13 @@ export const api = {
     stream("/v1/ask", { question, history }, onEvent, signal),
 
   /** POST /v1/threads/{id}/ask: the same stream, then `turn` and maybe `capture` events. */
-  askThread: (thread: string, message: string, onEvent: (e: AskEvent) => void, signal?: AbortSignal) =>
-    stream(`/v1/threads/${encodeURIComponent(thread)}/ask`, { message }, onEvent, signal),
+  askThread: (thread: string, message: string, onEvent: (e: AskEvent) => void, signal?: AbortSignal, attachments: string[] = []) =>
+    stream(
+      `/v1/threads/${encodeURIComponent(thread)}/ask`,
+      attachments.length === 0 ? { message } : { message, attachments },
+      onEvent,
+      signal,
+    ),
 
   // Threads
   async threads(): Promise<ThreadSummary[]> {
@@ -296,6 +309,72 @@ export const api = {
     const res = await sendRaw("POST", `/v1/interviews/${encodeURIComponent(id)}/voice${q}`, audio, mime);
     return (await res.json()) as VoiceTurn;
   },
+
+  // The upload vault (spec 0052)
+  /** The files the caller may read, newest first. `owner` "mine" or "others"; `type` a media-type prefix. */
+  async files(q: {
+    placement?: string;
+    q?: string;
+    owner?: "mine" | "others";
+    type?: string;
+    cursor?: string | null;
+    limit?: number;
+  }): Promise<VaultPage> {
+    const p = new URLSearchParams();
+    if (q.placement) p.set("placement", q.placement);
+    if (q.q) p.set("q", q.q);
+    if (q.owner) p.set("owner", q.owner);
+    if (q.type) p.set("type", q.type);
+    if (q.cursor) p.set("cursor", q.cursor);
+    if (q.limit) p.set("limit", String(q.limit));
+    const qs = p.toString();
+    return json<VaultPage>("GET", `/v1/files${qs === "" ? "" : `?${qs}`}`);
+  },
+  file: (id: string) => json<FileDetail>("GET", `/v1/files/${encodeURIComponent(id)}`),
+  fileText: (id: string) => json<FileText>("GET", `/v1/files/${encodeURIComponent(id)}/text`),
+  /**
+   * Uploads a picked file as multipart form data (`file`, `placement`, `labels`). The browser
+   * sets the Content-Type with its boundary, so none is given here. 201 for a new file, 200
+   * with `duplicate: true` when the same bytes are already in that place.
+   */
+  async uploadFile(file: Blob, name: string, placement: string, labels: string[]): Promise<Uploaded> {
+    const form = new FormData();
+    form.append("placement", placement);
+    if (labels.length > 0) form.append("labels", labels.join(","));
+    form.append("file", file, name);
+    let res: Response;
+    try {
+      res = await fetch("/v1/files", { method: "POST", headers: headers(false), body: form });
+    } catch (e) {
+      throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!res.ok) {
+      if (res.status === 401 && token === null) onSessionEnded?.();
+      throw await failure(res);
+    }
+    return (await res.json()) as Uploaded;
+  },
+  /** The original bytes. The server sends them as an attachment, never as a page. */
+  async downloadFile(id: string): Promise<Blob> {
+    const res = await send("GET", `/v1/files/${encodeURIComponent(id)}/content`);
+    return await res.blob();
+  },
+  /** Widens who sees a file: `company` or `team:<id>`. The person who added it, or an admin. */
+  shareFile: (id: string, placement: string) =>
+    json<VaultItem>("POST", `/v1/files/${encodeURIComponent(id)}/share`, { placement }),
+  setFileLabels: (id: string, labels: string[]) =>
+    json<VaultItem>("PUT", `/v1/files/${encodeURIComponent(id)}/labels`, { labels }),
+  /** Adds the caller's own view of a file. It is kept as their view, never as a fact. */
+  perceiveFile: (id: string, text: string, scope: string) =>
+    json<{ id: string; item: string }>("POST", `/v1/files/${encodeURIComponent(id)}/perceptions`, { text, scope }),
+  eraseFile: (id: string) => json<FileErased>("DELETE", `/v1/files/${encodeURIComponent(id)}`),
+  attachToInterview: (interview: string, item: string) =>
+    json<FileChip>("POST", `/v1/interviews/${encodeURIComponent(interview)}/attachments`, { item }),
+  interviewAttachments: (interview: string) =>
+    json<Attachments>("GET", `/v1/interviews/${encodeURIComponent(interview)}/attachments`),
+  /** Attaches a file as evidence in a conflict, for one side (a claim id) or the conflict as a whole. */
+  addConflictEvidence: (conflict: string, item: string, side: string | null) =>
+    json<FileChip>("POST", `/v1/conflicts/${encodeURIComponent(conflict)}/evidence`, side ? { item, side } : { item }),
 
   // Erasure, roles, audit and the search index (spec 0048)
   /** Erases a source for good (its text and its key). Its author or an admin; anyone else gets a 404. */

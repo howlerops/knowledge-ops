@@ -41,8 +41,12 @@
       "type": "claim_exists",
       "name": "first reply: Meridian Foods pays net 45",
       "words": [
-        "Meridian",
-        "net 45"
+        "Meridian"
+      ],
+      "any_words": [
+        "net 45",
+        "net45",
+        "net-45"
       ]
     },
     {

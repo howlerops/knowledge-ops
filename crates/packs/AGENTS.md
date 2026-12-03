@@ -28,3 +28,11 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
   Tenant and already-existing Goal pack keys. `PackKey` has no `Ord`; sort with `sort_key`.
 - `build` skips the model when citations and open conflicts are unchanged and none of the
   cited claims, listed conflicts or target node changed since `built_from` (store diff).
+
+## Selection at scale (spec 0054)
+
+- A claim in an open or in-review conflict is ranked (and tested against `min_probability`) by its
+  belief before the conflict penalty: the belief engine's contradiction weight (1.5 log-odds, repeated
+  as `CONTRADICTION_WEIGHT` in `build.rs`) is added back. Stored beliefs are not changed.
+- Before the remaining room is filled by rank, each (subject, predicate) keeps its strongest claim
+  (taken in rank order, at most `max_claims`). `max_claims` still caps the pack.

@@ -57,6 +57,33 @@ pub(crate) struct ComposeOut {
     pub confidence: Option<f64>,
 }
 
+/// A pack summary cites its own claims as `[1]`, `[2, 3]`; those numbers mean nothing here and
+/// collide with the numbered statements, so the markers are dropped (with the space before).
+pub(crate) fn strip_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '['
+            && let Some(len) = chars[i + 1..].iter().position(|c| *c == ']')
+            && len > 0
+            && chars[i + 1..i + 1 + len]
+                .iter()
+                .all(|c| c.is_ascii_digit() || matches!(c, ',' | ' ' | '-' | ';'))
+            && chars[i + 1..i + 1 + len].iter().any(char::is_ascii_digit)
+        {
+            if out.ends_with(' ') {
+                out.pop();
+            }
+            i += len + 2;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 pub(crate) fn schema(with_files: bool) -> serde_json::Value {
     let mut schema = json!({
         "type": "object",
@@ -123,7 +150,7 @@ pub(crate) async fn compose(
     if !packs.is_empty() {
         prompt.push_str("\nSummaries:\n");
         for p in packs {
-            prompt.push_str(&format!("- {}\n", p.summary));
+            prompt.push_str(&format!("- {}\n", strip_markers(&p.summary)));
         }
     }
     prompt.push_str("\nNumbered statements:\n");

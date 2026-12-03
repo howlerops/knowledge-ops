@@ -24,8 +24,8 @@ use ko_files::{
 };
 use ko_graph::{ROLE_ADMIN, View};
 use ko_kernel::{
-    Claim, ClaimId, ClaimStatus, ConflictId, DERIVED_FROM, Interview, InterviewId, Label,
-    LabelSet, NodeId, Person, PersonId, Team,
+    Claim, ClaimId, ClaimStatus, ConflictId, DERIVED_FROM, Interview, InterviewId, Label, LabelSet,
+    NodeId, Person, PersonId, Team,
 };
 use ko_policy::{Action, Resource};
 use ko_store::Ref;
@@ -124,9 +124,7 @@ fn parse_labels(names: &[String]) -> ApiResult<LabelSet> {
         if name.is_empty() {
             continue;
         }
-        set.insert(
-            Label::new(name).map_err(|_| ApiError::bad_request("a label is not valid"))?,
-        );
+        set.insert(Label::new(name).map_err(|_| ApiError::bad_request("a label is not valid"))?);
     }
     Ok(set)
 }
@@ -192,8 +190,8 @@ pub(crate) fn attachments_json(a: &Attachments) -> Value {
 async fn names_of(view: &View, items: &[Item]) -> BTreeMap<PersonId, Option<String>> {
     let mut out = BTreeMap::new();
     for item in items {
-        if !out.contains_key(&item.uploader) {
-            out.insert(item.uploader, person_name(view, item.uploader).await);
+        if let std::collections::btree_map::Entry::Vacant(slot) = out.entry(item.uploader) {
+            slot.insert(person_name(view, item.uploader).await);
         }
     }
     out
@@ -244,7 +242,11 @@ async fn read_form(request: Request, limit: usize) -> ApiResult<Form> {
     let mut placement: Option<Placement> = None;
     let mut labels = LabelSet::empty();
     let mut fields = 0;
-    while let Some(mut field) = mp.next_field().await.map_err(|e| multipart_error(e, limit))? {
+    while let Some(mut field) = mp
+        .next_field()
+        .await
+        .map_err(|e| multipart_error(e, limit))?
+    {
         fields += 1;
         if fields > MAX_FIELDS {
             return Err(ApiError::bad_request("the form has too many fields"));
@@ -258,10 +260,8 @@ async fn read_form(request: Request, limit: usize) -> ApiResult<Form> {
                 let filename = field.file_name().unwrap_or("untitled").to_owned();
                 let declared = field.content_type().map(str::to_owned);
                 let mut bytes = Vec::new();
-                while let Some(chunk) = field
-                    .chunk()
-                    .await
-                    .map_err(|e| multipart_error(e, limit))?
+                while let Some(chunk) =
+                    field.chunk().await.map_err(|e| multipart_error(e, limit))?
                 {
                     if bytes.len() + chunk.len() > limit {
                         return Err(too_large_file(limit));
@@ -272,10 +272,8 @@ async fn read_form(request: Request, limit: usize) -> ApiResult<Form> {
             }
             "placement" | "labels" => {
                 let mut text = Vec::new();
-                while let Some(chunk) = field
-                    .chunk()
-                    .await
-                    .map_err(|e| multipart_error(e, limit))?
+                while let Some(chunk) =
+                    field.chunk().await.map_err(|e| multipart_error(e, limit))?
                 {
                     if text.len() + chunk.len() > MAX_FIELD_BYTES {
                         return Err(ApiError::bad_request("a form field is too long"));
@@ -331,7 +329,11 @@ pub async fn upload(
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("multipart/form-data"));
+        .is_some_and(|v| {
+            v.trim()
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data")
+        });
     if !is_multipart {
         return Err(ApiError::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -479,7 +481,11 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         .collect();
     let more = rows.len() > limit;
     rows.truncate(limit);
-    let next = if more { rows.last().map(cursor_of) } else { None };
+    let next = if more {
+        rows.last().map(cursor_of)
+    } else {
+        None
+    };
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     let names = names_of(&view, &rows).await;
     Ok(Json(json!({
@@ -535,16 +541,14 @@ async fn attached_to(auth: &Authed, view: &View, item: ItemId) -> ApiResult<Vec<
 }
 
 /// Who can see an item, in plain words.
-async fn visibility(
-    view: &View,
-    item: &Item,
-    uploader_name: Option<&str>,
-    me: PersonId,
-) -> Value {
+async fn visibility(view: &View, item: &Item, uploader_name: Option<&str>, me: PersonId) -> Value {
     let who = if item.uploader == me {
         "Only you".to_owned()
     } else {
-        format!("Only {}", uploader_name.unwrap_or("the person who added it"))
+        format!(
+            "Only {}",
+            uploader_name.unwrap_or("the person who added it")
+        )
     };
     let audience = match &item.placement {
         Placement::Personal => who,
@@ -736,7 +740,11 @@ pub async fn content(auth: Authed, Path(id): Path<String>) -> ApiResult<Response
         "sandbox; default-src 'none'; style-src 'none'; script-src 'none'",
     );
     set(h, header::CACHE_CONTROL, "private, no-store");
-    set(h, header::HeaderName::from_static("cross-origin-resource-policy"), "same-origin");
+    set(
+        h,
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
     Ok(response)
 }
 
@@ -842,8 +850,9 @@ pub async fn put_labels(
     )
     .await?;
     settle(&state).await;
-    let files = auth.rt.files()?;
-    let item = files.get(&ctx, id).await?;
+    // Adding a label the uploader is not cleared for hides the file from them too ("labels
+    // only restrict"), so the answer is built from what the change returned, not read back.
+    let item = changed.item;
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     let people = names_of(&view, std::slice::from_ref(&item)).await;
     Ok(Json(item_json(&item, auth.identity.person, &people)))
@@ -936,10 +945,7 @@ pub async fn attach_interview(
 
 /// `GET /v1/interviews/{id}/attachments`: the files shared with the interview. Only the
 /// interviewee sees them.
-pub async fn interview_attachments(
-    auth: Authed,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
+pub async fn interview_attachments(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let interview: InterviewId = parse_id(&id)?;
     let ctx = auth.ctx();
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
@@ -1027,10 +1033,7 @@ pub(crate) async fn conflict_evidence_json(
 
 /// The files attached to a turn and to its thread, for a thread read. Empty when the server
 /// has no vault.
-pub(crate) async fn turn_attachments(
-    auth: &Authed,
-    turn: ko_chat::TurnId,
-) -> Option<Attachments> {
+pub(crate) async fn turn_attachments(auth: &Authed, turn: ko_chat::TurnId) -> Option<Attachments> {
     let files = auth.rt.files().ok()?;
     let id = ko_files::TurnId::from(NodeId::from(turn));
     files.attachments(&auth.ctx(), Target::Turn(id)).await.ok()
@@ -1050,10 +1053,7 @@ pub(crate) async fn thread_attachments(
 
 /// Parses the `attachments` of a question and checks the caller may read each (a 404
 /// otherwise), before any model is called.
-pub(crate) async fn checked_attachments(
-    auth: &Authed,
-    raw: &[String],
-) -> ApiResult<Vec<ItemId>> {
+pub(crate) async fn checked_attachments(auth: &Authed, raw: &[String]) -> ApiResult<Vec<ItemId>> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }

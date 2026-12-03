@@ -8,6 +8,7 @@ import { Page } from "../ui/Page";
 import { Empty, Meter, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
+import { AttachBar, FileChipView, hiddenFilesLine } from "../ui/Attach";
 import { conflictsError, conflictsStatus, openConflicts, refreshConflicts } from "../state/shell";
 
 // A choice is two steps: pick a statement (or "both can be true"), then confirm with a note.
@@ -56,6 +57,35 @@ async function resolve(c: Conflict, picked: Choice) {
   }
 }
 
+/** Files attached as evidence for one side, and "Add evidence" for it. */
+function SideEvidence(props: { conflict: Conflict; claim: ConflictClaim }) {
+  const files = () => props.conflict.evidence?.sides?.[props.claim.id];
+  return (
+    <View class="gap-2" role="group" accessibilityLabel={`Evidence for: ${props.claim.statement}`}>
+      <If when={(files()?.items.length ?? 0) > 0 || (files()?.hidden ?? 0) > 0}>
+        <View class="gap-2">
+          <Each of={files()?.items ?? []} key={(f) => f.id}>
+            {(f) => <FileChipView file={f()} />}
+          </Each>
+          <If when={(files()?.hidden ?? 0) > 0}>
+            <Text class="text-meta text-text-2">{hiddenFilesLine(files()?.hidden ?? 0)}</Text>
+          </If>
+        </View>
+      </If>
+      <AttachBar
+        kind={`conflict:${props.claim.id}`}
+        where={() => "personal"}
+        onAttach={async (chip) => {
+          await api.addConflictEvidence(props.conflict.id, chip.id, props.claim.id);
+          await refreshConflicts();
+        }}
+        addLabel="Add evidence"
+        disabled={resolving() !== null}
+      />
+    </View>
+  );
+}
+
 function Statement(props: { conflict: Conflict; claim: ConflictClaim; picked: Choice | undefined }) {
   const c = () => props.conflict;
   const k = () => props.claim;
@@ -66,6 +96,7 @@ function Statement(props: { conflict: Conflict; claim: ConflictClaim; picked: Ch
     >
       <Text class="text-ui text-text">{k().statement}</Text>
       <Meter value={k().probability} />
+      <SideEvidence conflict={c()} claim={k()} />
       <View class="flex-1" />
       <View class="flex-row">
         <Button

@@ -13,6 +13,7 @@ import type { AuthConfig, Me } from "../api";
 import { resetAdminState } from "./admin";
 import { resetErase } from "./erase";
 import { resetInterviewList } from "./interviews";
+import { resetVault } from "./vault";
 import { refreshMemory, resetMemory } from "./memory";
 import { resetModelsState } from "./models";
 import { refreshConflicts, resetShell } from "./shell";
@@ -145,6 +146,7 @@ function clear(): void {
   resetAdminState();
   resetInterviewList();
   resetErase();
+  resetVault();
 }
 
 /** Ends the session on the server and forgets everything here. */

@@ -37,28 +37,44 @@
       "type": "claim_exists",
       "name": "claim: net 30",
       "words": [
-        "Fabrikam",
-        "net 30"
+        "Fabrikam"
+      ],
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30"
       ]
     },
     {
       "type": "claim_exists",
       "name": "claim: net 60",
       "words": [
-        "Fabrikam",
-        "net 60"
+        "Fabrikam"
+      ],
+      "any_words": [
+        "net 60",
+        "net60",
+        "net-60"
       ]
     },
     {
       "type": "conflict_open",
       "name": "conflict opened between the two statements",
       "groups": [
-        [
-          "net 30"
-        ],
-        [
-          "net 60"
-        ]
+        {
+          "any_words": [
+            "net 30",
+            "net30",
+            "net-30"
+          ]
+        },
+        {
+          "any_words": [
+            "net 60",
+            "net60",
+            "net-60"
+          ]
+        }
       ]
     },
     {

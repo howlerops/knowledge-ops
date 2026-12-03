@@ -728,6 +728,12 @@ def conflicts_of(ctx, c) -> list[dict]:
     return ctx.client.get("/v1/conflicts").get("conflicts", [])
 
 
+def group_check(g) -> dict:
+    """A conflict_open group is a list of words that must all be present, or a dict with
+    `words` (all) and `any_words` (at least one), for example both spellings of "net 30"."""
+    return g if isinstance(g, dict) else {"words": g}
+
+
 def check_conflict_open(ctx, c):
     """One open conflict has a claim for each group of words. All groups in one conflict is the
     point: a three-way disagreement is one conflict, not three pairs. With `snapshot`, looks at
@@ -737,7 +743,7 @@ def check_conflict_open(ctx, c):
     for conflict in conflicts_of(ctx, c):
         statements = [x.get("statement", "") for x in conflict.get("claims", [])]
         listed.append(statements)
-        if all(any(has_words(s, {"words": g}) for s in statements) for g in groups):
+        if all(any(has_words(s, group_check(g)) for s in statements) for g in groups):
             return True, f"conflict over: {statements}"
     return False, f"no single open conflict with a claim for each of {groups}; open conflicts: {listed}"
 
@@ -1142,6 +1148,10 @@ class FakeState:
         "Tailspin Toys", "Zenith Logistics",
         # opinion_vs_resolved_fact
         "Wingtip Toys",
+        # crowded_tenant
+        "Crestline Marine", "Harbor Light Foods", "Ashgrove Dental", "Brightwater Textiles",
+        "Copperfield Motors", "Driftwood Furniture", "Evergreen Pharma", "Foxglove Cosmetics",
+        "Greystone Insurance", "Hilltop Brewing", "Ivory Coast Trading",
     ]
     ALIASES = {"Meridian Foods Ltd": "Meridian Foods"}
     # Sentences in other languages and what a good extraction makes of them (in English).
@@ -1368,7 +1378,10 @@ class FakeState:
         if near_miss:
             named = ["Kestrel Imports"]
         scored = []
-        for c in self.claims:
+        # The bug "crowded_blind" is the fault of spec 0054: only what was recorded most recently
+        # is looked at, so an early subject is not found once the tenant has real volume.
+        pool = self.claims[-30:] if "crowded_blind" in self.bugs else self.claims
+        for c in pool:
             if c["status"] != "active" or (c["id"] in self.losers and "resolve_ignored" not in self.bugs):
                 continue
             if named and c["entity"] not in named:
@@ -1557,6 +1570,8 @@ def start_fake(bugs: set[str] | None = None):
 # how the self-test proves a check can fail: every check type added by spec 0045 appears here.
 BUG_EXPECTATIONS: dict[str, list[tuple[str, str]]] = {
     "no_supersede": [("long_interview", "the superseded Q2 renewal")],
+    "crowded_blind": [("crowded_tenant", "c1 answered"), ("crowded_tenant", "c1 cites only"),
+                      ("crowded_tenant", "c1 lists the Crestline disagreement"), ("crowded_tenant", "c2 answered")],
     "duplicate_entities": [("long_interview", "ten entities")],
     "no_perception": [("long_interview", "the opinion about Pinecrest")],
     "sloppy_entities": [("many_entities_precision", "m1 cites only"), ("many_entities_precision", "m2 cites only")],
@@ -1596,6 +1611,12 @@ def self_test() -> int:
     expect(has_words("Net 30 days", {"words": ["net 30"]}), "has_words all")
     expect(not has_words("Net 30 days", {"words": ["net 60"]}), "has_words miss")
     expect(has_words("rebate", {"any_words": ["x", "REBATE"]}), "has_words any")
+    # A scenario that matches payment terms covers every spelling a model uses.
+    spellings = {"any_words": ["net 30", "net30", "net-30"]}
+    expect(all(has_words(f"Acme pays {t} days", spellings) for t in ("Net 30", "Net30", "net-30")), "net 30 spellings")
+    expect(not has_words("Acme pays Net60", spellings), "net 30 spellings do not match net 60")
+    expect(has_words("Acme pays Net30", group_check({"words": ["acme"], "any_words": spellings["any_words"]})), "dict group")
+    expect(not has_words("Acme pays Net30", group_check(["acme", "net 30"])), "list group keeps matching literally")
 
     scenarios = load_scenarios(scenario_paths(None))
     expect(len(scenarios) >= 3, "at least three scenarios are bundled")

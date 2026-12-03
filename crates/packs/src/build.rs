@@ -7,8 +7,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use ko_graph::{Graph, View};
 use ko_kernel::{
-    BranchName, Cause, Claim, ClaimKind, ClaimObject, ClaimStatus, Conflict, ConflictStatus,
-    LabelSet, Node, NodeId, Pack, PackTarget, Record, Role, SERVES_GOAL, TenantCtx, TypeName,
+    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, Conflict,
+    ConflictStatus, LabelSet, LogOdds, Node, NodeId, Pack, PackTarget, Record, Role, SERVES_GOAL,
+    TenantCtx, TypeName,
 };
 use ko_models::{ChatModel, ChatRequest, ModelError, Purpose};
 use ko_policy::Authorized;
@@ -23,6 +24,11 @@ about one subject. Use only the numbered claims you are given. Cite every statem
 claim number in square brackets, like [1]. Mark perceptions as opinions rather than facts. \
 When claims or listed conflicts disagree, state the disagreement instead of choosing a side. \
 Do not add outside knowledge.";
+
+/// What a contradicting claim takes off a claim's log-odds at most (the belief engine's
+/// `contradict_weight`, whose default this mirrors). Added back when ranking a claim that sits
+/// in an open conflict. Packs sit beside the belief engine, so the constant is repeated here.
+const CONTRADICTION_WEIGHT: f64 = 1.5;
 
 #[derive(Deserialize)]
 struct SummaryReply {
@@ -286,6 +292,29 @@ pub(crate) async fn select(
         Some(n) if n.ty.as_str() == "Scope" => {}
         _ => return Err(PackError::UnknownScope(key.scope)),
     }
+    // Claims in an open conflict carry a lowered belief (each side was marked down by the
+    // other). They are ranked by the belief they had before that penalty, so a dispute does
+    // not push the subject out of its own pack.
+    let contested: BTreeSet<ClaimId> = records_of::<Conflict>(store, ctx, at)
+        .await?
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c.value.status,
+                ConflictStatus::Open | ConflictStatus::InReview
+            ) && c.labels.is_subset(&key.profile)
+                && (c.scopes.is_empty() || c.scopes.contains(&key.scope))
+        })
+        .flat_map(|c| c.value.claims.clone())
+        .collect();
+    let rank = |c: &Record<Claim>| {
+        let v = c.value.belief.value();
+        if contested.contains(&c.value.id) {
+            v + CONTRADICTION_WEIGHT
+        } else {
+            v
+        }
+    };
     let mut candidates: Vec<Record<Claim>> = records_of::<Claim>(store, ctx, at)
         .await?
         .into_iter()
@@ -293,7 +322,7 @@ pub(crate) async fn select(
             c.value.status == ClaimStatus::Active
                 && c.scopes.contains(&key.scope)
                 && c.labels.is_subset(&key.profile)
-                && c.value.belief.probability() >= config.min_probability
+                && LogOdds::new(rank(c)).probability() >= config.min_probability
         })
         .collect();
 
@@ -342,14 +371,30 @@ pub(crate) async fn select(
         }
     }
     matched.sort_by(|a, b| {
-        b.value
-            .belief
-            .value()
-            .total_cmp(&a.value.belief.value())
+        rank(b)
+            .total_cmp(&rank(a))
             .then_with(|| b.value.asserted_at.cmp(&a.value.asserted_at))
             .then_with(|| a.value.id.cmp(&b.value.id))
     });
-    matched.truncate(config.max_claims);
+    // Each subject keeps at least its strongest claim per predicate, however many stronger
+    // claims about other subjects there are; the rest of the room is filled by rank.
+    let mut seen: BTreeSet<(NodeId, String)> = BTreeSet::new();
+    let mut chosen: BTreeSet<ClaimId> = BTreeSet::new();
+    for c in &matched {
+        if chosen.len() >= config.max_claims {
+            break;
+        }
+        if seen.insert((c.value.subject, c.value.predicate.trim().to_lowercase())) {
+            chosen.insert(c.value.id);
+        }
+    }
+    for c in &matched {
+        if chosen.len() >= config.max_claims {
+            break;
+        }
+        chosen.insert(c.value.id);
+    }
+    matched.retain(|c| chosen.contains(&c.value.id));
     Ok(matched)
 }
 

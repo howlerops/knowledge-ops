@@ -181,6 +181,8 @@
       "ask": "m1",
       "any_words": [
         "net 45",
+        "net45",
+        "net-45",
         "45 days",
         "45"
       ]

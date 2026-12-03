@@ -549,7 +549,10 @@ async fn list_files(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
     } else {
         lines.join("\n")
     };
-    Ok(ToolResult::ok(vec![text(summary)], json!({ "files": items })))
+    Ok(ToolResult::ok(
+        vec![text(summary)],
+        json!({ "files": items }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -636,13 +639,10 @@ async fn attach_file(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
         .get(&ctx, id)
         .await
         .map_err(|_| ToolResult::error("file not found"))?;
-    files
-        .attach(&ctx, id, target)
-        .await
-        .map_err(|e| match e {
-            ko_files::FilesError::BadTarget => ToolResult::error("target not found"),
-            other => api(other),
-        })?;
+    files.attach(&ctx, id, target).await.map_err(|e| match e {
+        ko_files::FilesError::BadTarget => ToolResult::error("target not found"),
+        other => api(other),
+    })?;
     crate::audit::record(
         auth,
         "attach_file",

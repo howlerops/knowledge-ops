@@ -362,11 +362,9 @@ fn files(e: &FilesError) -> ApiError {
             "not_uploader",
             "only the person who added the file, or an admin, can do that",
         ),
-        FilesError::Empty => ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "empty_file",
-            "the file is empty",
-        ),
+        FilesError::Empty => {
+            ApiError::new(StatusCode::BAD_REQUEST, "empty_file", "the file is empty")
+        }
         FilesError::TooLarge { limit, .. } => too_large_file(*limit),
         FilesError::ReadOnly => ApiError::new(
             StatusCode::FORBIDDEN,
@@ -446,8 +444,7 @@ impl From<RuntimeError> for ApiError {
             | RuntimeError::Ingest(_)
             | RuntimeError::Kernel(_)
             | RuntimeError::Vault(_)
-            | RuntimeError::Index(_)
-            => internal(&e),
+            | RuntimeError::Index(_) => internal(&e),
             RuntimeError::Files(f) => files(f),
             RuntimeError::NoVault => no_vault(),
         }

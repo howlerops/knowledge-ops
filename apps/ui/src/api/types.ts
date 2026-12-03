@@ -8,6 +8,8 @@ export interface Me {
   tenant: { slug: string; name: string };
   /** Actions the person holds: "merge", "resolve_conflict", "manage_skill", "admin" (spec 0033). */
   can: string[];
+  /** The teams the person is in (spec 0052): a file can be shared with one of them. Absent on an older server. */
+  teams?: { id: string; name: string }[];
 }
 
 /** `GET /auth/config`: what the sign-in card offers. */
@@ -46,6 +48,11 @@ export interface Answered {
   basis?: "views_only" | null;
   /** The model that wrote this answer (spec 0038); absent in turns stored before it existed. */
   model?: ModelUsed | null;
+  /**
+   * The names of the attached files the answer read (spec 0052), in the order `[A1]`, `[A2]`
+   * number them. A null is a file the reader may not see: the position stays.
+   */
+  attachments_used?: (string | null)[];
 }
 
 /** Which provider and model produced an answer (`{ provider, model }` from the chat model's info). */
@@ -146,6 +153,10 @@ export interface StoredTurn {
   capture: CaptureProposal | null;
   /** The caller's own rating. */
   rating: Rating | null;
+  /** Files attached to this turn that the reader may see (spec 0052). Absent without a vault. */
+  attachments?: Attachments;
+  /** For each file the answer used: its `[A1]` marker (null when the number cannot be told) and name (null: not visible). */
+  attachment_refs?: { marker: string | null; name: string | null }[];
 }
 
 /** A turn the reader may not see: only who asked and when. */
@@ -159,6 +170,8 @@ export interface HiddenTurn {
 export interface ThreadDetail extends ThreadSummary {
   people: ThreadPerson[];
   turns: (StoredTurn | HiddenTurn)[];
+  /** Files attached to the conversation that the reader may see (spec 0052). */
+  attachments?: Attachments;
 }
 
 export type Rating = "helpful" | "not_helpful";
@@ -277,6 +290,8 @@ export interface Conflict {
   owner: unknown;
   opened_at: string;
   claims: ConflictClaim[];
+  /** Files attached as evidence (spec 0052): to the conflict, and by the id of each side's claim. */
+  evidence?: Attachments & { sides: Record<string, Attachments> };
 }
 
 export interface OntologyProp {
@@ -431,4 +446,109 @@ export interface CurrentModel {
   provider: string;
   model: string;
   evaluation: ModelEvaluation | null;
+}
+
+
+// --- The upload vault (spec 0052; crates/api/src/files.rs) -------------------------------------
+
+/** What reading a file's text came to. */
+export type Extraction =
+  | { state: "pending" }
+  | { state: "done"; chars: number; parts: number }
+  | { state: "none"; why: string }
+  | { state: "failed"; why: string };
+
+/** `personal`, `company`, `team:<id>`, `interview:<id>` or `thread:<id>`. */
+export type PlacementKind = "personal" | "team" | "company" | "interview" | "thread";
+
+/** One file as the list and the item page show it. */
+export interface VaultItem {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  uploader: string;
+  uploader_name: string | null;
+  /** The caller added it. */
+  mine: boolean;
+  placement: string;
+  placement_kind: PlacementKind;
+  /** Sensitivity labels: only people cleared for all of them see the file. */
+  labels: string[];
+  extraction: Extraction;
+  uploaded_at: string;
+}
+
+/** `GET /v1/files`. */
+export interface VaultPage {
+  items: VaultItem[];
+  next_cursor: string | null;
+}
+
+/** `POST /v1/files`: the item, and whether the same bytes were already in that place. */
+export interface Uploaded extends VaultItem {
+  duplicate: boolean;
+}
+
+/** A file inside another payload (a turn, an interview, a conflict). */
+export interface FileChip {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  extraction: Extraction;
+}
+
+/** The files a target shows: the ones the reader may see, and how many more they may not. */
+export interface Attachments {
+  items: FileChip[];
+  hidden: number;
+}
+
+export interface FilePerception {
+  id: string;
+  author: string | null;
+  author_name: string | null;
+  mine: boolean;
+  text: string;
+  at: string;
+}
+
+export interface FileKnowledge {
+  id: string;
+  statement: string;
+  kind: string;
+  probability: number;
+}
+
+export interface FileAttachedTo {
+  kind: "thread" | "interview" | "conflict";
+  id: string;
+  label: string | null;
+}
+
+/** `GET /v1/files/{id}`. */
+export interface FileDetail extends VaultItem {
+  visibility: { kind: PlacementKind; summary: string };
+  perceptions: FilePerception[];
+  attached_to: FileAttachedTo[];
+  knowledge: FileKnowledge[];
+  can_share: boolean;
+  can_relabel: boolean;
+  can_erase: boolean;
+}
+
+/** `GET /v1/files/{id}/text`: `text` is null when the file has none (see `extraction`). */
+export interface FileText {
+  id: string;
+  extraction: Extraction;
+  text: string | null;
+}
+
+/** `DELETE /v1/files/{id}`. */
+export interface FileErased {
+  id: string;
+  erased: boolean;
+  sources_erased: number;
+  retracted_claims: string[];
 }

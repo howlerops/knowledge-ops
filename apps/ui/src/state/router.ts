@@ -6,11 +6,12 @@ import { signal, UrlScheme } from "nsh";
 import type { IconName } from "../ui/Icon";
 
 /** `settings` is the admin settings (Models, spec 0038): reached from the account menu, not the sidebar list. */
-export type Screen = "ask" | "interview" | "questions" | "conflicts" | "ontology" | "ledger" | "memory" | "settings";
+export type Screen = "ask" | "interview" | "vault" | "questions" | "conflicts" | "ontology" | "ledger" | "memory" | "settings";
 
 export const SCREENS: { id: Exclude<Screen, "settings">; label: string; icon: IconName }[] = [
   { id: "ask", label: "Ask", icon: "chat" },
   { id: "interview", label: "Interviews", icon: "person" },
+  { id: "vault", label: "Vault", icon: "folder" },
   { id: "conflicts", label: "Conflicts", icon: "scale" },
   { id: "questions", label: "Open questions", icon: "help" },
   { id: "ontology", label: "Ontology", icon: "branch" },
@@ -23,10 +24,13 @@ export interface Location {
   branch: string | null;
   /** The server thread open on the Ask screen: its address is `/t/<id>`. */
   thread?: string | null;
+  /** The file open on the Vault screen: its address is `/vault/<id>`. */
+  item?: string | null;
 }
 
 export function pathFor(loc: Location): string {
   if (loc.screen === "ask" && loc.thread) return `/t/${encodeURIComponent(loc.thread)}`;
+  if (loc.screen === "vault" && loc.item) return `/vault/${encodeURIComponent(loc.item)}`;
   if (loc.screen === "settings") return "/settings/models";
   const base = `/${loc.screen}`;
   return loc.branch ? `${base}?branch=${encodeURIComponent(loc.branch)}` : base;
@@ -49,6 +53,15 @@ export function parseLocation(url: string | null): Location {
     }
     if (id) return { screen: "ask", branch: null, thread: id };
   }
+  if (name === "vault" && parts[1]) {
+    let id: string | null = null;
+    try {
+      id = decodeURIComponent(parts[1]);
+    } catch (_) {
+      id = null;
+    }
+    if (id) return { screen: "vault", branch: null, thread: null, item: id };
+  }
   const screen: Screen = name === "settings" ? "settings" : (SCREENS.find((s) => s.id === name)?.id ?? "ask");
   let branch: string | null = null;
   for (const pair of query.split("&")) {
@@ -61,7 +74,7 @@ export function parseLocation(url: string | null): Location {
       }
     }
   }
-  return { screen, branch, thread: null };
+  return { screen, branch, thread: null, item: null };
 }
 
 export const location = signal<Location>(parseLocation(UrlScheme.url()));

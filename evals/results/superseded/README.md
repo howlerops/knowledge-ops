@@ -20,3 +20,21 @@ conflicts": the answer about payment terms listed Contoso's own, real disagreeme
 rebate threshold, because disagreements were reported when they shared a subject with a cited
 claim. They are now reported only when a cited claim is one of their sides. Superseded because
 the table should describe the current code.
+
+## `3/`: runs up to 2026-12-03 04:10 UTC, before spec 0054
+
+Three groups, all superseded because the code they measured had a fault the table should
+not describe as current:
+
+- **Core runs of 2026-12-02 22:xx** (three scenarios, three models, three runs): each run
+  used a small tenant, so they never met the fault below.
+- **First hard runs, 02:25** (one per model): found the lost 15-customer reply, false
+  conflicts from the structural rule and a missed three-way disagreement (fixed by 0047).
+- **First runs of all eleven scenarios in one tenant, 03:32 onward** (gpt-5.4-mini three
+  runs: 128/151, 140/150, 141/150; gpt-6.2-astra two runs, the first 137/151; glm-5.4 one
+  run, 127/152, which took 61 minutes). These found the most serious fault so far: with
+  about a hundred claims in a tenant the answer engine counted pack claims as enough
+  evidence and never read the subject of the question, so questions about a named customer
+  and about a subject with an open disagreement went unanswered on every model. Each
+  scenario passed alone on a fresh tenant. Fixed by spec 0054. The remaining runs of this
+  batch were stopped once the cause was known.

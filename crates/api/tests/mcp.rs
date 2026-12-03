@@ -95,6 +95,9 @@ async fn mcp_initialize_list_call() {
             "get_node",
             "list_conflicts",
             "propose_claim",
+            "list_files",
+            "read_file",
+            "attach_file",
             "list_skills",
             "run_skill",
             "inbox"

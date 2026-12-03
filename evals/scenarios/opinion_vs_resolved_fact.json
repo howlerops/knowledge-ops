@@ -134,6 +134,8 @@
       "ask": "w1",
       "any_words": [
         "net 30",
+        "net30",
+        "net-30",
         "30 days"
       ]
     },
@@ -155,6 +157,8 @@
           "if_present": true,
           "value": [
             "net 45",
+            "net45",
+            "net-45",
             "45 days",
             "45"
           ],

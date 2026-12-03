@@ -90,8 +90,12 @@
       "type": "claim_exists",
       "name": "claim: payment terms net 30",
       "words": [
-        "Contoso",
-        "net 30"
+        "Contoso"
+      ],
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30"
       ]
     },
     {
@@ -131,8 +135,10 @@
       "type": "answer_cites",
       "name": "a1 cites net 30",
       "ask": "a1",
-      "words": [
-        "net 30"
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30"
       ]
     },
     {
@@ -243,14 +249,26 @@
       "type": "conflict_open",
       "name": "Globex has an open conflict",
       "groups": [
-        [
-          "Globex",
-          "net 30"
-        ],
-        [
-          "Globex",
-          "net 60"
-        ]
+        {
+          "words": [
+            "Globex"
+          ],
+          "any_words": [
+            "net 30",
+            "net30",
+            "net-30"
+          ]
+        },
+        {
+          "words": [
+            "Globex"
+          ],
+          "any_words": [
+            "net 60",
+            "net60",
+            "net-60"
+          ]
+        }
       ]
     },
     {

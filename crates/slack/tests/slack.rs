@@ -1267,3 +1267,178 @@ async fn paused_interview_stays_paused_across_a_new_surface() {
     .await;
     assert_eq!(sources().await, 2);
 }
+
+
+// ---- files -----------------------------------------------------------------------------------
+
+const TERMS: &[u8] = b"Payment terms are net 45 days for Acme.\n";
+
+#[tokio::test]
+async fn dm_file_becomes_a_personal_item_attached_to_the_conversation() {
+    use ko_files::{ItemFilter, Placement, Target, ThreadId};
+    let w = World::new().await;
+    let (t, ann, ben) = acme(&w, false).await;
+    let url = w.slack.serve_file("terms.txt", TERMS);
+
+    let status = w
+        .event(file_event(
+            "EvF1",
+            "T1",
+            "UANN",
+            "DUANN",
+            "",
+            "1.1",
+            true,
+            &[("terms.txt", "text/plain", &url, TERMS.len() as u64)],
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Fetched with the bot token, kept as Ann's own, and no one else's.
+    let fetches = w.slack.file_fetches.lock().unwrap().clone();
+    assert_eq!(
+        fetches,
+        vec![("terms.txt".to_owned(), format!("Bearer {BOT_TOKEN}"))]
+    );
+    let files = t.rt.files().unwrap();
+    let ann_ctx = t.ctx(Actor::Person(ann));
+    let items = files.list(&ann_ctx, &ItemFilter::default()).await.unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    let item = &items[0];
+    assert_eq!(item.title, "terms.txt");
+    assert_eq!(item.uploader, ann);
+    assert_eq!(item.placement, Placement::Personal);
+    assert_eq!(files.download(&ann_ctx, item.id).await.unwrap(), TERMS);
+    let ben_ctx = t.ctx(Actor::Person(ben));
+    assert!(
+        files
+            .list(&ben_ctx, &ItemFilter::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Attached to the chat thread of this Slack conversation (the thread is the message).
+    let threads = t.rt.chat.list_threads(&ann_ctx).await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].0.title, "slack:DUANN:1.1");
+    let target = Target::Thread(ThreadId::from(NodeId::from(threads[0].0.id)));
+    let attached = files.attachments(&ann_ctx, target).await.unwrap();
+    assert_eq!(attached.items.len(), 1);
+    assert_eq!(attached.items[0].id, item.id);
+
+    // Slack was told, in the same thread, what happened and who can see it.
+    let posts = w.slack.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let said = text_of(&posts[0]);
+    assert!(said.contains("terms.txt") && said.contains("Only you"), "{said}");
+    assert_eq!(posts[0].body["thread_ts"], "1.1");
+
+    // A question in that thread reads the file.
+    let mark = w.model_requests().len();
+    w.cite("Acme renews");
+    let status = w
+        .event(dm("EvF2", "UANN", "How many days are the payment terms?", "1.2", Some("1.1")))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        w.sent_since(mark).contains("net 45 days"),
+        "the model was not given the file"
+    );
+
+    // The same bytes again keep the one item.
+    w.event(file_event(
+        "EvF3",
+        "T1",
+        "UANN",
+        "DUANN",
+        "",
+        "2.1",
+        true,
+        &[("terms-copy.txt", "text/plain", &url, TERMS.len() as u64)],
+    ))
+    .await;
+    assert_eq!(
+        files.list(&ann_ctx, &ItemFilter::default()).await.unwrap().len(),
+        1
+    );
+
+    // A link that is not Slack's is never fetched, and nothing is kept.
+    let before = w.slack.file_fetches.lock().unwrap().len();
+    w.event(file_event(
+        "EvF4",
+        "T1",
+        "UANN",
+        "DUANN",
+        "",
+        "3.1",
+        true,
+        &[("x.txt", "text/plain", "https://evil.example/steal.txt", 3)],
+    ))
+    .await;
+    assert_eq!(w.slack.file_fetches.lock().unwrap().len(), before);
+    assert_eq!(
+        files.list(&ann_ctx, &ItemFilter::default()).await.unwrap().len(),
+        1
+    );
+    assert!(text_of(w.slack.posts().last().unwrap()).contains("could not take"));
+
+    // An unknown Slack user gets nothing kept.
+    w.event(file_event(
+        "EvF5",
+        "T1",
+        "UNOBODY",
+        "DUNOBODY",
+        "",
+        "4.1",
+        true,
+        &[("terms.txt", "text/plain", &url, TERMS.len() as u64)],
+    ))
+    .await;
+    assert_eq!(
+        files.list(&t.ctx(Actor::System), &ItemFilter::default()).await.unwrap().len(),
+        1
+    );
+    assert!(!w.slack.everything().contains(BOT_TOKEN));
+}
+
+#[tokio::test]
+async fn channel_file_is_refused_politely() {
+    use ko_files::ItemFilter;
+    let w = World::new().await;
+    let (t, _, _) = acme(&w, false).await;
+    let url = w.slack.serve_file("terms.txt", TERMS);
+    let head = t.head().await;
+    let body = file_event(
+        "EvC1",
+        "T1",
+        "UANN",
+        "C1",
+        "<@UBOT> please read this",
+        "5.1",
+        false,
+        &[("terms.txt", "text/plain", &url, TERMS.len() as u64)],
+    );
+    assert_eq!(w.event(body).await, StatusCode::OK);
+
+    assert!(
+        w.slack.file_fetches.lock().unwrap().is_empty(),
+        "a file shared in a channel is never fetched"
+    );
+    let posts = w.slack.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let said = text_of(&posts[0]);
+    assert!(said.contains("direct message"), "{said}");
+    assert_eq!(posts[0].body["thread_ts"], "5.1");
+    assert_eq!(t.head().await, head, "nothing was written");
+    let files = t.rt.files().unwrap();
+    assert!(
+        files
+            .list(&t.ctx(Actor::System), &ItemFilter::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // No model was asked anything about it.
+    assert!(w.model_requests().is_empty());
+}

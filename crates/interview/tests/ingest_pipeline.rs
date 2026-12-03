@@ -32,9 +32,13 @@ fn conflict_verdicts(req: &ko_models::ChatRequest) -> Value {
         .messages
         .iter()
         .flat_map(|m| m.content.lines())
-        // Structural candidates, and (scripted explicitly) anything about "Initech", which no
-        // structural rule or lexical overlap nominates in the index test.
-        .filter(|l| l.contains(ko_conflict::STRUCTURAL_HINT) || l.contains("Initech"))
+        // Structural candidates, and (scripted explicitly) anything about "Initech" or its
+        // thirty days, which no structural rule or lexical overlap nominates in the index test.
+        .filter(|l| {
+            l.contains(ko_conflict::STRUCTURAL_HINT)
+                || l.contains("Initech")
+                || l.contains("thirty days")
+        })
         .filter_map(|l| l.strip_prefix('[')?.split_once(']')?.0.parse::<i64>().ok())
         .map(|i| json!({ "index": i, "relation": "contradicts", "explanation": "scripted" }))
         .collect();
@@ -1462,7 +1466,9 @@ fn claim_about(entity: &str, statement: &str) -> Value {
 #[tokio::test]
 async fn ingest_conflict_check_uses_the_index() {
     // Two claims about different subjects that share no word: only nearest-by-meaning finds
-    // the pair. The judge is scripted to call any "Initech" candidate a contradiction.
+    // the pair. They are about one matter (the new statement names Initech, spec 0054), or the
+    // contradiction would not be recorded at all. The judge is scripted to call the thirty-day
+    // candidate a contradiction.
     let run = |with_index: bool| async move {
         let w = world().await;
         let first = w
@@ -1470,7 +1476,7 @@ async fn ingest_conflict_check_uses_the_index() {
             .await;
         w.script(json!({
             "entities": [{ "ref": "i", "type": "Company", "name": "Initech", "props": {} }],
-            "claims": [claim_about("i", "Initech settles invoices within thirty days")],
+            "claims": [claim_about("i", "Invoices settle within thirty days")],
             "questions": []
         }));
         let plain = w.pipeline();
@@ -1495,7 +1501,7 @@ async fn ingest_conflict_check_uses_the_index() {
             .await;
         w.script(json!({
             "entities": [{ "ref": "g", "type": "Company", "name": "Globex", "props": {} }],
-            "claims": [claim_about("g", "Globex refuses early cash")],
+            "claims": [claim_about("g", "Globex refuses early cash, unlike Initech")],
             "questions": []
         }));
         let report = pipeline

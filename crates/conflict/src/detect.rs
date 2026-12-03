@@ -49,6 +49,17 @@ payment terms are net 60\" contradict (net 30 versus net 60 for one customer). E
 12,000 euros\" contradict. An explicit opinion or impression (\"thinks\", \"feels\") \
 against a fact still does not.\n\
 \n\
+Corrections: when the same person gives an earlier account and then corrects it, about the \
+same attribute (\"Acme pays net 30\", then \"no wait, Acme pays net 45\"), the later statement \
+replaces the earlier one. That is a supersession, not a disagreement between people: answer \
+unrelated and leave the replacement to the step that records corrections. Two different people \
+or documents that give different values for one attribute still contradict.\n\
+\n\
+Different customers or other different things never contradict each other, however alike \
+the wording: \"Alpha renews every March\" and \"Beta renews every June\" are two facts about \
+two customers. A candidate about another subject is related to the new statement only when it \
+is about the very same thing under another name or role.\n\
+\n\
 These do contradict: \"Acme pays net 30\" and \"Acme pays net 60\" (one customer, one \
 attribute, same period); \"Zed's headquarters is in Oslo\" and \"Zed's headquarters is in \
 Bergen\". A statement may be about the same thing as the new one even when it is phrased \
@@ -266,11 +277,94 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Two claims are about one matter when they share a subject, when their subjects are
+    /// linked in the graph, or when one's statement names the other's subject. Neighbours
+    /// found only by lexical or semantic similarity are not: "Alpha renews every March" and
+    /// "Beta renews every June" are alike in wording and about different customers.
+    async fn same_matter(&self, a: &Claim, b: &Claim) -> Result<bool, ConflictError> {
+        if a.subject == b.subject {
+            return Ok(true);
+        }
+        let (x, y): (NodeId, NodeId) = (a.subject, b.subject);
+        if self.edge_exists_any(x, y).await? {
+            return Ok(true);
+        }
+        for (subject, other) in [(x, b), (y, a)] {
+            if let Some(name) = subject_name(self, subject).await?
+                && other
+                    .statement
+                    .to_lowercase()
+                    .contains(&name.to_lowercase())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// An edge of any type between the two nodes, in either direction.
+    async fn edge_exists_any(&self, a: NodeId, b: NodeId) -> Result<bool, ConflictError> {
+        for (from, to) in [(a, b), (b, a)] {
+            if self
+                .store
+                .edges_from(self.ctx, &self.at, from, None)
+                .await?
+                .iter()
+                .any(|e| e.to == to)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Two open conflicts may merge only when they are about one subject and one attribute:
+    /// some side of one and some side of the other share a subject and a predicate, or sit
+    /// on different subjects that are about one matter (a customer and its contract).
+    async fn may_merge(&self, a: ConflictId, b: ConflictId) -> Result<bool, ConflictError> {
+        let (Some(ca), Some(cb)) = (self.conflicts.get(&a), self.conflicts.get(&b)) else {
+            return Ok(false);
+        };
+        let side = |c: &Record<Conflict>| -> Vec<Claim> {
+            c.value
+                .claims
+                .iter()
+                .filter_map(|id| self.claims.get(id).map(|r| r.value.clone()))
+                .collect()
+        };
+        for x in side(ca) {
+            for y in side(cb) {
+                let together = if x.subject == y.subject {
+                    x.predicate.trim().to_lowercase() == y.predicate.trim().to_lowercase()
+                } else {
+                    self.same_matter(&x, &y).await?
+                };
+                if together {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     async fn record_contradiction(&mut self, n: ClaimId, e: ClaimId) -> Result<(), ConflictError> {
         let (nn, en): (NodeId, NodeId) = (n.into(), e.into());
         if self.contradicts.contains(&ordered(nn, en))
             || self.edge_exists(CONTRADICTS, nn, en, true).await?
         {
+            return Ok(());
+        }
+        // A conflict's sides are about one subject: a verdict that pairs claims about
+        // unrelated things is a mistake of the judge (or of a hint) and is not recorded.
+        let (Some(nrec0), Some(erec0)) = (self.claims.get(&n), self.claims.get(&e)) else {
+            return Ok(());
+        };
+        let (nclaim, eclaim) = (nrec0.value.clone(), erec0.value.clone());
+        if !self.same_matter(&nclaim, &eclaim).await? {
+            tracing::warn!(
+                purpose = "conflict_check",
+                "contradiction between claims about unrelated subjects ignored"
+            );
             return Ok(());
         }
         self.contradicts.insert(ordered(nn, en));
@@ -285,7 +379,12 @@ impl Run<'_> {
                 self.mark(a);
                 return Ok(());
             }
-            (Some(a), Some(b)) => return self.merge(a, b).await,
+            (Some(a), Some(b)) => {
+                if self.may_merge(a, b).await? {
+                    return self.merge(a, b).await;
+                }
+                return Ok(());
+            }
             (Some(cid), None) => {
                 self.join(cid, n);
                 return Ok(());
@@ -352,6 +451,14 @@ impl Run<'_> {
     async fn record_support(&mut self, n: ClaimId, e: ClaimId) -> Result<(), ConflictError> {
         let (nn, en): (NodeId, NodeId) = (n.into(), e.into());
         if self.supports.contains(&(nn, en)) || self.edge_exists(SUPPORTS, nn, en, false).await? {
+            return Ok(());
+        }
+        // Support raises belief: claims about unrelated things never lend each other any.
+        let (Some(nrec), Some(erec)) = (self.claims.get(&n), self.claims.get(&e)) else {
+            return Ok(());
+        };
+        let (nclaim, eclaim) = (nrec.value.clone(), erec.value.clone());
+        if !self.same_matter(&nclaim, &eclaim).await? {
             return Ok(());
         }
         self.supports.insert((nn, en));

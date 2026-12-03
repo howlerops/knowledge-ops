@@ -16,8 +16,8 @@ use ko_answer::{AskContext, NoSteps, Outcome, PriorTurn, Step, StepSink};
 use ko_auth::{Clock, SystemClock};
 use ko_control::{Metric, UsageEvent};
 use ko_kernel::{
-    Actor, Conflict, ConflictId, Interview, InterviewId, InterviewMode, InterviewStatus, Person,
-    PersonId, Record, TenantCtx, TenantId,
+    Actor, Conflict, ConflictId, Interview, InterviewId, InterviewMode, InterviewStatus, NodeId,
+    Person, PersonId, Record, TenantCtx, TenantId,
 };
 use ko_store::Ref;
 use ko_worker::{Runtime, TenantRuntime};
@@ -29,8 +29,8 @@ use crate::api::{SlackApi, SlackError};
 use crate::config::{SlackConfig, SlackDirectory};
 use crate::conversation::{self, HISTORY_ANSWER_CHARS};
 use crate::render::{
-    DM_HINT, EMPTY_QUESTION, FAILED, INTERVIEW_DONE, PAUSED, Rendered, UNKNOWN_PERSON,
-    conflict_note, escape, render,
+    DM_HINT, EMPTY_QUESTION, FAILED, FILE_FAILED, FILE_TOO_LARGE, FILES_DM_ONLY, FILES_NOT_KEPT,
+    INTERVIEW_DONE, PAUSED, Rendered, UNKNOWN_PERSON, conflict_note, escape, file_added, render,
 };
 use crate::verify::verify;
 
@@ -53,6 +53,14 @@ struct Place {
     dm: bool,
 }
 
+/// A file shared with the bot, as Slack describes it.
+struct SharedFile {
+    name: String,
+    mime: Option<String>,
+    size: Option<u64>,
+    url: String,
+}
+
 struct Incoming {
     team: String,
     user: String,
@@ -61,12 +69,44 @@ struct Incoming {
     ts: String,
     thread_ts: Option<String>,
     dm: bool,
+    files: Vec<SharedFile>,
+}
+
+/// Files in the most the bot takes from one message.
+const MAX_FILES_PER_MESSAGE: usize = 5;
+
+fn parse_files(event: &Value) -> Vec<SharedFile> {
+    event
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|f| {
+                    let text = |k: &str| f.get(k).and_then(Value::as_str).map(str::to_owned);
+                    Some(SharedFile {
+                        name: text("name")
+                            .or_else(|| text("title"))
+                            .unwrap_or_else(|| "untitled".to_owned()),
+                        mime: text("mimetype"),
+                        size: f.get("size").and_then(Value::as_u64),
+                        url: text("url_private_download").or_else(|| text("url_private"))?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_event(body: &Value) -> Option<Incoming> {
     let event = body.get("event")?;
-    // Messages by bots (our own included) and edits, joins and the like are not questions.
-    if event.get("bot_id").is_some() || event.get("subtype").is_some() {
+    // Messages by bots (our own included) and edits, joins and the like are not questions. A
+    // file shared in a message is the one subtype that is.
+    if event.get("bot_id").is_some()
+        || event
+            .get("subtype")
+            .is_some_and(|t| t.as_str() != Some("file_share"))
+    {
         return None;
     }
     let dm = match event.get("type")?.as_str()? {
@@ -87,6 +127,7 @@ fn parse_event(body: &Value) -> Option<Incoming> {
         ts: text("ts")?,
         thread_ts: text("thread_ts"),
         dm,
+        files: parse_files(event),
     })
 }
 
@@ -456,6 +497,29 @@ impl Inner {
                 return;
             }
         };
+        if !inc.files.is_empty() {
+            if !inc.dm {
+                // Files are kept for a person, in a place only they can see: never in a channel.
+                self.say(&inc.channel, thread.as_deref(), FILES_DM_ONLY).await;
+                return;
+            }
+            let root = inc.thread_ts.clone().unwrap_or_else(|| inc.ts.clone());
+            let lock_key = format!("{}:{}:{root}", who.tenant, inc.channel);
+            let _guard = self.conversation_lock(lock_key).await;
+            self.take_files(&tenant, who, &inc.channel, &root, &inc.files)
+                .await;
+            drop(_guard);
+            let question = inc.text.trim();
+            if !question.is_empty() {
+                let place = Place {
+                    channel: inc.channel,
+                    thread: Some(root),
+                    dm: true,
+                };
+                self.question(&tenant, who, &place, question, None).await;
+            }
+            return;
+        }
         if inc.dm {
             // A top-level direct message is an interview turn while an interview is running.
             if inc.thread_ts.is_none()
@@ -479,6 +543,85 @@ impl Inner {
             };
             self.question(&tenant, who, &place, strip_mention(&inc.text), None)
                 .await;
+        }
+    }
+
+    /// Files shared in a direct message: fetched with the bot token, kept as the sender's own
+    /// (personal: nobody else sees them until they share them) and attached to the chat thread
+    /// of this Slack conversation, so questions asked there can read them.
+    async fn take_files(
+        &self,
+        tenant: &TenantRuntime,
+        who: Who,
+        channel: &str,
+        root: &str,
+        files: &[SharedFile],
+    ) {
+        let say = |text: String| async move {
+            self.say(channel, Some(root), &text).await;
+        };
+        let Ok(vault) = tenant.files() else {
+            say(FILES_NOT_KEPT.to_owned()).await;
+            return;
+        };
+        let max = vault.limits().max_bytes;
+        let ctx = tenant.ctx(Actor::Person(who.person));
+        let now = self.clock.now();
+        let title = thread_title(channel, root);
+        let Some(thread) = self.chat_thread(tenant, &ctx, Some(&title), now).await else {
+            say(FILE_FAILED.to_owned()).await;
+            return;
+        };
+        let target = ko_files::Target::Thread(ko_files::ThreadId::from(NodeId::from(thread)));
+        for file in files.iter().take(MAX_FILES_PER_MESSAGE) {
+            if file.size.is_some_and(|n| n > max as u64) {
+                say(FILE_TOO_LARGE.to_owned()).await;
+                continue;
+            }
+            let bytes = match self.api.download(&file.url, max).await {
+                Ok(b) => b,
+                Err(SlackError::FileTooLarge) => {
+                    say(FILE_TOO_LARGE.to_owned()).await;
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not fetch a file shared in Slack");
+                    say(FILE_FAILED.to_owned()).await;
+                    continue;
+                }
+            };
+            let upload = ko_files::Upload {
+                name: file.name.clone(),
+                declared_mime: file.mime.clone(),
+                bytes,
+                placement: ko_files::Placement::Personal,
+                labels: ko_kernel::LabelSet::empty(),
+                now,
+            };
+            let uploaded = match tenant.upload_file(&ctx, upload).await {
+                Ok(u) => u,
+                Err(ko_worker::RuntimeError::Files(ko_files::FilesError::TooLarge { .. })) => {
+                    say(FILE_TOO_LARGE.to_owned()).await;
+                    continue;
+                }
+                Err(_) => {
+                    tracing::warn!("could not keep a file shared in Slack");
+                    say(FILE_FAILED.to_owned()).await;
+                    continue;
+                }
+            };
+            if vault.attach(&ctx, uploaded.item.id, target).await.is_err() {
+                tracing::warn!("could not attach a file to its Slack conversation");
+                say(FILE_FAILED.to_owned()).await;
+                continue;
+            }
+            say(file_added(&uploaded.item.title, uploaded.duplicate)).await;
+        }
+        if files.len() > MAX_FILES_PER_MESSAGE {
+            say(format!(
+                "I took the first {MAX_FILES_PER_MESSAGE} files; send the rest again in another message."
+            ))
+            .await;
         }
     }
 
@@ -572,7 +715,25 @@ impl Inner {
                 return None;
             }
         };
-        let asked = match tenant.chat_ask(&ctx, thread, text, sink, now).await {
+        // Files shared in this conversation are read for its questions.
+        let has_files = match tenant.files() {
+            Ok(files) => files
+                .attachments(
+                    &ctx,
+                    ko_files::Target::Thread(ko_files::ThreadId::from(NodeId::from(thread))),
+                )
+                .await
+                .is_ok_and(|a| !a.items.is_empty()),
+            Err(_) => false,
+        };
+        let asked = if has_files {
+            tenant
+                .chat_ask_with_files(&ctx, thread, text, &[], sink, now)
+                .await
+        } else {
+            tenant.chat_ask(&ctx, thread, text, sink, now).await
+        };
+        let asked = match asked {
             Ok(a) => a,
             Err(_) => {
                 tracing::warn!("a direct-message question failed");

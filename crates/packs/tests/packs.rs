@@ -809,3 +809,139 @@ async fn refresh_skips_a_pack_whose_summary_fails_and_continues() {
             .is_none()
     );
 }
+
+fn days(n: i64) -> chrono::DateTime<chrono::Utc> {
+    ts() + chrono::Duration::days(n)
+}
+
+#[tokio::test]
+async fn pack_keeps_contested_claims_and_one_claim_per_subject_predicate() {
+    // Room for 12 claims; twenty newer, better believed claims about one depot would fill it.
+    let t = setup_with(PackConfig {
+        max_claims: 12,
+        ..PackConfig::default()
+    })
+    .await;
+    let s = t.tenant_scope();
+    let depot = t.node("Depot", "North depot", &[s]).await;
+    for k in 0..20 {
+        t.claim_at(
+            depot,
+            "delivery",
+            &format!("North depot delivery note {k}"),
+            0.95,
+            days(300 + k),
+            s,
+        )
+        .await;
+    }
+    let mut strongest = Vec::new();
+    for (i, name) in ["Acme", "Bolt", "Cress", "Dune"].iter().enumerate() {
+        let c = t.node("Customer", name, &[s]).await;
+        // Oldest and least believed of everything in the tenant.
+        let terms = t
+            .claim_at(
+                c,
+                "payment_terms",
+                &format!("{name} pays net 30"),
+                0.55,
+                days(i as i64),
+                s,
+            )
+            .await;
+        let renewal = t
+            .claim_at(
+                c,
+                "renewal",
+                &format!("{name} renews every March"),
+                0.5,
+                days(i as i64),
+                s,
+            )
+            .await;
+        strongest.push((name, terms, renewal));
+    }
+    // The oldest customer's terms are disputed: both sides carry a lowered belief.
+    let acme = t.node("Customer", "Acme again", &[s]).await;
+    let a = t
+        .claim_at(
+            acme,
+            "payment_terms",
+            "Acme again pays net 30",
+            0.3,
+            days(0),
+            s,
+        )
+        .await;
+    let b = t
+        .claim_at(
+            acme,
+            "payment_terms",
+            "Acme again pays net 60",
+            0.3,
+            days(0),
+            s,
+        )
+        .await;
+    t.conflict(&[a, b], "terms disagree", &[], &[s], ConflictStatus::Open)
+        .await;
+
+    let key = t.key(s, PackTarget::Tenant, &[]);
+    let picked: Vec<ClaimId> = t
+        .builder
+        .select_claims(&t.sys(), &Ref::Commit(t.head().await), &key)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value.id)
+        .collect();
+    assert_eq!(picked.len(), 12);
+    for (name, terms, renewal) in &strongest {
+        assert!(picked.contains(terms), "{name} terms missing");
+        assert!(picked.contains(renewal), "{name} renewal missing");
+    }
+    // The disputed terms, the lowest believed claims in the tenant, are still represented
+    // (the next test covers how both sides rank).
+    assert!(picked.contains(&a) || picked.contains(&b));
+}
+
+#[tokio::test]
+async fn a_contested_claim_is_ranked_by_belief_before_the_conflict_penalty() {
+    let t = setup_with(PackConfig {
+        max_claims: 3,
+        ..PackConfig::default()
+    })
+    .await;
+    let s = t.tenant_scope();
+    let n = t.node("Customer", "Acme", &[s]).await;
+    for k in 0..4 {
+        t.claim_at(
+            n,
+            "p",
+            &format!("Acme plain fact {k}"),
+            0.6,
+            days(10 + k),
+            s,
+        )
+        .await;
+    }
+    let a = t
+        .claim_at(n, "p", "Acme says net 30", 0.4, days(0), s)
+        .await;
+    let b = t
+        .claim_at(n, "p", "Acme says net 60", 0.4, days(0), s)
+        .await;
+    t.conflict(&[a, b], "disagree", &[], &[s], ConflictStatus::Open)
+        .await;
+    let key = t.key(s, PackTarget::Node(n), &[]);
+    let picked: Vec<ClaimId> = t
+        .builder
+        .select_claims(&t.sys(), &Ref::Commit(t.head().await), &key)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value.id)
+        .collect();
+    assert_eq!(picked.len(), 3);
+    assert!(picked.contains(&a) && picked.contains(&b), "{picked:?}");
+}

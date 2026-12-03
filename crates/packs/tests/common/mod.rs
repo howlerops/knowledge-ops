@@ -219,6 +219,52 @@ impl T {
         (id, commit)
     }
 
+    /// A fact claim with its own predicate, belief and assertion time, in `scope`.
+    pub async fn claim_at(
+        &self,
+        subject: NodeId,
+        predicate: &str,
+        statement: &str,
+        p: f64,
+        at: DateTime<Utc>,
+        scope: ScopeId,
+    ) -> ClaimId {
+        let mut tx = self
+            .graph
+            .tx(&self.sys(), &BranchName::main())
+            .await
+            .unwrap();
+        let src = Source {
+            id: SourceId::new(),
+            kind: SourceKind::Other("test".into()),
+            uri: None,
+            content: SourceContent::Inline {
+                text: "x".into(),
+                language: "en".into(),
+            },
+            author: None,
+            captured_at: at,
+        };
+        let sid = tx.add_source(Record::new(src)).unwrap();
+        let claim = Claim {
+            id: ClaimId::new(),
+            subject,
+            predicate: predicate.into(),
+            object: ClaimObject::Value(serde_json::json!(statement)),
+            statement: statement.into(),
+            kind: ClaimKind::Fact,
+            status: ClaimStatus::Active,
+            belief: LogOdds::from_probability(p),
+            confidential: false,
+            asserted_at: at,
+        };
+        let id = tx.assert_claim(claim, &[sid], None, &[scope]).unwrap();
+        tx.commit_at(Cause::Human, "claim", Vec::new(), at)
+            .await
+            .unwrap();
+        id
+    }
+
     pub async fn conflict(
         &self,
         claims: &[ClaimId],

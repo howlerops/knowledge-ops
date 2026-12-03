@@ -11,6 +11,7 @@ import { Memory } from "./screens/Memory";
 import { Models } from "./screens/Models";
 import { Ontology } from "./screens/Ontology";
 import { Questions } from "./screens/Questions";
+import { Vault } from "./screens/Vault";
 import { SignIn } from "./screens/SignIn";
 import { go, location, SCREENS } from "./state/router";
 import { can, forbids, me, signOut } from "./state/session";
@@ -26,6 +27,7 @@ function Body() {
     <>
       {screen() === "ask" ? <Ask /> : null}
       {screen() === "interview" ? <Interview /> : null}
+      {screen() === "vault" ? <Vault /> : null}
       {screen() === "questions" ? <Questions /> : null}
       {screen() === "conflicts" ? <Conflicts /> : null}
       {screen() === "ontology" ? <Ontology /> : null}

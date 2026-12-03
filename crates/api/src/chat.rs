@@ -256,8 +256,7 @@ async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
     for turn in &view.turns {
         turns.push(match turn {
             TurnView::Visible(turn) => {
-                let mut v =
-                    turn_json(turn, captures.get(&turn.id), ratings.get(&turn.id).copied());
+                let mut v = turn_json(turn, captures.get(&turn.id), ratings.get(&turn.id).copied());
                 if let Some(files) = crate::files::turn_attachments(auth, turn.id).await {
                     let mut readable: std::collections::BTreeSet<String> =
                         files.items.iter().map(|i| i.title.clone()).collect();
@@ -265,11 +264,8 @@ async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
                         readable.extend(tf.items.iter().map(|i| i.title.clone()));
                     }
                     scrub_attachments_used(&mut v, &readable);
-                    v["attachment_refs"] = attachment_refs(
-                        &v,
-                        thread_files.as_ref(),
-                        turn.asker == me,
-                    );
+                    v["attachment_refs"] =
+                        attachment_refs(&v, thread_files.as_ref(), turn.asker == me);
                     v["attachments"] = crate::files::attachments_json(&files);
                 }
                 v
@@ -436,10 +432,21 @@ pub async fn ask_thread(
                 .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, now())
                 .await
         } else {
-            auth.rt.chat_ask(&ctx, id, &body.message, &sink, now()).await
+            auth.rt
+                .chat_ask(&ctx, id, &body.message, &sink, now())
+                .await
         };
         match asked {
             Ok(asked) => {
+                if !attach.is_empty() {
+                    // Ids only: never the files' names or text.
+                    let _ = crate::audit::record(
+                        &auth,
+                        "attach_file",
+                        json!({ "items": attach, "to": "thread", "target": id }),
+                    )
+                    .await;
+                }
                 let turn = turn_json(&asked.turn, asked.capture.as_ref(), None);
                 let _ = tx.send(Ok(event("turn", &turn))).await;
                 if let Some(capture) = &asked.capture {

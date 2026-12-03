@@ -91,3 +91,19 @@ implements it.
   `Graph::view_as`; no Person node is needed. `ctx` supplies the tenant only. It never queues a
   question and writes nothing, whatever `queue_unanswered` says. `public_principal()` is exported
   for callers that read other things for the same audience. `SlackConversation` is never a seed.
+
+## Answers at scale (spec 0054)
+
+- The seeds are always read: `Walker::walk` first collects every Active claim about each non-claim
+  seed (`inn(seed, ABOUT)`), before the stopping rule. `Walker::sum()` counts only claims the walk
+  reached (`collect_walked`: seeds, expansions, conflict sides); pack-cited claims are background
+  (`collect`) and never make the walk stop.
+- An open conflict is attached to the composer when any side's subject is in the seed focus, whether
+  or not a side was already collected; its sides are then collected. A conflict reported to the
+  caller still needs a cited side. Other open conflicts with a collected side are `unrelated`.
+- Ranking before composing: claims whose subject is in the seed focus first, then priority
+  (relevance * probability), then id. Pack-only claims about other subjects fill the room left.
+- Pack summaries in the prompt lose their own `[n]` markers (`compose::strip_markers`); they collide
+  with the numbered statements.
+- Tests: `tests/scale.rs` builds one tenant of fifteen customers, sixty newer unrelated claims, an
+  open conflict on the oldest customer, and a tenant pack from the real `PackBuilder`.

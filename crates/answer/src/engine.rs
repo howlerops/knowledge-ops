@@ -481,20 +481,17 @@ impl AnswerEngine {
         // Only conflicts that involve the question's own subjects are put to the composer; a
         // conflict that merely appears in a broader summary is not. Subjects are read through
         // the view, so this only ever narrows what is shown.
-        let mut open: Vec<Conflict> = Vec::new();
-        for c in view.records::<Conflict>().await? {
-            if c.value.status == ConflictStatus::Open
-                && c.value
-                    .claims
-                    .iter()
-                    .any(|id| walker.claims.contains_key(id))
-            {
-                open.push(c.value.clone());
-            }
-        }
+        // A conflict is attached when any side's subject is in the seed focus, whether or not
+        // a side was already collected: the subject's disagreement must not depend on what
+        // packs or the walk happened to reach. Any other open conflict with a collected side
+        // is kept apart, only to be reported if the answer ends up citing one of its sides.
         let mut conflicts: Vec<Conflict> = Vec::new();
         let mut unrelated: Vec<Conflict> = Vec::new();
-        for c in open {
+        for c in view.records::<Conflict>().await? {
+            if c.value.status != ConflictStatus::Open {
+                continue;
+            }
+            let c = c.value.clone();
             let mut related = false;
             for id in &c.claims {
                 let subject = match walker.claims.get(id) {
@@ -511,7 +508,7 @@ impl AnswerEngine {
             }
             if related {
                 conflicts.push(c);
-            } else {
+            } else if c.claims.iter().any(|id| walker.claims.contains_key(id)) {
                 unrelated.push(c);
             }
         }
@@ -524,7 +521,7 @@ impl AnswerEngine {
                     sides.push(rec.value.clone());
                 }
             }
-            walker.collect(sides).await?;
+            walker.collect_walked(sides).await?;
         }
 
         if walker.claims.is_empty() && files.is_empty() {
@@ -536,9 +533,17 @@ impl AnswerEngine {
 
         // Compose.
         tool(sink, ToolName::Compose, "Writing the answer".to_owned()).await;
+        // Claims about the question's own subjects come first; what packs cite about other
+        // subjects fills the room that is left.
         let mut ranked: Vec<(ClaimId, &crate::walk::Cand)> =
             walker.claims.iter().map(|(id, c)| (*id, c)).collect();
-        ranked.sort_by(|a, b| b.1.priority.total_cmp(&a.1.priority).then(a.0.cmp(&b.0)));
+        let in_focus = |c: &crate::walk::Cand| seed_focus.contains(&c.claim.subject);
+        ranked.sort_by(|a, b| {
+            in_focus(b.1)
+                .cmp(&in_focus(a.1))
+                .then(b.1.priority.total_cmp(&a.1.priority))
+                .then(a.0.cmp(&b.0))
+        });
         ranked.truncate(self.config.max_claims);
         let composed = compose(
             &*self.models.chat,

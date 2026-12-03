@@ -9,7 +9,9 @@ import { openConflicts } from "../state/shell";
 import {
   activeId,
   activeThread,
+  addPending,
   ask,
+  attachNote,
   canAsk,
   confidenceWords,
   correctionFor,
@@ -19,8 +21,10 @@ import {
   evidence,
   highlight,
   hintSeen,
+  pendingFiles,
   personName,
   rateTurn,
+  removePending,
   reask,
   running,
   saveCapture,
@@ -33,10 +37,12 @@ import {
   threadLoadError,
   toggleCaptureConfidential,
   toggleSteps,
+  usedFiles,
 } from "../state/thread";
 import type { Turn } from "../state/thread";
 import { newThread } from "../state/thread";
 import { Button, FOCUS, IconButton, LockToggle, TextButton } from "../ui/Button";
+import { AttachBar, FileChipView, hiddenFilesLine } from "../ui/Attach";
 import { Composer } from "../ui/Composer";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
@@ -87,7 +93,27 @@ function CitationChip(props: { turn: number; index: number }) {
   );
 }
 
-/** The answer's paragraphs; `[n]` markers become citation chips. */
+/** `[A1]` in the prose: the first attached file the answer read. It opens the list of files used. */
+function FileMarker(props: { turn: number; marker: string }) {
+  return (
+    <View
+      role="button"
+      focusable
+      accessibilityLabel={`Attached file ${props.marker}`}
+      onPress={() => {
+        rememberOpener(props.turn, null);
+        showEvidence(props.turn, null);
+      }}
+      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5 transition-colors duration-120 hover:bg-accent/20 ${FOCUS}`}
+    >
+      <Text class="text-meta font-medium text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
+        {props.marker}
+      </Text>
+    </View>
+  );
+}
+
+/** The answer's paragraphs; `[n]` markers become citation chips, `[A1]` markers file chips. */
 function Prose(props: { turn: number; text: string }) {
   const paragraphs = props.text
     .split(/\n{2,}/)
@@ -97,9 +123,11 @@ function Prose(props: { turn: number; text: string }) {
     <View class="gap-4">
       {paragraphs.map((p) => (
         <Text class="text-prose text-text">
-          {p.split(/(\[\d+\])/).map((seg) => {
+          {p.split(/(\[A?\d+\])/).map((seg) => {
             const m = /^\[(\d+)\]$/.exec(seg);
-            return m ? <CitationChip turn={props.turn} index={Number(m[1])} /> : seg;
+            if (m) return <CitationChip turn={props.turn} index={Number(m[1])} />;
+            const a = /^\[(A\d+)\]$/.exec(seg);
+            return a ? <FileMarker turn={props.turn} marker={a[1]} /> : seg;
           })}
         </Text>
       ))}
@@ -342,6 +370,52 @@ function Sources(props: { turn: Turn }) {
             <Text class="text-ui font-medium text-accent">{`+${more()} more`}</Text>
           </BaseButton>
         </If>
+      </View>
+    </If>
+  );
+}
+
+/** The files attached to a question, as pills under it. */
+function TurnFiles(props: { turn: Turn }) {
+  return (
+    <If when={props.turn.files.length > 0 || props.turn.filesHidden > 0}>
+      <View class="flex-row flex-wrap items-center gap-2" role="group" accessibilityLabel="Attached files">
+        <Each of={props.turn.files} key={(f) => f.id}>
+          {(f) => <FileChipView file={f()} />}
+        </Each>
+        <If when={props.turn.filesHidden > 0}>
+          <View class="h-8 flex-row items-center gap-2 rounded-full border border-dashed border-border px-3">
+            <Icon name="lock" tone="text-2" />
+            <Text class="text-meta text-text-2">{hiddenFilesLine(props.turn.filesHidden)}</Text>
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+}
+
+/** "Read from A1 · name": the attached files the answer used, opening the evidence panel. */
+function FilesRead(props: { turn: Turn }) {
+  const used = () => usedFiles(props.turn);
+  return (
+    <If when={used().length > 0}>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Text class="text-meta font-medium text-text-2">Read from</Text>
+        <Each of={used()} key={(u, i) => `${i}:${u.name ?? "hidden"}`}>
+          {(u, i) => (
+            <BaseButton
+              onPress={() => {
+                rememberOpener(props.turn.id, null);
+                showEvidence(props.turn.id, null);
+              }}
+              accessibilityLabel={`Attached file ${u().marker ?? `A${i() + 1}`}: ${u().name ?? hiddenFilesLine(1)}`}
+              class={`h-7 flex-row items-center gap-1 rounded-full bg-surface-2 px-3 hover:bg-accent-soft ${FOCUS}`}
+            >
+              <Icon name="file" tone="text-2" />
+              <Text class="text-meta text-text">{`${u().marker ?? `A${i() + 1}`} · ${u().name ?? hiddenFilesLine(1)}`}</Text>
+            </BaseButton>
+          )}
+        </Each>
       </View>
     </If>
   );
@@ -594,6 +668,7 @@ function TurnView(props: { turn: Turn; first: boolean }) {
             </View>
           </If>
         </View>
+        <TurnFiles turn={t()} />
         <WorkBlock turn={t()} />
         <If when={t().answer}>
           {(a) => {
@@ -603,6 +678,7 @@ function TurnView(props: { turn: Turn; first: boolean }) {
                 <Prose turn={t().id} text={a().text} />
                 <Callouts turn={t()} />
                 <Sources turn={t()} />
+                <FilesRead turn={t()} />
                 <Footer turn={t()} />
               </View>
             );
@@ -844,6 +920,13 @@ export function Ask() {
             </If>
             <JumpPill />
             <If when={canAsk()} else={<ReadOnlyNote />}>
+              <If when={pendingFiles().length > 0}>
+                <View class="w-full flex-row flex-wrap gap-2" style={{ maxWidth: LAYOUT.column }} role="group" accessibilityLabel="Files for this question">
+                  <Each of={pendingFiles()} key={(f) => f.id}>
+                    {(f) => <FileChipView file={f()} onRemove={() => removePending(f().id)} />}
+                  </Each>
+                </View>
+              </If>
               <Composer
                 value={draft()}
                 onChange={(v) => draft.set(v)}
@@ -854,6 +937,7 @@ export function Ask() {
                 accessibilityLabel="Question"
                 autoFocus
               />
+              <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
               <If when={!hintSeen()}>
                 <Text class="text-meta text-text-2">Enter to send · Shift+Enter for a new line · / to jump here</Text>
               </If>

@@ -9,7 +9,28 @@ pub(crate) const FAILED: &str = "Sorry, I could not answer that right now.";
 pub(crate) const EMPTY_QUESTION: &str = "Ask me a question and I will look it up.";
 pub(crate) const PAUSED: &str =
     "Paused. Send /interview whenever you want to carry on, and nothing you said is lost.";
+pub(crate) const FILES_DM_ONLY: &str = "I only accept files in a direct message, where they stay yours until you choose to share them. Send it to me there and I will keep it for you.";
+pub(crate) const FILE_FAILED: &str =
+    "Sorry, I could not take that file. Try sending it again in a moment.";
+pub(crate) const FILE_TOO_LARGE: &str =
+    "That file is larger than I can keep. Send a smaller one, or split it.";
+pub(crate) const FILES_NOT_KEPT: &str =
+    "This workspace is not set up to keep files yet, so I could not take that one.";
 pub(crate) const INTERVIEW_DONE: &str = "That is everything I wanted to ask. Thank you.";
+
+/// What the bot says when it has taken a file. The name is escaped: it is the sender's own.
+pub(crate) fn file_added(name: &str, duplicate: bool) -> String {
+    let name = escape(name);
+    if duplicate {
+        format!(
+            "You had already given me *{name}*, so I kept the one I have. It is attached to this conversation: ask me about it here."
+        )
+    } else {
+        format!(
+            "Added *{name}* to your Vault. Only you can see it until you share it. It is attached to this conversation: ask me about it here."
+        )
+    }
+}
 
 /// Slack renders `&`, `<` and `>` specially; escaping also stops a model from pinging people.
 pub(crate) fn escape(s: &str) -> String {
