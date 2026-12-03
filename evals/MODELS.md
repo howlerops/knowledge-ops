@@ -10,7 +10,7 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 |---|---|---|---|---|---|---|---|---|---|---|
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 2 of 3 | 487 of 489 (99.6%) | 99 of 99 (100.0%) | 388 of 390 (99.5%) | 443 s | 3 | 0 | 2026-12-03 |
 | openai | `gpt-6.2-astra` | 3 | 2 of 3 | 487 of 489 (99.6%) | 99 of 99 (100.0%) | 388 of 390 (99.5%) | 1303 s | 0 | 0 | 2026-12-03 |
-| zai | `glm-5.4` | 3 | 0 of 3 | 321 of 332 (96.7%) | 64 of 66 (97.0%) | 257 of 266 (96.6%) | 1873 s | 569 | 19 | 2026-12-03 |
+| zai | `glm-5.4` | 2 | 0 of 2 | 321 of 332 (96.7%) | 64 of 66 (97.0%) | 257 of 266 (96.6%) | 2088 s | 410 | 13 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
@@ -34,13 +34,13 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 | Scenario | Check | Failed in |
 |---|---|---|
-| crowded_tenant | step 4: interview | 2 of 3 runs |
-| long_interview | step 2: interview | 2 of 3 runs |
-| many_entities_precision | step 2: interview | 2 of 3 runs |
-| northwind_contoso | a3 preference: noted, remembered, no capture, nothing queued | 2 of 3 runs |
-| long_interview | l1 does not cite the superseded Q2 claim | 1 of 3 runs |
-| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 3 runs |
-| long_interview | the superseded Q2 renewal is not asserted as current | 1 of 3 runs |
+| crowded_tenant | step 4: interview | 2 of 2 runs |
+| long_interview | step 2: interview | 2 of 2 runs |
+| many_entities_precision | step 2: interview | 2 of 2 runs |
+| northwind_contoso | a3 preference: noted, remembered, no capture, nothing queued | 2 of 2 runs |
+| long_interview | l1 does not cite the superseded Q2 claim | 1 of 2 runs |
+| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 2 runs |
+| long_interview | the superseded Q2 renewal is not asserted as current | 1 of 2 runs |
 
 ## Hard scenarios: who failed what
 

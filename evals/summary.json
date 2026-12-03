@@ -23,11 +23,11 @@
     {
       "label": "zai",
       "model": "glm-5.4",
-      "runs": 3,
+      "runs": 2,
       "fully_green_runs": 0,
       "checks_passed": 321,
       "checks_total": 332,
-      "mean_seconds": 1873.2,
+      "mean_seconds": 2087.7,
       "last_run": "2026-12-03"
     }
   ]
