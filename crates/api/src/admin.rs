@@ -6,8 +6,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::Utc;
 use ko_kernel::{
-    Actor, BranchName, Cause, CommitId, KernelType, Label, LabelSet, Person, PersonId, Record, Role, Source,
-    SourceId,
+    Actor, BranchName, Cause, CommitId, KernelType, Label, LabelSet, Person, PersonId, Record,
+    Role, Source, SourceId,
 };
 use ko_policy::{Action, Resource};
 use ko_store::Ref;

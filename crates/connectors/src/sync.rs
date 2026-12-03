@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use ko_graph::{ErasureOrigin, Graph, GraphError};
 use ko_kernel::{
-    BranchName, Cause, CommitId, DERIVED_FROM, Document, DocumentId, KernelType, Label, LabelSet, Node,
-    NodeId, Person, Props, Record, ScopeId, Source, SourceContent, SourceId, TenantCtx, TypeName,
+    BranchName, Cause, CommitId, DERIVED_FROM, Document, DocumentId, KernelType, Label, LabelSet,
+    Node, NodeId, Person, Props, Record, ScopeId, Source, SourceContent, SourceId, TenantCtx,
+    TypeName,
 };
 use ko_store::{Ref, Store};
 use sha2::{Digest, Sha256};
@@ -216,12 +217,7 @@ impl SyncEngine {
                         if matches!(rec.value.content, SourceContent::Inline { .. }) {
                             let e = self
                                 .graph
-                                .erase_source_for(
-                                    ctx,
-                                    rec.value.id,
-                                    now,
-                                    ErasureOrigin::Connector,
-                                )
+                                .erase_source_for(ctx, rec.value.id, now, ErasureOrigin::Connector)
                                 .await?;
                             if let Some(commit) = e.commit {
                                 report.erasures.push((rec.value.id, commit));

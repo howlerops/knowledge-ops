@@ -67,9 +67,7 @@ pub struct TenantRuntime {
 mod erasures;
 mod interview_work;
 
-pub use erasures::{
-    CANNOT_PURGE_REASON, ErasureEntry, PurgeInfo, PurgeState, PurgeTick,
-};
+pub use erasures::{CANNOT_PURGE_REASON, ErasureEntry, PurgeInfo, PurgeState, PurgeTick};
 
 pub use interview_work::{InterviewWork, WorkState};
 

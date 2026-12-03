@@ -37,8 +37,8 @@ use ko_worker::Runtime;
 pub use audit::NEXT_CURSOR_HEADER;
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
 pub use config::{
-    Assembled, Backend, ConfigError, PgJobQueue, assemble, env_lookup, index_from, reindex_all,
-    slack_config_from, vault_from, with_speech,
+    Assembled, Backend, ConfigError, PgJobQueue, assemble, env_lookup, erasure_purge_days_from,
+    index_from, reindex_all, slack_config_from, vault_from, with_speech,
 };
 pub use error::ApiError;
 pub use mcp::PROTOCOL_VERSION;

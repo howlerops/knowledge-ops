@@ -12,8 +12,8 @@ pub use error::GraphError;
 pub use graph::{Bootstrap, Graph, LABEL_CONFIDENTIAL, ROLE_ADMIN, ROLE_LEAD, ROLE_MEMBER};
 pub use mark::{ERASURE_MARK_TYPE, ErasureMark, ErasureOrigin};
 pub use purge::{
-    DEFAULT_PURGE_DAYS, DERIVED_TEXT, DerivedText, ErasureRecord, ErasureState, PURGE_DAYS_ENV, PURGE_RECORD_TYPE,
-    PurgePlan, PurgeReport, PurgeStatus, Retained, Treatment, purge_days_from,
+    DEFAULT_PURGE_DAYS, DERIVED_TEXT, DerivedText, ErasureRecord, ErasureState, PURGE_DAYS_ENV,
+    PURGE_RECORD_TYPE, PurgePlan, PurgeReport, PurgeStatus, Retained, Treatment, purge_days_from,
 };
 pub use sources::{
     ERASED_AT, ERASED_STATEMENT, Erasure, PersonErasure, erased_source_of, source_key_id,

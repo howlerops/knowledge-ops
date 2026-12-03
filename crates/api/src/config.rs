@@ -317,9 +317,7 @@ fn chat_retry_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ChatRetry, Co
 /// Days within which an erasure's purge must have run and every backup taken before it must
 /// have expired, from `KO_ERASURE_PURGE_DAYS` (1 to 365, default 30). A value outside that
 /// range is an error rather than a quiet default: the number is a promise to the people erased.
-pub fn erasure_purge_days_from(
-    get: &dyn Fn(&str) -> Option<String>,
-) -> Result<u32, ConfigError> {
+pub fn erasure_purge_days_from(get: &dyn Fn(&str) -> Option<String>) -> Result<u32, ConfigError> {
     match lookup(get)("KO_ERASURE_PURGE_DAYS") {
         None => Ok(ko_graph::DEFAULT_PURGE_DAYS),
         Some(raw) => raw

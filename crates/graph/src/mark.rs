@@ -113,7 +113,12 @@ impl ErasureMark {
         props.insert("kind".to_owned(), json!(self.origin.code()));
         props.insert(
             "subject".to_owned(),
-            ids(self.origin.subject().iter().map(ToString::to_string).collect()),
+            ids(self
+                .origin
+                .subject()
+                .iter()
+                .map(ToString::to_string)
+                .collect()),
         );
         props.insert(
             "sources".to_owned(),
@@ -146,9 +151,7 @@ impl ErasureMark {
                 _ => Vec::new(),
             }
         }
-        let subject: Option<NodeId> = parsed::<NodeId>(&node.props, "subject")
-            .first()
-            .copied();
+        let subject: Option<NodeId> = parsed::<NodeId>(&node.props, "subject").first().copied();
         let origin = match node.props.get("kind")?.as_u64()? {
             0 => ErasureOrigin::Source,
             1 => ErasureOrigin::Person(PersonId::from(subject?)),
