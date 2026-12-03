@@ -8,9 +8,9 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
+| zai | `glm-5.4` | 3 | 3 of 3 | 489 of 489 (100.0%) | 99 of 99 (100.0%) | 390 of 390 (100.0%) | 802 s | 99 | 0 | 2026-12-03 |
 | openai | `gpt-6.2-astra` | 1 | 1 of 1 | 163 of 163 (100.0%) | 33 of 33 (100.0%) | 130 of 130 (100.0%) | 1349 s | 0 | 0 | 2026-12-03 |
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 1 of 3 | 487 of 490 (99.4%) | 99 of 99 (100.0%) | 388 of 391 (99.2%) | 576 s | 24 | 0 | 2026-12-03 |
-| zai | `glm-5.4` | 3 | 1 of 3 | 483 of 489 (98.8%) | 98 of 99 (99.0%) | 385 of 390 (98.7%) | 880 s | 105 | 0 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
@@ -30,14 +30,7 @@ No check failed in any run.
 
 ### zai `glm-5.4`
 
-| Scenario | Check | Failed in |
-|---|---|---|
-| many_entities_precision | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 1 of 3 runs |
-| many_entities_precision | m4 comparative answered | 1 of 3 runs |
-| many_entities_precision | m4 says Redwood Timber has the longer terms | 1 of 3 runs |
-| multilingual_reply | claim: annual contract discount (in English) | 1 of 3 runs |
-| preference_adherence | a memory says to give amounts in euros | 1 of 3 runs |
-| preference_adherence | pb 'give amounts in euros' is noted, remembered, nothing queued | 1 of 3 runs |
+No check failed in any run.
 
 ## Hard scenarios: who failed what
 
@@ -80,9 +73,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | fifteen customers, none duplicated, none merged | 1 of 3 runs |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 1 of 3 runs |
-| zai `glm-5.4` | m4 comparative answered | 1 of 3 runs |
-| zai `glm-5.4` | m4 says Redwood Timber has the longer terms | 1 of 3 runs |
+| zai `glm-5.4` | no check failed in 3 runs | |
 
 ### multilingual_mixed
 
@@ -106,8 +97,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | a memory says to give amounts in euros | 1 of 3 runs |
-| zai `glm-5.4` | pb 'give amounts in euros' is noted, remembered, nothing queued | 1 of 3 runs |
+| zai `glm-5.4` | no check failed in 3 runs | |
 
 ### refusal_and_honesty
 

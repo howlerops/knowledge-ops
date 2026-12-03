@@ -24,10 +24,10 @@
       "label": "zai",
       "model": "glm-5.4",
       "runs": 3,
-      "fully_green_runs": 1,
-      "checks_passed": 483,
+      "fully_green_runs": 3,
+      "checks_passed": 489,
       "checks_total": 489,
-      "mean_seconds": 880.0,
+      "mean_seconds": 802.4,
       "last_run": "2026-12-03"
     }
   ]

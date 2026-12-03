@@ -77,3 +77,8 @@ not describe as current:
   by queued interview work (0062) and `KO_MODEL_THINKING=off`. Two failures were the
   check's fault ("not in Q2"). The OpenAI results of the same build stay in `results/`
   because the account ran out of credit and they could not be rerun.
+- **`9/`: glm-5.4 with `KO_MODEL_THINKING=off` on the build with 0063** (161, 159 and 163
+  of 163, about 15 minutes a run). A stated preference was not remembered when the model
+  added nothing (fixed: a noted preference is always kept); one comparison went unanswered
+  and one German claim was missing, neither reproduced. On the build with 0073 the same
+  setting gave 163 of 163 three times (`results/`), about 13 minutes a run.
