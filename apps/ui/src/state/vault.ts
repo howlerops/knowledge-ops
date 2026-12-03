@@ -7,6 +7,7 @@ import { batch, openUrl, Picker, signal, UrlScheme } from "nsh";
 import type { PickedFile } from "nsh";
 import { api, ApiError, describeError, hasToken } from "../api";
 import type { Extraction, FileChip, FileDetail, FileText, VaultItem } from "../api";
+import { followUp } from "./erasures";
 import { me } from "./session";
 
 /** The server's default limit for one file. The server decides; this only saves a pointless upload. */

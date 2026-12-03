@@ -133,3 +133,19 @@ text; reports hold ids and counts.
 - `PurgePlan::index_nodes()` (redacted claims, removed entities) is what the worker removes from the
   retrieval index before `apply_purge`. `KO_ERASURE_PURGE_DAYS` (`purge_days_from`, default 30) and
   `ErasureState::purge_due(days)` state the period; nothing here enforces it.
+
+## Erasure marks (spec 0068)
+
+- Every erase path writes one `ErasureMark` node (`mark.rs`) in the erasure's own commit: origin
+  (`Source`, `Person`, `File`, `Connector`), the sources erased, the nodes blanked. Ids only, label
+  `internal`, no scopes, no string prop. The purge reads marks (`Graph::erasures`,
+  `is_erasure_commit`); the message "erase source <id>;" is still written and still recognised, so
+  erasures made before marks existed purge too.
+- Paths: `erase_source` / `erase_source_for(origin)` (source, person, connector deletion) and
+  `Files::erase` (adds the file's mark in its own commit; `blanked` = item and document, whose
+  every older stored version is rewritten to the props that commit gave them).
+- `ErasureRecord` carries kind, sources, blanked, erased_at and the purge status; `purge_due(days)`
+  gives the deadline. Slack has no erase path of its own.
+- Text that stays after erase and purge: backups, the person's own chat/interview messages, conflict
+  resolution notes, `SlackConversation` turns, titles/uris of connector items deleted at the source,
+  and types with no structural link (SkillRun, Memory, Feedback).

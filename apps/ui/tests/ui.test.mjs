@@ -1387,6 +1387,8 @@ test("ui_erase_source_says_what_cannot_be_undone_and_asks_twice", async () => {
   await button("Erase source s1").click();
   await button("Confirm erase of source s1").click();
   await visible("Erased. 1 statement was withdrawn");
+  await visible("Waiting to be removed from stored history; due by 2 January 2027.");
+  await visible("Stored history is purged within 30 days, and backups older than that must be allowed to expire.");
   assert.deepEqual(deletes().map((r) => r.path), ["/v1/sources/s1"]);
   assert.equal(await button("Erase source s1").count(), 0, "an erased source can be erased again");
 });
@@ -1589,6 +1591,26 @@ test("ui_settings_rebuild_search_index_queues_a_job", async () => {
   assert.equal(requests("POST", "/v1/admin/reindex").length, 1);
 });
 
+test("ui_settings_erasures_table_says_in_plain_words_what_became_of_each_erasure", async () => {
+  await signIn("lea-token", "/settings/models");
+  await visible("Erasures");
+  const table = page.getByRole("table", { name: "Erasures" });
+  await table.waitFor({ state: "visible" });
+  const t = (await table.innerText()).replace(/\s+/g, " ");
+  assert.ok(t.includes("Removed from stored history on 2 November 2026."), t);
+  assert.ok(t.includes("Overdue: this should have been removed from stored history by 31 October 2026."), t);
+  assert.ok(t.includes("This storage cannot remove it from history yet"), t);
+  assert.equal(await table.getByRole("row").count(), 4, "a header and three erasures");
+  assert.ok((await body()).includes("Stored history is purged within 30 days"));
+  assert.equal(requests("GET", "/v1/admin/erasures").length, 1);
+  // The plain sentences for a waiting purge also reach the list after an erasure.
+  mock.state.erasures.unshift({ commit: "e9", kind: "person", sources: ["s9"], subject: "99998888-aaaa-bbbb-cccc-ddddeeee0002", purge: { state: "pending", erased_at: "2026-12-01T09:00:00Z", purged_at: null, due_at: "2026-12-31T09:00:00Z" } });
+  await page.reload();
+  await field(page, "Dev token").fill("lea-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("Waiting to be removed from stored history; due by 31 December 2026.");
+});
+
 test("ui_settings_admin_sections_are_not_shown_to_a_member", async () => {
   const ann = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const ap = await ann.newPage();
@@ -1596,8 +1618,8 @@ test("ui_settings_admin_sections_are_not_shown_to_a_member", async () => {
   await signIn("ann-token", "/settings/models", ap);
   await ap.getByText("This page isn't available").first().waitFor({ state: "visible" });
   const t = await body(ap);
-  assert.ok(!/Who can read what|Audit export|Rebuild search index/.test(t), t);
-  for (const p of ["/v1/roles", "/v1/audit", "/v1/admin/reindex"]) {
+  assert.ok(!/Who can read what|Audit export|Rebuild search index|Erasures/.test(t), t);
+  for (const p of ["/v1/roles", "/v1/audit", "/v1/admin/reindex", "/v1/admin/erasures"]) {
     assert.equal(mock.log.filter((r) => r.path.startsWith(p)).length, 0, `a member asked for ${p}`);
   }
   await ann.close();
@@ -1780,6 +1802,7 @@ test("ui_vault_erase_asks_twice_and_says_what_happened", async () => {
   await button("Confirm erase of Draft pricing.csv").click();
   await visible("File erased");
   await visible("Erased for good");
+  await visible("backups older than that must be allowed to expire");
   assert.equal(filesLog("DELETE", "/v1/files/f-draft").length, 1);
   await button("Back to the Vault").click();
   await visible("Returns policy.docx");

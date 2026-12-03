@@ -13,7 +13,7 @@ use ko_graph::{
 };
 use ko_kernel::*;
 use ko_policy::{Authorizer, PolicySet};
-use ko_store::{ChangeSet, MemoryStore, Ref, Store};
+use ko_store::{ChangeSet, MemoryStore, Ref};
 use ko_vault::Vault;
 use serde_json::json;
 

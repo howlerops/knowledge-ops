@@ -181,6 +181,13 @@ function initialState() {
     attachAsks: [],
     conflictFiles: {},
     erased: [],
+    // Spec 0068: what became of erased text. Newest first; ids and times only.
+    purgeDays: 30,
+    erasures: [
+      { commit: "e3", kind: "connector", sources: ["src-conn"], subject: null, purge: { state: "overdue", erased_at: "2026-10-01T09:00:00Z", purged_at: null, due_at: "2026-10-31T09:00:00Z" } },
+      { commit: "e2", kind: "file", sources: ["src-file"], subject: "11112222-aaaa-bbbb-cccc-ddddeeee0001", purge: { state: "pending", erased_at: "2026-11-30T09:00:00Z", purged_at: null, due_at: "2026-12-30T09:00:00Z", reason: "this storage cannot remove it from history yet" } },
+      { commit: "e1", kind: "source", sources: ["src-old"], subject: null, purge: { state: "done", erased_at: "2026-11-02T09:00:00Z", purged_at: "2026-11-02T10:00:00Z", due_at: "2026-12-02T09:00:00Z" } },
+    ],
     roles: [{ name: "admin", clearances: ["confidential"] }, { name: "lead", clearances: ["confidential"] }, { name: "member", clearances: [] }],
     clearanceBodies: [],
     auditPageSize: 1000,
@@ -670,6 +677,13 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     const who = TOKENS[auth] ?? (cookie ? TOKENS[state.auth.person] : undefined);
     if (!who) return err(res, 401, "unauthorized", "missing or invalid bearer token");
     const reviewer = who.roles.includes("admin");
+    // A new erasure is pending, due `purgeDays` after now (a fixed instant: tests never wait).
+    const newErasure = (kind, sources, subject) => {
+      const erased_at = "2026-12-03T09:00:00Z";
+      const purge = { state: "pending", erased_at, purged_at: null, due_at: new Date(Date.parse(erased_at) + state.purgeDays * 86400000).toISOString() };
+      state.erasures.unshift({ commit: `e${state.erasures.length + 1}`, kind, sources, subject, purge });
+      return purge;
+    };
     const p = url.pathname;
     const m = req.method;
 
@@ -932,7 +946,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         const retracted = f.knowledge.map((k) => k.id);
         f.knowledge = [];
         state.erasedFiles = [...(state.erasedFiles ?? []), f.id];
-        return json(res, 200, { id: f.id, erased: true, sources_erased: 1, retracted_claims: retracted });
+        const purge = newErasure("file", [`src-${f.id}`], f.id);
+        return json(res, 200, { id: f.id, erased: true, sources_erased: 1, retracted_claims: retracted, purge, purge_days: state.purgeDays });
       }
     }
     if ((r = p.match(/^\/v1\/interviews\/([^/]+)\/attachments$/))) {
@@ -1020,7 +1035,12 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (!reviewer && r[1] !== "s1") return err(res, 404, "not_found", "not found");
       const already = state.erased.includes(r[1]);
       if (!already) state.erased.push(r[1]);
-      return json(res, 200, { source: r[1], already_erased: already, retracted_claims: already ? [] : ["claim-a"] });
+      const purge = newErasure("source", [r[1]], null);
+      return json(res, 200, { source: r[1], already_erased: already, retracted_claims: already ? [] : ["claim-a"], purge, purge_days: state.purgeDays });
+    }
+    if (p === "/v1/admin/erasures" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      return json(res, 200, { purge_days: state.purgeDays, erasures: state.erasures });
     }
     if (p === "/v1/roles" && m === "GET") {
       if (!reviewer) return err(res, 403, "forbidden", "not permitted");

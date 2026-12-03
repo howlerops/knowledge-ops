@@ -23,6 +23,12 @@ data:
   {{- with .Values.server.modelMaxConcurrency }}
   KO_MODEL_MAX_CONCURRENCY: {{ . | quote }}
   {{- end }}
+  {{- with .Values.server.modelThinking }}
+  KO_MODEL_THINKING: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.erasurePurgeDays }}
+  KO_ERASURE_PURGE_DAYS: {{ . | quote }}
+  {{- end }}
   {{- if .Values.oidc.enabled }}
   KO_PUBLIC_URL: {{ .Values.oidc.publicUrl | quote }}
   KO_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}

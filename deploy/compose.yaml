@@ -79,6 +79,8 @@ services:
       KO_ALLOW_PRIVATE_MODEL_HOSTS: ${KO_ALLOW_PRIVATE_MODEL_HOSTS:-}
       # Most chat calls in flight at once to one model (1 to 32; empty: 8). A 429 halves it.
       KO_MODEL_MAX_CONCURRENCY: ${KO_MODEL_MAX_CONCURRENCY:-}
+      KO_MODEL_THINKING: ${KO_MODEL_THINKING:-}
+      KO_ERASURE_PURGE_DAYS: ${KO_ERASURE_PURGE_DAYS:-}
     volumes:
       # Exactly one server per volume: Omnigraph supports one writer process per graph.
       - ko-data:/data

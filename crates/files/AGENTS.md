@@ -32,3 +32,7 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
   (`FilesError::LabelNotHeld`). A read has no exception for the uploader, so a file under a label its
   uploader lacks would disappear from their list and they could not erase it (spec 0065). Removing
   a label still needs clearance (`NotCleared`).
+
+- Erase (spec 0068): `erase` goes through `Graph::erase_source_for(.., ErasureOrigin::File(item))` and
+  adds the file's `ErasureMark` (blanked: item, document) to its own commit, so the purge removes the
+  name, metadata, claims and perceptions from history.

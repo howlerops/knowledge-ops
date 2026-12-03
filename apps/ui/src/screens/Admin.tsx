@@ -27,6 +27,7 @@ import {
   savingRole,
   setDraft,
 } from "../state/admin";
+import { erasureList, erasuresError, loadErasures, purgeSentence, retentionSentence, whatOf } from "../state/erasures";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
@@ -174,6 +175,56 @@ export function SearchIndex() {
           <Button label="Rebuild search index" variant="secondary" icon="retry" busy={rebuilding()} onPress={() => void rebuildIndex()} />
         </View>
       </Card>
+    </View>
+  );
+}
+
+export function Erasures() {
+  void loadErasures();
+  return (
+    <View class="gap-3">
+      <SectionTitle
+        title="Erasures"
+        description="What has been erased, and whether it is gone from stored history too. Ids and dates only; the erased text is never shown."
+      />
+      <ErrorLine message={erasuresError()} />
+      <If when={erasureList() === null && erasuresError() === null}>
+        <Skeleton />
+      </If>
+      <If when={erasureList()}>
+        {(l) => (
+          <Card>
+            <Text class="text-meta text-text-2">{retentionSentence(l().purge_days)}</Text>
+            <If when={l().erasures.length === 0}>
+              <Text class="text-ui text-text-2">Nothing has been erased.</Text>
+            </If>
+            <If when={l().erasures.length > 0}>
+              <View class="gap-2" role="table" accessibilityLabel="Erasures">
+                <View class="flex-row gap-3" role="row">
+                  <Text class="flex-1 text-meta font-semibold text-text-2" role="columnheader">
+                    Erased
+                  </Text>
+                  <Text class="flex-[2] text-meta font-semibold text-text-2" role="columnheader">
+                    Stored history
+                  </Text>
+                </View>
+                <Each of={l().erasures} key={(r) => r.commit}>
+                  {(r) => (
+                    <View class="flex-row gap-3" role="row">
+                      <Text class="flex-1 text-ui text-text" role="cell">
+                        {whatOf(r())}
+                      </Text>
+                      <Text class="flex-[2] text-ui text-text" role="cell">
+                        {purgeSentence(r().purge)}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
+          </Card>
+        )}
+      </If>
     </View>
   );
 }

@@ -12,7 +12,7 @@ use common::*;
 use ko_files::{PerceptionScope, Placement, Upload};
 use ko_graph::PurgeStatus;
 use ko_kernel::*;
-use ko_store::{MemoryStore, Ref, Store};
+use ko_store::{MemoryStore, Ref};
 use ko_worker::{CANNOT_PURGE_REASON, Job, JobQueue, NewTenant, PurgeState, PurgeTick, Worker};
 
 const NAME_MARK: &str = "ZQX-PATH-FILENAME-1";
@@ -531,7 +531,7 @@ async fn the_deadline_follows_the_setting_and_a_pending_purge_is_overdue_after_i
             .unwrap();
     let at = |d: i64| -> DateTime<Utc> { ts() + Duration::days(d) };
     let info =
-        t.rt.purge_info(&[commit.clone()], at(6))
+        t.rt.purge_info(std::slice::from_ref(&commit), at(6))
             .await
             .unwrap()
             .unwrap();
@@ -540,7 +540,7 @@ async fn the_deadline_follows_the_setting_and_a_pending_purge_is_overdue_after_i
     assert_eq!(info.due_at, at(7));
     assert_eq!(info.reason, None);
     assert_eq!(
-        t.rt.purge_info(&[commit.clone()], at(8))
+        t.rt.purge_info(std::slice::from_ref(&commit), at(8))
             .await
             .unwrap()
             .unwrap()

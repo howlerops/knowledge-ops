@@ -149,3 +149,12 @@ implements it.
   (a later erasure's job covers older pending ones).
 - Idempotent: nothing pending, nothing written. Erasure by `erase_file` has its own commit message
   and is not purged by this job.
+
+## Purge follow-through (spec 0068)
+
+- The `Settle` handler queues `PurgeErased` for any erasure commit (`Graph::is_erasure_commit`).
+  `settle_erasures_since` settles erasures a sync made. `Tick` calls `TenantRuntime::purge_tick(now)`:
+  a pending erasure older than an hour and no unfinished `PurgeErased` queues one; a store answering
+  `Unsupported` is not retried and is logged at warn once per tick (tenant id, no text).
+- `Runtime::with_erasure_purge_days` (1..=365, default 30); `TenantRuntime::erasure_entries` and
+  `purge_info` feed the API (`pending`, `done`, `overdue`; `reason` when the store cannot purge).

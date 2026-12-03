@@ -248,3 +248,9 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   (202 or 200). `transcript` keeps its voice meaning (what was heard); the interview's lines are
   `conversation`. `audio` is only set when the work was done within `wait` (the one synthesis call
   made in the request); otherwise null.
+
+## Erasure follow-through (spec 0068)
+
+- Erase responses (source, person, file) gain `purge` and `purge_days`; `GET /v1/admin/erasures` (admin)
+  lists ids and times newest first. `KO_ERASURE_PURGE_DAYS` (1..=365, default 30; outside is a
+  startup error) is read in `config.rs`. The scripted server needs no seed: the UI test erases first.

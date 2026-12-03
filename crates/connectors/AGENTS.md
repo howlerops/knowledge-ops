@@ -57,3 +57,7 @@ Spec: `docs/specs/0020-connectors-core.md`.
 3. In `src/lib.rs` add `pub mod <name>;` and `pub use <name>::<Type>;`.
 4. Add `tests/<name>.rs` with wiremock covering request shape, mapping, pagination, rate
    limits and token redaction. The sync engine needs no change.
+
+- Deletion at the source (spec 0068): a `deleted` item is erased with `Graph::erase_source_for(..,
+  ErasureOrigin::Connector)` (claims retracted and redacted, key shredded); `SyncReport.erasures` lists
+  them so the worker settles them and queues the purge. A changed item only shreds its stale chunks.

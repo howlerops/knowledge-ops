@@ -787,6 +787,28 @@ test("real_erase_a_file_removes_it_from_the_list_after_two_presses", async () =>
   await visible("File erased");
   assert.equal(requested(/^DELETE \/v1\/files\//).length, 1);
   assert.equal((await api("ben-token", "/v1/files?q=scratch")).json.items.length, 0);
+  // The confirmation says where the purge stands and the backup duty, with the server's number of days.
+  await visible("backups older than that must be allowed to expire");
+  assert.match(await body(), /Stored history is purged within \d+ days?/);
+});
+
+// --- What became of erased text (spec 0068) ------------------------------------------------------
+test("real_the_erasures_view_lists_ids_and_dates_for_an_admin_and_never_the_text", async () => {
+  const list = await api("ada-token", "/v1/admin/erasures");
+  assert.equal(list.status, 200, JSON.stringify(list.json));
+  assert.ok(list.json.erasures.length >= 1, "the earlier erasures are not listed");
+  assert.ok(list.json.purge_days >= 1);
+  assert.equal((await api("ben-token", "/v1/admin/erasures")).status, 403);
+  await signIn("ada-token", "/settings/models");
+  const table = page.getByRole("table", { name: "Erasures" });
+  await table.waitFor({ state: "visible" });
+  const t = (await table.innerText()).replace(/\s+/g, " ");
+  assert.ok(/Removed from stored history on|Waiting to be removed from stored history; due by|Overdue:|This storage cannot remove it from history yet/.test(t), t);
+  assert.equal(await table.getByRole("row").count(), list.json.erasures.length + 1, "a row for each erasure and a header");
+  for (const text of ["building two", "five percent", "scratch-notes"]) {
+    assert.ok(!t.includes(text), `erased text on the Erasures view: ${text}`);
+  }
+  await page.screenshot({ path: path.join(shotDir, "real-erasures.png") });
 });
 
 // --- A conflict closed because a side was withdrawn (spec 0065) ------------------------------------

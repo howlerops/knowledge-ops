@@ -53,6 +53,12 @@ server:
   # KO_MODEL_MAX_CONCURRENCY (1 to 32): most chat calls in flight at once to one model. A 429
   # from the provider halves it for a while. Empty uses the default (8).
   modelMaxConcurrency: ""
+  # KO_MODEL_THINKING ("on" or "off"): the provider's thinking switch, only for an
+  # OpenAI-compatible server other than OpenAI's (Z.ai). Empty sends nothing.
+  modelThinking: ""
+  # KO_ERASURE_PURGE_DAYS (1 to 365): erased text is removed from stored history within this
+  # many days; keep backup retention at or below it. Empty uses the default (30).
+  erasurePurgeDays: ""
 
 # ---------------------------------------------------------------- secrets (references only)
 # Names of EXISTING Kubernetes Secrets and their keys. Values never appear in this chart.
