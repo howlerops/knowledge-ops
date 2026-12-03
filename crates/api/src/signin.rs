@@ -25,9 +25,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
 use ko_auth::{
-    AuthError, Clock, MemorySessions, OidcClient, OidcProvider, Scim,
-    ScimConfig, Secret, SessionId, SessionStore, SignInError, SystemClock, TokenError,
-    random_token, resolve_sign_in,
+    AuthError, Clock, MemorySessions, OidcClient, OidcProvider, Scim, ScimConfig, Secret,
+    SessionId, SessionStore, SignInError, SystemClock, TokenError, random_token, resolve_sign_in,
 };
 use ko_control::SecretStore;
 use ko_worker::Runtime;
@@ -36,10 +35,10 @@ use serde_json::json;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
+use crate::ApiState;
 use crate::auth::{Authenticator, Identity};
 use crate::directory::ApiDirectory;
 use crate::error::ApiError;
-use crate::ApiState;
 
 /// The session cookie.
 pub const SESSION_COOKIE: &str = "ko_session";
@@ -175,13 +174,18 @@ impl SignIn {
         }
         if let Some(issuer) = get("KO_OIDC_ISSUER") {
             let client_id = get("KO_OIDC_CLIENT_ID").ok_or_else(|| {
-                ApiError::bad_request("KO_OIDC_CLIENT_ID is not set: KO_OIDC_ISSUER needs a client id")
+                ApiError::bad_request(
+                    "KO_OIDC_CLIENT_ID is not set: KO_OIDC_ISSUER needs a client id",
+                )
             })?;
             let public = s.public_origin.clone().ok_or_else(|| {
-                ApiError::bad_request("KO_PUBLIC_URL is not set: sign-in needs the server's public URL")
+                ApiError::bad_request(
+                    "KO_PUBLIC_URL is not set: sign-in needs the server's public URL",
+                )
             })?;
             let mut provider = OidcProvider::new(issuer, client_id);
-            provider.name = get("KO_OIDC_NAME").unwrap_or_else(|| "your identity provider".to_owned());
+            provider.name =
+                get("KO_OIDC_NAME").unwrap_or_else(|| "your identity provider".to_owned());
             provider.client_secret = get("KO_OIDC_CLIENT_SECRET").map(Secret::new);
             if let Some(domains) = get("KO_OIDC_ALLOWED_DOMAINS") {
                 provider.allowed_domains = domains
@@ -190,8 +194,11 @@ impl SignIn {
                     .filter(|d| !d.is_empty())
                     .collect();
             }
-            let client = OidcClient::new(provider, format!("{}/auth/callback", public.trim_end_matches('/')))
-                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            let client = OidcClient::new(
+                provider,
+                format!("{}/auth/callback", public.trim_end_matches('/')),
+            )
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
             s = s.with_oidc(client);
         }
         Ok(s)
@@ -226,7 +233,11 @@ impl SignIn {
 
     /// Replaces the in-memory sessions (a persistent store, or one with a test clock).
     pub fn with_sessions(mut self, sessions: Arc<dyn SessionStore>) -> Self {
-        self.scim = Scim::new(self.directory.clone(), sessions.clone(), ScimConfig::default());
+        self.scim = Scim::new(
+            self.directory.clone(),
+            sessions.clone(),
+            ScimConfig::default(),
+        );
         self.sessions = sessions;
         self
     }
@@ -262,7 +273,9 @@ impl SignIn {
 
     fn cookie(&self, name: &str, value: &str, path: &str, max_age: i64) -> HeaderValue {
         let secure = if self.secure_cookies { "; Secure" } else { "" };
-        let text = format!("{name}={value}; HttpOnly{secure}; SameSite=Lax; Path={path}; Max-Age={max_age}");
+        let text = format!(
+            "{name}={value}; HttpOnly{secure}; SameSite=Lax; Path={path}; Max-Age={max_age}"
+        );
         HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
     }
 
@@ -299,7 +312,8 @@ impl SignIn {
         &self,
         parts: &Parts,
     ) -> Result<Option<(Identity, [u8; 32])>, ApiError> {
-        let Some(id) = cookie_value(&parts.headers, SESSION_COOKIE).and_then(SessionId::parse) else {
+        let Some(id) = cookie_value(&parts.headers, SESSION_COOKIE).and_then(SessionId::parse)
+        else {
             return Ok(None);
         };
         let session = self.sessions.get(&id).await.map_err(|e| {
@@ -324,13 +338,7 @@ impl SignIn {
     /// CSRF defence without tokens: the custom header cannot be sent cross-site without a
     /// CORS preflight (which this server never approves), and `Origin` must be our own.
     pub(crate) fn check_csrf(&self, parts: &Parts) -> Result<(), ApiError> {
-        let refuse = || {
-            ApiError::new(
-                StatusCode::FORBIDDEN,
-                "csrf",
-                "cross-site request refused",
-            )
-        };
+        let refuse = || ApiError::new(StatusCode::FORBIDDEN, "csrf", "cross-site request refused");
         let header_ok = parts
             .headers
             .get("x-requested-with")
@@ -483,9 +491,15 @@ pub async fn login(
     let si = state.auth.sign_in().ok_or_else(not_configured)?;
     si.rate_limit(&addr)?;
     let oidc = si.oidc.as_ref().ok_or_else(not_configured)?;
-    let return_to = q.return_to.unwrap_or_else(|| "/".to_owned());
+    // No return_to, or an empty one, means the front page.
+    let return_to = q
+        .return_to
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "/".to_owned());
     if !safe_return_to(&return_to) {
-        return Err(ApiError::bad_request("return_to must be a path on this site"));
+        return Err(ApiError::bad_request(
+            "return_to must be a path on this site",
+        ));
     }
     let request = oidc.client.begin().await.map_err(|e| {
         tracing::error!(error = %e, "could not start sign-in");
@@ -575,7 +589,11 @@ pub async fn callback(
         // The provider refused or the person cancelled; its text is not shown.
         return Ok(refused(si, "provider_denied"));
     }
-    let Some(code) = q.code.as_deref().filter(|c| !c.is_empty() && c.len() <= 2048) else {
+    let Some(code) = q
+        .code
+        .as_deref()
+        .filter(|c| !c.is_empty() && c.len() <= 2048)
+    else {
         return Ok(refused(si, "provider_error"));
     };
     let claims = match oidc

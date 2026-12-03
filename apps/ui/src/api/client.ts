@@ -1,8 +1,11 @@
 // The only module that calls fetch. Screens import `api` from here.
 //
-// Auth: a bearer token held in memory only (nsh's web Storage is plaintext localStorage).
-// Spec 0030 replaces this with cookie sessions; that change is confined to `headers()`
-// and `signOut()` below.
+// Auth (spec 0040): after signing in with OpenID Connect the browser holds an HttpOnly
+// session cookie that this code never sees; requests are same-origin and carry it by
+// themselves. Every request also sends `X-Requested-With: ko`, which the server requires of
+// a cookie request that changes state (CSRF defence). The dev token, offered only when the
+// server says so, is a bearer token held in memory (nsh's web Storage is plaintext
+// localStorage) and replaces the cookie for the page's lifetime.
 
 import { SseParser } from "./sse";
 import type {
@@ -25,6 +28,7 @@ import type {
   ModelSettingsView,
   ModelTestInput,
   ModelTestResult,
+  AuthConfig,
   Ontology,
   PersonHit,
   Proposal,
@@ -66,8 +70,15 @@ export function hasToken(): boolean {
   return token !== null;
 }
 
+/** Called when a request made with the cookie session is refused with 401 (the session ended). */
+let onSessionEnded: (() => void) | null = null;
+
+export function setSessionEndedHandler(fn: (() => void) | null): void {
+  onSessionEnded = fn;
+}
+
 function headers(json: boolean): Record<string, string> {
-  const h: Record<string, string> = {};
+  const h: Record<string, string> = { "X-Requested-With": "ko" };
   if (token !== null) h["Authorization"] = `Bearer ${token}`;
   if (json) h["Content-Type"] = "application/json";
   return h;
@@ -101,7 +112,11 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     if (isAbort(e)) throw new ApiError(0, "aborted", "stopped");
     throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
   }
-  if (!res.ok) throw await failure(res);
+  if (!res.ok) {
+    // The cookie session ended (idle, expired or revoked): back to sign-in, said plainly.
+    if (res.status === 401 && token === null && path !== "/v1/me") onSessionEnded?.();
+    throw await failure(res);
+  }
   return res;
 }
 
@@ -156,6 +171,12 @@ async function stream(path: string, body: unknown, onEvent: (e: AskEvent) => voi
 }
 
 export const api = {
+  /** What the sign-in page offers (spec 0040). Needs no sign-in. */
+  authConfig: () => json<AuthConfig>("GET", "/auth/config"),
+  /** Ends the cookie session on the server and clears the cookie. */
+  logout: async (): Promise<void> => {
+    await send("POST", "/auth/logout", {});
+  },
   me: () => json<Me>("GET", "/v1/me"),
 
   /**

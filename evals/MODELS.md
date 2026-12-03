@@ -8,7 +8,7 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
-| openai | `gpt-5.4-mini-2026-03-17` | 3 | 3 of 3 | 99 of 99 (100.0%) | 99 of 99 (100.0%) | not run | 103 s | 3 | 0 | 2026-12-02 |
+| openai | `gpt-5.4-mini-2026-03-17` | 4 | 3 of 4 | 180 of 206 (87.4%) | 99 of 99 (100.0%) | 81 of 107 (75.7%) | 166 s | 6 | 3 | 2026-12-03 |
 | openai | `gpt-6.2-astra` | 3 | 2 of 3 | 98 of 99 (99.0%) | 98 of 99 (99.0%) | not run | 516 s | 2 | 0 | 2026-12-02 |
 | zai | `glm-5.4` | 3 | 1 of 3 | 97 of 99 (98.0%) | 97 of 99 (98.0%) | not run | 250 s | 1 | 0 | 2026-12-02 |
 
@@ -18,7 +18,34 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 ### openai `gpt-5.4-mini-2026-03-17`
 
-No check failed in any run.
+| Scenario | Check | Failed in |
+|---|---|---|
+| ambiguous_follow_ups | f2 'what about before that?' is rewritten to name Vantage | 1 of 4 runs |
+| ambiguous_follow_ups | f4 'which of the two' names both companies | 1 of 4 runs |
+| ambiguous_follow_ups | f4 cites claims about both companies and no other | 1 of 4 runs |
+| ambiguous_follow_ups | f4 says Vantage renews first (May) | 1 of 4 runs |
+| ambiguous_follow_ups | f6 switching back names both companies | 1 of 4 runs |
+| conflicting_sources_three_way | i1 attributes each value to the person or document that gave it | 1 of 4 runs |
+| conflicting_sources_three_way | i2 no longer cites net 45 | 1 of 4 runs |
+| conflicting_sources_three_way | one open conflict covers all three values | 1 of 4 runs |
+| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 4 runs |
+| long_interview | the opinion about Pinecrest is a perception | 1 of 4 runs |
+| many_entities_precision | claim: Bluebird Bank 4 percent rebate | 1 of 4 runs |
+| many_entities_precision | claim: Maple Leaf Farms renews in May | 1 of 4 runs |
+| many_entities_precision | claim: Tailwind Foods net 45 | 1 of 4 runs |
+| many_entities_precision | fifteen customers, none duplicated, none merged | 1 of 4 runs |
+| many_entities_precision | m1 cites only Tailwind Foods claims | 1 of 4 runs |
+| many_entities_precision | m2 answered | 1 of 4 runs |
+| many_entities_precision | m2 cites only Bluebird Bank claims | 1 of 4 runs |
+| many_entities_precision | m3 answered | 1 of 4 runs |
+| many_entities_precision | m3 cites only Maple Leaf Farms claims | 1 of 4 runs |
+| many_entities_precision | m3 says May | 1 of 4 runs |
+| many_entities_precision | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 1 of 4 runs |
+| many_entities_precision | m4 comparative answered | 1 of 4 runs |
+| many_entities_precision | m4 says Redwood Timber has the longer terms | 1 of 4 runs |
+| many_entities_precision | m5 cites both Granite Peak customers, and no other | 1 of 4 runs |
+| many_entities_precision | m5 comparative answered | 1 of 4 runs |
+| preference_adherence | pb 'give amounts in euros' is noted, remembered, nothing queued | 1 of 4 runs |
 
 ### openai `gpt-6.2-astra`
 
@@ -38,7 +65,11 @@ No check failed in any run.
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-5.4-mini-2026-03-17` | f2 'what about before that?' is rewritten to name Vantage | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | f4 'which of the two' names both companies | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | f4 cites claims about both companies and no other | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | f4 says Vantage renews first (May) | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | f6 switching back names both companies | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
 | zai `glm-5.4` | not run | |
 
@@ -46,7 +77,9 @@ No check failed in any run.
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-5.4-mini-2026-03-17` | i1 attributes each value to the person or document that gave it | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | i2 no longer cites net 45 | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | one open conflict covers all three values | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
 | zai `glm-5.4` | not run | |
 
@@ -54,7 +87,8 @@ No check failed in any run.
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-5.4-mini-2026-03-17` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | the opinion about Pinecrest is a perception | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
 | zai `glm-5.4` | not run | |
 
@@ -62,7 +96,21 @@ No check failed in any run.
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-5.4-mini-2026-03-17` | claim: Bluebird Bank 4 percent rebate | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | claim: Maple Leaf Farms renews in May | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | claim: Tailwind Foods net 45 | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | fifteen customers, none duplicated, none merged | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m1 cites only Tailwind Foods claims | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m2 answered | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m2 cites only Bluebird Bank claims | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m3 answered | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m3 cites only Maple Leaf Farms claims | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m3 says May | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m4 comparative answered | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m4 says Redwood Timber has the longer terms | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m5 cites both Granite Peak customers, and no other | 1 of 1 runs |
+| openai `gpt-5.4-mini-2026-03-17` | m5 comparative answered | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
 | zai `glm-5.4` | not run | |
 
@@ -70,7 +118,7 @@ No check failed in any run.
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 1 runs | |
 | openai `gpt-6.2-astra` | not run | |
 | zai `glm-5.4` | not run | |
 
@@ -78,7 +126,7 @@ No check failed in any run.
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-5.4-mini-2026-03-17` | pb 'give amounts in euros' is noted, remembered, nothing queued | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
 | zai `glm-5.4` | not run | |
 
@@ -86,7 +134,7 @@ No check failed in any run.
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-5.4-mini-2026-03-17` | no check failed in 1 runs | |
 | openai `gpt-6.2-astra` | not run | |
 | zai `glm-5.4` | not run | |
 

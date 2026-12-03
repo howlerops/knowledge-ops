@@ -10,9 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ko_auth::{
-    DirGroup, DirUser, Directory, DirectoryError, NewUser, UserUpdate, normalize_email,
-};
+use ko_auth::{DirGroup, DirUser, Directory, DirectoryError, NewUser, UserUpdate, normalize_email};
 use ko_control::SecretStore;
 use ko_graph::{GraphError, ROLE_MEMBER};
 use ko_kernel::{
@@ -77,8 +75,16 @@ impl Extra {
                 .collect()
         };
         Self {
-            active: node.props.get("active").and_then(Value::as_bool).unwrap_or(true),
-            deleted: node.props.get("deleted").and_then(Value::as_bool).unwrap_or(false),
+            active: node
+                .props
+                .get("active")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            deleted: node
+                .props
+                .get("deleted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             external_id: node
                 .props
                 .get("external_id")
@@ -95,7 +101,9 @@ fn user_node_id(person: PersonId) -> NodeId {
 }
 
 fn internal_label() -> Result<LabelSet, DirectoryError> {
-    Ok(LabelSet::from_labels([Label::new("internal").map_err(backend)?]))
+    Ok(LabelSet::from_labels([
+        Label::new("internal").map_err(backend)?
+    ]))
 }
 
 fn extra_node(person: PersonId, e: &Extra) -> Result<Node, DirectoryError> {
@@ -157,7 +165,11 @@ struct Snapshot {
 
 impl Snapshot {
     fn user(&self, p: &Record<Person>) -> DirUser {
-        let extra = self.extras.get(&p.value.id).cloned().unwrap_or_else(Extra::fresh);
+        let extra = self
+            .extras
+            .get(&p.value.id)
+            .cloned()
+            .unwrap_or_else(Extra::fresh);
         DirUser {
             id: p.value.id,
             user_name: normalize_email(p.value.email.as_deref().unwrap_or_default()),
@@ -216,7 +228,11 @@ impl ApiDirectory {
             .map_err(backend)?
         {
             let node = node.into_inner();
-            if let Some(person) = node.props.get("person").and_then(|v| v.as_str()?.parse().ok()) {
+            if let Some(person) = node
+                .props
+                .get("person")
+                .and_then(|v| v.as_str()?.parse().ok())
+            {
                 extras.insert(person, Extra::from_node(&node));
             }
         }
@@ -252,8 +268,14 @@ impl ApiDirectory {
         self.retry(|| async {
             let mut tx = rt.graph.tx(&sys, &ko_kernel::BranchName::main()).await?;
             tx.put_node(node.clone())?;
-            tx.commit(Cause::System { job: "scim".to_owned() }, message, Vec::new())
-                .await?;
+            tx.commit(
+                Cause::System {
+                    job: "scim".to_owned(),
+                },
+                message,
+                Vec::new(),
+            )
+            .await?;
             Ok(())
         })
         .await
@@ -333,7 +355,9 @@ impl Directory for ApiDirectory {
                     let mut tx = rt.graph.tx(&sys, &ko_kernel::BranchName::main()).await?;
                     tx.put(record.clone())?;
                     tx.commit(
-                        Cause::System { job: "scim".to_owned() },
+                        Cause::System {
+                            job: "scim".to_owned(),
+                        },
                         "scim: restore person",
                         Vec::new(),
                     )
@@ -412,7 +436,9 @@ impl Directory for ApiDirectory {
                 let mut tx = rt.graph.tx(&sys, &ko_kernel::BranchName::main()).await?;
                 tx.put(record.clone())?;
                 tx.commit(
-                    Cause::System { job: "scim".to_owned() },
+                    Cause::System {
+                        job: "scim".to_owned(),
+                    },
                     "scim: update user",
                     Vec::new(),
                 )
@@ -454,7 +480,11 @@ impl Directory for ApiDirectory {
             .into_iter()
             .filter_map(|n| group_of(&n))
             .collect();
-        groups.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+        groups.sort_by(|a, b| {
+            a.display_name
+                .to_lowercase()
+                .cmp(&b.display_name.to_lowercase())
+        });
         Ok(groups)
     }
 
@@ -488,8 +518,14 @@ impl Directory for ApiDirectory {
         self.retry(|| async {
             let mut tx = rt.graph.tx(&sys, &ko_kernel::BranchName::main()).await?;
             tx.put_node(node.clone())?;
-            tx.commit(Cause::System { job: "scim".to_owned() }, "scim: put group", Vec::new())
-                .await?;
+            tx.commit(
+                Cause::System {
+                    job: "scim".to_owned(),
+                },
+                "scim: put group",
+                Vec::new(),
+            )
+            .await?;
             Ok(())
         })
         .await
@@ -504,7 +540,9 @@ impl Directory for ApiDirectory {
             let mut tx = rt.graph.tx(&sys, &ko_kernel::BranchName::main()).await?;
             tx.delete_node(NodeId::from_uuid(uuid));
             tx.commit(
-                Cause::System { job: "scim".to_owned() },
+                Cause::System {
+                    job: "scim".to_owned(),
+                },
                 "scim: delete group",
                 Vec::new(),
             )
@@ -529,7 +567,8 @@ impl Directory for ApiDirectory {
             let view = rt.graph.view(&sys, &Ref::main()).await?;
             let snap_extra = {
                 let node = view.node(user_node_id(person)).await?;
-                node.map(|n| Extra::from_node(&n)).unwrap_or_else(Extra::fresh)
+                node.map(|n| Extra::from_node(&n))
+                    .unwrap_or_else(Extra::fresh)
             };
             let all_roles = view.records::<Role>().await?;
             let all_teams = view.records::<Team>().await?;
@@ -541,7 +580,10 @@ impl Directory for ApiDirectory {
                     .any(|(_, n)| n.props.get("name").and_then(Value::as_str) == Some(name))
             };
 
-            let mut tx = rt.graph.tx_at(&sys, &ko_kernel::BranchName::main(), view.commit()).await?;
+            let mut tx = rt
+                .graph
+                .tx_at(&sys, &ko_kernel::BranchName::main(), view.commit())
+                .await?;
             let mut granted = snap_extra.clone();
             let mut dirty = false;
 
@@ -584,7 +626,10 @@ impl Directory for ApiDirectory {
                     Some(t) => t.value.id,
                     None => {
                         let id = TeamId::new();
-                        tx.put(Record::new(Team { id, name: name.clone() }))?;
+                        tx.put(Record::new(Team {
+                            id,
+                            name: name.clone(),
+                        }))?;
                         id
                     }
                 };
@@ -602,11 +647,14 @@ impl Directory for ApiDirectory {
                 }
             }
             if dirty {
-                tx.put_node(extra_node(person, &granted).map_err(|e| {
-                    GraphError::Store(StoreError::Backend(e.to_string()))
-                })?)?;
+                tx.put_node(
+                    extra_node(person, &granted)
+                        .map_err(|e| GraphError::Store(StoreError::Backend(e.to_string())))?,
+                )?;
                 tx.commit(
-                    Cause::System { job: "scim".to_owned() },
+                    Cause::System {
+                        job: "scim".to_owned(),
+                    },
                     "scim: group memberships",
                     Vec::new(),
                 )

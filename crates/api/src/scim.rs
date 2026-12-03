@@ -136,7 +136,10 @@ fn scim_of(state: &ApiState) -> Result<&SignIn, ScimError> {
 
 type Query1 = Query<BTreeMap<String, String>>;
 
-fn paging(q: &BTreeMap<String, String>) -> Result<(Option<String>, Option<usize>, Option<usize>), ScimError> {
+/// `filter`, `startIndex` and `count` of a list request.
+type Paging = (Option<String>, Option<usize>, Option<usize>);
+
+fn paging(q: &BTreeMap<String, String>) -> Result<Paging, ScimError> {
     let number = |name: &str| -> Result<Option<usize>, ScimError> {
         q.get(name)
             .map(|v| {
@@ -146,13 +149,21 @@ fn paging(q: &BTreeMap<String, String>) -> Result<(Option<String>, Option<usize>
             })
             .transpose()
     };
-    Ok((q.get("filter").cloned(), number("startIndex")?, number("count")?))
+    Ok((
+        q.get("filter").cloned(),
+        number("startIndex")?,
+        number("count")?,
+    ))
 }
 
 pub async fn service_provider_config(State(state): State<ApiState>, _c: ScimCaller) -> Response {
     match scim_of(&state) {
         Ok(si) => {
-            let mut r = (StatusCode::OK, si.scim.service_provider_config().to_string()).into_response();
+            let mut r = (
+                StatusCode::OK,
+                si.scim.service_provider_config().to_string(),
+            )
+                .into_response();
             scim_headers(&mut r);
             r
         }
@@ -169,12 +180,21 @@ macro_rules! with_scim {
     };
 }
 
-pub async fn list_users(State(state): State<ApiState>, c: ScimCaller, Query(q): Query1) -> Response {
+pub async fn list_users(
+    State(state): State<ApiState>,
+    c: ScimCaller,
+    Query(q): Query1,
+) -> Response {
     let (filter, start, count) = match paging(&q) {
         Ok(p) => p,
         Err(e) => return error_response(&e),
     };
-    with_scim!(state, si, si.scim.list_users(c.tenant, filter.as_deref(), start, count))
+    with_scim!(
+        state,
+        si,
+        si.scim
+            .list_users(c.tenant, filter.as_deref(), start, count)
+    )
 }
 
 pub async fn create_user(State(state): State<ApiState>, c: ScimCaller, body: Bytes) -> Response {
@@ -184,7 +204,11 @@ pub async fn create_user(State(state): State<ApiState>, c: ScimCaller, body: Byt
     }
 }
 
-pub async fn get_user(State(state): State<ApiState>, c: ScimCaller, Path(id): Path<String>) -> Response {
+pub async fn get_user(
+    State(state): State<ApiState>,
+    c: ScimCaller,
+    Path(id): Path<String>,
+) -> Response {
     with_scim!(state, si, si.scim.get_user(c.tenant, &id))
 }
 
@@ -212,16 +236,29 @@ pub async fn patch_user(
     }
 }
 
-pub async fn delete_user(State(state): State<ApiState>, c: ScimCaller, Path(id): Path<String>) -> Response {
+pub async fn delete_user(
+    State(state): State<ApiState>,
+    c: ScimCaller,
+    Path(id): Path<String>,
+) -> Response {
     with_scim!(state, si, si.scim.delete_user(c.tenant, &id))
 }
 
-pub async fn list_groups(State(state): State<ApiState>, c: ScimCaller, Query(q): Query1) -> Response {
+pub async fn list_groups(
+    State(state): State<ApiState>,
+    c: ScimCaller,
+    Query(q): Query1,
+) -> Response {
     let (filter, start, count) = match paging(&q) {
         Ok(p) => p,
         Err(e) => return error_response(&e),
     };
-    with_scim!(state, si, si.scim.list_groups(c.tenant, filter.as_deref(), start, count))
+    with_scim!(
+        state,
+        si,
+        si.scim
+            .list_groups(c.tenant, filter.as_deref(), start, count)
+    )
 }
 
 pub async fn create_group(State(state): State<ApiState>, c: ScimCaller, body: Bytes) -> Response {
@@ -231,7 +268,11 @@ pub async fn create_group(State(state): State<ApiState>, c: ScimCaller, body: By
     }
 }
 
-pub async fn get_group(State(state): State<ApiState>, c: ScimCaller, Path(id): Path<String>) -> Response {
+pub async fn get_group(
+    State(state): State<ApiState>,
+    c: ScimCaller,
+    Path(id): Path<String>,
+) -> Response {
     with_scim!(state, si, si.scim.get_group(c.tenant, &id))
 }
 
@@ -259,7 +300,11 @@ pub async fn patch_group(
     }
 }
 
-pub async fn delete_group(State(state): State<ApiState>, c: ScimCaller, Path(id): Path<String>) -> Response {
+pub async fn delete_group(
+    State(state): State<ApiState>,
+    c: ScimCaller,
+    Path(id): Path<String>,
+) -> Response {
     with_scim!(state, si, si.scim.delete_group(c.tenant, &id))
 }
 
@@ -369,7 +414,12 @@ async fn record_change(auth: &Authed, action: &str) -> ApiResult<()> {
             scopes: BTreeSet::new(),
         })?;
         match tx
-            .commit_at(Cause::Human, &format!("scim settings: {action}"), Vec::new(), Utc::now())
+            .commit_at(
+                Cause::Human,
+                &format!("scim settings: {action}"),
+                Vec::new(),
+                Utc::now(),
+            )
             .await
         {
             Err(ko_graph::GraphError::Store(ko_store::StoreError::HeadMoved { .. })) => continue,

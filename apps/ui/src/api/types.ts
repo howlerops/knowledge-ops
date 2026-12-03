@@ -10,6 +10,14 @@ export interface Me {
   can: string[];
 }
 
+/** `GET /auth/config`: what the sign-in card offers. */
+export interface AuthConfig {
+  oidc: boolean;
+  /** The button label's provider ("Google"); null without OpenID Connect. */
+  provider_name: string | null;
+  dev_tokens: boolean;
+}
+
 export interface ErrorBody {
   error: string;
   code: string;

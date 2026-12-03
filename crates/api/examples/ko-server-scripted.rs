@@ -17,6 +17,14 @@
 //! example to test and save a provider; once saved, answers come from it (same script).
 //! A second, regulated tenant has its admin token `regco-admin-token`.
 //!
+//! Sign-in (spec 0040): an in-process fake OpenID Connect provider (the one of `ko-auth`'s
+//! `testkit`) listens on loopback, printed as `fake oidc: http://127.0.0.1:PORT`. "Continue
+//! with Fake ID" signs in as `ada@acme.example` (the admin of the seeded tenant) unless the
+//! browser test first chooses someone else with
+//! `GET <fake oidc>/fake/identity?email=..&name=..&verified=true|false`. Unknown people of
+//! `acme.example` are created as members (no SCIM token), other domains are refused. Cookies
+//! are sent without `Secure` (plain http on loopback) and the log says so.
+//!
 //! On startup it prints `listening on http://127.0.0.1:PORT` to stdout once the tenant is
 //! seeded. Tokens (fixed): `ada-token` (admin), `ann-token` (lead, cleared for confidential
 //! knowledge), `ben-token` and `cara-token` (members).
@@ -32,7 +40,9 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{FakeProvider, Fixture, World, claim, extraction};
-use ko_api::{ApiState, Identity, router_with_ui, ui_dir_from_env};
+use ko_api::{ApiState, Identity, SignIn, router_with_ui, ui_dir_from_env};
+use ko_auth::OidcClient;
+use ko_auth::testkit::FakeOidc;
 use ko_control::HostPolicy;
 use ko_kernel::PersonId;
 use ko_models::{ChatRequest, Purpose};
@@ -137,6 +147,43 @@ async fn promote(w: &World, f: &Fixture, person: PersonId, role: &str) {
     tx.commit_at(Cause::Human, "promote", Vec::new(), common::ts())
         .await
         .unwrap();
+}
+
+/// Gives a person an email address (tenant configuration), so that signing in can find them.
+async fn set_email(w: &World, f: &Fixture, person: PersonId, email: &str) {
+    use ko_kernel::{BranchName, Cause, Person};
+    use ko_store::Ref;
+    let rt = w.rt.tenant(f.tenant).await.unwrap();
+    let sys = rt.system_ctx();
+    let view = rt.graph.view(&sys, &Ref::main()).await.unwrap();
+    let mut record = view
+        .record::<Person>(person.into())
+        .await
+        .unwrap()
+        .unwrap()
+        .into_inner();
+    record.value.email = Some(email.to_owned());
+    let mut tx = rt.graph.tx(&sys, &BranchName::main()).await.unwrap();
+    tx.put(record).unwrap();
+    tx.commit_at(Cause::Human, "set email", Vec::new(), common::ts())
+        .await
+        .unwrap();
+}
+
+async fn acme_admin_of(w: &World, tenant: ko_kernel::TenantId) -> PersonId {
+    use ko_kernel::Person;
+    use ko_store::Ref;
+    let rt = w.rt.tenant(tenant).await.unwrap();
+    let sys = rt.system_ctx();
+    let view = rt.graph.view(&sys, &Ref::main()).await.unwrap();
+    view.records::<Person>()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.value.display_name == "Ada Admin")
+        .unwrap()
+        .value
+        .id
 }
 
 async fn thread(w: &World, token: &str, title: &str) -> String {
@@ -288,6 +335,20 @@ async fn run() -> Result<(), String> {
     let provider = FakeProvider::start().await;
     provider.set_hook(script);
     seed(&w).await;
+    let acme = w.rt.registry().by_slug("acme").await.unwrap().unwrap();
+    let acme_admin = acme_admin_of(&w, acme.id).await;
+    set_email(
+        &w,
+        &Fixture {
+            tenant: acme.id,
+            slug: "acme".to_owned(),
+            admin: acme_admin,
+            admin_token: "ada-token".to_owned(),
+        },
+        acme_admin,
+        "ada@acme.example",
+    )
+    .await;
     let regco = w.regulated_tenant("regco").await;
     w.tokens.insert(
         "regco-admin-token",
@@ -296,29 +357,45 @@ async fn run() -> Result<(), String> {
             person: regco.admin,
         },
     );
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("cannot bind {bind}: {e}"))?;
+    let bound = listener.local_addr().map_err(|e| e.to_string())?;
+    let oidc = FakeOidc::start(Arc::new(ko_auth::SystemClock)).await;
+    oidc.set_identity("ada@acme.example", "Ada Admin", true);
+    let public = format!("http://{bound}");
+    let client = OidcClient::new(oidc.provider(), format!("{public}/auth/callback"))
+        .map_err(|e| e.to_string())?;
+    let sign_in = SignIn::new(w.rt.clone(), Arc::new(ko_control::MemorySecrets::new()))
+        .map_err(|e| e.message)?
+        .with_oidc(client)
+        .with_public_url(&public)
+        .map_err(|e| e.message)?
+        .with_dev_tokens(true)
+        .insecure_cookies();
     let app = router_with_ui(
         ApiState {
             runtime: w.rt.clone(),
-            auth: Arc::new(w.tokens.clone()),
+            auth: sign_in.wrap(Some(Arc::new(w.tokens.clone()))),
             worker_inline: true,
         },
         &ui_dir,
     )
     .map_err(|e| e.to_string())?;
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("cannot bind {bind}: {e}"))?;
-    let bound = listener.local_addr().map_err(|e| e.to_string())?;
     println!(
         "tokens: ada-token (admin), ann-token (lead), ben-token (member), cara-token (member)"
     );
     println!("regulated tenant: regco-admin-token (admin)");
     println!("fake provider: {}", provider.base_url);
+    println!("fake oidc: {}", oidc.issuer());
     println!("listening on http://{bound}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
-        .map_err(|e| e.to_string())
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
