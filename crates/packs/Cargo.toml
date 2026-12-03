@@ -21,6 +21,8 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true, features = ["v5"] }
 tracing = { workspace = true }
+futures = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true }
+async-trait = "0.1"

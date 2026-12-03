@@ -62,7 +62,11 @@ person's words is a different voice). The listed claims are context only and nev
 you extract: record every statement of the sources, also one that repeats or contradicts a \
 listed claim. The one exception is a speaker's own correction, which holds between two sources \
 of this very request as well as against a listed claim: when a later source corrects an earlier \
-one, record only the corrected fact and leave the corrected value out. \
+one, record only the corrected fact and leave the corrected value out. If your claims list does \
+contain both the earlier claim and its correction, give the correcting claim `corrects`: the \
+`statement` of the earlier claim of this reply that it corrects, copied word for word \
+(`supersedes` is only for a listed [C] claim, never for a claim of your own reply). The \
+earlier claim must be about the same entity and from the same speaker. \
 Completeness: every checkable statement of a source is a claim, one claim per fact, including \
 a fact the ontology has no prop for (a fee, a discount, a depot): give it its own descriptive \
 predicate (annual_platform_fee) and the value as `object_value`; never leave a stated fact out \
@@ -184,6 +188,12 @@ struct RawClaim {
     /// The number of a listed existing claim this one corrects.
     #[serde(default)]
     supersedes: Option<i64>,
+    /// The `statement` of an earlier claim of this reply that this one corrects (the same
+    /// speaker correcting themselves inside one request), copied word for word. A position
+    /// was tried first: small models count their own claims list wrongly or put the number
+    /// in `supersedes`.
+    #[serde(default)]
+    corrects: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,7 +232,8 @@ fn reply_schema() -> Value {
                         "statement": { "type": "string" },
                         "kind": { "type": "string", "enum": ["fact", "perception"] },
                         "source": { "type": "integer" },
-                        "supersedes": { "type": ["integer", "null"] }
+                        "supersedes": { "type": ["integer", "null"] },
+                        "corrects": { "type": ["string", "null"] }
                     },
                     "required": ["subject", "predicate", "object_ref", "object_value",
                                  "statement", "kind", "source"]
@@ -738,7 +749,24 @@ impl Extractor {
                 Some((c.subject.clone(), value_key(v), c.source))
             })
             .collect();
-        for mut claim in reply.claims {
+        let corrections =
+            in_reply_corrections(&reply.claims, loaded, &window_sources, &refs, &name_refs);
+        // Claim ids made in this loop, by position in the reply.
+        let mut made: BTreeMap<usize, ClaimId> = BTreeMap::new();
+        // A corrected claim is handled after every other claim, latest first, so that it is
+        // written superseded only once its correction has really been stored. A correction
+        // that was skipped leaves the earlier claim active: nothing is lost.
+        let (corrected, mut ordered): (Vec<_>, Vec<_>) = reply
+            .claims
+            .into_iter()
+            .enumerate()
+            .partition(|(position, _)| corrections.contains_key(position));
+        ordered.extend(corrected.into_iter().rev());
+        for (position, mut claim) in ordered {
+            let correction: Option<ClaimId> = corrections
+                .get(&position)
+                .and_then(|new| made.get(new))
+                .copied();
             claim.statement = fill_refs(&claim.statement, &derived_values, &ref_names);
             if is_absence_statement(&claim.statement) {
                 out.skipped.push(format!(
@@ -954,7 +982,13 @@ impl Extractor {
                     object: object.clone(),
                     statement: claim.statement.trim().to_owned(),
                     kind: claim.kind,
-                    status: ClaimStatus::Active,
+                    // A claim the same speaker corrects later in this reply is written
+                    // already superseded (see `in_reply_corrections`).
+                    status: if correction.is_some() {
+                        ClaimStatus::Superseded
+                    } else {
+                        ClaimStatus::Active
+                    },
                     belief: LogOdds::ZERO,
                     confidential,
                     asserted_at: now,
@@ -964,13 +998,20 @@ impl Extractor {
                 &scopes,
             )?;
             linked.insert((id, source.id()));
-            known.push(KnownClaim {
-                id,
-                subject,
-                predicate,
-                object,
-            });
+            made.insert(position, id);
+            if correction.is_none() {
+                known.push(KnownClaim {
+                    id,
+                    subject,
+                    predicate,
+                    object,
+                });
+            }
             out.claims.push(id);
+            if let Some(new) = correction {
+                tx.link(SUPERSEDES, new.into(), id.into());
+                out.superseded.push(id);
+            }
 
             // A correction: the listed claim it replaces is superseded in this same commit,
             // as conflict resolution does (status, and a `supersedes` edge from the new one).
@@ -1270,6 +1311,77 @@ fn attribution(statement: &str) -> Option<String> {
         .trim_end_matches(|c: char| !c.is_alphanumeric())
         .trim();
     (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// Corrections the model declared between two claims of one reply: `corrects` quotes the
+/// statement of an earlier claim. Returns (earlier position, correcting position), 0-based,
+/// for those that hold: exactly one earlier claim of the reply has that statement (compared
+/// without case, spacing and punctuation), both are about one entity and come from sources
+/// of one author, and both carry the same attribution ("according to X"), or neither does.
+/// Anything else is not a correction and both claims stay as they are, as with `supersedes`
+/// (`same_voice`).
+fn in_reply_corrections(
+    claims: &[RawClaim],
+    loaded: &[LoadedSource],
+    window_sources: &BTreeSet<usize>,
+    refs: &BTreeMap<String, NodeId>,
+    name_refs: &BTreeMap<String, String>,
+) -> BTreeMap<usize, usize> {
+    let source_of = |c: &RawClaim| {
+        usize::try_from(c.source)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .filter(|i| window_sources.contains(i))
+            .and_then(|i| loaded.get(i))
+    };
+    let entity_of = |name: &str| -> Result<NodeId, String> {
+        if let Some(id) = refs.get(name) {
+            return Ok(*id);
+        }
+        match name_refs.get(&norm(name)).and_then(|r| refs.get(r)) {
+            Some(id) => Ok(*id),
+            None => Err(norm(name)),
+        }
+    };
+    let words = |text: &str| -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let mut out: BTreeMap<usize, usize> = BTreeMap::new();
+    for (new_pos, new) in claims.iter().enumerate() {
+        let Some(quoted) = new.corrects.as_deref().map(words).filter(|q| !q.is_empty()) else {
+            continue;
+        };
+        let mut matching = claims[..new_pos]
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| words(&c.statement) == quoted);
+        let (Some((old_pos, old)), None) = (matching.next(), matching.next()) else {
+            continue;
+        };
+        let (Some(old_source), Some(new_source)) = (source_of(old), source_of(new)) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (
+            old_source.record.value.author,
+            new_source.record.value.author,
+        ) else {
+            continue;
+        };
+        if a != b || entity_of(&old.subject) != entity_of(&new.subject) {
+            continue;
+        }
+        if attribution(&old.statement) != attribution(&new.statement) {
+            continue;
+        }
+        if is_absence_statement(&new.statement) || is_absence_statement(&old.statement) {
+            continue;
+        }
+        out.entry(old_pos).or_insert(new_pos);
+    }
+    out
 }
 
 /// A correction may only replace a claim that the same person (or document author) stated:
@@ -1774,12 +1886,15 @@ impl Pipeline {
                 all.push(commit);
             }
         }
-        let mut refreshed: BTreeSet<PackId> = BTreeSet::new();
-        for c in &all {
-            for pack in self.packs.refresh(ctx, c, now).await? {
-                refreshed.insert(pack.id);
-            }
-        }
+        // One refresh for all the commits: a pack several of them made stale is summarised
+        // once, and the summaries run concurrently.
+        let refreshed: BTreeSet<PackId> = self
+            .packs
+            .refresh_many(ctx, &all, now)
+            .await?
+            .into_iter()
+            .map(|pack| pack.id)
+            .collect();
         Ok((beliefs_updated, refreshed.len()))
     }
 }

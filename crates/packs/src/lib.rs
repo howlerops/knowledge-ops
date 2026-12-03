@@ -13,7 +13,7 @@ use ko_kernel::{KernelError, ScopeId};
 use ko_models::ModelError;
 use ko_store::StoreError;
 
-pub use build::{PackBuilder, best_pack};
+pub use build::{MAX_CONCURRENT_SUMMARIES, PackBuilder, best_pack};
 pub use key::{PackConfig, PackKey};
 
 #[derive(Debug, thiserror::Error)]

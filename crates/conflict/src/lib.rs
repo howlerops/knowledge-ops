@@ -22,7 +22,7 @@ use ko_policy::Authorized;
 use ko_store::Commit;
 use serde::{Deserialize, Serialize};
 
-pub use detect::STRUCTURAL_HINT;
+pub use detect::{MAX_CONCURRENT_CHECKS, STRUCTURAL_HINT};
 pub use error::ConflictError;
 pub use withdraw::{CLOSED_REASON_PROP, Withdrawn};
 

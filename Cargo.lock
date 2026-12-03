@@ -1881,6 +1881,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures",
  "ko-graph",
  "ko-index",
  "ko-kernel",
@@ -2075,7 +2076,9 @@ dependencies = [
 name = "ko-packs"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "chrono",
+ "futures",
  "ko-graph",
  "ko-kernel",
  "ko-models",

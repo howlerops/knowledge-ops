@@ -64,3 +64,8 @@ implements it.
 - Statements that only say something is absent from the source are not stored
   (`is_absence_statement`).
 - Tests: `tests/ingest_second_side.rs`.
+- Spec 0057: a claim may carry `corrects`, the exact statement of an earlier claim of the same
+  reply. It is honoured only for the same author, entity and attribution
+  (`in_reply_corrections`); nothing is guessed from wording. A corrected claim is handled
+  after the others and written superseded only when its correction was actually stored.
+  `ingest` refreshes packs once for all its commits (`PackBuilder::refresh_many`).

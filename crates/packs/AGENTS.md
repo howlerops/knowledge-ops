@@ -36,3 +36,12 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
   as `CONTRADICTION_WEIGHT` in `build.rs`) is added back. Stored beliefs are not changed.
 - Before the remaining room is filled by rank, each (subject, predicate) keeps its strongest claim
   (taken in rank order, at most `max_claims`). `max_claims` still caps the pack.
+
+## Concurrent summaries (spec 0057)
+
+- `refresh`/`refresh_many` plan every stale key first (reads at one head, skips unchanged packs),
+  run the summary calls concurrently (at most `MAX_CONCURRENT_SUMMARIES` = 8 in flight, results in
+  key order), then write the packs one at a time in key order. A model error skips only its pack.
+  `refresh_many` takes several commits and builds each stale pack once; ingest uses it.
+- `build` is plan, summarise, write for one key; the single-key path and the batch share them.
+- Futures are boxed and collected before `buffered` (see `ko-conflict`'s AGENTS.md for why).

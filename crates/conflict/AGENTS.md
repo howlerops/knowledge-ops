@@ -43,3 +43,14 @@ implements it.
   `Dropped`. Two or more: stays open, `claims` without the retracted one. One commit
   (`conflict-withdraw`), none when nothing changed; idempotent. `ConflictStatus` is a kernel enum
   with no `Withdrawn`, hence the prop; `Record<Conflict>` drops it, so read the node to see it.
+
+## Concurrent checks (spec 0057)
+
+- `detect` works in three phases: candidates and prompts for every new claim (serial, reads only
+  the stored head), the model calls (concurrent, at most `MAX_CONCURRENT_CHECKS` = 8 in flight,
+  `futures` `buffered`, so replies come back in claim order), then the verdicts are applied and
+  committed serially in the original claim order. The result equals the sequential one.
+- A schema-violating or truncated reply is "no findings" for its own claim only. Any other model
+  error aborts the whole detection before anything is written (the first one in claim order).
+- The futures are boxed (`.boxed()`) and collected into a `Vec` before `buffered`: a lazy
+  `iter().map(..)` stream makes the caller's `tokio::spawn` fail with "Send is not general enough".

@@ -554,3 +554,223 @@ async fn ingest_a_claim_that_names_its_entity_instead_of_its_reference_is_about_
             .all(|c| companies.iter().any(|n| n.id == c.value.subject))
     );
 }
+
+// ---- a speaker's own correction inside one request (spec 0057) ----
+
+/// What gpt-5.4-mini returned for "renewed in Q2" and, ten replies later, "Correction: it
+/// happened in Q3, not Q2" (diag 2026-12-03): both claims, the first as claim 4 of the reply,
+/// the second quoting it in `corrects`.
+const Q2: &str = "Meridian Foods renewed its contract in Q2 this year.";
+
+fn renewal_reply(corrects: Option<&str>, second_statement: &'static str) -> Value {
+    json!({
+        "entities": [
+            { "ref": "c1", "type": "Company", "name": "Meridian Foods", "props": {} },
+            { "ref": "c2", "type": "Company", "name": "Pinecrest Hotels", "props": {} }
+        ],
+        "claims": [
+            { "subject": "c1", "predicate": "payment_terms", "object_ref": null,
+              "object_value": "net 45", "statement": "Meridian Foods has payment terms of net 45.",
+              "kind": "fact", "source": 1, "supersedes": null },
+            { "subject": "c1", "predicate": "renewal_date", "object_ref": null,
+              "object_value": "2026-07-01",
+              "statement": "Meridian Foods renewed its contract in Q2 this year.",
+              "kind": "fact", "source": 1, "supersedes": null },
+            { "subject": "c2", "predicate": "rebate", "object_ref": null,
+              "object_value": "4 percent",
+              "statement": "Pinecrest Hotels gets a 4 percent rebate.",
+              "kind": "fact", "source": 1, "supersedes": null },
+            { "subject": "c1", "predicate": "renewal_quarter", "object_ref": null,
+              "object_value": "Q3", "statement": second_statement,
+              "kind": "fact", "source": 2, "supersedes": null, "corrects": corrects }
+        ],
+        "questions": []
+    })
+}
+
+async fn renewal(
+    corrects: Option<&'static str>,
+    second_statement: &'static str,
+    second_is_another_person: bool,
+) -> (World, ko_interview::Extracted) {
+    let w = world(Arc::new(move |req| match req.purpose {
+        Purpose::Extraction => Ok(renewal_reply(corrects, second_statement)),
+        other => Err(ModelError::Scripted(format!("unexpected {other:?}"))),
+    }))
+    .await;
+    let second = if second_is_another_person {
+        w.person("Tom").await
+    } else {
+        w.author
+    };
+    let s1 = w
+        .source_by(
+            w.author,
+            "Meridian Foods pays net 45 and renewed in Q2. Pinecrest Hotels gets 4 percent.",
+        )
+        .await;
+    let s2 = w
+        .source_by(
+            second,
+            "Correction to what I said about the Meridian Foods renewal: it happened in Q3, not Q2.",
+        )
+        .await;
+    let out = w
+        .extractor()
+        .extract(&w.sys(), &BranchName::main(), &[s1, s2], Cause::Human, ts())
+        .await
+        .unwrap();
+    assert_eq!(w.extraction_prompts().len(), 1);
+    (w, out)
+}
+
+fn status_of(claims: &[Record<Claim>], text: &str) -> ClaimStatus {
+    claims
+        .iter()
+        .find(|c| c.value.statement.contains(text))
+        .unwrap_or_else(|| panic!("no claim with {text:?}"))
+        .value
+        .status
+        .clone()
+}
+
+#[tokio::test]
+async fn ingest_a_correction_inside_one_reply_supersedes_the_earlier_claim() {
+    let (w, out) = renewal(
+        Some(Q2),
+        "Meridian Foods renewed its contract in Q3, not Q2.",
+        false,
+    )
+    .await;
+    let claims = w.claims().await;
+    assert_eq!(claims.len(), 4, "{:?}", out.skipped);
+    assert_eq!(
+        status_of(&claims, "renewed its contract in Q2"),
+        ClaimStatus::Superseded
+    );
+    assert_eq!(status_of(&claims, "in Q3"), ClaimStatus::Active);
+    // Everything else about the entity is untouched.
+    assert_eq!(status_of(&claims, "net 45"), ClaimStatus::Active);
+    assert_eq!(status_of(&claims, "4 percent"), ClaimStatus::Active);
+    assert_eq!(out.superseded.len(), 1);
+    let q3 = claims
+        .iter()
+        .find(|c| c.value.statement.contains("in Q3"))
+        .unwrap();
+    let edges = w
+        .store()
+        .edges_from(&w.sys(), &Ref::main(), q3.value.id.into(), Some(SUPERSEDES))
+        .await
+        .unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(out.superseded[0], ClaimId::from(edges[0].to));
+}
+
+#[tokio::test]
+async fn ingest_another_persons_correction_inside_one_reply_is_not_one() {
+    let (w, out) = renewal(
+        Some(Q2),
+        "Meridian Foods renewed its contract in Q3, not Q2.",
+        true,
+    )
+    .await;
+    let claims = w.claims().await;
+    assert_eq!(claims.len(), 4);
+    assert!(claims.iter().all(|c| c.value.status == ClaimStatus::Active));
+    assert!(out.superseded.is_empty());
+}
+
+#[tokio::test]
+async fn ingest_a_correction_by_another_attributed_voice_inside_one_reply_is_not_one() {
+    let (w, out) = renewal(
+        Some(Q2),
+        "Meridian Foods renewed its contract in Q3, according to Tom from sales.",
+        false,
+    )
+    .await;
+    // The correction relays someone else ("according to Tom") while the earlier claim is
+    // the speaker's own words: another voice, so not a correction.
+    assert!(out.superseded.is_empty());
+    let claims = w.claims().await;
+    assert!(claims.iter().all(|c| c.value.status == ClaimStatus::Active));
+}
+
+#[tokio::test]
+async fn ingest_a_correction_that_points_at_the_wrong_claim_is_ignored() {
+    // A claim about another entity, the correction itself, a statement nobody made, a
+    // statement of the right entity that is not the one earlier, an empty string: none of
+    // them changes any status.
+    for corrects in [
+        "Pinecrest Hotels gets a 4 percent rebate.",
+        "Meridian Foods renewed its contract in Q3, not Q2.",
+        "Meridian Foods renewed in 2019.",
+        "Meridian Foods has payment terms of net 45.x",
+        "",
+    ] {
+        let (w, out) = renewal(
+            Some(corrects),
+            "Meridian Foods renewed its contract in Q3, not Q2.",
+            false,
+        )
+        .await;
+        let claims = w.claims().await;
+        assert_eq!(claims.len(), 4);
+        let superseded = claims
+            .iter()
+            .filter(|c| c.value.status != ClaimStatus::Active)
+            .count();
+        // Only the quote that is exactly an earlier claim of the same entity holds; the
+        // payment-terms case is that, apart from a stray letter, and does not.
+        assert_eq!(superseded, 0, "corrects {corrects:?}");
+        assert!(out.superseded.is_empty(), "corrects {corrects:?}");
+    }
+}
+
+#[tokio::test]
+async fn ingest_a_quote_is_compared_without_case_spacing_and_punctuation() {
+    let (w, out) = renewal(
+        Some("meridian foods renewed its contract in q2 this year"),
+        "Meridian Foods renewed its contract in Q3, not Q2.",
+        false,
+    )
+    .await;
+    assert_eq!(out.superseded.len(), 1);
+    assert_eq!(
+        status_of(&w.claims().await, "renewed its contract in Q2"),
+        ClaimStatus::Superseded
+    );
+}
+
+#[tokio::test]
+async fn ingest_without_a_declared_correction_nothing_is_guessed() {
+    // The words of the second statement say it corrects the first; the reply does not.
+    let (w, out) = renewal(
+        None,
+        "Meridian Foods renewed its contract in Q3, not Q2.",
+        false,
+    )
+    .await;
+    let claims = w.claims().await;
+    assert!(claims.iter().all(|c| c.value.status == ClaimStatus::Active));
+    assert!(out.superseded.is_empty());
+}
+
+#[tokio::test]
+async fn ingest_prompt_describes_an_in_reply_correction() {
+    let w = world(Arc::new(|req| match req.purpose {
+        Purpose::Extraction => Ok(json!({ "entities": [], "claims": [], "questions": [] })),
+        other => Err(ModelError::Scripted(format!("unexpected {other:?}"))),
+    }))
+    .await;
+    let s1 = w.source("Acme pays net 30.").await;
+    w.extract(s1).await.unwrap();
+    let system = w.model.requests()[0].system.clone().unwrap_or_default();
+    assert!(
+        system.contains("give the correcting claim `corrects`"),
+        "{system}"
+    );
+    assert!(
+        system.contains("never for a claim of your own reply"),
+        "{system}"
+    );
+}

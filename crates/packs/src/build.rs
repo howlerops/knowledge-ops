@@ -5,6 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
 use ko_graph::{Graph, View};
 use ko_kernel::{
     BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, Conflict,
@@ -97,6 +99,21 @@ impl PackBuilder {
         key: &PackKey,
         now: DateTime<Utc>,
     ) -> Result<Option<Pack>, PackError> {
+        match self.plan(ctx, key).await? {
+            Plan::Done(pack) => Ok(pack),
+            Plan::DeleteEmpty => {
+                self.delete_empty(ctx, key, now).await?;
+                Ok(None)
+            }
+            Plan::Summarise(pending) => {
+                let reply = summarise(&*self.model, pending.request.clone()).await?;
+                self.write(ctx, key, pending, reply, now).await.map(Some)
+            }
+        }
+    }
+
+    /// Everything `build` does before the model call: reads only, nothing is written.
+    async fn plan(&self, ctx: &TenantCtx, key: &PackKey) -> Result<Plan, PackError> {
         let store = self.graph.system_store(ctx)?;
         let head = store.resolve(ctx, &Ref::main()).await?;
         let at = Ref::Commit(head.clone());
@@ -105,13 +122,11 @@ impl PackBuilder {
         let selected = select(&*store, ctx, &at, key, &self.config).await?;
 
         if selected.is_empty() {
-            if existing.is_some() {
-                let mut tx = self.graph.tx(ctx, &BranchName::main()).await?;
-                tx.delete_node(pack_node);
-                tx.commit_at(packs_cause(), "delete empty pack", Vec::new(), now)
-                    .await?;
-            }
-            return Ok(None);
+            return Ok(if existing.is_some() {
+                Plan::DeleteEmpty
+            } else {
+                Plan::Done(None)
+            });
         }
 
         let conflicts = open_conflicts(&*store, ctx, &at, key, &selected).await?;
@@ -145,7 +160,7 @@ impl PackBuilder {
                 .iter()
                 .any(|e| matches!(e.item, Item::Node(n) if watch.contains(&n)));
             if !changed {
-                return Ok(Some(existing.value.clone()));
+                return Ok(Plan::Done(Some(existing.value.clone())));
             }
         }
 
@@ -160,18 +175,46 @@ impl PackBuilder {
                 "additionalProperties": false
             }))
             .with_max_tokens(1024);
-        let reply: SummaryReply = self.model.chat(request).await?.parse()?;
+        Ok(Plan::Summarise(Pending {
+            request,
+            citations,
+            conflict_ids,
+            head,
+        }))
+    }
 
+    async fn delete_empty(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        now: DateTime<Utc>,
+    ) -> Result<(), PackError> {
+        let mut tx = self.graph.tx(ctx, &BranchName::main()).await?;
+        tx.delete_node(key.pack_id().into());
+        tx.commit_at(packs_cause(), "delete empty pack", Vec::new(), now)
+            .await?;
+        Ok(())
+    }
+
+    /// Writes the pack for a finished summary.
+    async fn write(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        pending: Pending,
+        reply: SummaryReply,
+        now: DateTime<Utc>,
+    ) -> Result<Pack, PackError> {
         let pack = Pack {
             id: key.pack_id(),
             scope: key.scope,
             target: key.target.clone(),
             label_set: key.profile.clone(),
             summary: reply.summary,
-            citations,
-            open_conflicts: conflict_ids,
+            citations: pending.citations,
+            open_conflicts: pending.conflict_ids,
             built_at: now,
-            built_from: head,
+            built_from: pending.head,
         };
         let record = Record::new(pack.clone())
             .with_labels(key.profile.clone())
@@ -180,7 +223,7 @@ impl PackBuilder {
         tx.put(record)?;
         tx.commit_at(packs_cause(), "build pack", Vec::new(), now)
             .await?;
-        Ok(Some(pack))
+        Ok(pack)
     }
 
     /// Like [`PackBuilder::build`], except that a pack whose summary the model could not
@@ -193,47 +236,138 @@ impl PackBuilder {
         key: &PackKey,
         now: DateTime<Utc>,
     ) -> Result<Option<Pack>, PackError> {
-        match self.build(ctx, key, now).await {
-            Err(PackError::Model(e)) => {
-                // The kind only: never the provider's message or the prompt.
-                let error_kind = match &e {
-                    ModelError::Http(_) => "http",
-                    ModelError::Status { .. } => "status",
-                    ModelError::InvalidResponse(_) => "invalid_response",
-                    ModelError::SchemaViolation(_) => "schema_violation",
-                    ModelError::NoFixture(_) => "no_fixture",
-                    ModelError::NotPermitted(_) => "not_permitted",
-                    ModelError::Truncated { .. } => "truncated",
-                    ModelError::Scripted(_) => "scripted",
-                };
-                tracing::warn!(
-                    purpose = "summary",
-                    scope = %key.scope,
-                    target = %target_key(&key.target),
-                    error_kind,
-                    "pack summary failed; the pack is skipped"
-                );
-                Ok(None)
-            }
-            other => other,
-        }
+        skip_model_error(key, self.build(ctx, key, now).await)
     }
 
-    /// `stale_after` then `build_or_skip` for each key. Returns the packs written; a pack that
-    /// could not be summarised is logged and left out.
+    /// `stale_after` then `build_or_skip` for each key. Returns the packs written, in key
+    /// order; a pack that could not be summarised is logged and left out.
+    ///
+    /// The model calls for the stale keys run concurrently, at most [`MAX_CONCURRENT_SUMMARIES`]
+    /// at a time. What each summary is built from is read first, all at one head, and the
+    /// packs are then written one at a time in key order, so the result is the same as
+    /// building them one after the other.
     pub async fn refresh(
         &self,
         ctx: &TenantCtx,
         commit: &ko_store::Commit,
         now: DateTime<Utc>,
     ) -> Result<Vec<Pack>, PackError> {
+        self.refresh_many(ctx, std::slice::from_ref(commit), now)
+            .await
+    }
+
+    /// [`PackBuilder::refresh`] for several commits at once: the stale keys of all of them,
+    /// each once (in the order of the first commit that makes it stale), built against the
+    /// head as it is now. A pack that several commits made stale is summarised once, from the
+    /// latest state, instead of once per commit.
+    pub async fn refresh_many(
+        &self,
+        ctx: &TenantCtx,
+        commits: &[ko_store::Commit],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Pack>, PackError> {
+        let mut keys: Vec<PackKey> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for commit in commits {
+            for key in self.stale_after(ctx, commit).await? {
+                if seen.insert(key.sort_key()) {
+                    keys.push(key);
+                }
+            }
+        }
+        let mut plans = Vec::with_capacity(keys.len());
+        for key in &keys {
+            plans.push(self.plan(ctx, key).await?);
+        }
+        let model = &*self.model;
+        let calls: Vec<BoxFuture<'_, Option<Result<SummaryReply, PackError>>>> = plans
+            .iter()
+            .map(|plan| {
+                async move {
+                    match plan {
+                        Plan::Summarise(p) => Some(summarise(model, p.request.clone()).await),
+                        _ => None,
+                    }
+                }
+                .boxed()
+            })
+            .collect();
+        let replies: Vec<Option<Result<SummaryReply, PackError>>> = futures::stream::iter(calls)
+            .buffered(MAX_CONCURRENT_SUMMARIES)
+            .collect()
+            .await;
+
         let mut out = Vec::new();
-        for key in self.stale_after(ctx, commit).await? {
-            if let Some(pack) = self.build_or_skip(ctx, &key, now).await? {
+        for ((key, plan), reply) in keys.iter().zip(plans).zip(replies) {
+            let built = match (plan, reply) {
+                (Plan::Done(pack), _) => Ok(pack),
+                (Plan::DeleteEmpty, _) => self.delete_empty(ctx, key, now).await.map(|()| None),
+                (Plan::Summarise(pending), Some(Ok(reply))) => {
+                    self.write(ctx, key, pending, reply, now).await.map(Some)
+                }
+                (Plan::Summarise(_), Some(Err(e))) => Err(e),
+                (Plan::Summarise(_), None) => Ok(None),
+            };
+            if let Some(pack) = skip_model_error(key, built)? {
                 out.push(pack);
             }
         }
         Ok(out)
+    }
+}
+
+/// How many pack summaries may be in flight at once.
+pub const MAX_CONCURRENT_SUMMARIES: usize = 8;
+
+/// What a build decided before any model call.
+enum Plan {
+    /// Nothing to write: the existing pack stands, or there is none and none is needed.
+    Done(Option<Pack>),
+    /// No claims any more: the existing pack is deleted.
+    DeleteEmpty,
+    Summarise(Pending),
+}
+
+struct Pending {
+    request: ChatRequest,
+    citations: Vec<ClaimId>,
+    conflict_ids: Vec<ko_kernel::ConflictId>,
+    head: ko_kernel::CommitId,
+}
+
+async fn summarise(model: &dyn ChatModel, request: ChatRequest) -> Result<SummaryReply, PackError> {
+    Ok(model.chat(request).await?.parse()?)
+}
+
+/// A pack whose summary the model could not produce is skipped (logged, `Ok(None)`); every
+/// other error is returned.
+fn skip_model_error(
+    key: &PackKey,
+    built: Result<Option<Pack>, PackError>,
+) -> Result<Option<Pack>, PackError> {
+    match built {
+        Err(PackError::Model(e)) => {
+            // The kind only: never the provider's message or the prompt.
+            let error_kind = match &e {
+                ModelError::Http(_) => "http",
+                ModelError::Status { .. } => "status",
+                ModelError::InvalidResponse(_) => "invalid_response",
+                ModelError::SchemaViolation(_) => "schema_violation",
+                ModelError::NoFixture(_) => "no_fixture",
+                ModelError::NotPermitted(_) => "not_permitted",
+                ModelError::Truncated { .. } => "truncated",
+                ModelError::Scripted(_) => "scripted",
+            };
+            tracing::warn!(
+                purpose = "summary",
+                scope = %key.scope,
+                target = %target_key(&key.target),
+                error_kind,
+                "pack summary failed; the pack is skipped"
+            );
+            Ok(None)
+        }
+        other => other,
     }
 }
 

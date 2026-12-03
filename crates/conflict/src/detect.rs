@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
 use ko_graph::Graph;
 use ko_index::EmbeddingIndex;
 use ko_kernel::{
@@ -69,6 +71,45 @@ statement supports it. A candidate marked \"(filed: same subject and attribute, 
 value)\" was recorded that way by an automatic step, which can file things wrongly: treat the \
 mark as a hint to look closely, not as a verdict. When unsure, answer unrelated. Keep each explanation to one short \
 sentence. Reply with JSON only.";
+
+/// How many conflict checks may be in flight at once.
+pub const MAX_CONCURRENT_CHECKS: usize = 8;
+
+/// One new claim's model check, prepared before any call is made.
+struct Job {
+    claim: ClaimId,
+    candidates: Vec<ClaimId>,
+    request: ChatRequest,
+}
+
+/// One model call. A reply that lacks `results` after the retries, or was cut off, means
+/// "nothing found" for that claim only (`Ok(None)`): one unhelpful reply must not fail the
+/// whole detection (and with it the ingest job). Any other error is returned.
+async fn judge(
+    model: &dyn ChatModel,
+    request: ChatRequest,
+) -> Result<Option<ModelReply>, ConflictError> {
+    match model.chat(request).await {
+        Ok(r) => Ok(Some(r.parse()?)),
+        Err(ModelError::SchemaViolation(_)) => {
+            tracing::warn!(
+                purpose = "conflict_check",
+                error_kind = "schema_violation",
+                "model reply did not match the schema; treating it as no findings"
+            );
+            Ok(None)
+        }
+        Err(ModelError::Truncated { .. }) => {
+            tracing::warn!(
+                purpose = "conflict_check",
+                error_kind = "truncated",
+                "model reply was cut off; treating it as no findings"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
 
 #[derive(Deserialize)]
 struct ModelReply {
@@ -682,6 +723,9 @@ pub(crate) async fn detect(
         }
     }
 
+    // Phase 1 (serial): candidates and prompts. They read only the stored head and the claim
+    // map, which the verdicts below never change, so they do not depend on earlier verdicts.
+    let mut jobs: Vec<Job> = Vec::new();
     for (i, nid) in order.iter().enumerate() {
         let Some(n) = run.claims.get(nid).map(|r| r.value.clone()) else {
             continue;
@@ -731,37 +775,41 @@ pub(crate) async fn detect(
             .with_system(SYSTEM_PROMPT)
             .with_schema(schema())
             .with_max_tokens(4096);
-        // A reply that still lacks `results` after the retries means "nothing found": one
-        // unhelpful reply must not fail the whole detection (and with it the ingest job).
-        let reply: ModelReply = match model.chat(request).await {
-            Ok(r) => r.parse()?,
-            Err(ModelError::SchemaViolation(_)) => {
-                tracing::warn!(
-                    purpose = "conflict_check",
-                    error_kind = "schema_violation",
-                    "model reply did not match the schema; treating it as no findings"
-                );
-                continue;
-            }
-            // Too many findings to fit: keep going rather than fail the whole detection.
-            Err(ModelError::Truncated { .. }) => {
-                tracing::warn!(
-                    purpose = "conflict_check",
-                    error_kind = "truncated",
-                    "model reply was cut off; treating it as no findings"
-                );
-                continue;
-            }
-            Err(e) => return Err(e.into()),
+        jobs.push(Job {
+            claim: n.id,
+            candidates: candidates.iter().map(|c| c.id).collect(),
+            request,
+        });
+    }
+
+    // Phase 2 (concurrent, bounded): the independent model calls. `buffered` yields the
+    // results in job order whatever order the calls finish in.
+    let calls: Vec<BoxFuture<'_, Result<Option<ModelReply>, ConflictError>>> = jobs
+        .iter()
+        .map(|job| judge(model, job.request.clone()).boxed())
+        .collect();
+    let verdicts: Vec<Result<Option<ModelReply>, ConflictError>> = futures::stream::iter(calls)
+        .buffered(MAX_CONCURRENT_CHECKS)
+        .collect()
+        .await;
+
+    // Phase 3 (serial, original claim order): apply the verdicts. The first hard error, in
+    // claim order, aborts before anything is written.
+    for (job, verdict) in jobs.iter().zip(verdicts) {
+        // `None`: the reply was unusable for this claim alone, which means "no findings".
+        let Some(reply) = verdict? else {
+            continue;
         };
-        let ids: Vec<ClaimId> = candidates.iter().map(|c| c.id).collect();
         for r in reply.results {
-            let Some(e) = usize::try_from(r.index).ok().and_then(|i| ids.get(i)) else {
+            let Some(e) = usize::try_from(r.index)
+                .ok()
+                .and_then(|i| job.candidates.get(i))
+            else {
                 continue;
             };
             match r.relation {
-                Relation::Contradicts => run.record_contradiction(n.id, *e).await?,
-                Relation::Supports => run.record_support(n.id, *e).await?,
+                Relation::Contradicts => run.record_contradiction(job.claim, *e).await?,
+                Relation::Supports => run.record_support(job.claim, *e).await?,
                 Relation::Unrelated => {}
             }
         }

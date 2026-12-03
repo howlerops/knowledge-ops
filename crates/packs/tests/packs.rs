@@ -945,3 +945,151 @@ async fn a_contested_claim_is_ranked_by_belief_before_the_conflict_penalty() {
     assert_eq!(picked.len(), 3);
     assert!(picked.contains(&a) && picked.contains(&b), "{picked:?}");
 }
+
+// ---- concurrent summaries (spec 0057) ----
+
+mod concurrent {
+    use super::*;
+    use async_trait::async_trait;
+    use ko_models::{ChatModel, ChatRequest, ChatResponse, ModelError, ProviderInfo, Usage};
+    use ko_packs::MAX_CONCURRENT_SUMMARIES;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Echoes the prompt as the summary, except for the whole organisation (a schema
+    /// violation, which the builder skips). Each
+    /// call yields to the executor several times while in flight, so calls overlap whenever
+    /// the builder allows it. No clock is involved.
+    #[derive(Default)]
+    struct Tracking {
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ChatModel for Tracking {
+        fn info(&self) -> ProviderInfo {
+            ProviderInfo {
+                name: "tracking".into(),
+                model: "tracking".into(),
+                self_hosted: true,
+                covered_by_agreement: false,
+            }
+        }
+
+        async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            let prompt = request.messages[0].content.clone();
+            if prompt.contains("the whole organisation") {
+                return Ok(ChatResponse {
+                    text: String::new(),
+                    json: Some(serde_json::json!({})),
+                    usage: Usage::default(),
+                    model: "tracking".into(),
+                });
+            }
+            Ok(ChatResponse {
+                text: String::new(),
+                json: Some(serde_json::json!({ "summary": prompt })),
+                usage: Usage::default(),
+                model: "tracking".into(),
+            })
+        }
+    }
+
+    /// A world with six clearance profiles (the empty one, `confidential` and four roles),
+    /// one claim visible to all: 3 targets x 6 profiles = 18 stale packs.
+    async fn world(model: Arc<dyn ChatModel>) -> (T, ko_store::Commit) {
+        let mut t = setup().await;
+        t.builder = PackBuilder::new(t.graph.clone(), model, PackConfig::default());
+        for (i, label) in ["a", "b", "c", "d"].iter().enumerate() {
+            t.role(&format!("r{i}"), &[label]).await;
+        }
+        let s = t.tenant_scope();
+        let n = t.node("Team", "Alpha", &[s]).await;
+        let (_, commit) = t.claim(n, "Alpha ships weekly", 0.9, &[], &[s]).await;
+        (t, commit)
+    }
+
+    /// What a pack list means for comparing two worlds: the summaries in output order.
+    fn summaries(packs: &[Pack]) -> Vec<String> {
+        packs.iter().map(|p| p.summary.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn summaries_overlap_but_never_exceed_the_limit() {
+        let tracking = Arc::new(Tracking::default());
+        let (t, commit) = world(tracking.clone()).await;
+        t.builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
+        let peak = tracking.peak.load(Ordering::SeqCst);
+        assert!(peak > 1, "calls never overlapped: peak {peak}");
+        assert!(peak <= MAX_CONCURRENT_SUMMARIES, "peak {peak}");
+        assert_eq!(peak, MAX_CONCURRENT_SUMMARIES);
+        assert_eq!(tracking.in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn refresh_equals_building_one_after_the_other() {
+        // One world through `refresh`; another through a plain loop of `build_or_skip` in
+        // the order `stale_after` gives. A failing summary sits in the middle (the whole
+        // organisation pack, whose prompt is the only one that says so).
+        let (t1, commit1) = world(Arc::new(Tracking::default())).await;
+        let packs1 = t1.builder.refresh(&t1.sys(), &commit1, ts()).await.unwrap();
+
+        let (t2, commit2) = world(Arc::new(Tracking::default())).await;
+        let mut packs2 = Vec::new();
+        for key in t2.builder.stale_after(&t2.sys(), &commit2).await.unwrap() {
+            if let Some(p) = t2
+                .builder
+                .build_or_skip(&t2.sys(), &key, ts())
+                .await
+                .unwrap()
+            {
+                packs2.push(p);
+            }
+        }
+        // 18 stale keys, the six whole-organisation packs failed softly.
+        assert_eq!(packs1.len(), 12);
+        assert_eq!(summaries(&packs1), summaries(&packs2));
+        let stored = |t: &T| {
+            let view = futures::executor::block_on(t.graph.view(&t.sys(), &Ref::main())).unwrap();
+            let mut v: Vec<(String, usize)> = futures::executor::block_on(view.records::<Pack>())
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.value.summary.clone(), r.value.citations.len()))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(stored(&t1), stored(&t2));
+    }
+
+    #[tokio::test]
+    async fn a_hard_model_error_is_still_skipped_per_pack_and_the_rest_are_written() {
+        // Every third call fails with a status error: those packs are skipped, no more.
+        use ko_models::MockChat;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let model = Arc::new(MockChat::new().with_handler(move |_| {
+            if seen.fetch_add(1, Ordering::SeqCst).is_multiple_of(3) {
+                return Err(ModelError::Status {
+                    status: 502,
+                    body: String::new(),
+                });
+            }
+            Ok(ChatResponse {
+                text: String::new(),
+                json: Some(serde_json::json!({ "summary": "ok" })),
+                usage: Usage::default(),
+                model: "mock".into(),
+            })
+        }));
+        let (t, commit) = world(model).await;
+        let packs = t.builder.refresh(&t.sys(), &commit, ts()).await.unwrap();
+        assert_eq!(packs.len(), 12);
+    }
+}

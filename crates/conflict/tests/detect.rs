@@ -515,3 +515,203 @@ async fn a_schema_violation_after_retries_means_no_findings_too() {
         .unwrap_err();
     assert!(matches!(e, ConflictError::Model(_)), "{e:?}");
 }
+
+// ---- concurrent checks (spec 0057) ----
+
+mod concurrent {
+    use super::*;
+    use async_trait::async_trait;
+    use ko_models::{ChatModel, ChatRequest, ChatResponse, ModelError, ProviderInfo};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Answers by the text of the new statement: "bad" fails softly (a schema violation),
+    /// "down" fails hard, anything else contradicts every candidate that names the same
+    /// customer. Each call yields to the executor several times while "in flight", so calls
+    /// overlap whenever the engine allows it. No clock is involved.
+    #[derive(Default)]
+    struct Tracking {
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ChatModel for Tracking {
+        fn info(&self) -> ProviderInfo {
+            ProviderInfo {
+                name: "tracking".into(),
+                model: "tracking".into(),
+                self_hosted: true,
+                covered_by_agreement: false,
+            }
+        }
+
+        async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            let prompt = &request.messages[0].content;
+            let new = prompt.lines().nth(1).unwrap_or_default().trim().to_owned();
+            self.calls.lock().unwrap().push(new.clone());
+            if new.contains("bad") {
+                return Err(ModelError::SchemaViolation("no results".into()));
+            }
+            if new.contains("down") {
+                return Err(ModelError::Status {
+                    status: 502,
+                    body: String::new(),
+                });
+            }
+            let customer = new.split_whitespace().next().unwrap_or_default().to_owned();
+            let results: Vec<_> = candidates_of(&request)
+                .into_iter()
+                .filter(|(_, text)| text.starts_with(&customer))
+                .map(|(i, _)| json!({"index": i, "relation": "contradicts", "explanation": "x"}))
+                .collect();
+            Ok(reply(json!({ "results": results })))
+        }
+    }
+
+    /// One existing claim and one new claim per customer, on one subject each. Returns the
+    /// new claims in call order and the existing ones.
+    async fn customers(w: &World, names: &[&str]) -> (Vec<ClaimId>, Vec<ClaimId>) {
+        let (mut news, mut olds) = (Vec::new(), Vec::new());
+        for name in names {
+            let s = w.subject(name, None).await;
+            olds.push(
+                w.assert(claim(
+                    s,
+                    "markets",
+                    "eu",
+                    &format!("{name} sells in Europe"),
+                ))
+                .await,
+            );
+        }
+        for (name, old) in names.iter().zip(&olds) {
+            let subject = w.claim_rec(*old).await.value.subject;
+            let text = format!("{name} sells worldwide");
+            news.push(w.assert(claim(subject, "reach", "global", &text)).await);
+        }
+        (news, olds)
+    }
+
+    async fn run(names: &[&str]) -> (World, Arc<Tracking>, Vec<ClaimId>, Vec<ClaimId>) {
+        let tracking = Arc::new(Tracking::default());
+        let w = world(DetectConfig::default()).await;
+        let engine = ko_conflict::ConflictEngine::new(
+            w.graph.clone(),
+            tracking.clone(),
+            DetectConfig::default(),
+        );
+        let w = World { engine, ..w };
+        let (news, olds) = customers(&w, names).await;
+        (w, tracking, news, olds)
+    }
+
+    use common::World;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn checks_overlap_but_never_exceed_the_limit() {
+        let names: Vec<String> = (0..20).map(|i| format!("Cust{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (w, t, news, _) = run(&refs).await;
+        let d = w
+            .engine
+            .detect(&w.sys(), &main(), &news, ts())
+            .await
+            .unwrap();
+        assert_eq!(d.conflicts.len(), 20);
+        let peak = t.peak.load(Ordering::SeqCst);
+        assert!(peak > 1, "calls never overlapped: peak {peak}");
+        assert_eq!(peak, ko_conflict::MAX_CONCURRENT_CHECKS);
+        assert_eq!(t.in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn outcome_is_in_claim_order_with_a_soft_failure_in_the_middle() {
+        let names = ["Alpha", "Beta", "Gamma bad", "Delta", "Epsilon"];
+        let (w, _, news, olds) = run(&names).await;
+        let d = w
+            .engine
+            .detect(&w.sys(), &main(), &news, ts())
+            .await
+            .unwrap();
+        // The failed claim alone has no conflict; the others are in call order.
+        let confs = w.conflicts().await;
+        assert_eq!(confs.len(), 4);
+        let by_claim = |id: ClaimId| {
+            confs
+                .iter()
+                .find(|c| c.value.claims.contains(&id))
+                .map(|c| c.value.id)
+        };
+        assert!(by_claim(news[2]).is_none());
+        let expected: Vec<ConflictId> = [0, 1, 3, 4]
+            .iter()
+            .map(|i| by_claim(news[*i]).unwrap())
+            .collect();
+        assert_eq!(d.conflicts, expected);
+        for i in [0, 1, 3, 4] {
+            let c = confs
+                .iter()
+                .find(|c| c.value.claims.contains(&news[i]))
+                .unwrap();
+            assert_eq!(c.value.claims, vec![olds[i], news[i]]);
+        }
+        assert_eq!(d.questions.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_hard_failure_aborts_before_any_write() {
+        let names = ["Alpha", "Beta down", "Gamma"];
+        let (w, _, news, _) = run(&names).await;
+        let before = w.head().await;
+        let e = w
+            .engine
+            .detect(&w.sys(), &main(), &news, ts())
+            .await
+            .unwrap_err();
+        assert!(matches!(e, ConflictError::Model(_)), "{e:?}");
+        assert_eq!(w.head().await, before);
+        assert!(w.conflicts().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_result_equals_one_call_at_a_time() {
+        // The same input, once through the engine as is and once claim by claim: the second
+        // is the sequential reference (each call sees only its own new claim and the claims
+        // before it, as in one batch).
+        let names = ["Alpha", "Beta", "Gamma bad", "Delta"];
+        let (w1, _, news1, olds1) = run(&names).await;
+        let d1 = w1
+            .engine
+            .detect(&w1.sys(), &main(), &news1, ts())
+            .await
+            .unwrap();
+        let (w2, _, news2, olds2) = run(&names).await;
+        let mut n_conflicts = 0;
+        for n in &news2 {
+            let d = w2
+                .engine
+                .detect(&w2.sys(), &main(), &[*n], ts())
+                .await
+                .unwrap();
+            n_conflicts += d.conflicts.len();
+        }
+        assert_eq!(d1.conflicts.len(), n_conflicts);
+        let shape = |w: &World, news: &[ClaimId], olds: &[ClaimId]| {
+            let confs = futures::executor::block_on(w.conflicts());
+            news.iter()
+                .zip(olds)
+                .map(|(n, o)| confs.iter().any(|c| c.value.claims == vec![*o, *n]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&w1, &news1, &olds1), shape(&w2, &news2, &olds2),);
+    }
+}
