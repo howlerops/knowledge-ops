@@ -1,6 +1,6 @@
 # Handoff: state of the build and what the next session should do first
 
-Rewritten by the lead on 2026-12-03, after spec 0055; eval figures updated after spec 0058. Read `AGENTS.md`, `docs/PLAN.md`,
+Rewritten by the lead on 2026-12-03, after spec 0055; brought up to date after spec 0068. Read `AGENTS.md`, `docs/PLAN.md`,
 `docs/ADLC.md` and `docs/LEDGER.md` for the rest.
 
 ## First task: evaluate the product's default model
@@ -31,10 +31,10 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 | Area | Verified by |
 |---|---|
-| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: about 810 Rust tests with scripted models, three end-to-end demos over HTTP |
+| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: 974 Rust tests with scripted models, three end-to-end demos over HTTP |
 | Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. On the 0059 build: gpt-5.4-mini 162 of 164, 162 of 163, 163; glm-5.4 163 of 164, 163 of 164, 161 of 163; gpt-6.2-astra one run, 163 of 163, before the OpenAI account ran out of credit (all three of its runs were green on the 0058 build) |
 | Persistent storage | `backends/omnigraph`: store conformance cases; `restart_keeps_knowledge` |
-| Web UI | `node apps/ui/tests/run.mjs` (87 tests, mock API) and `run-real.mjs` (22 tests, real server, scripted model); screenshots in `apps/ui/docs/` |
+| Web UI | `node apps/ui/tests/run.mjs` (97 tests, mock API) and `run-real.mjs` (27 tests, real server, scripted model); screenshots in `apps/ui/docs/` |
 | Real UI + real server + real model in a browser | Done once by hand on 2026-12-02 (`apps/ui/docs/live-flagship-*.png`), before most of the current screens existed |
 | Agent lifecycle tooling | `scripts/adlc`, 65 Python tests; Herdr adapter verified against a real Herdr 0.9.5 |
 
@@ -67,10 +67,12 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 - **The OpenAI account used for evaluation has no credit left** (2026-12-03 15:40 UTC).
   OpenAI runs fail until credit is added; Z.ai still works.
-- **Slow extraction on glm-5.4**: a long interview reply sometimes takes more than the
-  300 s request limit, and its extraction output is sometimes cut at 8,000 tokens.
-  Finishing an interview inside one HTTP request is the underlying weakness; a queued
-  completion would remove it.
+- **glm-5.4 is slow when it reasons.** Its reasoning tokens count against the output limit,
+  which is what cut extraction output at 8,000 tokens. Interview replies are now queued
+  work (ADR 0013, spec 0062) and a cut extraction is split and retried (spec 0060), so
+  neither loses data. `KO_MODEL_THINKING=off` makes a run about 15 minutes instead of 25;
+  on that setting three runs scored 161, 159 and 163 of 163, and one unanswered comparison
+  and one missing German claim have not been shown to be caused by it or not.
 - **Open eval faults after 0059**: on gpt-5.4-mini three of fifteen customers were once
   missing after one long reply; on gpt-5.4-mini the third side of a three-way
   disagreement was once left out of the conflict and could not be reproduced in 30 runs;
@@ -78,9 +80,6 @@ shape of the real one (`evals/results/superseded/README.md`).
   without its subject. A message that mixes a fact about the person with a question is not
   remembered. A question asking for a definition is always "not answerable from the
   records", which is safe and blunt.
-- **The model rate limiter is shared per provider and model name across the process**, so
-  one tenant's burst slows another tenant using the same model. A per-tenant limiter needs
-  a change in `ko-worker`. `Retry-After` given as a date (not seconds) is ignored.
 - **Erasure in raw storage (ADR 0014).** Erased text is unreadable at once and is purged
   from stored history by a job after the erasure (in-memory store: spec 0066; Omnigraph on
   local disk: spec 0067, by rebuilding the tenant's graph, so a purge costs a full rewrite
@@ -116,16 +115,16 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 1. The Claude eval above, then the open eval faults below.
 2. Merge this branch to `main` through a pull request, so lane checks and CI mean something.
-3. Run the Postgres tests against a real database; build the images; apply `deploy/` to a
-   cluster with object storage.
+3. Build the persistent image; apply `deploy/` to a cluster with object storage.
 4. One real identity provider, one real Slack workspace, one connector with a read-only
    token.
-5. Seal claim statements under per-source keys.
+5. Seal claim statements under per-claim keys if erasure must be immediate in raw storage
+   (ADR 0014 option 1); the purge within a stated period is built.
 6. One real agent host (ADR 0005, ADR 0007).
 
 ## How this was built
 
-Fifty-nine specs, each implemented by a cheaper worker agent against acceptance tests and
+Sixty-eight specs, each implemented by a cheaper worker agent against acceptance tests and
 verified by the lead before landing. The lesson that held throughout: nothing was known to
 work until it ran for real, and every time something first ran for real it found faults
 that green tests had missed. The eval history in `evals/results/superseded/README.md` is the

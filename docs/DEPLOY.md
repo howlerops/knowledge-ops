@@ -23,7 +23,7 @@ was started and answered `/healthz`. Neither happened for any artefact in this r
 
 | Artefact | Status | What ran |
 |---|---|---|
-| `Dockerfile.server` | Built and run once (2026-12-03) | Built with Docker 29.9 from the repository root with unpinned base images (the digest pins are still placeholders). The image is 143 MB. Run with a read-only root filesystem, `/tmp` as tmpfs and user 10001, it answered `/healthz` and passed the 33 core eval checks against glm-5.4. Not checked: the image with the web UI copied in. The `HEALTHCHECK` of this recorded run probed 8080 whatever `KO_BIND` said; it now runs `ko-healthcheck` (next row), which has **not** been built into an image. |
+| `Dockerfile.server` | Built and run once (2026-12-03) | Built with Docker 29.9 from the repository root with unpinned base images (the digests were pinned afterwards). The image is 143 MB. Run with a read-only root filesystem, `/tmp` as tmpfs and user 10001, it answered `/healthz` and passed the 33 core eval checks against glm-5.4. Not checked: the image with the web UI copied in. The `HEALTHCHECK` of this recorded run probed 8080 whatever `KO_BIND` said; it now runs `ko-healthcheck` (next row), which has **not** been built into an image. |
 | `Dockerfile.server-omnigraph` | Structural check only | As above. **Not built.** The cargo-chef dependency layer over `backends/omnigraph`, whose path dependencies live in `crates/`, is untested. |
 | `deploy/docker/entrypoint.sh` | Syntax checked | `sh -n`. |
 | `deploy/docker/healthcheck.sh` | Tested with `sh`, not in an image | `sh deploy/docker/test_healthcheck.sh` starts a throwaway server on a free port and checks that the script probes the port of `KO_BIND` (a wildcard address through loopback, a specific address as it is, IPv6 when the machine has `::1`), ignores proxy variables, and fails for a server that answers 500, a port nobody listens on and a `KO_BIND` that is not `host:port`. Both Dockerfiles install it as `/usr/local/bin/ko-healthcheck`; **no image was built with it**. |
@@ -65,8 +65,9 @@ Expect roughly 40 minutes the first time, and the resulting binary is large (245
 ADR 0003). Later builds reuse the cargo-chef dependency layer until `backends/omnigraph/Cargo.lock`
 or a manifest changes. The in-memory image compiles only the server crates and is much faster.
 
-**Base images are pinned by digest.** Both Dockerfiles default to placeholders such as
-`rust:1.100-bookworm@sha256:REPLACE-WITH-DIGEST`, so a build fails until you set real digests. To
+**Base images are pinned by digest.** Both Dockerfiles name `rust:1.100-bookworm` and
+`debian:bookworm-slim` by the digests the registry served on 2026-12-03 (multi-architecture
+indexes). No image has been built from the pinned lines yet. To
 refresh a digest:
 
     docker pull rust:1.100-bookworm
