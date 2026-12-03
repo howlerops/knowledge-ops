@@ -47,6 +47,9 @@ pub struct Proposal {
     pub facts: AutonomyFacts,
 }
 
+/// Tries at a pinned write that another commit overtook.
+const HEAD_TRIES: usize = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turn {
     pub interviewer: String,
@@ -105,6 +108,10 @@ fn push_entry(node: &mut Node, entry: Value) {
     entries.push(entry);
     node.props
         .insert("transcript".to_owned(), Value::Array(entries));
+}
+
+fn is_interviewer(entry: &Value) -> bool {
+    entry.get("speaker").and_then(Value::as_str) == Some("interviewer")
 }
 
 fn source_of(entry: &Value) -> Option<SourceId> {
@@ -168,6 +175,13 @@ impl Sessions {
         id: InterviewId,
     ) -> Result<(Node, Interview), InterviewError> {
         let view = self.graph.view(&Self::system(ctx), &Ref::main()).await?;
+        Self::interview_in(&view, id).await
+    }
+
+    async fn interview_in(
+        view: &ko_graph::View,
+        id: InterviewId,
+    ) -> Result<(Node, Interview), InterviewError> {
         match view.node(id.into()).await? {
             Some(n) if n.ty.as_str() == "Interview" => {
                 let node = n.into_inner();
@@ -427,6 +441,19 @@ impl Sessions {
     async fn next_turn(&self, ctx: &TenantCtx, id: InterviewId) -> Result<TurnOut, InterviewError> {
         let (node, iv) = self.load(ctx, id).await?;
         let view = self.graph.view(&Self::system(ctx), &Ref::main()).await?;
+        self.ask_model(&view, &iv, &transcript_of(&node)).await
+    }
+
+    /// The one place the interviewer prompt is built and sent: the briefing (language, topic,
+    /// the questions the interview is about), then `entries` as alternating turns, ending with
+    /// the last of them. `view` is the graph the questions and reply sources are read from.
+    async fn ask_model(
+        &self,
+        view: &ko_graph::View,
+        iv: &Interview,
+        entries: &[Value],
+    ) -> Result<TurnOut, InterviewError> {
+        let id = iv.id;
         let mut questions = Vec::new();
         for (_, q) in view.out(id.into(), Some(ABOUT)).await? {
             if q.ty.as_str() == "Question" {
@@ -456,8 +483,8 @@ impl Sessions {
                 content: text,
             }),
         };
-        for entry in transcript_of(&node) {
-            if let Some(sid) = source_of(&entry) {
+        for entry in entries {
+            if let Some(sid) = source_of(entry) {
                 if let Some(n) = view.node(sid.into()).await? {
                     let source = Record::<Source>::from_node(&n)?.value;
                     if let SourceContent::Inline { text, .. } = source.content {
@@ -583,6 +610,7 @@ impl Sessions {
     }
 
     /// The interviewee answers; the reply is stored as a Source and the next question returned.
+    /// This is [`Sessions::store_reply`] and then [`Sessions::next_message`], in sequence.
     pub async fn reply(
         &self,
         ctx: &TenantCtx,
@@ -592,6 +620,30 @@ impl Sessions {
         confidential: bool,
         now: DateTime<Utc>,
     ) -> Result<Turn, InterviewError> {
+        let reply = self
+            .store_reply(ctx, interview, text, language, confidential, now)
+            .await?;
+        // The answer is durable; only now call the model.
+        match self.next_message(ctx, interview, reply, now).await? {
+            Some(turn) => Ok(turn),
+            // Answered by someone else between the two halves (a queued job): their message
+            // is the next one.
+            None => self.answer_of(ctx, interview, reply).await,
+        }
+    }
+
+    /// First half of a reply: checks the interviewee, that the interview is `Active` and not
+    /// paused, and stores the person's words as a Source and in the transcript. No model call.
+    /// Returns the Source, which names the reply to [`Sessions::next_message`].
+    pub async fn store_reply(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        text: &str,
+        language: &str,
+        confidential: bool,
+        now: DateTime<Utc>,
+    ) -> Result<SourceId, InterviewError> {
         let (mut node, iv) = self.load(ctx, interview).await?;
         Self::require_interviewee(ctx, &iv)?;
         if iv.status != InterviewStatus::Active {
@@ -643,27 +695,123 @@ impl Sessions {
             now,
         )
         .await?;
+        Ok(source_id)
+    }
 
-        // The answer is durable; only now call the model.
-        let out = self.next_turn(ctx, interview).await?;
-        let (mut node, _) = self.load(ctx, interview).await?;
-        push_entry(
-            &mut node,
-            json!({ "speaker": "interviewer", "text": out.message }),
-        );
-        let mut tx = self.tx_for(ctx, &node.labels).await?;
-        tx.put_node(node)?;
-        tx.commit_at(
-            Cause::Interview(interview),
-            "interviewer message",
-            Vec::new(),
-            now,
+    /// Second half of a reply: asks the model for the interviewer's message after the stored
+    /// reply `upto` (the model sees the transcript up to and including that reply, not later
+    /// ones) and stores it right after that reply.
+    ///
+    /// Idempotent: when `upto` is not in the transcript, the interview is no longer `Active`,
+    /// or the reply already has an interviewer message after it, nothing is asked and nothing
+    /// is stored (`Ok(None)`). A failed model call stores nothing, so the call can be made
+    /// again; a second call after success does not add a second message. The message is
+    /// written pinned to the head it was checked against; when another commit overtakes the
+    /// write it checks again.
+    pub async fn next_message(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        upto: SourceId,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Turn>, InterviewError> {
+        let sys = Self::system(ctx);
+        let store = self.graph.system_store(&sys)?;
+        let head = store.resolve(&sys, &Ref::main()).await?;
+        let view = self.graph.view(&sys, &Ref::Commit(head)).await?;
+        let (node, iv) = Self::interview_in(&view, interview).await?;
+        Self::require_interviewee(ctx, &iv)?;
+        if iv.status != InterviewStatus::Active {
+            return Ok(None);
+        }
+        let entries = transcript_of(&node);
+        let Some(at) = entries.iter().position(|e| source_of(e) == Some(upto)) else {
+            return Ok(None);
+        };
+        if entries.get(at + 1).is_some_and(is_interviewer) {
+            return Ok(None);
+        }
+        let out = self.ask_model(&view, &iv, &entries[..=at]).await?;
+        let actor = ctx.actor().clone();
+        for _ in 0..HEAD_TRIES {
+            let store = self.graph.system_store(&sys)?;
+            let head = store.resolve(&sys, &Ref::main()).await?;
+            let view = self.graph.view(&sys, &Ref::Commit(head.clone())).await?;
+            let (mut node, iv) = Self::interview_in(&view, interview).await?;
+            if iv.status != InterviewStatus::Active {
+                return Ok(None);
+            }
+            let mut entries = transcript_of(&node);
+            let Some(at) = entries.iter().position(|e| source_of(e) == Some(upto)) else {
+                return Ok(None);
+            };
+            if entries.get(at + 1).is_some_and(is_interviewer) {
+                return Ok(None);
+            }
+            entries.insert(
+                at + 1,
+                json!({ "speaker": "interviewer", "text": out.message, "done": out.done }),
+            );
+            node.props
+                .insert("transcript".to_owned(), Value::Array(entries));
+            let mut tx = self
+                .graph
+                .tx_on_behalf_at(&sys, &BranchName::main(), actor.clone(), &head)
+                .await?;
+            tx.put_node(node)?;
+            match tx
+                .commit_at(
+                    Cause::Interview(interview),
+                    "interviewer message",
+                    Vec::new(),
+                    now,
+                )
+                .await
+            {
+                Ok(_) => {
+                    return Ok(Some(Turn {
+                        interviewer: out.message,
+                        done: out.done,
+                    }));
+                }
+                Err(ko_graph::GraphError::Store(ko_store::StoreError::HeadMoved { .. })) => {
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(
+            ko_graph::GraphError::Store(ko_store::StoreError::HeadMoved {
+                expected: "the head read".to_owned(),
+                actual: "a newer head".to_owned(),
+            })
+            .into(),
         )
-        .await?;
-        Ok(Turn {
-            interviewer: out.message,
-            done: out.done,
-        })
+    }
+
+    /// The interviewer message stored after reply `upto`, as a `Turn`.
+    async fn answer_of(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        upto: SourceId,
+    ) -> Result<Turn, InterviewError> {
+        let (node, _) = self.load(ctx, interview).await?;
+        let entries = transcript_of(&node);
+        entries
+            .iter()
+            .position(|e| source_of(e) == Some(upto))
+            .and_then(|at| entries.get(at + 1))
+            .filter(|e| is_interviewer(e))
+            .map(|e| Turn {
+                interviewer: e
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                done: e.get("done").and_then(Value::as_bool) == Some(true),
+            })
+            .ok_or(InterviewError::UnknownInterview(interview))
     }
 
     /// Whether an active interview is paused (interviewee only).

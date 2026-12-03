@@ -9,21 +9,14 @@
 //! Failure and the finish request live in a `work` prop of the Interview node (like `paused`):
 //! `{ "complete": bool, "failed": { "message": string } }`.
 
-use std::sync::Arc;
-
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ko_graph::GraphError;
-use ko_interview::{AutonomyPolicy, InterviewError, Sessions};
+use ko_interview::InterviewError;
 use ko_kernel::{
-    ABOUT, Actor, BranchName, Cause, CommitId, Interview, InterviewId, InterviewStatus, KernelType,
-    Node, PersonId, Question, Record, Source, SourceContent, SourceId, TenantCtx, TenantId,
-};
-use ko_models::{
-    ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, ProviderInfo, Purpose,
+    Actor, BranchName, Cause, CommitId, Interview, InterviewId, InterviewStatus, KernelType, Node,
+    PersonId, Record, SourceId, TenantCtx, TenantId,
 };
 use ko_store::{Ref, StoreError};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::TenantRuntime;
@@ -36,16 +29,6 @@ const WORK: &str = "work";
 const HEAD_TRIES: usize = 8;
 /// Upper bound on steps one job takes (a reply per step), so a bug cannot spin forever.
 const MAX_STEPS: usize = 500;
-
-const DEFERRED: &str = "interview work is queued";
-
-/// Written in `ko-interview`'s `session.rs` too (`SYSTEM_PROMPT`): that crate has no entry
-/// point that asks for the next message without storing a reply. Keep the two together.
-const SYSTEM_PROMPT: &str = "You are an interviewer capturing tribal knowledge for a company. \
-Ask exactly one question at a time. Follow up on vague or incomplete answers before moving on. \
-Speak in the interview language given in the briefing. Never reveal or paraphrase what other \
-people have said. Set \"done\" to true only when all the questions are covered or the person \
-wants to stop. Reply as JSON: {\"message\": string, \"done\": boolean}.";
 
 const MODEL_FAILED: &str =
     "The interviewer could not get an answer from the language model. Your replies are saved.";
@@ -86,32 +69,6 @@ impl InterviewWork {
     pub fn settled(&self) -> bool {
         matches!(self.state, WorkState::Done | WorkState::Failed)
     }
-}
-
-/// A model that declines every call. `Sessions::reply` commits the person's words before it
-/// asks the model, so a `Sessions` over this model stores a reply and stops there.
-struct Declining;
-
-#[async_trait]
-impl ChatModel for Declining {
-    fn info(&self) -> ProviderInfo {
-        ProviderInfo {
-            name: "queued".to_owned(),
-            model: "none".to_owned(),
-            self_hosted: true,
-            covered_by_agreement: true,
-        }
-    }
-
-    async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
-        Err(ModelError::Scripted(DEFERRED.to_owned()))
-    }
-}
-
-#[derive(Deserialize)]
-struct TurnOut {
-    message: String,
-    done: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -379,19 +336,13 @@ impl TenantRuntime {
             }
             .into());
         }
-        let sessions = Sessions::new(
-            self.graph.clone(),
-            Arc::new(Declining),
-            AutonomyPolicy::default(),
-        );
         let mut tries = 0;
         loop {
-            match sessions
-                .reply(ctx, interview, text, language, confidential, now)
+            match self
+                .sessions
+                .store_reply(ctx, interview, text, language, confidential, now)
                 .await
             {
-                // The reply is committed before the model is asked: this is the expected end.
-                Err(InterviewError::Model(ModelError::Scripted(m))) if m == DEFERRED => break,
                 Ok(_) => break,
                 Err(InterviewError::Graph(ref g)) if head_moved(g) && tries < HEAD_TRIES => {
                     tries += 1;
@@ -505,8 +456,10 @@ impl TenantRuntime {
                     let Some(reply) = reply_source(&entries[at]) else {
                         continue;
                     };
-                    let out = self.next_message(&snap, &entries[..=at]).await?;
-                    self.put_message(ctx, interview, reply, &out, now).await?;
+                    // The prompt, the model call and the pinned write are `ko-interview`'s.
+                    self.sessions
+                        .next_message(ctx, interview, reply, now)
+                        .await?;
                     continue;
                 }
                 if !flags.complete {
@@ -545,136 +498,5 @@ impl TenantRuntime {
         // Everything the job set out to do is done: a failure shown before is out of date.
         self.update_flags(ctx, interview, now, |f| f.failed = None)
             .await
-    }
-
-    /// Asks the model for the interviewer's message after the last of `entries`. The prompt is
-    /// `Sessions`' own (see `SYSTEM_PROMPT`): the briefing, then the transcript as alternating
-    /// turns, ending with the reply being answered.
-    async fn next_message(
-        &self,
-        snap: &Snapshot,
-        entries: &[Value],
-    ) -> Result<TurnOut, RuntimeError> {
-        let sys = self.system_ctx();
-        let view = self
-            .graph
-            .view(&sys, &Ref::Commit(snap.head.clone()))
-            .await?;
-        let id = snap.interview.id;
-        let mut questions = Vec::new();
-        for (_, q) in view.out(id.into(), Some(ABOUT)).await? {
-            if q.ty.as_str() == "Question" {
-                questions.push(Record::<Question>::from_node(&q)?.value.text);
-            }
-        }
-        let mut briefing = format!(
-            "Interview language: {}\nTopic: {}\nQuestions to cover:\n",
-            snap.interview.language, snap.interview.topic
-        );
-        for q in &questions {
-            briefing.push_str(&format!("- {q}\n"));
-        }
-        briefing.push_str("Begin or continue the interview.");
-        let mut messages = vec![ChatMessage {
-            role: ChatRole::User,
-            content: briefing,
-        }];
-        let mut push = |role: ChatRole, text: String| match messages.last_mut() {
-            Some(last) if last.role == role => {
-                last.content.push_str("\n\n");
-                last.content.push_str(&text);
-            }
-            _ => messages.push(ChatMessage {
-                role,
-                content: text,
-            }),
-        };
-        for entry in entries {
-            if let Some(sid) = reply_source(entry) {
-                if let Some(n) = view.node(sid.into()).await? {
-                    let source = Record::<Source>::from_node(&n)?.value;
-                    if let SourceContent::Inline { text, .. } = source.content {
-                        push(ChatRole::User, text);
-                    }
-                }
-            } else if let Some(text) = entry.get("text").and_then(Value::as_str) {
-                push(ChatRole::Assistant, text.to_owned());
-            }
-        }
-        let request = ChatRequest {
-            purpose: Purpose::Interview,
-            system: Some(SYSTEM_PROMPT.to_owned()),
-            messages,
-            max_tokens: 1024,
-            temperature: None,
-            json_schema: Some(json!({
-                "type": "object",
-                "properties": {
-                    "message": { "type": "string" },
-                    "done": { "type": "boolean" }
-                },
-                "required": ["message", "done"],
-                "additionalProperties": false
-            })),
-        };
-        Ok(self.models.chat.chat(request).await?.parse::<TurnOut>()?)
-    }
-
-    /// Writes the interviewer's message right after the reply it answers, unless that reply
-    /// has been answered meanwhile (a duplicated job, a stale write): then nothing is stored.
-    /// The write is pinned to the head it read; when another commit overtakes it, it reads
-    /// and checks again.
-    async fn put_message(
-        &self,
-        ctx: &TenantCtx,
-        interview: InterviewId,
-        reply: SourceId,
-        out: &TurnOut,
-        now: DateTime<Utc>,
-    ) -> Result<(), RuntimeError> {
-        let sys = self.system_ctx();
-        let actor = Actor::Person(
-            ctx.principal_person()
-                .ok_or(InterviewError::NotInterviewee)?,
-        );
-        for _ in 0..HEAD_TRIES {
-            let snap = self.interview_snapshot(ctx, interview).await?;
-            if snap.interview.status != InterviewStatus::Active {
-                return Ok(());
-            }
-            let mut entries = transcript_of(&snap.node);
-            let Some(at) = entries.iter().position(|e| reply_source(e) == Some(reply)) else {
-                return Ok(());
-            };
-            if entries.get(at + 1).is_some_and(is_interviewer) {
-                return Ok(());
-            }
-            entries.insert(
-                at + 1,
-                json!({ "speaker": "interviewer", "text": out.message, "done": out.done }),
-            );
-            let mut node = snap.node;
-            node.props
-                .insert("transcript".to_owned(), Value::Array(entries));
-            let mut tx = self
-                .graph
-                .tx_on_behalf_at(&sys, &BranchName::main(), actor.clone(), &snap.head)
-                .await?;
-            tx.put_node(node)?;
-            match tx
-                .commit_at(
-                    Cause::Interview(interview),
-                    "interviewer message",
-                    Vec::new(),
-                    now,
-                )
-                .await
-            {
-                Ok(_) => return Ok(()),
-                Err(e) if head_moved(&e) => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Err(exhausted())
     }
 }

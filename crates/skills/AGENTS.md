@@ -34,3 +34,10 @@ implements it.
   (`croner`).
 - The `ask` tool uses `AnswerEngine::ask_read_only` (spec 0023): a skill run never queues a
   Question. The no-knowledge-writes test covers it.
+
+## Erasing a person's runs (spec 0072)
+
+- `SkillEngine::erase_person_runs(ctx, person, now)` (`Action::Erase` or system) blanks every
+  `SkillRun` whose `audience` is the person: `output`, each action's `args` (a JSON string
+  `[erased]`) and its outcome text (executed, refused or failed). Skill, audience, time, tool and
+  action names and delivery stay. One commit with `ErasureMark::text`. Idempotent.

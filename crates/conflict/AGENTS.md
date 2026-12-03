@@ -75,3 +75,10 @@ implements it.
   `contradicts` edge that are not sides of the conflict (and links `supersedes`).
 - One info line per check (`purpose=conflict_check`, `phase` pairwise|sweep, claim, conflict,
   candidate count, `verdicts` = `claimid=relation,..`, `unusable`): ids only, no statement text.
+
+## Erasing a person's notes (spec 0072)
+
+- `ConflictEngine::erase_person_notes(ctx, person, now)` (`Action::Erase` or system) sets
+  `resolution.note` to `[erased]` on every conflict whose `resolution.resolved_by` is the person,
+  in one commit with `ErasureMark::text`. Winner, status, resolver and time stay. `Question` has
+  no typed note (its text is generated), so nothing there is blanked. Idempotent.

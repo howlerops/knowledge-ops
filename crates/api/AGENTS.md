@@ -279,3 +279,10 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   private schema of `KO_TEST_DATABASE_URL`, with a fake OIDC provider. Graphs are not shared: a file
   uploaded to one is a 404 on the other. The jobs used are ones that need no graph content
   (`Remember` of a missing turn logs one line per run, which the test counts).
+
+## Person erase response (spec 0072)
+
+- `POST /v1/people/{id}/erase` also blanks capture proposals, feedback comments, skill runs, the
+  resolution notes the person typed and the interviewer's text in their interviews (each in its
+  crate, one marked commit each) and queues the purge. The response gains `capture_proposals`,
+  `feedback`, `skill_runs`, `resolution_notes`, `interview_turns`. `tests/erase_person_rest.rs`.

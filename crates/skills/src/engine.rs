@@ -43,7 +43,7 @@ actions to request, each { name, args }; only request actions from the permitted
 
 /// Declarative agents over the graph. See the crate's AGENTS.md for the invariants.
 pub struct SkillEngine {
-    graph: Graph,
+    pub(crate) graph: Graph,
     models: ModelSet,
     answers: AnswerEngine,
     conflicts: ConflictEngine,

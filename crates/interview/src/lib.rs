@@ -5,6 +5,7 @@
 
 pub mod agenda;
 pub mod autonomy;
+pub mod erase;
 pub mod error;
 pub mod ingest;
 pub mod session;
@@ -12,6 +13,7 @@ mod translate;
 
 pub use agenda::*;
 pub use autonomy::*;
+pub use erase::*;
 pub use error::*;
 pub use ingest::*;
 pub use session::*;

@@ -65,3 +65,11 @@ same layer as `skills` and `connectors`.
   are blanked in the marked commit and deleted in the next (the purge only reaches nodes that still
   exist after the marked commit). One `ErasureMark::text`. Not touched: `CaptureProposal.text`,
   `Feedback.comment`, other people's turns (also when they quote the person).
+
+## Erasing a person's records (spec 0072)
+
+- `ChatEngine::erase_person_records(ctx, person, now)` (`Action::Erase` or system) blanks
+  `CaptureProposal.text` for proposals whose `person` is the erased person and `Feedback.comment`
+  for their feedback, in one commit with `ErasureMark::text`. Ids, thread, turn, kind, status,
+  rating stay. Idempotent. The API calls it after `erase_person_text`. (The "not touched" list
+  above no longer applies to proposals and feedback.)

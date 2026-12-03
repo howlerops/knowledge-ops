@@ -431,3 +431,71 @@ async fn a_reply_whose_job_was_lost_shows_as_queued_and_retry_queues_it() {
     s.drain().await;
     assert_eq!(s.work().await.state, WorkState::Done);
 }
+
+/// The request the worker sends for the second question of a fixed session, as the model sees
+/// it. Captured before spec 0073 moved the prompt into `ko-interview`; it must not change.
+fn request_json(r: &ko_models::ChatRequest) -> Value {
+    serde_json::to_value(r).unwrap()
+}
+
+#[tokio::test]
+async fn the_worker_request_is_unchanged_by_the_move_into_ko_interview() {
+    let s = started().await;
+    let before = s.calls();
+    s.reply("Acme pays net 30.", 1).await;
+    s.drain().await;
+    let requests = s.env.interview_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), before + 1);
+    let got = request_json(&requests[before]);
+    let want: Value = serde_json::from_str(
+        r##"{"purpose":"Interview","system":"You are an interviewer capturing tribal knowledge for a company. Ask exactly one question at a time. Follow up on vague or incomplete answers before moving on. Speak in the interview language given in the briefing. Never reveal or paraphrase what other people have said. Set \"done\" to true only when all the questions are covered or the person wants to stop. Reply as JSON: {\"message\": string, \"done\": boolean}.","messages":[{"role":"user","content":"Interview language: en\nTopic: payment terms\nQuestions to cover:\nBegin or continue the interview."},{"role":"assistant","content":"Question 1."},{"role":"user","content":"Acme pays net 30."}],"max_tokens":1024,"temperature":null,"json_schema":{"type":"object","properties":{"message":{"type":"string"},"done":{"type":"boolean"}},"required":["message","done"],"additionalProperties":false}}"##,
+    )
+    .unwrap();
+    assert_eq!(got, want);
+    // The stored interviewer message keeps its shape too.
+    let t = s.transcript().await;
+    assert_eq!(
+        t[2],
+        serde_json::json!({ "speaker": "interviewer", "text": "Question 2.", "done": false })
+    );
+}
+
+/// The worker and `Sessions::reply` build the same request for the same conversation.
+#[tokio::test]
+async fn the_worker_sends_the_same_request_the_interview_crate_does() {
+    let s = started().await;
+    let before = s.calls();
+    // Interview A: answered by the worker.
+    s.reply("Acme pays net 30.", 1).await;
+    s.drain().await;
+    // Interview B: the same topic and words, answered by `Sessions::reply` in one call.
+    let ann = s.t.add_person("Bob", &["member"]).await;
+    let bctx = s.t.rt_ctx(ann);
+    let b =
+        s.t.rt
+            .sessions
+            .self_start(&bctx, "Payment terms", InterviewMode::Text, "en", ts())
+            .await
+            .unwrap()
+            .value
+            .id;
+    s.t.rt.sessions.start(&bctx, b, false, ts()).await.unwrap();
+    s.t.rt
+        .sessions
+        .reply(&bctx, b, "Acme pays net 30.", "en", false, ts())
+        .await
+        .unwrap();
+    let requests = s.env.interview_requests.lock().unwrap().clone();
+    // [before] worker reply A; then start B, reply B.
+    assert_eq!(requests.len(), before + 3);
+    let normal = |r: &ko_models::ChatRequest| {
+        let mut v = request_json(r);
+        for m in v["messages"].as_array_mut().unwrap() {
+            if m["role"] == "assistant" {
+                m["content"] = Value::from("<question>");
+            }
+        }
+        v
+    };
+    assert_eq!(normal(&requests[before]), normal(&requests[before + 2]));
+}

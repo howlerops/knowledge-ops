@@ -90,3 +90,11 @@ implements it.
 - Every item of a reply is stored or has a line in `skipped`: also a claim that only
   corroborates an existing one ("already recorded") and an entity reference used twice.
 - Tests: `tests/ingest_loses_nothing.rs` (the fifteen customers, the Redwood names).
+
+## Erasing an interviewee's sessions (spec 0072)
+
+- `erase.rs`: `erase_person_interviews(&Graph, ctx, person, now)` (`Action::Erase` or system) blanks
+  the `text` of every `interviewer` entry of the `transcript` prop of interviews whose
+  `interviewee` is the person (and any `summary`/`summaries` prop; none is written today). An
+  `interviewee` entry holds only a source id (the words are in the source, shredded by the person's
+  erasure) and stays. One commit with `ErasureMark::text`. Idempotent.

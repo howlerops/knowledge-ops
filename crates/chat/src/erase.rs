@@ -19,7 +19,9 @@ use ko_policy::{Action, Resource};
 
 use crate::engine::{ChatEngine, record_of, retry, sys_ctx};
 use crate::threads::summary_id;
-use crate::types::{ChatError, Memory, Thread, ThreadId, ThreadSummary, Turn};
+use crate::types::{
+    CaptureProposal, ChatError, Feedback, Memory, Thread, ThreadId, ThreadSummary, Turn,
+};
 
 /// What [`ChatEngine::erase_person_text`] blanked. Ids and counts only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -228,5 +230,99 @@ impl ChatEngine {
             out.commits.push(id);
         }
         Ok(out)
+    }
+}
+
+/// What [`ChatEngine::erase_person_records`] blanked. Ids and counts only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordErasure {
+    /// Capture proposals of the person whose text was blanked.
+    pub capture_proposals: Vec<NodeId>,
+    /// Feedback of the person whose comment was blanked.
+    pub feedback: Vec<NodeId>,
+    /// The commit that carries the erasure mark (`None` when nothing was blanked).
+    pub commit: Option<CommitId>,
+}
+
+impl ChatEngine {
+    /// Blanks the text of every `CaptureProposal` the person made or was offered and the comment
+    /// of every `Feedback` they wrote (spec 0072), in one commit with an `ErasureMark`, so the
+    /// purge rewrites the older stored versions. Ids, threads, turns, ratings, kinds and statuses
+    /// stay. A proposal's `Correction` target is an id, not text. Needs `Action::Erase`
+    /// (admins) or the system. Idempotent. Other people's records are not touched.
+    pub async fn erase_person_records(
+        &self,
+        ctx: &TenantCtx,
+        person: PersonId,
+        now: DateTime<Utc>,
+    ) -> Result<RecordErasure, ChatError> {
+        let caller = self.graph.view(ctx, &ko_store::Ref::main()).await?;
+        self.graph.authorizer().authorize(
+            caller.principal(),
+            Action::Erase,
+            &Resource::of_type(CaptureProposal::TYPE),
+            (),
+        )?;
+        let sys = sys_ctx(ctx);
+        retry(|| async {
+            let view = self.sys_view(ctx).await?;
+            let mut proposals: Vec<Record<CaptureProposal>> = Vec::new();
+            for n in view
+                .nodes_of_type(&TypeName::new(CaptureProposal::TYPE))
+                .await?
+            {
+                let rec = record_of::<CaptureProposal>(&n)?;
+                if rec.value.person == person && rec.value.text != ERASED_STATEMENT {
+                    proposals.push(rec);
+                }
+            }
+            let mut feedback: Vec<Record<Feedback>> = Vec::new();
+            for n in view.nodes_of_type(&TypeName::new(Feedback::TYPE)).await? {
+                let rec = record_of::<Feedback>(&n)?;
+                if rec.value.person == person
+                    && rec
+                        .value
+                        .comment
+                        .as_deref()
+                        .is_some_and(|c| c != ERASED_STATEMENT)
+                {
+                    feedback.push(rec);
+                }
+            }
+            if proposals.is_empty() && feedback.is_empty() {
+                return Ok(RecordErasure::default());
+            }
+            let mut tx = self
+                .graph
+                .tx_at(&sys, &BranchName::main(), view.commit())
+                .await?;
+            let mut out = RecordErasure::default();
+            let mut blanked: Vec<NodeId> = Vec::new();
+            for mut rec in proposals {
+                rec.value.text = e();
+                let id = NodeId::from(rec.value.id);
+                blanked.push(id);
+                out.capture_proposals.push(id);
+                tx.put(rec)?;
+            }
+            for mut rec in feedback {
+                rec.value.comment = Some(e());
+                blanked.push(rec.value.id);
+                out.feedback.push(rec.value.id);
+                tx.put(rec)?;
+            }
+            tx.put_node(ErasureMark::text(person, blanked, now.timestamp_millis()).to_node()?)?;
+            let commit = tx
+                .commit_at(
+                    Cause::Human,
+                    "erase person's capture proposals and feedback",
+                    Vec::new(),
+                    now,
+                )
+                .await?;
+            out.commit = Some(commit.id);
+            Ok(out)
+        })
+        .await
     }
 }

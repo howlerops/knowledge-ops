@@ -151,10 +151,31 @@ pub async fn erase_person(
         .await
         .map_err(slack_error)?;
     let chat = auth.rt.chat.erase_person_text(&ctx, person, now).await?;
+    // The rest of what they wrote (spec 0072): capture proposals, feedback comments, skill
+    // runs, the notes they typed on conflicts and the interviewer's side of their interviews.
+    let records = auth.rt.chat.erase_person_records(&ctx, person, now).await?;
+    let runs = auth.rt.skills.erase_person_runs(&ctx, person, now).await?;
+    let notes = auth
+        .rt
+        .conflicts
+        .erase_person_notes(&ctx, person, now)
+        .await?;
+    let interviews =
+        ko_interview::erase_person_interviews(&auth.rt.graph, &ctx, person, now).await?;
     let mut commits = erasure.commits.clone();
     commits.extend(slack.commit.iter().cloned());
     commits.extend(chat.commits.iter().cloned());
-    if slack.commit.is_some() || !chat.commits.is_empty() {
+    commits.extend(records.commit.iter().cloned());
+    commits.extend(runs.commit.iter().cloned());
+    commits.extend(notes.commit.iter().cloned());
+    commits.extend(interviews.commit.iter().cloned());
+    if slack.commit.is_some()
+        || !chat.commits.is_empty()
+        || records.commit.is_some()
+        || runs.commit.is_some()
+        || notes.commit.is_some()
+        || interviews.commit.is_some()
+    {
         state
             .runtime
             .queue()
@@ -173,6 +194,11 @@ pub async fn erase_person(
             "already_erased": erasure.already_erased,
             "slack_turns": slack.turns,
             "chat_turns": chat.turns.len(),
+            "capture_proposals": records.capture_proposals.len(),
+            "feedback": records.feedback.len(),
+            "skill_runs": runs.runs.len(),
+            "resolution_notes": notes.conflicts.len(),
+            "interview_turns": interviews.turns,
         }),
     )
     .await?;
@@ -189,6 +215,11 @@ pub async fn erase_person(
         "purge_days": auth.rt.erasure_purge_days(),
         "slack_turns": slack.turns,
         "chat_turns": chat.turns.len(),
+        "capture_proposals": records.capture_proposals.len(),
+        "feedback": records.feedback.len(),
+        "skill_runs": runs.runs.len(),
+        "resolution_notes": notes.conflicts.len(),
+        "interview_turns": interviews.turns,
     })))
 }
 
