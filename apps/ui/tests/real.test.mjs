@@ -110,7 +110,8 @@ async function signIn(token, startPath = "/", pg = page) {
   await pg.goto(origin + startPath);
   await field(pg, "Dev token").fill(token);
   await pg.getByRole("button", { name: "Sign in" }).click();
-  await button("New question", pg).waitFor({ state: "visible" }).catch(async () => {
+  // .first(): the "isn't available" page has its own New question button, and two matches reject.
+  await button("New question", pg).first().waitFor({ state: "visible" }).catch(async () => {
     await button("Open menu", pg).waitFor({ state: "visible" });
   });
 }
@@ -406,7 +407,8 @@ test("real_rename_and_delete_a_thread", async () => {
   await button("Confirm delete conversation").click();
   await until(async () => (await recent("Renewal month").count()) === 0, "the thread to leave Recent");
   assert.equal((await api("ben-token", `/v1/threads/${id}`)).status, 404);
-  assert.equal(threadPath(), "/ask");
+  // The list updates before the address does; wait for the address rather than race it.
+  await until(() => threadPath() === "/ask", "the address to return to /ask");
   await visible("What would you like to know, Ben?");
 });
 
