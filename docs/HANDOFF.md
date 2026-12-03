@@ -95,8 +95,6 @@ shape of the real one (`evals/results/superseded/README.md`).
   server processes need a shared store or sticky routing.
 - **A label the uploader is not cleared for is refused at upload** (the policy has no
   exception for authorship).
-- **File download needs a cookie session**; it does not work with a developer token.
-- **A label the uploader is not cleared for hides the file from the uploader.**
 - **DNS rebinding** on a tenant-supplied model URL is narrowed, not closed.
 - **Merge, diff and search on the Omnigraph backend load whole snapshots.**
 - **Memory content rules** are a keyword filter and a prompt; deliberately blunt.
