@@ -258,7 +258,11 @@ impl OidcClient {
     }
 
     /// Exchanges the authorization code for the raw ID token. The verifier is required.
-    pub async fn exchange_code(&self, code: &str, code_verifier: &str) -> Result<String, AuthError> {
+    pub async fn exchange_code(
+        &self,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<String, AuthError> {
         if code_verifier.len() < 43 {
             return Err(AuthError::MissingVerifier);
         }
@@ -319,7 +323,9 @@ impl OidcClient {
                 return Ok(key);
             }
             // Claim the refresh slot before fetching: failures back off too.
-            let allowed = cache.fetched_at.is_none_or(|at| now - at >= self.min_refresh);
+            let allowed = cache
+                .fetched_at
+                .is_none_or(|at| now - at >= self.min_refresh);
             if allowed {
                 cache.fetched_at = Some(now);
             }
@@ -388,9 +394,8 @@ impl OidcClient {
             .map_err(|e| {
                 use jsonwebtoken::errors::ErrorKind::*;
                 match e.kind() {
-                    InvalidSignature | InvalidAlgorithm | InvalidAlgorithmName | InvalidKeyFormat => {
-                        t(TokenError::BadSignature)
-                    }
+                    InvalidSignature | InvalidAlgorithm | InvalidAlgorithmName
+                    | InvalidKeyFormat => t(TokenError::BadSignature),
                     _ => t(TokenError::Malformed),
                 }
             })?
@@ -499,5 +504,6 @@ async fn read_json(response: reqwest::Response) -> Result<Value, AuthError> {
     if bytes.len() > MAX_RESPONSE_BYTES {
         return Err(AuthError::Provider("the provider's answer is too large"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| AuthError::Provider("the provider's answer is not JSON"))
+    serde_json::from_slice(&bytes)
+        .map_err(|_| AuthError::Provider("the provider's answer is not JSON"))
 }

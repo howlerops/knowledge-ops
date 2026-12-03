@@ -70,10 +70,16 @@ pub trait Directory: Send + Sync {
     async fn auto_provision(&self, tenant: TenantId) -> Result<bool, DirectoryError>;
 
     /// A person by email, including one who is deactivated; not one who was deleted.
-    async fn find_user(&self, tenant: TenantId, email: &str)
-    -> Result<Option<DirUser>, DirectoryError>;
-    async fn get_user(&self, tenant: TenantId, id: PersonId)
-    -> Result<Option<DirUser>, DirectoryError>;
+    async fn find_user(
+        &self,
+        tenant: TenantId,
+        email: &str,
+    ) -> Result<Option<DirUser>, DirectoryError>;
+    async fn get_user(
+        &self,
+        tenant: TenantId,
+        id: PersonId,
+    ) -> Result<Option<DirUser>, DirectoryError>;
     /// Everyone who has not been deleted, in a stable order.
     async fn list_users(&self, tenant: TenantId) -> Result<Vec<DirUser>, DirectoryError>;
     /// Creates a person with the `member` role. If the email belonged to a person who was
@@ -89,8 +95,11 @@ pub trait Directory: Send + Sync {
     async fn delete_user(&self, tenant: TenantId, id: PersonId) -> Result<(), DirectoryError>;
 
     async fn list_groups(&self, tenant: TenantId) -> Result<Vec<DirGroup>, DirectoryError>;
-    async fn get_group(&self, tenant: TenantId, id: &str)
-    -> Result<Option<DirGroup>, DirectoryError>;
+    async fn get_group(
+        &self,
+        tenant: TenantId,
+        id: &str,
+    ) -> Result<Option<DirGroup>, DirectoryError>;
     /// Creates or replaces the group with this id.
     async fn put_group(&self, tenant: TenantId, group: DirGroup) -> Result<(), DirectoryError>;
     async fn delete_group(&self, tenant: TenantId, id: &str) -> Result<(), DirectoryError>;

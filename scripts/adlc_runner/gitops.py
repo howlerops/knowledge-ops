@@ -96,12 +96,12 @@ def prepare_worktree(root: Path, remote: str, default: str, branch: str, path: P
     return "resumed-remote" if on_remote else "new"
 
 
-# Start records are local state (see adlc_lib/started.py): they are neither work nor committed.
-_NOT_WORK = [".", ":(exclude)work/started"]
+# Start records (work/started, see adlc_lib/started.py) are local state: never work, never committed.
+_START_DIR = "work/started"
 
 
 def is_dirty(path: Path) -> bool:
-    return bool(git(path, ["status", "--porcelain", "--", *_NOT_WORK]).stdout.strip())
+    return bool(git(path, ["status", "--porcelain", "--", ".", f":(exclude){_START_DIR}"]).stdout.strip())
 
 
 def commits_ahead(path: Path, remote: str, default: str) -> int:
@@ -114,7 +114,8 @@ def commit_all(path: Path, message: str) -> None:
         git(path, ["var", "GIT_AUTHOR_IDENT"], check=False).returncode == 0
     env = {} if ident_ok else {"GIT_AUTHOR_NAME": "adlc-runner", "GIT_AUTHOR_EMAIL": "adlc-runner@localhost",
                                "GIT_COMMITTER_NAME": "adlc-runner", "GIT_COMMITTER_EMAIL": "adlc-runner@localhost"}
-    git(path, ["add", "-A", "--", *_NOT_WORK])
+    git(path, ["add", "-A"])
+    git(path, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", _START_DIR])  # unstage, keep the file
     git(path, ["commit", "--quiet", "-m", message], env=env)
 
 

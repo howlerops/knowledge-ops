@@ -32,7 +32,7 @@ pub use oidc::{AuthRequest, IdClaims, OidcClient, OidcProvider};
 pub use scim::{Scim, ScimConfig, ScimError, ScimReply};
 pub use secret::{Secret, random_token};
 pub use session::{
-    IDLE_TIMEOUT, MemorySessions, ABSOLUTE_LIFETIME, Session, SessionConfig, SessionError,
+    ABSOLUTE_LIFETIME, IDLE_TIMEOUT, MemorySessions, Session, SessionConfig, SessionError,
     SessionId, SessionStore,
 };
 pub use signin::{Refusal, SignInError, SignedIn, resolve_sign_in};

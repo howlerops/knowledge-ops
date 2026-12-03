@@ -131,7 +131,11 @@ fn text<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
 fn clean_name(raw: &str) -> Result<String> {
     let name = raw.trim();
     if name.is_empty() || name.len() > MAX_NAME || name.chars().any(char::is_control) {
-        return Err(ScimError::new(400, Some("invalidValue"), "the name is not valid"));
+        return Err(ScimError::new(
+            400,
+            Some("invalidValue"),
+            "the name is not valid",
+        ));
     }
     Ok(name.to_owned())
 }
@@ -155,13 +159,23 @@ fn display_name_of(body: &Value) -> Option<String> {
 
 /// A filter of the form `attr eq "value"`; the attribute is lower-cased.
 fn parse_filter(filter: &str) -> Result<(String, String)> {
-    let bad = || ScimError::new(400, Some("invalidFilter"), "only `<attribute> eq \"<value>\"` is supported");
+    let bad = || {
+        ScimError::new(
+            400,
+            Some("invalidFilter"),
+            "only `<attribute> eq \"<value>\"` is supported",
+        )
+    };
     let filter = filter.trim();
     let (attr, rest) = filter.split_once(' ').ok_or_else(bad)?;
     let rest = rest.trim_start();
     let (op, value) = rest.split_once(' ').ok_or_else(bad)?;
     let value = value.trim();
-    if !op.eq_ignore_ascii_case("eq") || value.len() < 2 || !value.starts_with('"') || !value.ends_with('"') {
+    if !op.eq_ignore_ascii_case("eq")
+        || value.len() < 2
+        || !value.starts_with('"')
+        || !value.ends_with('"')
+    {
         return Err(bad());
     }
     let inner = &value[1..value.len() - 1];
@@ -192,7 +206,11 @@ fn operations(body: &Value) -> Result<Vec<(String, Option<String>, Option<Value>
                 .map(str::to_ascii_lowercase)
                 .filter(|k| matches!(k.as_str(), "add" | "replace" | "remove"))
                 .ok_or_else(|| ScimError::new(400, Some("invalidSyntax"), "unknown operation"))?;
-            Ok((kind, text(op, "path").map(str::to_owned), op.get("value").cloned()))
+            Ok((
+                kind,
+                text(op, "path").map(str::to_owned),
+                op.get("value").cloned(),
+            ))
         })
         .collect()
 }
@@ -308,7 +326,12 @@ impl Scim {
             let mut teams = BTreeSet::new();
             for g in groups.iter().filter(|g| g.members.contains(&person)) {
                 let lower = g.display_name.to_ascii_lowercase();
-                if self.config.role_names.iter().any(|r| r.eq_ignore_ascii_case(&lower)) {
+                if self
+                    .config
+                    .role_names
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(&lower))
+                {
                     roles.insert(lower);
                 } else {
                     teams.insert(g.display_name.clone());
@@ -324,9 +347,10 @@ impl Scim {
     // ---- Users ----
 
     pub async fn create_user(&self, t: TenantId, body: &Value) -> Result<ScimReply> {
-        let user_name = normalize_email(
-            text(body, "userName").ok_or_else(|| ScimError::new(400, Some("invalidValue"), "userName is required"))?,
-        );
+        let user_name =
+            normalize_email(text(body, "userName").ok_or_else(|| {
+                ScimError::new(400, Some("invalidValue"), "userName is required")
+            })?);
         valid_user_name(&user_name)?;
         let display_name = match display_name_of(body) {
             Some(d) => clean_name(&d)?,
@@ -334,10 +358,16 @@ impl Scim {
         };
         let active = match body.get("active") {
             None => true,
-            Some(v) => truthy(v).ok_or_else(|| ScimError::new(400, Some("invalidValue"), "active must be a boolean"))?,
+            Some(v) => truthy(v).ok_or_else(|| {
+                ScimError::new(400, Some("invalidValue"), "active must be a boolean")
+            })?,
         };
         if self.directory.find_user(t, &user_name).await?.is_some() {
-            return Err(ScimError::new(409, Some("uniqueness"), "userName is already in use"));
+            return Err(ScimError::new(
+                409,
+                Some("uniqueness"),
+                "userName is already in use",
+            ));
         }
         let user = self
             .directory
@@ -386,7 +416,11 @@ impl Scim {
                 }
                 "externalid" => users.retain(|u| u.external_id.as_deref() == Some(value.as_str())),
                 _ => {
-                    return Err(ScimError::new(400, Some("invalidFilter"), "filter on userName or externalId"));
+                    return Err(ScimError::new(
+                        400,
+                        Some("invalidFilter"),
+                        "filter on userName or externalId",
+                    ));
                 }
             }
         }
@@ -406,7 +440,11 @@ impl Scim {
         if let Some(name) = text(body, "userName")
             && normalize_email(name) != current.user_name
         {
-            return Err(ScimError::new(400, Some("mutability"), "userName cannot be changed"));
+            return Err(ScimError::new(
+                400,
+                Some("mutability"),
+                "userName cannot be changed",
+            ));
         }
         let mut update = UserUpdate::default();
         if let Some(d) = display_name_of(body) {
@@ -414,9 +452,9 @@ impl Scim {
         }
         update.external_id = Some(text(body, "externalId").map(str::to_owned));
         if let Some(v) = body.get("active") {
-            update.active = Some(
-                truthy(v).ok_or_else(|| ScimError::new(400, Some("invalidValue"), "active must be a boolean"))?,
-            );
+            update.active = Some(truthy(v).ok_or_else(|| {
+                ScimError::new(400, Some("invalidValue"), "active must be a boolean")
+            })?);
         }
         self.apply_user_update(t, person, &current, update).await
     }
@@ -434,10 +472,13 @@ impl Scim {
                 match key.to_ascii_lowercase().as_str() {
                     "active" => {
                         if op != "remove" {
-                            update.active = Some(
-                                v.and_then(truthy)
-                                    .ok_or_else(|| ScimError::new(400, Some("invalidValue"), "active must be a boolean"))?,
-                            );
+                            update.active = Some(v.and_then(truthy).ok_or_else(|| {
+                                ScimError::new(
+                                    400,
+                                    Some("invalidValue"),
+                                    "active must be a boolean",
+                                )
+                            })?);
                         }
                     }
                     "displayname" | "name.formatted" => {
@@ -459,7 +500,11 @@ impl Scim {
                         if let Some(name) = v.and_then(Value::as_str)
                             && normalize_email(name) != current.user_name
                         {
-                            return Err(ScimError::new(400, Some("mutability"), "userName cannot be changed"));
+                            return Err(ScimError::new(
+                                400,
+                                Some("mutability"),
+                                "userName cannot be changed",
+                            ));
                         }
                     }
                     // Attributes this directory does not keep are accepted and ignored.
@@ -481,7 +526,9 @@ impl Scim {
                     }
                 }
                 (None, _) => {
-                    return Err(ScimError::invalid_syntax("an operation needs a path or an object value"));
+                    return Err(ScimError::invalid_syntax(
+                        "an operation needs a path or an object value",
+                    ));
                 }
             }
         }
@@ -546,8 +593,17 @@ impl Scim {
 
     /// A member reference, checked against this tenant's people.
     async fn member(&self, t: TenantId, m: &Value) -> Result<PersonId> {
-        let bad = || ScimError::new(400, Some("invalidValue"), "a member is not a user of this workspace");
-        let id: PersonId = text(m, "value").ok_or_else(bad)?.parse().map_err(|_| bad())?;
+        let bad = || {
+            ScimError::new(
+                400,
+                Some("invalidValue"),
+                "a member is not a user of this workspace",
+            )
+        };
+        let id: PersonId = text(m, "value")
+            .ok_or_else(bad)?
+            .parse()
+            .map_err(|_| bad())?;
         self.directory.get_user(t, id).await?.ok_or_else(bad)?;
         Ok(id)
     }
@@ -562,11 +618,15 @@ impl Scim {
     }
 
     pub async fn create_group(&self, t: TenantId, body: &Value) -> Result<ScimReply> {
-        let name = clean_name(
-            text(body, "displayName").ok_or_else(|| ScimError::new(400, Some("invalidValue"), "displayName is required"))?,
-        )?;
+        let name = clean_name(text(body, "displayName").ok_or_else(|| {
+            ScimError::new(400, Some("invalidValue"), "displayName is required")
+        })?)?;
         if self.name_taken(t, &name, None).await? {
-            return Err(ScimError::new(409, Some("uniqueness"), "displayName is already in use"));
+            return Err(ScimError::new(
+                409,
+                Some("uniqueness"),
+                "displayName is already in use",
+            ));
         }
         let mut members = self.members_of(t, body).await?;
         members.sort();
@@ -578,7 +638,8 @@ impl Scim {
             members,
         };
         self.directory.put_group(t, group.clone()).await?;
-        self.recompute(t, group.members.iter().copied().collect()).await?;
+        self.recompute(t, group.members.iter().copied().collect())
+            .await?;
         let users = self.users_by_id(t).await?;
         Ok(ScimReply {
             status: 201,
@@ -611,7 +672,11 @@ impl Scim {
                 "displayname" => groups.retain(|g| g.display_name.eq_ignore_ascii_case(&value)),
                 "externalid" => groups.retain(|g| g.external_id.as_deref() == Some(value.as_str())),
                 _ => {
-                    return Err(ScimError::new(400, Some("invalidFilter"), "filter on displayName or externalId"));
+                    return Err(ScimError::new(
+                        400,
+                        Some("invalidFilter"),
+                        "filter on displayName or externalId",
+                    ));
                 }
             }
         }
@@ -627,11 +692,15 @@ impl Scim {
             .get_group(t, id)
             .await?
             .ok_or_else(ScimError::not_found)?;
-        let name = clean_name(
-            text(body, "displayName").ok_or_else(|| ScimError::new(400, Some("invalidValue"), "displayName is required"))?,
-        )?;
+        let name = clean_name(text(body, "displayName").ok_or_else(|| {
+            ScimError::new(400, Some("invalidValue"), "displayName is required")
+        })?)?;
         if self.name_taken(t, &name, Some(id)).await? {
-            return Err(ScimError::new(409, Some("uniqueness"), "displayName is already in use"));
+            return Err(ScimError::new(
+                409,
+                Some("uniqueness"),
+                "displayName is already in use",
+            ));
         }
         let mut members = self.members_of(t, body).await?;
         members.sort();
@@ -698,7 +767,9 @@ impl Scim {
                                 }
                             }
                         }
-                        _ => return Err(ScimError::invalid_syntax("unsupported members operation")),
+                        _ => {
+                            return Err(ScimError::invalid_syntax("unsupported members operation"));
+                        }
                     }
                 }
                 (None, Some(Value::Object(map))) => {
@@ -722,17 +793,28 @@ impl Scim {
                 _ => return Err(ScimError::invalid_syntax("unsupported operation")),
             }
         }
-        if !group.display_name.eq_ignore_ascii_case(&current.display_name)
+        if !group
+            .display_name
+            .eq_ignore_ascii_case(&current.display_name)
             && self.name_taken(t, &group.display_name, Some(id)).await?
         {
-            return Err(ScimError::new(409, Some("uniqueness"), "displayName is already in use"));
+            return Err(ScimError::new(
+                409,
+                Some("uniqueness"),
+                "displayName is already in use",
+            ));
         }
         group.members.sort();
         group.members.dedup();
         self.store_group(t, &current, group).await
     }
 
-    async fn store_group(&self, t: TenantId, before: &DirGroup, group: DirGroup) -> Result<ScimReply> {
+    async fn store_group(
+        &self,
+        t: TenantId,
+        before: &DirGroup,
+        group: DirGroup,
+    ) -> Result<ScimReply> {
         self.directory.put_group(t, group.clone()).await?;
         let affected: BTreeSet<PersonId> = before
             .members
@@ -752,7 +834,8 @@ impl Scim {
             .await?
             .ok_or_else(ScimError::not_found)?;
         self.directory.delete_group(t, id).await?;
-        self.recompute(t, group.members.iter().copied().collect()).await?;
+        self.recompute(t, group.members.iter().copied().collect())
+            .await?;
         Ok(ScimReply {
             status: 204,
             body: None,
@@ -770,7 +853,11 @@ fn valid_user_name(name: &str) -> Result<()> {
     if ok {
         Ok(())
     } else {
-        Err(ScimError::new(400, Some("invalidValue"), "userName must be an email address"))
+        Err(ScimError::new(
+            400,
+            Some("invalidValue"),
+            "userName must be an email address",
+        ))
     }
 }
 
