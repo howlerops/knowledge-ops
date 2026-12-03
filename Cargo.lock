@@ -1808,7 +1808,6 @@ dependencies = [
  "ko-control",
  "ko-kernel",
  "ko-models",
- "serde",
  "serde_json",
  "sqlx",
  "thiserror",
