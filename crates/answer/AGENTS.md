@@ -75,3 +75,11 @@ implements it.
 - Conflicts: only open conflicts with a claim whose subject is one of the turn's seed entities
   are sent to the composer and reported, plus any other open conflict with a cited claim.
   A conflict only present because a broader pack cited its claims is not reported.
+
+## Hybrid retrieval (spec 0042)
+
+- `AnswerEngine::with_index(Arc<dyn EmbeddingIndex>)` is optional; `new` is unchanged. With an
+  index, seeds are the `rrf` fusion of the lexical seed ranking and the nearest vectors of the
+  standalone question (cosine >= 0.25). Every vector hit is read through the asker's view
+  (`view.node`) and dropped if unreadable or a `NOT_KNOWLEDGE` type. An embedder or index
+  failure logs one `warn` and falls back to lexical only. Without an index nothing changes.

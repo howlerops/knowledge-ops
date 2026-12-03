@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
+use std::sync::Arc;
+
 use ko_graph::{Graph, View};
+use ko_index::{EmbeddingIndex, rrf};
 use ko_kernel::{
     Actor, BranchName, Cause, Claim, ClaimId, Conflict, ConflictStatus, DERIVED_FROM, Node, NodeId,
     Pack, PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record, ScopeKind,
@@ -39,7 +42,11 @@ pub struct AnswerEngine {
     graph: Graph,
     models: ModelSet,
     config: AnswerConfig,
+    index: Option<Arc<dyn EmbeddingIndex>>,
 }
+
+/// Vector neighbours less similar than this to the question are noise, not candidates.
+const MIN_VECTOR_SIMILARITY: f32 = 0.25;
 
 fn node_label(node: &Node) -> String {
     ["name", "title"]
@@ -119,7 +126,16 @@ impl AnswerEngine {
             graph,
             models,
             config,
+            index: None,
         }
+    }
+
+    /// Adds semantic retrieval: seed search becomes hybrid (lexical plus vector neighbours of
+    /// the standalone question, fused with reciprocal rank fusion). The index only supplies
+    /// candidate ids; each is read through the asker's view and dropped if unreadable.
+    pub fn with_index(mut self, index: Arc<dyn EmbeddingIndex>) -> Self {
+        self.index = Some(index);
+        self
     }
 
     /// Answers as `ctx`'s principal at `main`, emitting steps to `sink` as they happen.
@@ -275,7 +291,7 @@ impl AnswerEngine {
             format!("Searching for {}", shown.join(", "))
         };
         tool(sink, ToolName::Search, detail).await;
-        let mut seeds = self.seeds(&view, &queries).await?;
+        let mut seeds = self.seeds(ctx, &view, &queries, question).await?;
         // Carried focus: read through the asker's view, unreadable ones dropped silently.
         for id in &context.focus {
             if seeds.iter().any(|(n, _)| n.id == *id) {
@@ -575,8 +591,10 @@ impl AnswerEngine {
     /// Best `max_seeds` distinct nodes over all queries, read through the view.
     async fn seeds(
         &self,
+        ctx: &TenantCtx,
         view: &View,
         queries: &[String],
+        question: &str,
     ) -> Result<Vec<(Authorized<Node>, f32)>, AnswerError> {
         let mut best: Vec<(Authorized<Node>, f32)> = Vec::new();
         for q in queries {
@@ -597,8 +615,67 @@ impl AnswerEngine {
             }
         }
         best.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.id.cmp(&b.0.id)));
-        best.truncate(self.config.max_seeds);
-        Ok(best)
+        let Some(index) = &self.index else {
+            best.truncate(self.config.max_seeds);
+            return Ok(best);
+        };
+        // Hybrid: the vector neighbours join the lexical hits, every one read through the view.
+        let vector = self.vector_hits(ctx, view, index, question).await?;
+        let lexical_ids: Vec<NodeId> = best.iter().map(|(n, _)| n.id).collect();
+        let vector_ids: Vec<NodeId> = vector.iter().map(|(n, _)| n.id).collect();
+        let mut pool = best;
+        for (node, score) in vector {
+            if !pool.iter().any(|(n, _)| n.id == node.id) {
+                pool.push((node, score));
+            }
+        }
+        let mut out = Vec::new();
+        for (id, _) in rrf(&[lexical_ids, vector_ids], self.config.max_seeds) {
+            if let Some(i) = pool.iter().position(|(n, _)| n.id == id) {
+                out.push(pool.swap_remove(i));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Nearest neighbours of the question, readable by the asker, in rank order. An index or
+    /// embedder failure only costs the semantic half: it is logged (kind only) and ignored.
+    async fn vector_hits(
+        &self,
+        ctx: &TenantCtx,
+        view: &View,
+        index: &Arc<dyn EmbeddingIndex>,
+        question: &str,
+    ) -> Result<Vec<(Authorized<Node>, f32)>, AnswerError> {
+        let query = match self.models.embedder.embed(&[question.to_owned()]).await {
+            Ok(mut v) if v.len() == 1 => v.remove(0),
+            _ => {
+                tracing::warn!("question embedding failed; using lexical search only");
+                return Ok(Vec::new());
+            }
+        };
+        let hits = match index
+            .nearest(ctx.tenant(), &query, self.config.max_seeds * 4)
+            .await
+        {
+            Ok(h) => h,
+            Err(_) => {
+                tracing::warn!("embedding index failed; using lexical search only");
+                return Ok(Vec::new());
+            }
+        };
+        let mut out = Vec::new();
+        for (id, score) in hits {
+            if score < MIN_VECTOR_SIMILARITY {
+                continue;
+            }
+            if let Some(node) = view.node(id).await?
+                && !NOT_KNOWLEDGE.contains(&node.ty.as_str())
+            {
+                out.push((node, score));
+            }
+        }
+        Ok(out)
     }
 
     /// Gap frequency: one more person hit this already queued question.

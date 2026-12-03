@@ -14,6 +14,7 @@ ko-kernel = { workspace = true }
 ko-store = { workspace = true }
 ko-policy = { workspace = true }
 ko-models = { workspace = true }
+ko-index = { workspace = true }
 ko-graph = { workspace = true }
 ko-ontology = { workspace = true }
 ko-packs = { workspace = true }
