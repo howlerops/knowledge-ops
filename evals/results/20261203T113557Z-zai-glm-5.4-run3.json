@@ -1,0 +1,17 @@
+{
+ "label": "zai",
+ "model": "glm-5.4",
+ "run": 3,
+ "started": "2026-12-03T11:35:57+00:00",
+ "seconds": 1444.2,
+ "exit": -15,
+ "retries": 159,
+ "failed_jobs": 6,
+ "note": "after 0057",
+ "tags": "all",
+ "server_env": {
+  "KO_PROVIDER": "openai",
+  "KO_OPENAI_BASE_URL": "https://api.z.ai/api/coding/paas/v4"
+ },
+ "rows": []
+}
