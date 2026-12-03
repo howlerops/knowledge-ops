@@ -99,8 +99,8 @@ implements it.
   `AnswerEngine` gets `with_index`. `index_since(before)` applies the commits of `main` after
   `before`; it logs and swallows failures. Called after Ingest (even a failed one), Settle, Detect,
   `resolve_conflict`, `correct` and erasure. `Job::Reindex` is the only index failure that fails a job.
-  `Pipeline` (ko-interview) builds its own `ConflictEngine` without the index, so conflicts found
-  inside an ingest do not use it; `Detect` jobs and `rt.conflicts` do.
+  The runtime passes the index to `Pipeline::with_index`, so conflict checks inside an ingest use
+  it too. Settle first closes conflicts left with fewer than two living sides (`close_withdrawn`).
 - `JobQueue::enqueue` is fallible (`QueueError`, `RuntimeError::Queue`); the API maps it to 503.
   `JobQueue::unfinished()` (default: none) lists queued and leased jobs for repair.
 - Erasure: `TenantRuntime::erase_source/erase_person` call the graph, index the retraction, then

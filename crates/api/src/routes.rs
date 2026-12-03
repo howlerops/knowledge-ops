@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 
 use async_trait::async_trait;
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -24,7 +26,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::ApiState;
+use crate::quota::{self, Use};
+use crate::{ApiExtras, ApiState};
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
 use crate::views::{self, node_json, parse_id};
@@ -143,11 +146,14 @@ pub struct StartBody {
 }
 
 pub async fn start_interview(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
     auth: Authed,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<StartBody>,
 ) -> ApiResult<Json<Value>> {
     let id: InterviewId = parse_id(&id)?;
+    quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
     let turn = auth
         .rt
         .sessions
@@ -169,12 +175,14 @@ pub struct ReplyBody {
 
 pub async fn reply_interview(
     State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
     auth: Authed,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<ReplyBody>,
 ) -> ApiResult<Json<Value>> {
     let id: InterviewId = parse_id(&id)?;
     non_empty(&body.text, "text")?;
+    quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
     let turn = auth
         .rt
         .sessions
@@ -334,10 +342,13 @@ impl StepSink for ChannelSink {
 }
 
 pub async fn ask(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
     auth: Authed,
     ApiJson(body): ApiJson<AskBody>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     non_empty(&body.question, "question")?;
+    quota::enforce(&state, &extras, &auth, Use::Question).await?;
     let (tx, rx) = mpsc::channel(64);
     let ctx = auth.ctx();
     tokio::spawn(async move {
@@ -430,10 +441,12 @@ pub struct ProposalBody {
 
 pub async fn propose_ontology(
     State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
     auth: Authed,
     ApiJson(body): ApiJson<ProposalBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     non_empty(&body.transcript, "transcript")?;
+    quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
     let proposal = auth
         .rt
         .propose_ontology(&auth.ctx(), &body.transcript, &body.slug, now())

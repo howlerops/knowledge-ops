@@ -19,21 +19,25 @@ mounts `router(surface)`.
   (shutdown, tests). `event_id` is de-duplicated in memory (last 10 000).
 - Identity: `SlackDirectory` maps team -> tenant and (tenant, user) -> person. Unmapped means
   one short reply and no read of any kind (no `Runtime::tenant`, no model call).
-- Channels (mentions, `/ask` outside a DM) are answered as the **public profile**
-  (`public.rs`): a hidden per-tenant person with role `member`, no team, no clearance and no
-  personal scope, labelled `internal` so no human can read or list it. Id = UUIDv5 of the
-  tenant id; created on first use as the system. Channel answers never queue a question
-  (`queue_unanswered: false`) and never use chat threads, memories or captures.
-- Channel thread context is the caller's `AskContext.history`, kept in memory per
-  (tenant, channel, thread_ts) (last 6 exchanges, 1 000 threads). Only public answers go in.
+- Channels (mentions, `/ask` outside a DM) are answered with `AnswerEngine::ask_public`: the
+  access of a plain member (role `member`, no team, no clearance, no personal scope), no Person
+  node involved (spec 0050; the old hidden per-tenant person is no longer created, an existing
+  one is harmless). The ctx passed is the asker's, which only attributes. Channel answers never
+  queue a question and never use chat threads, memories or captures.
+- Channel thread context (`conversation.rs`) is a `SlackConversation` node per (tenant, channel,
+  thread_ts), id = UUIDv5, written by the system, label `internal` (no human reads it), no
+  top-level string prop (never embedded), `turns` = last 6 public `{question, answer}` pairs.
+  A dedicated node, not a chat thread: chat threads are a person's, carry turns/memories/
+  popularity counts and queue `Remember` jobs. Nodes untouched for 14 days are deleted on the
+  next write. Survives a restart.
 - If the public answer is `Unanswered` but the asker's own read-only answer is `Answered`, the
   channel only gets "I can answer that in a direct message." Only that boolean leaves the probe.
 - DMs: the asker's own ctx. One `ko-chat` thread per Slack thread, found by title
   `slack:{channel}:{thread_ts}` (no state kept here). A slash command's thread is renamed to its
   acknowledgement's ts once known.
 - Interviews: a top-level DM while the person has an `Active` text interview and has not paused
-  is one `Sessions::reply`. "stop"/"later" (exact word) pauses (in memory only, cleared by
-  `/interview`). `/interview [topic]` and `start_scheduled_interview` start the `Scheduled`
+  is one `Sessions::reply`. "stop"/"later" (exact word) is `Sessions::pause` (stored with the
+  interview, survives a restart); `/interview` resumes it (`Sessions::resume`). `/interview [topic]` and `start_scheduled_interview` start the `Scheduled`
   one, resume the `Active` one, or `self_start` a new one. `done` completes through
   `TenantRuntime::complete_interview` (queues ingest, meters).
 - Answers carry numbered sources (context block) and, per open conflict they touch, a note
@@ -43,5 +47,5 @@ mounts `router(surface)`.
 - Secrets: `bot_token` and `signing_secret` are `Secret`; `SlackError` messages never carry a
   token, URL, Slack message text or response body (Slack's own error code only if it is
   snake_case). No message text is logged; logs say what failed, never what was said.
-- Tests are offline: a fake Slack Web API on 127.0.0.1:0, a scripted `MockChat`, a manual
+- Tests are offline (`World::new_surface` simulates a restart): a fake Slack Web API on 127.0.0.1:0, a scripted `MockChat`, a manual
   clock, the router driven in-process with `tower::oneshot`.

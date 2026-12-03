@@ -14,7 +14,7 @@ use ko_kernel::{
 };
 use ko_models::ModelSet;
 use ko_packs::best_pack;
-use ko_policy::Authorized;
+use ko_policy::{Authorized, Principal};
 use ko_store::Ref;
 
 use crate::compose::compose;
@@ -59,6 +59,29 @@ async fn tool(sink: &dyn StepSink, tool: ToolName, detail: String) {
     sink.emit(Step::Tool { tool, detail }).await;
 }
 
+/// Whose access an ask runs with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// The ctx's own principal.
+    Asker,
+    /// A plain member with nothing extra.
+    Member,
+}
+
+/// The principal of a plain member of the tenant: role `member`, nobody in particular, no
+/// team, no clearance, no personal scope. What `AnswerEngine::ask_public` reads with; pass it
+/// to `Graph::view_as` to read anything else on behalf of the same audience.
+pub fn public_principal() -> Principal {
+    Principal {
+        person: None,
+        roles: BTreeSet::from(["member".to_owned()]),
+        teams: BTreeSet::new(),
+        clearances: ko_kernel::LabelSet::empty(),
+        reports: BTreeSet::new(),
+        system: false,
+    }
+}
+
 /// What the router decided, carried to the result.
 struct Meta {
     standalone: String,
@@ -83,6 +106,7 @@ const NOT_KNOWLEDGE: &[&str] = &[
     "ChatSettings",
     "TopicStats",
     "SkillRun",
+    "SlackConversation",
 ];
 
 async fn finish(
@@ -226,13 +250,53 @@ impl AnswerEngine {
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Asked, AnswerError> {
-        let queue = context.queue_unanswered;
+        self.ask_as(ctx, Access::Asker, message, context, sink, now)
+            .await
+    }
+
+    /// Answers with the access of a plain member of the tenant: role `member`, no person, no
+    /// team, no extra clearance, no personal scope. Nothing is written (an unanswerable
+    /// question is never queued, whatever `context.queue_unanswered` says). `ctx` supplies the
+    /// tenant (and region) only; its actor does not widen or narrow what is read, and no
+    /// Person node is needed. For audiences (a channel) rather than one person.
+    pub async fn ask_public(
+        &self,
+        ctx: &TenantCtx,
+        message: &str,
+        context: &AskContext,
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+    ) -> Result<Asked, AnswerError> {
+        self.ask_as(ctx, Access::Member, message, context, sink, now)
+            .await
+    }
+
+    async fn ask_as(
+        &self,
+        ctx: &TenantCtx,
+        access: Access,
+        message: &str,
+        context: &AskContext,
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+    ) -> Result<Asked, AnswerError> {
+        let queue = context.queue_unanswered && access == Access::Asker;
         let message = message.trim();
         if message.is_empty() {
             return Err(AnswerError::EmptyQuestion);
         }
-        let view = self.graph.view(ctx, &Ref::main()).await?;
-        let first_name = self.first_name(ctx, &view).await?;
+        let view = match access {
+            Access::Asker => self.graph.view(ctx, &Ref::main()).await?,
+            Access::Member => {
+                self.graph
+                    .view_as(ctx, &Ref::main(), public_principal())
+                    .await?
+            }
+        };
+        let first_name = match access {
+            Access::Asker => self.first_name(ctx, &view).await?,
+            Access::Member => "there".to_owned(),
+        };
         let ontology = self.ontology(ctx).await?;
 
         // Router: the only model call that precedes the view-governed reads.

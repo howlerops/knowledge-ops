@@ -83,3 +83,11 @@ implements it.
   standalone question (cosine >= 0.25). Every vector hit is read through the asker's view
   (`view.node`) and dropped if unreadable or a `NOT_KNOWLEDGE` type. An embedder or index
   failure logs one `warn` and falls back to lexical only. Without an index nothing changes.
+
+## Asking as any member (spec 0050)
+
+- `AnswerEngine::ask_public(ctx, message, &AskContext, sink, now)` answers with
+  `public_principal()` (role `member`, no person, team, clearance or personal scope) through
+  `Graph::view_as`; no Person node is needed. `ctx` supplies the tenant only. It never queues a
+  question and writes nothing, whatever `queue_unanswered` says. `public_principal()` is exported
+  for callers that read other things for the same audience. `SlackConversation` is never a seed.

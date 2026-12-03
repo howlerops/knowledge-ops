@@ -161,10 +161,12 @@ fn graph(e: &GraphError) -> ApiError {
             "this change must be made on a branch and merged",
         ),
         GraphError::UnknownSource(_) | GraphError::UnknownScope(_) => ApiError::not_found(),
-        GraphError::UnknownRole(_)
-        | GraphError::NotSystem
-        | GraphError::Vault(_)
-        | GraphError::VaultMissing => internal(e),
+        GraphError::VaultMissing => ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "erasure_unavailable",
+            "this server has no vault, so it cannot erase sources",
+        ),
+        GraphError::UnknownRole(_) | GraphError::NotSystem | GraphError::Vault(_) => internal(e),
     }
 }
 

@@ -37,3 +37,13 @@ implements it.
   is `member_of` (when that scope exists), never the profile scope, so derived claims are
   company knowledge and conflicts between people are resolvable. Only labels (topic,
   `confidential`) restrict them. A missing Tenant scope fails the reply with a `Graph` error.
+
+## Pause and index (spec 0050)
+
+- `Sessions::pause`/`resume`/`is_paused`: a pause is the `paused` prop on an `Active` Interview
+  node (`InterviewStatus` is a kernel enum and has no `Paused`), interviewee only, idempotent,
+  `WrongStatus` unless `Active`. `reply` on a paused session is refused with
+  `WrongStatus { expected: "Active and not paused", .. }` before anything is stored or any model
+  is called (no new `InterviewError` variant: `ko-api` matches it exhaustively). `complete` still works.
+- `Pipeline::with_index(index, embedder)` gives the ingest conflict check the same
+  nearest-by-meaning candidates as `Detect` jobs. `embedder` must be the one the index uses.

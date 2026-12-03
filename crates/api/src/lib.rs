@@ -3,35 +3,49 @@
 //! Thin by design: every operation delegates to the runtime. The tenant comes only from
 //! the bearer token (see [`Authenticator`]).
 
+mod admin;
+mod audit;
 mod auth;
 mod chat;
+mod config;
 mod directory;
 mod error;
+mod interviews;
 mod mcp;
 mod model_settings;
 mod presets;
+mod quota;
 mod routes;
 mod scim;
 mod serve;
 mod signin;
 mod skills;
+mod slack;
 mod ui;
 mod views;
 
 use std::sync::Arc;
 
 use axum::Router;
+use axum::Extension;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use ko_worker::Runtime;
 
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
+pub use audit::NEXT_CURSOR_HEADER;
+pub use config::{
+    Assembled, Backend, ConfigError, PgJobQueue, assemble, env_lookup, index_from, reindex_all,
+    slack_config_from, vault_from, with_speech,
+};
 pub use error::ApiError;
 pub use mcp::PROTOCOL_VERSION;
+pub use quota::Quotas;
 pub use serve::{
-    DevBootstrap, dev_bootstrap, models_from, models_from_env, serve, serve_with_ui,
+    DevBootstrap, dev_bootstrap, models_from, models_from_env, serve, serve_with, serve_with_ui,
     ui_dir_from_env,
 };
+pub use slack::ApiSlackDirectory;
 pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};
 pub use ui::{UI_CSP, UiError};
 
@@ -44,16 +58,53 @@ pub struct ApiState {
     pub worker_inline: bool,
 }
 
+/// What a host adds to the router beyond [`ApiState`] (which stays as it is, so existing
+/// hosts keep compiling): per-tenant daily quotas and the Slack routes. `Default` is no
+/// quotas and no Slack, which is what [`router`] uses.
+#[derive(Clone, Default)]
+pub struct ApiExtras {
+    pub quotas: Quotas,
+    /// Mounts `POST /slack/events` and `POST /slack/commands` (spec 0049).
+    pub slack: Option<ko_slack::SlackSurface>,
+}
+
+impl std::fmt::Debug for ApiExtras {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiExtras")
+            .field("quotas", &self.quotas)
+            .field("slack", &self.slack.is_some())
+            .finish()
+    }
+}
+
 async fn not_found() -> ApiError {
     ApiError::not_found()
 }
 
+/// Gives the handlers their [`ApiExtras`] and mounts the Slack router when configured.
+fn with_extras(app: Router, extras: ApiExtras) -> Router {
+    let slack = extras.slack.clone();
+    let app = app.layer(Extension(Arc::new(extras)));
+    match slack {
+        Some(surface) => app.merge(ko_slack::router(surface)),
+        None => app,
+    }
+}
+
 /// The full application router: `/healthz`, `/v1/*` and `/mcp`.
 pub fn router(state: ApiState) -> Router {
-    api_routes()
-        .fallback(not_found)
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(state)
+    router_with(state, ApiExtras::default())
+}
+
+/// [`router`] with quotas and Slack (see [`ApiExtras`]).
+pub fn router_with(state: ApiState, extras: ApiExtras) -> Router {
+    with_extras(
+        api_routes()
+            .fallback(not_found)
+            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+            .with_state(state),
+        extras,
+    )
 }
 
 /// [`router`] plus the built web UI in `ui_dir`, served on the same origin (spec 0035): a
@@ -64,11 +115,23 @@ pub fn router_with_ui(
     state: ApiState,
     ui_dir: impl AsRef<std::path::Path>,
 ) -> Result<Router, UiError> {
+    router_with_ui_and(state, ui_dir, ApiExtras::default())
+}
+
+/// [`router_with_ui`] with quotas and Slack.
+pub fn router_with_ui_and(
+    state: ApiState,
+    ui_dir: impl AsRef<std::path::Path>,
+    extras: ApiExtras,
+) -> Result<Router, UiError> {
     let files = ui::UiFiles::open(ui_dir.as_ref())?;
-    Ok(api_routes()
-        .fallback(move |method, uri, headers| ui::respond(files.clone(), method, uri, headers))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(state))
+    Ok(with_extras(
+        api_routes()
+            .fallback(move |method, uri, headers| ui::respond(files.clone(), method, uri, headers))
+            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+            .with_state(state),
+        extras,
+    ))
 }
 
 fn api_routes() -> Router<ApiState> {
@@ -76,7 +139,11 @@ fn api_routes() -> Router<ApiState> {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/me", get(me))
-        .route("/v1/interviews", post(create_interview))
+        .route(
+            "/v1/interviews",
+            post(create_interview).get(interviews::list),
+        )
+        .route("/v1/interviews/{id}/voice", post(interviews::voice))
         .route("/v1/interviews/{id}/start", post(start_interview))
         .route("/v1/interviews/{id}/reply", post(reply_interview))
         .route("/v1/interviews/{id}/complete", post(complete_interview))
@@ -125,6 +192,18 @@ fn api_routes() -> Router<ApiState> {
         // GET `.../diff`, POST `.../merge`.
         .route("/v1/branches/{*rest}", get(branch_get).post(branch_post))
         .route("/v1/ledger", get(ledger))
+        .route("/v1/audit", get(audit::export))
+        .route("/v1/sources/{id}", delete(admin::erase_source))
+        .route("/v1/people/{id}/erase", post(admin::erase_person))
+        .route("/v1/roles", get(admin::list_roles))
+        .route("/v1/roles/{role}/clearances", put(admin::put_clearances))
+        .route("/v1/admin/reindex", post(admin::reindex))
+        .route("/v1/settings/slack", get(slack::get))
+        .route("/v1/settings/slack/team", put(slack::put_team))
+        .route(
+            "/v1/settings/slack/users/{slack_user}",
+            put(slack::put_user).delete(slack::delete_user),
+        )
         .route("/v1/connectors", get(skills::list_connectors))
         .route("/v1/connectors/{name}/sync", post(skills::sync_connector))
         .route("/v1/skills", get(skills::list_skills))

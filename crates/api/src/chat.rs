@@ -314,12 +314,14 @@ pub struct ThreadAskBody {
 
 pub async fn ask_thread(
     State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
     auth: Authed,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<ThreadAskBody>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let id = parse_id(&id)?;
     non_empty(&body.message, "message")?;
+    crate::quota::enforce(&state, &extras, &auth, crate::quota::Use::Question).await?;
     let ctx = auth.ctx();
     // Fail before streaming: a thread the caller is not in is a 404, a viewer is refused.
     let view = auth.rt.chat.thread(&ctx, id).await?;

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use ko_graph::{Graph, GraphError};
 use ko_interview::{Extractor, IngestError, Pipeline};
 use ko_kernel::*;
-use ko_models::{ChatResponse, MockChat, ModelError, Purpose, Usage};
+use ko_models::{ChatResponse, MockChat, ModelError, ProviderInfo, Purpose, Usage};
 use ko_ontology::{Ontology, PropDef, PropKind, TypeDef};
 use ko_policy::{Authorizer, PolicySet};
 use ko_store::{Commit, MemoryStore, Ref, Store, get_record, records_of};
@@ -32,7 +32,9 @@ fn conflict_verdicts(req: &ko_models::ChatRequest) -> Value {
         .messages
         .iter()
         .flat_map(|m| m.content.lines())
-        .filter(|l| l.contains(ko_conflict::STRUCTURAL_HINT))
+        // Structural candidates, and (scripted explicitly) anything about "Initech", which no
+        // structural rule or lexical overlap nominates in the index test.
+        .filter(|l| l.contains(ko_conflict::STRUCTURAL_HINT) || l.contains("Initech"))
         .filter_map(|l| l.strip_prefix('[')?.split_once(']')?.0.parse::<i64>().ok())
         .map(|i| json!({ "index": i, "relation": "contradicts", "explanation": "scripted" }))
         .collect();
@@ -1428,4 +1430,93 @@ async fn ingest_unresolved_subject_becomes_topic_named_after_entity_and_is_reuse
     assert_eq!(topics[0].props.get("name"), Some(&json!("Voyager")));
     let skipped = out.skipped.join("\n");
     assert!(skipped.contains("Malformed.") && skipped.contains("Bad source."));
+}
+
+struct Same;
+
+#[async_trait::async_trait]
+impl ko_models::Embedder for Same {
+    fn info(&self) -> ProviderInfo {
+        ProviderInfo {
+            name: "same".into(),
+            model: "same".into(),
+            self_hosted: true,
+            covered_by_agreement: false,
+        }
+    }
+    fn dimensions(&self) -> usize {
+        2
+    }
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+        Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+    }
+}
+
+fn claim_about(entity: &str, statement: &str) -> Value {
+    json!({
+        "subject": entity, "predicate": "settlement", "object_ref": null,
+        "object_value": statement, "statement": statement, "kind": "fact", "source": 1
+    })
+}
+
+#[tokio::test]
+async fn ingest_conflict_check_uses_the_index() {
+    // Two claims about different subjects that share no word: only nearest-by-meaning finds
+    // the pair. The judge is scripted to call any "Initech" candidate a contradiction.
+    let run = |with_index: bool| async move {
+        let w = world().await;
+        let first = w
+            .source("Initech", "en", Some(w.bob), &[], &[w.tenant_scope])
+            .await;
+        w.script(json!({
+            "entities": [{ "ref": "i", "type": "Company", "name": "Initech", "props": {} }],
+            "claims": [claim_about("i", "Initech settles invoices within thirty days")],
+            "questions": []
+        }));
+        let plain = w.pipeline();
+        plain
+            .ingest(&w.sys(), &[first], Cause::Human, ts())
+            .await
+            .unwrap();
+
+        let pipeline = if with_index {
+            let index = Arc::new(ko_index::MemoryIndex::new());
+            let embedder: Arc<dyn ko_models::Embedder> = Arc::new(Same);
+            ko_index::Indexer::new(w.store(), embedder.clone(), index.clone())
+                .rebuild(&w.sys())
+                .await
+                .unwrap();
+            w.pipeline().with_index(index, embedder)
+        } else {
+            w.pipeline()
+        };
+        let second = w
+            .source("Globex", "en", Some(w.cleo), &[], &[w.tenant_scope])
+            .await;
+        w.script(json!({
+            "entities": [{ "ref": "g", "type": "Company", "name": "Globex", "props": {} }],
+            "claims": [claim_about("g", "Globex refuses early cash")],
+            "questions": []
+        }));
+        let report = pipeline
+            .ingest(&w.sys(), &[second], Cause::Human, ts())
+            .await
+            .unwrap();
+        (report, w)
+    };
+    let (without, w0) = run(false).await;
+    assert!(without.conflicts.is_empty());
+    assert!(
+        !w0.model
+            .requests()
+            .iter()
+            .any(|r| r.purpose == Purpose::ConflictCheck)
+    );
+    let (with, w1) = run(true).await;
+    assert_eq!(with.conflicts.len(), 1, "the index found the contradiction");
+    assert_eq!(with.follow_up_questions.len(), 1);
+    let conflicts = records_of::<Conflict>(&*w1.store(), &w1.sys(), &Ref::main())
+        .await
+        .unwrap();
+    assert_eq!(conflicts.len(), 1);
 }

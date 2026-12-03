@@ -311,6 +311,14 @@ impl World {
         }
     }
 
+    /// A restart: a fresh surface (no memory of its own) over the same runtime, directory,
+    /// clock and Slack. Anything it still knows must have been kept in the graph.
+    pub fn new_surface(&mut self) {
+        self.surface = SlackSurface::new(self.slack.config(), self.rt.clone(), self.dir.clone())
+            .with_clock(Arc::new(self.clock.clone()));
+        self.router = router(self.surface.clone());
+    }
+
     pub fn cite(&self, text: &str) {
         self.script.lock().unwrap().cite = text.to_owned();
     }

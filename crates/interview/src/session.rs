@@ -92,6 +92,14 @@ fn transcript_of(node: &Node) -> Vec<Value> {
     }
 }
 
+/// The `paused` prop of an Interview node: stored with the session, so a pause survives a
+/// restart. `InterviewStatus` is a kernel type; a pause is a flag on an `Active` interview.
+const PAUSED: &str = "paused";
+
+fn is_paused_node(node: &Node) -> bool {
+    node.props.get(PAUSED).and_then(Value::as_bool) == Some(true)
+}
+
 fn push_entry(node: &mut Node, entry: Value) {
     let mut entries = transcript_of(node);
     entries.push(entry);
@@ -592,6 +600,13 @@ impl Sessions {
                 found: iv.status,
             });
         }
+        if is_paused_node(&node) {
+            // A paused session takes no reply until it is resumed.
+            return Err(InterviewError::WrongStatus {
+                expected: "Active and not paused",
+                found: iv.status,
+            });
+        }
         let mut labels = node.labels.clone();
         if confidential {
             labels.insert(confidential_label()?);
@@ -649,6 +664,78 @@ impl Sessions {
             interviewer: out.message,
             done: out.done,
         })
+    }
+
+    /// Whether an active interview is paused (interviewee only).
+    pub async fn is_paused(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+    ) -> Result<bool, InterviewError> {
+        let (node, iv) = self.load(ctx, interview).await?;
+        Self::require_interviewee(ctx, &iv)?;
+        Ok(iv.status == InterviewStatus::Active && is_paused_node(&node))
+    }
+
+    /// Pauses an `Active` interview: it keeps its transcript but takes no reply until
+    /// `resume`. Stored on the interview, so it survives a restart. Pausing a paused
+    /// interview does nothing. Interviewee only.
+    pub async fn pause(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        self.set_paused(ctx, interview, true, now).await
+    }
+
+    /// Lifts a pause. Resuming an interview that is not paused does nothing. Interviewee only.
+    pub async fn resume(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        self.set_paused(ctx, interview, false, now).await
+    }
+
+    async fn set_paused(
+        &self,
+        ctx: &TenantCtx,
+        interview: InterviewId,
+        paused: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), InterviewError> {
+        let (mut node, iv) = self.load(ctx, interview).await?;
+        Self::require_interviewee(ctx, &iv)?;
+        if iv.status != InterviewStatus::Active {
+            return Err(InterviewError::WrongStatus {
+                expected: "Active",
+                found: iv.status,
+            });
+        }
+        if is_paused_node(&node) == paused {
+            return Ok(());
+        }
+        if paused {
+            node.props.insert(PAUSED.to_owned(), Value::Bool(true));
+        } else {
+            node.props.remove(PAUSED);
+        }
+        let mut tx = self.tx_for(ctx, &node.labels).await?;
+        tx.put_node(node)?;
+        tx.commit_at(
+            Cause::Interview(interview),
+            if paused {
+                "pause interview"
+            } else {
+                "resume interview"
+            },
+            Vec::new(),
+            now,
+        )
+        .await?;
+        Ok(())
     }
 
     /// Marks an earlier reply confidential (interviewee only).

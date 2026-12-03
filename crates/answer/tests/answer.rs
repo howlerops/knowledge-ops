@@ -588,3 +588,130 @@ async fn read_only_ask_does_not_queue_question() {
         head
     );
 }
+
+async fn public_ask(
+    t: &T,
+    q: &str,
+    queue: bool,
+) -> (Result<ko_answer::Asked, ko_answer::AnswerError>, Vec<Step>) {
+    let sink = ko_answer::CollectSteps::new();
+    // Any ctx of the tenant: only its tenant counts, so even the admin's ctx widens nothing.
+    let out = t
+        .engine
+        .ask_public(
+            &t.admin_ctx(),
+            q,
+            &ko_answer::AskContext::empty(queue),
+            &sink,
+            ts(),
+        )
+        .await;
+    (out, sink.steps())
+}
+
+#[tokio::test]
+async fn public_ask_never_reads_restricted_or_personal_knowledge() {
+    let t = T::scripted(
+        router_reply("Got it.", &["Acme"]),
+        answer_reply(&[1, 2, 3], 0.9),
+    )
+    .await;
+    let acme_node = t.node("Customer", "Acme").await;
+    t.claim(acme_node, "Acme renews every January", 0.9, &[], &[])
+        .await;
+    let secret = t
+        .claim(
+            acme_node,
+            "Acme gets SECRETDISCOUNT",
+            0.9,
+            &["confidential"],
+            &[],
+        )
+        .await;
+    let other = t
+        .claim(
+            acme_node,
+            "Acme owes SECRETDEBT",
+            0.9,
+            &["confidential"],
+            &[],
+        )
+        .await;
+    t.conflict(&[secret, other], "SECRETCONFLICT", &["confidential"])
+        .await;
+    t.pack(
+        PackTarget::Node(acme_node),
+        "SECRETPACK summary",
+        &[secret],
+        &["confidential"],
+    )
+    .await;
+    // Personal knowledge of the admin, and of a member (profile and private scopes).
+    let owner = t.add_person("Grace Hopper", &["member"]).await;
+    let private = t.private_scope(owner).await;
+    let profile = t.profile_scope(owner).await;
+    t.claim(
+        acme_node,
+        "PRIVATENOTE Acme is unhappy",
+        0.9,
+        &[],
+        &[private],
+    )
+    .await;
+    t.claim(acme_node, "PROFILENOTE Acme is slow", 0.9, &[], &[profile])
+        .await;
+
+    let (out, steps) = public_ask(&t, "Tell me about Acme", true).await;
+    let asked = out.unwrap();
+    let everything = format!("{} {:?} {:?}", t.sent_text(), steps, asked.outcome);
+    for word in ["SECRET", "PRIVATENOTE", "PROFILENOTE"] {
+        assert!(!everything.contains(word), "leak of {word}: {everything}");
+    }
+    assert!(everything.contains("Acme renews every January"));
+}
+
+#[tokio::test]
+async fn public_ask_needs_no_person_node() {
+    let t = T::scripted(router_reply("Got it.", &["Acme"]), answer_reply(&[1], 0.9)).await;
+    let acme_node = t.node("Customer", "Acme").await;
+    t.claim(acme_node, "Acme renews every January", 0.9, &[], &[])
+        .await;
+    let sys = t
+        .graph
+        .view(&t.sys(), &ko_store::Ref::main())
+        .await
+        .unwrap();
+    let head = sys.commit().clone();
+    let people = sys.records::<Person>().await.unwrap().len();
+
+    // Asked as the system actor, which has no Person node either way.
+    let sink = ko_answer::CollectSteps::new();
+    let asked = t
+        .engine
+        .ask_public(
+            &t.sys(),
+            "Tell me about Acme",
+            &ko_answer::AskContext::empty(true),
+            &sink,
+            ts(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(asked.outcome, Outcome::Answered(_)));
+
+    // An unanswerable one is not queued either, even when the caller asks for queueing.
+    let (out, _) = public_ask(&t, "zzzz qqqq nothing", true).await;
+    match out.unwrap().outcome {
+        Outcome::Unanswered { question, .. } => assert!(question.is_none()),
+        Outcome::Answered(_) | Outcome::Noted { .. } | Outcome::Clarify(_) => {}
+    }
+    assert!(t.questions().await.is_empty());
+
+    let sys = t
+        .graph
+        .view(&t.sys(), &ko_store::Ref::main())
+        .await
+        .unwrap();
+    assert_eq!(sys.commit(), &head, "a public ask makes no commit");
+    assert_eq!(sys.records::<Person>().await.unwrap().len(), people);
+}

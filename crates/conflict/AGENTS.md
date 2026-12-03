@@ -34,3 +34,12 @@ implements it.
 - `resolve`/`open` act as a person through `Graph::view`/`Graph::tx`: unreadable conflict =
   `UnknownConflict`; check order is permission (`ResolveConflict`), owner/admin, already
   resolved, winner membership. Non-person principals get `NotOwner`.
+
+## Withdrawn sides (spec 0050)
+
+- `ConflictEngine::close_withdrawn(sys_ctx, branch, now)`: for open conflicts with a `Retracted`
+  claim. Fewer than two living claims: status `Dismissed`, no `resolution` (nobody decided), node
+  prop `closed_reason` = `WITHDRAWN_REASON` ("a side was withdrawn"), its open/asked question
+  `Dropped`. Two or more: stays open, `claims` without the retracted one. One commit
+  (`conflict-withdraw`), none when nothing changed; idempotent. `ConflictStatus` is a kernel enum
+  with no `Withdrawn`, hence the prop; `Record<Conflict>` drops it, so read the node to see it.

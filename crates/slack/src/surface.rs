@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 
 use crate::api::{SlackApi, SlackError};
 use crate::config::{SlackConfig, SlackDirectory};
-use crate::public;
+use crate::conversation::{self, HISTORY_ANSWER_CHARS};
 use crate::render::{
     DM_HINT, EMPTY_QUESTION, FAILED, INTERVIEW_DONE, PAUSED, Rendered, UNKNOWN_PERSON,
     conflict_note, escape, render,
@@ -36,12 +36,6 @@ use crate::verify::verify;
 
 /// Event ids remembered for de-duplication (Slack retries an event until it is acknowledged).
 const SEEN_EVENTS: usize = 10_000;
-/// Channel threads whose recent exchange is kept for follow-ups.
-const KEPT_CONVERSATIONS: usize = 1_000;
-/// Earlier exchanges passed to the answer engine.
-const HISTORY_TURNS: usize = 6;
-/// Characters of an earlier answer passed along.
-const HISTORY_ANSWER_CHARS: usize = 1_200;
 
 #[derive(Clone, Copy)]
 struct Who {
@@ -139,13 +133,7 @@ impl Seen {
     }
 }
 
-type ConvoKey = (TenantId, String, String);
-
-#[derive(Default)]
-struct Convos {
-    turns: BTreeMap<ConvoKey, Vec<PriorTurn>>,
-    order: VecDeque<ConvoKey>,
-}
+type ConvoKey = conversation::Key;
 
 struct Inner {
     api: SlackApi,
@@ -154,9 +142,6 @@ struct Inner {
     directory: Arc<dyn SlackDirectory>,
     clock: Arc<dyn Clock>,
     seen: Mutex<Seen>,
-    convos: Mutex<Convos>,
-    /// People who said "stop" or "later" to their interview, until they send `/interview`.
-    paused: Mutex<BTreeSet<(TenantId, PersonId)>>,
     locks: Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -195,8 +180,6 @@ impl SlackSurface {
                 directory,
                 clock: Arc::new(SystemClock),
                 seen: Mutex::default(),
-                convos: Mutex::default(),
-                paused: Mutex::default(),
                 locks: Mutex::default(),
                 tasks: Mutex::default(),
             }),
@@ -476,8 +459,7 @@ impl Inner {
         if inc.dm {
             // A top-level direct message is an interview turn while an interview is running.
             if inc.thread_ts.is_none()
-                && !lock(&self.paused).contains(&(who.tenant, who.person))
-                && let Some(iv) = self.active_interview(&tenant, who).await
+                && let Some(iv) = self.running_interview(&tenant, who).await
             {
                 self.interview_turn(&tenant, who, &inc.channel, iv, &inc.text)
                     .await;
@@ -607,7 +589,7 @@ impl Inner {
                 .await;
         }
         let notes = self
-            .conflict_notes(tenant, &ctx, &open_conflicts(&asked.turn.outcome))
+            .conflict_notes(tenant, &ctx, false, &open_conflicts(&asked.turn.outcome))
             .await;
         Some(render(&asked.turn.outcome, &notes, quote))
     }
@@ -651,19 +633,24 @@ impl Inner {
         sink: &AckSink<'_>,
         now: DateTime<Utc>,
     ) -> Option<Rendered> {
-        let public = public::ctx(tenant, now).await?;
+        // Reads are those of a plain member; the ctx is the asker's, which only attributes
+        // anything written on their behalf (nothing is, for a channel).
+        let ctx = tenant.ctx(Actor::Person(who.person));
         let mut key: Option<ConvoKey> = place
             .thread
             .as_ref()
             .map(|root| (who.tenant, place.channel.clone(), root.clone()));
         let context = AskContext {
-            history: key.as_ref().map(|k| self.history(k)).unwrap_or_default(),
+            history: match &key {
+                Some(k) => conversation::history(tenant, k).await,
+                None => Vec::new(),
+            },
             queue_unanswered: false,
             ..AskContext::default()
         };
         let asked = match tenant
             .answers
-            .ask_with(&public, text, &context, sink, now)
+            .ask_public(&ctx, text, &context, sink, now)
             .await
         {
             Ok(a) => a,
@@ -694,7 +681,7 @@ impl Inner {
             };
         }
         let notes = if let Outcome::Answered(a) = &outcome {
-            self.conflict_notes(tenant, &public, &a.open_conflicts)
+            self.conflict_notes(tenant, &ctx, true, &a.open_conflicts)
                 .await
         } else {
             Vec::new()
@@ -705,13 +692,16 @@ impl Inner {
             }
             if let Some(key) = key {
                 let answer = a.text.chars().take(HISTORY_ANSWER_CHARS).collect();
-                self.remember(
-                    key,
+                conversation::remember(
+                    tenant,
+                    &key,
                     PriorTurn {
                         question: text.to_owned(),
                         answer,
                     },
-                );
+                    now,
+                )
+                .await;
             }
         }
         Some(render(&outcome, &notes, quote))
@@ -740,44 +730,27 @@ impl Inner {
         )
     }
 
-    fn history(&self, key: &ConvoKey) -> Vec<PriorTurn> {
-        lock(&self.convos)
-            .turns
-            .get(key)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    fn remember(&self, key: ConvoKey, turn: PriorTurn) {
-        let mut convos = lock(&self.convos);
-        if !convos.turns.contains_key(&key) {
-            convos.order.push_back(key.clone());
-            while convos.order.len() > KEPT_CONVERSATIONS {
-                if let Some(old) = convos.order.pop_front() {
-                    convos.turns.remove(&old);
-                }
-            }
-        }
-        let turns = convos.turns.entry(key).or_default();
-        turns.push(turn);
-        if turns.len() > HISTORY_TURNS {
-            let extra = turns.len() - HISTORY_TURNS;
-            turns.drain(..extra);
-        }
-    }
-
     /// One note per open disagreement an answer touches, naming who was asked to settle it.
     /// Everything is read through the view of the ctx the answer was made for.
     async fn conflict_notes(
         &self,
         tenant: &TenantRuntime,
         ctx: &TenantCtx,
+        public: bool,
         ids: &[ConflictId],
     ) -> Vec<String> {
         if ids.is_empty() {
             return Vec::new();
         }
-        let Ok(view) = tenant.graph.view(ctx, &Ref::main()).await else {
+        let view = if public {
+            tenant
+                .graph
+                .view_as(ctx, &Ref::main(), ko_answer::public_principal())
+                .await
+        } else {
+            tenant.graph.view(ctx, &Ref::main()).await
+        };
+        let Ok(view) = view else {
             return Vec::new();
         };
         let mut notes = Vec::new();
@@ -824,6 +797,18 @@ impl Inner {
             .map(|r| r.value.id)
     }
 
+    /// The person's active interview unless they paused it ("stop", "later"): the pause is
+    /// stored with the interview, so it holds across a restart and a new surface.
+    async fn running_interview(&self, tenant: &TenantRuntime, who: Who) -> Option<InterviewId> {
+        let id = self.active_interview(tenant, who).await?;
+        let ctx = tenant.ctx(Actor::Person(who.person));
+        match tenant.sessions.is_paused(&ctx, id).await {
+            Ok(false) => Some(id),
+            // Paused, or unreadable: not an interview turn.
+            _ => None,
+        }
+    }
+
     /// One direct-message reply is one interview turn.
     async fn interview_turn(
         &self,
@@ -833,13 +818,18 @@ impl Inner {
         interview: InterviewId,
         text: &str,
     ) {
-        if is_pause_word(text) {
-            lock(&self.paused).insert((who.tenant, who.person));
-            self.say(channel, None, PAUSED).await;
-            return;
-        }
         let ctx = tenant.ctx(Actor::Person(who.person));
         let now = self.clock.now();
+        if is_pause_word(text) {
+            match tenant.sessions.pause(&ctx, interview, now).await {
+                Ok(()) => self.say(channel, None, PAUSED).await,
+                Err(_) => {
+                    tracing::warn!("could not pause an interview");
+                    self.say(channel, None, FAILED).await;
+                }
+            }
+            return;
+        }
         let language = self
             .interviews_of(tenant, who)
             .await
@@ -893,7 +883,6 @@ impl Inner {
         only: Option<InterviewId>,
     ) -> Result<(), SlackError> {
         let channel = self.api.open_dm(slack_user).await?;
-        lock(&self.paused).remove(&(who.tenant, who.person));
         let ctx = tenant.ctx(Actor::Person(who.person));
         let now = self.clock.now();
         let mine: Vec<Record<Interview>> = self
@@ -907,6 +896,15 @@ impl Inner {
             .iter()
             .find(|r| r.value.status == InterviewStatus::Active)
         {
+            // Asking for the interview again lifts a pause.
+            if tenant
+                .sessions
+                .resume(&ctx, active.value.id, now)
+                .await
+                .is_err()
+            {
+                return Err(SlackError::Internal);
+            }
             let last = self
                 .last_interviewer_line(tenant, &ctx, active.value.id)
                 .await;

@@ -6,6 +6,7 @@
 mod detect;
 mod error;
 mod resolve;
+mod withdraw;
 
 use std::sync::Arc;
 
@@ -23,6 +24,10 @@ use serde::{Deserialize, Serialize};
 
 pub use detect::STRUCTURAL_HINT;
 pub use error::ConflictError;
+pub use withdraw::{CLOSED_REASON_PROP, Withdrawn};
+
+/// Why a conflict was closed because claims on its sides were retracted.
+pub const WITHDRAWN_REASON: &str = "a side was withdrawn";
 
 /// How a model judges a candidate against a new claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +118,22 @@ impl ConflictEngine {
             now,
         )
         .await
+    }
+
+    /// Closes conflicts whose claims were retracted (erasure, correction). Run it as the
+    /// system after claims were retracted; `ctx` must be a system ctx.
+    ///
+    /// An open conflict left with fewer than two living sides becomes `Dismissed` with the
+    /// node prop `closed_reason` = [`WITHDRAWN_REASON`] and no resolution (nobody decided),
+    /// and its still-open follow-up question is `Dropped`. One with two or more living sides
+    /// stays open, without the retracted claim. One commit, or none when nothing changed.
+    pub async fn close_withdrawn(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        now: DateTime<Utc>,
+    ) -> Result<Withdrawn, ConflictError> {
+        withdraw::close_withdrawn(&self.graph, ctx, branch, now).await
     }
 
     /// Resolves a conflict as `ctx`'s principal. `winner: None` means "both stand"

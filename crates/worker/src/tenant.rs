@@ -176,6 +176,7 @@ impl TenantRuntime {
             (parts.index, embedder)
         });
         let mut indexer = None;
+        let mut pipeline = Pipeline::new(graph.clone(), chat.clone());
         let mut conflicts =
             ConflictEngine::new(graph.clone(), chat.clone(), DetectConfig::default());
         let answer_engine = |models: &ModelSet| {
@@ -191,6 +192,7 @@ impl TenantRuntime {
                 fallback: models.embedder.clone(),
             });
             conflicts = conflicts.with_index(index.clone(), embedder.clone());
+            pipeline = pipeline.with_index(index.clone(), embedder.clone());
             let sys = TenantCtx::new(tenant.id, tenant.region.clone(), Actor::System);
             if let Ok(store) = graph.system_store(&sys) {
                 indexer = Some(Indexer::new(store, embedder.clone(), index.clone()));
@@ -202,7 +204,7 @@ impl TenantRuntime {
             conflicts,
             beliefs: BeliefEngine::new(graph.clone(), BeliefConfig::default()),
             packs: PackBuilder::new(graph.clone(), chat.clone(), PackConfig::default()),
-            pipeline: Pipeline::new(graph.clone(), chat),
+            pipeline,
             answers: answer_engine(&models),
             sync: SyncEngine::new(graph.clone()),
             skills: SkillEngine::new(

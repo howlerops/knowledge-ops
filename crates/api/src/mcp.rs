@@ -197,6 +197,7 @@ fn agent_actor(headers: &HeaderMap, auth: &Authed) -> Result<(AgentId, Actor), A
 
 pub async fn handle(
     State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
     auth: Authed,
     headers: HeaderMap,
     body: Bytes,
@@ -246,7 +247,7 @@ pub async fn handle(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match call_tool(&state, &auth, agent, actor, name, args).await {
+            match call_tool(&state, &extras, &auth, agent, actor, name, args).await {
                 Some(result) => rpc_result(&id, result.json()),
                 None => rpc_error(&id, INVALID_PARAMS, "unknown tool"),
             }
@@ -262,6 +263,7 @@ fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, ToolResu
 /// `None` for an unknown tool name.
 async fn call_tool(
     state: &ApiState,
+    extras: &crate::ApiExtras,
     auth: &Authed,
     agent: AgentId,
     actor: Actor,
@@ -270,6 +272,11 @@ async fn call_tool(
 ) -> Option<ToolResult> {
     let result = match name {
         "ask" => {
+            if let Err(e) =
+                crate::quota::enforce(state, extras, auth, crate::quota::Use::Question).await
+            {
+                return Some(api(e));
+            }
             let r = ask(auth, actor, args).await;
             if matches!(&r, Ok(t) if !t.is_error) {
                 settle(state).await;

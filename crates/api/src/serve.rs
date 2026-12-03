@@ -13,7 +13,7 @@ use ko_worker::{NewTenant, Runtime, RuntimeError};
 
 use crate::auth::{DevTokens, Identity};
 use crate::error::ApiError;
-use crate::{ApiState, router, router_with_ui};
+use crate::{ApiExtras, ApiState, router_with, router_with_ui_and};
 
 /// The directory of the built web UI from `KO_UI_DIR`, when set and not blank.
 pub fn ui_dir_from_env() -> Option<std::path::PathBuf> {
@@ -34,9 +34,22 @@ pub async fn serve_with_ui(
     addr: SocketAddr,
     ui_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
+    serve_with(state, ApiExtras::default(), addr, ui_dir).await
+}
+
+/// [`serve_with_ui`] with quotas and Slack (see [`ApiExtras`]), and the UI directory read from
+/// `KO_UI_DIR` when `ui_dir` is `None` is the caller's choice: pass [`ui_dir_from_env`].
+pub async fn serve_with(
+    state: ApiState,
+    extras: ApiExtras,
+    addr: SocketAddr,
+    ui_dir: Option<std::path::PathBuf>,
+) -> std::io::Result<()> {
     let app = match &ui_dir {
-        Some(dir) => router_with_ui(state, dir).map_err(std::io::Error::other)?,
-        None => router(state),
+        Some(dir) => {
+            router_with_ui_and(state, dir, extras).map_err(std::io::Error::other)?
+        }
+        None => router_with(state, extras),
     };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
@@ -254,6 +267,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::router;
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: std::collections::BTreeMap<String, String> = pairs

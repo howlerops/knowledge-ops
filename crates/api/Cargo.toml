@@ -29,6 +29,11 @@ ko-worker = { workspace = true }
 ko-skills = { workspace = true }
 ko-connectors = { workspace = true }
 ko-auth = { workspace = true }
+ko-vault = { workspace = true }
+ko-index = { workspace = true }
+ko-voice = { workspace = true }
+ko-slack = { workspace = true }
+ko-control-pg = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

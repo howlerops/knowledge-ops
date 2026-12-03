@@ -1242,6 +1242,18 @@ impl Pipeline {
         }
     }
 
+    /// Conflict checks also draw candidates from the claims nearest in meaning to each new
+    /// claim, like `Detect` jobs do. `embedder` must be the one the index was filled with.
+    /// Without this, only structural and lexical candidates are checked.
+    pub fn with_index(
+        mut self,
+        index: Arc<dyn ko_index::EmbeddingIndex>,
+        embedder: Arc<dyn ko_models::Embedder>,
+    ) -> Self {
+        self.conflicts = self.conflicts.with_index(index, embedder);
+        self
+    }
+
     /// extract -> detect conflicts -> recompute beliefs -> refresh packs, on `main`.
     ///
     /// Errors are returned as they happen; work committed by earlier stages stays (each stage

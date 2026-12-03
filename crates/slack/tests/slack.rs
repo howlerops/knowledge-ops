@@ -1134,3 +1134,136 @@ async fn tokens_never_in_debug_or_errors() {
         assert!(!s.contains(BOT_TOKEN));
     }
 }
+
+// ---- 0050: state that survives a restart ---------------------------------------------------------------
+
+#[tokio::test]
+async fn channel_context_survives_a_new_surface() {
+    let mut w = World::new().await;
+    let (t, _, _) = acme(&w, false).await;
+    w.cite("January");
+    w.event(app_mention(
+        "Ev1",
+        "UANN",
+        "<@UBOT> When does Acme renew?",
+        "1700000001.000100",
+        None,
+    ))
+    .await;
+    // No Person node stands in for the channel any more.
+    let people: Vec<String> = t
+        .all::<Person>()
+        .await
+        .into_iter()
+        .map(|p| p.value.display_name)
+        .collect();
+    assert!(
+        people.iter().all(|n| !n.contains("public profile")),
+        "{people:?}"
+    );
+
+    w.new_surface();
+    w.event(app_mention(
+        "Ev2",
+        "UANN",
+        "<@UBOT> and the month after?",
+        "1700000002.000100",
+        Some("1700000001.000100"),
+    ))
+    .await;
+    let routers: Vec<String> = w
+        .model_requests()
+        .iter()
+        .filter(|r| r.purpose == ko_models::Purpose::Router)
+        .map(prompt_of)
+        .collect();
+    assert_eq!(routers.len(), 2);
+    assert!(
+        routers[1].contains("User: When does Acme renew?"),
+        "{}",
+        routers[1]
+    );
+    assert!(
+        routers[1].contains("Assistant: Here you go [1]."),
+        "{}",
+        routers[1]
+    );
+    // What is kept holds public answers only, is internal, and is not a Person.
+    let sys = t.ctx(Actor::System);
+    let view = t.rt.graph.view(&sys, &ko_store::Ref::main()).await.unwrap();
+    let kept = ko_store::Store::nodes_by_type(
+        &*t.rt.graph.system_store(&sys).unwrap(),
+        &sys,
+        &ko_store::Ref::main(),
+        &TypeName::new("SlackConversation"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].labels.contains(&Label::new("internal").unwrap()));
+    // Not readable by a member, whoever asks.
+    let ann_view =
+        t.rt.graph
+            .view(&t.ctx(Actor::Person(t.admin)), &ko_store::Ref::main())
+            .await
+            .unwrap();
+    assert!(ann_view.node(kept[0].id).await.unwrap().is_none());
+    assert!(view.node(kept[0].id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn paused_interview_stays_paused_across_a_new_surface() {
+    let mut w = World::new().await;
+    let (t, ann, _) = acme(&w, false).await;
+    w.cite("January");
+    let sources = || async {
+        t.all::<Source>()
+            .await
+            .into_iter()
+            .filter(|s| s.value.kind == SourceKind::InterviewTurn)
+            .count()
+    };
+    w.command(&[
+        ("command", "/interview"),
+        ("text", "deployments"),
+        ("user_id", "UANN"),
+        ("team_id", "T1"),
+        ("channel_id", "C1"),
+    ])
+    .await;
+    w.event(dm("Ev1", "UANN", "We deploy on Fridays.", "1.1", None))
+        .await;
+    assert_eq!(sources().await, 1);
+    w.event(dm("Ev2", "UANN", "later", "2.1", None)).await;
+    assert!(text_of(&w.slack.posts().into_iter().last().unwrap()).starts_with("Paused."));
+
+    // A restart forgets nothing: the next message is a question, not an interview answer.
+    w.new_surface();
+    w.event(dm("Ev3", "UANN", "When does Acme renew?", "3.1", None))
+        .await;
+    assert_eq!(sources().await, 1, "still paused");
+    assert_eq!(w.slack.updates().len(), 1, "answered as a question");
+    let sys_ctx = t.ctx(Actor::Person(ann));
+    let iv = t.all::<Interview>().await[0].value.id;
+    assert!(t.rt.sessions.is_paused(&sys_ctx, iv).await.unwrap());
+
+    // /interview on the new surface resumes it; replies count again.
+    w.command(&[
+        ("command", "/interview"),
+        ("text", ""),
+        ("user_id", "UANN"),
+        ("team_id", "T1"),
+        ("channel_id", "C1"),
+    ])
+    .await;
+    assert!(!t.rt.sessions.is_paused(&sys_ctx, iv).await.unwrap());
+    w.event(dm(
+        "Ev4",
+        "UANN",
+        "Rollbacks take ten minutes.",
+        "4.1",
+        None,
+    ))
+    .await;
+    assert_eq!(sources().await, 2);
+}

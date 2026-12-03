@@ -255,6 +255,13 @@ async fn settle_commits(
         to_score.extend(rt.beliefs.affected_by(sys, c).await?);
     }
     let mut all: Vec<Commit> = commits.to_vec();
+    // Claims retracted by an erasure or correction: a conflict left without two living sides
+    // is closed (as withdrawn, not resolved), its question dropped, and its remaining claims
+    // are scored again like any claim a conflict commit touches.
+    if let Some(commit) = rt.conflicts.close_withdrawn(sys, &main, now).await?.commit {
+        to_score.extend(rt.beliefs.affected_by(sys, &commit).await?);
+        all.push(commit);
+    }
     if !to_score.is_empty() {
         let ids: Vec<ClaimId> = to_score.into_iter().collect();
         if let Some(commit) = rt.beliefs.recompute(sys, &main, &ids, now).await?.commit {

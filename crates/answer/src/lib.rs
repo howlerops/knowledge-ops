@@ -11,7 +11,7 @@ mod sink;
 mod types;
 mod walk;
 
-pub use engine::AnswerEngine;
+pub use engine::{AnswerEngine, public_principal};
 pub use router::model_error_kind;
 pub use sink::{CollectSteps, NoSteps, StepSink};
 pub use types::{

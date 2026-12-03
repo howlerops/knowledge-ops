@@ -142,8 +142,14 @@ pub async fn put_skill(
     Ok(Json(shown))
 }
 
-pub async fn run_skill(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn run_skill(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
     let id: SkillId = parse_id(&id)?;
+    crate::quota::enforce(&state, &extras, &auth, crate::quota::Use::ModelCall).await?;
     let run = run_for(&auth, &auth.ctx(), id).await?;
     Ok(Json(run_json(&run)))
 }
