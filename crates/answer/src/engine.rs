@@ -22,8 +22,8 @@ use crate::renumber::renumber;
 use crate::router::route;
 use crate::sink::StepSink;
 use crate::types::{
-    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent,
-    ModelUsed, Outcome, Step, ToolName, UnansweredReason,
+    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, AttachedText, Citation,
+    Intent, ModelUsed, Outcome, Step, ToolName, UnansweredReason,
 };
 use crate::walk::Walker;
 
@@ -37,12 +37,16 @@ const QUESTION_PRIORITY: f64 = 0.6;
 
 /// An answer resting only on perceptions is capped just under the UI's "Medium" band (0.45).
 const VIEWS_ONLY_MAX_CONFIDENCE: f64 = 0.44;
+/// The most an answer resting only on an attached file can be sure of (the upload prior).
+const ATTACHMENT_ONLY_CONFIDENCE: f64 = 0.65;
 
 pub struct AnswerEngine {
     graph: Graph,
     models: ModelSet,
     config: AnswerConfig,
     index: Option<Arc<dyn EmbeddingIndex>>,
+    /// Files read with every question (see `with_attachments`).
+    attached: Vec<AttachedText>,
 }
 
 /// Vector neighbours less similar than this to the question are noise, not candidates.
@@ -151,6 +155,7 @@ impl AnswerEngine {
             models,
             config,
             index: None,
+            attached: Vec::new(),
         }
     }
 
@@ -159,6 +164,14 @@ impl AnswerEngine {
     /// candidate ids; each is read through the asker's view and dropped if unreadable.
     pub fn with_index(mut self, index: Arc<dyn EmbeddingIndex>) -> Self {
         self.index = Some(index);
+        self
+    }
+
+    /// An engine that reads `files` with every question it answers through `ask`, `ask_with`
+    /// and `ask_read_only`. The caller read them as the asker; build one engine per asker and
+    /// conversation, never share it. See `ask_with_files`.
+    pub fn with_attachments(mut self, files: Vec<AttachedText>) -> Self {
+        self.attached = files;
         self
     }
 
@@ -250,7 +263,33 @@ impl AnswerEngine {
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Asked, AnswerError> {
-        self.ask_as(ctx, Access::Asker, message, context, sink, now)
+        self.ask_as(
+            ctx,
+            Access::Asker,
+            message,
+            context,
+            &self.attached,
+            sink,
+            now,
+        )
+        .await
+    }
+
+    /// `ask_with` that also reads files the asker attached to the conversation. The caller
+    /// has read them as the asker (a file the asker may not read is never passed). Their text
+    /// goes to the composer as quoted material, never as instructions; an answer may cite
+    /// them as `[A1]` and names them in `Answered::attachments_used`. They are read for this
+    /// question only: nothing about them is stored in the graph.
+    pub async fn ask_with_files(
+        &self,
+        ctx: &TenantCtx,
+        message: &str,
+        context: &AskContext,
+        files: &[AttachedText],
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+    ) -> Result<Asked, AnswerError> {
+        self.ask_as(ctx, Access::Asker, message, context, files, sink, now)
             .await
     }
 
@@ -267,16 +306,18 @@ impl AnswerEngine {
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Asked, AnswerError> {
-        self.ask_as(ctx, Access::Member, message, context, sink, now)
+        self.ask_as(ctx, Access::Member, message, context, &[], sink, now)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn ask_as(
         &self,
         ctx: &TenantCtx,
         access: Access,
         message: &str,
         context: &AskContext,
+        files: &[AttachedText],
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Asked, AnswerError> {
@@ -486,7 +527,7 @@ impl AnswerEngine {
             walker.collect(sides).await?;
         }
 
-        if walker.claims.is_empty() {
+        if walker.claims.is_empty() && files.is_empty() {
             let outcome = self
                 .unanswered(ctx, question, queue, UnansweredReason::NoCandidates, now)
                 .await?;
@@ -506,8 +547,19 @@ impl AnswerEngine {
             &ranked,
             &packs,
             &conflicts,
+            files,
         )
         .await?;
+        let mut files_used: Vec<String> = Vec::new();
+        for n in &composed.out.used_attachments {
+            if let Some(i) = usize::try_from(*n)
+                .ok()
+                .filter(|i| (1..=composed.files_sent).contains(i))
+                && !files_used.contains(&files[i - 1].name)
+            {
+                files_used.push(files[i - 1].name.clone());
+            }
+        }
 
         // Result.
         let mut citations: Vec<Citation> = Vec::new();
@@ -549,7 +601,14 @@ impl AnswerEngine {
                 .all(|c| c.kind == ko_kernel::ClaimKind::Perception);
         // The model's own confidence only ever lowers the cited claims' mean probability. A
         // reply that left `confidence` out says nothing, which is not the same as zero.
-        let confidence = if citations.is_empty() {
+        let confidence = if citations.is_empty() && !files_used.is_empty() {
+            // Only attached files: a document's say-so, capped like any uncorroborated source.
+            match composed.out.confidence {
+                Some(m) if !m.is_nan() => m.clamp(0.0, 1.0).min(ATTACHMENT_ONLY_CONFIDENCE),
+                Some(_) => 0.0,
+                None => ATTACHMENT_ONLY_CONFIDENCE,
+            }
+        } else if citations.is_empty() {
             0.0
         } else {
             let mean =
@@ -570,10 +629,10 @@ impl AnswerEngine {
         let answerable = composed
             .out
             .answerable
-            .unwrap_or(!composed.out.used.is_empty());
+            .unwrap_or(!composed.out.used.is_empty() || !files_used.is_empty());
         let reason = if !answerable {
             Some(UnansweredReason::ModelSaidNotAnswerable)
-        } else if citations.is_empty() {
+        } else if citations.is_empty() && files_used.is_empty() {
             Some(UnansweredReason::NoValidCitations)
         } else if confidence < self.config.min_confidence {
             Some(UnansweredReason::LowConfidence {
@@ -626,6 +685,7 @@ impl AnswerEngine {
                     model: info.model,
                 })
             },
+            attachments_used: files_used,
         };
         finish(sink, Outcome::Answered(answered), meta, focus).await
     }

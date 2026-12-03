@@ -15,6 +15,6 @@ pub use engine::{AnswerEngine, public_principal};
 pub use router::model_error_kind;
 pub use sink::{CollectSteps, NoSteps, StepSink};
 pub use types::{
-    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, Citation, Intent,
-    ModelUsed, NotedKind, Outcome, PriorTurn, Step, ToolName, UnansweredReason,
+    AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, AttachedText, Citation,
+    Intent, ModelUsed, NotedKind, Outcome, PriorTurn, Step, ToolName, UnansweredReason,
 };

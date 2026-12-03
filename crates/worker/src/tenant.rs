@@ -10,6 +10,7 @@ use ko_chat::{Asked, ChatConfig, ChatEngine, ProposalId, Saved, ThreadId, TurnId
 use ko_conflict::{ConflictEngine, DetectConfig};
 use ko_connectors::{Connector, SyncConfig, SyncEngine, SyncReport};
 use ko_control::{Meter, MeteredChat, Metric, Tenant};
+use ko_files::{Changed, Erased, Files, ItemId, Placement, Target, Upload, Uploaded};
 use ko_graph::{Erasure, Graph, PersonErasure};
 use ko_index::Indexer;
 use ko_interview::{Agenda, AutonomyPolicy, Completed, Pipeline, Sessions};
@@ -50,6 +51,10 @@ pub struct TenantRuntime {
     pub chat: ChatEngine,
     /// The connectors configured for this tenant.
     pub connectors: Vec<Arc<dyn Connector>>,
+    /// The upload vault; `None` when the runtime has no vault to seal files with.
+    files: Option<Files>,
+    /// The semantic index questions search, kept to build per-conversation answer engines.
+    search_index: Option<Arc<dyn ko_index::EmbeddingIndex>>,
     meter: Arc<dyn Meter>,
     queue: Arc<dyn JobQueue>,
     indexer: Option<Indexer>,
@@ -142,6 +147,7 @@ pub(crate) struct Extras {
     pub retry: ChatRetry,
     pub index: Option<IndexParts>,
     pub repaired: Arc<Mutex<BTreeSet<SourceId>>>,
+    pub vault: Option<Arc<ko_vault::Vault>>,
 }
 
 impl TenantRuntime {
@@ -174,6 +180,14 @@ impl TenantRuntime {
                 tenant: tenant.id,
             });
             (parts.index, embedder)
+        });
+        let search_index = semantic.as_ref().map(|(index, _)| index.clone());
+        let files = extras.vault.map(|vault| {
+            let files = Files::new(graph.clone(), vault);
+            match &models.stt {
+                Some(stt) => files.with_stt(stt.clone(), tenant.regulated),
+                None => files,
+            }
         });
         let mut indexer = None;
         let mut pipeline = Pipeline::new(graph.clone(), chat.clone());
@@ -221,6 +235,8 @@ impl TenantRuntime {
                 ChatConfig::default(),
             ),
             connectors: extras.connectors,
+            files,
+            search_index,
             tenant,
             graph,
             models,
@@ -399,6 +415,11 @@ impl TenantRuntime {
                 waiting.extend(sources);
             }
         }
+        // Text of files that are not the company's yet (personal, thread) waits for sharing.
+        let held = match &self.files {
+            Some(files) => files.held_sources(&sys).await?,
+            None => BTreeSet::new(),
+        };
         let mut todo: Vec<SourceId> = Vec::new();
         for node in store
             .nodes_by_type(&sys, &at, &TypeName::new(Source::TYPE))
@@ -406,6 +427,7 @@ impl TenantRuntime {
         {
             let source = Record::<Source>::from_node(&node)?.value;
             if matches!(source.content, SourceContent::Shredded { .. })
+                || held.contains(&source.id)
                 || waiting.contains(&source.id)
                 || self
                     .repaired
@@ -467,11 +489,30 @@ impl TenantRuntime {
         now: DateTime<Utc>,
     ) -> Result<Completed, RuntimeError> {
         let completed = self.sessions.complete(ctx, interview, now).await?;
-        if !completed.sources.is_empty() {
+        // Files the interviewee attached are ingested with the session. Files uploaded
+        // straight into the interview are ingested when extracted (`Job::ExtractFile`).
+        let mut sources = completed.sources.clone();
+        if let Some(files) = &self.files {
+            for item in files
+                .attachments(ctx, Target::Interview(interview))
+                .await?
+                .items
+            {
+                if matches!(item.placement, Placement::Interview(_)) {
+                    continue;
+                }
+                for source in item.sources {
+                    if !sources.contains(&source) && !self.is_marked(source).await? {
+                        sources.push(source);
+                    }
+                }
+            }
+        }
+        if !sources.is_empty() {
             self.queue
                 .enqueue(Job::Ingest {
                     tenant: self.tenant.id,
-                    sources: completed.sources.clone(),
+                    sources: sources.clone(),
                     cause: Cause::Interview(interview),
                 })
                 .await?;
@@ -485,6 +526,178 @@ impl TenantRuntime {
             .await;
         }
         Ok(completed)
+    }
+
+    async fn is_marked(&self, source: SourceId) -> Result<bool, RuntimeError> {
+        let sys = self.system_ctx();
+        let store = self.graph.system_store(&sys)?;
+        Ok(store
+            .get_node(&sys, &Ref::main(), marker_id(source))
+            .await?
+            .is_some())
+    }
+
+    // ---- uploaded files ----------------------------------------------------------------
+
+    /// The upload vault (`NoVault` when the runtime has none).
+    pub fn files(&self) -> Result<&Files, RuntimeError> {
+        self.files.as_ref().ok_or(RuntimeError::NoVault)
+    }
+
+    /// Stores an upload (`Files::upload`), meters the bytes stored and queues
+    /// `Job::ExtractFile` (also for a duplicate that was never extracted).
+    pub async fn upload_file(
+        &self,
+        ctx: &TenantCtx,
+        upload: Upload,
+    ) -> Result<Uploaded, RuntimeError> {
+        let now = upload.now;
+        let uploaded = self.files()?.upload(ctx, upload).await?;
+        if !uploaded.duplicate {
+            record(
+                &*self.meter,
+                self.tenant.id,
+                Metric::StorageBytes,
+                uploaded.item.size,
+                now,
+            )
+            .await;
+        }
+        if !uploaded.duplicate || uploaded.item.extraction == ko_files::Extraction::Pending {
+            self.queue
+                .enqueue(Job::ExtractFile {
+                    tenant: self.tenant.id,
+                    item: uploaded.item.id,
+                })
+                .await?;
+        }
+        Ok(uploaded)
+    }
+
+    /// Widens who sees a file (`Files::share`), then settles beliefs and packs for the
+    /// commit, and queues ingest of its text when it just became the company's or a team's.
+    pub async fn share_file(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+        to: Placement,
+    ) -> Result<Changed, RuntimeError> {
+        let files = self.files()?;
+        let was = files.get(ctx, item).await?;
+        let before = self.head().await?;
+        let changed = files.share(ctx, item, to).await?;
+        self.index_since(&before).await;
+        if let Some(commit) = &changed.commit {
+            self.enqueue_settle(commit).await?;
+        }
+        if !was.placement.is_ingested()
+            && changed.item.placement.is_ingested()
+            && !changed.item.sources.is_empty()
+        {
+            self.queue
+                .enqueue(Job::Ingest {
+                    tenant: self.tenant.id,
+                    sources: changed.item.sources.clone(),
+                    cause: Cause::Human,
+                })
+                .await?;
+        }
+        Ok(changed)
+    }
+
+    /// Replaces a file's labels (`Files::relabel`) and settles beliefs and packs.
+    pub async fn relabel_file(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+        labels: LabelSet,
+    ) -> Result<Changed, RuntimeError> {
+        let before = self.head().await?;
+        let changed = self.files()?.relabel(ctx, item, labels).await?;
+        self.index_since(&before).await;
+        if let Some(commit) = &changed.commit {
+            self.enqueue_settle(commit).await?;
+        }
+        Ok(changed)
+    }
+
+    /// Erases a file (`Files::erase`): bytes, text and the claims drawn only from it. Queues
+    /// `Settle` for each commit, and drops the retracted claims from the index.
+    pub async fn erase_file(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+        now: DateTime<Utc>,
+    ) -> Result<Erased, RuntimeError> {
+        let before = self.head().await?;
+        let erased = self.files()?.erase(ctx, item, now).await;
+        self.index_since(&before).await;
+        let erased = erased?;
+        for commit in &erased.commits {
+            self.enqueue_settle(commit).await?;
+        }
+        Ok(erased)
+    }
+
+    /// Asks in a thread with the files attached to it. `attach` names files to attach first
+    /// (the asker must be able to read them); the files read are those attached to the
+    /// thread that the asker may read, nothing else. The text is quoted material for the
+    /// answer, never evidence in the graph. A file the asker may not read is not read, and
+    /// the rest of the thread's readers are unaffected. The new files are also attached to
+    /// the stored turn.
+    pub async fn chat_ask_with_files(
+        &self,
+        ctx: &TenantCtx,
+        thread: ThreadId,
+        message: &str,
+        attach: &[ItemId],
+        sink: &dyn StepSink,
+        now: DateTime<Utc>,
+    ) -> Result<Asked, RuntimeError> {
+        let files = self.files()?;
+        let target = Target::Thread(ko_files::ThreadId::from(NodeId::from(thread)));
+        for item in attach {
+            files.attach(ctx, *item, target).await?;
+        }
+        let mut texts = Vec::new();
+        for item in files.attachments(ctx, target).await?.items {
+            if let Some(text) = files.text(ctx, item.id).await? {
+                texts.push(ko_answer::AttachedText {
+                    name: item.title.clone(),
+                    text,
+                });
+            }
+        }
+        let mut engine = AnswerEngine::new(
+            self.graph.clone(),
+            self.models.clone(),
+            AnswerConfig::default(),
+        )
+        .with_attachments(texts);
+        if let Some(index) = &self.search_index {
+            engine = engine.with_index(index.clone());
+        }
+        let chat = ChatEngine::new(
+            self.graph.clone(),
+            self.models.clone(),
+            engine,
+            ChatConfig::default(),
+        );
+        let asked = chat.ask(ctx, thread, message, sink, now).await?;
+        for item in attach {
+            let turn = ko_files::TurnId::from(NodeId::from(asked.turn.id));
+            if let Err(e) = files.attach(ctx, *item, Target::Turn(turn)).await {
+                tracing::warn!(error = %e, "could not attach the file to the turn");
+            }
+        }
+        record(&*self.meter, self.tenant.id, Metric::Questions, 1, now).await;
+        self.queue
+            .enqueue(Job::Remember {
+                tenant: self.tenant.id,
+                turn: asked.turn.id,
+            })
+            .await?;
+        Ok(asked)
     }
 
     /// Resolves, learns reliability from the outcome, and queues a settle of beliefs and packs.

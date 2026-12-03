@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ko_chat::ChatError;
 use ko_control::Metric;
+use ko_files::{FilesError, Placement};
 use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx};
 use ko_packs::PackKey;
 use ko_skills::{SkillError, TriggerEvent};
@@ -207,6 +208,37 @@ impl Worker {
             }
             Job::Repair { .. } => {
                 rt.repair().await?;
+            }
+            Job::ExtractFile { tenant, item } => {
+                let files = rt.files()?;
+                let before = head(&rt, &sys).await?;
+                let extracted = match files.extract(&sys, item).await {
+                    Ok(e) => e,
+                    // Erased before the job ran: nothing to read.
+                    Err(FilesError::UnknownItem(_)) => {
+                        tracing::info!(%tenant, "extract skipped: the file is gone");
+                        return Ok(());
+                    }
+                    // A failed transcription: the job is retried, and the file is marked
+                    // failed on the last attempt.
+                    Err(e) => return Err(e.into()),
+                };
+                rt.index_since(&before).await;
+                let item = extracted.item;
+                if extracted.written && item.placement.is_ingested() && !item.sources.is_empty() {
+                    let cause = match item.placement {
+                        Placement::Interview(id) => Cause::Interview(id),
+                        _ => Cause::Human,
+                    };
+                    self.runtime
+                        .queue()
+                        .enqueue(Job::Ingest {
+                            tenant,
+                            sources: item.sources,
+                            cause,
+                        })
+                        .await?;
+                }
             }
         }
         Ok(())

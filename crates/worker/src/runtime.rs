@@ -361,6 +361,7 @@ impl Runtime {
                 retry: self.chat_retry.clone(),
                 index: self.index.clone(),
                 repaired: self.repaired_sources.clone(),
+                vault: self.vault.clone(),
             },
         );
         // Crash repair, once per tenant after start. A failure is logged and tried again on

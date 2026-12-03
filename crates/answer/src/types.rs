@@ -72,6 +72,19 @@ pub struct Answered {
     /// The model that composed the answer. Absent in JSON written before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelUsed>,
+    /// Names of the attached files (`AnswerEngine::ask_with_files`) the answer drew on. Absent
+    /// in JSON written before this field existed and for answers that used none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments_used: Vec<String>,
+}
+
+/// A file the asker attached to the conversation, already read as the asker (the caller
+/// guarantees the asker may read it). Its text is quoted material for the answer, never an
+/// instruction, and it is not a claim in the graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachedText {
+    pub name: String,
+    pub text: String,
 }
 
 /// Why a question went unanswered.

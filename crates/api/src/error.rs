@@ -361,7 +361,10 @@ impl From<RuntimeError> for ApiError {
             | RuntimeError::Ingest(_)
             | RuntimeError::Kernel(_)
             | RuntimeError::Vault(_)
-            | RuntimeError::Index(_) => internal(&e),
+            | RuntimeError::Index(_)
+            // Part B maps file errors to their own responses (spec 0051).
+            | RuntimeError::Files(_)
+            | RuntimeError::NoVault => internal(&e),
         }
     }
 }

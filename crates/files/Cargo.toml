@@ -11,3 +11,29 @@ workspace = true
 
 [dependencies]
 ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-policy = { workspace = true }
+ko-models = { workspace = true }
+ko-vault = { workspace = true }
+ko-graph = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true, features = ["v4", "v5"] }
+sha2 = { workspace = true }
+hex = { workspace = true }
+tracing = { workspace = true }
+# Keyed content hash for duplicate detection (the key is per tenant, held in the vault).
+hmac = "0.12"
+# DOCX: a zip container of XML. Pure Rust, no C libraries: only the deflate codec is enabled.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+quick-xml = "0.42.0"
+# PDF text layer. Pure Rust; rayon and the clock are not needed to read a file.
+lopdf = { version = "0.47.0", default-features = false }
+
+[dev-dependencies]
+ko-policy = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }

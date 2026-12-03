@@ -6,6 +6,7 @@ use ko_chat::ChatError;
 use ko_conflict::ConflictError;
 use ko_connectors::ConnectorError;
 use ko_control::ControlError;
+use ko_files::FilesError;
 use ko_graph::GraphError;
 use ko_index::IndexError;
 use ko_interview::{IngestError, InterviewError};
@@ -61,6 +62,10 @@ pub enum RuntimeError {
     Vault(#[from] VaultError),
     #[error(transparent)]
     Index(#[from] IndexError),
+    #[error(transparent)]
+    Files(#[from] FilesError),
+    #[error("this runtime has no vault, so it cannot store uploaded files")]
+    NoVault,
     #[error("unknown connector: {0}")]
     UnknownConnector(String),
     #[error("unknown tenant: {0}")]

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use ko_chat::TurnId;
+use ko_files::ItemId;
 use ko_kernel::{Cause, ClaimId, CommitId, PersonId, SkillId, SourceId, TenantId};
 use ko_skills::TriggerEvent;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,12 @@ pub enum Job {
     Repair {
         tenant: TenantId,
     },
+    /// Reads an uploaded file (text, or a transcript for audio), then queues `Ingest` of the
+    /// new sources when the file belongs to the company, a team or an interview.
+    ExtractFile {
+        tenant: TenantId,
+        item: ItemId,
+    },
 }
 
 impl Job {
@@ -83,7 +90,8 @@ impl Job {
             | Job::Remember { tenant, .. }
             | Job::Detect { tenant, .. }
             | Job::Reindex { tenant }
-            | Job::Repair { tenant } => *tenant,
+            | Job::Repair { tenant }
+            | Job::ExtractFile { tenant, .. } => *tenant,
         }
     }
 }
