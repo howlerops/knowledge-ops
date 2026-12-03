@@ -952,11 +952,14 @@ pub async fn erase(
     )
     .await?;
     settle(&state).await;
+    let purge = crate::admin::purge_of(&auth, &[], &erased.commits).await?;
     Ok(Json(json!({
         "id": id,
         "erased": true,
         "sources_erased": erased.sources_erased,
         "retracted_claims": erased.retracted_claims,
+        "purge": purge,
+        "purge_days": auth.rt.erasure_purge_days(),
     })))
 }
 

@@ -18,6 +18,8 @@
 //!   [`crate::Quotas`].
 //! - `KO_SLACK_SIGNING_SECRET`, `KO_SLACK_BOT_TOKEN`, optional `KO_SLACK_API_BASE`: mount the
 //!   Slack routes.
+//! - `KO_ERASURE_PURGE_DAYS` (1 to 365, default 30): days within which the text of an erased item
+//!   is purged from stored history and every older backup must have expired (ADR 0014).
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
 //! - `KO_MODEL_MAX_CONCURRENCY` (1 to 32, default 8): most chat calls in flight at once to one
 //!   model; a 429 from the provider lowers it for a while (see `ko_models::RateLimiter`).
@@ -312,6 +314,23 @@ fn chat_retry_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ChatRetry, Co
     Ok(retry)
 }
 
+/// Days within which an erasure's purge must have run and every backup taken before it must
+/// have expired, from `KO_ERASURE_PURGE_DAYS` (1 to 365, default 30). A value outside that
+/// range is an error rather than a quiet default: the number is a promise to the people erased.
+pub fn erasure_purge_days_from(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<u32, ConfigError> {
+    match lookup(get)("KO_ERASURE_PURGE_DAYS") {
+        None => Ok(ko_graph::DEFAULT_PURGE_DAYS),
+        Some(raw) => raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=365).contains(n))
+            .ok_or_else(|| err("KO_ERASURE_PURGE_DAYS must be a whole number from 1 to 365")),
+    }
+}
+
 /// Slack's configuration from `KO_SLACK_*`, or `None` when no signing secret is set.
 pub fn slack_config_from(
     get: &dyn Fn(&str) -> Option<String>,
@@ -382,6 +401,7 @@ pub async fn assemble(
     let quotas = Quotas::from_lookup(&get_).map_err(ConfigError)?;
     let slack_config = slack_config_from(get)?;
     let chat_retry = chat_retry_from(get)?;
+    let purge_days = erasure_purge_days_from(get)?;
 
     let (registry, meter, queue, sessions): ControlPlane = match get_("KO_DATABASE_URL") {
         Some(url) => {
@@ -444,7 +464,8 @@ pub async fn assemble(
         vault,
         index: index.map(|(i, e)| (i as Arc<dyn ko_index::EmbeddingIndex>, e)),
     })
-    .with_chat_retry(chat_retry);
+    .with_chat_retry(chat_retry)
+    .with_erasure_purge_days(purge_days);
 
     let slack = slack_config
         .map(|c| SlackSurface::new(c, runtime.clone(), crate::slack::directory(runtime.clone())));

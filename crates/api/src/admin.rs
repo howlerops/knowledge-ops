@@ -6,12 +6,12 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::Utc;
 use ko_kernel::{
-    Actor, BranchName, Cause, KernelType, Label, LabelSet, Person, PersonId, Record, Role, Source,
+    Actor, BranchName, Cause, CommitId, KernelType, Label, LabelSet, Person, PersonId, Record, Role, Source,
     SourceId,
 };
 use ko_policy::{Action, Resource};
 use ko_store::Ref;
-use ko_worker::Job;
+use ko_worker::{Job, PurgeInfo};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -26,6 +26,61 @@ use crate::views::parse_id;
 type ApiResult<T> = Result<T, ApiError>;
 
 // ---------------------------------------------------------------- erasure
+
+/// The `purge` object of an erase response and of `GET /v1/admin/erasures`: where the removal of
+/// the erased text from stored history stands (ADR 0014). Times only, never text. `reason` is
+/// present only while the store cannot purge at all. `null` when no erasure commit was made
+/// (a source shredded long ago by a connector, which has no commit of its own).
+pub(crate) fn purge_json(info: Option<&PurgeInfo>) -> Value {
+    let Some(info) = info else {
+        return Value::Null;
+    };
+    let mut out = json!({
+        "state": info.state.as_str(),
+        "erased_at": info.erased_at.to_rfc3339(),
+        "purged_at": info.purged_at.map(|t| t.to_rfc3339()),
+        "due_at": info.due_at.to_rfc3339(),
+    });
+    if let (Some(reason), Some(map)) = (&info.reason, out.as_object_mut()) {
+        map.insert("reason".to_owned(), json!(reason));
+    }
+    out
+}
+
+/// The purge state of the erasure of `sources` and of any extra `commits`, after the queue ran.
+pub(crate) async fn purge_of(
+    auth: &Authed,
+    sources: &[SourceId],
+    commits: &[CommitId],
+) -> ApiResult<Value> {
+    let sys = auth.rt.system_ctx();
+    let mut all: Vec<CommitId> = commits.to_vec();
+    for source in sources {
+        if let Some(commit) = auth.rt.graph.erasure_commit(&sys, *source).await? {
+            all.push(commit);
+        }
+    }
+    let info = auth.rt.purge_info(&all, Utc::now()).await?;
+    Ok(purge_json(info.as_ref()))
+}
+
+/// `GET /v1/admin/erasures`: every erasure, newest first: its kind (`source`, `person`, `file`
+/// or `connector`), the sources it erased, the person or file it was for, and its `purge`
+/// object. Ids and times only. Admin (the same check as the audit export).
+pub async fn list_erasures(auth: Authed) -> ApiResult<Json<Value>> {
+    require_admin(&auth).await?;
+    let entries = auth.rt.erasure_entries(Utc::now()).await?;
+    Ok(Json(json!({
+        "purge_days": auth.rt.erasure_purge_days(),
+        "erasures": entries.iter().map(|e| json!({
+            "commit": e.commit.to_string(),
+            "kind": e.kind,
+            "sources": e.sources,
+            "subject": e.subject,
+            "purge": purge_json(Some(&e.purge)),
+        })).collect::<Vec<_>>(),
+    })))
+}
 
 /// `DELETE /v1/sources/{id}`: erases a source. Allowed to its author and to anyone with
 /// `Action::Erase` (admins). A source the caller cannot read is a 404, like a missing one.
@@ -56,10 +111,13 @@ pub async fn erase_source(
         .await?;
     }
     settle(&state).await;
+    let purge = purge_of(&auth, &[id], &[]).await?;
     Ok(Json(json!({
         "source": id,
         "already_erased": erasure.already_erased,
         "retracted_claims": erasure.retracted_claims,
+        "purge": purge,
+        "purge_days": auth.rt.erasure_purge_days(),
     })))
 }
 
@@ -96,11 +154,16 @@ pub async fn erase_person(
     )
     .await?;
     settle(&state).await;
+    let mut done: Vec<SourceId> = erasure.sources_erased.clone();
+    done.extend(erasure.already_erased_sources.iter().copied());
+    let purge = purge_of(&auth, &done, &erasure.commits).await?;
     Ok(Json(json!({
         "person": person,
         "sources_erased": erasure.sources_erased,
         "already_erased": erasure.already_erased,
         "retracted_claims": erasure.retracted_claims,
+        "purge": purge,
+        "purge_days": auth.rt.erasure_purge_days(),
     })))
 }
 
