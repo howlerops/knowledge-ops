@@ -77,6 +77,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0049 | Slack as a surface | 20 | code | claude-code-standard | landed | f75b6a3 |
 | 0050 | Engine follow-ups: public answers, paused interviews, index in ingest, conflicts after erasure | 21 | fix | claude-code-standard | ready |  |
 | 0051 | The upload vault: files as evidence (library and worker) | 22 | code | claude-code-standard | ready |  |
+| 0053 | Erasure that leaves nothing readable | 22 | fix | claude-code-standard | blocked |  |
 
 <!-- adlc:end -->
 
