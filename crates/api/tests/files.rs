@@ -1048,7 +1048,8 @@ async fn audit_entries_carry_no_content() {
         w.delete(&format!("/v1/files/{id}"), &bea).await.status,
         StatusCode::OK
     );
-    // A label the uploader is not cleared for hides the file from them as well.
+    // A label the uploader is not cleared for is refused (spec 0065): the file would be hidden
+    // from them, and the clearance check on a read has no exception for the uploader.
     let other = id_of(
         &upload(
             &w,
@@ -1067,18 +1068,43 @@ async fn audit_entries_carry_no_content() {
             json!({ "labels": ["confidential"] }),
         )
         .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert_eq!(r.json()["code"], "label_not_held");
+    assert!(
+        r.json()["error"].as_str().unwrap().contains("not cleared"),
+        "{}",
+        r.text()
+    );
+    assert_eq!(
+        w.get(&format!("/v1/files/{other}"), &bea).await.json()["labels"],
+        json!([])
+    );
+    // Someone cleared for it can: an admin labels their own file, and still sees it.
+    let mine = id_of(
+        &upload(
+            &w,
+            &f.admin_token,
+            "board-notes.txt",
+            "text/plain",
+            b"board notes",
+            "personal",
+        )
+        .await,
+    );
+    let r = w
+        .put(
+            &format!("/v1/files/{mine}/labels"),
+            &f.admin_token,
+            json!({ "labels": ["confidential"] }),
+        )
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     assert_eq!(r.json()["labels"], json!(["confidential"]));
     assert_eq!(
-        w.get(&format!("/v1/files/{other}"), &bea).await.status,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        w.get(&format!("/v1/files/{other}"), &f.admin_token)
+        w.get(&format!("/v1/files/{mine}"), &f.admin_token)
             .await
             .status,
-        StatusCode::NOT_FOUND,
-        "a personal file stays personal, whatever its label"
+        StatusCode::OK
     );
 
     // Every audit entry of the tenant, read as the system.
@@ -1128,4 +1154,54 @@ async fn audit_entries_carry_no_content() {
     let ledger = w.get("/v1/audit", &f.admin_token).await.text();
     assert!(ledger.contains("audit: upload_file"));
     assert!(!ledger.contains("payroll"));
+}
+
+// ---- spec 0065: labels at upload, and download with a token
+
+fn labelled_upload(
+    labels: &str,
+    name: &str,
+    bytes: &[u8],
+) -> (String, Vec<u8>) {
+    multipart(
+        &[("placement", "personal"), ("labels", labels)],
+        Some((name, "text/plain", bytes)),
+    )
+}
+
+#[tokio::test]
+async fn an_upload_with_a_label_the_uploader_lacks_is_refused_and_one_they_hold_stays_visible() {
+    let (w, f, (_, bea), _) = world().await;
+    let (ct, body) = labelled_upload("confidential", "hr.txt", b"hr notes");
+    let r = w.post_bytes("/v1/files", &bea, &ct, body).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert_eq!(r.json()["code"], "label_not_held");
+    // Nothing was stored: Bea's list is empty.
+    let list = w.get("/v1/files", &bea).await.json();
+    assert!(list["items"].as_array().unwrap().is_empty(), "{list}");
+
+    // An admin is cleared for it: the upload is stored and stays on their own list, with the
+    // name and the bytes, and they can erase it.
+    let (ct, body) = labelled_upload("confidential", "hr.txt", b"hr notes");
+    let r = w.post_bytes("/v1/files", &f.admin_token, &ct, body).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    let id = id_of(&r);
+    let list = w.get("/v1/files", &f.admin_token).await.json();
+    assert_eq!(list["items"][0]["name"], "hr.txt");
+    assert_eq!(list["items"][0]["labels"], json!(["confidential"]));
+    let d = w
+        .get(&format!("/v1/files/{id}/content"), &f.admin_token)
+        .await;
+    assert_eq!(d.body, b"hr notes");
+    // Bea cannot see it, and it is a plain 404.
+    assert_eq!(
+        w.get(&format!("/v1/files/{id}"), &bea).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        w.delete(&format!("/v1/files/{id}"), &f.admin_token)
+            .await
+            .status,
+        StatusCode::OK
+    );
 }

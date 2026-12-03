@@ -1,9 +1,9 @@
 //! The upload vault: uploading, extracting, perceiving, attaching, sharing and erasing files.
 //!
 //! Every function takes the caller's `&TenantCtx`. Reads go through `Graph::view` as the
-//! caller; writes that must not depend on the caller's own clearance (an uploader may add a
-//! label they are not cleared for) are made by the system on the caller's behalf, after this
-//! module has checked the caller's right to the act.
+//! caller; writes that must not depend on the caller's own clearance are made by the system on
+//! the caller's behalf, after this module has checked the caller's right to the act. Nobody
+//! adds a label they are not cleared for (see `require_labels_held`).
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -366,6 +366,25 @@ impl Files {
         })
     }
 
+    /// A person may only put on a file labels they are cleared for themselves. The clearance
+    /// check on a read (`ko-policy`, checked before any Cedar rule) has no exception for the
+    /// person who added the label, so a file with a label they lack would vanish from their
+    /// own list and they could not even erase it. Refusing the label keeps that from
+    /// happening; someone who is cleared (a lead, an admin) can add it.
+    fn require_labels_held(
+        &self,
+        principal: &Principal,
+        labels: &LabelSet,
+    ) -> Result<(), FilesError> {
+        for label in labels.iter() {
+            let one = LabelSet::from_labels([label.clone()]);
+            if !self.graph.authorizer().cleared_for(principal, &one) {
+                return Err(FilesError::LabelNotHeld(label.as_str().to_owned()));
+            }
+        }
+        Ok(())
+    }
+
     /// The write check for a document in `plan`'s scopes, ignoring labels: a label only
     /// restricts, so it never needs clearance to add.
     fn check_write(&self, principal: &Principal, plan: &Plan) -> Result<(), FilesError> {
@@ -399,6 +418,7 @@ impl Files {
         let view = self.graph.view(ctx, &Ref::main()).await?;
         let plan = self.plan(&view, person, &up.placement).await?;
         self.check_write(view.principal(), &plan)?;
+        self.require_labels_held(view.principal(), &up.labels)?;
 
         let tenant = ctx.tenant();
         let hash = self.content_hash(tenant, &up.bytes).await?;
@@ -1143,8 +1163,9 @@ impl Files {
         Ok(Changed { item, commit })
     }
 
-    /// Replaces the item's sensitivity labels. A label can be added by the uploader (or an
-    /// admin); removing one needs clearance for it. Sources, the document and the claims drawn
+    /// Replaces the item's sensitivity labels. Only the uploader (or an admin) may, and adding
+    /// or removing a label needs clearance for it ([`FilesError::LabelNotHeld`] for an added
+    /// one, [`FilesError::NotCleared`] for a removed one). Sources, the document and the claims drawn
     /// from the item follow. `commit` is `None` when nothing changed.
     pub async fn relabel(
         &self,
@@ -1163,6 +1184,12 @@ impl Files {
                 commit: None,
             });
         }
+        let added: Vec<Label> = labels
+            .iter()
+            .filter(|l| !stored.item.labels.contains(l))
+            .cloned()
+            .collect();
+        self.require_labels_held(view.principal(), &LabelSet::from_labels(added))?;
         for removed in stored.item.labels.iter().filter(|l| !labels.contains(l)) {
             let one = LabelSet::from_labels([removed.clone()]);
             if !self.graph.authorizer().cleared_for(view.principal(), &one) {

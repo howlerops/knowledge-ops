@@ -314,10 +314,20 @@ async fn labels_restrict_readers_and_download() {
     let bv = e.graph.view(&e.ctx(b), &Ref::main()).await.unwrap();
     assert!(bv.node(claim.into()).await.unwrap().is_some());
 
-    // Ann marks it confidential; she is not cleared, so she cannot read it any more.
+    // Ann is not cleared for "confidential": she may not put it on her own file (it would
+    // vanish from her list and she could not erase it), and nothing changes.
+    assert!(matches!(
+        e.files
+            .relabel(&e.ctx(a), item.id, labels(&["confidential"]))
+            .await,
+        Err(FilesError::LabelNotHeld(l)) if l == "confidential"
+    ));
+    assert!(e.files.get(&e.ctx(a), item.id).await.is_ok());
+    assert!(e.files.get(&e.ctx(b), item.id).await.is_ok());
+    // An admin, who is cleared, marks it confidential; Ann and Bob cannot read it any more.
     let changed = e
         .files
-        .relabel(&e.ctx(a), item.id, labels(&["confidential"]))
+        .relabel(&e.admin_ctx(), item.id, labels(&["confidential"]))
         .await
         .unwrap();
     assert!(changed.commit.is_some());
@@ -380,13 +390,30 @@ async fn labels_restrict_readers_and_download() {
     let bv = e.graph.view(&e.ctx(b), &Ref::main()).await.unwrap();
     assert!(bv.node(claim.into()).await.unwrap().is_some());
 
-    // A label can be given at upload, and a reader without it never sees the item.
+    // A member cannot give an upload a label they are not cleared for: refused, nothing stored.
+    let mut up = e.upload("mine.txt", b"my notes\n".to_vec(), Placement::Personal);
+    up.labels = labels(&["confidential"]);
+    assert!(matches!(
+        e.files.upload(&e.ctx(a), up).await,
+        Err(FilesError::LabelNotHeld(l)) if l == "confidential"
+    ));
+    assert!(
+        e.files
+            .list(&e.ctx(a), &ItemFilter::default())
+            .await
+            .unwrap()
+            .iter()
+            .all(|i| i.title != "mine.txt")
+    );
+    // A label can be given at upload by someone cleared for it, and a reader without it never
+    // sees the item. Their own upload stays visible to them.
     let mut up = e.upload("hr.txt", b"hr notes\n".to_vec(), Placement::Company);
     up.labels = labels(&["confidential"]);
     let hr = e.files.upload(&e.ctx(lead), up).await.unwrap().item;
     assert!(hr.labels.contains(&label("confidential")));
     assert!(e.files.get(&e.ctx(b), hr.id).await.is_err());
     assert!(e.files.get(&e.admin_ctx(), hr.id).await.is_ok());
+    assert!(e.files.get(&e.ctx(lead), hr.id).await.is_ok());
 }
 
 #[tokio::test]

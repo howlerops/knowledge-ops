@@ -46,6 +46,11 @@ pub enum FilesError {
     /// A label was removed by someone who is not cleared for it.
     #[error("not cleared to remove label `{0}`")]
     NotCleared(String),
+    /// A label was added (at upload or by relabelling) by someone who is not cleared for it.
+    /// Such a file would disappear from the person who added it: the clearance check on a
+    /// read has no exception for authorship, so nobody adds a label they could not read.
+    #[error("not cleared for label `{0}`, so it cannot be added to a file")]
+    LabelNotHeld(String),
     /// A share would not widen the item (it would narrow it, or change nothing).
     #[error("sharing can only widen who sees a file: {0}")]
     NotWider(&'static str),

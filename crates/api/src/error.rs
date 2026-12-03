@@ -376,6 +376,11 @@ fn files(e: &FilesError) -> ApiError {
             "not_cleared",
             "you are not cleared to remove that label",
         ),
+        FilesError::LabelNotHeld(_) => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "label_not_held",
+            "you are not cleared for that label, so you cannot put it on a file (the file would be hidden from you too); ask someone who is cleared, such as a lead or an admin",
+        ),
         FilesError::NotWider(_) => ApiError::conflict(
             "not_wider",
             "sharing can only widen who sees a file; it is already visible to that audience or wider",

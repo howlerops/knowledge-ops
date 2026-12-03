@@ -136,8 +136,9 @@ pub struct Upload {
     pub declared_mime: Option<String>,
     pub bytes: Vec<u8>,
     pub placement: Placement,
-    /// Sensitivity labels the uploader puts on it. They may be ones the uploader is not
-    /// cleared for: labels only restrict.
+    /// Sensitivity labels the uploader puts on it. The uploader must be cleared for each
+    /// (`FilesError::LabelNotHeld` otherwise): a file under a label its uploader cannot read
+    /// would be hidden from them.
     pub labels: LabelSet,
     pub now: DateTime<Utc>,
 }
