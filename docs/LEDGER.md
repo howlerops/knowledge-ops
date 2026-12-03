@@ -191,3 +191,14 @@ Append-only. Newest last.
   eight at a time with results applied in order (86 s). The worker's correction handling
   superseded the earlier claim before its correction was known to be stored; the lead
   reordered it. Reruns of all three models on the 0057 build started.
+
+- 2026-12-03 — 0058 landed: model calls now share an adaptive limit per provider and model
+  (halved on a 429, restored by successes) and honour `Retry-After`. Runs on the 0058
+  build, three per model, 163 checks each: gpt-6.2-astra 163, 163, 163 (the first model
+  with every run green); glm-5.4 163, 163, 162 (one failed job in three runs, against 13
+  on the 0057 build; the one failed check was the check's fault); gpt-5.4-mini 156, 162,
+  163. The small model's failures: a question made the memory step delete both stored
+  preferences; the third side of a disagreement was left out of the conflict; a Spanish
+  claim was not put into English. Spec 0059 dispatched for those and for duplicate
+  declared entities ("Rotterdam", "Rotterdam depot"). The limiter is shared process-wide
+  per provider and model name, not per tenant.

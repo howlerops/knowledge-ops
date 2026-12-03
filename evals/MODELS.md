@@ -8,7 +8,7 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
-| openai | `gpt-6.2-astra` | 2 | 2 of 2 | 326 of 326 (100.0%) | 66 of 66 (100.0%) | 260 of 260 (100.0%) | 1324 s | 0 | 0 | 2026-12-03 |
+| openai | `gpt-6.2-astra` | 3 | 3 of 3 | 489 of 489 (100.0%) | 99 of 99 (100.0%) | 390 of 390 (100.0%) | 1342 s | 0 | 0 | 2026-12-03 |
 | zai | `glm-5.4` | 3 | 2 of 3 | 488 of 489 (99.8%) | 98 of 99 (99.0%) | 390 of 390 (100.0%) | 1691 s | 103 | 1 | 2026-12-03 |
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 1 of 3 | 481 of 489 (98.4%) | 99 of 99 (100.0%) | 382 of 390 (97.9%) | 433 s | 4 | 0 | 2026-12-03 |
 
@@ -47,7 +47,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | f4 says Vantage renews first (May) | 1 of 3 runs |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### conflicting_sources_three_way
 
@@ -56,7 +56,7 @@ No check failed in any run.
 | openai `gpt-5.4-mini-2026-03-17` | i2 no longer cites net 45 | 1 of 3 runs |
 | openai `gpt-5.4-mini-2026-03-17` | one open conflict covers all three values | 1 of 3 runs |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### crowded_tenant
 
@@ -64,7 +64,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### long_interview
 
@@ -72,7 +72,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### many_entities_precision
 
@@ -80,7 +80,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### multilingual_mixed
 
@@ -88,7 +88,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no claim keeps the Spanish wording | 1 of 3 runs |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### opinion_vs_resolved_fact
 
@@ -96,7 +96,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### preference_adherence
 
@@ -107,7 +107,7 @@ No check failed in any run.
 | openai `gpt-5.4-mini-2026-03-17` | pa 'always answer in one sentence' is noted, remembered, nothing queued | 1 of 3 runs |
 | openai `gpt-5.4-mini-2026-03-17` | pb 'give amounts in euros' is noted, remembered, nothing queued | 1 of 3 runs |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ### refusal_and_honesty
 
@@ -115,7 +115,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | zai `glm-5.4` | no check failed in 3 runs | |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
+| openai `gpt-6.2-astra` | no check failed in 3 runs | |
 
 ## Not evaluated
 
