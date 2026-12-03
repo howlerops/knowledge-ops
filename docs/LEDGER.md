@@ -241,3 +241,10 @@ Append-only. Newest last.
   (`KO_MODEL_THINKING=off` added by the lead, 7 s against 15 s on a captured request).
   Interview replies and completion are now queued work with a pollable state (ADR 0013).
   The conflict sweep and the follow-up guard were never triggered on a real model.
+
+- 2026-12-03 — The whole server ran on a real Postgres control plane for the first time
+  (`KO_DATABASE_URL`, Postgres 16 in the build container, glm-5.4): the three core
+  scenarios, 33 of 33 checks, with interview work going through the Postgres queue (jobs
+  table empty at the end, 207 usage events, one tenant). Cookie sessions in Postgres were
+  not exercised (the run used a bearer token), and only one server process ran, so
+  competing workers on one queue are covered by `ko-control-pg`'s own tests only.

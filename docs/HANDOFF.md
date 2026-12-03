@@ -41,9 +41,10 @@ shape of the real one (`evals/results/superseded/README.md`).
 ## Not verified: do not describe these as working
 
 - **Claude**, as above.
-- **The whole server on Postgres.** `ko-control-pg`'s own 28 tests pass against a real
-  Postgres 16 (2026-12-03, in the build container); the server started with
-  `KO_DATABASE_URL` has not been exercised end to end.
+- **Postgres beyond one process.** The server ran end to end on a real Postgres 16 control
+  plane (33 of 33 core checks, 2026-12-03) and `ko-control-pg`'s 28 tests pass against it.
+  Not exercised: cookie sessions stored in Postgres through the UI, and two server
+  processes sharing one queue.
 - **Container images and the Kubernetes manifests** (`deploy/`): never built or applied.
 - **OIDC sign-in and SCIM against a real identity provider.** Tested against an in-process
   provider only.

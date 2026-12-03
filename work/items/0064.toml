@@ -1,0 +1,9 @@
+id = "0064"
+title = "Model limits follow the credential; dated Retry-After"
+spec = "docs/specs/0064-limits-per-credential.md"
+wave = "29"
+kind = "fix"
+depends_on = ["0058"]
+owns = ["crates/models/**", "crates/worker/src/tenant.rs", "crates/worker/src/runtime.rs", "crates/control/src/config.rs"]
+crates = ["ko-models", "ko-control", "ko-worker"]
+harness = "claude-code-standard"
