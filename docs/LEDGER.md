@@ -133,3 +133,19 @@ Append-only. Newest last.
   dispatched using `scripts/adlc brief`, the first task briefed by the tool.
 - 2026-12-02 — The container's Rust toolchain moved from 1.97 to 1.100 as a side effect of
   the nsh spike's source build. Everything builds and passes on it.
+- 2026-12-03 — Wave 19 landed: 0039 (vault, erasure), 0040 (OIDC sign-in, sessions, SCIM),
+  0042 (embedding index, hybrid retrieval, speech and voice sessions), 0043 (deploy), 0044
+  (Postgres control plane), 0045 (harder evals), 0046 (ADLC fixes). First whole-workspace
+  check with all of them: 651 tests, both UI suites (62 mock, 17 real server), Omnigraph
+  backend clean. The libraries from 0039 and 0042 are not used by the runtime until 0041.
+- 2026-12-03 — 0047 part A in: a cut-off model reply is `ModelError::Truncated`; the
+  structural rule nominates conflict candidates and the model decides; conflicts merge.
+  Eight scripted tests then found no conflicts because their fake models answered "no
+  findings" to every check. Fix by the lead: the prompt marks structurally matching
+  candidates (a hint, stated as fallible) and scripted judges follow the mark. A real-server
+  UI test that asked about Acme while expecting Globex's disagreement was corrected; it had
+  been wrong since conflicts were limited to cited claims.
+- 2026-12-03 — The disk filled during three parallel builds (two target directories, 24 GB
+  and 31 GB). Agents now build with `CARGO_INCREMENTAL=0`.
+- 2026-12-03 — Wave 20 dispatched: 0041 (runtime wiring), 0047 part B (ingest windows,
+  reported speech), 0049 (Slack surface). 0048 (HTTP wiring, server parity) follows 0041.
