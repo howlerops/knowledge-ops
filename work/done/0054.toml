@@ -1,0 +1,6 @@
+id = "0054"
+commit = "8d73531"
+landed_at = "2026-12-03T05:51:56Z"
+agent = "worker54"
+tests_passed = 30
+notes = "The scripted scale test passes but real-model runs still leave named subjects unanswered, and second sides of disagreements went missing at ingest (0055)."

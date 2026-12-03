@@ -79,7 +79,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0051 | The upload vault: files as evidence (library and worker) | 22 | code | claude-code-standard | landed | 6968405 |
 | 0052 | The upload vault over HTTP, MCP, Slack and in the UI | 22 | code | claude-code-standard | ready |  |
 | 0053 | Erasure that leaves nothing readable | 22 | fix | claude-code-standard | landed | 6968405 |
-| 0054 | Answers that still find their subject in a tenant with real volume | 23 | fix | claude-code-standard | ready |  |
+| 0054 | Answers that still find their subject in a tenant with real volume | 23 | fix | claude-code-standard | landed | 8d73531 |
+| 0055 | What the first runs after 0054 showed: lost second sides, unanswered named subjects | 23 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
