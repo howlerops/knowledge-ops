@@ -1,0 +1,9 @@
+id = "0073"
+title = "The interview crate offers the two halves of a reply"
+spec = "docs/specs/0073-interview-reply-halves.md"
+wave = "33"
+kind = "code"
+depends_on = ["0069"]
+owns = ["crates/interview/**", "crates/worker/**"]
+crates = ["ko-interview", "ko-worker"]
+harness = "claude-code-standard"

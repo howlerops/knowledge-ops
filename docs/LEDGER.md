@@ -97,6 +97,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0069 | Erasing a person reaches Slack conversations and their own messages | 32 | code | claude-code-standard | landed | c75da46 |
 | 0070 | Several server processes on one database | 32 | code | claude-code-standard | landed | c75da46 |
 | 0071 | Tenant model URL pinned to the checked address; credential scope for every source | 32 | code | claude-code-standard | landed | c75da46 |
+| 0072 | Erasing a person reaches the rest of what they wrote | 33 | code | claude-code-standard | ready |  |
+| 0073 | The interview crate offers the two halves of a reply | 33 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
