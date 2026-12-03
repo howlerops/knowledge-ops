@@ -89,7 +89,10 @@ async fn remember_extracts_only_personal_memories_and_respects_off_switch() {
     w.script().memory = Some(json!({
         "add": [{ "kind": "preference", "text": "prefers bullet answers." }],
         "update": [{ "index": 0, "text": "Prefers bullet answers." }, { "index": 99, "text": "ignored" }],
-        "remove": [1, 77]
+        "remove": [
+            { "index": 1, "because": "I run EMEA sales" },
+            { "index": 77, "because": "I run EMEA sales" }
+        ]
     }));
     let mark = w.request_count();
     w.engine
@@ -387,6 +390,7 @@ async fn remember_drops_sensitive_memories_but_keeps_the_rest() {
         ],
         "update": [], "remove": []
     }));
+    w.script().router = Box::new(|m| router_reply("", "preference", json!(m), &[]));
     let asked = w.ask(mia, t.id, "I prefer short answers").await;
     let made = w
         .engine
@@ -395,4 +399,108 @@ async fn remember_drops_sensitive_memories_but_keeps_the_rest() {
         .unwrap();
     assert_eq!(made.len(), 1);
     assert_eq!(made[0].text, "Prefers short answers.");
+}
+
+/// Two memories, then a turn of the given intent and message; the curator answers `reply`.
+async fn curated(
+    intent: &'static str,
+    message: &str,
+    reply: Value,
+) -> (Vec<String>, usize, Vec<ko_chat::Memory>) {
+    let (w, mia, t) = setup().await;
+    for (kind, text) in [
+        (MemoryKind::Preference, "Always answer in one sentence."),
+        (MemoryKind::Preference, "Gives amounts in euros."),
+    ] {
+        w.engine
+            .add_memory(&w.ctx(mia), kind, text, ts(10))
+            .await
+            .unwrap();
+    }
+    w.script().router = Box::new(move |m| router_reply(m, intent, json!(m), &["Acme"]));
+    w.script().memory = Some(reply);
+    let asked = w.ask(mia, t, message).await;
+    let mark = w.request_count();
+    let made = w
+        .engine
+        .remember(&w.sys(), asked.turn.id, ts(20))
+        .await
+        .unwrap();
+    let calls = w.requests_since(mark, Purpose::Memory).len();
+    let left = w.engine.memories(&w.ctx(mia)).await.unwrap();
+    (left.iter().map(|m| m.text.clone()).collect(), calls, made)
+}
+
+#[tokio::test]
+async fn a_question_or_an_aside_cannot_remove_or_reword_memories() {
+    let wipe = json!({
+        "add": [{ "kind": "about_me", "text": "Wants a full summary." }],
+        "update": [{ "index": 0, "text": "Likes long answers." }],
+        "remove": [
+            { "index": 0, "because": "Give me a full summary" },
+            { "index": 1, "because": "Give me a full summary" }
+        ]
+    });
+    for intent in ["question", "other"] {
+        let (left, calls, made) = curated(
+            intent,
+            "Give me a full summary of the Acme contract.",
+            wipe.clone(),
+        )
+        .await;
+        assert_eq!(calls, 0, "{intent}: the curator is not asked");
+        assert!(made.is_empty());
+        assert_eq!(
+            left,
+            ["Always answer in one sentence.", "Gives amounts in euros."]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_justified_removal_removes_and_an_unjustified_one_is_dropped() {
+    let message = "I no longer need amounts in euros, use dollars instead.";
+    // Quote in the message (case and punctuation ignored): removed.
+    let (left, calls, _) = curated(
+        "preference",
+        message,
+        json!({ "add": [], "update": [], "remove": [
+            { "index": 1, "because": "\"No longer need amounts in euros\"" }
+        ] }),
+    )
+    .await;
+    assert_eq!(calls, 1);
+    assert_eq!(left, ["Always answer in one sentence."]);
+
+    // A quote that is not in the message, an empty quote and a bare index: all dropped.
+    for remove in [
+        json!([{ "index": 0, "because": "wants long answers now" }]),
+        json!([{ "index": 0, "because": "" }]),
+        json!([0, 1]),
+        json!([{ "index": 0 }]),
+    ] {
+        let (left, calls, _) = curated(
+            "preference",
+            message,
+            json!({ "add": [], "update": [], "remove": remove }),
+        )
+        .await;
+        assert_eq!(calls, 1);
+        assert_eq!(left.len(), 2, "{remove}");
+    }
+}
+
+#[tokio::test]
+async fn the_curator_schema_requires_because_on_a_removal() {
+    let (w, mia, t) = setup().await;
+    w.script().router = Box::new(|m| router_reply("", "statement", json!(m), &[]));
+    let asked = w.ask(mia, t, "I now run APAC sales").await;
+    let mark = w.request_count();
+    w.engine
+        .remember(&w.sys(), asked.turn.id, ts(20))
+        .await
+        .unwrap();
+    let req = &w.requests_since(mark, Purpose::Memory)[0];
+    let schema = serde_json::to_string(&req.json_schema).unwrap();
+    assert!(schema.contains("because"), "{schema}");
 }

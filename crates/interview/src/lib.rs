@@ -8,6 +8,7 @@ pub mod autonomy;
 pub mod error;
 pub mod ingest;
 pub mod session;
+mod translate;
 
 pub use agenda::*;
 pub use autonomy::*;

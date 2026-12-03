@@ -17,7 +17,9 @@ pub(crate) const MAX_MEMORY_CHARS: usize = 200;
 const SYSTEM: &str = "You maintain a short list of personal memories about one person for a \
 company knowledge assistant. Reply with JSON only: `add` (new memories, each with a `kind` of \
 about_me, preference or working_context, and a `text`), `update` (existing memories to reword, \
-by `index`, with new `text`) and `remove` (indexes of memories that are now wrong). Keep only \
+by `index`, with new `text`) and `remove` (memories that are now wrong, each as its `index` and a \
+short `because` that quotes, word for word, the words of the message that make the memory wrong; \
+a question or a request about a topic never makes a memory wrong). Keep only \
 durable facts about the person and their preferences that the person stated themselves: their \
 role and focus, how they want answers written, standing context for their work. Never record \
 facts about the company, customers or colleagues (those are company knowledge and are offered \
@@ -32,7 +34,45 @@ struct Extracted {
     #[serde(default)]
     update: Vec<Updated>,
     #[serde(default)]
-    remove: Vec<i64>,
+    remove: Vec<Removed>,
+}
+
+/// A removal: the memory's index and the words of the message that justify it. A bare index
+/// (no quote) deserialises but is never justified.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Removed {
+    Justified {
+        index: i64,
+        #[serde(default)]
+        because: String,
+    },
+    Bare(#[allow(dead_code)] i64),
+}
+
+impl Removed {
+    /// The index, if the quote is in `message`.
+    fn justified_by(&self, message: &str) -> Option<i64> {
+        match self {
+            Removed::Justified { index, because } if quoted_in(because, message) => Some(*index),
+            _ => None,
+        }
+    }
+}
+
+/// Words with case, quotes, punctuation and runs of spaces ignored.
+fn words_of(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// `quote` (at least one word) occurs in `message` as a run of whole words.
+fn quoted_in(quote: &str, message: &str) -> bool {
+    let q = words_of(quote);
+    let m = words_of(message);
+    !q.is_empty() && m.windows(q.len()).any(|w| w == q.as_slice())
 }
 
 #[derive(Deserialize)]
@@ -60,7 +100,9 @@ fn schema() -> serde_json::Value {
             "update": { "type": "array", "items": { "type": "object", "properties": {
                 "index": { "type": "integer" }, "text": { "type": "string" } },
                 "required": ["index", "text"] } },
-            "remove": { "type": "array", "items": { "type": "integer" } }
+            "remove": { "type": "array", "items": { "type": "object", "properties": {
+                "index": { "type": "integer" }, "because": { "type": "string" } },
+                "required": ["index", "because"] } }
         },
         "required": ["add", "update", "remove"]
     })
@@ -442,6 +484,13 @@ impl ChatEngine {
         if !self.memory_on(&sys, person).await? {
             return Ok(Vec::new());
         }
+        // A question or an aside says nothing about the person: it can add, reword and remove
+        // nothing, so the curator is not asked (one model call saved per question). Before
+        // this a question that invited a long answer made the model drop a "one sentence"
+        // preference it had just been told to keep.
+        if matches!(turn_rec.intent, Intent::Question | Intent::Other) {
+            return Ok(Vec::new());
+        }
         let existing = self.memories_in(&sys, person).await?;
         let mut prompt = format!("Message: {}\n", turn_rec.message);
         if turn_rec.intent == Intent::Preference
@@ -474,6 +523,7 @@ impl ChatEngine {
         let out = &out;
         let existing = &existing;
         let thread = turn_rec.thread;
+        let message = turn_rec.message.as_str();
         retry(move || async move {
             let (view, mut tx) = self.begin(ctx, Actor::Person(person)).await?;
             let mut current = self.memories_in(&view, person).await?;
@@ -498,8 +548,16 @@ impl ChatEngine {
                 }
             }
             for r in &out.remove {
-                if let Some(i) = index_in(*r, shown.len()) {
-                    doomed.push(shown[i].id);
+                match r.justified_by(message) {
+                    Some(i) => {
+                        if let Some(i) = index_in(i, shown.len()) {
+                            doomed.push(shown[i].id);
+                        }
+                    }
+                    None => tracing::info!(
+                        purpose = "memory",
+                        "removal dropped: its quote is not in the message"
+                    ),
                 }
             }
             current.retain(|m| !doomed.contains(&m.id));

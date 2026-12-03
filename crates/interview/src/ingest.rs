@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use crate::translate;
 use chrono::{DateTime, Utc};
 use ko_belief::{BeliefConfig, BeliefEngine, BeliefError};
 use ko_conflict::{ConflictEngine, ConflictError, DetectConfig};
@@ -196,6 +197,23 @@ struct RawClaim {
     corrects: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct Rewords {
+    #[serde(default)]
+    statements: Vec<Reworded>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Reworded {
+    index: i64,
+    #[serde(default)]
+    statement: String,
+}
+
+fn window_sources_of(segments: &[Segment]) -> BTreeSet<usize> {
+    segments.iter().map(|s| s.source).collect()
+}
+
 #[derive(Debug, Deserialize)]
 struct RawQuestion {
     text: String,
@@ -309,6 +327,60 @@ fn is_paperwork_extension(name: &str, base: &str) -> bool {
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .all(|w| PAPERWORK_WORDS.contains(&w))
+}
+
+/// Words that may follow or leave out of an entity's name without making another entity: a
+/// generic noun of place or organisation (the type's own name is allowed as well).
+const GENERIC_NAME_WORDS: &[&str] = &[
+    "depot",
+    "site",
+    "location",
+    "office",
+    "branch",
+    "warehouse",
+    "hub",
+    "facility",
+    "plant",
+    "centre",
+    "center",
+    "terminal",
+    "yard",
+    "store",
+    "shop",
+    "company",
+    "group",
+    "ltd",
+    "limited",
+    "inc",
+    "corp",
+    "corporation",
+    "llc",
+    "plc",
+    "gmbh",
+    "bv",
+    "co",
+    "team",
+    "department",
+    "division",
+    "unit",
+    "organisation",
+    "organization",
+];
+
+/// Two normalised names of entities of type `ty` that differ only by trailing words that are
+/// the type's own name or a generic noun of place or organisation, in either direction, and
+/// carry no digit: "rotterdam" and "rotterdam depot", not "antwerp depot" and "antwerp site
+/// canteen".
+fn same_entity_name(a: &str, b: &str, ty: &str) -> bool {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    if !is_extension(long, short) {
+        return false;
+    }
+    let ty = ty.to_lowercase();
+    long[short.len()..]
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .all(|w| w == ty || GENERIC_NAME_WORDS.contains(&w))
 }
 
 /// `name` (of type `ty`) is derived from `base` (of type `base_ty`): any extension for the
@@ -449,6 +521,105 @@ impl Extractor {
         Ok(out)
     }
 
+    /// A statement that still has a word of its (non-English) source is sent back once to be
+    /// put in English; whatever comes back is used, also when it still has the word. A failed
+    /// request leaves the statements as they were: the claim is worth more than its wording.
+    async fn reword_untranslated(
+        &self,
+        reply: &mut Reply,
+        loaded: &[LoadedSource],
+        window_sources: &BTreeSet<usize>,
+    ) {
+        let names = translate::name_words(
+            reply
+                .entities
+                .iter()
+                .map(|e| e.name.as_str())
+                .chain(loaded.iter().filter_map(|s| s.author_name.as_deref())),
+        );
+        let mut flagged: Vec<(usize, Vec<String>)> = Vec::new();
+        for (i, c) in reply.claims.iter().enumerate() {
+            let Some(source) = usize::try_from(c.source)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .filter(|n| window_sources.contains(n))
+                .and_then(|n| loaded.get(n))
+            else {
+                continue;
+            };
+            let SourceContent::Inline { text, language } = &source.record.value.content else {
+                continue;
+            };
+            let found = translate::untranslated_words(&c.statement, text, language, &names);
+            if !found.is_empty() {
+                flagged.push((i, found));
+            }
+        }
+        if flagged.is_empty() {
+            return;
+        }
+        let mut prompt = String::from(
+            "Each numbered statement below was written from a source that is not in English, \
+             and still contains the listed word(s) of that source. Rewrite each statement as one \
+             self-contained English sentence: translate those words, and keep every name, \
+             number, attribution and the meaning exactly as they are. Add nothing.\n\n",
+        );
+        for (i, found) in &flagged {
+            prompt.push_str(&format!(
+                "[{i}] {} (not English: {})\n",
+                reply.claims[*i].statement.trim(),
+                found.join(", ")
+            ));
+        }
+        let request = ChatRequest::new(Purpose::Extraction, prompt)
+            .with_system(
+                "You put statements into English. Reply with JSON only: `statements`, a list of \
+                 `index` (the number in brackets) and `statement` (the English sentence).",
+            )
+            .with_schema(json!({
+                "type": "object",
+                "properties": { "statements": { "type": "array", "items": {
+                    "type": "object",
+                    "properties": { "index": { "type": "integer" }, "statement": { "type": "string" } },
+                    "required": ["index", "statement"] } } },
+                "required": ["statements"]
+            }))
+            .with_max_tokens(1_000);
+        let reworded: Rewords = match self.model.chat(request).await.and_then(|r| r.parse()) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(
+                    purpose = "extraction",
+                    error_kind = %e,
+                    "rewording untranslated statements failed; kept as extracted"
+                );
+                return;
+            }
+        };
+        for r in reworded.statements {
+            let Some(i) = usize::try_from(r.index)
+                .ok()
+                .filter(|i| flagged.iter().any(|(f, _)| f == i))
+            else {
+                continue;
+            };
+            let new = r.statement.trim().to_owned();
+            if new.is_empty() {
+                continue;
+            }
+            let old = std::mem::replace(&mut reply.claims[i].statement, new.clone());
+            // A correction quotes the earlier statement word for word: follow the rewording.
+            for c in &mut reply.claims {
+                if c.corrects
+                    .as_deref()
+                    .is_some_and(|q| q.trim() == old.trim())
+                {
+                    c.corrects = Some(new.clone());
+                }
+            }
+        }
+    }
+
     /// One request and one commit for `segments`.
     #[allow(clippy::too_many_arguments)]
     async fn extract_batch(
@@ -473,9 +644,11 @@ impl Extractor {
 
         let listed = listed_claims(store, ctx, &at, known_entities).await?;
         let request = build_request(ontology, loaded, segments, known_entities, &listed);
-        let reply: Reply = self.model.chat(request).await?.parse()?;
+        let mut reply: Reply = self.model.chat(request).await?.parse()?;
+        self.reword_untranslated(&mut reply, loaded, &window_sources_of(segments))
+            .await;
         // Sources this window reads, as indexes into `loaded`.
-        let window_sources: BTreeSet<usize> = segments.iter().map(|s| s.source).collect();
+        let window_sources: BTreeSet<usize> = window_sources_of(segments);
 
         let mut out = Extracted::default();
         let mut refs: BTreeMap<String, NodeId> = BTreeMap::new();
@@ -555,11 +728,13 @@ impl Extractor {
                 refs.insert(entity.reference, *id);
                 continue;
             }
-            let existing = store
+            let same_type = store
                 .nodes_by_type(ctx, &at, &TypeName::new(entity.ty.clone()))
-                .await?
-                .into_iter()
-                .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1));
+                .await?;
+            let existing = same_type
+                .iter()
+                .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1))
+                .cloned();
             if let Some(n) = existing {
                 refs.insert(entity.reference, n.id);
                 entities.entry(n.id).or_insert(Entity {
@@ -567,6 +742,43 @@ impl Extractor {
                     is_new: false,
                 });
                 continue;
+            }
+            // A name that is another entity's name of the same type plus or minus only the
+            // type's own name or a generic noun ("Rotterdam" and "Rotterdam depot") is that
+            // entity; the first-seen name stays.
+            let twin = {
+                let lname = norm(&name);
+                let mut twins: Vec<NodeId> = same_type
+                    .iter()
+                    .chain(entities.values().filter(|e| e.is_new).map(|e| &e.node))
+                    .filter(|n| n.ty.as_str() == entity.ty)
+                    .filter(|n| {
+                        name_of(n, "name")
+                            .is_some_and(|x| same_entity_name(&lname, &norm(x), &entity.ty))
+                    })
+                    .map(|n| n.id)
+                    .collect();
+                twins.sort();
+                twins.dedup();
+                if twins.len() == 1 { twins.pop() } else { None }
+            };
+            if let Some(id) = twin {
+                let node = same_type
+                    .iter()
+                    .find(|n| n.id == id)
+                    .cloned()
+                    .or_else(|| entities.get(&id).map(|e| e.node.clone()));
+                if let Some(node) = node {
+                    out.skipped.push(format!(
+                        "entity \"{name}\" ({}): the same entity as \"{}\"",
+                        entity.ty,
+                        name_of(&node, "name").unwrap_or_default()
+                    ));
+                    refs.insert(entity.reference, id);
+                    let is_new = entities.get(&id).is_some_and(|e| e.is_new);
+                    entities.entry(id).or_insert(Entity { node, is_new });
+                    continue;
+                }
             }
             // Derived entity ("X payment terms" next to "X"): its facts are claims about X.
             let lname = norm(&name);
