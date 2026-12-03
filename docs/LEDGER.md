@@ -210,3 +210,15 @@ Append-only. Newest last.
   missed third side of a disagreement did not recur in 30 runs and is unexplained; 3.4% of
   conflict-check replies were schema-invalid on first attempt and all were recovered by
   retry.
+
+- 2026-12-03 — Runs on the 0059 build: gpt-5.4-mini 162 of 164, 162 of 163, 163 of 163;
+  glm-5.4 163 of 164, 163 of 164, 161 of 163; gpt-6.2-astra one run, 163 of 163. **The
+  OpenAI account then ran out of credit** (`insufficient_quota`), so the other two
+  gpt-6.2-astra runs were stopped and no further OpenAI run is possible until credit is
+  added. None of the faults 0059 addressed recurred. What failed: a provider 502 during
+  an ontology proposal; a follow-up rewritten without its two companies; three of fifteen
+  customers missing after one interview (small model); on glm-5.4 two interview requests
+  passed the 300 s limit (its extraction reply was cut at the 8,000-token output limit in
+  the same runs, as in earlier builds), and two failures were the check's fault ("not in
+  Q2" read as asserting Q2; corrected). An out-of-credit 429 is no longer retried as a
+  rate limit (lead's change in `ko-models`).

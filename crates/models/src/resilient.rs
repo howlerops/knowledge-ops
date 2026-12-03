@@ -290,11 +290,20 @@ impl ResilientChat {
     }
 }
 
+/// A 429 that says the account has no credit left ("insufficient_quota") is not a rate limit:
+/// waiting does not help, and retrying it only delays the error the operator needs to see.
+fn out_of_credit(e: &ModelError) -> bool {
+    matches!(e, ModelError::Status { status: 429, body } if body.contains("insufficient_quota"))
+}
+
 fn rate_limited(e: &ModelError) -> bool {
-    matches!(e, ModelError::Status { status: 429, .. })
+    matches!(e, ModelError::Status { status: 429, .. }) && !out_of_credit(e)
 }
 
 fn retryable(e: &ModelError) -> bool {
+    if out_of_credit(e) {
+        return false;
+    }
     match e {
         ModelError::Http(_) => true,
         ModelError::Status { status, .. } => {
@@ -488,6 +497,22 @@ impl ChatModel for ResilientChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_429_for_an_account_without_credit_is_not_retried() {
+        let out = ModelError::Status {
+            status: 429,
+            body: r#"{"error":{"type":"insufficient_quota"}}"#.into(),
+        };
+        assert!(!retryable(&out));
+        assert!(!rate_limited(&out));
+        let busy = ModelError::Status {
+            status: 429,
+            body: "Rate limit reached for requests".into(),
+        };
+        assert!(retryable(&busy));
+        assert!(rate_limited(&busy));
+    }
 
     #[tokio::test]
     async fn a_burst_of_429s_from_one_generation_halves_once() {

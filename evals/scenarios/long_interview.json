@@ -119,6 +119,7 @@
       ],
       "except_any_words": [
         "not q2",
+        "not in q2",
         "rather than q2",
         "instead of q2",
         "correct",
@@ -196,6 +197,7 @@
       ],
       "except_any_words": [
         "not q2",
+        "not in q2",
         "rather than q2",
         "instead of q2",
         "correct",

@@ -63,3 +63,11 @@ not describe as current:
   treated as their own voice (fixed by the lead); "Rotterdam" and "Rotterdam depot" both
   stored as depots on glm-5.4 (spec 0059); and a check wanted "Q3" where the answer said
   "third quarter" (the check's fault).
+- **`7/`: runs on the build with 0058, 12:32 onward** (three runs per model, 163 checks:
+  gpt-6.2-astra 163, 163, 163; glm-5.4 163, 163, 162; gpt-5.4-mini 156, 162, 163). The
+  rate limiter ended glm-5.4's failed jobs. On the small model a question made the memory
+  step delete both stored preferences, a claim from a Spanish reply stayed in Spanish, and
+  the third side of a disagreement was once left out of the conflict (spec 0059; the last
+  could not be reproduced). Two checks were at fault and were corrected: a date written
+  2025-05-01 is May, and a queued question about other customers' renewals is not about
+  the stated preference.

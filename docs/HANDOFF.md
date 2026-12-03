@@ -32,7 +32,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 | Area | Verified by |
 |---|---|
 | Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: about 810 Rust tests with scripted models, three end-to-end demos over HTTP |
-| Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. On the 0058 build: gpt-6.2-astra 163 of 163 in all three runs, glm-5.4 163, 163, 162, gpt-5.4-mini 156, 162, 163 |
+| Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. On the 0059 build: gpt-5.4-mini 162 of 164, 162 of 163, 163; glm-5.4 163 of 164, 163 of 164, 161 of 163; gpt-6.2-astra one run, 163 of 163, before the OpenAI account ran out of credit (all three of its runs were green on the 0058 build) |
 | Persistent storage | `backends/omnigraph`: store conformance cases; `restart_keeps_knowledge` |
 | Web UI | `node apps/ui/tests/run.mjs` (87 tests, mock API) and `run-real.mjs` (22 tests, real server, scripted model); screenshots in `apps/ui/docs/` |
 | Real UI + real server + real model in a browser | Done once by hand on 2026-12-02 (`apps/ui/docs/live-flagship-*.png`), before most of the current screens existed |
@@ -59,7 +59,14 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 ## Known gaps (none are hidden behind passing tests)
 
-- **Open eval faults after 0059**: on gpt-5.4-mini the third side of a three-way
+- **The OpenAI account used for evaluation has no credit left** (2026-12-03 15:40 UTC).
+  OpenAI runs fail until credit is added; Z.ai still works.
+- **Slow extraction on glm-5.4**: a long interview reply sometimes takes more than the
+  300 s request limit, and its extraction output is sometimes cut at 8,000 tokens.
+  Finishing an interview inside one HTTP request is the underlying weakness; a queued
+  completion would remove it.
+- **Open eval faults after 0059**: on gpt-5.4-mini three of fifteen customers were once
+  missing after one long reply; on gpt-5.4-mini the third side of a three-way
   disagreement was once left out of the conflict and could not be reproduced in 30 runs;
   an opinion is sometimes recorded as a fact; a follow-up question is sometimes rewritten
   without its subject. A message that mixes a fact about the person with a question is not
