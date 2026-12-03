@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::audit;
 use crate::auth::{ApiJson, ApiQuery, Authed};
+use sha2::Digest as _;
 use crate::error::{ApiError, too_large_file};
 use crate::quota;
 use crate::routes::settle;
@@ -707,11 +708,80 @@ fn percent_encode(name: &str) -> String {
     out
 }
 
+#[derive(Deserialize)]
+pub struct ContentParams {
+    /// A one-time ticket from `POST /v1/files/{id}/download-link` (see `download.rs`).
+    #[serde(default)]
+    ticket: Option<String>,
+}
+
+/// `POST /v1/files/{id}/download-link`: a one-time URL for the file's bytes, for a browser
+/// that cannot send the caller's bearer token on a navigation. The caller must be able to read
+/// the file now (a hidden file is the same 404 as a missing one); the ticket names nothing
+/// the caller could not already fetch, and is read again as them when it is used.
+pub async fn download_link(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let id = parse_item(&id)?;
+    let ctx = auth.ctx();
+    auth.rt.files()?.get(&ctx, id).await?;
+    let ticket = crate::download::Tickets::global()
+        .issue(
+            auth.identity.tenant,
+            auth.identity.person,
+            id,
+            std::time::Instant::now(),
+        )
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "download_unavailable",
+                "downloads are busy; try again in a minute",
+            )
+        })?;
+    Ok(Json(json!({
+        "url": format!("/v1/files/{id}/content?ticket={ticket}"),
+        "expires_in_seconds": crate::download::TTL.as_secs(),
+    })))
+}
+
+/// The caller of a download made with a ticket: the person who asked for it, with their own
+/// view of the tenant, like any bearer request.
+async fn authed_by_ticket(state: &ApiState, ticket: &str, item: ItemId) -> ApiResult<Authed> {
+    use ko_kernel::Actor;
+    let (tenant, person) = crate::download::Tickets::global()
+        .redeem(ticket, item, std::time::Instant::now())
+        .ok_or_else(ApiError::unauthorized)?;
+    let rt = state.runtime.tenant(tenant).await?;
+    let ctx = rt.ctx(Actor::Person(person));
+    rt.graph.principal(&ctx, &Ref::main()).await?;
+    Ok(Authed {
+        identity: crate::Identity { tenant, person },
+        rt,
+        token_digest: sha2::Sha256::digest(ticket.as_bytes()).into(),
+    })
+}
+
 /// `GET /v1/files/{id}/content`: the original bytes, as a download that can never run in the
 /// app's origin: always an attachment, `nosniff`, the type found from the bytes (never the one
-/// the uploader declared), and a sandboxing `Content-Security-Policy`.
-pub async fn content(auth: Authed, Path(id): Path<String>) -> ApiResult<Response> {
+/// the uploader declared), and a sandboxing `Content-Security-Policy`. The caller is a bearer
+/// token, a cookie session, or (with no `Authorization` header) a one-time `?ticket=`; all
+/// three read the file as the person they stand for, and the response is the same.
+pub async fn content(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    auth: Result<Authed, ApiError>,
+    ApiQuery(params): ApiQuery<ContentParams>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
     let id = parse_item(&id)?;
+    // An `Authorization` header is bearer authentication and nothing else: a bad token is a
+    // 401, never a fall-back to a ticket.
+    let auth = match (auth, params.ticket) {
+        (Ok(auth), _) => auth,
+        (Err(_), Some(ticket)) if !headers.contains_key(header::AUTHORIZATION) => {
+            authed_by_ticket(&state, &ticket, id).await?
+        }
+        (Err(e), _) => return Err(e),
+    };
     let files = auth.rt.files()?;
     let ctx = auth.ctx();
     let item = files.get(&ctx, id).await?;

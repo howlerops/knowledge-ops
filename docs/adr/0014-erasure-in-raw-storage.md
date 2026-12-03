@@ -1,6 +1,6 @@
 # ADR 0014: Erasure in raw storage (sealing claim text)
 
-- **Status:** proposed (needs the owner's decision; nothing here is implemented)
+- **Status:** accepted (option 3, chosen by the owner on 2026-12-03); option 1 stays open as a later step
 - **Date:** 2026-12-03
 
 ## Context
@@ -57,7 +57,30 @@ tested on a copy of a real tenant, not folded into a fix pass.
 If erasure "within N days" is acceptable to the first customers, option 3 with selective
 compaction is a fraction of the work and can ship first; option 1 can follow.
 
-## Decision needed
+## Decision
 
-Which promise the product makes: unrecoverable at once (option 1), or unreadable at once
-and unrecoverable within a stated period (option 3).
+Option 3, selective: erased text is unreadable at once (as before) and is removed from raw
+storage by a purge that follows the erasure, within a stated period.
+
+- **What is purged.** For every node the erasure redacted or removed (claims that lost
+  their last source, entities known only from erased sources) and every node whose text
+  was derived from them (pack versions that included an erased claim, questions and
+  conflicts about erased claims), all versions stored before the erasure are rewritten in
+  place to the erased form. Structure stays: ids, types, edges, commit ids, commit
+  metadata and order.
+- **Commit identity.** Commit ids do not change. A commit whose stored content was
+  rewritten is marked redacted; its id is then a name, not a verifiable hash of what is
+  stored, and anything that verifies commit hashes skips it and says so. This is the price
+  of removing text from an append-only ledger and it is recorded per commit.
+- **The period.** The purge is a queued job that runs after the erasure has settled. The
+  product states one number, `KO_ERASURE_PURGE_DAYS` (default 30): the purge must have run
+  and every backup taken before it must have expired within that many days. Operators set
+  backup retention at or below it. An erasure reports `purge: pending | done` with times.
+- **Backends.** The store trait gains the purge operation. A backend that cannot purge
+  says so (`Unsupported`), the erasure then stays `pending` and the gap is visible, never
+  silent.
+- **The index.** Entries for purged nodes are deleted from the retrieval index in the same
+  job.
+
+Option 1 (sealing) remains the way to "unrecoverable at once" and can be built later
+without undoing this.

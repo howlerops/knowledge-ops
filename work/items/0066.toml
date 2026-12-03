@@ -1,0 +1,9 @@
+id = "0066"
+title = "Purge erased text from stored history (ADR 0014)"
+spec = "docs/specs/0066-purge-erased-history.md"
+wave = "30"
+kind = "feature"
+depends_on = ["0059"]
+owns = ["crates/store/**", "crates/graph/**", "crates/index/**", "crates/worker/**", "crates/kernel/**"]
+crates = ["ko-store", "ko-graph", "ko-index", "ko-worker"]
+harness = "claude-code-standard"

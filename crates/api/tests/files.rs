@@ -1205,3 +1205,153 @@ async fn an_upload_with_a_label_the_uploader_lacks_is_refused_and_one_they_hold_
         StatusCode::OK
     );
 }
+
+/// What every download of a file carries, whoever asked and however they proved who they are.
+fn assert_safe_download(d: &Resp, bytes: &[u8]) {
+    assert_eq!(d.status, StatusCode::OK, "{}", d.text());
+    assert_eq!(d.body, bytes);
+    let h = |name: &str| d.headers.get(name).map(|v| v.to_str().unwrap().to_owned());
+    assert!(h("content-disposition").unwrap().starts_with("attachment;"));
+    assert_eq!(h("x-content-type-options").as_deref(), Some("nosniff"));
+    assert!(h("content-security-policy").unwrap().contains("sandbox"));
+    assert_eq!(h("cache-control").as_deref(), Some("private, no-store"));
+    assert_eq!(
+        h("cross-origin-resource-policy").as_deref(),
+        Some("same-origin")
+    );
+}
+
+#[tokio::test]
+async fn download_with_a_bearer_token_is_checked_as_the_person_and_hides_what_they_may_not_read() {
+    let (w, f, (_, bea), (_, cy)) = world().await;
+    let html = b"<html><script>alert(1)</script></html>";
+    let id = id_of(&upload(&w, &bea, "page.html", "text/html", html, "personal").await);
+    let uri = format!("/v1/files/{id}/content");
+
+    // The owner's token: the bytes, as an attachment that can never run in the app's origin.
+    assert_safe_download(&w.get(&uri, &bea).await, html);
+    // Someone who may not read the file gets what a missing file gets.
+    let missing = w
+        .get(&format!("/v1/files/{UNKNOWN}/content"), &cy)
+        .await;
+    let denied = w.get(&uri, &cy).await;
+    assert_eq!(denied.status, StatusCode::NOT_FOUND);
+    assert_eq!(denied.body, missing.body);
+    // An admin does not get a personal file either.
+    assert_eq!(
+        w.get(&uri, &f.admin_token).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // A token of another tenant (an admin there) and no token and a wrong token.
+    let rival = w.tenant("rival").await;
+    let theirs = w.get(&uri, &rival.admin_token).await;
+    assert_eq!(theirs.status, StatusCode::NOT_FOUND);
+    assert_eq!(theirs.body, missing.body);
+    assert_eq!(
+        w.send(Method::GET, &uri, None, None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        w.get(&uri, "not-a-token").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A file shared with the company under a label Cy is not cleared for: an admin, cleared,
+    // reads it; a member does not, and it is the same 404.
+    let (ct, body) = multipart(
+        &[("placement", "company"), ("labels", "confidential")],
+        Some(("board.txt", "text/plain", b"board minutes")),
+    );
+    let r = w.post_bytes("/v1/files", &f.admin_token, &ct, body).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    let board = format!("/v1/files/{}/content", id_of(&r));
+    assert_safe_download(&w.get(&board, &f.admin_token).await, b"board minutes");
+    let denied = w.get(&board, &cy).await;
+    assert_eq!(denied.status, StatusCode::NOT_FOUND);
+    assert_eq!(denied.body, missing.body);
+}
+
+#[tokio::test]
+async fn a_download_link_lets_a_browser_fetch_once_without_the_token_in_the_url() {
+    let (w, f, (_, bea), (_, cy)) = world().await;
+    let id = id_of(&upload(&w, &bea, "terms.md", "text/markdown", TERMS, "personal").await);
+    let link = |token: &str| {
+        let (w, id, token) = (&w, id.clone(), token.to_owned());
+        async move {
+            w.send(
+                Method::POST,
+                &format!("/v1/files/{id}/download-link"),
+                Some(&token),
+                Some(json!({})),
+            )
+            .await
+        }
+    };
+    let get_plain = |uri: String| {
+        let w = &w;
+        async move { w.send(Method::GET, &uri, None, None).await }
+    };
+
+    // Asking needs a token, and a file the asker may read.
+    let r = w
+        .send(
+            Method::POST,
+            &format!("/v1/files/{id}/download-link"),
+            None,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(link(&cy).await.status, StatusCode::NOT_FOUND, "not Cy's file");
+    assert_eq!(
+        link(&f.admin_token).await.status,
+        StatusCode::NOT_FOUND,
+        "a personal file is not the admin's either"
+    );
+    let rival = w.tenant("rival").await;
+    assert_eq!(link(&rival.admin_token).await.status, StatusCode::NOT_FOUND);
+
+    // Bea's link: the URL holds a ticket, not her token, and it works once, with no
+    // Authorization header, and gives the same safe response as a bearer request.
+    let r = link(&bea).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let url = r.json()["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with(&format!("/v1/files/{id}/content?ticket=")));
+    assert!(!url.contains(&bea), "the token is not in the URL");
+    assert_safe_download(&get_plain(url.clone()).await, TERMS);
+    assert_eq!(get_plain(url.clone()).await.status, StatusCode::UNAUTHORIZED);
+
+    // A bearer token and a ticket together: the token decides (a wrong one is a 401 and does
+    // not fall back to the ticket), and a good one does not spend the ticket.
+    let url = link(&bea).await.json()["url"].as_str().unwrap().to_owned();
+    let bad = w
+        .raw(Method::GET, &url, Some("not-a-token"), None, &[])
+        .await;
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(w.get(&url, &cy).await.status, StatusCode::NOT_FOUND);
+    assert_safe_download(&get_plain(url).await, TERMS);
+
+    // A ticket is for its own file; a made-up one is nothing.
+    let other = id_of(&upload(&w, &bea, "other.md", "text/markdown", b"other file", "personal").await);
+    let url = link(&bea).await;
+    assert_eq!(url.status, StatusCode::OK);
+    let wrong_file = url.json()["url"]
+        .as_str()
+        .unwrap()
+        .replace(&id, &other);
+    assert_eq!(get_plain(wrong_file).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        get_plain(format!("/v1/files/{id}/content?ticket=guess")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // The file is read again as Bea when the ticket is used: if she may no longer read it, the
+    // ticket gets what a missing file gets. (Erased here; a relabel by someone cleared is the
+    // same path.)
+    let url = link(&bea).await.json()["url"].as_str().unwrap().to_owned();
+    assert_eq!(
+        w.delete(&format!("/v1/files/{id}"), &bea).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(get_plain(url).await.status, StatusCode::NOT_FOUND);
+}

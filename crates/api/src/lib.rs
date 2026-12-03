@@ -9,6 +9,7 @@ mod auth;
 mod chat;
 mod config;
 mod directory;
+mod download;
 mod error;
 mod files;
 mod interviews;
@@ -205,6 +206,7 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/files/{id}", get(files::get).delete(files::erase))
         .route("/v1/files/{id}/text", get(files::text))
         .route("/v1/files/{id}/content", get(files::content))
+        .route("/v1/files/{id}/download-link", post(files::download_link))
         .route("/v1/files/{id}/perceptions", post(files::perceive))
         .route("/v1/files/{id}/share", post(files::share))
         .route("/v1/files/{id}/labels", put(files::put_labels))
