@@ -51,15 +51,16 @@ fully before changing anything.
 Crates may depend only on crates in a lower layer (enforced by `scripts/check_deps.py`):
 
     kernel
-    store, policy, models
-    graph, ontology, control
-    belief, conflict, packs
+    store, policy, models, vault
+    graph, ontology, control, auth, index
+    belief, conflict, packs, control-pg
     interview, answer
-    skills, connectors, chat
+    skills, connectors, chat, voice
     worker
+    slack
     api
 
-Closed crates (`control`, `connectors`, `skills`) must not be dependencies of open crates.
+Closed crates (`control`, `connectors`, `skills`, `control-pg`, `slack`) must not be dependencies of open crates.
 
 ## Working an item
 

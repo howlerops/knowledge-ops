@@ -1,0 +1,9 @@
+id = "0044"
+title = "Postgres control plane: registry, durable job queue, meter"
+spec = "docs/specs/0044-control-pg.md"
+wave = "19"
+kind = "code"
+depends_on = ["0010", "0017", "0038"]
+owns = ["crates/control-pg/**", "docs/adr/0011-postgres-job-queue.md"]
+crates = ["ko-control-pg"]
+harness = "claude-code-standard"

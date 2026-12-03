@@ -1,0 +1,13 @@
+[package]
+name = "ko-vault"
+description = "Envelope encryption, key management, an encrypted secret store and the content vault used for erasure."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }

@@ -1,0 +1,9 @@
+id = "0045"
+title = "Harder evals"
+spec = "docs/specs/0045-harder-evals.md"
+wave = "19"
+kind = "tooling"
+depends_on = ["0037"]
+owns = ["evals/run.py", "evals/bench.py", "evals/compare.py", "evals/scenarios/**", "evals/README.md", "evals/MODELS.md", "evals/summary.json"]
+crates = []
+harness = "claude-code-standard"

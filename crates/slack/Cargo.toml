@@ -1,0 +1,13 @@
+[package]
+name = "ko-slack"
+description = "Slack as a surface: interviews by direct message and questions in channels. CLOSED."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }

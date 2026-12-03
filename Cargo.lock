@@ -1200,6 +1200,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ko-auth"
+version = "0.0.0"
+dependencies = [
+ "ko-kernel",
+]
+
+[[package]]
 name = "ko-belief"
 version = "0.0.0"
 dependencies = [
@@ -1294,6 +1301,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ko-control-pg"
+version = "0.0.0"
+dependencies = [
+ "ko-kernel",
+]
+
+[[package]]
 name = "ko-graph"
 version = "0.0.0"
 dependencies = [
@@ -1304,6 +1318,13 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "ko-index"
+version = "0.0.0"
+dependencies = [
+ "ko-kernel",
 ]
 
 [[package]]
@@ -1425,6 +1446,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ko-slack"
+version = "0.0.0"
+dependencies = [
+ "ko-kernel",
+]
+
+[[package]]
 name = "ko-store"
 version = "0.0.0"
 dependencies = [
@@ -1437,6 +1465,20 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "ko-vault"
+version = "0.0.0"
+dependencies = [
+ "ko-kernel",
+]
+
+[[package]]
+name = "ko-voice"
+version = "0.0.0"
+dependencies = [
+ "ko-kernel",
 ]
 
 [[package]]

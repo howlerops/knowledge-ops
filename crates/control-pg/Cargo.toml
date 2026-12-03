@@ -1,0 +1,13 @@
+[package]
+name = "ko-control-pg"
+description = "Postgres implementations of the control plane: registry, job queue, meter. CLOSED."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }

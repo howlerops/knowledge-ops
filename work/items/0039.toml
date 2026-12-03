@@ -1,0 +1,9 @@
+id = "0039"
+title = "Vault: envelope encryption, a persistent secret store, and erasure of sources"
+spec = "docs/specs/0039-vault-secrets-erasure.md"
+wave = "19"
+kind = "code"
+depends_on = ["0008", "0014", "0038"]
+owns = ["crates/vault/**", "crates/graph/**", "crates/interview/src/ingest.rs", "crates/interview/tests/ingest_*.rs", "crates/kernel/src/types.rs"]
+crates = ["ko-vault", "ko-graph", "ko-interview"]
+harness = "claude-code-standard"
