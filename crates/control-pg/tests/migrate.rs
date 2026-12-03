@@ -26,6 +26,7 @@ async fn migrations_apply_once_and_are_idempotent() {
         "tenant_model_settings",
         "usage_events",
         "jobs",
+        "sessions",
     ] {
         let n: i64 = sqlx::query(
             "SELECT count(*) AS n FROM information_schema.tables

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 ko-kernel = { workspace = true }
 ko-control = { workspace = true }
+ko-auth = { workspace = true }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "chrono", "uuid", "json"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

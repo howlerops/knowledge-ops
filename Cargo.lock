@@ -1805,6 +1805,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "ko-auth",
  "ko-control",
  "ko-kernel",
  "ko-models",

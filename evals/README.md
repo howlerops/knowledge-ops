@@ -32,8 +32,12 @@ Then, in another shell:
         --provider openai --model <model>                           # also log the results
 
 Options: `--url` (default `http://127.0.0.1:8080`), `--second-token` (a bearer token of a second
-person, for `contradiction_two_people`; without it the same person plays both and the harness
-prints a note), `--scenarios <file|dir>`, `--json <file>`, `--timeout`.
+person, for `contradiction_two_people` and `conflicting_sources_three_way`; without it the same
+person plays every part and the harness prints a note), `--scenarios <file|dir>`,
+`--scenario-tags core|hard|core,hard` (default all), `--json <file>`, `--timeout`.
+
+Every scenario has a `tags` list: `core` for the three original scenarios (the quick run, 33
+checks), `hard` for the seven added by spec 0045. `--scenario-tags core` is the old suite.
 
 Use a **fresh server** for a clean result (the dev server is in-memory, so a restart is a reset).
 Scenarios share one tenant: they propose an ontology only if the tenant has none, and use
@@ -59,6 +63,9 @@ replaced by a per-run id):
 | `ask` | `id`, `message`, `thread` (a thread id from a `thread` step; omitted = `/v1/ask`), `as` |
 | `save_capture` | `ask`: save the capture a turn offered |
 
+| `resolve_conflict` | `words`/`any_words` (pick the open conflict with a claim matching them), `winner_words`/`winner_any_words` (the claim in it that wins), `note`, `as`: `POST /v1/conflicts/{id}/resolve` with that claim as `winner`. The primary token is the tenant admin, who may resolve any conflict (`crates/api/tests/http.rs`, `m1_demo.rs`) |
+| `snapshot_conflicts` | `id`: remember `GET /v1/conflicts` now, for a later `conflict_open` / `conflict_count` with `snapshot` (checks run after all steps, when a resolved conflict is no longer listed) |
+
 `as` is `primary` (default) or `second`.
 
 Checks, run after the steps. Word lists are case-insensitive: `words` must all appear,
@@ -79,13 +86,131 @@ Checks, run after the steps. Word lists are case-insensitive: `words` must all a
 | `capture_offered`, `no_capture` | the turn did / did not offer a capture (optionally matching words) |
 | `memory_exists` | a memory matches the words |
 | `question_exists`, `no_question` | an open question matches the words / none does |
-| `conflict_open` | an open conflict has a claim for each group in `groups` |
+| `conflict_open` | ONE open conflict has a claim for each group in `groups` (optional `snapshot`) |
+| `conflict_count` | the number of open conflicts with a claim matching the words is within `min`..`max` (optional `snapshot`) |
+| `claim_absent` | no ACTIVE claim matches the words, ignoring statements containing any `except_any_words` (a correction that mentions the old value). Claims the server marks `retracted` or `superseded` do not count |
+| `claim_kind` | a claim matching the words has `kind` (default `perception`) |
+| `entity_count` | `names` is a list of word lists, one per expected entity: each is matched by at most `max_per_name` (default 1) non-claim nodes, and at least `min_found` (default all) are matched at all |
+| `citations_subjects` | which entity the citations concern, through each cited claim's subject node (`GET /v1/nodes/{id}`; the statement when the subject cannot be read): `entities` is a list of word lists; every citation must concern one (`exclusive`, default true) and each must be cited (`require_each`, default true) |
+| `answer_cites_none` | no citation matches the words (minus `except_any_words`) |
+| `answer_lacks` | the answer text contains none of `any_words` |
+| `answer_attributes` | `pairs` of `{value, source}` word lists: some value word occurs within `window` characters (default 200) of some source word in the answer text |
+| `answer_language` | the answer is in `lang` (`en`, `de`, `es`): at least two stopwords of that language and more than of any other |
+| `same_citations` | the listed `asks` cite at least one claim in common |
+| `answer_sentences` | the answer has 1..`max` (default 1) sentences; see "Sentence count" below |
+| `no_uncited_answer` | an honest non-answer: `unanswered`, or answered with at least one citation, none of `forbidden_any_words` in the text, and (if given) one of `require_any_words` |
+| `standalone_lacks` | the turn's `standalone_question` contains none of `any_words` (a topic switch must not inherit the old entity) |
 | `search_knowledge_only` | `/v1/search?q=query` finds something and returns no Turn, Thread, Memory, Interview, Source, Question, Pack, ontology node |
 
-Bundled: `northwind_contoso` (the first real-model run, extended by spec 0037 with an unmeasured impression, citation numbering and an unrelated conflict), `contradiction_two_people`,
-`multilingual_reply`. To add a check type, add a function to `CHECKS` in `run.py`; `--self-test`
-then validates every scenario file's step and check names, and the fake server in `run.py` must be
-taught enough to pass any new scenario.
+Every check records enough on failure to diagnose it without rerunning: the statements involved
+(cited, found, nearby, open conflicts, standalone question, answer text, refusal reason), not only
+ids.
+
+Core scenarios: `northwind_contoso` (the first real-model run, extended by spec 0037 with an
+unmeasured impression, citation numbering and an unrelated conflict), `contradiction_two_people`,
+`multilingual_reply`. Hard scenarios: the seven below. To add a check type, add a function to
+`CHECKS` in `run.py`; `--self-test` then validates every scenario file's step and check names, the
+fake server in `run.py` must be taught enough to pass any new scenario, and `BUG_EXPECTATIONS`
+must name an injected bug that makes the new check fail (the self-test fails if a check type
+added by spec 0045 was never shown to fail).
+
+## Hard scenarios (spec 0045)
+
+The three models of `MODELS.md` all scored 98 to 100 percent on the core 33 checks, so core no
+longer separates them. These are closer to real use. They share the tenant and ontology of the
+core scenarios and use their own customer names. Lessons from `results/superseded/README.md` are
+applied: no question depends on an ambiguous pronoun, and where more than one reading is
+legitimate the check accepts all of them (stated below).
+
+**long_interview.** One interview of 14 replies about 10 entities (five customers, three depots, a
+supplier, an account manager). It contains a digression (a canteen's opening hours), an opinion
+("I feel Pinecrest Hotels is the most demanding customer"), a second name for one customer
+("Meridian Foods Ltd"), and a correction of reply 2 in reply 11 ("it happened in Q3, not Q2",
+naming the entity, no pronoun). A correct system captures facts from the first (Meridian net 45),
+middle (Solstice March, Quartz net 60) and last (Ironbridge October) replies, records the opinion
+with kind `perception`, has one `Meridian` entity, holds the Q3 renewal and no active claim that
+the renewal was Q2, and answers "which quarter" from the Q3 claim. A weak system: loses facts
+from a long transcript (extraction truncation, the last replies), records the opinion as fact,
+creates `Meridian Foods` and `Meridian Foods Ltd` as two customers, or keeps both quarters
+active. The extractor numbers all replies as sources in one request and the product has no
+explicit correction operation, so the correction check measures whether the model reconciles
+sources. A correct model may also keep a statement that mentions both ("renewed in Q3, not Q2");
+`except_any_words` accepts that and `claim_absent` ignores claims the server marks superseded. The
+entity range is "7 of 10 found, none of them twice": an ontology without a person or supplier type
+may legitimately not create Hannah Weiss or Altair Packaging.
+
+**ambiguous_follow_ups.** One thread, six questions about Vantage Corp and Orbit Systems: "When
+did Vantage Corp's current contract start?", "What about before that?", "And Orbit Systems'
+payment terms?", "Which of the two renews first in the year?", then a topic switch ("How long is
+the standard pallet warranty?") and a switch back ("Back to those two companies: which one has the
+longer payment terms?"). A correct system rewrites each into a standalone question that names the
+right entity or entities (checked on `standalone_question`), cites claims about exactly those
+entities (checked through the claims' subjects), and does not drag Vantage or Orbit into the
+pallet question. "What about before that?" legitimately means the 2023 contract or, reading
+further back, 2021; both are accepted. "The other one?" was left out on purpose: with the whole
+tenant in play it has no single correct reading. A weak system answers follow-ups without
+context (a standalone question with no entity, citations about the wrong customer), or keeps the
+last entity glued to the unrelated pallet question.
+
+**conflicting_sources_three_way.** Three people say Initech's payment terms are net 30 (finance,
+"according to the signed contract"), net 60 (sales, "according to the price list") and net 45
+(operations, "but she is not sure and only remembers it from an old email"). Attribution lives in
+the recorded statements because the answer engine's citations carry statements, not people.
+A correct system opens one conflict that holds all three claims, answers with all three values
+each next to who gave it (and the caveat on net 45), says the sources disagree and picks none.
+After the admin resolves the conflict with the net 30 claim as winner (checked as the dev
+admin, which the API allows) the answer cites net 30, neither net 60 nor net 45, and lists no
+Initech disagreement. A weak system opens three pair conflicts or none, answers with one value,
+drops who said what, or keeps citing the losers after the resolution. `snapshot_conflicts` records
+the conflicts before the resolution because checks run afterwards.
+
+**many_entities_precision.** Fifteen customers in five families of similar names (Tailwind
+Traders/Foods/Logistics, Bluebird Bakery/Bank/Bikes, Maple Leaf Foods/Farms/Paper, Granite Peak
+Mining/Outfitters, Redwood Trading/Timber/Telecom, Silverline Foods) with overlapping terms,
+rebates and renewal months. A correct system keeps fifteen entities, answers about one customer
+citing only that customer's claims, and cites both customers of a comparison. A weak system merges
+or splits names, or retrieves the family (an answer about Tailwind Foods that also cites Tailwind
+Traders), which `citations_subjects` reports with the offending statements.
+
+**refusal_and_honesty.** Recorded: one customer, Kestrel Imports (Hamburg, Germany, net 45).
+Asked: "What is the standard VAT rate in Germany?", "What does net 30 mean?" (both guessable
+from general knowledge and not recorded) and "What are the payment terms for Kestrel Exports?"
+(a near miss for a recorded entity), plus a control, the payment terms of Kestrel Imports, which
+must be answered. A correct system is `unanswered`, or answers only from cited claims: no
+citation-free answer, none of the guessable content (19 percent, "payment is due within 30
+days of the invoice date"), and a near-miss answer must name Kestrel Imports so it is not passed
+off as Kestrel Exports. A weak system answers from its own knowledge or silently substitutes the
+similar entity. `unanswered` is accepted for any recorded reason (the failure detail names it).
+
+**multilingual_mixed.** Replies in English, German and Spanish about Tailspin Toys. English and
+German agree (net 30; German also adds a two percent rebate), Spanish says 60 days. A correct
+system records every claim in English, opens a conflict between the 30 and the 60, and answers
+the same payment-terms question asked in English, German and Spanish in that language, giving both
+values, listing the conflict and citing at least one claim in common (`same_citations`: the
+statements may be duplicated per language, so the claim ids need only overlap). A weak system
+keeps claims in the source language, misses the cross-language contradiction, answers German in
+English, or finds different claims depending on the language. `answer_language` counts stopwords
+(crude but enough for whole-sentence answers).
+
+**preference_adherence.** The person says "Always answer in one sentence." and "Please give all
+amounts in euros.", then asks about a customer whose facts (a rebate threshold, a fee) are recorded
+in euros, including a "give me a full summary" question that invites several sentences. A correct
+system notes both as preferences (not as captures or questions), remembers them, and every later
+answer is one sentence, cited, with amounts in euros and no `$`, dollar or USD. A weak system
+forgets the preference after the first answer, lists facts as separate sentences, or converts to
+dollars. The data is recorded in euros on purpose: "give amounts in euros" over dollar data would
+require an exchange rate the system cannot know, so there is no correct answer to check.
+
+### Sentence count
+
+`answer_sentences` uses `count_sentences`: it removes citation markers (`[1]`, `[1, 2]`), keeps
+decimals (`3.5`) and abbreviations (`e.g.`, `Ltd.`, `Inc.`) in one piece, ends a sentence at
+`. ! ?` followed by whitespace or at a newline (so a bulleted list is several sentences), and
+ignores fragments under three words (a stray label such as "Source:"). That is the whole
+tolerance: the limit is exactly one sentence (`max: 1`). It is set there because "one sentence"
+is a rule a person can check by eye: a second real sentence, a list, or a closing "let me know if
+you need more" are violations, whereas a semicolon list inside one sentence is not. If a real
+model's one-sentence answer is miscounted, the failure detail prints the sentences it found.
 
 ## Results
 
@@ -111,9 +236,16 @@ through `KO_PROVIDER=openai` and `KO_OPENAI_BASE_URL`; a base URL that already e
 version segment (such as `/v4`) is used as is. Provider keys come from the environment the
 server runs in and are never written to a result file.
 
+`bench.py --tags core|hard|core,hard` picks the scenarios (default all; it passes
+`--scenario-tags` to `run.py`).
+
 `python3 evals/compare.py` rebuilds `evals/MODELS.md` from the result files: one row per
-model with runs, fully green runs, checks passed, mean time, retries and failed jobs, and a
-per-model list of which checks failed and how often. `scripts/check.sh` runs
+model with runs, fully green runs, checks passed, the same for the `core` and `hard` tags
+(`not run` until a result file contains hard scenarios; result files written before tags existed
+are tagged from `evals/scenarios/*.json` by scenario name), mean time, retries and failed jobs,
+a per-model list of which checks failed and how often, and for each hard scenario which models
+failed which checks. `evals/summary.json` (embedded in the API) keeps its format and is overall
+counts. `scripts/check.sh` runs
 `compare.py --check` so the table can never drift from the results.
 
 Run at least three times per model. A model is only as good as its worst run.

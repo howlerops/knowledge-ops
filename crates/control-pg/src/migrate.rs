@@ -30,6 +30,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "jobs",
         sql: include_str!("../migrations/0003_jobs.sql"),
     },
+    Migration {
+        version: 4,
+        name: "sessions",
+        sql: include_str!("../migrations/0004_sessions.sql"),
+    },
 ];
 
 /// Key of the advisory lock that serialises migration runs ("ko-ctl-pg").
