@@ -73,6 +73,10 @@ fn is_api_path(path: &str) -> bool {
         || path.starts_with("/mcp/")
         || path == "/v1"
         || path.starts_with("/v1/")
+        || path == "/auth"
+        || path.starts_with("/auth/")
+        || path == "/scim"
+        || path.starts_with("/scim/")
 }
 
 /// The request path as a relative file path, or `None` when it is not a safe one (a `..`,

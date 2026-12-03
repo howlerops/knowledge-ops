@@ -41,7 +41,11 @@ pub async fn serve_with_ui(
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
-    axum::serve(listener, app)
+    // The peer address is what the sign-in rate limit keys on.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
             tracing::info!("shutting down");

@@ -32,7 +32,7 @@ use ko_auth::{
 use ko_control::SecretStore;
 use ko_worker::Runtime;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
@@ -359,10 +359,6 @@ impl SignIn {
             }
         };
         if same { Ok(()) } else { Err(refuse()) }
-    }
-
-    pub(crate) fn directory(&self) -> &Arc<ApiDirectory> {
-        &self.directory
     }
 }
 

@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ApiState;
 use crate::error::ApiError;
+use crate::signin::SignIn;
 
 /// Largest accepted request body.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -32,6 +33,24 @@ pub struct Identity {
 #[async_trait]
 pub trait Authenticator: Send + Sync {
     async fn authenticate(&self, bearer: &str) -> Option<Identity>;
+
+    /// Cookie sessions, OpenID Connect and SCIM (spec 0040), when this authenticator was
+    /// built with [`SignIn::wrap`]. Bearer-only authenticators answer `None`, so existing
+    /// implementations and `ApiState` literals keep compiling.
+    fn sign_in(&self) -> Option<&SignIn> {
+        None
+    }
+}
+
+/// Refuses every bearer token: for a server whose only way in is signing in.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTokens;
+
+#[async_trait]
+impl Authenticator for NoTokens {
+    async fn authenticate(&self, _bearer: &str) -> Option<Identity> {
+        None
+    }
 }
 
 fn digest(token: &str) -> [u8; 32] {
@@ -87,7 +106,8 @@ pub(crate) fn bearer(parts: &Parts) -> Option<&str> {
 pub struct Authed {
     pub identity: Identity,
     pub rt: TenantRuntime,
-    /// SHA-256 of the bearer token (stable per token, reveals nothing about it).
+    /// SHA-256 of the bearer token, or of the session id for a cookie (stable per credential,
+    /// reveals nothing about it).
     pub token_digest: [u8; 32],
 }
 
@@ -109,12 +129,22 @@ impl FromRequestParts<ApiState> for Authed {
         parts: &mut Parts,
         state: &ApiState,
     ) -> Result<Self, Self::Rejection> {
-        let token = bearer(parts).ok_or_else(ApiError::unauthorized)?;
-        let identity = state
-            .auth
-            .authenticate(token)
-            .await
-            .ok_or_else(ApiError::unauthorized)?;
+        // An Authorization header means bearer authentication and nothing else: a bad
+        // token is a 401, never a fall-back to a cookie.
+        let (identity, token_digest) = if parts.headers.contains_key(AUTHORIZATION) {
+            let token = bearer(parts).ok_or_else(ApiError::unauthorized)?;
+            let identity = state
+                .auth
+                .authenticate(token)
+                .await
+                .ok_or_else(ApiError::unauthorized)?;
+            (identity, digest(token))
+        } else {
+            let si = state.auth.sign_in().ok_or_else(ApiError::unauthorized)?;
+            si.authenticate_cookie(parts)
+                .await?
+                .ok_or_else(ApiError::unauthorized)?
+        };
         let rt = state.runtime.tenant(identity.tenant).await?;
         // Unknown person in this tenant is a 403.
         let ctx = rt.ctx(Actor::Person(identity.person));
@@ -122,7 +152,7 @@ impl FromRequestParts<ApiState> for Authed {
         Ok(Self {
             identity,
             rt,
-            token_digest: digest(token),
+            token_digest,
         })
     }
 }

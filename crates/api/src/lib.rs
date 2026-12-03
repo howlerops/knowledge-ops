@@ -5,12 +5,15 @@
 
 mod auth;
 mod chat;
+mod directory;
 mod error;
 mod mcp;
 mod model_settings;
 mod presets;
 mod routes;
+mod scim;
 mod serve;
+mod signin;
 mod skills;
 mod ui;
 mod views;
@@ -22,13 +25,14 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
 use ko_worker::Runtime;
 
-pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES};
+pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
 pub use error::ApiError;
 pub use mcp::PROTOCOL_VERSION;
 pub use serve::{
     DevBootstrap, dev_bootstrap, models_from, models_from_env, serve, serve_with_ui,
     ui_dir_from_env,
 };
+pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};
 pub use ui::{UI_CSP, UiError};
 
 /// Shared state of the router.
@@ -137,4 +141,40 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/settings/models/test", post(model_settings::test))
         .route("/v1/models/current", get(model_settings::current))
         .route("/mcp", post(mcp::handle))
+        // Sign-in (spec 0040).
+        .route("/auth/config", get(signin::config))
+        .route("/auth/login", get(signin::login))
+        .route("/auth/callback", get(signin::callback))
+        .route("/auth/logout", post(signin::logout))
+        .route("/v1/settings/scim", get(scim::settings))
+        .route(
+            "/v1/settings/scim/token",
+            put(scim::put_token).delete(scim::delete_token),
+        )
+        .route(
+            "/scim/v2/ServiceProviderConfig",
+            get(scim::service_provider_config),
+        )
+        .route(
+            "/scim/v2/Users",
+            get(scim::list_users).post(scim::create_user),
+        )
+        .route(
+            "/scim/v2/Users/{id}",
+            get(scim::get_user)
+                .put(scim::replace_user)
+                .patch(scim::patch_user)
+                .delete(scim::delete_user),
+        )
+        .route(
+            "/scim/v2/Groups",
+            get(scim::list_groups).post(scim::create_group),
+        )
+        .route(
+            "/scim/v2/Groups/{id}",
+            get(scim::get_group)
+                .put(scim::replace_group)
+                .patch(scim::patch_group)
+                .delete(scim::delete_group),
+        )
 }
