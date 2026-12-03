@@ -6,9 +6,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 const TOKENS = {
-  "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"], can: [] },
-  "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"], can: ["merge", "resolve_conflict", "manage_skill", "admin"] },
+  "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }] },
+  "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"], can: ["merge", "resolve_conflict", "manage_skill", "admin"], teams: [] },
 };
+// Sensitivity labels each person is cleared for (the server decides this from roles).
+const CLEARED = { "person-ann": [], "person-lea": ["confidential"] };
 
 // People a thread can be shared with (GET /v1/people?q=).
 const PEOPLE = [
@@ -148,6 +150,13 @@ function initialState() {
       { id: "iv-done", topic: "Old pricing", mode: "text", status: "completed", language: "en", created_at: "2026-11-20T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: false, replies: 4, last_interviewer: "Thanks." },
     ],
     voice: { available: true, withAudio: true, uploads: [] },
+    // Spec 0052: the upload vault. `files` are items with their bytes; `noVault` answers 501.
+    files: seedFiles(),
+    fileSeq: 100,
+    noVault: false,
+    uploads: [],
+    interviewFiles: {},
+    conflictFiles: {},
     erased: [],
     roles: [{ name: "admin", clearances: ["confidential"] }, { name: "lead", clearances: ["confidential"] }, { name: "member", clearances: [] }],
     clearanceBodies: [],
@@ -160,6 +169,52 @@ function initialState() {
     auth: { oidc: false, name: "Fake ID", devTokens: true, refuse: null, person: "ann-token", session: false, popups: 0 },
     ...chatState(),
   };
+}
+
+/** The text of a seeded document: `lines` lines, so the item page has something to collapse. */
+const longText = (lines) => Array.from({ length: lines }, (_, i) => `Line ${i + 1}: returns are accepted within 30 days of delivery.`).join("\n");
+
+function seedFiles() {
+  const mk = (id, name, mime, uploader, placement, extra = {}) => ({
+    id, name, mime, uploader, placement, labels: [], size: 2048, uploaded_at: "2026-12-02T10:00:00Z",
+    extraction: { state: "done", chars: 400, parts: 1 }, text: "Returns are accepted within 30 days.", perceptions: [], knowledge: [],
+    bytes: Buffer.from("seed bytes"), ...extra,
+  });
+  return [
+    mk("f-policy", "Returns policy.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "person-lea", "company",
+      { text: longText(60), size: 48 * 1024, extraction: { state: "done", chars: 3000, parts: 1 }, uploaded_at: "2026-12-02T11:00:00Z",
+        knowledge: [{ id: "claim-r1", statement: "Returns are accepted within 30 days of delivery.", kind: "fact", probability: 0.9 }],
+        perceptions: [{ id: "view-1", author: "person-lea", text: "The 30 days start at delivery, not at invoice.", at: "2026-12-02T12:00:00Z" }] }),
+    mk("f-draft", "Draft pricing.csv", "text/csv", "person-ann", "personal", { text: "sku,price\nA1,10", uploaded_at: "2026-12-02T09:30:00Z" }),
+    mk("f-scan", "Scan 0042.pdf", "application/pdf", "person-ann", "personal",
+      { extraction: { state: "none", why: "the PDF has no text layer" }, text: null, uploaded_at: "2026-12-01T09:00:00Z" }),
+    mk("f-bad", "Broken export.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "person-ann", "personal",
+      { extraction: { state: "failed", why: "the file is damaged" }, text: null, uploaded_at: "2026-11-30T09:00:00Z" }),
+    mk("f-salary", "Salary bands.pdf", "application/pdf", "person-lea", "company", { labels: ["confidential"], text: "Band 4: 80k.", uploaded_at: "2026-11-29T09:00:00Z" }),
+    mk("f-sales", "Sales playbook.md", "text/markdown", "person-lea", "team:team-sales", { text: "Always confirm the rebate in writing.", uploaded_at: "2026-11-28T09:00:00Z" }),
+  ];
+}
+
+/** Splits a multipart body into its parts: `{ name, filename, type, data }`. */
+function parseMultipart(buf, contentType) {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentType ?? "");
+  if (!m) return null;
+  const boundary = Buffer.from(`--${m[1] ?? m[2]}`);
+  const parts = [];
+  let at = buf.indexOf(boundary);
+  while (at >= 0) {
+    const next = buf.indexOf(boundary, at + boundary.length);
+    if (next < 0) break;
+    const chunk = buf.subarray(at + boundary.length + 2, next - 2); // drop CRLF around the part
+    const split = chunk.indexOf("\r\n\r\n");
+    const head = chunk.subarray(0, split).toString("utf8");
+    const name = /name="([^"]*)"/.exec(head)?.[1];
+    const filename = /filename="([^"]*)"/.exec(head)?.[1];
+    const type = /content-type:\s*([^\r\n]+)/i.exec(head)?.[1];
+    parts.push({ name, filename, type, data: chunk.subarray(split + 4) });
+    at = next;
+  }
+  return parts;
 }
 
 const iso = (minutesAgo) => new Date(Date.now() - minutesAgo * 60000).toISOString();
@@ -391,7 +446,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
   const readBody = (req) => new Promise((resolve) => {
     const chunks = []; req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
-      const raw = Buffer.concat(chunks); req.rawBytes = raw.length;
+      const raw = Buffer.concat(chunks); req.rawBytes = raw.length; req.rawBuffer = raw;
       const s = raw.toString("utf8");
       try { resolve(s ? JSON.parse(s) : {}); } catch { resolve({}); }
     });
