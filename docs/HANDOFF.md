@@ -97,10 +97,8 @@ shape of the real one (`evals/results/superseded/README.md`).
   other people's text that quotes the person; Slack turns kept before spec 0069 (no asker recorded; they age out in
   14 days) and the bot's replies inside Slack itself (reply ids are not stored, so they
   cannot be deleted there); the title and address of a connector document deleted
-  at its source; claims from connector chunks replaced by an update; skill runs
-  and feedback (no structural link to a source); and a merge made between an erasure and
-  its purge. A rewritten commit keeps its id but the id no longer verifies as a hash. With
-  the Postgres job queue a purge can be queued twice; it is idempotent.
+  at its source; claims from connector chunks replaced by an update; and a merge made between an erasure and
+  its purge. A rewritten commit keeps its id but the id no longer verifies as a hash.
 - **Pause** is a flag, not a kernel status.
 - **A label the uploader is not cleared for is refused at upload** (the policy has no
   exception for authorship).
