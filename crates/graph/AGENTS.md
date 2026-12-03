@@ -145,7 +145,9 @@ text; reports hold ids and counts.
   `Files::erase` (adds the file's mark in its own commit; `blanked` = item and document, whose
   every older stored version is rewritten to the props that commit gave them).
 - `ErasureRecord` carries kind, sources, blanked, erased_at and the purge status; `purge_due(days)`
-  gives the deadline. Slack has no erase path of its own.
-- Text that stays after erase and purge: backups, the person's own chat/interview messages, conflict
-  resolution notes, `SlackConversation` turns, titles/uris of connector items deleted at the source,
-  and types with no structural link (SkillRun, Memory, Feedback).
+  gives the deadline. `ErasureMark::text` marks a person's own words blanked by `ko-chat` and
+  `ko-slack` (spec 0069).
+- Text that stays after erase and purge: backups, interviewer messages, conflict
+  resolution notes, Slack turns kept before spec 0069 (no asker recorded), capture proposals,
+  titles/uris of connector items deleted at the source,
+  and types with no structural link (SkillRun, Feedback).

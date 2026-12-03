@@ -147,6 +147,22 @@ the new one, so two writers never open the same volume. **Horizontal scaling of 
 supported yet.** Do not raise `replicas`, and do not run two releases on one volume. A Deployment
 with a surge would break this guarantee, which is why the chart does not use one.
 
+**Several server processes (spec 0070).** With `KO_DATABASE_URL` set, what server processes share
+is the control plane in Postgres: the tenant registry, the usage meter, cookie sessions (a session
+made on one process is honoured by the others, and signing out on one ends it everywhere), one-time
+download tickets (a ticket issued by one process redeems, once, on another; only its hash is
+stored) and the job queue (a job is leased by one process at a time, so it runs once; a job whose
+process died is taken again when its lease ends, 300 seconds, and that counts as a failed attempt).
+Migrations are safe to start together. What is **not** shared is each tenant's graph, its files and
+its search index: a tenant's graph is opened by one process (above), so the processes are not
+interchangeable replicas of one tenant. A queued job runs wherever it is leased, so a job that needs
+a graph another process holds (an interview's work, a purge) fails on the wrong process and is
+retried, then dead-lettered after three attempts. Until a tenant's graph can be opened by several
+processes, keep `replicas: 1`. The in-memory `ko-server` makes an empty graph for a registered
+tenant it has none for (a restart, or a second process on one database); it is a dev server, and
+what one process knows the other does not. There is no leader election: every process takes jobs,
+and the repair and purge jobs are idempotent.
+
 **Availability.** A single pod means that restarts, node drains and upgrades cause downtime. The
 PodDisruptionBudget uses `maxUnavailable: 1`, which allows drains; `minAvailable: 1` would block
 drains indefinitely.
@@ -197,7 +213,7 @@ the value key in `values.yaml`.
 | `KO_OPENAI_BASE_URL` | both | `https://api.openai.com` | no | `server.openaiBaseUrl` | Base URL of an OpenAI-compatible endpoint. |
 | `OPENAI_API_KEY` | both | a placeholder | no | `secrets.openaiApiKey` (Secret) | Key for the OpenAI-compatible endpoint. The placeholder suits endpoints where the network injects the credential. |
 | `KO_UI_DIR` | both (`serve.rs`) | unset | no | not set | Serves the built web UI from this directory on the API's origin. Must contain `index.html`; a missing directory or file is a start-up error. The image sets it through the entrypoint when a UI is present. |
-| `KO_ALLOW_PRIVATE_MODEL_HOSTS` | both | unset (refused) | no | `server.allowPrivateModelHosts` | `1` or `true` lets a tenant point a self-hosted provider at a loopback or private address. Link-local addresses, including the cloud metadata address, are never allowed. Both servers read it since spec 0048. |
+| `KO_ALLOW_PRIVATE_MODEL_HOSTS` | both | unset (refused) | no | `server.allowPrivateModelHosts` | `1` or `true` lets a tenant point a self-hosted provider at a loopback or private address. Link-local addresses, including the cloud metadata address, are never allowed. Both servers read it since spec 0048. A tenant's own model URL is dialled at the address that passed this check and does not go through `HTTPS_PROXY`; if a proxy is the only egress, tenant-supplied models fail. |
 | `RUST_LOG` | both | `info` | no | `server.logLevel` | Log filter (`tracing` `EnvFilter`). |
 
 Notes:

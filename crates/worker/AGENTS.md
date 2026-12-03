@@ -102,7 +102,10 @@ implements it.
   The runtime passes the index to `Pipeline::with_index`, so conflict checks inside an ingest use
   it too. Settle first closes conflicts left with fewer than two living sides (`close_withdrawn`).
 - `JobQueue::enqueue` is fallible (`QueueError`, `RuntimeError::Queue`); the API maps it to 503.
-  `JobQueue::unfinished()` (default: none) lists queued and leased jobs for repair.
+  `JobQueue::unfinished()` (default: none) lists queued and leased jobs for repair. The Postgres
+  queue lists them too (spec 0070: `PgQueue::unfinished`, through `ko-api`'s `PgJobQueue`), so a
+  purge or an ingest another process already queued is seen; only a queue that cannot list falls
+  back to the default.
 - Erasure: `TenantRuntime::erase_source/erase_person` call the graph, index the retraction, then
   queue `Settle` per erasure commit. The erasure commit on `main` is the ledger entry (actor and
   source id in the message, never text).

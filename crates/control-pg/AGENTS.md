@@ -26,3 +26,11 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
   `ko_worker::JobQueue` with `serde_json::Value` jobs and explicit tenant; the adapter lives
   in `ko-worker`.
 - `PgSessions` implements `ko_auth::SessionStore` (migration 0004): only the SHA-256 of the id is stored; time comes from an injected `ko_auth::Clock`.
+- `PgTickets` (migration 0005, spec 0070): one-time download tickets for several server processes.
+  The key is the SHA-256 of the ticket (the store hashes; callers pass the ticket). `take` is one
+  `DELETE ... RETURNING`, so a ticket redeems once across processes; a take for another file or after
+  expiry still spends it. Time is an injected `ko_auth::Clock`. The file is a bare `Uuid` (`ko-files`
+  is a higher layer); the `TicketStore` adapter is in `ko-api`.
+- `JsonJobQueue::unfinished` (default: none) lists queued and leased jobs; `PgQueue` implements it.
+  Tests: `tests/tickets.rs`, `tests/processes.rs` (a lease taken again after its worker died, each
+  job leased by one of two pools, `unfinished`).

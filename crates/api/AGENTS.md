@@ -262,3 +262,20 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   (`ChatEngine::erase_person_text`), each in a commit with an `ErasureMark`, then queues
   `Job::PurgeErased`. The response gains `slack_turns` and `chat_turns` (counts blanked now; a repeat
   says 0). `purge` covers those commits too. Test: `tests/erase_person_text.rs`.
+
+## Several server processes (spec 0070)
+
+- Download tickets sit behind `TicketStore` (`download.rs`): `MemoryTickets` (no `KO_DATABASE_URL`)
+  and `PgTicketStore` over `ko_control_pg::PgTickets`. The store is `ApiExtras.tickets` (default:
+  memory, so `router()` is unchanged); `config::assemble` picks it. The process-wide
+  `Tickets::global()` is gone. A store that cannot be reached refuses (issue `None` is a 503, take
+  `None` a 401); it never opens.
+- `PgJobQueue::unfinished` is real, so repair and purge see jobs another process queued.
+- `ko-server` calls `dev_bootstrap_in_memory`: a registered tenant with no graph in this process
+  (a restart, or a second process on one database) gets an empty graph. The dev admin's person id
+  is derived (v5) from tenant slug and email, so processes agree on the admin. `dev_bootstrap`
+  (persistent hosts) still errors on a missing graph.
+- `tests/two_processes.rs` starts two real `ko-server` binaries (loopback, ports 21001..21900) on a
+  private schema of `KO_TEST_DATABASE_URL`, with a fake OIDC provider. Graphs are not shared: a file
+  uploaded to one is a 404 on the other. The jobs used are ones that need no graph content
+  (`Remember` of a missing turn logs one line per run, which the test counts).

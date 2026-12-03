@@ -470,4 +470,47 @@ mod tests {
         assert_eq!(first["person"], third["person"]);
         assert_eq!(me(rt2, t3, "other").await.0, StatusCode::UNAUTHORIZED);
     }
+
+    /// Spec 0070: a second process (or a restart) over a shared registry has no graph for the
+    /// tenant. The in-memory server makes one, with the same admin; a host with persistent
+    /// graphs refuses.
+    #[tokio::test]
+    async fn a_registered_tenant_without_a_graph_is_rebuilt_only_for_memory_graphs() {
+        let registry = Arc::new(MemoryRegistry::new());
+        let cfg = DevBootstrap {
+            tenant_slug: "dev".into(),
+            admin_email: "admin@dev.example".into(),
+            token: "tok-1".into(),
+        };
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        let first_store = Arc::new(MemoryStore::new());
+        let rt1 = runtime(&first_store, &registry);
+        let t1 = dev_bootstrap_in_memory(&rt1, &cfg, now).await.unwrap();
+        let (_, first) = me(rt1, t1, "tok-1").await;
+
+        // A second process: same registry, its own empty store.
+        let strict = runtime(&Arc::new(MemoryStore::new()), &registry);
+        assert!(dev_bootstrap(&strict, &cfg, now).await.is_err());
+        let second_store = Arc::new(MemoryStore::new());
+        let rt2 = runtime(&second_store, &registry);
+        let t2 = dev_bootstrap_in_memory(&rt2, &cfg, now).await.unwrap();
+        let (status, second) = me(rt2.clone(), t2, "tok-1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(first["person"], second["person"], "the same admin id");
+        assert_eq!(second["roles"], serde_json::json!(["admin"]));
+        assert_eq!(registry.list().await.unwrap().len(), 1);
+        // And a restart of that process finds its graph and reuses it.
+        let rt3 = runtime(&second_store, &registry);
+        let t3 = dev_bootstrap(&rt3, &cfg, now).await.unwrap();
+        assert_eq!(me(rt3, t3, "tok-1").await.1["person"], first["person"]);
+    }
+
+    #[test]
+    fn the_dev_admin_id_depends_on_the_tenant_and_the_email_only() {
+        let id = super::admin_id("dev", "admin@dev.example");
+        assert_eq!(id, super::admin_id("dev", "Admin@Dev.Example"));
+        assert_ne!(id, super::admin_id("other", "admin@dev.example"));
+        assert_ne!(id, super::admin_id("dev", "ada@dev.example"));
+    }
 }

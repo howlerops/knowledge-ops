@@ -41,10 +41,12 @@ shape of the real one (`evals/results/superseded/README.md`).
 ## Not verified: do not describe these as working
 
 - **Claude**, as above.
-- **Postgres beyond one process.** The server ran end to end on a real Postgres 16 control
-  plane (33 of 33 core checks, 2026-12-03) and `ko-control-pg`'s 28 tests pass against it.
-  Not exercised: cookie sessions stored in Postgres through the UI, and two server
-  processes sharing one queue.
+- **Several replicas.** Two real `ko-server` processes on one Postgres share cookie
+  sessions, one-time download links and the job queue, and each queued job runs once
+  (spec 0070, `crates/api/tests/two_processes.rs`, run with `KO_TEST_DATABASE_URL`). They
+  do **not** share tenant graphs: each tenant's graph, files and index belong to one
+  process, a job leased by a process without that graph fails and is dead-lettered after
+  three attempts, and there is no background poller. Keep `replicas: 1`.
 - **The persistent image and the Kubernetes manifests.** `Dockerfile.server` was built and
   run once (2026-12-03, 33 of 33 core checks from the container). `Dockerfile.server-omnigraph`
   has never been built, and nothing in `deploy/` has been applied to a cluster. `dockerd`
@@ -86,22 +88,27 @@ shape of the real one (`evals/results/superseded/README.md`).
   and a second copy on disk for a moment; Omnigraph on object storage cannot purge and the
   erasure then reads "pending", later "overdue", with the reason). Since spec 0068 every
   erase path is purged (source, person, file, and an item deleted at a connector's source,
-  which is now a real erasure), the worker retries a purge left pending over an hour, and
+  which is now a real erasure; since spec 0069 erasing a person also blanks their own chat
+  turns, memories and Slack turns), the worker retries a purge left pending over an hour, and
   admins see each erasure's state under Settings and at `GET /v1/admin/erasures`. Text can
   still remain in: backups (operators must keep retention within `KO_ERASURE_PURGE_DAYS`;
-  nothing enforces it); the person's own chat messages, interviewer messages and typed
-  resolution notes; chat answers that quoted an attached file; Slack conversation records
-  (Slack has no erase path at all); the title and address of a connector document deleted
-  at its source; claims from connector chunks replaced by an update; skill runs, memories
+  nothing enforces it); interviewer messages and typed resolution notes; capture proposals and feedback comments
+  the person wrote; chat answers that quoted an attached file that was later erased
+  on its own; Slack turns kept before spec 0069 (no asker recorded; they age out in
+  14 days) and the bot's replies inside Slack itself (reply ids are not stored, so they
+  cannot be deleted there); the title and address of a connector document deleted
+  at its source; claims from connector chunks replaced by an update; skill runs
   and feedback (no structural link to a source); and a merge made between an erasure and
   its purge. A rewritten commit keeps its id but the id no longer verifies as a hash. With
   the Postgres job queue a purge can be queued twice; it is idempotent.
 - **Pause** is a flag, not a kernel status.
-- **File download with a developer token** uses a one-time link held in one process; several
-  server processes need a shared store or sticky routing.
 - **A label the uploader is not cleared for is refused at upload** (the policy has no
   exception for authorship).
-- **DNS rebinding** on a tenant-supplied model URL is narrowed, not closed.
+- **A tenant-supplied model URL is dialled at the address that was checked** (spec 0071), so
+  the DNS rebinding gap is closed for chat models. Those calls do not use `HTTPS_PROXY`
+  (a proxy would look the name up again): where a proxy is the only way out, a tenant's own
+  model fails rather than run unpinned. Redirects are refused. Embeddings and speech URLs
+  are platform settings and are not guarded this way.
 - **Merge, diff and search on the Omnigraph backend load whole snapshots.**
 - **Memory content rules** are a keyword filter and a prompt; deliberately blunt.
 - **`scripts/adlc lane`** compares against the default branch, so on this long-lived branch
@@ -124,7 +131,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 ## How this was built
 
-Sixty-eight specs, each implemented by a cheaper worker agent against acceptance tests and
+Seventy-one specs, each implemented by a cheaper worker agent against acceptance tests and
 verified by the lead before landing. The lesson that held throughout: nothing was known to
 work until it ran for real, and every time something first ran for real it found faults
 that green tests had missed. The eval history in `evals/results/superseded/README.md` is the
