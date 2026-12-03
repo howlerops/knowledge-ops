@@ -53,3 +53,12 @@ implements it.
   "max_tokens"`), checked before the content is parsed. `ResilientChat` never retries it and logs one
   `warn`. `MockChat::push_truncated` scripts it. `ChatResponse` has NO `finish` field (adding one
   breaks every struct literal in other crates; successful replies are always complete).
+- Credential scope and fairness (spec 0064). The limiter map key is (scope, provider name, model,
+  max); `ResilientChat::with_limit_scope` picks the scope (empty = the platform's shared one; the
+  worker passes `tenant:<id>` for a tenant with its own provider settings; never a key or anything
+  derived from one). The map holds `Weak` limiters; a lowered limiter is also kept (at most 256)
+  after its last wrapper drops, because the runtime builds a wrapper per request. `RateLimiter` has
+  its own queue (no semaphore): free places go round-robin by `with_tenant` name, FIFO within one
+  tenant; `ChatRequest` carries no tenant, so the wrapper (built per tenant) names it. A dated
+  `Retry-After` (IMF-fixdate) is stored in the error body as an instant and read with
+  `ModelError::retry_after_at(now)`; `ResilientChat::with_clock` injects the clock.

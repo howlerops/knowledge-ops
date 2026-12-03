@@ -1045,6 +1045,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       return json(res, 200, { questions });
     }
 
+    if (p === "/v1/conflicts" && m === "GET" && url.searchParams.get("include") === "closed")
+      return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status !== "open").map((c) => ({ closed_reason: null, ...c })) });
     if (p === "/v1/conflicts" && m === "GET")
       return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status === "open").map((c) => ({ ...c, evidence: conflictEvidence(c, who.person) })) });
     if ((r = p.match(/^\/v1\/conflicts\/([^/]+)\/resolve$/)) && m === "POST") {
@@ -1133,6 +1135,15 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     finishReading: (id) => { const f = state.files.find((x) => x.id === id); if (f) { f.extraction = { state: "done", chars: 20, parts: 1 }; f.text = "Read at last."; } },
     /** Interview work that was held (state.ivwork.hold) is worked now, and fails if state.ivwork.fail. */
     finishInterviewWork: () => { state.ivwork.hold = false; for (const iv of Object.values(state.ivs)) if (iv.work.state !== "done") ivProcess(iv); },
+    /** A conflict that was closed because one side was erased (spec 0065). */
+    addWithdrawnConflict: () => { state.conflicts.push({
+      id: "conflict-w", status: "dismissed", closed_reason: "a side was withdrawn", owner: null,
+      summary: "These statements disagreed; one of them has since been withdrawn.", opened_at: "2026-11-30T09:00:00Z",
+      claims: [
+        { id: "claim-w1", statement: "[erased]", kind: "fact", probability: 0.55 },
+        { id: "claim-w2", statement: "Northwind ships on Fridays.", kind: "fact", probability: 0.5 },
+      ],
+    }); },
     addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
     /** Mock state the tests look at: corrections, ratings, memories, threads. */
     get state() { return state; },

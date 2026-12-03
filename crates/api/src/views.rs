@@ -4,7 +4,7 @@
 use std::str::FromStr;
 
 use ko_graph::View;
-use ko_kernel::{Claim, Edge, Node, NodeId, TypeName};
+use ko_kernel::{Claim, Conflict, ConflictStatus, Edge, KernelType, Node, NodeId, Record, TypeName};
 use ko_ontology::TOPIC_TYPE;
 use ko_store::Ref;
 use ko_worker::TenantRuntime;
@@ -98,11 +98,42 @@ pub async fn node_with_edges(view: &View, id: NodeId) -> Result<Option<Value>, A
 }
 
 /// Open conflicts the caller may read, with the claims on each side they may read.
-pub async fn conflicts(rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, ApiError> {
+pub async fn conflicts(_rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, ApiError> {
+    conflict_items(view, false).await
+}
+
+/// Conflicts that are no longer open (resolved, or dismissed), as the caller may read them.
+/// A conflict closed because a side was withdrawn carries `closed_reason`; nobody is named.
+pub async fn closed_conflicts(_rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, ApiError> {
+    conflict_items(view, true).await
+}
+
+async fn conflict_items(view: &View, closed: bool) -> Result<Vec<Value>, ApiError> {
+    let mut found = Vec::new();
+    for n in view.nodes_of_type(&TypeName::new(Conflict::TYPE)).await? {
+        let n = n.into_inner();
+        let reason = n
+            .props
+            .get(ko_conflict::CLOSED_REASON_PROP)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Ok(c) = Record::<Conflict>::from_node(&n) else {
+            continue;
+        };
+        let open = matches!(
+            c.value.status,
+            ConflictStatus::Open | ConflictStatus::InReview
+        );
+        if open != !closed {
+            continue;
+        }
+        found.push((c.value, reason));
+    }
+    found.sort_by_key(|(c, _)| (c.opened_at, c.id));
     let mut out = Vec::new();
-    for c in rt.conflicts.open(view).await? {
+    for (c, reason) in found {
         let mut claims = Vec::new();
-        for id in &c.value.claims {
+        for id in &c.claims {
             if let Some(claim) = view.record::<Claim>((*id).into()).await? {
                 claims.push(json!({
                     "id": claim.value.id,
@@ -112,12 +143,25 @@ pub async fn conflicts(rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, Ap
                 }));
             }
         }
+        // The summary was written from both statements when the conflict was found, so it
+        // still holds the text of a side that was erased since. A closed conflict whose side
+        // is gone shows a fixed line instead (an open one is not changed here).
+        let withdrawn = reason.is_some()
+            || claims
+                .iter()
+                .any(|k| k["statement"] == ko_graph::ERASED_STATEMENT);
+        let summary = if closed && withdrawn {
+            "These statements disagreed; one of them has since been withdrawn.".to_owned()
+        } else {
+            c.summary
+        };
         out.push(json!({
-            "id": c.value.id,
-            "status": c.value.status,
-            "summary": c.value.summary,
-            "owner": c.value.owner,
-            "opened_at": c.value.opened_at,
+            "id": c.id,
+            "status": c.status,
+            "closed_reason": reason,
+            "summary": summary,
+            "owner": c.owner,
+            "opened_at": c.opened_at,
             "claims": claims,
         }));
     }

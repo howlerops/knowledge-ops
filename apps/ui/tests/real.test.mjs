@@ -787,3 +787,32 @@ test("real_erase_a_file_removes_it_from_the_list_after_two_presses", async () =>
   assert.equal(requested(/^DELETE \/v1\/files\//).length, 1);
   assert.equal((await api("ben-token", "/v1/files?q=scratch")).json.items.length, 0);
 });
+
+// --- A conflict closed because a side was withdrawn (spec 0065) ------------------------------------
+test("real_a_conflict_whose_side_was_erased_reads_closed_a_side_was_withdrawn", async () => {
+  // The conflict the correction in real_this_is_wrong_... opened: three percent against five.
+  const open = (await api("ada-token", "/v1/conflicts")).json.conflicts;
+  const c = open.find((k) => k.claims.some((x) => x.statement === "Acme rebate is five percent."));
+  assert.ok(c, "the rebate conflict from the earlier test is not open");
+  assert.equal(c.closed_reason, null, "an open conflict has no closed_reason");
+  const side = c.claims.find((x) => x.statement === "Acme rebate is five percent.");
+  const node = (await api("ada-token", `/v1/nodes/${side.id}`)).json;
+  const from = node.edges.out.find((e) => e.type === "derived_from");
+  assert.ok(from, "the corrected claim has no source");
+  const erased = await api("ada-token", `/v1/sources/${from.to}`, { method: "DELETE" });
+  assert.equal(erased.status, 200, JSON.stringify(erased.json));
+  await until(async () => !(await api("ada-token", "/v1/conflicts")).json.conflicts.some((k) => k.id === c.id), "the conflict to close");
+  const closed = (await api("ada-token", "/v1/conflicts?include=closed")).json.conflicts.find((k) => k.id === c.id);
+  assert.ok(closed, "the closed list does not hold it");
+  assert.equal(closed.closed_reason, "a side was withdrawn");
+  assert.ok(!JSON.stringify(closed).includes("five percent"), "the erased statement is still in the closed conflict");
+  const lead = await newPage();
+  await signIn("ada-token", "/", lead.pg);
+  await button("Conflicts", lead.pg).click();
+  await visible("Closed: a side was withdrawn", lead.pg);
+  const t = await body(lead.pg);
+  assert.ok(!t.includes("Dismissed"), "a withdrawn conflict reads as dismissed");
+  assert.ok(!t.includes("five percent"), "the erased statement is on the screen");
+  await visible("Globex pays on net 60 terms.", lead.pg); // the seeded open one is still there
+  await lead.c.close();
+});

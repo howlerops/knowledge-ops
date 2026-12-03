@@ -1235,3 +1235,58 @@ async fn slack_mapping_routes_decide_who_slack_can_reach() {
         StatusCode::NOT_FOUND
     );
 }
+
+// ---------------------------------------------------------------- withdrawn conflicts
+
+#[tokio::test]
+async fn a_conflict_closed_by_erasure_says_a_side_was_withdrawn() {
+    let w = vault_world();
+    let f = w.tenant("acme").await;
+    let (bea, bea_t) = w.member(&f, "Bea", None, &["member"]).await;
+    w.tenant_claim(
+        &f,
+        bea,
+        "Memo alpha: Acme pays net 30.",
+        claim("payment_terms", "net30", "Acme pays net 30."),
+    )
+    .await;
+    w.tenant_claim(
+        &f,
+        bea,
+        "Memo beta: Acme pays net 60.",
+        claim("payment_terms", "net60", "Acme pays net 60."),
+    )
+    .await;
+
+    // Open: listed by default, `closed_reason` is null, and the closed list is empty.
+    let open = w.get("/v1/conflicts", &f.admin_token).await.json();
+    assert_eq!(open["conflicts"].as_array().unwrap().len(), 1, "{open}");
+    assert!(open["conflicts"][0]["closed_reason"].is_null());
+    let id = open["conflicts"][0]["id"].as_str().unwrap().to_owned();
+    let closed = w
+        .get("/v1/conflicts?include=closed", &f.admin_token)
+        .await
+        .json();
+    assert!(closed["conflicts"].as_array().unwrap().is_empty());
+
+    // Bea erases one side's source.
+    let sources = w.sources(&f).await;
+    let first = sources.iter().find(|(_, a)| *a == Some(bea)).unwrap().0;
+    let r = w.delete(&format!("/v1/sources/{first}"), &bea_t).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+
+    // No longer open; the closed list carries it with the reason, and names nobody.
+    let open = w.get("/v1/conflicts", &f.admin_token).await.json();
+    assert!(open["conflicts"].as_array().unwrap().is_empty(), "{open}");
+    let closed = w
+        .get("/v1/conflicts?include=closed", &f.admin_token)
+        .await
+        .json();
+    let list = closed["conflicts"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{closed}");
+    assert_eq!(list[0]["id"], id.as_str());
+    assert_eq!(list[0]["status"], "dismissed");
+    assert_eq!(list[0]["closed_reason"], ko_conflict::WITHDRAWN_REASON);
+    // The erased side's text is not shown by the view.
+    assert!(!closed.to_string().contains("net 30"), "{closed}");
+}

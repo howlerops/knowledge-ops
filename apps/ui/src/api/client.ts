@@ -420,6 +420,10 @@ export const api = {
   async conflicts(): Promise<Conflict[]> {
     return (await json<{ conflicts: Conflict[] }>("GET", "/v1/conflicts")).conflicts;
   },
+  /** Conflicts that are no longer open: resolved, or closed because a side was withdrawn. */
+  async closedConflicts(): Promise<Conflict[]> {
+    return (await json<{ conflicts: Conflict[] }>("GET", "/v1/conflicts?include=closed")).conflicts;
+  },
   /** `winner` is a claim id, or null for "both stand". */
   resolveConflict: (id: string, winner: string | null, note: string) =>
     json<{ id: string; status: string; winner: string | null; commit: string }>(

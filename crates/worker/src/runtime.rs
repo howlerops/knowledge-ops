@@ -352,6 +352,15 @@ impl Runtime {
         tenant_ctx(&tenant, Actor::System)?;
         let models = self.models.models_for(&tenant).await?;
         models.validate(tenant.regulated)?;
+        // A tenant's own provider settings mean its own credential, so its own rate limit; every
+        // other tenant calls with the platform's credential and shares one limiter.
+        let limit_scope = if self.models.tenant_models().is_some()
+            && self.registry.model_settings(tenant.id).await?.is_some()
+        {
+            format!("tenant:{}", tenant.id)
+        } else {
+            String::new()
+        };
         let connectors = self.connectors.connectors_for(&tenant).await?;
         let settings = SkillSettings {
             allowed_actions: self.allowed_actions.clone(),
@@ -369,6 +378,7 @@ impl Runtime {
                 actions: self.actions.clone(),
                 settings,
                 retry: self.chat_retry.clone(),
+                limit_scope,
                 index: self.index.clone(),
                 repaired: self.repaired_sources.clone(),
                 board: self.interviews.clone(),

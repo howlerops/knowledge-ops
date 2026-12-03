@@ -151,6 +151,9 @@ pub(crate) struct Extras {
     pub actions: ActionRegistry,
     pub settings: SkillSettings,
     pub retry: ChatRetry,
+    /// The credential scope of the tenant's chat model for rate limiting: empty for the platform's
+    /// shared credential, the tenant's own scope when it brought its own provider settings.
+    pub limit_scope: String,
     pub index: Option<IndexParts>,
     pub repaired: Arc<Mutex<BTreeSet<SourceId>>>,
     pub board: InterviewBoard,
@@ -169,7 +172,11 @@ impl TenantRuntime {
         let mut models = raw;
         // Metering sits inside the retries so that each attempt that cost money is counted.
         let metered = Arc::new(MeteredChat::new(models.chat, meter.clone(), tenant.id));
-        let mut resilient = ResilientChat::new(metered, extras.retry.policy);
+        // The limiter follows the credential (empty scope: the platform's, shared); the tenant's
+        // name only orders callers waiting on a shared limiter. No key, nothing derived from one.
+        let mut resilient = ResilientChat::new(metered, extras.retry.policy)
+            .with_limit_scope(&extras.limit_scope)
+            .with_tenant(tenant.id.to_string());
         if let Some(sleeper) = extras.retry.sleeper {
             resilient = resilient.with_sleeper(sleeper);
         }

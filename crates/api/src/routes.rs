@@ -333,9 +333,23 @@ pub async fn ask(
 
 // ---------------------------------------------------------------- conflicts
 
-pub async fn list_conflicts(auth: Authed) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+pub struct ConflictParams {
+    /// `closed` lists the conflicts that are no longer open instead of the open ones.
+    #[serde(default)]
+    include: Option<String>,
+}
+
+pub async fn list_conflicts(
+    auth: Authed,
+    ApiQuery(p): ApiQuery<ConflictParams>,
+) -> ApiResult<Json<Value>> {
     let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
-    let mut items = views::conflicts(&auth.rt, &view).await?;
+    let mut items = if p.include.as_deref() == Some("closed") {
+        views::closed_conflicts(&auth.rt, &view).await?
+    } else {
+        views::conflicts(&auth.rt, &view).await?
+    };
     // Files attached as evidence, as the caller may read them.
     for item in &mut items {
         let conflict: Option<ConflictId> = item["id"].as_str().and_then(|s| s.parse().ok());

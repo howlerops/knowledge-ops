@@ -9,7 +9,7 @@ import { Empty, Meter, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
 import { AttachBar, FileChipView, hiddenFilesLine } from "../ui/Attach";
-import { conflictsError, conflictsStatus, openConflicts, refreshConflicts } from "../state/shell";
+import { closedConflicts, conflictsError, conflictsStatus, openConflicts, refreshConflicts } from "../state/shell";
 
 // A choice is two steps: pick a statement (or "both can be true"), then confirm with a note.
 type Choice = { winner: string | null }; // a claim id, or null for "both can be true"
@@ -168,6 +168,35 @@ function ConflictCard(props: { conflict: Conflict }) {
   );
 }
 
+/** What a closed conflict says about how it ended. Nobody is named: a withdrawal was nobody's decision. */
+export function closedLine(c: Conflict): string {
+  if (c.closed_reason) return `Closed: ${c.closed_reason}`;
+  return c.status === "resolved" ? "Resolved" : "Dismissed";
+}
+
+function ClosedCard(props: { conflict: Conflict }) {
+  const c = () => props.conflict;
+  return (
+    <View class="gap-2 rounded-card border border-border bg-surface px-4 py-3" role="group" accessibilityLabel={`Closed: ${c().summary}`}>
+      <View class="flex-row items-start gap-3">
+        <View class="pt-0.5">
+          <Icon name="check" tone="ok" size={20} />
+        </View>
+        <View class="flex-1 gap-1">
+          <Text class="text-ui font-medium text-text">{c().summary}</Text>
+          <Text class="text-meta text-text-2">{closedLine(c())}</Text>
+        </View>
+      </View>
+      <Each of={c().claims} key={(k) => k.id}>
+        {(k) => <Text class="pl-8 text-meta text-text-2">{k().statement}</Text>}
+      </Each>
+    </View>
+  );
+}
+
+/** Closed conflicts, without the ones resolved in this session (those already show as one line). */
+const closedList = () => closedConflicts().filter((c) => !resolved().some((r) => r.id === c.id));
+
 export function Conflicts() {
   void refreshConflicts();
   const loading = () => conflictsStatus() === "loading" && openConflicts().length === 0;
@@ -198,15 +227,23 @@ export function Conflicts() {
         <Each of={openConflicts()} key={(c) => c.id}>
           {(c) => <ConflictCard conflict={c()} />}
         </Each>
-        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && resolved().length === 0}>
+        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && resolved().length === 0 && closedList().length === 0}>
           <Empty icon="check" title="No open conflicts">
             <Text class="text-center text-ui text-text-2">
               When two statements disagree they will show up here for a lead to decide.
             </Text>
           </Empty>
         </If>
-        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && resolved().length > 0}>
+        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && (resolved().length > 0 || closedList().length > 0)}>
           <Text class="text-ui text-text-2">No open conflicts.</Text>
+        </If>
+        <If when={closedList().length > 0}>
+          <View class="gap-3">
+            <Text class="text-ui font-semibold text-text">Closed</Text>
+            <Each of={closedList()} key={(k) => k.id}>
+              {(k) => <ClosedCard conflict={k()} />}
+            </Each>
+          </View>
         </If>
       </View>
     </Page>

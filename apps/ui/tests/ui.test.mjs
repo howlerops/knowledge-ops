@@ -478,6 +478,21 @@ test("ui_conflict_both_can_be_true_sends_null_winner", async () => {
   assert.deepEqual(requests("POST", "/v1/conflicts/conflict-1/resolve")[0].body, { winner: null, note: "Different customers." });
 });
 
+test("ui_withdrawn_conflict_says_a_side_was_withdrawn", async () => {
+  mock.addWithdrawnConflict();
+  await signIn("lea-token");
+  await nav("Conflicts");
+  await visible("Closed: a side was withdrawn");
+  const t = await body();
+  assert.ok(!t.includes("Dismissed"), "a withdrawn conflict must not read as dismissed");
+  assert.ok(!/resolved by|decided by/i.test(t), "no resolver is named");
+  await visible("Northwind ships on Fridays.");
+  // The open conflict is still decided as before, and the closed one has no buttons.
+  await visible("Contoso pays net 30.");
+  assert.equal(await button("Winner: Northwind ships on Fridays.").count(), 0);
+  assert.ok(requests("GET", "/v1/conflicts?include=closed").length >= 1);
+});
+
 test("ui_api_error_is_shown_not_swallowed", async () => {
   await signIn("ann-token"); // a member: resolving needs a lead
   await nav("Conflicts");

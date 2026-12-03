@@ -317,6 +317,8 @@ export interface ConflictClaim {
 export interface Conflict {
   id: string;
   status: string;
+  /** Why a conflict was closed without a decision; "a side was withdrawn" after an erasure or correction. */
+  closed_reason?: string | null;
   summary: string;
   owner: unknown;
   opened_at: string;

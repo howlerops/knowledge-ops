@@ -18,7 +18,9 @@ pub use error::ModelError;
 pub use mock::MockChat;
 pub use openai::OpenAiCompatChat;
 pub use recorded::RecordedChat;
-pub use resilient::{BoxFuture, RateLimiter, ResilientChat, RetryPolicy, Sleeper};
+pub use resilient::{
+    BoxFuture, Clock, RateLimiter, ResilientChat, RetryPolicy, Sleeper, limiter_registry_len,
+};
 pub use set::ModelSet;
 pub use speech::{
     MockStt, MockTts, OpenAiCompatStt, OpenAiCompatTts, SttCall, SttFormat, TTS_AUDIO_MIME,
