@@ -72,7 +72,7 @@ Checks, run after the steps. Word lists are case-insensitive: `words` must all a
 `any_words` needs at least one. A payment term is matched with `any_words` covering every spelling
 a model writes (`net 30`, `net30`, `net-30`), never with the literal `net 30` in `words`. A
 `conflict_open` group is a list of words that must all appear, or an object with `words` and
-`any_words`.
+`any_words`. `also_any_words` is a second group of which one must also be present (a German "Rabatt" may correctly be recorded as a rebate or a discount).
 
 | `type` | passes when |
 |---|---|

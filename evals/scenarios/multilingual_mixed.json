@@ -72,13 +72,16 @@
       "type": "claim_exists",
       "name": "claim in English from the German reply: two percent rebate",
       "words": [
-        "Tailspin",
-        "rebate"
+        "Tailspin"
       ],
       "any_words": [
         "two percent",
         "2 percent",
         "2%"
+      ],
+      "also_any_words": [
+        "rebate",
+        "discount"
       ]
     },
     {

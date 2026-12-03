@@ -310,8 +310,11 @@ def has_words(text: str, check: dict) -> bool:
     low = (text or "").lower()
     if not all(w.lower() in low for w in check.get("words", [])):
         return False
-    alts = check.get("any_words")
-    return not alts or any(w.lower() in low for w in alts)
+    for key in ("any_words", "also_any_words"):
+        alts = check.get(key)
+        if alts and not any(w.lower() in low for w in alts):
+            return False
+    return True
 
 
 def matches(text: str, check: dict) -> bool:
