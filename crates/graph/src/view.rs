@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use ko_kernel::{
-    CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind, TenantCtx, TypeName,
+    CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind, Source as KernelSource,
+    TenantCtx, TypeName,
 };
 use ko_policy::{Action, Authorized, Principal};
 use ko_store::Ref;
@@ -48,6 +49,20 @@ impl View {
             .ok()
     }
 
+    /// Authorizes `node`; a readable Source with sealed content is opened first (`Inline`, or
+    /// `Shredded` when its key is gone), so callers never see ciphertext. Labels and scopes
+    /// are unchanged by opening, so the check is made on the opened node as well.
+    async fn present(&self, node: Node) -> Result<Option<Authorized<Node>>, GraphError> {
+        if node.ty.as_str() != KernelSource::TYPE {
+            return Ok(self.authorize(node));
+        }
+        if self.authorize(node.clone()).is_none() {
+            return Ok(None);
+        }
+        let opened = self.graph.open_node(&self.ctx, node).await?;
+        Ok(self.authorize(opened))
+    }
+
     pub fn principal(&self) -> &Principal {
         &self.principal
     }
@@ -59,7 +74,10 @@ impl View {
     /// `None` when the node does not exist OR the principal may not read it (no existence leak).
     pub async fn node(&self, id: NodeId) -> Result<Option<Authorized<Node>>, GraphError> {
         let node = self.graph.store.get_node(&self.ctx, &self.at(), id).await?;
-        Ok(node.and_then(|n| self.authorize(n)))
+        match node {
+            Some(n) => self.present(n).await,
+            None => Ok(None),
+        }
     }
 
     pub async fn record<T: KernelType>(
@@ -89,10 +107,13 @@ impl View {
             .store
             .nodes_by_type(&self.ctx, &self.at(), ty)
             .await?;
-        Ok(self
-            .graph
-            .authorizer
-            .filter_nodes(&self.principal, &self.scopes, nodes))
+        let mut out = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            if let Some(n) = self.present(n).await? {
+                out.push(n);
+            }
+        }
+        Ok(out)
     }
 
     /// Outgoing edges whose target is readable, with the target. Empty when `id` itself is

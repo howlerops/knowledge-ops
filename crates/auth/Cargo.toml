@@ -35,5 +35,7 @@ axum = { version = "0.8", optional = true }
 tokio = { workspace = true, features = ["net"], optional = true }
 
 [dev-dependencies]
+# Itself, with the fake provider on: `cargo test -p ko-auth` runs every test.
+ko-auth = { path = ".", features = ["testkit"] }
 tokio = { workspace = true, features = ["net"] }
 axum = "0.8"

@@ -1,5 +1,8 @@
 {
   "name": "contradiction_two_people",
+  "tags": [
+    "core"
+  ],
   "description": "Two people state different payment terms for the same customer: a conflict opens and the answer does not hide it. Needs --second-token for a real second person; otherwise the same person is used twice.",
   "steps": [
     {

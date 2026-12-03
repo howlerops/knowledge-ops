@@ -22,3 +22,4 @@ ko-graph = { workspace = true }
 ko-store = { workspace = true }
 ko-policy = { workspace = true }
 tokio = { workspace = true }
+serde_json = { workspace = true }

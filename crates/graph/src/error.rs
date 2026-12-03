@@ -3,6 +3,7 @@
 use ko_kernel::{KernelError, PersonId, ScopeId, SourceId};
 use ko_policy::PolicyError;
 use ko_store::StoreError;
+use ko_vault::VaultError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GraphError {
@@ -24,4 +25,9 @@ pub enum GraphError {
     NotSystem,
     #[error("unknown scope: {0}")]
     UnknownScope(ScopeId),
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    /// A sealed source was read, or one had to be sealed, on a graph without a vault.
+    #[error("this graph has no vault configured")]
+    VaultMissing,
 }

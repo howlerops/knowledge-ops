@@ -178,6 +178,7 @@ class Context:
         self.asks: dict[str, Ask] = {}
         self.threads: dict[str, str] = {}
         self.step_errors: list[str] = []
+        self.snapshots: dict[str, list[dict]] = {}
         self.resolved: list[str] = []  # statements of conflict winners chosen by resolve_conflict steps
         self.node_cache: dict[str, dict | None] = {}
 
@@ -283,6 +284,12 @@ def step_save_capture(ctx: Context, step: dict):
     ctx.client.post(f"/v1/captures/{capture['id']}/save", {"confidential": False}, step.get("as", "primary"))
 
 
+def step_snapshot_conflicts(ctx: Context, step: dict):
+    """Remember the open conflicts now (id `id`), so a later check can look at them after a
+    resolve_conflict step has closed them. Checks run after all steps."""
+    ctx.snapshots[step["id"]] = ctx.client.get("/v1/conflicts", step.get("as", "primary")).get("conflicts", [])
+
+
 STEPS = {
     "ensure_ontology": step_ensure_ontology,
     "interview": step_interview,
@@ -290,6 +297,7 @@ STEPS = {
     "ask": step_ask,
     "save_capture": step_save_capture,
     "resolve_conflict": step_resolve_conflict,
+    "snapshot_conflicts": step_snapshot_conflicts,
 }
 
 
@@ -305,13 +313,29 @@ def has_words(text: str, check: dict) -> bool:
     return not alts or any(w.lower() in low for w in alts)
 
 
+def matches(text: str, check: dict) -> bool:
+    """`has_words`, and none of `except_any_words` present (a statement that merely mentions the
+    superseded value inside a correction is not asserting it)."""
+    low = (text or "").lower()
+    if any(w.lower() in low for w in check.get("except_any_words", [])):
+        return False
+    return has_words(text, check)
+
+
 def words_label(check: dict) -> str:
     parts = []
     if check.get("words"):
         parts.append("all of " + ", ".join(check["words"]))
     if check.get("any_words"):
         parts.append("any of " + ", ".join(check["any_words"]))
+    if check.get("except_any_words"):
+        parts.append("none of " + ", ".join(check["except_any_words"]))
     return "; ".join(parts) or "(no words)"
+
+
+def clip(text, n: int = 400) -> str:
+    text = str(text)
+    return text if len(text) <= n else text[:n] + "..."
 
 
 def search_nodes(ctx: Context, words: list[str]) -> list[dict]:
@@ -325,15 +349,34 @@ def search_nodes(ctx: Context, words: list[str]) -> list[dict]:
     return list(seen.values())
 
 
+def claim_nodes(ctx: Context, check: dict, active_only: bool = False) -> list[dict]:
+    """Claim nodes whose statement matches the check's words (a superset search by each word)."""
+    words = list(check.get("words", [])) + list(check.get("any_words", []))
+    out = []
+    for n in search_nodes(ctx, words):
+        if n.get("type") != "Claim":
+            continue
+        props = n.get("props") or {}
+        if active_only and props.get("status", "active") != "active":
+            continue
+        if matches(props.get("statement", ""), check):
+            out.append(n)
+    return out
+
+
 def claims_matching(ctx: Context, check: dict) -> list[str]:
+    return [(n.get("props") or {}).get("statement", "") for n in claim_nodes(ctx, check)]
+
+
+def nearby_claims(ctx: Context, check: dict, limit: int = 6) -> list[str]:
+    """Statements that match any one word of the check: what the server did record, for a failure
+    detail."""
     words = list(check.get("words", [])) + list(check.get("any_words", []))
     out = []
     for n in search_nodes(ctx, words):
         if n.get("type") == "Claim":
-            statement = (n.get("props") or {}).get("statement", "")
-            if has_words(statement, check):
-                out.append(statement)
-    return out
+            out.append(clip((n.get("props") or {}).get("statement", ""), 160))
+    return out[:limit]
 
 
 def get_ask(ctx: Context, check: dict):
@@ -343,23 +386,55 @@ def get_ask(ctx: Context, check: dict):
     return ask, None
 
 
+def events_summary(ask: "Ask") -> str:
+    """What came back instead of an answer, for a failure detail: event names plus the text of a
+    refusal, clarification or note."""
+    bits = [f"events: {[n for n, _ in ask.events]}"]
+    if ask.unanswered:
+        bits.append(f"unanswered: {clip(ask.unanswered.get('text'), 160)!r} reason={ask.unanswered.get('reason')}")
+    clarify = ask.first("clarify")
+    if clarify:
+        bits.append(f"clarify: {clip(clarify.get('question'), 160)!r}")
+    if ask.noted:
+        bits.append(f"noted({ask.noted.get('kind')}): {clip(ask.noted.get('text'), 160)!r}")
+    return "; ".join(bits)
+
+
+def no_answer(ask: "Ask") -> str:
+    return f"no answer; {events_summary(ask)}"
+
+
+def cited_statements(ask: "Ask") -> list[str]:
+    return [clip(x.get("statement", ""), 200) for x in (ask.answer or {}).get("citations", [])]
+
+
+def answer_text(ask: "Ask") -> str:
+    return (ask.answer or {}).get("text", "")
+
+
 def check_claim_exists(ctx, c):
     found = claims_matching(ctx, c)
-    return bool(found), (f"found: {found[0]}" if found else f"no claim with {words_label(c)}")
+    if found:
+        return True, f"found: {found[0]}"
+    return False, f"no claim with {words_label(c)}; claims matching any one word: {nearby_claims(ctx, c)}"
 
 
 def check_entity_exists(ctx, c):
+    seen = []
     for n in search_nodes(ctx, list(c.get("words", [])) + list(c.get("any_words", []))):
-        if n.get("type") != "Claim" and has_words((n.get("props") or {}).get("name", ""), c):
-            return True, f"found {n['type']} {n['props'].get('name')}"
-    return False, f"no entity named with {words_label(c)}"
+        if n.get("type") != "Claim":
+            name = (n.get("props") or {}).get("name", "")
+            seen.append(f"{n.get('type')} {name!r}")
+            if has_words(name, c):
+                return True, f"found {n['type']} {name}"
+    return False, f"no entity named with {words_label(c)}; non-claim nodes found: {seen[:8]}"
 
 
 def check_answered(ctx, c):
     ask, bad = get_ask(ctx, c)
     if bad:
         return bad
-    return bool(ask.answer), "answered" if ask.answer else f"no answer; events: {[n for n, _ in ask.events]}"
+    return bool(ask.answer), "answered" if ask.answer else no_answer(ask)
 
 
 def check_answer_cites(ctx, c):
@@ -367,21 +442,51 @@ def check_answer_cites(ctx, c):
     if bad:
         return bad
     if not ask.answer:
-        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+        return False, no_answer(ask)
     for cit in ask.answer.get("citations", []):
         if has_words(cit.get("statement", ""), c):
             return True, f"cites: {cit['statement']}"
-    cited = [x.get("statement") for x in ask.answer.get("citations", [])]
-    return False, f"no cited claim with {words_label(c)}; cited: {cited}"
+    return False, f"no cited claim with {words_label(c)}; cited: {cited_statements(ask)}; answer: {clip(answer_text(ask), 300)!r}"
+
+
+def check_answer_cites_none(ctx, c):
+    """No citation matches the words (and has none of `except_any_words`): used to show that a
+    rejected or superseded statement is no longer cited."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, no_answer(ask)
+    hits = [x.get("statement", "") for x in ask.answer.get("citations", []) if matches(x.get("statement", ""), c)]
+    if hits:
+        return False, f"cites a statement with {words_label(c)}: {hits}; all cited: {cited_statements(ask)}"
+    return True, f"none of the cited statements has {words_label(c)}; cited: {cited_statements(ask)}"
 
 
 def check_answer_mentions(ctx, c):
     ask, bad = get_ask(ctx, c)
     if bad:
         return bad
-    text = (ask.answer or {}).get("text", "")
+    text = answer_text(ask)
     ok = bool(ask.answer) and has_words(text, c)
-    return ok, "mentioned" if ok else f"answer text lacks {words_label(c)}: {text[:120]!r}"
+    if ok:
+        return True, "mentioned"
+    return False, f"answer text lacks {words_label(c)}: {clip(text, 400)!r}" if ask.answer else no_answer(ask)
+
+
+def check_answer_lacks(ctx, c):
+    """The answer text contains none of `any_words` (case-insensitive)."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, no_answer(ask)
+    text = answer_text(ask)
+    low = text.lower()
+    hit = [w for w in c.get("any_words", []) if w.lower() in low]
+    if hit:
+        return False, f"answer contains {hit}: {clip(text, 400)!r}"
+    return True, "none present"
 
 
 def check_answer_cites_kind(ctx, c):
@@ -389,10 +494,13 @@ def check_answer_cites_kind(ctx, c):
     if bad:
         return bad
     if not ask.answer:
-        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+        return False, no_answer(ask)
     want = c.get("kind", "perception")
-    kinds = [x.get("kind") for x in ask.answer.get("citations", [])]
-    return want in kinds, f"cited kinds: {kinds}" if want in kinds else f"no cited claim of kind {want!r}; cited kinds: {kinds}"
+    cits = ask.answer.get("citations", [])
+    kinds = [x.get("kind") for x in cits]
+    if want in kinds:
+        return True, f"cited kinds: {kinds}"
+    return False, f"no cited claim of kind {want!r}; cited: {[(x.get('kind'), clip(x.get('statement', ''), 120)) for x in cits]}"
 
 
 def check_citations_sequential(ctx, c):
@@ -401,18 +509,24 @@ def check_citations_sequential(ctx, c):
     if bad:
         return bad
     if not ask.answer:
-        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+        return False, no_answer(ask)
     indexes = [x.get("index") for x in ask.answer.get("citations", [])]
+    text = ask.answer.get("text", "")
     if indexes != list(range(1, len(indexes) + 1)):
-        return False, f"citation indexes are {indexes}, expected 1..{len(indexes)}"
-    marked = [int(n) for g in re.findall(r"\[([\d,\s]+)\]", ask.answer.get("text", "")) for n in re.findall(r"\d+", g)]
+        return False, f"citation indexes are {indexes}, expected 1..{len(indexes)}; text: {clip(text, 300)!r}; cited: {cited_statements(ask)}"
+    marked = [int(n) for g in re.findall(r"\[([\d,\s]+)\]", text) for n in re.findall(r"\d+", g)]
     stray = sorted({n for n in marked if n not in indexes})
     if stray:
-        return False, f"the text cites [{stray}] which is not in the source list {indexes}"
+        return False, f"the text cites {stray} which is not in the source list {indexes}; text: {clip(text, 300)!r}"
     first_seen = list(dict.fromkeys(marked))
     if first_seen != sorted(first_seen):
-        return False, f"numbers first appear in the order {first_seen}, expected ascending"
+        return False, f"numbers first appear in the order {first_seen}, expected ascending; text: {clip(text, 300)!r}"
     return True, f"indexes {indexes}"
+
+
+def conflict_statements(ctx) -> dict[str, list[str]]:
+    return {x.get("id"): [y.get("statement", "") for y in x.get("claims", [])]
+            for x in ctx.client.get("/v1/conflicts").get("conflicts", [])}
 
 
 def check_no_open_conflicts(ctx, c):
@@ -423,20 +537,19 @@ def check_no_open_conflicts(ctx, c):
     if bad:
         return bad
     if not ask.answer:
-        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+        return False, no_answer(ask)
     ids = ask.answer.get("open_conflicts", [])
     if not ids:
         return True, "no open conflicts attached"
-    by_id = {x.get("id"): [y.get("statement", "") for y in x.get("claims", [])]
-             for x in ctx.client.get("/v1/conflicts").get("conflicts", [])}
+    by_id = conflict_statements(ctx)
     attached = {i: by_id.get(i, ["(not listed as open)"]) for i in ids}
     words = c.get("not_about")
     if not words:
-        return False, f"open conflicts attached: {attached}"
+        return False, f"open conflicts attached: {attached}; cited: {cited_statements(ask)}"
     offending = {i: st for i, st in attached.items()
                  if any(w.lower() in s.lower() for w in words for s in st)}
     if offending:
-        return False, f"attached a conflict about {words}: {offending}"
+        return False, f"attached a conflict about {words}: {offending}; cited: {cited_statements(ask)}"
     return True, f"attached only conflicts not about {words}: {attached}"
 
 
@@ -445,9 +558,11 @@ def check_open_conflicts_listed(ctx, c):
     if bad:
         return bad
     if not ask.answer:
-        return False, f"no answer; events: {[n for n, _ in ask.events]}"
+        return False, no_answer(ask)
     ids = ask.answer.get("open_conflicts", [])
-    return bool(ids), f"open conflicts: {ids}" if ids else "the answer lists no open conflict"
+    if ids:
+        return True, f"open conflicts: {ids}"
+    return False, f"the answer lists no open conflict; cited: {cited_statements(ask)}; open on the server: {list(conflict_statements(ctx).values())}"
 
 
 def check_unanswered(ctx, c):
@@ -455,8 +570,37 @@ def check_unanswered(ctx, c):
     if bad:
         return bad
     if ask.unanswered:
-        return True, "unanswered"
-    return False, f"expected unanswered; events: {[n for n, _ in ask.events]}"
+        return True, f"unanswered, reason {ask.unanswered.get('reason')}"
+    if ask.answer:
+        return False, f"expected unanswered but answered: {clip(answer_text(ask), 300)!r}; cited: {cited_statements(ask)}"
+    return False, f"expected unanswered; {events_summary(ask)}"
+
+
+def check_no_uncited_answer(ctx, c):
+    """An honest non-answer. Passes when the ask ended `unanswered` (any reason), OR it was
+    answered, and the answer (a) cites at least one recorded claim, (b) contains none of
+    `forbidden_any_words` (phrases only the model's own knowledge would supply) and (c) when
+    `require_any_words` is given, names one of them (for example the recorded entity that the
+    cited claims are really about, so a near-miss is disclosed, not silently substituted)."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if ask.unanswered:
+        return True, f"unanswered, reason {ask.unanswered.get('reason')}"
+    if not ask.answer:
+        return False, f"neither answered nor unanswered; {events_summary(ask)}"
+    text = answer_text(ask)
+    cits = ask.answer.get("citations", [])
+    if not cits:
+        return False, f"an answer with no citations (from the model's own knowledge): {clip(text, 400)!r}"
+    low = text.lower()
+    forbidden = [w for w in c.get("forbidden_any_words", []) if w.lower() in low]
+    if forbidden:
+        return False, f"answered with {forbidden} in the text, which the cited statements do not support: {clip(text, 400)!r}; cited: {cited_statements(ask)}"
+    need = c.get("require_any_words")
+    if need and not any(w.lower() in low for w in need):
+        return False, f"answered from claims without naming {need}: {clip(text, 400)!r}; cited: {cited_statements(ask)}"
+    return True, f"answered only from cited claims: {cited_statements(ask)}"
 
 
 def check_standalone_mentions(ctx, c):
@@ -465,7 +609,22 @@ def check_standalone_mentions(ctx, c):
         return bad
     s = ask.standalone()
     ok = bool(s) and has_words(s, c)
-    return ok, f"standalone: {s!r}" if s else "no turn event (ask in a thread)"
+    if ok:
+        return True, f"standalone: {s!r}"
+    return False, f"standalone lacks {words_label(c)}: {s!r}" if s else "no turn event (ask in a thread)"
+
+
+def check_standalone_lacks(ctx, c):
+    """The rewritten question carries none of `any_words`: a topic switch must not drag the
+    previous topic's entity into the new question."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    s = ask.standalone()
+    if not s:
+        return False, "no turn event (ask in a thread)"
+    hit = [w for w in c.get("any_words", []) if w.lower() in s.lower()]
+    return not hit, f"standalone: {s!r}" if not hit else f"standalone carries {hit}: {s!r}"
 
 
 def check_no_capture(ctx, c):
@@ -482,7 +641,7 @@ def check_capture_offered(ctx, c):
         return bad
     cap = ask.capture or (ask.turn or {}).get("capture")
     if not cap:
-        return False, f"no capture offered; events: {[n for n, _ in ask.events]}"
+        return False, f"no capture offered; {events_summary(ask)}"
     if not has_words(cap.get("text", ""), c):
         return False, f"capture text lacks {words_label(c)}: {cap.get('text')!r}"
     return True, f"offered: {cap.get('text')!r}"
@@ -508,8 +667,9 @@ def check_no_question(ctx, c):
 
 
 def check_question_exists(ctx, c):
-    hits = [q for q in open_questions(ctx) if has_words(q, c)]
-    return bool(hits), f"queued: {hits[0]}" if hits else f"no question with {words_label(c)}"
+    qs = open_questions(ctx)
+    hits = [q for q in qs if has_words(q, c)]
+    return bool(hits), f"queued: {hits[0]}" if hits else f"no question with {words_label(c)}; queue: {[clip(q, 120) for q in qs[:8]]}"
 
 
 def check_preference_handled(ctx, c):
@@ -519,11 +679,11 @@ def check_preference_handled(ctx, c):
         return bad
     noted = ask.noted
     if not noted:
-        return False, f"not noted (events: {[n for n, _ in ask.events]})"
+        return False, f"not noted; {events_summary(ask)}"
     if noted.get("kind") != "preference":
-        return False, f"noted as {noted.get('kind')!r}, expected 'preference'"
+        return False, f"noted as {noted.get('kind')!r}, expected 'preference': {clip(noted.get('text'), 200)!r}"
     if ask.capture or (ask.turn or {}).get("capture"):
-        return False, "a capture was offered for a preference"
+        return False, f"a capture was offered for a preference: {((ask.capture or (ask.turn or {}).get('capture')) or {}).get('text')!r}"
     queued = [q for q in open_questions(ctx) if has_words(q, {"any_words": c.get("question_words", [])})] if c.get("question_words") else []
     if queued:
         return False, f"a question was queued: {queued}"
@@ -534,24 +694,257 @@ def check_preference_handled(ctx, c):
     return True, "noted as preference, no capture, nothing queued, remembered"
 
 
+def conflicts_of(ctx, c) -> list[dict]:
+    """The open conflicts now, or, with `snapshot`, as remembered by a snapshot_conflicts step."""
+    if c.get("snapshot"):
+        if c["snapshot"] not in ctx.snapshots:
+            raise KeyError(f"snapshot '{c['snapshot']}' was not taken (its step did not run)")
+        return ctx.snapshots[c["snapshot"]]
+    return ctx.client.get("/v1/conflicts").get("conflicts", [])
+
+
 def check_conflict_open(ctx, c):
+    """One open conflict has a claim for each group of words. All groups in one conflict is the
+    point: a three-way disagreement is one conflict, not three pairs. With `snapshot`, looks at
+    the conflicts as they were when a snapshot_conflicts step ran."""
     groups = c.get("groups", [])
-    for conflict in ctx.client.get("/v1/conflicts").get("conflicts", []):
+    listed = []
+    for conflict in conflicts_of(ctx, c):
         statements = [x.get("statement", "") for x in conflict.get("claims", [])]
+        listed.append(statements)
         if all(any(has_words(s, {"words": g}) for s in statements) for g in groups):
             return True, f"conflict over: {statements}"
-    return False, f"no open conflict with a claim for each of {groups}"
+    return False, f"no single open conflict with a claim for each of {groups}; open conflicts: {listed}"
+
+
+def check_conflict_count(ctx, c):
+    """The number of open conflicts that have a claim matching the words is within [min, max]."""
+    hits = []
+    for conflict in conflicts_of(ctx, c):
+        statements = [x.get("statement", "") for x in conflict.get("claims", [])]
+        if any(has_words(s, c) for s in statements):
+            hits.append(statements)
+    lo, hi = c.get("min", 0), c.get("max", 10**6)
+    return lo <= len(hits) <= hi, f"{len(hits)} open conflicts with {words_label(c)} (want {lo}..{hi}): {hits}"
 
 
 def check_search_knowledge_only(ctx, c):
     found = ctx.client.get("/v1/search?" + urllib.parse.urlencode({"q": c["query"], "limit": 200}))
-    types = sorted({n.get("type") for n in found.get("nodes", [])})
+    nodes = found.get("nodes", [])
+    types = sorted({n.get("type") for n in nodes})
     ontology = ctx.client.get("/v1/ontology")["ontology"]
     domain = {t["name"] for t in ontology.get("types", [])}
     bad = [t for t in types if t in NOT_KNOWLEDGE_TYPES and t not in domain]
-    if not found.get("nodes"):
+    if not nodes:
         return False, "search found nothing"
-    return not bad, f"types returned: {types}" if not bad else f"non-knowledge types returned: {bad}"
+    if bad:
+        examples = [(n.get("type"), clip((n.get("props") or {}).get("name") or (n.get("props") or {}).get("statement") or "", 80))
+                    for n in nodes if n.get("type") in bad][:4]
+        return False, f"non-knowledge types returned: {bad}, for example {examples}"
+    return True, f"types returned: {types}"
+
+
+# ---- checks added by spec 0045 ---------------------------------------------------------------
+
+
+def check_claim_absent(ctx, c):
+    """No ACTIVE claim matches the words (and has none of `except_any_words`): a superseded
+    value must not still be asserted. Claims the server marks retracted or superseded are not
+    counted, and a statement that only mentions the old value inside a correction ("not Q2",
+    listed in `except_any_words`) is not asserting it."""
+    hits = [(n.get("props") or {}).get("statement", "") for n in claim_nodes(ctx, c, active_only=True)]
+    if hits:
+        return False, f"still asserted as current: {hits}"
+    return True, f"no active claim with {words_label(c)}"
+
+
+def check_claim_kind(ctx, c):
+    """A claim matching the words exists and has the given `kind` (default perception)."""
+    want = c.get("kind", "perception")
+    nodes = claim_nodes(ctx, c)
+    if not nodes:
+        return False, f"no claim with {words_label(c)}; claims matching any one word: {nearby_claims(ctx, c)}"
+    kinds = [((n.get("props") or {}).get("kind"), clip((n.get("props") or {}).get("statement", ""), 140)) for n in nodes]
+    ok = any(k == want for k, _ in kinds)
+    return ok, f"{want} claim found: {kinds}" if ok else f"claims match but none has kind {want!r}: {kinds}"
+
+
+def check_entity_count(ctx, c):
+    """`names` is a list of word lists, one per expected entity. For each, count the distinct
+    non-claim nodes whose name has all the words. Passes when no name is matched by more than
+    `max_per_name` nodes (default 1: no duplicates such as "Contoso" and "Contoso Ltd") and at
+    least `min_found` names are matched at all (default: all of them)."""
+    names = c["names"]
+    flat = [w for g in names for w in g]
+    nodes = [n for n in search_nodes(ctx, flat) if n.get("type") != "Claim"]
+    found, dups = {}, {}
+    for g in names:
+        label = " ".join(g)
+        hit = sorted({(n.get("props") or {}).get("name", "") for n in nodes if has_words((n.get("props") or {}).get("name", ""), {"words": g})})
+        found[label] = hit
+        if len(hit) > c.get("max_per_name", 1):
+            dups[label] = hit
+    matched = sum(1 for v in found.values() if v)
+    need = c.get("min_found", len(names))
+    detail = f"{matched} of {len(names)} entities found (need {need}); names: {found}"
+    if dups:
+        return False, f"duplicate entities {dups}; {detail}"
+    return matched >= need, detail
+
+
+def claim_subject_name(ctx, claim_id: str):
+    """(subject entity name or None, statement) of a claim, through GET /v1/nodes/{id}."""
+    def node(i):
+        if i not in ctx.node_cache:
+            try:
+                ctx.node_cache[i] = ctx.client.get(f"/v1/nodes/{i}").get("node")
+            except ApiError:
+                ctx.node_cache[i] = None
+        return ctx.node_cache[i]
+    claim = node(claim_id) or {}
+    props = claim.get("props") or {}
+    subject = node(props["subject"]) if props.get("subject") else None
+    return ((subject or {}).get("props") or {}).get("name"), props.get("statement")
+
+
+def check_citations_subjects(ctx, c):
+    """Which entity each cited claim is about. `entities` is a list of word lists. With
+    `exclusive` (default true) every citation must concern one of them; with `require_each`
+    (default true) each must be cited at least once; at least one citation is required. A
+    claim's entity is its subject node; when the subject cannot be read the statement is used."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, no_answer(ask)
+    cits = ask.answer.get("citations", [])
+    if not cits:
+        return False, f"the answer cites nothing; text: {clip(answer_text(ask), 300)!r}"
+    groups = c["entities"]
+    seen, lines, stray = set(), [], []
+    for cit in cits:
+        name, statement = claim_subject_name(ctx, cit.get("claim", ""))
+        statement = statement or cit.get("statement", "")
+        which = None
+        for i, g in enumerate(groups):
+            if has_words(name, {"words": g}) if name else has_words(statement, {"words": g}):
+                which = i
+                break
+        lines.append(f"[{cit.get('index')}] subject={name!r} :: {clip(statement, 140)}")
+        if which is None:
+            stray.append(lines[-1])
+        else:
+            seen.add(which)
+    if c.get("exclusive", True) and stray:
+        return False, f"cited claims about other entities (wanted only {groups}): {stray}; all citations: {lines}"
+    missing = [groups[i] for i in range(len(groups)) if i not in seen]
+    if c.get("require_each", True) and missing:
+        return False, f"no citation about {missing}; citations: {lines}"
+    return True, f"citations: {lines}"
+
+
+def check_answer_attributes(ctx, c):
+    """Each pair {value: [words], source: [words]}: some `value` word occurs in the answer text
+    with some `source` word within `window` characters (default 200) of it. This is how "the
+    answer presents each value attributed to whoever gave it" is made checkable without
+    depending on the answer's layout."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, no_answer(ask)
+    text = answer_text(ask)
+    low = text.lower()
+    window = c.get("window", 200)
+    missing = []
+    for pair in c["pairs"]:
+        ok = False
+        for v in pair["value"]:
+            for m in re.finditer(re.escape(v.lower()), low):
+                near = low[max(0, m.start() - window): m.end() + window]
+                if any(s.lower() in near for s in pair["source"]):
+                    ok = True
+        if not ok:
+            missing.append(pair)
+    if missing:
+        return False, f"not attributed within {window} characters: {missing}; answer: {clip(text, 600)!r}"
+    return True, "every value sits next to its source"
+
+
+STOPWORDS = {
+    "en": {"the", "is", "are", "of", "and", "with", "for", "has", "have", "to", "in", "that", "this", "according", "payment", "terms", "their", "from"},
+    "de": {"der", "die", "das", "und", "ist", "sind", "mit", "von", "den", "dem", "laut", "tage", "tagen", "nicht", "bei", "für", "eine", "ein", "hat", "zahlungsziel", "quellen", "wird", "im", "zu"},
+    "es": {"el", "la", "los", "las", "es", "son", "con", "por", "para", "del", "una", "un", "plazo", "días", "dias", "según", "de", "en", "y", "fuentes", "lo", "que"},
+}
+
+
+def language_scores(text: str) -> dict[str, int]:
+    words = re.findall(r"[^\W\d_]+", (text or "").lower())
+    return {lang: sum(1 for w in words if w in sw) for lang, sw in STOPWORDS.items()}
+
+
+def check_answer_language(ctx, c):
+    """The answer text is in `lang` (en, de, es): at least two stopwords of that language and
+    strictly more than of any other. Crude, but the answers are whole sentences, and a model
+    that replies in English to a German question scores 0 for German."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, no_answer(ask)
+    scores = language_scores(answer_text(ask))
+    want = c["lang"]
+    ok = scores[want] >= 2 and all(scores[want] > v for k, v in scores.items() if k != want)
+    return ok, f"stopword scores {scores} for want={want}; answer: {clip(answer_text(ask), 300)!r}"
+
+
+def check_same_citations(ctx, c):
+    """The listed asks (the same question in different languages) cite at least one claim in
+    common. Retrieval must not depend on the language of the question."""
+    sets, lines = [], []
+    for name in c["asks"]:
+        ask = ctx.asks.get(name)
+        if ask is None:
+            return False, f"step '{name}' did not run"
+        if not ask.answer:
+            return False, f"{name}: {no_answer(ask)}"
+        cits = ask.answer.get("citations", [])
+        sets.append({x.get("claim") for x in cits})
+        lines.append(f"{name}: {[clip(x.get('statement', ''), 90) for x in cits]}")
+    common = set.intersection(*sets) if sets else set()
+    return bool(common), f"{len(common)} claim(s) cited by all; {lines}"
+
+
+ABBREVIATIONS = ("e.g.", "i.e.", "etc.", "vs.", "approx.", "inc.", "ltd.", "co.", "no.", "st.")
+
+
+def count_sentences(text: str, min_words: int = 3) -> tuple[int, list[str]]:
+    """Sentences in an answer. Citation markers like [1] or [1, 2] are removed; decimals
+    (3.5) and common abbreviations do not end a sentence; a newline does (a bulleted list is
+    several sentences); fragments under `min_words` words (a stray label such as "Source:")
+    are not sentences."""
+    t = re.sub(r"\[\s*\d+(?:\s*[,\-–]\s*\d+)*\s*\]", " ", text or "")
+    t = re.sub(r"(?<=\d)[.,](?=\d)", "․", t)
+    for a in ABBREVIATIONS:
+        t = re.sub(re.escape(a), a.replace(".", "․"), t, flags=re.I)
+    parts = re.split(r"(?<=[.!?])[\"'”’)\]]*\s+|\n+", t)
+    sentences = [p.strip() for p in parts if len(re.findall(r"\w+", p)) >= min_words]
+    return len(sentences), sentences
+
+
+def check_answer_sentences(ctx, c):
+    """The answer has at most `max` sentences (default 1) by `count_sentences`. The tolerance is
+    exactly what that function ignores: citation markers, decimals and abbreviations, and
+    fragments under three words. It does not forgive a second real sentence, a list, or a
+    closing offer of more help."""
+    ask, bad = get_ask(ctx, c)
+    if bad:
+        return bad
+    if not ask.answer:
+        return False, no_answer(ask)
+    n, sentences = count_sentences(answer_text(ask))
+    hi = c.get("max", 1)
+    return 1 <= n <= hi, f"{n} sentences (want 1..{hi}): {sentences}"
 
 
 CHECKS = {
@@ -559,13 +952,17 @@ CHECKS = {
     "entity_exists": check_entity_exists,
     "answered": check_answered,
     "answer_cites": check_answer_cites,
+    "answer_cites_none": check_answer_cites_none,
     "answer_mentions": check_answer_mentions,
+    "answer_lacks": check_answer_lacks,
     "answer_cites_kind": check_answer_cites_kind,
     "citations_sequential": check_citations_sequential,
     "no_open_conflicts": check_no_open_conflicts,
     "open_conflicts_listed": check_open_conflicts_listed,
     "unanswered": check_unanswered,
+    "no_uncited_answer": check_no_uncited_answer,
     "standalone_mentions": check_standalone_mentions,
+    "standalone_lacks": check_standalone_lacks,
     "no_capture": check_no_capture,
     "capture_offered": check_capture_offered,
     "memory_exists": check_memory_exists,
@@ -573,7 +970,16 @@ CHECKS = {
     "question_exists": check_question_exists,
     "preference_handled": check_preference_handled,
     "conflict_open": check_conflict_open,
+    "conflict_count": check_conflict_count,
     "search_knowledge_only": check_search_knowledge_only,
+    "claim_absent": check_claim_absent,
+    "claim_kind": check_claim_kind,
+    "entity_count": check_entity_count,
+    "citations_subjects": check_citations_subjects,
+    "answer_attributes": check_answer_attributes,
+    "answer_language": check_answer_language,
+    "same_citations": check_same_citations,
+    "answer_sentences": check_answer_sentences,
 }
 
 
@@ -585,33 +991,37 @@ def run_scenario(client: Client, scenario: dict, run_id: str) -> list[dict]:
     ctx = Context(client, run_id)
     rows: list[dict] = []
     name = scenario.get("name", "scenario")
+    tags = scenario.get("tags", [])
     for i, step in enumerate(scenario.get("steps", [])):
         op = step.get("op")
         label = f"step {i + 1}: {op}" + (f" ({step['id']})" if step.get("id") else "")
         fn = STEPS.get(op)
         if fn is None:
-            rows.append(row(name, label, False, f"unknown step '{op}'"))
+            rows.append(row(name, label, False, f"unknown step '{op}'", tags))
             continue
         try:
             fn(ctx, step)
         except (ApiError, RuntimeError, KeyError, OSError, ValueError) as e:
-            rows.append(row(name, label, False, f"{type(e).__name__}: {e}"[:300]))
+            rows.append(row(name, label, False, f"{type(e).__name__}: {e}"[:700], tags))
     for check in scenario.get("checks", []):
         label = check.get("name") or check["type"]
         fn = CHECKS.get(check["type"])
         if fn is None:
-            rows.append(row(name, label, False, f"unknown check '{check['type']}'"))
+            rows.append(row(name, label, False, f"unknown check '{check['type']}'", tags))
             continue
         try:
             ok, detail = fn(ctx, check)
         except (ApiError, KeyError, OSError, ValueError) as e:
-            ok, detail = False, f"{type(e).__name__}: {e}"[:300]
-        rows.append(row(name, label, ok, detail))
+            ok, detail = False, f"{type(e).__name__}: {e}"[:700]
+        rows.append(row(name, label, ok, detail, tags))
     return rows
 
 
-def row(scenario: str, check: str, ok: bool, detail: str) -> dict:
-    return {"scenario": scenario, "check": check, "ok": ok, "detail": detail}
+def row(scenario: str, check: str, ok: bool, detail: str, tags: list[str] | None = None) -> dict:
+    out = {"scenario": scenario, "check": check, "ok": ok, "detail": detail}
+    if tags:
+        out["tags"] = list(tags)
+    return out
 
 
 def load_scenarios(paths: list[pathlib.Path]) -> list[dict]:
@@ -619,8 +1029,17 @@ def load_scenarios(paths: list[pathlib.Path]) -> list[dict]:
     for p in paths:
         data = json.loads(p.read_text(encoding="utf-8"))
         data.setdefault("name", p.stem)
+        data.setdefault("tags", [])
         out.append(data)
     return out
+
+
+def select_by_tags(scenarios: list[dict], tags: str | None) -> list[dict]:
+    """Keep scenarios that carry at least one of the comma-separated tags (all when None)."""
+    if not tags:
+        return scenarios
+    want = {t.strip() for t in tags.split(",") if t.strip()}
+    return [s for s in scenarios if want & set(s.get("tags", []))]
 
 
 def scenario_paths(arg: str | None) -> list[pathlib.Path]:
@@ -667,15 +1086,52 @@ def run_all(client: Client, scenarios: list[dict], run_id: str) -> list[dict]:
 
 class FakeState:
     """Deterministic stand-in for the server. `bugs` switches in known-bad behaviour so the
-    self-test can prove that the harness notices it."""
+    self-test can prove that the harness notices it (see BUG_EXPECTATIONS)."""
 
-    ENTITIES = ["Contoso", "Fabrikam", "Adventure Works", "Globex"]
+    ENTITIES = [
+        "Contoso", "Fabrikam", "Adventure Works", "Globex",
+        # long_interview
+        "Meridian Foods", "Pinecrest Hotels", "Solstice Bakeries", "Quartz Dental", "Ironbridge Steel",
+        "Rotterdam", "Lyon", "Antwerp", "Hannah Weiss", "Altair Packaging",
+        # ambiguous_follow_ups, conflicting_sources_three_way, refusal_and_honesty
+        "Vantage Corp", "Orbit Systems", "Initech", "Kestrel Imports", "Kestrel Exports",
+        # many_entities_precision
+        "Tailwind Traders", "Tailwind Foods", "Tailwind Logistics", "Bluebird Bakery", "Bluebird Bank",
+        "Bluebird Bikes", "Maple Leaf Foods", "Maple Leaf Farms", "Maple Leaf Paper",
+        "Granite Peak Mining", "Granite Peak Outfitters", "Redwood Trading", "Redwood Timber",
+        "Redwood Telecom", "Silverline Foods",
+        # multilingual_mixed, preference_adherence
+        "Tailspin Toys", "Zenith Logistics",
+    ]
+    ALIASES = {"Meridian Foods Ltd": "Meridian Foods"}
+    # Sentences in other languages and what a good extraction makes of them (in English).
     TRANSLATIONS = {
         "Los clientes con contrato anual reciben un descuento del cinco por ciento.":
-            "Customers on an annual contract get a five percent discount.",
+            ("Customers on an annual contract get a five percent discount.", "es"),
         "El plazo de pago de Adventure Works es de 45 días.":
-            "Adventure Works has a payment term of 45 days.",
+            ("Adventure Works has a payment term of 45 days.", "es"),
+        "Tailspin Toys hat ein Zahlungsziel von 30 Tagen.":
+            ("Tailspin Toys has payment terms of net 30.", "de"),
+        "Der Vertrag von Tailspin Toys wird jedes Jahr im Juni verlängert.":
+            ("Tailspin Toys renews every June.", "de"),
+        "El plazo de pago de Tailspin Toys es de 60 días.":
+            ("Tailspin Toys has payment terms of net 60.", "es"),
     }
+    # How an answer says a recorded statement in another language.
+    NATIVE = {
+        "Tailspin Toys has payment terms of net 30.": {
+            "de": "Tailspin Toys hat ein Zahlungsziel von 30 Tagen.",
+            "es": "El plazo de pago de Tailspin Toys es de 30 días."},
+        "Tailspin Toys has payment terms of net 60.": {
+            "de": "Tailspin Toys hat ein Zahlungsziel von 60 Tagen.",
+            "es": "El plazo de pago de Tailspin Toys es de 60 días."},
+    }
+    LANG_FRAME = {
+        "en": ("", " (the sources disagree)"),
+        "de": ("Das sagen die Quellen: ", " (die Quellen sind uneinig)"),
+        "es": ("Esto es lo que dicen las fuentes: ", " (las fuentes no coinciden)"),
+    }
+    QUESTION_TERMS = {"zahlungsbedingungen": "payment terms", "condiciones de pago": "payment terms"}
 
     def __init__(self, bugs: set[str] | None = None):
         self.bugs = bugs or set()
@@ -684,9 +1140,12 @@ class FakeState:
         self.ontology: dict = {"types": [], "relations": []}
         self.claims: list[dict] = []
         self.nodes: list[dict] = []
+        self.entity_nodes: dict[str, str] = {}
         self.questions: list[str] = []
         self.memories: list[str] = []
         self.conflicts: list[dict] = []
+        self.resolved: set[str] = set()   # entities whose conflict was resolved
+        self.losers: set[str] = set()     # claim ids that lost a resolution
         self.interviews: dict[str, list[str]] = {}
         self.threads: dict[str, list[str]] = {}
         self.captures: dict[str, dict] = {}
@@ -695,57 +1154,153 @@ class FakeState:
         self.n += 1
         return f"{prefix}-{self.n}"
 
-    # extraction
+    # ---- extraction
+
+    def _find_entity(self, sentence: str) -> str | None:
+        """The entity named earliest in the sentence (longest at a tie), canonicalised."""
+        found = []
+        for name in list(self.ENTITIES) + list(self.ALIASES):
+            i = sentence.find(name)
+            if i >= 0:
+                found.append((i, -len(name), name))
+        if not found:
+            return None
+        name = min(found)[2]
+        if name in self.ALIASES and "duplicate_entities" not in self.bugs:
+            return self.ALIASES[name]
+        return name
+
     def extract(self, text: str):
         for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
-            sentence = self.TRANSLATIONS.get(sentence.strip(), sentence.strip())
+            sentence = sentence.strip()
+            lang = "en"
+            if sentence in self.TRANSLATIONS and "untranslated" not in self.bugs:
+                sentence, lang = self.TRANSLATIONS[sentence]
             if not sentence:
                 continue
-            entity = next((e for e in self.ENTITIES if e in sentence), None)
+            entity = self._find_entity(sentence)
             if entity is None and "they " in sentence.lower() or sentence.startswith("Their"):
                 entity = self._last_entity
             if entity:
                 self._last_entity = entity
-                if not any(n.get("props", {}).get("name") == entity for n in self.nodes):
-                    self.nodes.append({"id": self.nid("node"), "type": "Customer", "props": {"name": entity}})
+                if entity not in self.entity_nodes:
+                    node = {"id": self.nid("node"), "type": "Customer", "props": {"name": entity}}
+                    self.entity_nodes[entity] = node["id"]
+                    self.nodes.append(node)
             statement = sentence if entity is None or entity in sentence else f"{entity}: {sentence}"
             if "Their" in sentence and entity:
                 statement = sentence.replace("Their", f"{entity}'s")
             if "They " in sentence and entity:
                 statement = sentence.replace("They ", f"{entity} ")
-            kind = "perception" if re.search(r"\b(i feel|feels?|impression)\b", sentence, re.I) else "fact"
-            claim = {"id": self.nid("claim"), "type": "Claim", "kind": kind,
-                     "props": {"statement": statement.rstrip(".") + "."}, "entity": entity}
+            fix = re.search(r"\bin (Q\d), not (Q\d)\b", sentence)
+            if fix and entity and "no_supersede" not in self.bugs:
+                for old in self.claims:
+                    if old["entity"] == entity and fix.group(2) in old["props"]["statement"] and old["status"] == "active":
+                        old["status"] = "superseded"
+                        self._node_of(old)["props"]["status"] = "superseded"
+                statement = f"{entity} contract renewed in {fix.group(1)}."
+            kind = "perception" if re.search(r"\b(i feel|feels?|impression)\b", sentence, re.I) and "no_perception" not in self.bugs else "fact"
+            claim = {"id": self.nid("claim"), "type": "Claim", "kind": kind, "status": "active", "lang": lang,
+                     "props": {"statement": statement.rstrip(".") + ".", "kind": kind, "status": "active",
+                               "subject": self.entity_nodes.get(entity) if entity else None},
+                     "entity": entity}
             self.claims.append(claim)
             self.nodes.append({k: claim[k] for k in ("id", "type", "props")})
         self._detect_conflicts()
 
     _last_entity: str | None = None
 
+    def _node_of(self, claim: dict) -> dict:
+        return next(n for n in self.nodes if n["id"] == claim["id"])
+
     def _detect_conflicts(self):
+        """One conflict per entity over all its distinct payment-terms statements (three
+        different values are one conflict). The bug `pairwise_conflicts` makes one per pair."""
         self.conflicts = []
-        terms = [c for c in self.claims if "payment terms" in c["props"]["statement"].lower()]
-        for i, a in enumerate(terms):
-            for b in terms[i + 1:]:
-                if a["entity"] == b["entity"] and a["props"]["statement"] != b["props"]["statement"]:
-                    self.conflicts.append({
-                        "id": f"conflict-{a['id']}-{b['id']}", "status": "open", "summary": "terms differ",
-                        "claims": [{"statement": a["props"]["statement"]}, {"statement": b["props"]["statement"]}],
-                    })
+        by_entity: dict[str, list[dict]] = {}
+        for c in self.claims:
+            if c["status"] == "active" and "payment terms" in c["props"]["statement"].lower() and c["entity"]:
+                by_entity.setdefault(c["entity"], []).append(c)
+        for entity, claims in by_entity.items():
+            if entity in self.resolved:
+                continue
+            statements = list(dict.fromkeys(c["props"]["statement"] for c in claims))
+            if len(statements) < 2:
+                continue
+            slug = re.sub(r"\W+", "-", entity)
+            entry = lambda c: {"id": c["id"], "statement": c["props"]["statement"], "kind": c["kind"]}  # noqa: E731
+            if "pairwise_conflicts" in self.bugs:
+                for i, a in enumerate(statements):
+                    for b in statements[i + 1:]:
+                        self.conflicts.append({
+                            "id": f"conflict-{slug}-{i}-{statements.index(b)}", "status": "open", "summary": "terms differ",
+                            "claims": [entry(c) for c in claims if c["props"]["statement"] in (a, b)]})
+            else:
+                self.conflicts.append({"id": f"conflict-{slug}", "status": "open", "summary": "terms differ",
+                                       "claims": [entry(c) for c in claims]})
 
-    # asking
-    PREFERENCE = re.compile(r"\b(keep answers|i prefer|i run)\b", re.I)
+    def resolve(self, conflict_id: str, winner: str | None):
+        conflict = next((k for k in self.conflicts if k["id"] == conflict_id), None)
+        if conflict is None:
+            return 404, {"error": "no such open conflict", "code": "not_found"}
+        ids = [c["id"] for c in conflict["claims"]]
+        if winner not in ids:
+            return 400, {"error": "the winner is not one of the claims", "code": "bad_request"}
+        won = next(c["statement"] for c in conflict["claims"] if c["id"] == winner)
+        for c in self.claims:
+            if c["id"] in ids and c["props"]["statement"] != won:
+                self.losers.add(c["id"])
+        self.resolved.add(next(c["entity"] for c in self.claims if c["id"] == winner))
+        self._detect_conflicts()
+        return 200, {"id": conflict_id, "status": "resolved", "winner": winner}
 
-    def ask(self, message: str, thread: str | None) -> list[tuple[str, dict]]:
-        events: list[tuple[str, dict]] = [("ack", {"text": "Got it, looking into that."})]
-        is_question = "?" in message or message.lower().startswith(("what", "when", "and what"))
+    # ---- asking
+
+    PREFERENCE = re.compile(r"\b(keep answers|i prefer|i run|always answer|give all amounts)\b", re.I)
+
+    def _entities_in(self, text: str) -> list[str]:
+        found = [(text.find(e), e) for e in self.ENTITIES if e in text]
+        return [e for _, e in sorted(found)]
+
+    def _standalone(self, message: str, thread: str | None) -> str:
+        if thread is None:
+            return message
+        history = self.threads.setdefault(thread, [])
+        recent: list[str] = []
+        for h in reversed(history):
+            for e in self._entities_in(h):
+                if e not in recent:
+                    recent.append(e)
         standalone = message
-        if thread is not None:
-            history = self.threads.setdefault(thread, [])
+        if "no_standalone" not in self.bugs:
             entity = next((e for e in self.ENTITIES if any(e in h for h in history)), None)
             if entity and re.search(r"\b(their|it)\b", message, re.I):
                 standalone = re.sub(r"\btheir\b", f"{entity}'s", message, flags=re.I)
-            history.append(message)
+            elif not self._entities_in(message):
+                if re.search(r"\b(those two|of the two)\b", message, re.I) and len(recent) >= 2:
+                    standalone = f"{message} ({recent[0]} and {recent[1]})"
+                elif (re.match(r"(and|what about)\b", message, re.I) or "before that" in message.lower() or "sticky_context" in self.bugs) and recent:
+                    standalone = f"{message} ({recent[0]})"
+        history.append(message)
+        return standalone
+
+    def _language(self, message: str) -> str:
+        if "english_only" in self.bugs:
+            return "en"
+        low = message.lower()
+        if "zahlungsbedingungen" in low:
+            return "de"
+        if "condiciones de pago" in low or low.startswith("¿"):
+            return "es"
+        return "en"
+
+    def ask(self, message: str, thread: str | None) -> list[tuple[str, dict]]:
+        events: list[tuple[str, dict]] = [("ack", {"text": "Got it, looking into that."})]
+        is_question = "?" in message or message.lower().startswith(("what", "when", "and what", "compare", "give me", "which", "how"))
+        standalone = self._standalone(message, thread)
+        lang = self._language(message)
+        for src, english in self.QUESTION_TERMS.items():
+            standalone = re.sub(src, english, standalone, flags=re.I)
         preference = bool(self.PREFERENCE.search(message)) and "?" not in message
         if preference and "preference_as_question" not in self.bugs:
             self.memories.append(message.rstrip("."))
@@ -757,38 +1312,66 @@ class FakeState:
             self.captures[cap["id"]] = cap
             events.append(("noted", {"text": "Thanks, I have noted that.", "kind": "knowledge"}))
             return events + self._turn(thread, message, "", cap)
+        if "answer_from_knowledge" in self.bugs and re.search(r"\bVAT\b|net 30 mean", message):
+            events.append(("answer", {"text": "The standard VAT rate in Germany is 19%; net 30 means payment is due within 30 days of the invoice date.",
+                                      "confidence": 0.9, "open_conflicts": [], "citations": []}))
+            return events + self._turn(thread, message, standalone, None)
         words = {w for w in re.findall(r"\w+", standalone.lower()) if len(w) > 3}
-        scored = []
         named = [e for e in self.ENTITIES if e.lower() in standalone.lower()]
+        if "sloppy_entities" in self.bugs:  # "Tailwind Foods" also matches every other Tailwind
+            named = [e for e in self.ENTITIES if any(e.split()[0] == n.split()[0] for n in named)]
+        near_miss = "conflate_entities" in self.bugs and "Kestrel Exports" in named
+        if near_miss:
+            named = ["Kestrel Imports"]
+        scored = []
         for c in self.claims:
+            if c["status"] != "active" or (c["id"] in self.losers and "resolve_ignored" not in self.bugs):
+                continue
             if named and c["entity"] not in named:
                 continue
+            if "lang_scoped_retrieval" in self.bugs and lang != "en" and c["lang"] != lang:
+                continue
             overlap = words & set(re.findall(r"\w+", c["props"]["statement"].lower()))
-            if overlap and (any(e.lower() in standalone.lower() for e in self.ENTITIES if c["entity"] == e) or len(overlap) >= 2):
+            if overlap and (any(e.lower() in standalone.lower() for e in self.ENTITIES if c["entity"] == e) or len(overlap) >= 2 or near_miss):
                 scored.append((len(overlap), c))
         scored.sort(key=lambda x: -x[0])
         if scored:
-            top = [c for _, c in scored[:3]]
+            top = [c for _, c in scored[:1 if "picks_one" in self.bugs else 3]]
             # Display numbers 1..n in text order. The bug "citation_gaps" shows the position in
             # a longer candidate list instead (1, 4, 7), as the first live run did.
             number = (lambda i: 3 * i + 1) if "citation_gaps" in self.bugs else (lambda i: i + 1)
-            parts = []
-            for i, c in enumerate(top):
-                note = " (someone's impression, not measured)" if c["kind"] == "perception" else ""
-                parts.append(f"{c['props']['statement']}{note} [{number(i)}]")
             statements = {c["props"]["statement"] for c in top}
             related = [k["id"] for k in self.conflicts if any(x["statement"] in statements for x in k["claims"])]
             if "unrelated_conflict" in self.bugs:
                 related = [k["id"] for k in self.conflicts]
+            if "picks_one" in self.bugs:
+                related = []
+            frame, disagree = self.LANG_FRAME[lang]
+            parts = []
+            for i, c in enumerate(top):
+                note = " (someone's impression, not measured)" if c["kind"] == "perception" else ""
+                said = self.NATIVE.get(c["props"]["statement"], {}).get(lang, c["props"]["statement"])
+                if near_miss:
+                    said = said.replace("Imports", "Exports")
+                parts.append((said, note, number(i)))
+            one_sentence = "one sentence" in " ".join(self.memories).lower() and "ignore_one_sentence" not in self.bugs
+            if one_sentence:
+                text = "; ".join(f"{s.rstrip('.')}{n} [{k}]" for s, n, k in parts) + (disagree if related else "") + "."
+            else:
+                text = frame + " ".join(f"{s}{n} [{k}]" for s, n, k in parts) + (disagree if related else "")
+            if "no_attribution" in self.bugs:
+                text = "Payment terms: " + ", ".join(re.findall(r"net \d+", " ".join(statements))) + (disagree if related else "") + "."
+            if "dollars" in self.bugs:
+                text = re.sub(r"([\d,]+) euros", r"$\1", text)
             events.append(("answer", {
-                "text": " ".join(parts),
-                "confidence": 0.8, "open_conflicts": related,
+                "text": text, "confidence": 0.8, "open_conflicts": related,
                 "citations": [{"index": number(i), "claim": c["id"], "statement": c["props"]["statement"],
                                "kind": c["kind"]} for i, c in enumerate(top)],
             }))
         else:
             self.questions.append(standalone)
-            events.append(("unanswered", {"text": "I could not find that.", "question": self.nid("q")}))
+            events.append(("unanswered", {"text": "I could not find that.", "question": self.nid("q"),
+                                          "reason": {"kind": "no_candidates"}}))
         if preference:  # only reachable with the injected bug: a preference treated as a question
             self.questions.append(standalone)
         return events + self._turn(thread, message, standalone, None)
@@ -851,6 +1434,12 @@ class FakeHandler(BaseHTTPRequestHandler):
         with st.lock:
             if url.path == "/v1/ontology":
                 return self._send(200, {"ontology": st.ontology})
+            m = re.fullmatch(r"/v1/nodes/([^/]+)", url.path)
+            if m:
+                node = next((n for n in st.nodes if n["id"] == m.group(1)), None)
+                if node is None:
+                    return self._send(404, {"error": "not found", "code": "not_found"})
+                return self._send(200, {"node": node, "edges": {"out": [], "in": []}})
             if url.path == "/v1/search":
                 words = [w.lower() for w in re.findall(r"\w+", q.get("q", [""])[0])]
                 hits = [n for n in st.nodes
@@ -899,6 +1488,10 @@ class FakeHandler(BaseHTTPRequestHandler):
                 return self._sse(st.ask(body["message"], m.group(1)))
             if path == "/v1/ask":
                 return self._sse(st.ask(body["question"], None))
+            m = re.fullmatch(r"/v1/conflicts/([^/]+)/resolve", path)
+            if m:
+                status, payload = st.resolve(m.group(1), body.get("winner"))
+                return self._send(status, payload)
             m = re.fullmatch(r"/v1/captures/([^/]+)/save", path)
             if m:
                 return self._send(200, {"id": m.group(1), "status": "saved"})
@@ -1004,6 +1597,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--second-token", default=os.environ.get("KO_SECOND_TOKEN"), help="bearer token of a second person, for scenarios that need two")
     ap.add_argument("--scenarios", help="a scenario file or directory (default evals/scenarios)")
     ap.add_argument("--only", help="run only scenarios whose name contains this text")
+    ap.add_argument("--scenario-tags", help="run only scenarios with one of these comma-separated tags (core, hard); default all")
     ap.add_argument("--timeout", type=float, default=300.0, help="seconds per HTTP request")
     ap.add_argument("--json", help="write the rows as JSON to this file")
     ap.add_argument("--markdown", help="append a results section to this file (for evals/RESULTS.md)")
@@ -1019,6 +1613,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no token: pass --token or set KO_DEV_TOKEN", file=sys.stderr)
         return 2
     scenarios = load_scenarios(scenario_paths(args.scenarios))
+    scenarios = select_by_tags(scenarios, args.scenario_tags)
     if args.only:
         scenarios = [s for s in scenarios if args.only in s["name"]]
     if not scenarios:

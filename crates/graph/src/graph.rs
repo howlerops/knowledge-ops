@@ -10,6 +10,7 @@ use ko_kernel::{
     ScopeKind, TeamId, TenantCtx,
 };
 use ko_policy::{Action, Authorizer, Principal, Resource};
+use ko_vault::Vault;
 use ko_store::{
     BranchInfo, ChangeSet, Commit, MergeOutcome, MergeResolution, Ref, Store, records_of,
 };
@@ -28,6 +29,8 @@ pub const LABEL_CONFIDENTIAL: &str = "confidential";
 pub struct Graph {
     pub(crate) store: Arc<dyn Store>,
     pub(crate) authorizer: Arc<Authorizer>,
+    /// When set, Source content is stored sealed under a per-source key.
+    pub(crate) vault: Option<Vault>,
 }
 
 /// Result of [`Graph::bootstrap`].
@@ -98,7 +101,18 @@ fn person_changes(
 
 impl Graph {
     pub fn new(store: Arc<dyn Store>, authorizer: Arc<Authorizer>) -> Self {
-        Self { store, authorizer }
+        Self {
+            store,
+            authorizer,
+            vault: None,
+        }
+    }
+
+    /// Stores Source content sealed under a per-source key from `vault` (see
+    /// [`Graph::erase_source`]). Without a vault, sources are stored as given.
+    pub fn with_vault(mut self, vault: Vault) -> Self {
+        self.vault = Some(vault);
+        self
     }
 
     /// Creates the tenant's graph with: the Tenant scope, roles member/lead/admin (admin and

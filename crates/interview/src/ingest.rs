@@ -248,7 +248,7 @@ impl Extractor {
         let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
         let at = Ref::Commit(head);
 
-        let loaded = load_sources(store, ctx, &at, sources).await?;
+        let loaded = load_sources(&self.graph, store, ctx, &at, sources).await?;
         if loaded.is_empty() {
             return Ok(Extracted::default());
         }
@@ -737,6 +737,7 @@ impl Extractor {
 /// Reads the sources at `at`: unknown ids are errors, shredded ones are dropped, order and
 /// duplicates are normalised (first occurrence wins).
 async fn load_sources(
+    graph: &Graph,
     store: &dyn Store,
     ctx: &TenantCtx,
     at: &Ref,
@@ -748,12 +749,11 @@ async fn load_sources(
         if !seen.insert(*id) {
             continue;
         }
-        let node = store
-            .get_node(ctx, at, (*id).into())
+        // Opened through the graph: sealed content comes back as text, erased as `Shredded`.
+        let record = graph
+            .open_source(ctx, at, *id)
             .await?
-            .filter(|n| n.ty.as_str() == Source::TYPE)
             .ok_or(IngestError::UnknownSource(*id))?;
-        let record = Record::<Source>::from_node(&node)?;
         if matches!(record.value.content, SourceContent::Shredded { .. }) {
             continue;
         }
@@ -780,7 +780,8 @@ fn build_request(ontology: &Ontology, sources: &[LoadedSource]) -> ChatRequest {
     for (i, s) in sources.iter().enumerate() {
         let (text, language) = match &s.record.value.content {
             SourceContent::Inline { text, language } => (text.as_str(), language.as_str()),
-            SourceContent::Shredded { .. } => ("", ""),
+            // Opened before this point; never sent to a model.
+            SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => ("", ""),
         };
         let author = s.author_name.as_deref().unwrap_or("unknown");
         prompt.push_str(&format!(

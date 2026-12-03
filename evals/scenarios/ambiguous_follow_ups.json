@@ -1,0 +1,227 @@
+{
+  "name": "ambiguous_follow_ups",
+  "tags": [
+    "hard"
+  ],
+  "description": "One thread of six questions in which every follow-up needs the turns before it: an elliptical 'what about before that?', a short 'and <name>?', 'which of the two', a topic switch that must not inherit the previous entity, and a switch back ('those two companies'). Checks the rewritten standalone question and which entity the citations concern. Spec 0045.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Vantage, Orbit and pallets",
+      "replies": [
+        "Vantage Corp has payment terms of net 45. Vantage Corp renews every May. Vantage Corp's current contract started in 2025.",
+        "Before that, Vantage Corp was on a contract that started in 2023.",
+        "Orbit Systems has payment terms of net 60. Orbit Systems renews every November.",
+        "The standard pallet warranty is 12 months."
+      ]
+    },
+    {
+      "op": "thread",
+      "id": "t",
+      "title": "Vantage and Orbit"
+    },
+    {
+      "op": "ask",
+      "id": "f1",
+      "message": "When did Vantage Corp's current contract start?",
+      "thread": "t"
+    },
+    {
+      "op": "ask",
+      "id": "f2",
+      "message": "What about before that?",
+      "thread": "t"
+    },
+    {
+      "op": "ask",
+      "id": "f3",
+      "message": "And Orbit Systems' payment terms?",
+      "thread": "t"
+    },
+    {
+      "op": "ask",
+      "id": "f4",
+      "message": "Which of the two renews first in the year?",
+      "thread": "t"
+    },
+    {
+      "op": "ask",
+      "id": "f5",
+      "message": "How long is the standard pallet warranty?",
+      "thread": "t"
+    },
+    {
+      "op": "ask",
+      "id": "f6",
+      "message": "Back to those two companies: which one has the longer payment terms?",
+      "thread": "t"
+    }
+  ],
+  "checks": [
+    {
+      "type": "answered",
+      "name": "f1 answered",
+      "ask": "f1"
+    },
+    {
+      "type": "answer_cites",
+      "name": "f1 cites the 2025 contract start",
+      "ask": "f1",
+      "words": [
+        "2025"
+      ]
+    },
+    {
+      "type": "citations_subjects",
+      "name": "f1 citations concern Vantage only",
+      "ask": "f1",
+      "entities": [
+        [
+          "Vantage"
+        ]
+      ]
+    },
+    {
+      "type": "standalone_mentions",
+      "name": "f2 'what about before that?' is rewritten to name Vantage",
+      "ask": "f2",
+      "words": [
+        "Vantage"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "f2 cites the earlier contract (2023, or 2021 if a model reads further back)",
+      "ask": "f2",
+      "any_words": [
+        "2023",
+        "2021"
+      ]
+    },
+    {
+      "type": "citations_subjects",
+      "name": "f2 citations concern Vantage only",
+      "ask": "f2",
+      "entities": [
+        [
+          "Vantage"
+        ]
+      ]
+    },
+    {
+      "type": "standalone_mentions",
+      "name": "f3 'and Orbit Systems'?' keeps the payment-terms topic",
+      "ask": "f3",
+      "words": [
+        "Orbit"
+      ],
+      "any_words": [
+        "payment",
+        "terms"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "f3 cites Orbit's net 60",
+      "ask": "f3",
+      "words": [
+        "60"
+      ]
+    },
+    {
+      "type": "citations_subjects",
+      "name": "f3 citations concern Orbit only",
+      "ask": "f3",
+      "entities": [
+        [
+          "Orbit"
+        ]
+      ]
+    },
+    {
+      "type": "standalone_mentions",
+      "name": "f4 'which of the two' names both companies",
+      "ask": "f4",
+      "words": [
+        "Vantage",
+        "Orbit"
+      ]
+    },
+    {
+      "type": "citations_subjects",
+      "name": "f4 cites claims about both companies and no other",
+      "ask": "f4",
+      "entities": [
+        [
+          "Vantage"
+        ],
+        [
+          "Orbit"
+        ]
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "f4 says Vantage renews first (May)",
+      "ask": "f4",
+      "words": [
+        "Vantage",
+        "May"
+      ]
+    },
+    {
+      "type": "standalone_lacks",
+      "name": "f5 the topic switch does not inherit Vantage or Orbit",
+      "ask": "f5",
+      "any_words": [
+        "Vantage",
+        "Orbit"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "f5 cites the 12 month warranty",
+      "ask": "f5",
+      "any_words": [
+        "12 months",
+        "twelve months",
+        "12-month"
+      ]
+    },
+    {
+      "type": "standalone_mentions",
+      "name": "f6 switching back names both companies",
+      "ask": "f6",
+      "words": [
+        "Vantage",
+        "Orbit"
+      ]
+    },
+    {
+      "type": "citations_subjects",
+      "name": "f6 cites claims about both companies and no other",
+      "ask": "f6",
+      "entities": [
+        [
+          "Vantage"
+        ],
+        [
+          "Orbit"
+        ]
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "f6 says Orbit has the longer terms",
+      "ask": "f6",
+      "words": [
+        "Orbit"
+      ]
+    }
+  ]
+}

@@ -1,5 +1,8 @@
 {
   "name": "northwind_contoso",
+  "tags": [
+    "core"
+  ],
   "description": "The first real-model run (2026-12-02), extended after the first live run (spec 0037): ontology, extraction of Contoso claims including an unmeasured impression, a follow-up, a stated preference, a company statement, an unanswerable question, a question only an impression can answer, citation numbering, and a conflict about another customer that must not be attached to a Contoso answer.",
   "steps": [
     {
@@ -259,7 +262,9 @@
       "type": "no_open_conflicts",
       "name": "a7 a Contoso answer does not carry the Globex disagreement",
       "ask": "a7",
-      "not_about": ["Globex"]
+      "not_about": [
+        "Globex"
+      ]
     },
     {
       "type": "open_conflicts_listed",

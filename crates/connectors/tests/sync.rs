@@ -187,7 +187,7 @@ async fn sync_updates_changed_items_and_shreds_old_chunks() {
         .iter()
         .filter_map(|s| match &s.value.content {
             SourceContent::Inline { text, .. } => Some(text.clone()),
-            SourceContent::Shredded { .. } => None,
+            SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => None,
         })
         .collect();
     // sources are returned in id order, so compare the words as a set

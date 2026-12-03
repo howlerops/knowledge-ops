@@ -1,5 +1,8 @@
 {
   "name": "multilingual_reply",
+  "tags": [
+    "core"
+  ],
   "description": "An interview reply in Spanish yields English claims; a Spanish and an English question both find them.",
   "steps": [
     {

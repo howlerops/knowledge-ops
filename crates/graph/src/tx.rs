@@ -6,13 +6,14 @@ use chrono::{DateTime, Utc};
 use ko_kernel::{
     ABOUT, ASSERTED_BY, Actor, BranchName, Cause, Claim, ClaimId, ClaimObject, CommitId,
     CommitMeta, DERIVED_FROM, Edge, EdgeId, IN_SCOPE, KernelType, Label, LabelSet, Node, NodeId,
-    PersonId, Record, Scope, ScopeId, ScopeKind, Source, SourceId, TenantCtx,
+    PersonId, Record, Scope, ScopeId, ScopeKind, Source, SourceContent, SourceId, TenantCtx,
 };
 use ko_policy::{Action, Principal, propagate_labels};
 use ko_store::{ChangeSet, Commit, Ref, StoreError};
 
 use crate::error::GraphError;
 use crate::graph::{Graph, LABEL_CONFIDENTIAL, load_scopes};
+use crate::sources::source_key_id;
 
 const ONTOLOGY_TYPES: &[&str] = &["OntologyType", "OntologyRelation"];
 
@@ -41,6 +42,11 @@ pub struct Tx {
     deferred: Vec<Deferred>,
     /// Set by `tx_on_behalf`: the actor recorded in the commit (authorization ran as system).
     on_behalf: Option<Actor>,
+    /// Authorized Source nodes with inline content, sealed at commit when the graph has a
+    /// vault. The plaintext never reaches the `ChangeSet`.
+    pending_seal: BTreeMap<NodeId, Node>,
+    /// Sources written as `Shredded`: their keys are destroyed at commit.
+    pending_shred: Vec<SourceId>,
 }
 
 impl Tx {
@@ -87,6 +93,8 @@ impl Tx {
             deleted: Vec::new(),
             deferred: Vec::new(),
             on_behalf,
+            pending_seal: BTreeMap::new(),
+            pending_shred: Vec::new(),
         })
     }
 
@@ -107,6 +115,17 @@ impl Tx {
             self.ontology_put = true;
         }
         self.put_ids.insert(node.id);
+        self.pending_seal.remove(&node.id);
+        if self.graph.vault.is_some() && node.ty.as_str() == Source::TYPE {
+            match Record::<Source>::from_node(&node)?.value.content {
+                SourceContent::Inline { .. } => {
+                    self.pending_seal.insert(node.id, node);
+                    return Ok(self);
+                }
+                SourceContent::Shredded { .. } => self.pending_shred.push(node.id.into()),
+                SourceContent::Sealed { .. } => {}
+            }
+        }
         self.changes.put_node(node);
         Ok(self)
     }
@@ -123,6 +142,7 @@ impl Tx {
 
     /// Deletion is authorized (`Write` on the stored node) at commit time.
     pub fn delete_node(&mut self, id: NodeId) -> &mut Self {
+        self.pending_seal.remove(&id);
         self.deleted.push(id);
         self.changes.delete_node(id);
         self
@@ -222,7 +242,7 @@ impl Tx {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.changes.is_empty() && self.pending_seal.is_empty()
     }
 
     /// Commits with optimistic concurrency against the head read at `tx()` time.
@@ -244,7 +264,7 @@ impl Tx {
         derived_from: Vec<SourceId>,
         at: DateTime<Utc>,
     ) -> Result<Commit, GraphError> {
-        if self.changes.is_empty() {
+        if self.is_empty() {
             return Err(StoreError::EmptyCommit.into());
         }
         let head_ref = Ref::Commit(self.head.clone());
@@ -294,6 +314,7 @@ impl Tx {
                 return Err(GraphError::UnknownPerson(p));
             }
         }
+        self.seal_pending(at).await?;
         let meta = CommitMeta {
             actor,
             cause,
@@ -312,5 +333,33 @@ impl Tx {
                 meta,
             )
             .await?)
+    }
+
+    /// Seals inline sources under their own keys and destroys the keys of shredded ones. Runs
+    /// after every check has passed and just before the store commit, so a rejected commit
+    /// leaves no keys behind.
+    async fn seal_pending(&mut self, at: DateTime<Utc>) -> Result<(), GraphError> {
+        let Some(vault) = self.graph.vault.clone() else {
+            return Ok(());
+        };
+        let tenant = self.ctx.tenant();
+        for id in std::mem::take(&mut self.pending_shred) {
+            vault.shred_at(tenant, &source_key_id(id), at).await?;
+        }
+        for (_, node) in std::mem::take(&mut self.pending_seal) {
+            let mut record = Record::<Source>::from_node(&node)?;
+            let SourceContent::Inline { text, language } = &record.value.content else {
+                continue;
+            };
+            let sealed = vault
+                .seal(tenant, &source_key_id(record.value.id), text.as_bytes())
+                .await?;
+            record.value.content = SourceContent::Sealed {
+                sealed: (&sealed).into(),
+                language: language.clone(),
+            };
+            self.changes.put_node(record.to_node()?);
+        }
+        Ok(())
     }
 }

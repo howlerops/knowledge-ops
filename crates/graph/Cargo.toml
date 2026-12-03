@@ -13,6 +13,7 @@ workspace = true
 ko-kernel = { workspace = true }
 ko-store = { workspace = true }
 ko-policy = { workspace = true }
+ko-vault = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 serde_json = { workspace = true }

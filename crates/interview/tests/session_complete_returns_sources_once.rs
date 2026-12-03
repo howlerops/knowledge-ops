@@ -48,7 +48,7 @@ async fn session_complete_returns_sources_once() {
         .filter(|x| done.sources.contains(&x.value.id))
         .map(|x| match x.value.content {
             SourceContent::Inline { text, .. } => text,
-            SourceContent::Shredded { .. } => String::new(),
+            SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => String::new(),
         })
         .collect();
     assert_eq!(done.sources.len(), 2);
