@@ -1,0 +1,6 @@
+id = "0067"
+commit = "a967022"
+landed_at = "2026-12-03T19:30:20Z"
+agent = "worker67"
+tests_passed = 11
+notes = "Rebuild into a fresh graph and switch by a pointer file (graph directories cannot be renamed: the engine stores absolute paths). Byte scan of the tenant directory finds no erased text after a purge. Lead ran the backend's full suite: all pass, KNOWN_GAPS empty. A purge rewrites the whole tenant graph and briefly needs a second copy on disk. Object-store roots return Unsupported. Kept commits that carried the old text show the purged form."

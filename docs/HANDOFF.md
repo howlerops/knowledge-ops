@@ -82,8 +82,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   one tenant's burst slows another tenant using the same model. A per-tenant limiter needs
   a change in `ko-worker`. `Retry-After` given as a date (not seconds) is ignored.
 - **Erasure in raw storage (ADR 0014).** Erased text is unreadable at once and is purged
-  from stored history by a job after the erasure (in-memory store: done, spec 0066;
-  Omnigraph: spec 0067). Not purged: backups (operators must keep retention within
+  from stored history by a job after the erasure (in-memory store: spec 0066;
+  Omnigraph on local disk: spec 0067, by rebuilding the tenant's graph, so a purge costs a
+  full rewrite and a second copy on disk for a moment; Omnigraph on object storage cannot
+  purge). Not purged: backups (operators must keep retention within
   `KO_ERASURE_PURGE_DAYS`; nothing enforces it), text erased through file erasure, the
   person's own chat messages, typed resolution notes, memories and Slack records, and a
   merge made between an erasure and its purge. A rewritten commit keeps its id but the id

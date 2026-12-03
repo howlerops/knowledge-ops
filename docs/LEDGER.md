@@ -92,7 +92,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0064 | Model limits follow the credential; dated Retry-After | 29 | fix | claude-code-standard | landed | 8387910 |
 | 0065 | Gaps at the surface: withdrawn conflicts, file download, uploader's file, voice, Slack follow-ups | 29 | fix | claude-code-standard | landed | 8387910 |
 | 0066 | Purge erased text from stored history (ADR 0014) | 30 | code | claude-code-standard | landed | 8387910 |
-| 0067 | Purge erased history on the Omnigraph backend | 30 | code | claude-code-standard | ready |  |
+| 0067 | Purge erased history on the Omnigraph backend | 30 | code | claude-code-standard | landed | a967022 |
+| 0068 | Erasure purge followed through: file erasure, retry, state in API and UI, image health check | 31 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
@@ -272,3 +273,9 @@ Append-only. Newest last.
   after the erasure, within `KO_ERASURE_PURGE_DAYS` (default 30) including backup expiry.
   0066 implements it for the in-memory store; 0067 (Omnigraph) is in progress. Known
   limits are listed in the 0066 land note and `docs/HANDOFF.md`.
+
+- 2026-12-03 — 0067 landed: the Omnigraph backend purges erased history by rebuilding the
+  tenant's graph without the text and switching a pointer file (`graph.current`); the old
+  directory is then deleted. A byte scan of every file of the tenant finds none of the
+  erased text; stopping at each step recovers. The engine has no in-place rewrite and its
+  own cleanup would destroy our commit mapping. Object-storage roots cannot purge.
