@@ -518,10 +518,14 @@ export async function eraseItem(): Promise<void> {
         ...m,
         [d.id]: {
           name: d.name,
-          text:
+          text: [
             r.retracted_claims.length === 0
               ? "Erased for good. No statement rested on it alone."
               : `Erased for good. ${r.retracted_claims.length} ${r.retracted_claims.length === 1 ? "statement was" : "statements were"} withdrawn because they rested on it.`,
+            followUp(r.purge, r.purge_days),
+          ]
+            .filter((s) => s !== "")
+            .join(" "),
         },
       }));
       detail.set(null);

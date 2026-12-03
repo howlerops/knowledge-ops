@@ -12,6 +12,7 @@ import { api, describeError, setSessionEndedHandler, setToken } from "../api";
 import type { AuthConfig, Me } from "../api";
 import { resetAdminState } from "./admin";
 import { resetErase } from "./erase";
+import { resetErasures } from "./erasures";
 import { resetInterviewList } from "./interviews";
 import { resetVault } from "./vault";
 import { refreshMemory, resetMemory } from "./memory";
@@ -146,6 +147,7 @@ function clear(): void {
   resetAdminState();
   resetInterviewList();
   resetErase();
+  resetErasures();
   resetVault();
 }
 

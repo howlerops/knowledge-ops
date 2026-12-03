@@ -45,6 +45,7 @@ import type {
   Proposal,
   Question,
   Rating,
+  ErasureList,
   RoleClearances,
   ThreadDetail,
   ThreadRole,
@@ -417,6 +418,8 @@ export const api = {
       next: res.headers.get("x-next-cursor"),
     };
   },
+  /** Every erasure with the state of its purge, newest first (admins; spec 0068). */
+  erasures: () => json<ErasureList>("GET", "/v1/admin/erasures"),
   /** Queues a rebuild of the search index; the server answers 202 at once. */
   reindex: () => json<{ job: number; index: boolean }>("POST", "/v1/admin/reindex", {}),
 

@@ -3,6 +3,8 @@
 
 import { batch, signal } from "nsh";
 import { api, ApiError, describeError } from "../api";
+import type { Erased } from "../api";
+import { followUp } from "./erasures";
 import { refreshConflicts } from "./shell";
 
 /** The source whose confirmation is open, or null. */
@@ -28,13 +30,18 @@ function sentence(retracted: number, already: boolean): string {
   return `Erased. ${retracted} ${retracted === 1 ? "statement was" : "statements were"} withdrawn because they rested on it.`;
 }
 
+/** The confirmation: what was withdrawn, where the removal from stored history stands, and the backup duty. */
+function confirmation(r: Erased): string {
+  return [sentence(r.retracted_claims.length, r.already_erased), followUp(r.purge, r.purge_days)].filter((s) => s !== "").join(" ");
+}
+
 export async function eraseSource(source: string): Promise<void> {
   if (erasing() !== null) return;
   erasing.set(source);
   try {
     const r = await api.eraseSource(source);
     batch(() => {
-      eraseOutcome.update((o) => ({ ...o, [source]: { ok: true, text: sentence(r.retracted_claims.length, r.already_erased) } }));
+      eraseOutcome.update((o) => ({ ...o, [source]: { ok: true, text: confirmation(r) } }));
       eraseAsk.set(null);
     });
     void refreshConflicts();

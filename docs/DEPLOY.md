@@ -23,9 +23,10 @@ was started and answered `/healthz`. Neither happened for any artefact in this r
 
 | Artefact | Status | What ran |
 |---|---|---|
-| `Dockerfile.server` | Built and run once (2026-12-03) | Built with Docker 29.9 from the repository root with unpinned base images (the digest pins are still placeholders). The image is 143 MB. Run with a read-only root filesystem, `/tmp` as tmpfs and user 10001, it answered `/healthz` and passed the 33 core eval checks against glm-5.4. Not checked: the image with the web UI copied in, and the `HEALTHCHECK` when `KO_BIND` is not port 8080 (it always probes 8080). |
+| `Dockerfile.server` | Built and run once (2026-12-03) | Built with Docker 29.9 from the repository root with unpinned base images (the digest pins are still placeholders). The image is 143 MB. Run with a read-only root filesystem, `/tmp` as tmpfs and user 10001, it answered `/healthz` and passed the 33 core eval checks against glm-5.4. Not checked: the image with the web UI copied in. The `HEALTHCHECK` of this recorded run probed 8080 whatever `KO_BIND` said; it now runs `ko-healthcheck` (next row), which has **not** been built into an image. |
 | `Dockerfile.server-omnigraph` | Structural check only | As above. **Not built.** The cargo-chef dependency layer over `backends/omnigraph`, whose path dependencies live in `crates/`, is untested. |
 | `deploy/docker/entrypoint.sh` | Syntax checked | `sh -n`. |
+| `deploy/docker/healthcheck.sh` | Tested with `sh`, not in an image | `sh deploy/docker/test_healthcheck.sh` starts a throwaway server on a free port and checks that the script probes the port of `KO_BIND` (a wildcard address through loopback, a specific address as it is, IPv6 when the machine has `::1`), ignores proxy variables, and fails for a server that answers 500, a port nobody listens on and a `KO_BIND` that is not `host:port`. Both Dockerfiles install it as `/usr/local/bin/ko-healthcheck`; **no image was built with it**. |
 | `deploy/compose.yaml` | Validated | `docker compose config` (no daemon needed). Renders with `deploy/.env.example`; refuses to render without the required variables. Not started. |
 | `deploy/dex/config.yaml` | Parsed; hash checked | YAML parse. The bcrypt hash of the test user verifies against `password`. Dex was not run. |
 | Helm chart | Linted, rendered and validated | Helm 3.17.3 `lint`, `template` with defaults and with all optional features enabled. kubeconform 0.6.7 in strict mode against Kubernetes 1.30.0 schemas: 7 resources valid in each render. Not installed in a cluster. |
@@ -89,7 +90,7 @@ contents are copied to `/opt/ko/ui`. At start-up the entrypoint sets `KO_UI_DIR=
 directory (`deploy/docker/no-ui`).
 
 **Image properties.** Both images run as uid and gid `10001` (no root, no shell login), keep no
-secret in a layer, expose port 8080, and check `GET /healthz` every 10 seconds. They are built to
+secret in a layer, expose port 8080, and check `GET /healthz` every 10 seconds on the port `KO_BIND` names (`ko-healthcheck`: a wildcard address is probed through loopback, no proxy is used). Set `KO_BIND` to another port and the check follows it; `EXPOSE`, the Service and the port mapping are yours to change too. They are built to
 run with a read-only root filesystem. `/tmp` must then be a tmpfs. The omnigraph server is meant to write only under `/data`; that was
 not tested with a read-only root filesystem. The omnigraph image declares `/data` as a volume.
 
@@ -222,6 +223,7 @@ and the server says nothing is configured (HTTP 501) rather than guessing.
 | `KO_PUBLIC_URL` | unset | `oidc.publicUrl` | The site's public URL, for the redirect URI `/auth/callback` and the same-origin check. Must match `ingress.host`. |
 | `KO_INSECURE_COOKIES` | unset | not set | `1` makes session cookies non-`Secure`, for plain-HTTP local development only. Never set it in production. |
 | `KO_MODEL_MAX_CONCURRENCY` | `8` | `server.modelMaxConcurrency` | The most model calls in flight at once per provider and model (1 to 32). The limit halves when the provider answers "rate limit reached" and recovers on success; lower it for a provider with a small request allowance. |
+| `KO_ERASURE_PURGE_DAYS` | `30` | none: the chart has no key for it yet (the compose file passes no value either, so the default applies) | Days within which the text of an erased item must be purged from stored history, **and within which every backup taken before the erasure must have expired** (1 to 365; anything else stops the server at start, naming the variable). An erasure whose purge has not run after this many days is reported "overdue". See "Erasure" below. |
 | `KO_MODEL_THINKING` | unset | none | `on` or `off`, only with `KO_PROVIDER=openai` on a server other than OpenAI's (Z.ai): sent as the provider's `thinking` switch. Set `off` for glm-5.4, which can otherwise spend its whole output limit on reasoning. |
 | `KO_EMBEDDINGS_BASE_URL`, `KO_EMBEDDINGS_MODEL`, `KO_EMBEDDINGS_DIMENSIONS` | unset | `embeddings.*` | The embedding endpoint (OpenAI-compatible) and the vector size. All three together turn the semantic search index on; `KO_EMBEDDINGS_DIMENSIONS` is required with them (1 to 16384). |
 | `KO_EMBEDDINGS_API_KEY` or `KO_EMBEDDINGS_KEY_NAME` | unset | Secret key `embeddings.apiKeyKey` | The key: either its value, or (`KEY_NAME`) the name of the environment variable that holds it. A Secret value. |
@@ -250,6 +252,34 @@ sources, so a throwaway one would make them unreadable after a restart:
 `PUT /v1/settings/slack/team` (`{"team":"T0123ABC"}`) and each Slack user to a person with
 `PUT /v1/settings/slack/users/{slack_user}` (`{"person":"<person id>"}`). Slack reads nothing for a
 team or user that is not mapped. Matching users by email is not done.
+
+**Erasure.** Erasing a source, a person's sources or a file (and an item deleted at a connector)
+makes its text unreadable at once: the key is shredded and every read shows `[erased]`. The store
+is append-only, so the commits written before that still hold the old text; a purge job, queued
+when the erasure has settled, rewrites those stored versions in place to the erased form. What you
+promise, and what to configure:
+
+- **The period is one number, `KO_ERASURE_PURGE_DAYS` (default 30).** The purge must have run, and
+  **every backup taken before the erasure must have expired, within that many days.** Set the
+  retention of volume snapshots, database dumps and file copies of `/data` and Postgres **at or
+  below it.** A backup older than the period still holds the erased text, and nothing here reaches
+  into a backup: if you keep backups longer, you keep the text longer, and an erased person's
+  request is not met.
+- **See the state:** the erase calls (`DELETE /v1/sources/{id}`, `POST /v1/people/{id}/erase`,
+  `DELETE /v1/files/{id}`) answer with `purge: {state, erased_at, purged_at, due_at, reason}`, and
+  admins list every erasure with `GET /v1/admin/erasures` or in the web UI under Admin, Erasures.
+  `state` is `pending`, `done` or `overdue` (pending past the period). Ids and times only, never
+  text.
+- **A purge that did not run is queued again** by the periodic tick (an erasure pending for more
+  than an hour with no purge job waiting). A store that cannot purge at all is not retried: the
+  erasure stays `pending`, then `overdue`, with a `reason`, and the server logs a warning with the
+  tenant id once per tick. That is a gap to fix (use a backend that supports the purge), never a
+  silent success.
+- **What is not removed from history:** backups (above); text a person typed themselves that
+  merely quoted the erased text (their own chat messages, a conflict's resolution note,
+  interviewer replies, Slack channel context, a chat answer that quoted an attached file); the
+  titles of a connector's documents; and anything on a store that cannot purge. `crates/graph/AGENTS.md`
+  lists the types and why.
 
 Notes for operators:
 
@@ -283,10 +313,10 @@ hidden behind a passing test.
   sessions and the job queue use Postgres. That code compiles and its logic is tested against
   fakes, but it was never run against a real database (`KO_TEST_DATABASE_URL` was not available).
   Without `KO_DATABASE_URL` the queue and meter are in memory and queued work is lost on restart.
-- **Erasure leaves derived text.** Erasing a source destroys its text and key and retracts the
-  claims that rested only on it, but a retracted claim keeps its own statement text in the graph
-  (the graph crate's design). The API no longer offers retracted claims in search, but
-  `GET /v1/nodes/{id}` still returns one to someone who knows its id.
+- **Erasure removes derived text from stored history only after the purge, and not from backups.**
+  Erasing makes text unreadable at once; the purge (section 6, "Erasure") rewrites old stored
+  versions within `KO_ERASURE_PURGE_DAYS`, on a store that supports it. Backups must expire within
+  the same period; that is the operator's duty and nothing checks it.
 - **Merge, diff and search on the Omnigraph backend load whole snapshots** (ADR 0006), so cost grows
   with graph size.
 - **The semantic index is in memory.** It is refilled after each start (and on demand), so

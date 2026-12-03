@@ -239,11 +239,42 @@ export interface VoiceTurn extends Omit<InterviewState, "transcript"> {
   audio_mime: string | null;
 }
 
+/** Where the removal of erased text from stored history stands (spec 0068). Times only, never text. */
+export interface Purge {
+  state: "pending" | "done" | "overdue";
+  erased_at: string;
+  /** When the purge ran; null until it has. */
+  purged_at: string | null;
+  /** The time by which it must have run. */
+  due_at: string;
+  /** Present only while the storage cannot remove erased text from its history at all. */
+  reason?: string;
+}
+
 /** `DELETE /v1/sources/{id}`. */
 export interface Erased {
   source: string;
   already_erased: boolean;
   retracted_claims: string[];
+  /** Added by spec 0068; absent from an older server, and null when no erasure commit exists. */
+  purge?: Purge | null;
+  /** Days within which stored history is purged and older backups must have expired. */
+  purge_days?: number;
+}
+
+/** One row of `GET /v1/admin/erasures`. */
+export interface ErasureRow {
+  commit: string;
+  kind: "source" | "person" | "file" | "connector";
+  sources: string[];
+  /** The person or the file the erasure was for, when it was for one. */
+  subject: string | null;
+  purge: Purge;
+}
+
+export interface ErasureList {
+  purge_days: number;
+  erasures: ErasureRow[];
 }
 
 export interface RoleClearances {
@@ -588,4 +619,6 @@ export interface FileErased {
   erased: boolean;
   sources_erased: number;
   retracted_claims: string[];
+  purge?: Purge | null;
+  purge_days?: number;
 }
