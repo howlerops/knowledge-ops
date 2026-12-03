@@ -11,3 +11,16 @@ workspace = true
 
 [dependencies]
 ko-kernel = { workspace = true }
+ko-control = { workspace = true }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "chrono", "uuid", "json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+ko-models = { workspace = true }

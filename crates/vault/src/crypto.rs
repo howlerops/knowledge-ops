@@ -54,11 +54,7 @@ pub fn fill(buf: &mut [u8]) -> Result<(), VaultError> {
 }
 
 /// Encrypts under a fresh random nonce. Returns `(nonce, ciphertext || tag)`.
-pub fn encrypt(
-    key: &[u8],
-    aad: &[u8],
-    plaintext: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), VaultError> {
+pub fn encrypt(key: &[u8], aad: &[u8], plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>), VaultError> {
     let cipher = cipher(key).map_err(|_| VaultError::Encrypt)?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
     fill(&mut nonce_bytes)?;

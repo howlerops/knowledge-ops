@@ -178,6 +178,8 @@ class Context:
         self.asks: dict[str, Ask] = {}
         self.threads: dict[str, str] = {}
         self.step_errors: list[str] = []
+        self.resolved: list[str] = []  # statements of conflict winners chosen by resolve_conflict steps
+        self.node_cache: dict[str, dict | None] = {}
 
     def sub(self, text: str) -> str:
         return text.replace("{run}", self.run_id)
@@ -245,6 +247,35 @@ def step_ask(ctx: Context, step: dict):
         raise ApiError(0, ask.error)
 
 
+def step_resolve_conflict(ctx: Context, step: dict):
+    """Resolve an open conflict as a person (the primary person is the tenant admin).
+
+    `words` / `any_words` pick the conflict: the one with a claim matching them, preferring the
+    conflict with the most claims. `winner_words` / `winner_any_words` pick the winning claim
+    among that conflict's claims. The server accepts this only from the conflict's owner or an
+    admin (crates/api/tests/http.rs), which the primary dev token is."""
+    who = step.get("as", "primary")
+    pick = {"words": step.get("words", []), "any_words": step.get("any_words", [])}
+    win = {"words": step.get("winner_words", []), "any_words": step.get("winner_any_words", [])}
+    conflicts = ctx.client.get("/v1/conflicts", who).get("conflicts", [])
+    chosen = None
+    for conflict in conflicts:
+        claims = conflict.get("claims", [])
+        if not any(has_words(x.get("statement", ""), pick) for x in claims):
+            continue
+        if not any(has_words(x.get("statement", ""), win) for x in claims):
+            continue
+        if chosen is None or len(claims) > len(chosen.get("claims", [])):
+            chosen = conflict
+    if chosen is None:
+        seen = [[x.get("statement", "") for x in k.get("claims", [])] for k in conflicts]
+        raise RuntimeError(f"no open conflict with a claim matching {words_label(pick)} and a winner matching {words_label(win)}; open conflicts: {seen}")
+    winner = next(x for x in chosen["claims"] if has_words(x.get("statement", ""), win))
+    ctx.client.post(f"/v1/conflicts/{chosen['id']}/resolve",
+                    {"winner": winner["id"], "note": ctx.sub(step.get("note", "resolved by the eval"))}, who)
+    ctx.resolved.append(winner.get("statement", ""))
+
+
 def step_save_capture(ctx: Context, step: dict):
     capture = ctx.asks[step["ask"]].capture
     if not capture:
@@ -258,6 +289,7 @@ STEPS = {
     "thread": step_thread,
     "ask": step_ask,
     "save_capture": step_save_capture,
+    "resolve_conflict": step_resolve_conflict,
 }
 
 

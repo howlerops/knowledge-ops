@@ -47,7 +47,8 @@ impl std::fmt::Debug for MemoryBlobs {
 #[async_trait]
 impl Blobs for MemoryBlobs {
     async fn put(&self, tenant: TenantId, name: &str, bytes: &[u8]) -> Result<(), VaultError> {
-        self.lock().insert((tenant, name.to_owned()), bytes.to_vec());
+        self.lock()
+            .insert((tenant, name.to_owned()), bytes.to_vec());
         Ok(())
     }
 

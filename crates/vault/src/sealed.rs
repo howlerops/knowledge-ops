@@ -42,9 +42,7 @@ impl TryFrom<&SealedText> for Sealed {
 
     fn try_from(t: &SealedText) -> Result<Self, VaultError> {
         Ok(Sealed {
-            nonce: STANDARD
-                .decode(&t.nonce)
-                .map_err(|_| VaultError::Corrupt)?,
+            nonce: STANDARD.decode(&t.nonce).map_err(|_| VaultError::Corrupt)?,
             ciphertext: STANDARD
                 .decode(&t.ciphertext)
                 .map_err(|_| VaultError::Corrupt)?,

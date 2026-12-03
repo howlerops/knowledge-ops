@@ -38,8 +38,13 @@ impl LocalKms {
     /// Errors never include the value.
     pub fn from_env(var: &str) -> Result<Self, VaultError> {
         let raw = std::env::var(var).map_err(|_| VaultError::BadMasterKey)?;
+        Self::from_base64(&raw)
+    }
+
+    /// Parses a base64 (standard alphabet) 32-byte master key. Errors never include the value.
+    pub fn from_base64(encoded: &str) -> Result<Self, VaultError> {
         let bytes = STANDARD
-            .decode(raw.trim())
+            .decode(encoded.trim())
             .map_err(|_| VaultError::BadMasterKey)?;
         let key: [u8; 32] = bytes
             .as_slice()
