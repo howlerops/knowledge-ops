@@ -221,6 +221,7 @@ and the server says nothing is configured (HTTP 501) rather than guessing.
 | `KO_OIDC_ALLOWED_DOMAINS` | unset | `oidc.allowedDomains` | Comma-separated email domains allowed to sign in. |
 | `KO_PUBLIC_URL` | unset | `oidc.publicUrl` | The site's public URL, for the redirect URI `/auth/callback` and the same-origin check. Must match `ingress.host`. |
 | `KO_INSECURE_COOKIES` | unset | not set | `1` makes session cookies non-`Secure`, for plain-HTTP local development only. Never set it in production. |
+| `KO_MODEL_MAX_CONCURRENCY` | `8` | `server.modelMaxConcurrency` | The most model calls in flight at once per provider and model (1 to 32). The limit halves when the provider answers "rate limit reached" and recovers on success; lower it for a provider with a small request allowance. |
 | `KO_EMBEDDINGS_BASE_URL`, `KO_EMBEDDINGS_MODEL`, `KO_EMBEDDINGS_DIMENSIONS` | unset | `embeddings.*` | The embedding endpoint (OpenAI-compatible) and the vector size. All three together turn the semantic search index on; `KO_EMBEDDINGS_DIMENSIONS` is required with them (1 to 16384). |
 | `KO_EMBEDDINGS_API_KEY` or `KO_EMBEDDINGS_KEY_NAME` | unset | Secret key `embeddings.apiKeyKey` | The key: either its value, or (`KEY_NAME`) the name of the environment variable that holds it. A Secret value. |
 | `KO_EMBEDDINGS_SELF_HOSTED` | unset | `embeddings.selfHosted` | `1` marks the endpoint as self-hosted, which a regulated workspace requires. |

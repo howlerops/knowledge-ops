@@ -167,7 +167,7 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   `router_with_ui_and` and `serve_with`; `router()` uses the defaults (no limits, no Slack).
 - `src/config.rs`: `assemble(get, Backend, models, dev_token)` is the one place both server
   binaries read the environment (`KO_DATABASE_URL`, `KO_VAULT_DIR` + `KO_MASTER_KEY`,
-  `KO_EMBEDDINGS_*`, `KO_STT_*`/`KO_TTS_*`, `KO_QUOTA_*`, `KO_SLACK_*`,
+  `KO_MODEL_MAX_CONCURRENCY`, `KO_EMBEDDINGS_*`, `KO_STT_*`/`KO_TTS_*`, `KO_QUOTA_*`, `KO_SLACK_*`,
   `KO_ALLOW_PRIVATE_MODEL_HOSTS`). Every variable is in `docs/DEPLOY.md` section 6, the chart
   and the compose file: keep them together. `vault_from` is the vault rule: both variables, or
   neither with a dev token (memory graphs get an in-memory vault, persistent graphs get none and
