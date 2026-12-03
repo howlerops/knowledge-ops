@@ -1,0 +1,6 @@
+id = "0065"
+commit = "8387910"
+landed_at = "2026-12-03T19:06:14Z"
+agent = "worker65"
+tests_passed = 961
+notes = "Withdrawn conflicts shown (and an erased-text leak in closed conflict summaries fixed); one-time download link for token sessions (process-local store); labels the uploader does not hold are refused (policy unchanged); voice queued; Slack follow-up guard. Real UI needed one rerun for a sign-in timeout."

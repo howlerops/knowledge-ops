@@ -81,12 +81,20 @@ shape of the real one (`evals/results/superseded/README.md`).
 - **The model rate limiter is shared per provider and model name across the process**, so
   one tenant's burst slows another tenant using the same model. A per-tenant limiter needs
   a change in `ko-worker`. `Retry-After` given as a date (not seconds) is ignored.
-- **Erasure is complete through every read path, not in raw storage.** Erased claims read
-  `[erased]` in views and diffs at every commit; store history and backups keep the old
-  bytes until compaction. The full fix is sealing claim statements under per-source keys.
-  The settle marker records that settling was queued, not that it ran.
-- **A withdrawn conflict** is stored as `Dismissed` with a `closed_reason` property; the API
-  and UI do not yet say "a side was withdrawn". **Pause** is a flag, not a kernel status.
+- **Erasure in raw storage (ADR 0014).** Erased text is unreadable at once and is purged
+  from stored history by a job after the erasure (in-memory store: done, spec 0066;
+  Omnigraph: spec 0067). Not purged: backups (operators must keep retention within
+  `KO_ERASURE_PURGE_DAYS`; nothing enforces it), text erased through file erasure, the
+  person's own chat messages, typed resolution notes, memories and Slack records, and a
+  merge made between an erasure and its purge. A rewritten commit keeps its id but the id
+  no longer verifies as a hash. The purge state is not yet shown in the API or UI. On a
+  store that cannot purge, the job completes and is not queued again until the next
+  erasure.
+- **Pause** is a flag, not a kernel status.
+- **File download with a developer token** uses a one-time link held in one process; several
+  server processes need a shared store or sticky routing.
+- **A label the uploader is not cleared for is refused at upload** (the policy has no
+  exception for authorship).
 - **File download needs a cookie session**; it does not work with a developer token.
 - **A label the uploader is not cleared for hides the file from the uploader.**
 - **DNS rebinding** on a tenant-supplied model URL is narrowed, not closed.

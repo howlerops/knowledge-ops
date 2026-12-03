@@ -1,0 +1,6 @@
+id = "0066"
+commit = "8387910"
+landed_at = "2026-12-03T19:06:15Z"
+agent = "worker66"
+tests_passed = 961
+notes = "Purge of erased text from stored history for MemoryStore, graph, worker job, index. Not purged: backups, Omnigraph (0067), file erasure, the person's own words, a merge made between erasure and purge. Purge state not yet in the API."

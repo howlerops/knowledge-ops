@@ -7,6 +7,9 @@
 
 mod commit_id;
 mod graph;
+mod purge;
+
+pub use purge::PurgeStep;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -17,7 +20,7 @@ use ko_kernel::{
 };
 use ko_store::{
     BranchInfo, Change, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution, Ref,
-    SearchHit, Store, StoreError,
+    Purge, Purged, SearchHit, Store, StoreError,
 };
 use serde_json::{Value, json};
 
@@ -51,6 +54,9 @@ struct State {
     open: Vec<(TenantId, Arc<Graph>)>,
     /// One writer lock per tenant, shared by every handle of that tenant.
     locks: HashMap<TenantId, Arc<tokio::sync::Mutex<()>>>,
+    /// Graphs a purge is working on: kept out of the LRU and handed out as they are until the
+    /// purge has swapped the directory.
+    pinned: HashMap<TenantId, Arc<Graph>>,
 }
 
 /// `Store` on Omnigraph.
@@ -58,6 +64,34 @@ pub struct OmnigraphStore {
     root: String,
     max_open: usize,
     state: tokio::sync::Mutex<State>,
+    /// Test hook: make the next purge fail after this step, leaving the disk as a crash would.
+    failpoint: std::sync::Mutex<Option<PurgeStep>>,
+}
+
+/// A tenant graph held for reading: a purge cannot swap its directory while this lives.
+struct Reading {
+    g: Arc<Graph>,
+    _gate: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
+impl std::ops::Deref for Reading {
+    type Target = Graph;
+    fn deref(&self) -> &Graph {
+        &self.g
+    }
+}
+
+/// A tenant graph held for writing: the tenant's writer lock is ours.
+struct Writing {
+    g: Arc<Graph>,
+    _w: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl std::ops::Deref for Writing {
+    type Target = Graph;
+    fn deref(&self) -> &Graph {
+        &self.g
+    }
 }
 
 fn is_uri(root: &str) -> bool {
@@ -74,6 +108,7 @@ impl OmnigraphStore {
             root: config.root.trim_end_matches('/').to_owned(),
             max_open: config.max_open_graphs.max(1),
             state: tokio::sync::Mutex::new(State::default()),
+            failpoint: std::sync::Mutex::new(None),
         })
     }
 
@@ -111,15 +146,32 @@ impl OmnigraphStore {
         Arc::clone(st.locks.entry(tenant).or_default())
     }
 
+    /// Completes or abandons a purge that stopped halfway (see `purge::recover`). Skipped for
+    /// a tenant a purge in this process is working on, and for object-store roots.
+    async fn recover(&self, st: &State, tenant: TenantId) -> Result<(), StoreError> {
+        if is_uri(&self.root) || st.pinned.contains_key(&tenant) {
+            return Ok(());
+        }
+        let dir = std::path::PathBuf::from(format!("{}/{tenant}", self.root));
+        if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+            purge::recover(&dir).await?;
+        }
+        Ok(())
+    }
+
     /// The tenant's graph if it exists and was fully created.
     async fn handle(&self, ctx: &TenantCtx) -> Result<Option<Arc<Graph>>, StoreError> {
         let tenant = ctx.tenant();
         let mut st = self.state.lock().await;
+        if let Some(g) = st.pinned.get(&tenant) {
+            return Ok(Some(Arc::clone(g)));
+        }
         if let Some((_, g)) = st.open.iter().find(|(t, _)| *t == tenant) {
             let g = Arc::clone(g);
             self.touch(&mut st, tenant, Arc::clone(&g));
             return Ok(Some(g));
         }
+        self.recover(&st, tenant).await?;
         let uri = self.uri(tenant);
         if !Graph::exists(&uri).await? {
             return Ok(None);
@@ -137,6 +189,137 @@ impl OmnigraphStore {
 
     async fn need(&self, ctx: &TenantCtx) -> Result<Arc<Graph>, StoreError> {
         self.handle(ctx).await?.ok_or(StoreError::GraphNotFound)
+    }
+
+    /// The tenant's graph for a read. Retries when a purge replaced the handle meanwhile.
+    async fn reader(&self, ctx: &TenantCtx) -> Result<Reading, StoreError> {
+        loop {
+            let g = self.need(ctx).await?;
+            let gate = Arc::clone(&g.gate).read_owned().await;
+            if !g.is_stale() {
+                return Ok(Reading { g, _gate: gate });
+            }
+        }
+    }
+
+    /// The tenant's graph with its writer lock held. Retries when a purge replaced the handle
+    /// while this call waited for the lock.
+    async fn writer(&self, ctx: &TenantCtx) -> Result<Writing, StoreError> {
+        loop {
+            let g = self.need(ctx).await?;
+            let w = Arc::clone(&g.write).lock_owned().await;
+            if !g.is_stale() {
+                return Ok(Writing { g, _w: w });
+            }
+        }
+    }
+
+    /// Test hook: the next purge fails right after `step`, leaving the disk as a crash there
+    /// would. `None` clears it.
+    #[doc(hidden)]
+    pub fn fail_purge_after(&self, step: Option<PurgeStep>) {
+        *self.failpoint.lock().unwrap_or_else(|e| e.into_inner()) = step;
+    }
+
+    fn failpoint(&self, step: PurgeStep) -> Result<(), StoreError> {
+        let mut f = self.failpoint.lock().unwrap_or_else(|e| e.into_inner());
+        if *f == Some(step) {
+            *f = None;
+            return Err(StoreError::Backend(format!("failpoint after {step:?}")));
+        }
+        Ok(())
+    }
+
+    /// The purge (spec 0067): rebuild, then swap. See `purge.rs`.
+    async fn purge_impl(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
+        let tenant = ctx.tenant();
+        let g = self.writer(ctx).await?;
+        if is_uri(&self.root) {
+            // The swap is a pair of directory renames; an object store has no such thing.
+            return Err(StoreError::Unsupported);
+        }
+        let tenant_dir = std::path::PathBuf::from(format!("{}/{tenant}", self.root));
+        let paths = purge::Paths::of(&tenant_dir);
+        let new_uri = format!("{}/{tenant}/graph.omni.new", self.root);
+        self.state
+            .lock()
+            .await
+            .pinned
+            .insert(tenant, Arc::clone(&g.g));
+        let result = self.purge_pinned(&g, tenant, purge, &paths, &tenant_dir, &new_uri).await;
+        let mut st = self.state.lock().await;
+        st.pinned.remove(&tenant);
+        match result {
+            Ok(Swapped::Nothing(p)) => Ok(p),
+            Ok(Swapped::Done(p, fresh)) => {
+                self.touch(&mut st, tenant, fresh);
+                Ok(p)
+            }
+            Err((e, swap_started)) => {
+                if swap_started {
+                    // The disk is mid-swap: this handle is no longer valid. The next access
+                    // runs the recovery, which finishes the swap.
+                    g.mark_stale();
+                    st.open.retain(|(t, _)| *t != tenant);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn purge_pinned(
+        &self,
+        g: &Writing,
+        tenant: TenantId,
+        purge: &Purge,
+        paths: &purge::Paths,
+        tenant_dir: &std::path::Path,
+        new_uri: &str,
+    ) -> Result<Swapped, (StoreError, bool)> {
+        let pre = |e: StoreError| (e, false);
+        // A copy left by an earlier failed attempt is garbage.
+        purge::remove_dir(&paths.new).await.map_err(pre)?;
+        let built = match purge::rebuild(&g.g, purge, new_uri, Arc::clone(&g.g.write)).await {
+            Ok(Some(b)) => b,
+            Ok(None) => return Ok(Swapped::Nothing(Purged::default())),
+            Err(e) => {
+                let _ = purge::remove_dir(&paths.new).await;
+                return Err((e, false));
+            }
+        };
+        if let Err(e) = purge::sync_tree(paths.new.clone()).await {
+            let _ = purge::remove_dir(&paths.new).await;
+            return Err((e, false));
+        }
+        self.failpoint(PurgeStep::Built).map_err(pre)?;
+        // From the marker on, a crash is rolled forward by `purge::recover`.
+        purge::write_marker(paths, tenant_dir).await.map_err(pre)?;
+        let fail = |e: StoreError| (e, true);
+        self.failpoint(PurgeStep::Marked).map_err(fail)?;
+        // No reader holds the old directory while it moves.
+        let _gate = Arc::clone(&g.g.gate).write_owned().await;
+        tokio::fs::rename(&paths.live, &paths.old)
+            .await
+            .map_err(|e| fail(be(e)))?;
+        self.failpoint(PurgeStep::OldMoved).map_err(fail)?;
+        tokio::fs::rename(&paths.new, &paths.live)
+            .await
+            .map_err(|e| fail(be(e)))?;
+        purge::sync_dir(tenant_dir.to_path_buf()).await.map_err(fail)?;
+        self.failpoint(PurgeStep::NewInstalled).map_err(fail)?;
+        let fresh = Arc::new(
+            Graph::open(&self.uri(tenant), Arc::clone(&g.g.write))
+                .await
+                .map_err(fail)?,
+        );
+        g.g.mark_stale();
+        purge::remove_dir(&paths.old).await.map_err(fail)?;
+        self.failpoint(PurgeStep::OldRemoved).map_err(fail)?;
+        tokio::fs::remove_file(&paths.marker)
+            .await
+            .map_err(|e| fail(be(e)))?;
+        purge::sync_dir(tenant_dir.to_path_buf()).await.map_err(fail)?;
+        Ok(Swapped::Done(built.purged, fresh))
     }
 
     /// The Omnigraph commit that holds the data of `at`, and our commit id for it.
@@ -188,7 +371,7 @@ impl OmnigraphStore {
         };
         let rows = item_rows(changes)?;
         let og = g
-            .write(&og_branch(branch), &id, rows, Some((&commit, depth)))
+            .write(&og_branch(branch), &id, rows, Some((&commit, depth, false)))
             .await?;
         g.index(&Rec {
             commit: commit.clone(),
@@ -211,6 +394,14 @@ impl OmnigraphStore {
         }
         Ok(seen)
     }
+}
+
+/// How a purge ended.
+enum Swapped {
+    /// Nothing stored needed rewriting; the disk is untouched.
+    Nothing(Purged),
+    /// The rebuilt graph is in place; this is its handle.
+    Done(Purged, Arc<Graph>),
 }
 
 /// One `Item` row per changed id; the last change to an id wins.
@@ -328,6 +519,10 @@ impl Store for OmnigraphStore {
         if st.open.iter().any(|(t, _)| *t == tenant) {
             return Err(StoreError::GraphExists);
         }
+        if st.pinned.contains_key(&tenant) {
+            return Err(StoreError::GraphExists);
+        }
+        self.recover(&st, tenant).await?;
         let uri = self.uri(tenant);
         let lock = Self::lock_for(&mut st, tenant);
         let g = if Graph::exists(&uri).await? {
@@ -352,7 +547,7 @@ impl Store for OmnigraphStore {
     }
 
     async fn branches(&self, ctx: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let mut out = BTreeMap::new();
         for ob in g.og_branches().await? {
             if let Some(name) = our_branch(&ob) {
@@ -369,8 +564,7 @@ impl Store for OmnigraphStore {
         name: &BranchName,
         from: &Ref,
     ) -> Result<BranchInfo, StoreError> {
-        let g = self.need(ctx).await?;
-        let _w = g.write.lock().await;
+        let g = self.writer(ctx).await?;
         if g.branch_exists(name).await? {
             return Err(StoreError::BranchExists(name.to_string()));
         }
@@ -384,8 +578,7 @@ impl Store for OmnigraphStore {
     }
 
     async fn delete_branch(&self, ctx: &TenantCtx, name: &BranchName) -> Result<(), StoreError> {
-        let g = self.need(ctx).await?;
-        let _w = g.write.lock().await;
+        let g = self.writer(ctx).await?;
         if name.is_main() {
             return Err(StoreError::ProtectedBranch(name.to_string()));
         }
@@ -396,7 +589,7 @@ impl Store for OmnigraphStore {
     }
 
     async fn resolve(&self, ctx: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         Ok(Self::locate(&g, at).await?.0)
     }
 
@@ -408,8 +601,7 @@ impl Store for OmnigraphStore {
         changes: ChangeSet,
         meta: CommitMeta,
     ) -> Result<Commit, StoreError> {
-        let g = self.need(ctx).await?;
-        let _w = g.write.lock().await;
+        let g = self.writer(ctx).await?;
         let (head, og) = g.head(branch).await?;
         if changes.is_empty() {
             return Err(StoreError::EmptyCommit);
@@ -435,8 +627,7 @@ impl Store for OmnigraphStore {
         resolutions: &[MergeResolution],
         meta: CommitMeta,
     ) -> Result<MergeOutcome, StoreError> {
-        let g = self.need(ctx).await?;
-        let _w = g.write.lock().await;
+        let g = self.writer(ctx).await?;
         let (s_head, s_og) = g.head(source).await?;
         let (t_head, t_og) = g.head(target).await?;
         let t_anc = Self::ancestors(&g, &t_head).await?;
@@ -455,7 +646,7 @@ impl Store for OmnigraphStore {
                 &og_branch(target),
                 &s_head,
                 item_rows(&changes)?,
-                Some((&rec.commit, rec.depth)),
+                Some((&rec.commit, rec.depth, rec.redacted)),
             )
             .await?;
             return Ok(MergeOutcome::FastForward(s_head));
@@ -495,7 +686,7 @@ impl Store for OmnigraphStore {
     }
 
     async fn get_commit(&self, ctx: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         Ok(g.rec(id).await?.commit)
     }
 
@@ -505,7 +696,7 @@ impl Store for OmnigraphStore {
         at: &Ref,
         limit: usize,
     ) -> Result<Vec<Commit>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let mut cur = Some(Self::locate(&g, at).await?.0);
         let mut out = Vec::new();
         while let Some(id) = cur {
@@ -525,7 +716,7 @@ impl Store for OmnigraphStore {
         branch: &BranchName,
         at: DateTime<Utc>,
     ) -> Result<Option<CommitId>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let mut cur = Some(g.head(branch).await?.0);
         while let Some(id) = cur {
             let rec = g.rec(&id).await?;
@@ -538,7 +729,7 @@ impl Store for OmnigraphStore {
     }
 
     async fn diff(&self, ctx: &TenantCtx, from: &Ref, to: &Ref) -> Result<Diff, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let (_, a) = Self::locate(&g, from).await?;
         let (_, b) = Self::locate(&g, to).await?;
         let (a, b) = (g.load_snapshot(&a).await?, g.load_snapshot(&b).await?);
@@ -553,7 +744,7 @@ impl Store for OmnigraphStore {
         at: &Ref,
         id: NodeId,
     ) -> Result<Option<Node>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let (_, og) = Self::locate(&g, at).await?;
         g.get_node(&og, id).await
     }
@@ -564,7 +755,7 @@ impl Store for OmnigraphStore {
         at: &Ref,
         id: EdgeId,
     ) -> Result<Option<Edge>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let (_, og) = Self::locate(&g, at).await?;
         g.get_edge(&og, id).await
     }
@@ -575,7 +766,7 @@ impl Store for OmnigraphStore {
         at: &Ref,
         ty: &TypeName,
     ) -> Result<Vec<Node>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let (_, og) = Self::locate(&g, at).await?;
         g.nodes_of_type(&og, ty.as_str()).await
     }
@@ -587,7 +778,7 @@ impl Store for OmnigraphStore {
         node: NodeId,
         ty: Option<&str>,
     ) -> Result<Vec<Edge>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let (_, og) = Self::locate(&g, at).await?;
         g.edges_at(&og, node, true, ty).await
     }
@@ -599,7 +790,7 @@ impl Store for OmnigraphStore {
         node: NodeId,
         ty: Option<&str>,
     ) -> Result<Vec<Edge>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let (_, og) = Self::locate(&g, at).await?;
         g.edges_at(&og, node, false, ty).await
     }
@@ -612,7 +803,7 @@ impl Store for OmnigraphStore {
         types: Option<&[TypeName]>,
         limit: usize,
     ) -> Result<Vec<SearchHit>, StoreError> {
-        let g = self.need(ctx).await?;
+        let g = self.reader(ctx).await?;
         let (_, og) = Self::locate(&g, at).await?;
         let q = tokens(query);
         if q.is_empty() || limit == 0 {
@@ -640,5 +831,22 @@ impl Store for OmnigraphStore {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(limit);
         Ok(hits)
+    }
+
+    async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
+        self.purge_impl(ctx, purge).await
+    }
+
+    async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+        let g = self.reader(ctx).await?;
+        let mut out: Vec<CommitId> = g
+            .all_recs()
+            .await?
+            .into_iter()
+            .filter(|r| r.redacted)
+            .map(|r| r.commit.id)
+            .collect();
+        out.sort();
+        Ok(out)
     }
 }

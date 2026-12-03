@@ -1,0 +1,6 @@
+id = "0064"
+commit = "8387910"
+landed_at = "2026-12-03T19:06:13Z"
+agent = "worker64"
+tests_passed = 961
+notes = "Limiter keyed by credential scope (tenant id for a tenant's own model), round-robin between tenants on the shared scope, dated Retry-After. Scope detected only for TenantModels. Not tested at the worker level."

@@ -89,6 +89,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0061 | A follow-up question keeps the subjects it refers to | 28 | fix | claude-code-standard | landed | 3d6e6a1 |
 | 0062 | Interview replies and completion do their model work on the queue | 28 | fix | claude-code-standard | landed | 3d6e6a1 |
 | 0063 | No side of a disagreement is left out | 28 | fix | claude-code-standard | landed | 3d6e6a1 |
+| 0064 | Model limits follow the credential; dated Retry-After | 29 | fix | claude-code-standard | landed | 8387910 |
+| 0065 | Gaps at the surface: withdrawn conflicts, file download, uploader's file, voice, Slack follow-ups | 29 | fix | claude-code-standard | landed | 8387910 |
+| 0066 | Purge erased text from stored history (ADR 0014) | 30 | code | claude-code-standard | landed | 8387910 |
+| 0067 | Purge erased history on the Omnigraph backend | 30 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
@@ -262,3 +266,9 @@ Append-only. Newest last.
   to be shipped). 143 MB; read-only root, non-root user; `/healthz` 200 and 33 of 33 core
   eval checks against glm-5.4 through the container. Found: `HEALTHCHECK` probes port 8080
   whatever `KO_BIND` says. The Omnigraph image is still unbuilt.
+
+- 2026-12-03 — 0064, 0065 and 0066 landed together (961 Rust tests, mock UI 96, real UI
+  26). ADR 0014 accepted by the owner: erased text is purged from stored history by a job
+  after the erasure, within `KO_ERASURE_PURGE_DAYS` (default 30) including backup expiry.
+  0066 implements it for the in-memory store; 0067 (Omnigraph) is in progress. Known
+  limits are listed in the 0066 land note and `docs/HANDOFF.md`.

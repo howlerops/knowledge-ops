@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ko_kernel::{BranchName, CommitId, Edge, EdgeId, Node, NodeId};
@@ -78,6 +79,17 @@ query edges_in($t: String) {
   match { $i: Item { kind: "e", to_id: $t, live: true } }
   return { $i.key, $i.ty, $i.body }
 }
+query items_raw_by_keys($ks: [String]) {
+  match {
+    $i: Item
+    $i.key in $ks
+  }
+  return { $i.key, $i.kind, $i.ty, $i.from_id, $i.to_id, $i.live, $i.body }
+}
+query all_index() {
+  match { $i: Index }
+  return { $i.key, $i.og, $i.body }
+}
 query ledger_by_key($k: String) {
   match { $i: Ledger { key: $k } }
   return { $i.key, $i.body }
@@ -121,6 +133,14 @@ pub(crate) fn edge_key(id: EdgeId) -> String {
 struct RecBody {
     commit: Commit,
     depth: usize,
+    /// Set once a purge rewrote what this commit stored (spec 0067). Absent in rows written
+    /// before purging existed, which read as `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    redacted: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A commit record plus where its data lives.
@@ -131,6 +151,8 @@ pub(crate) struct Rec {
     pub depth: usize,
     /// The Omnigraph graph commit that holds this commit's data.
     pub og: String,
+    /// A purge rewrote what this commit stored.
+    pub redacted: bool,
 }
 
 #[derive(Default)]
@@ -141,6 +163,11 @@ struct Cache {
 
 pub(crate) struct Graph {
     session: Session,
+    /// Readers hold it shared; a purge holds it exclusively while it swaps the directory.
+    pub gate: Arc<tokio::sync::RwLock<()>>,
+    /// Set (under the gate) once a purge replaced this handle's directory: the handle must not
+    /// be used again.
+    stale: AtomicBool,
     /// Serialises writers (shared across handles of one tenant by the store).
     pub write: Arc<tokio::sync::Mutex<()>>,
     cache: Mutex<Cache>,
@@ -213,9 +240,19 @@ impl Graph {
     fn wrap(db: Omnigraph, write: Arc<tokio::sync::Mutex<()>>) -> Self {
         Self {
             session: Session::from_defaults(Arc::new(db), SessionSettings::default()),
+            gate: Arc::new(tokio::sync::RwLock::new(())),
+            stale: AtomicBool::new(false),
             write,
             cache: Mutex::new(Cache::default()),
         }
+    }
+
+    pub(crate) fn mark_stale(&self) {
+        self.stale.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        self.stale.load(Ordering::SeqCst)
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -291,6 +328,19 @@ impl Graph {
             .map_err(be)
     }
 
+    /// A branch of any name (the purge's scratch branches included) from `from`.
+    pub(crate) async fn create_raw_branch(
+        &self,
+        name: &str,
+        from: ReadTarget,
+    ) -> Result<(), StoreError> {
+        self.session
+            .branch_create_from_as(from, name, Some("ko:system"))
+            .await
+            .map(|_| ())
+            .map_err(be)
+    }
+
     pub(crate) async fn delete_og_branch(&self, name: &BranchName) -> Result<(), StoreError> {
         self.session
             .branch_delete_as(&og_branch(name), Some("ko:system"))
@@ -357,6 +407,7 @@ impl Graph {
             commit: body.commit,
             depth: body.depth,
             og,
+            redacted: body.redacted,
         };
         self.remember(&rec);
         Ok(rec)
@@ -368,10 +419,11 @@ impl Graph {
         c.recs.insert(rec.commit.id.clone(), rec.clone());
     }
 
-    fn rec_json(commit: &Commit, depth: usize) -> Result<String, StoreError> {
+    fn rec_json(commit: &Commit, depth: usize, redacted: bool) -> Result<String, StoreError> {
         serde_json::to_string(&RecBody {
             commit: commit.clone(),
             depth,
+            redacted,
         })
         .map_err(be)
     }
@@ -385,17 +437,17 @@ impl Graph {
         ob: &str,
         tag: &CommitId,
         item_rows: Vec<Value>,
-        ledger: Option<(&Commit, usize)>,
+        ledger: Option<(&Commit, usize, bool)>,
     ) -> Result<String, StoreError> {
         let mut lines = Vec::with_capacity(item_rows.len() + 1);
         for r in item_rows {
             lines.push(json!({"type": "Item", "data": r}).to_string());
         }
-        if let Some((commit, depth)) = ledger {
+        if let Some((commit, depth, redacted)) = ledger {
             lines.push(
                 json!({"type": "Ledger", "data": {
                     "key": commit.id.as_str(),
-                    "body": Self::rec_json(commit, depth)?,
+                    "body": Self::rec_json(commit, depth, redacted)?,
                 }})
                 .to_string(),
             );
@@ -422,7 +474,7 @@ impl Graph {
         let line = json!({"type": "Index", "data": {
             "key": rec.commit.id.as_str(),
             "og": rec.og,
-            "body": Self::rec_json(&rec.commit, rec.depth)?,
+            "body": Self::rec_json(&rec.commit, rec.depth, rec.redacted)?,
         }})
         .to_string();
         self.session
@@ -558,6 +610,64 @@ impl Graph {
         Ok(snap)
     }
 
+    /// Every commit record of the global index, in no particular order.
+    pub(crate) async fn all_recs(&self) -> Result<Vec<Rec>, StoreError> {
+        let found = self
+            .query(
+                ReadTarget::Branch(INDEX_BRANCH.to_owned()),
+                "all_index",
+                ParamMap::new(),
+            )
+            .await?;
+        let mut out = Vec::with_capacity(found.len());
+        for row in &found {
+            let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
+            out.push(Rec {
+                commit: body.commit,
+                depth: body.depth,
+                og: field_str(row, "og")?.to_owned(),
+                redacted: body.redacted,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The `Item` rows stored at `og` for `keys`, exactly as stored (tombstones included),
+    /// by key.
+    pub(crate) async fn raw_items(
+        &self,
+        og: &str,
+        keys: &[String],
+    ) -> Result<HashMap<String, Value>, StoreError> {
+        let mut out = HashMap::new();
+        for chunk in keys.chunks(200) {
+            let list = Literal::List(chunk.iter().map(|k| lit(k)).collect());
+            let found = self
+                .query(Self::snap(og), "items_raw_by_keys", params(&[("ks", list)]))
+                .await?;
+            for row in &found {
+                let key = field_str(row, "key")?.to_owned();
+                let mut o = serde_json::Map::new();
+                o.insert("key".to_owned(), json!(key));
+                o.insert("kind".to_owned(), json!(field_str(row, "kind")?));
+                o.insert("ty".to_owned(), json!(field_str(row, "ty")?));
+                o.insert("live".to_owned(), json!(field_bool(row, "live")?));
+                o.insert("body".to_owned(), json!(field_str(row, "body")?));
+                for f in ["from_id", "to_id"] {
+                    if let Some(v) = row
+                        .get(format!("i.{f}"))
+                        .or_else(|| row.get(f))
+                        .and_then(Value::as_str)
+                    {
+                        o.insert(f.to_owned(), json!(v));
+                    }
+                }
+                out.insert(key, Value::Object(o));
+            }
+        }
+        Ok(out)
+    }
+
     /// Repairs the global index after a crash between a data commit and its index write.
     /// Under the per-tenant write lock only the newest commit of a branch can be missing, so
     /// this checks each branch head and indexes it from its ledger row when absent.
@@ -581,6 +691,7 @@ impl Graph {
                 commit: body.commit,
                 depth: body.depth,
                 og,
+                redacted: body.redacted,
             };
             self.index(&rec).await?;
         }

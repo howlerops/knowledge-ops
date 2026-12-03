@@ -4083,6 +4083,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures",
  "ko-graph",
  "ko-index",
  "ko-kernel",
@@ -4094,6 +4095,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4181,6 +4183,7 @@ dependencies = [
  "ko-vault",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -4214,6 +4217,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -4257,6 +4261,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -4265,6 +4270,7 @@ name = "ko-packs"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "futures",
  "ko-graph",
  "ko-kernel",
  "ko-models",
