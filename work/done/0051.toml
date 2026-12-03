@@ -1,0 +1,6 @@
+id = "0051"
+commit = "6968405"
+landed_at = "2026-12-03T04:57:51Z"
+agent = "sonnet-files"
+tests_passed = 39
+notes = "Part A only; HTTP and UI are 0052. Ingest prompt not hardened against instructions in files; PDF extraction untested on real files; transcription seconds not metered."
