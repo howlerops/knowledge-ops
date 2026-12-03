@@ -1,0 +1,6 @@
+id = "0047"
+commit = "f911caa"
+landed_at = "2026-12-03T03:31:17Z"
+agent = "sonnet"
+tests_passed = 24
+notes = "ChatResponse.finish not added: a cut-off reply is an error instead. The lead added a structural hint to the conflict prompt so scripted judges can follow it. Real-model reruns pending."
