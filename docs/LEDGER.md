@@ -182,3 +182,11 @@ Append-only. Newest last.
   ko-store-omnigraph/` accumulates stale first-party outputs (24 GB); delete only its old
   subdirectories, never `cargo clean` there (the third-party build takes 40 minutes).
 
+- 2026-12-03 — Runs on the 0055 build: gpt-5.4-mini 484 of 489, gpt-6.2-astra 322 of 330,
+  glm-5.4 325 of 332, none fully green. 0056 landed (ADR 0012: search before asking to
+  clarify; no definitions from the model's own knowledge; two eval checks that were wrong
+  corrected). 0057 landed: finishing an interview ran about 80 model calls in sequence,
+  384 s on gpt-6.2-astra against a 300 s limit; conflict checks and pack summaries now run
+  eight at a time with results applied in order (86 s). The worker's correction handling
+  superseded the earlier claim before its correction was known to be stored; the lead
+  reordered it. Reruns of all three models on the 0057 build started.
