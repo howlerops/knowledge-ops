@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use ko_kernel::{
-    CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind, Source as KernelSource,
-    TenantCtx, TypeName,
+    Claim, CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind,
+    Source as KernelSource, TenantCtx, TypeName,
 };
 use ko_policy::{Action, Authorized, Principal};
 use ko_store::Ref;
@@ -53,6 +53,11 @@ impl View {
     /// `Shredded` when its key is gone), so callers never see ciphertext. Labels and scopes
     /// are unchanged by opening, so the check is made on the opened node as well.
     async fn present(&self, node: Node) -> Result<Option<Authorized<Node>>, GraphError> {
+        if node.ty.as_str() == Claim::TYPE {
+            // An erased claim reads as erased at every commit, not only at head.
+            let node = self.graph.redact_erased(&self.ctx, node).await?;
+            return Ok(self.authorize(node));
+        }
         if node.ty.as_str() != KernelSource::TYPE {
             return Ok(self.authorize(node));
         }

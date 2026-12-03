@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use ko_kernel::{
-    Actor, BranchName, Cause, Claim, ClaimId, ClaimStatus, CommitId, CommitMeta, DERIVED_FROM,
-    KernelType, Node, NodeId, PersonId, Record, Source, SourceContent, SourceId, TenantCtx,
-    TypeName,
+    ABOUT, Actor, BranchName, Cause, Claim, ClaimId, ClaimObject, ClaimStatus, CommitId,
+    CommitMeta, DERIVED_FROM, EdgeId, KERNEL_TYPES, KernelType, Node, NodeId, PersonId, Record,
+    Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_policy::{Action, Resource};
-use ko_store::{ChangeSet, Ref};
+use ko_store::{ChangeSet, Diff, ItemValue, Ref};
 use ko_vault::Sealed;
 
 use crate::error::GraphError;
@@ -18,6 +18,38 @@ use crate::graph::Graph;
 /// The vault key id under which a source's content is sealed.
 pub fn source_key_id(id: SourceId) -> String {
     format!("source:{id}")
+}
+
+/// The statement of a claim whose last living source was erased.
+pub const ERASED_STATEMENT: &str = "[erased]";
+/// Prop set on a claim node when it was erased (RFC 3339 time).
+pub const ERASED_AT: &str = "erased_at";
+
+/// Whether this claim node is in its erased form.
+fn is_erased_claim(node: &Node) -> bool {
+    node.ty.as_str() == Claim::TYPE
+        && (node.props.contains_key(ERASED_AT)
+            || node.props.get("statement").and_then(|v| v.as_str()) == Some(ERASED_STATEMENT))
+}
+
+/// Rewrites a claim node into its erased form: fixed statement, no object value, `erased_at`.
+fn redact_claim_node(node: &mut Node, erased_at: Option<serde_json::Value>) {
+    node.props.insert(
+        "statement".to_owned(),
+        serde_json::Value::String(ERASED_STATEMENT.to_owned()),
+    );
+    node.props.insert(
+        "object".to_owned(),
+        serde_json::json!({ "value": serde_json::Value::Null }),
+    );
+    if let Some(at) = erased_at {
+        node.props.insert(ERASED_AT.to_owned(), at);
+    }
+}
+
+/// The message of the commit that erases `source` (the graph's ledger entry for it).
+fn erase_message_prefix(source: SourceId) -> String {
+    format!("erase source {source};")
 }
 
 /// What [`Graph::erase_source`] did.
@@ -42,6 +74,8 @@ pub struct PersonErasure {
     pub already_erased: usize,
     pub retracted_claims: Vec<ClaimId>,
     pub commits: Vec<CommitId>,
+    /// The sources counted in `already_erased`.
+    pub already_erased_sources: Vec<SourceId>,
 }
 
 impl Graph {
@@ -141,7 +175,9 @@ impl Graph {
         changes.put_record(&tombstone)?;
 
         let mut retracted = Vec::new();
+        let mut erased_claims: BTreeSet<NodeId> = BTreeSet::new();
         let mut seen = BTreeSet::new();
+        let erased_at = serde_json::Value::String(now.to_rfc3339());
         for edge in self
             .store
             .edges_to(ctx, &at, id.into(), Some(DERIVED_FROM))
@@ -153,19 +189,37 @@ impl Graph {
             let Some(claim_node) = self.store.get_node(ctx, &at, edge.from).await? else {
                 continue;
             };
-            if claim_node.ty.as_str() != Claim::TYPE {
+            if claim_node.ty.as_str() != Claim::TYPE || is_erased_claim(&claim_node) {
                 continue;
             }
             let mut claim = Record::<Claim>::from_node(&claim_node)?;
-            if claim.value.status == ClaimStatus::Retracted {
-                continue;
-            }
             if self.has_living_source(ctx, &at, edge.from, id).await? {
                 continue;
             }
-            claim.value.status = ClaimStatus::Retracted;
-            retracted.push(claim.value.id);
-            changes.put_record(&claim)?;
+            // A claim already retracted for another reason still holds a paraphrase of the
+            // erased text: it is redacted too, but it is not reported as newly retracted.
+            if claim.value.status != ClaimStatus::Retracted {
+                claim.value.status = ClaimStatus::Retracted;
+                retracted.push(claim.value.id);
+            }
+            claim.value.statement = ERASED_STATEMENT.to_owned();
+            claim.value.object = ClaimObject::Value(serde_json::Value::Null);
+            let mut claim_node = claim.to_node()?;
+            claim_node
+                .props
+                .insert(ERASED_AT.to_owned(), erased_at.clone());
+            erased_claims.insert(edge.from);
+            changes.put_node(claim_node);
+        }
+        let orphans = self.orphaned_entities(ctx, &at, id, &erased_claims).await?;
+        let mut deleted_edges: BTreeSet<EdgeId> = BTreeSet::new();
+        for (entity, edges) in &orphans {
+            for e in edges {
+                if deleted_edges.insert(*e) {
+                    changes.delete_edge(*e);
+                }
+            }
+            changes.delete_node(*entity);
         }
 
         let meta = CommitMeta {
@@ -177,8 +231,10 @@ impl Graph {
                 },
             },
             message: format!(
-                "erase source {id}; retracted {} claim(s) left without a source",
-                retracted.len()
+                "{} retracted {} claim(s) left without a source; deleted {} entity node(s)",
+                erase_message_prefix(id),
+                retracted.len(),
+                orphans.len()
             ),
             derived_from: Vec::new(),
             at: now,
@@ -223,6 +279,7 @@ impl Graph {
             let e = self.erase_source(ctx, id, now).await?;
             if e.already_erased {
                 total.already_erased += 1;
+                total.already_erased_sources.push(id);
             } else {
                 total.sources_erased.push(id);
             }
@@ -250,6 +307,38 @@ impl Graph {
         Ok(())
     }
 
+    /// Whether the source node `id` still has readable content. `erasing` is the source being
+    /// erased right now (its key is already shredded, but without a vault it is still inline).
+    async fn source_alive(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+        erasing: SourceId,
+    ) -> Result<bool, GraphError> {
+        if id == NodeId::from(erasing) {
+            return Ok(false);
+        }
+        let Some(node) = self.store.get_node(ctx, at, id).await? else {
+            return Ok(false);
+        };
+        if node.ty.as_str() != Source::TYPE {
+            return Ok(false);
+        }
+        let record = Record::<Source>::from_node(&node)?;
+        Ok(match &record.value.content {
+            SourceContent::Inline { .. } => true,
+            SourceContent::Shredded { .. } => false,
+            SourceContent::Sealed { .. } => match &self.vault {
+                Some(v) => {
+                    v.has_key(ctx.tenant(), &source_key_id(record.value.id))
+                        .await?
+                }
+                None => true,
+            },
+        })
+    }
+
     /// Whether `claim` derives from a source other than `erased` whose content is still
     /// readable. Missing sources do not count.
     async fn has_living_source(
@@ -264,31 +353,165 @@ impl Graph {
             .edges_from(ctx, at, claim, Some(DERIVED_FROM))
             .await?
         {
-            if edge.to == NodeId::from(erased) {
-                continue;
-            }
-            let Some(node) = self.store.get_node(ctx, at, edge.to).await? else {
-                continue;
-            };
-            if node.ty.as_str() != Source::TYPE {
-                continue;
-            }
-            let record = Record::<Source>::from_node(&node)?;
-            let alive = match &record.value.content {
-                SourceContent::Inline { .. } => true,
-                SourceContent::Shredded { .. } => false,
-                SourceContent::Sealed { .. } => match &self.vault {
-                    Some(v) => {
-                        v.has_key(ctx.tenant(), &source_key_id(record.value.id))
-                            .await?
-                    }
-                    None => true,
-                },
-            };
-            if alive {
+            if self.source_alive(ctx, at, edge.to, erased).await? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// Domain entities (not kernel types) that were created by commits derived only from
+    /// erased sources and are now left with no living claim and no other reference: each with
+    /// the edges to delete along with it (its outgoing edges and the `about` edges of claims
+    /// that no longer say anything). Ordered by node id.
+    async fn orphaned_entities(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        erasing: SourceId,
+        erased_claims: &BTreeSet<NodeId>,
+    ) -> Result<Vec<(NodeId, Vec<EdgeId>)>, GraphError> {
+        let mut candidates = BTreeSet::new();
+        for claim in erased_claims {
+            for edge in self.store.edges_from(ctx, at, *claim, Some(ABOUT)).await? {
+                candidates.insert(edge.to);
+            }
+        }
+        let mut log = None;
+        let mut out = Vec::new();
+        for entity in candidates {
+            let Some(node) = self.store.get_node(ctx, at, entity).await? else {
+                continue;
+            };
+            if KERNEL_TYPES.contains(&node.ty.as_str()) {
+                continue;
+            }
+            let mut edges = Vec::new();
+            let mut referenced = false;
+            for edge in self.store.edges_to(ctx, at, entity, None).await? {
+                let silent = edge.ty.as_str() == ABOUT
+                    && self
+                        .claim_is_silent(ctx, at, edge.from, erased_claims)
+                        .await?;
+                if silent {
+                    edges.push(edge.id);
+                } else {
+                    referenced = true;
+                    break;
+                }
+            }
+            if referenced {
+                continue;
+            }
+            for edge in self.store.edges_from(ctx, at, entity, None).await? {
+                edges.push(edge.id);
+            }
+            if log.is_none() {
+                log = Some(self.store.log(ctx, at, usize::MAX).await?);
+            }
+            // The oldest commit that wrote the node created it.
+            let creator = log
+                .iter()
+                .flatten()
+                .filter(|c| c.changed_nodes.contains(&entity))
+                .next_back();
+            let Some(creator) = creator else { continue };
+            if creator.meta.derived_from.is_empty() {
+                continue;
+            }
+            let mut all_gone = true;
+            for source in &creator.meta.derived_from {
+                if self
+                    .source_alive(ctx, at, NodeId::from(*source), erasing)
+                    .await?
+                {
+                    all_gone = false;
+                    break;
+                }
+            }
+            if all_gone {
+                out.push((entity, edges));
+            }
+        }
+        Ok(out)
+    }
+
+    /// A claim that says nothing any more: erased by this commit or retracted (and therefore
+    /// not living knowledge about its subject).
+    async fn claim_is_silent(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        claim: NodeId,
+        erased_claims: &BTreeSet<NodeId>,
+    ) -> Result<bool, GraphError> {
+        if erased_claims.contains(&claim) {
+            return Ok(true);
+        }
+        let Some(node) = self.store.get_node(ctx, at, claim).await? else {
+            return Ok(true);
+        };
+        if node.ty.as_str() != Claim::TYPE {
+            return Ok(false);
+        }
+        Ok(Record::<Claim>::from_node(&node)?.value.status == ClaimStatus::Retracted)
+    }
+
+    /// Returns `node` in its erased form when it is a claim that is erased at the head of
+    /// `main`, whatever commit `node` was read at. Other nodes pass through.
+    pub(crate) async fn redact_erased(
+        &self,
+        ctx: &TenantCtx,
+        mut node: Node,
+    ) -> Result<Node, GraphError> {
+        if node.ty.as_str() != Claim::TYPE {
+            return Ok(node);
+        }
+        if is_erased_claim(&node) {
+            redact_claim_node(&mut node, None);
+            return Ok(node);
+        }
+        let head = self.store.resolve(ctx, &Ref::main()).await?;
+        if let Some(now) = self
+            .store
+            .get_node(ctx, &Ref::Commit(head), node.id)
+            .await?
+            && is_erased_claim(&now)
+        {
+            redact_claim_node(&mut node, now.props.get(ERASED_AT).cloned());
+        }
+        Ok(node)
+    }
+
+    /// The ledger diff between two refs (system ctx), with every claim that is erased at head
+    /// shown in its erased form on both sides: no statement or object value of an erased claim
+    /// is returned.
+    pub async fn diff(&self, ctx: &TenantCtx, from: &Ref, to: &Ref) -> Result<Diff, GraphError> {
+        let store = self.system_store(ctx)?;
+        let mut diff = store.diff(ctx, from, to).await?;
+        for entry in &mut diff.entries {
+            for side in [&mut entry.before, &mut entry.after] {
+                if let Some(ItemValue::Node(n)) = side.take() {
+                    *side = Some(ItemValue::Node(self.redact_erased(ctx, n).await?));
+                }
+            }
+        }
+        Ok(diff)
+    }
+
+    /// The commit on `main` that erased `source`, if there is one (system ctx).
+    pub async fn erasure_commit(
+        &self,
+        ctx: &TenantCtx,
+        source: SourceId,
+    ) -> Result<Option<CommitId>, GraphError> {
+        let store = self.system_store(ctx)?;
+        let prefix = erase_message_prefix(source);
+        Ok(store
+            .log(ctx, &Ref::main(), usize::MAX)
+            .await?
+            .into_iter()
+            .find(|c| c.meta.message.starts_with(&prefix))
+            .map(|c| c.id))
     }
 }

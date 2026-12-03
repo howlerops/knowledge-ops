@@ -8,7 +8,7 @@ mod view;
 
 pub use error::GraphError;
 pub use graph::{Bootstrap, Graph, LABEL_CONFIDENTIAL, ROLE_ADMIN, ROLE_LEAD, ROLE_MEMBER};
-pub use sources::{Erasure, PersonErasure, source_key_id};
+pub use sources::{ERASED_AT, ERASED_STATEMENT, Erasure, PersonErasure, source_key_id};
 pub use tx::Tx;
 pub use view::View;
 
