@@ -827,18 +827,21 @@ function collectDownloads(c) {
 }
 
 test("real_download_with_a_dev_token_goes_through_a_one_time_link_and_not_the_token", async () => {
-  const saved = collectDownloads(ctx);
-  ctx.on("request", (r) => { if (/ticket|download-link/.test(r.url())) console.log("CTXREQ", r.method(), r.url().slice(0, 110)); });
-  ctx.on("response", (r) => { if (/ticket|download-link/.test(r.url())) console.log("CTXRESP", r.status(), JSON.stringify(r.headers())); });
-  ctx.on("page", (p) => { console.log("NEWPAGE"); setTimeout(() => console.log("URL", JSON.stringify(p.url()), p.isClosed()), 6000); p.on("framenavigated", (f) => console.log("NAV", f.url().slice(0,120))); p.on("close", () => console.log("CLOSED")); p.on("download", (d) => console.log("DL", d.url())); p.on("response", (r) => console.log("RESP", r.status(), r.url().slice(0, 120), JSON.stringify(r.headers()))); p.on("requestfailed", (r) => console.log("REQFAIL", r.url().slice(0,100), r.failure()?.errorText)); });
+  // The popup that takes the download can start it before a listener is attached, so the browser's own request is checked by its response (a download has no readable body).
+  const got = [];
+  ctx.on("response", (r) => {
+    if (/\/content\?ticket=/.test(r.url())) got.push({ status: r.status(), headers: r.headers() });
+  });
   await signIn("ben-token", "/vault");
   await pickInto("Upload files", [termsFile("download-me.txt")]);
   await visible("Added and read.");
   await page.getByRole("button", { name: "Open download-me.txt" }).click();
   await button("Download the original").click();
-  await until(() => saved.length === 1, "the browser to save the file").catch((e) => { console.log("SEEN", JSON.stringify(seen.slice(-8)), JSON.stringify(problems)); throw e; });
-  assert.equal(saved[0].suggestedFilename(), "download-me.txt");
-  assert.equal(fs.readFileSync(await saved[0].path(), "utf8"), "Payment terms are net 45 days for Acme (download-me.txt).\n\nRenewals happen in January.\n");
+  await until(() => got.length === 1, "the browser to fetch the file");
+  const file = got[0];
+  assert.equal(file.status, 200);
+  assert.match(file.headers["content-disposition"], /^attachment; filename="download-me.txt"/);
+  assert.equal(file.headers["x-content-type-options"], "nosniff");
   assert.equal(requested(/^POST \/v1\/files\/[^/]+\/download-link$/).length, 1);
   // The link is one use: it works with no credential once, then not at all, and it is not the token.
   const item = (await api("ben-token", "/v1/files?q=download-me")).json.items[0];
@@ -848,6 +851,7 @@ test("real_download_with_a_dev_token_goes_through_a_one_time_link_and_not_the_to
   assert.equal(once.status, 200);
   assert.match(once.headers.get("content-disposition"), /^attachment;/);
   assert.equal(once.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(await once.text(), "Payment terms are net 45 days for Acme (download-me.txt).\n\nRenewals happen in January.\n");
   assert.equal((await fetch(origin + link.url)).status, 401, "a link worked twice");
   // Someone who may not read the file cannot get a link for it, and cannot use a bearer on it.
   assert.equal((await api("cara-token", `/v1/files/${item.id}/download-link`, { method: "POST", body: "{}" })).status, 404);

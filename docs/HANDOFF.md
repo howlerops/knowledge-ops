@@ -45,7 +45,11 @@ shape of the real one (`evals/results/superseded/README.md`).
   plane (33 of 33 core checks, 2026-12-03) and `ko-control-pg`'s 28 tests pass against it.
   Not exercised: cookie sessions stored in Postgres through the UI, and two server
   processes sharing one queue.
-- **Container images and the Kubernetes manifests** (`deploy/`): never built or applied.
+- **The persistent image and the Kubernetes manifests.** `Dockerfile.server` was built and
+  run once (2026-12-03, 33 of 33 core checks from the container). `Dockerfile.server-omnigraph`
+  has never been built, and nothing in `deploy/` has been applied to a cluster. `dockerd`
+  starts in the build container with `--iptables=false --bridge=none --storage-driver=vfs`;
+  builds need `--network host` and base images that trust the build proxy.
 - **OIDC sign-in and SCIM against a real identity provider.** Tested against an in-process
   provider only.
 - **Slack surface against Slack.** Signature checks, events and file handling are tested

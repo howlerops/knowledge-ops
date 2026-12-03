@@ -23,7 +23,7 @@ was started and answered `/healthz`. Neither happened for any artefact in this r
 
 | Artefact | Status | What ran |
 |---|---|---|
-| `Dockerfile.server` | Structural check only | A Python script checked stages, `USER`, `HEALTHCHECK`, `COPY` sources and digest pins. No daemon was reachable, so the image was **not built and not run**. |
+| `Dockerfile.server` | Built and run once (2026-12-03) | Built with Docker 29.9 from the repository root with unpinned base images (the digest pins are still placeholders). The image is 143 MB. Run with a read-only root filesystem, `/tmp` as tmpfs and user 10001, it answered `/healthz` and passed the 33 core eval checks against glm-5.4. Not checked: the image with the web UI copied in, and the `HEALTHCHECK` when `KO_BIND` is not port 8080 (it always probes 8080). |
 | `Dockerfile.server-omnigraph` | Structural check only | As above. **Not built.** The cargo-chef dependency layer over `backends/omnigraph`, whose path dependencies live in `crates/`, is untested. |
 | `deploy/docker/entrypoint.sh` | Syntax checked | `sh -n`. |
 | `deploy/compose.yaml` | Validated | `docker compose config` (no daemon needed). Renders with `deploy/.env.example`; refuses to render without the required variables. Not started. |

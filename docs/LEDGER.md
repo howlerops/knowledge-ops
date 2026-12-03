@@ -256,3 +256,9 @@ Append-only. Newest last.
   unanswered and one claim missing from a German reply, both in the same run and possibly
   the price of turning reasoning off (not established). The OpenAI rows in
   `evals/MODELS.md` are still from the 0059 build: the account has no credit.
+
+- 2026-12-03 — `Dockerfile.server` built and run for the first time (Docker daemon started
+  inside the build container; base images wrapped locally to trust the build proxy, never
+  to be shipped). 143 MB; read-only root, non-root user; `/healthz` 200 and 33 of 33 core
+  eval checks against glm-5.4 through the container. Found: `HEALTHCHECK` probes port 8080
+  whatever `KO_BIND` says. The Omnigraph image is still unbuilt.
