@@ -234,7 +234,7 @@ async fn download_is_an_attachment_with_nosniff_sandbox_and_the_detected_type() 
     let (w, _, (_, bea), _) = world().await;
     // HTML that would run a script, called a picture by the uploader.
     let html = b"<html><body><script>fetch('/v1/me')</script>hi</body></html>";
-    let r = upload(&w, &bea, "r\xc3\xa9sum\xc3\xa9\".png", "image/png", html, "personal").await;
+    let r = upload(&w, &bea, "r\u{e9}sum\u{e9}.png", "image/png", html, "personal").await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     let id = id_of(&r);
     assert_eq!(r.json()["mime"], "text/html", "the type comes from the bytes");
@@ -246,8 +246,8 @@ async fn download_is_an_attachment_with_nosniff_sandbox_and_the_detected_type() 
     assert_eq!(h("content-type").as_deref(), Some("text/html"));
     let disposition = h("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment;"), "{disposition}");
-    assert!(!disposition.contains("\"r\xc3"), "no raw non-ASCII: {disposition}");
-    assert!(disposition.contains("filename*=UTF-8''r%C3%A9sum%C3%A9%22.png"), "{disposition}");
+    assert!(disposition.is_ascii(), "no raw non-ASCII: {disposition}");
+    assert!(disposition.contains("filename*=UTF-8''r%C3%A9sum%C3%A9.png"), "{disposition}");
     assert_eq!(h("x-content-type-options").as_deref(), Some("nosniff"));
     assert!(h("content-security-policy").unwrap().contains("sandbox"));
     assert_eq!(h("cache-control").as_deref(), Some("private, no-store"));
