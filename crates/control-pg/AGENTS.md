@@ -3,3 +3,26 @@
 Postgres implementations of the control plane: registry, job queue, meter. CLOSED.
 
 Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
+
+## Commands
+
+    cargo test -p ko-control-pg                      # PG tests skip when KO_TEST_DATABASE_URL is unset
+    KO_TEST_DATABASE_URL=postgres://user@127.0.0.1:PORT/db cargo test -p ko-control-pg
+    cargo clippy -p ko-control-pg --all-targets -- -D warnings
+
+Tests create one schema each (`search_path` set per connection) and drop it, so they run in
+parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
+
+## Invariants (spec 0044, ADR 0011)
+
+- Queries are runtime-checked (`sqlx::query`, no `query!`); SQL strings are `&'static str`.
+- `migrate(pool)` applies `migrations/NNNN_*.sql` (embedded in `MIGRATIONS`) in one
+  transaction under `pg_advisory_xact_lock`; append new files, never edit shipped ones.
+- `PgRegistry` mirrors `MemoryRegistry`; the slug rule is duplicated from `ko-control` (its
+  `TenantTable` is private), backed by CHECK and UNIQUE constraints. Change both together.
+- `PgMeter::record` cannot fail by trait, so it logs and drops; use `try_record` to see errors.
+- `PgQueue` is at-least-once: leases expire on the database clock, an expired lease counts as a
+  failed attempt, dead-letter after `MAX_ATTEMPTS` (3). `JsonJobQueue` mirrors
+  `ko_worker::JobQueue` with `serde_json::Value` jobs and explicit tenant; the adapter lives
+  in `ko-worker`.
+- `PgSessions` is not implemented (`ko-auth`'s `SessionStore` was not stable when written).

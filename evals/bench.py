@@ -3,6 +3,7 @@
 
     python3 evals/bench.py --server-bin target/debug/ko-server --label openai \\
         --model gpt-6.2-astra --runs 3 -- KO_PROVIDER=openai
+    python3 evals/bench.py ... --tags hard     # only the hard scenarios (core, hard or both)
 
 Everything after `--` is NAME=VALUE environment for the server (provider, base URL).
 Each run starts a new in-memory server, runs `evals/run.py`, and writes
@@ -40,6 +41,7 @@ def main():
     ap.add_argument("--port", type=int, default=8099)
     ap.add_argument("--timeout", type=int, default=300, help="per-request timeout passed to run.py")
     ap.add_argument("--note", default="")
+    ap.add_argument("--tags", default="", help="only scenarios with one of these comma-separated tags (core, hard); default all")
     ap.add_argument("env", nargs="*", help="NAME=VALUE for the server, after --")
     a = ap.parse_args()
 
@@ -64,7 +66,8 @@ def main():
             started = datetime.datetime.now(datetime.timezone.utc)
             t0 = time.time()
             rc = subprocess.call([sys.executable, str(ROOT / "evals" / "run.py"), "--url", url, "--token", token,
-                                  "--timeout", str(a.timeout), "--json", rows_file.name],
+                                  "--timeout", str(a.timeout), "--json", rows_file.name]
+                                 + (["--scenario-tags", a.tags] if a.tags else []),
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             seconds = round(time.time() - t0, 1)
             try:
@@ -77,7 +80,7 @@ def main():
             failed_jobs = text.count("job failed")
             envelope = {"label": a.label, "model": a.model, "run": run, "started": started.isoformat(timespec="seconds"),
                         "seconds": seconds, "exit": rc, "retries": retries, "failed_jobs": failed_jobs,
-                        "note": a.note, "server_env": {k: v for k, v in extra.items() if "KEY" not in k and "TOKEN" not in k},
+                        "note": a.note, "tags": a.tags or "all", "server_env": {k: v for k, v in extra.items() if "KEY" not in k and "TOKEN" not in k},
                         "rows": rows}
             name = f"{started.strftime('%Y%m%dT%H%M%SZ')}-{a.label}-{safe_model}-run{run}.json"
             json.dump(envelope, open(out_dir / name, "w"), indent=1)

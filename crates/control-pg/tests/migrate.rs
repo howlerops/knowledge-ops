@@ -20,7 +20,13 @@ async fn migrations_apply_once_and_are_idempotent() {
         .unwrap();
     let recorded: Vec<i32> = rows.iter().map(|r| r.get("version")).collect();
     assert_eq!(recorded, all);
-    for table in ["tenants", "tenant_domains", "tenant_model_settings", "usage_events", "jobs"] {
+    for table in [
+        "tenants",
+        "tenant_domains",
+        "tenant_model_settings",
+        "usage_events",
+        "jobs",
+    ] {
         let n: i64 = sqlx::query(
             "SELECT count(*) AS n FROM information_schema.tables
              WHERE table_schema = current_schema() AND table_name = $1",
@@ -67,6 +73,9 @@ async fn a_renamed_migration_is_refused() {
         .await
         .unwrap();
     let err = migrate(&db.pool).await.unwrap_err();
-    assert!(matches!(err, PgError::MigrationMismatch { version: 1, .. }), "{err}");
+    assert!(
+        matches!(err, PgError::MigrationMismatch { version: 1, .. }),
+        "{err}"
+    );
     db.cleanup().await;
 }

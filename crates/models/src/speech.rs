@@ -1,11 +1,16 @@
 //! Speech providers: OpenAI-compatible speech-to-text and text-to-speech, plus scripted mocks.
 //!
-//! **Unverified against a live service.** The request and response shapes below were written
-//! from memory of the OpenAI audio API and have only been exercised against an in-process fake:
+//! **Verification status.** Text-to-speech and both transcription shapes (`verbose_json` and
+//! `json`) were verified against the live OpenAI API on 2026-12-03 for the models
+//! `gpt-4o-mini-tts`, `whisper-1` and `gpt-4o-transcribe`. Other providers remain unverified
+//! and are only exercised against an in-process fake.
 //!
 //! - `POST {base}/v1/audio/transcriptions`, `multipart/form-data` with the fields `file`
-//!   (with filename and content type), `model`, optional `language` and
-//!   `response_format=verbose_json`; the reply is `{text, language}`.
+//!   (with filename and content type), `model`, optional `language` and `response_format`.
+//!   `verbose_json` returns `{text, language}`; `json` returns `{text}` only (no detected
+//!   language), and some models (`gpt-4o-transcribe`) reject `verbose_json` with a 400. The
+//!   default `SttFormat::Auto` tries `verbose_json`, and on such a 400 retries once with `json`
+//!   and remembers that for later calls on the same instance.
 //! - `POST {base}/v1/audio/speech` with JSON `{model, voice, input, response_format}`; the
 //!   reply body is the audio bytes (`mp3`, MIME `audio/mpeg`).
 //!
@@ -20,6 +25,7 @@ use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// MIME type of the audio the TTS provider returns.
@@ -88,8 +94,21 @@ fn normalise_language(raw: &str) -> String {
     code.to_owned()
 }
 
+/// Which `response_format` the transcription provider is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SttFormat {
+    /// `verbose_json` first (it carries the detected language); on a 400 saying the format is
+    /// not compatible/supported, retry once with `json` and use `json` from then on.
+    #[default]
+    Auto,
+    VerboseJson,
+    Json,
+}
+
 /// OpenAI-compatible `/v1/audio/transcriptions`.
 pub struct OpenAiCompatStt {
+    format: SttFormat,
+    downgraded: AtomicBool,
     base_url: String,
     api_key: Option<String>,
     model: String,
@@ -104,6 +123,7 @@ impl fmt::Debug for OpenAiCompatStt {
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("model", &self.model)
+            .field("format", &self.format)
             .field("self_hosted", &self.self_hosted)
             .field("covered_by_agreement", &self.covered)
             .finish()
@@ -118,6 +138,8 @@ impl OpenAiCompatStt {
     ) -> Self {
         Self {
             base_url: base_url.into(),
+            format: SttFormat::default(),
+            downgraded: AtomicBool::new(false),
             api_key,
             model: model.into(),
             self_hosted: false,
@@ -134,6 +156,52 @@ impl OpenAiCompatStt {
     pub fn covered_by_agreement(mut self, yes: bool) -> Self {
         self.covered = yes;
         self
+    }
+
+    pub fn response_format(mut self, format: SttFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    async fn request(
+        &self,
+        audio: &[u8],
+        mime: &str,
+        language_hint: Option<&str>,
+        format: &str,
+    ) -> Result<Value, ModelError> {
+        let content_type = mime.split(';').next().unwrap_or("").trim().to_owned();
+        let part = Part::bytes(audio.to_vec())
+            .file_name(file_name_for(mime))
+            .mime_str(&content_type)
+            .map_err(|e| ModelError::InvalidResponse(format!("bad audio mime type: {e}")))?;
+        let mut form = Form::new()
+            .part("file", part)
+            .text("model", self.model.clone())
+            .text("response_format", format.to_owned());
+        if let Some(l) = language_hint.filter(|l| !l.is_empty()) {
+            form = form.text("language", l.to_owned());
+        }
+        let mut rb = self
+            .client
+            .post(http::join(&self.base_url, "/v1/audio/transcriptions"))
+            .multipart(form);
+        if let Some(k) = &self.api_key {
+            rb = rb.bearer_auth(k);
+        }
+        http::send(rb, self.api_key.as_deref()).await
+    }
+}
+
+/// A 400 that says the requested response format is not accepted by the model.
+fn is_format_rejection(e: &ModelError) -> bool {
+    match e {
+        ModelError::Status { status: 400, body } => {
+            let b = body.to_ascii_lowercase();
+            b.contains("response_format")
+                && (b.contains("not compatible") || b.contains("not supported"))
+        }
+        _ => false,
     }
 }
 
@@ -154,26 +222,29 @@ impl SpeechToText for OpenAiCompatStt {
         mime: &str,
         language_hint: Option<&str>,
     ) -> Result<Transcript, ModelError> {
-        let content_type = mime.split(';').next().unwrap_or("").trim().to_owned();
-        let part = Part::bytes(audio.to_vec())
-            .file_name(file_name_for(mime))
-            .mime_str(&content_type)
-            .map_err(|e| ModelError::InvalidResponse(format!("bad audio mime type: {e}")))?;
-        let mut form = Form::new()
-            .part("file", part)
-            .text("model", self.model.clone())
-            .text("response_format", "verbose_json");
-        if let Some(l) = language_hint.filter(|l| !l.is_empty()) {
-            form = form.text("language", l.to_owned());
-        }
-        let mut rb = self
-            .client
-            .post(http::join(&self.base_url, "/v1/audio/transcriptions"))
-            .multipart(form);
-        if let Some(k) = &self.api_key {
-            rb = rb.bearer_auth(k);
-        }
-        let v = http::send(rb, self.api_key.as_deref()).await?;
+        let v = match self.format {
+            SttFormat::VerboseJson => {
+                self.request(audio, mime, language_hint, "verbose_json")
+                    .await?
+            }
+            SttFormat::Json => self.request(audio, mime, language_hint, "json").await?,
+            SttFormat::Auto if self.downgraded.load(Ordering::Relaxed) => {
+                self.request(audio, mime, language_hint, "json").await?
+            }
+            SttFormat::Auto => {
+                match self
+                    .request(audio, mime, language_hint, "verbose_json")
+                    .await
+                {
+                    Err(e) if is_format_rejection(&e) => {
+                        let v = self.request(audio, mime, language_hint, "json").await?;
+                        self.downgraded.store(true, Ordering::Relaxed);
+                        v
+                    }
+                    other => other?,
+                }
+            }
+        };
         let text = v
             .get("text")
             .and_then(Value::as_str)

@@ -194,7 +194,10 @@ fn page<T>(items: Vec<T>, start: Option<usize>, count: Option<usize>) -> (Vec<T>
 }
 
 /// The operations of a PATCH body.
-fn operations(body: &Value) -> Result<Vec<(String, Option<String>, Option<Value>)>> {
+/// One PATCH operation: `op`, `path`, `value`.
+type PatchOp = (String, Option<String>, Option<Value>);
+
+fn operations(body: &Value) -> Result<Vec<PatchOp>> {
     let ops = body
         .get("Operations")
         .or_else(|| body.get("operations"))

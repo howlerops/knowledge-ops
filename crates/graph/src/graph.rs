@@ -10,10 +10,10 @@ use ko_kernel::{
     ScopeKind, TeamId, TenantCtx,
 };
 use ko_policy::{Action, Authorizer, Principal, Resource};
-use ko_vault::Vault;
 use ko_store::{
     BranchInfo, ChangeSet, Commit, MergeOutcome, MergeResolution, Ref, Store, records_of,
 };
+use ko_vault::Vault;
 
 use crate::error::GraphError;
 use crate::tx::Tx;

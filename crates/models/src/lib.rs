@@ -20,7 +20,9 @@ pub use openai::OpenAiCompatChat;
 pub use recorded::RecordedChat;
 pub use resilient::{BoxFuture, ResilientChat, RetryPolicy, Sleeper};
 pub use set::ModelSet;
-pub use speech::{MockStt, MockTts, OpenAiCompatStt, OpenAiCompatTts, SttCall, TTS_AUDIO_MIME};
+pub use speech::{
+    MockStt, MockTts, OpenAiCompatStt, OpenAiCompatTts, SttCall, SttFormat, TTS_AUDIO_MIME,
+};
 pub use types::{
     ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, Embedder, ProviderInfo, Purpose,
     SpeechToText, TextToSpeech, Transcript, Usage,

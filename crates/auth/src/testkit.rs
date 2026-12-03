@@ -136,13 +136,15 @@ struct CodeRecord {
     identity: Identity,
 }
 
+type Tamper = Box<dyn Fn(&mut TokenSpec) + Send>;
+
 struct State_ {
     current: KeyId,
     published: Vec<KeyId>,
     identity: Identity,
     codes: HashMap<String, CodeRecord>,
     /// Applied to the next token the token endpoint mints.
-    tamper: Option<Box<dyn Fn(&mut TokenSpec) + Send>>,
+    tamper: Option<Tamper>,
 }
 
 struct Inner {
@@ -309,10 +311,7 @@ fn sign(current: KeyId, spec: &TokenSpec) -> String {
     if let Some(v) = &spec.nonce {
         map.insert("nonce".into(), json!(v));
     }
-    let attacker_jwk = || {
-        let jwk = KeyId::Es2.jwk();
-        jwk
-    };
+    let attacker_jwk = || KeyId::Es2.jwk();
     match spec.signer {
         Signer::NoneAlg => {
             let header = json!({"alg": "none", "typ": "JWT", "kid": current.kid()});

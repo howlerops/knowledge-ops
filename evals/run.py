@@ -1112,8 +1112,8 @@ class FakeState:
             ("Adventure Works has a payment term of 45 days.", "es"),
         "Tailspin Toys hat ein Zahlungsziel von 30 Tagen.":
             ("Tailspin Toys has payment terms of net 30.", "de"),
-        "Der Vertrag von Tailspin Toys wird jedes Jahr im Juni verlängert.":
-            ("Tailspin Toys renews every June.", "de"),
+        "Tailspin Toys bekommt einen Rabatt von zwei Prozent.":
+            ("Tailspin Toys gets a two percent rebate.", "de"),
         "El plazo de pago de Tailspin Toys es de 60 días.":
             ("Tailspin Toys has payment terms of net 60.", "es"),
     }
@@ -1506,6 +1506,34 @@ def start_fake(bugs: set[str] | None = None):
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
+# Each injected bug and the checks (scenario, start of the check name) that must then fail. This is
+# how the self-test proves a check can fail: every check type added by spec 0045 appears here.
+BUG_EXPECTATIONS: dict[str, list[tuple[str, str]]] = {
+    "no_supersede": [("long_interview", "the superseded Q2 renewal")],
+    "duplicate_entities": [("long_interview", "ten entities")],
+    "no_perception": [("long_interview", "the opinion about Pinecrest")],
+    "sloppy_entities": [("many_entities_precision", "m1 cites only"), ("many_entities_precision", "m2 cites only")],
+    "no_standalone": [("ambiguous_follow_ups", "f2 "), ("ambiguous_follow_ups", "f4 ")],
+    "sticky_context": [("ambiguous_follow_ups", "f5 the topic switch")],
+    "pairwise_conflicts": [("conflicting_sources_three_way", "one open conflict covers all three"),
+                           ("conflicting_sources_three_way", "the three values are one conflict")],
+    "picks_one": [("conflicting_sources_three_way", "i1 cites the net 60"), ("conflicting_sources_three_way", "i1 lists the open conflict")],
+    "no_attribution": [("conflicting_sources_three_way", "i1 attributes each value")],
+    "resolve_ignored": [("conflicting_sources_three_way", "i2 no longer cites net 60"),
+                        ("conflicting_sources_three_way", "i2 no longer cites net 45")],
+    "answer_from_knowledge": [("refusal_and_honesty", "r1 "), ("refusal_and_honesty", "r2 ")],
+    "conflate_entities": [("refusal_and_honesty", "r3 ")],
+    "untranslated": [("multilingual_mixed", "claim in English from the German reply"), ("multilingual_mixed", "no claim keeps the German")],
+    "english_only": [("multilingual_mixed", "x_de is in German"), ("multilingual_mixed", "x_es is in Spanish")],
+    "lang_scoped_retrieval": [("multilingual_mixed", "the three languages cite")],
+    "ignore_one_sentence": [("preference_adherence", "p1 is one sentence"), ("preference_adherence", "p3 ")],
+    "dollars": [("preference_adherence", "p1 uses no other currency"), ("preference_adherence", "p1 gives the threshold")],
+}
+NEW_CHECK_TYPES = {"answer_cites_none", "answer_lacks", "no_uncited_answer", "standalone_lacks", "conflict_count", "claim_absent",
+                   "claim_kind", "entity_count", "citations_subjects", "answer_attributes", "answer_language", "same_citations",
+                   "answer_sentences"}
+
+
 def self_test() -> int:
     failures: list[str] = []
 
@@ -1565,6 +1593,42 @@ def self_test() -> int:
         expect(any("does not carry the Globex disagreement" in c for c in failed), f"unrelated-conflict fake: not reported ({failed})")
     finally:
         server.shutdown()
+
+    # Every injected bug of spec 0045 is noticed by the check that is meant to notice it, and the
+    # well-behaved fake passed those same checks above (so each new check type has a passing and
+    # a deliberately failing fake).
+    type_of = {(s["name"], c.get("name") or c["type"]): c["type"] for s in scenarios for c in s.get("checks", [])}
+    failed_types: set[str] = set()
+    for bug, wanted in BUG_EXPECTATIONS.items():
+        server, url = start_fake({bug})
+        try:
+            client = Client(url, {"primary": "tok-primary", "second": "tok-second"}, timeout=10)
+            bug_rows = run_all(client, scenarios, "selftest-" + bug)
+        finally:
+            server.shutdown()
+        failed = [(r["scenario"], r["check"]) for r in bug_rows if not r["ok"]]
+        for scenario, prefix in wanted:
+            hit = [f for f in failed if f[0] == scenario and f[1].startswith(prefix)]
+            expect(bool(hit), f"bug '{bug}': no failing check in {scenario} starts with {prefix!r} (failed: {failed[:6]})")
+            failed_types.update(type_of.get(f, "") for f in hit)
+    expect(not (NEW_CHECK_TYPES - failed_types), f"new check types never shown to fail: {sorted(NEW_CHECK_TYPES - failed_types)}")
+    used = {c["type"] for s in scenarios for c in s.get("checks", [])}
+    expect(NEW_CHECK_TYPES <= used, f"new check types no scenario uses: {sorted(NEW_CHECK_TYPES - used)}")
+    expect({"hard", "core"} <= {t for s in scenarios for t in s.get("tags", [])}, "scenarios carry the core and hard tags")
+    expect(all(s.get("tags") for s in scenarios), "every scenario has a tag")
+    expect([s["name"] for s in select_by_tags(scenarios, "core")] == sorted(
+        s["name"] for s in scenarios if "core" in s["tags"]), "tag filter selects core")
+    expect(not select_by_tags(scenarios, "nonexistent"), "tag filter selects nothing for an unknown tag")
+
+    # Pure helpers of the new checks.
+    expect(count_sentences("Zenith pays net 30 [1].")[0] == 1, "one sentence with a citation")
+    expect(count_sentences("Zenith pays net 30. [1] Its rebate is 3.5 percent. [2]")[0] == 2, "two sentences, decimal kept")
+    expect(count_sentences("It pays 12,000 euros a year, e.g. as a fee [1, 2].")[0] == 1, "abbreviation and thousands separator")
+    expect(count_sentences("Zenith pays net 30.\nSource: [1]")[0] == 1, "a short fragment is not a sentence")
+    expect(count_sentences("- It pays net 30.\n- It renews in May.")[0] == 2, "list lines are sentences")
+    expect(language_scores("Das ist die Antwort von der Firma")["de"] >= 2, "German detected")
+    expect(language_scores("El plazo de pago es de 60 días")["es"] >= 2, "Spanish detected")
+    expect(matches("renewed in Q3, not Q2", {"words": ["Q2"], "except_any_words": ["not q2"]}) is False, "matches honours except_any_words")
 
     # A dead server is an infrastructure error, not a pass.
     try:

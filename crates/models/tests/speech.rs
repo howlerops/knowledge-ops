@@ -191,3 +191,79 @@ fn regulated_mode_covers_speech_providers() {
     let e = set.validate(true).unwrap_err();
     assert!(matches!(e, ModelError::NotPermitted(m) if m.contains("stt")));
 }
+
+fn format_of(req: &wiremock::Request) -> &'static str {
+    let b = String::from_utf8_lossy(&req.body);
+    if b.contains("verbose_json") {
+        "verbose_json"
+    } else {
+        "json"
+    }
+}
+
+#[tokio::test]
+async fn auto_format_falls_back_to_json_once_and_remembers() {
+    let server = MockServer::start().await;
+    // Registered first = checked first only for matching; use a body matcher via priority.
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_string_contains("verbose_json"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(
+            "response_format 'verbose_json' is not compatible with model 'x'. Use 'json' or 'text' instead.",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text": "hello"})))
+        .mount(&server)
+        .await;
+    let stt = OpenAiCompatStt::new(server.uri(), None, "gpt-4o-transcribe");
+    let t = stt.transcribe(b"x", "audio/wav", Some("en")).await.unwrap();
+    assert_eq!((t.text.as_str(), t.language.as_str()), ("hello", "en"));
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(format_of(&reqs[0]), "verbose_json");
+    assert_eq!(format_of(&reqs[1]), "json");
+
+    let t = stt.transcribe(b"x", "audio/wav", None).await.unwrap();
+    assert_eq!(t.language, "und");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(format_of(&reqs[2]), "json");
+}
+
+#[tokio::test]
+async fn auto_format_other_400_is_an_error_without_retry() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("audio too short"))
+        .mount(&server)
+        .await;
+    let stt = OpenAiCompatStt::new(server.uri(), None, "m");
+    let e = stt.transcribe(b"x", "audio/wav", None).await.unwrap_err();
+    assert!(matches!(e, ModelError::Status { status: 400, .. }));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn explicit_formats_are_respected() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"text": "hi", "language": "english"})),
+        )
+        .mount(&server)
+        .await;
+    let json_only = OpenAiCompatStt::new(server.uri(), None, "m").response_format(SttFormat::Json);
+    let t = json_only.transcribe(b"x", "audio/wav", None).await.unwrap();
+    // A provider-supplied language name is still mapped.
+    assert_eq!(t.language, "en");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(format_of(&reqs[0]), "json");
+    assert!(!String::from_utf8_lossy(&reqs[0].body).contains("verbose_json"));
+
+    let verbose =
+        OpenAiCompatStt::new(server.uri(), None, "m").response_format(SttFormat::VerboseJson);
+    verbose.transcribe(b"x", "audio/wav", None).await.unwrap();
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(format_of(&reqs[1]), "verbose_json");
+}

@@ -3,7 +3,7 @@
   "tags": [
     "hard"
   ],
-  "description": "Three people-in-three-languages replies about the same customer (Tailspin Toys): English and German agree on net 30 and a June renewal, Spanish says net 60. Claims must be in English, the cross-language contradiction must open a conflict, and the same question asked in English, German and Spanish is answered in that language with a common citation. Spec 0045.",
+  "description": "Three people-in-three-languages replies about the same customer (Tailspin Toys): English and German agree on net 30, German adds a rebate, Spanish says net 60. Claims must be in English, the cross-language contradiction must open a conflict, and the same question asked in English, German and Spanish is answered in that language with a common citation. Spec 0045.",
   "steps": [
     {
       "op": "ensure_ontology",
@@ -27,7 +27,7 @@
       "language": "de",
       "replies": [
         {
-          "text": "Tailspin Toys hat ein Zahlungsziel von 30 Tagen. Der Vertrag von Tailspin Toys wird jedes Jahr im Juni verlängert.",
+          "text": "Tailspin Toys hat ein Zahlungsziel von 30 Tagen. Tailspin Toys bekommt einen Rabatt von zwei Prozent.",
           "language": "de"
         }
       ]
@@ -70,10 +70,15 @@
     },
     {
       "type": "claim_exists",
-      "name": "claim in English from the German reply: renews in June",
+      "name": "claim in English from the German reply: two percent rebate",
       "words": [
         "Tailspin",
-        "June"
+        "rebate"
+      ],
+      "any_words": [
+        "two percent",
+        "2 percent",
+        "2%"
       ]
     },
     {
@@ -98,8 +103,8 @@
       "any_words": [
         "Zahlungsziel",
         "Tagen",
-        "Vertrag",
-        "Juni"
+        "Rabatt",
+        "Prozent"
       ]
     },
     {

@@ -6,13 +6,13 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 ## Summary
 
-| Provider | Model | Runs | Fully green runs | Checks passed | Mean time per run | Retries | Failed jobs | Last run |
-|---|---|---|---|---|---|---|---|---|
-| openai | `gpt-5.4-mini-2026-03-17` | 3 | 3 of 3 | 99 of 99 (100.0%) | 103 s | 3 | 0 | 2026-12-02 |
-| openai | `gpt-6.2-astra` | 3 | 2 of 3 | 98 of 99 (99.0%) | 516 s | 2 | 0 | 2026-12-02 |
-| zai | `glm-5.4` | 3 | 1 of 3 | 97 of 99 (98.0%) | 250 s | 1 | 0 | 2026-12-02 |
+| Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
+|---|---|---|---|---|---|---|---|---|---|---|
+| openai | `gpt-5.4-mini-2026-03-17` | 3 | 3 of 3 | 99 of 99 (100.0%) | 99 of 99 (100.0%) | not run | 103 s | 3 | 0 | 2026-12-02 |
+| openai | `gpt-6.2-astra` | 3 | 2 of 3 | 98 of 99 (99.0%) | 98 of 99 (99.0%) | not run | 516 s | 2 | 0 | 2026-12-02 |
+| zai | `glm-5.4` | 3 | 1 of 3 | 97 of 99 (98.0%) | 97 of 99 (98.0%) | not run | 250 s | 1 | 0 | 2026-12-02 |
 
-Ordered by share of fully green runs, then checks passed, then speed.
+Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
 ## Failures by model
 
@@ -31,6 +31,64 @@ No check failed in any run.
 | Scenario | Check | Failed in |
 |---|---|---|
 | northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 2 of 3 runs |
+
+## Hard scenarios: who failed what
+
+### ambiguous_follow_ups
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
+
+### conflicting_sources_three_way
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
+
+### long_interview
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
+
+### many_entities_precision
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
+
+### multilingual_mixed
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
+
+### preference_adherence
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
+
+### refusal_and_honesty
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
 
 ## Not evaluated
 

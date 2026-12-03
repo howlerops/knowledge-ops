@@ -86,7 +86,10 @@ pub enum SourceContent {
     Inline { text: String, language: String },
     /// Encrypted under the source's own key (`ko-vault`). Only the graph produces and opens
     /// this; callers above the graph see `Inline` or `Shredded`.
-    Sealed { sealed: SealedText, language: String },
+    Sealed {
+        sealed: SealedText,
+        language: String,
+    },
     /// Erased; tombstone only.
     Shredded { at: DateTime<Utc> },
 }
