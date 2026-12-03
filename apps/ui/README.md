@@ -105,12 +105,23 @@ passing test of the current values), "Save without testing", Reset to default. E
     docs/                    screenshots
 
 When the API changes, update `src/api/types.ts` and `src/api/client.ts` (routes in
-`crates/api/src/routes.rs` and `chat.rs`, shapes in `views.rs`), then `tests/mock-api.mjs`, then run both suites. Auth for now is a dev token kept in
-memory and sent as a bearer header; cookie sessions (spec 0030) change only `headers()` and
-`signOut()` in `client.ts`.
+`crates/api/src/routes.rs` and `chat.rs`, shapes in `views.rs`), then `tests/mock-api.mjs`, then run both suites. Auth is spec 0040: see below.
 
 ## Addresses
 
 `/ask`, `/t/<thread id>` (a server thread; reload restores it), `/settings/models` (admins; account menu > Settings, spec 0038), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
 Navigation uses browser history. A reload loses the token, so it shows sign-in first, then
 opens the address that was loaded.
+
+## Sign-in (spec 0040)
+
+`state/session.ts`, `screens/SignIn.tsx`, `api/client.ts`. The card asks `GET /auth/config` and offers
+"Continue with <provider>" when OIDC is on and the dev-token field only when dev tokens are on. nsh's web
+target has no same-tab navigation, so the button opens the server's `/auth/login` in a new tab
+(`openUrl`) and this tab polls `/v1/me` until the session cookie works; a blocked pop-up is said plainly.
+After sign-in the app uses the HttpOnly cookie only (no token in memory), every request carries
+`X-Requested-With: ko`, a reload or new tab restores the session, a 401 on a cookie session returns to the
+card with "Your session ended", and Sign out calls `POST /auth/logout`. A refused sign-in arrives as
+`/?signin_error=<code>` and the card shows the words for the code (unknown codes are named, other text is
+never echoed); the address is cleaned afterwards. Mock: `mock.state.auth` (`oidc`, `devTokens`, `refuse`).
+Screenshots: `signin-oidc.png`, `signin-refused.png` (mock), `real-signin-refused.png` (real server).

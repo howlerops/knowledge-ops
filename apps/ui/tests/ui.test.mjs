@@ -1044,6 +1044,189 @@ test("ui_settings_models_answer_footer_shows_the_model", async () => {
   await visible("Answered with gpt-6.2-astra");
 });
 
+// ---- Spec 0040: sign-in with OpenID Connect, cookie sessions ------------------------------
+
+/** Opens the app signed out, with the server (mock) set to offer what `auth` says. */
+async function signedOut(auth, pg = page) {
+  Object.assign(mock.state.auth, auth);
+  await pg.goto(mock.url + "/");
+}
+const providerButton = (pg = page) => button("Continue with Fake ID", pg);
+const devField = (pg = page) => field(pg, "Dev token");
+const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("Open menu", pg).waitFor({ state: "visible" }));
+/** Presses the provider button and returns the tab the server's login opened. */
+async function providerSignIn(pg = page, c = ctx) {
+  const popup = c.waitForEvent("page");
+  await providerButton(pg).click();
+  const tab = await popup;
+  tab.setDefaultTimeout(LONG);
+  return tab;
+}
+
+test("ui_sign_in_offers_only_what_the_server_enables", async () => {
+  // Dev token only (what a bare server says): no provider button.
+  await signedOut({ oidc: false, devTokens: true });
+  await devField().waitFor({ state: "visible" });
+  assert.equal(await providerButton().count(), 0);
+  // Provider and dev token: both, the provider first.
+  await signedOut({ oidc: true, devTokens: true });
+  await providerButton().waitFor({ state: "visible" });
+  await devField().waitFor({ state: "visible" });
+  await visible("or use a development token");
+  // Provider only: no token field at all.
+  await signedOut({ oidc: true, devTokens: false });
+  await providerButton().waitFor({ state: "visible" });
+  assert.equal(await devField().count(), 0);
+  // Neither: say so, offer nothing.
+  await signedOut({ oidc: false, devTokens: false });
+  await visible("Sign-in is not set up on this server.");
+  assert.equal(await providerButton().count(), 0);
+  assert.equal(await devField().count(), 0);
+  // The name on the button is the server's.
+  await signedOut({ oidc: true, devTokens: false, name: "Okta" });
+  await button("Continue with Okta").waitFor({ state: "visible" });
+});
+
+test("ui_oidc_sign_in_uses_the_cookie_and_no_token", async () => {
+  await signedOut({ oidc: true, devTokens: false, person: "ann-token" });
+  await providerButton().waitFor({ state: "visible" });
+  const tab = await providerSignIn();
+  // The server's login redirected the new tab to the app, signed in by cookie.
+  await tab.waitForURL(mock.url + "/");
+  // This tab notices by itself.
+  await inApp();
+  await visible("What would you like to know, Ann?");
+  assert.equal(mock.state.auth.popups, 1);
+  const me = requests("GET", "/v1/me").at(-1);
+  assert.equal(me.auth, "", "a bearer token was sent");
+  assert.equal(me.cookie, true);
+  assert.equal(me.header, "ko");
+  // A state-changing call carries the CSRF header, and still no token.
+  mock.releaseAsk();
+  await ask(Q.default);
+  await visible("Northwind has 42 active customers");
+  const post = askPaths().at(-1);
+  assert.equal(post.header, "ko");
+  assert.equal(post.auth, "");
+  // Nothing about the session is in web storage or readable by the page.
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
+  assert.ok(!stored.includes("mock-session") && !stored.includes("ann-token"), stored);
+});
+
+test("ui_oidc_reload_and_new_tabs_restore_the_session_from_the_cookie", async () => {
+  await signedOut({ oidc: true, devTokens: false });
+  const tab = await providerSignIn();
+  await inApp();
+  await tab.close();
+  await page.reload();
+  await inApp();
+  await visible("What would you like to know, Ann?");
+  // A deep link in a fresh tab of the same browser needs no new sign-in either.
+  const other = await ctx.newPage();
+  other.setDefaultTimeout(LONG);
+  await other.goto(mock.url + "/memory");
+  await inApp(other);
+  await other.getByText("Remember things about me").first().waitFor({ state: "visible" });
+  // Another browser has no cookie: it sees the card, not the app.
+  const stranger = await browser.newContext({ viewport: { width: 1000, height: 700 } });
+  const sp = await stranger.newPage();
+  sp.setDefaultTimeout(LONG);
+  await sp.goto(mock.url + "/");
+  await providerButton(sp).waitFor({ state: "visible" });
+  await stranger.close();
+});
+
+test("ui_sign_out_ends_the_session_on_the_server", async () => {
+  await signedOut({ oidc: true, devTokens: false });
+  await providerSignIn();
+  await inApp();
+  await page.getByRole("button", { name: /^Account menu for/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await providerButton().waitFor({ state: "visible" });
+  await until(() => requests("POST", "/auth/logout").length === 1, "the logout call");
+  assert.equal(requests("POST", "/auth/logout")[0].header, "ko");
+  assert.equal(mock.state.auth.session, false);
+  // Signed out for good: a reload does not bring the session back.
+  await page.reload();
+  await providerButton().waitFor({ state: "visible" });
+  assert.equal(await page.getByText("What would you like to know").count(), 0);
+});
+
+test("ui_session_that_ends_returns_to_sign_in_and_says_so", async () => {
+  await signedOut({ oidc: true, devTokens: false });
+  await providerSignIn();
+  await inApp();
+  await visible("What would you like to know, Ann?");
+  // The server forgets the session (idle timeout, revoked by an administrator).
+  mock.state.auth.session = false;
+  await nav("Memory");
+  await providerButton().waitFor({ state: "visible" });
+  await visible("Your session ended. Sign in again.");
+});
+
+test("ui_refused_sign_in_shows_the_reason_plainly", async () => {
+  await signedOut({ oidc: true, devTokens: false, refuse: "not_provisioned" });
+  const tab = await providerSignIn();
+  // The tab the provider sent back shows why; this one keeps waiting and can be left.
+  await tab.getByText("Your administrator has not added you to this workspace yet.", { exact: false }).first().waitFor({ state: "visible" });
+  assert.equal(new URL(tab.url()).search, "", "the reason stays in the address");
+  assert.equal(await tab.getByText("What would you like to know").count(), 0);
+  await providerButton(tab).waitFor({ state: "visible" }); // and can try again
+  await visible("Finish signing in in the window that opened.");
+  await button("Cancel").click();
+  await providerButton().waitFor({ state: "visible" });
+  // A reload of the refused tab starts clean.
+  await tab.reload();
+  await providerButton(tab).waitFor({ state: "visible" });
+  assert.equal(await tab.getByText("Your administrator has not added you").count(), 0);
+});
+
+test("ui_every_refusal_has_its_own_words_and_nothing_else_is_shown", async () => {
+  const words = {
+    no_workspace: "No workspace uses this email domain.",
+    not_provisioned: "has not added you to this workspace yet",
+    deactivated: "has been deactivated",
+    email_unverified: "has not verified your email address",
+    domain_not_allowed: "email domain is not allowed",
+    state_mismatch: "started in another window or has been used already",
+    login_expired: "took too long or was started in another browser",
+    provider_denied: "cancelled or refused the sign-in",
+    token_invalid: "could not be verified",
+    provider_error: "did not answer correctly",
+    server_error: "went wrong on our side",
+  };
+  Object.assign(mock.state.auth, { oidc: true, devTokens: false });
+  for (const [code, fragment] of Object.entries(words)) {
+    await page.goto(`${mock.url}/?signin_error=${code}`);
+    await visible(fragment);
+  }
+  await page.goto(`${mock.url}/?signin_error=something_new`);
+  await visible("Sign-in was refused (something_new).");
+  // What does not look like a code is not echoed.
+  await page.goto(`${mock.url}/?signin_error=%3Cb%3Ehi%3C/b%3E&x=1`);
+  await providerButton().waitFor({ state: "visible" });
+  assert.equal(await page.getByText("Sign-in was refused").count(), 0);
+  assert.ok(!(await body()).includes("<b>"));
+});
+
+test("ui_blocked_sign_in_window_says_how_to_fix_it", async () => {
+  await ctx.addInitScript(() => { window.open = () => null; });
+  await signedOut({ oidc: true, devTokens: false });
+  await providerButton().click();
+  await visible("Your browser blocked the sign-in window.");
+  assert.equal(mock.state.auth.popups, 0);
+  await providerButton().waitFor({ state: "visible" });
+});
+
+test("ui_dev_token_still_works_beside_the_provider", async () => {
+  await signedOut({ oidc: true, devTokens: true });
+  await devField().fill("lea-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("What would you like to know, Lea?");
+  assert.equal(requests("GET", "/v1/me").at(-1).auth, "lea-token");
+  assert.equal(requests("GET", "/v1/me").at(-1).header, "ko");
+});
+
 // The screenshots of the spec, at deviceScaleFactor 2 (the phone at its own).
 test("ui_screenshots_are_written", async () => {
   const shot = (name, pg = page) => pg.screenshot({ path: path.join(shotDir, name) });
@@ -1248,4 +1431,25 @@ test("ui_screenshots_are_written", async () => {
   await settle(p3);
   await shot("settings-models-mobile.png", p3);
   await phone3.close();
+
+  // Spec 0040: the sign-in card with a provider, and a refused sign-in.
+  mock.reset();
+  Object.assign(mock.state.auth, { oidc: true, devTokens: false, name: "Google" });
+  const inCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const ip = await inCtx.newPage();
+  ip.setDefaultTimeout(LONG);
+  await ip.goto(mock.url + "/");
+  await button("Continue with Google", ip).waitFor({ state: "visible" });
+  await settle(ip);
+  await shot("signin-oidc.png", ip);
+  mock.state.auth.refuse = "not_provisioned";
+  const refusedTab = inCtx.waitForEvent("page");
+  await button("Continue with Google", ip).click();
+  const rp = await refusedTab;
+  rp.setDefaultTimeout(LONG);
+  await rp.setViewportSize({ width: 1440, height: 900 });
+  await rp.getByText("Your administrator has not added you to this workspace yet.", { exact: false }).first().waitFor({ state: "visible" });
+  await settle(rp);
+  await shot("signin-refused.png", rp);
+  await inCtx.close();
 });

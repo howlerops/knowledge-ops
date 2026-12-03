@@ -133,6 +133,10 @@ function initialState() {
     corrections: [],
     ratings: [],
     models: { settings: null, keySet: false, regulated: false, testPlan: [], testBodies: [], savedKeys: [] },
+    // Sign-in (spec 0040). `oidc` turns on the provider button; `refuse` is the reason the next
+    // provider sign-in is refused with (null: it succeeds as `person`); `session` is the cookie
+    // session, if any.
+    auth: { oidc: false, name: "Fake ID", devTokens: true, refuse: null, person: "ann-token", session: false, popups: 0 },
     ...chatState(),
   };
 }
@@ -433,11 +437,45 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     return res.end();
   }
 
+  const SESSION_COOKIE = "ko_session=mock-session";
+
+  /** `/auth/*` as the server answers it (crates/api/src/signin.rs): config, login, logout. */
+  async function authRoutes(req, res, url) {
+    const a = state.auth;
+    const body = req.method === "GET" ? undefined : await readBody(req);
+    state.log.push({ method: req.method, path: url.pathname + url.search, body, auth: "", header: req.headers["x-requested-with"] ?? null });
+    if (url.pathname === "/auth/config" && req.method === "GET")
+      return json(res, 200, { oidc: a.oidc, provider_name: a.oidc ? a.name : null, dev_tokens: a.devTokens });
+    if (url.pathname === "/auth/login" && req.method === "GET") {
+      const to = url.searchParams.get("return_to") ?? "/";
+      if (!/^\/(?![/\\])[^\s\\]*$/.test(to)) return err(res, 400, "bad_request", "return_to must be a path on this site");
+      a.popups += 1;
+      if (a.refuse) {
+        res.writeHead(302, { location: `/?signin_error=${a.refuse}` });
+        return res.end();
+      }
+      a.session = true;
+      res.writeHead(302, { location: to, "set-cookie": `${SESSION_COOKIE}; Path=/; HttpOnly; SameSite=Lax` });
+      return res.end();
+    }
+    if (url.pathname === "/auth/logout" && req.method === "POST") {
+      if (req.headers["x-requested-with"] !== "ko") return err(res, 403, "csrf", "cross-site request refused");
+      a.session = false;
+      res.writeHead(204, { "set-cookie": "ko_session=; Path=/; HttpOnly; Max-Age=0" });
+      return res.end();
+    }
+    return err(res, 404, "not_found", "not found");
+  }
+
   async function api(req, res, url) {
     const auth = (req.headers.authorization || "").replace(/^Bearer /, "");
     const body = req.method === "GET" ? undefined : await readBody(req);
-    state.log.push({ method: req.method, path: url.pathname + url.search, body, auth });
-    const who = TOKENS[auth];
+    const cookie = (req.headers.cookie || "").split(/;\s*/).includes(SESSION_COOKIE) && state.auth.session;
+    state.log.push({ method: req.method, path: url.pathname + url.search, body, auth, cookie: !!cookie, header: req.headers["x-requested-with"] ?? null });
+    // A request with a cookie session needs the CSRF header when it changes state, as on the server.
+    if (!auth && cookie && req.method !== "GET" && req.headers["x-requested-with"] !== "ko")
+      return err(res, 403, "csrf", "cross-site request refused");
+    const who = TOKENS[auth] ?? (cookie ? TOKENS[state.auth.person] : undefined);
     if (!who) return err(res, 401, "unauthorized", "missing or invalid bearer token");
     const reviewer = who.roles.includes("admin");
     const p = url.pathname;
@@ -686,7 +724,9 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
-    (url.pathname.startsWith("/v1/") ? api(req, res, url) : Promise.resolve(serveStatic(req, res, url)))
+    (url.pathname.startsWith("/v1/") ? api(req, res, url)
+      : url.pathname.startsWith("/auth/") ? authRoutes(req, res, url)
+      : Promise.resolve(serveStatic(req, res, url)))
       .catch((e) => { try { err(res, 500, "internal", String(e)); } catch { /* closed */ } });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));

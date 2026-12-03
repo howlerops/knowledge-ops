@@ -132,3 +132,30 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   (`regco-admin-token`).
 - `Answered.model` (`{provider, model}`, from the chat model's `info()`) is in the `answer` event and
   stored turns; absent in older turns.
+
+## Sign-in: OIDC, cookie sessions, SCIM (spec 0040)
+
+- `src/signin.rs`: `SignIn` (builder; `from_env` reads `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`,
+  `KO_OIDC_CLIENT_SECRET`, `KO_OIDC_NAME`, `KO_OIDC_ALLOWED_DOMAINS`, `KO_PUBLIC_URL`,
+  `KO_INSECURE_COOKIES=1`) is attached with `SignIn::wrap(bearer)`, which returns the
+  `Arc<dyn Authenticator>` for `ApiState`. `ApiState` is unchanged: `Authenticator::sign_in()`
+  has a default `None`, so `backends/omnigraph` compiles as is (and has no OIDC until it calls
+  `SignIn::from_env(..).wrap(..)`).
+- Routes: `GET /auth/config`, `GET /auth/login?return_to=`, `GET /auth/callback`,
+  `POST /auth/logout`. State, nonce, PKCE verifier and return_to stay server side behind the
+  HMAC-signed `ko_login` cookie (Path=/auth, 10 min, single use). A refused callback redirects to
+  `/?signin_error=<code>` (codes in `apps/ui/src/state/session.ts`). `return_to` must be an
+  absolute path (not `//`, no backslash or control characters). `/auth/*` is rate limited per
+  peer address (60/min; proxies are not trusted, `serve` uses connect info).
+- Request auth (`auth.rs`): an `Authorization` header means bearer only; otherwise the
+  `ko_session` cookie. Cookie requests other than GET/HEAD/OPTIONS need `X-Requested-With: ko`
+  and `Origin` equal to `KO_PUBLIC_URL`'s origin (or the `Host` when unset): 403 `csrf`.
+- SCIM (`src/scim.rs`, logic in `ko-auth`): bearer `kosc_<tenant>_<random>`, only its SHA-256
+  is in the tenant's `SecretStore` (`scim_token`). `PUT /v1/settings/scim/token` (admin) shows
+  it once; `GET /v1/settings/scim`, `DELETE .../token`. Auto-provisioning of unknown people is
+  on exactly while the tenant has no SCIM token.
+- `src/directory.rs`: `Directory` over the graph. People are `Person` nodes; `ScimUser` and
+  `ScimGroup` are `internal`-labelled nodes only the system principal reads.
+- Tests: `tests/auth.rs` drives the router with `FakeOidc` (`ko-auth` testkit). The scripted
+  server serves the fake provider (`fake oidc: ...`, identity chosen by
+  `GET <fake>/fake/identity?email=&name=&verified=`).

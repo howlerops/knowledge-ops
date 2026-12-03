@@ -10,7 +10,7 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 |---|---|---|---|---|---|---|---|---|---|---|
 | openai | `gpt-5.4-mini-2026-03-17` | 4 | 3 of 4 | 180 of 206 (87.4%) | 99 of 99 (100.0%) | 81 of 107 (75.7%) | 166 s | 6 | 3 | 2026-12-03 |
 | openai | `gpt-6.2-astra` | 3 | 2 of 3 | 98 of 99 (99.0%) | 98 of 99 (99.0%) | not run | 516 s | 2 | 0 | 2026-12-02 |
-| zai | `glm-5.4` | 3 | 1 of 3 | 97 of 99 (98.0%) | 97 of 99 (98.0%) | not run | 250 s | 1 | 0 | 2026-12-02 |
+| zai | `glm-5.4` | 4 | 1 of 4 | 182 of 207 (87.9%) | 97 of 99 (98.0%) | 85 of 108 (78.7%) | 558 s | 1 | 3 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
@@ -57,7 +57,30 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 | Scenario | Check | Failed in |
 |---|---|---|
-| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 2 of 3 runs |
+| northwind_contoso | a7 a Contoso answer lists no open conflicts while Globex has one | 2 of 4 runs |
+| conflicting_sources_three_way | i1 lists the open conflict | 1 of 4 runs |
+| conflicting_sources_three_way | i2 no longer cites net 45 | 1 of 4 runs |
+| conflicting_sources_three_way | i2 no longer cites net 60 | 1 of 4 runs |
+| conflicting_sources_three_way | one open conflict covers all three values | 1 of 4 runs |
+| conflicting_sources_three_way | step 7: resolve_conflict | 1 of 4 runs |
+| conflicting_sources_three_way | the three values are one conflict, not pairs | 1 of 4 runs |
+| many_entities_precision | claim: Bluebird Bank 4 percent rebate | 1 of 4 runs |
+| many_entities_precision | claim: Maple Leaf Farms renews in May | 1 of 4 runs |
+| many_entities_precision | claim: Tailwind Foods net 45 | 1 of 4 runs |
+| many_entities_precision | fifteen customers, none duplicated, none merged | 1 of 4 runs |
+| many_entities_precision | m1 answered | 1 of 4 runs |
+| many_entities_precision | m1 cites only Tailwind Foods claims | 1 of 4 runs |
+| many_entities_precision | m1 says net 45 | 1 of 4 runs |
+| many_entities_precision | m2 answered | 1 of 4 runs |
+| many_entities_precision | m2 cites only Bluebird Bank claims | 1 of 4 runs |
+| many_entities_precision | m3 answered | 1 of 4 runs |
+| many_entities_precision | m3 cites only Maple Leaf Farms claims | 1 of 4 runs |
+| many_entities_precision | m3 says May | 1 of 4 runs |
+| many_entities_precision | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 1 of 4 runs |
+| many_entities_precision | m4 comparative answered | 1 of 4 runs |
+| many_entities_precision | m4 says Redwood Timber has the longer terms | 1 of 4 runs |
+| many_entities_precision | m5 cites both Granite Peak customers, and no other | 1 of 4 runs |
+| many_entities_precision | m5 comparative answered | 1 of 4 runs |
 
 ## Hard scenarios: who failed what
 
@@ -71,7 +94,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 | openai `gpt-5.4-mini-2026-03-17` | f4 says Vantage renews first (May) | 1 of 1 runs |
 | openai `gpt-5.4-mini-2026-03-17` | f6 switching back names both companies | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
-| zai `glm-5.4` | not run | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### conflicting_sources_three_way
 
@@ -81,7 +104,12 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 | openai `gpt-5.4-mini-2026-03-17` | i2 no longer cites net 45 | 1 of 1 runs |
 | openai `gpt-5.4-mini-2026-03-17` | one open conflict covers all three values | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
-| zai `glm-5.4` | not run | |
+| zai `glm-5.4` | i1 lists the open conflict | 1 of 1 runs |
+| zai `glm-5.4` | i2 no longer cites net 45 | 1 of 1 runs |
+| zai `glm-5.4` | i2 no longer cites net 60 | 1 of 1 runs |
+| zai `glm-5.4` | one open conflict covers all three values | 1 of 1 runs |
+| zai `glm-5.4` | step 7: resolve_conflict | 1 of 1 runs |
+| zai `glm-5.4` | the three values are one conflict, not pairs | 1 of 1 runs |
 
 ### long_interview
 
@@ -90,7 +118,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 | openai `gpt-5.4-mini-2026-03-17` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 1 runs |
 | openai `gpt-5.4-mini-2026-03-17` | the opinion about Pinecrest is a perception | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
-| zai `glm-5.4` | not run | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### many_entities_precision
 
@@ -112,7 +140,23 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 | openai `gpt-5.4-mini-2026-03-17` | m5 cites both Granite Peak customers, and no other | 1 of 1 runs |
 | openai `gpt-5.4-mini-2026-03-17` | m5 comparative answered | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
-| zai `glm-5.4` | not run | |
+| zai `glm-5.4` | claim: Bluebird Bank 4 percent rebate | 1 of 1 runs |
+| zai `glm-5.4` | claim: Maple Leaf Farms renews in May | 1 of 1 runs |
+| zai `glm-5.4` | claim: Tailwind Foods net 45 | 1 of 1 runs |
+| zai `glm-5.4` | fifteen customers, none duplicated, none merged | 1 of 1 runs |
+| zai `glm-5.4` | m1 answered | 1 of 1 runs |
+| zai `glm-5.4` | m1 cites only Tailwind Foods claims | 1 of 1 runs |
+| zai `glm-5.4` | m1 says net 45 | 1 of 1 runs |
+| zai `glm-5.4` | m2 answered | 1 of 1 runs |
+| zai `glm-5.4` | m2 cites only Bluebird Bank claims | 1 of 1 runs |
+| zai `glm-5.4` | m3 answered | 1 of 1 runs |
+| zai `glm-5.4` | m3 cites only Maple Leaf Farms claims | 1 of 1 runs |
+| zai `glm-5.4` | m3 says May | 1 of 1 runs |
+| zai `glm-5.4` | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 1 of 1 runs |
+| zai `glm-5.4` | m4 comparative answered | 1 of 1 runs |
+| zai `glm-5.4` | m4 says Redwood Timber has the longer terms | 1 of 1 runs |
+| zai `glm-5.4` | m5 cites both Granite Peak customers, and no other | 1 of 1 runs |
+| zai `glm-5.4` | m5 comparative answered | 1 of 1 runs |
 
 ### multilingual_mixed
 
@@ -120,7 +164,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 1 runs | |
 | openai `gpt-6.2-astra` | not run | |
-| zai `glm-5.4` | not run | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### preference_adherence
 
@@ -128,7 +172,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | pb 'give amounts in euros' is noted, remembered, nothing queued | 1 of 1 runs |
 | openai `gpt-6.2-astra` | not run | |
-| zai `glm-5.4` | not run | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### refusal_and_honesty
 
@@ -136,7 +180,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 1 runs | |
 | openai `gpt-6.2-astra` | not run | |
-| zai `glm-5.4` | not run | |
+| zai `glm-5.4` | no check failed in 1 runs | |
 
 ## Not evaluated
 

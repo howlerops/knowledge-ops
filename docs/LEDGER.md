@@ -71,6 +71,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0044 | Postgres control plane: registry, durable job queue, meter | 19 | code | claude-code-standard | landed | 90d9201 |
 | 0045 | Harder evals | 19 | tooling | claude-code-standard | landed | b07b508 |
 | 0046 | ADLC fixes found in use | 19 | tooling | claude-code-economy | landed | 621975d |
+| 0047 | What the hard evals found: long replies lost, disagreements mis-detected | 20 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

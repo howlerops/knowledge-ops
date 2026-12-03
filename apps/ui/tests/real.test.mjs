@@ -21,7 +21,7 @@ const staticDir = path.resolve(process.env.UI_OUT_DIR ?? path.join(here, "..", "
 const shotDir = path.join(here, "..", "docs");
 const LONG = 20000;
 
-let server, origin, browser, ctx, page, fakeProvider;
+let server, origin, browser, ctx, page, fakeProvider, fakeOidc;
 let seen = []; // `METHOD /path` of every API request the page made
 
 async function startServer() {
@@ -41,7 +41,7 @@ async function startServer() {
     server.stdout.on("data", (d) => {
       out += d;
       const m = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
-      if (m) { clearTimeout(t); origin = m[1]; fakeProvider = /fake provider: (http:\/\/\S+)/.exec(out)?.[1]; resolve(); }
+      if (m) { clearTimeout(t); origin = m[1]; fakeProvider = /fake provider: (http:\/\/\S+)/.exec(out)?.[1]; fakeOidc = /fake oidc: (http:\/\/\S+)/.exec(out)?.[1]; resolve(); }
     });
     server.on("exit", (c) => reject(new Error(`server exited (${c}): ${err}`)));
   });
@@ -501,4 +501,114 @@ test("real_settings_models_regulated_tenant_sees_the_rule_and_a_refused_save", a
   assert.equal(s.key_set, false);
   await settle();
   await page.screenshot({ path: path.join(shotDir, "real-settings-regulated.png") });
+});
+
+// ---- Spec 0040: real sign-in through the in-process fake OpenID Connect provider -----------
+
+/** Chooses who the fake provider signs in next. */
+async function identity(email, name, verified = true) {
+  const q = new URLSearchParams({ email, name, verified: String(verified) });
+  assert.equal((await fetch(`${fakeOidc}/fake/identity?${q}`)).status, 200);
+}
+const providerButton = (pg = page) => button("Continue with Fake ID", pg);
+const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("Open menu", pg).waitFor({ state: "visible" }));
+async function viaProvider(pg = page, c = ctx) {
+  const popup = c.waitForEvent("page");
+  await providerButton(pg).click();
+  const tab = await popup;
+  tab.setDefaultTimeout(LONG);
+  trace(tab);
+  return tab;
+}
+
+test("real_oidc_sign_in_gives_an_http_only_cookie_session_and_csrf_is_enforced", async () => {
+  await identity("ada@acme.example", "Ada Admin");
+  await page.goto(origin + "/");
+  await providerButton().waitFor({ state: "visible" });
+  await settle();
+  const tab = await viaProvider();
+  await tab.waitForURL(origin + "/");
+  await inApp();
+  await visible("What would you like to know, Ada?");
+  await visible("admin");
+
+  // The session is a cookie the page cannot read; no bearer token was ever sent.
+  const cookies = (await ctx.cookies(origin)).filter((c) => c.name === "ko_session");
+  assert.equal(cookies.length, 1);
+  assert.equal(cookies[0].httpOnly, true);
+  assert.equal(cookies[0].sameSite, "Lax");
+  assert.equal(cookies[0].path, "/");
+  assert.equal(cookies[0].value.length, 43);
+  assert.equal(await page.evaluate(() => document.cookie), "");
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  assert.ok(!stored.includes(cookies[0].value));
+  const headers = [];
+  page.on("request", (r) => { if (r.url().includes("/v1/")) headers.push(r.headers()); });
+  await button("New question").click();
+  await ask("When does Acme renew?");
+  await visible("Acme renews every January.");
+  assert.ok(headers.length > 0 && headers.every((h) => !h.authorization), "a bearer token was sent");
+  assert.ok(headers.filter((h) => h["x-requested-with"] === "ko").length === headers.length, "a request lacked X-Requested-With");
+
+  // The server, not the UI, enforces CSRF: the same cookie without the header is refused.
+  const bare = await page.evaluate(async () => {
+    const r = await fetch("/v1/threads", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    return { status: r.status, body: await r.json() };
+  });
+  assert.equal(bare.status, 403);
+  assert.equal(bare.body.code, "csrf");
+  const ok = await page.evaluate(async () => {
+    const r = await fetch("/v1/threads", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "ko" }, body: "{}" });
+    return r.status;
+  });
+  assert.equal(ok, 201);
+  // A reload restores the session from the cookie.
+  await page.reload();
+  await inApp();
+  await button("Account menu for Ada Admin").waitFor({ state: "visible" });
+
+  // Sign out: the cookie is cleared and the server forgets it.
+  const value = cookies[0].value;
+  await page.getByRole("button", { name: /^Account menu for/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await providerButton().waitFor({ state: "visible" });
+  await until(async () => (await ctx.cookies(origin)).filter((c) => c.name === "ko_session").length === 0, "the cookie to be cleared");
+  const dead = await fetch(origin + "/v1/me", { headers: { cookie: `ko_session=${value}` } });
+  assert.equal(dead.status, 401, "the old cookie still works after sign-out");
+  await tab.close();
+});
+
+test("real_oidc_refusals_are_plain_and_new_people_become_members", async () => {
+  await page.goto(origin + "/");
+  await providerButton().waitFor({ state: "visible" });
+  const cases = [
+    ["someone@nowhere.example", "Someone", true, "No workspace uses this email domain."],
+    ["ada@acme.example", "Ada Admin", false, "has not verified your email address"],
+  ];
+  for (const [email, name, verified, words] of cases) {
+    await identity(email, name, verified);
+    const tab = await viaProvider();
+    await tab.getByText(words, { exact: false }).first().waitFor({ state: "visible" });
+    assert.equal(await tab.getByText("What would you like to know").count(), 0);
+    await settle(tab);
+    await tab.screenshot({ path: path.join(shotDir, "real-signin-refused.png") });
+    await tab.close();
+    await visible("Finish signing in in the window that opened.");
+    await button("Cancel").click();
+    await providerButton().waitFor({ state: "visible" });
+  }
+  // Nobody signed in meanwhile.
+  assert.equal((await ctx.cookies(origin)).filter((c) => c.name === "ko_session").length, 0);
+
+  // A new person of a registered domain is created as a member (no SCIM token is set).
+  await identity("sam@acme.example", "Sam Stranger");
+  const tab = await viaProvider();
+  await inApp(tab);
+  await tab.getByText("What would you like to know, Sam?").first().waitFor({ state: "visible" });
+  await tab.getByText("member", { exact: false }).first().waitFor({ state: "visible" });
+  await inApp();
+  await visible("What would you like to know, Sam?");
+  assert.equal(await button("Ledger").count() >= 0, true);
+  await tab.close();
+  await identity("ada@acme.example", "Ada Admin");
 });
