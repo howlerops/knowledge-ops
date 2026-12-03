@@ -9,6 +9,14 @@ use ko_kernel::{Cause, ClaimId, CommitId, PersonId, SkillId, SourceId, TenantId}
 use ko_skills::TriggerEvent;
 use serde::{Deserialize, Serialize};
 
+/// Why a job could not be queued. The message never contains job content.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QueueError {
+    /// The queue backend could not take the job (connection lost, store full, ...).
+    #[error("job queue unavailable: {0}")]
+    Unavailable(String),
+}
+
 /// Failures after which a job is dead-lettered.
 pub const MAX_ATTEMPTS: u32 = 3;
 
@@ -53,6 +61,14 @@ pub enum Job {
         tenant: TenantId,
         claims: Vec<ClaimId>,
     },
+    /// Rebuilds the tenant's embedding index from the graph (`Indexer::rebuild`).
+    Reindex {
+        tenant: TenantId,
+    },
+    /// Crash repair: queues `Ingest` for sources that were committed but never ingested.
+    Repair {
+        tenant: TenantId,
+    },
 }
 
 impl Job {
@@ -65,7 +81,9 @@ impl Job {
             | Job::RunSkill { tenant, .. }
             | Job::Tick { tenant }
             | Job::Remember { tenant, .. }
-            | Job::Detect { tenant, .. } => *tenant,
+            | Job::Detect { tenant, .. }
+            | Job::Reindex { tenant }
+            | Job::Repair { tenant } => *tenant,
         }
     }
 }
@@ -80,7 +98,9 @@ pub struct QueuedJob {
 
 #[async_trait]
 pub trait JobQueue: Send + Sync {
-    async fn enqueue(&self, job: Job) -> u64;
+    /// Queues a job and returns its id. An error means the job was NOT queued: callers
+    /// propagate it and must not report success for the work.
+    async fn enqueue(&self, job: Job) -> Result<u64, QueueError>;
     /// Leases the oldest queued job.
     async fn next(&self) -> Option<QueuedJob>;
     async fn done(&self, id: u64);
@@ -89,6 +109,12 @@ pub trait JobQueue: Send + Sync {
     async fn dead(&self) -> Vec<(QueuedJob, String)>;
     /// Jobs waiting to be leased (leased jobs are not counted).
     async fn pending(&self) -> usize;
+    /// Jobs waiting or leased (not dead), so crash repair can tell which sources already have
+    /// an ingest on its way. A backend that cannot list returns none, and repair may then
+    /// queue an ingest that is already queued (ingest is idempotent).
+    async fn unfinished(&self) -> Vec<QueuedJob> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -117,7 +143,7 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 
 #[async_trait]
 impl JobQueue for MemoryQueue {
-    async fn enqueue(&self, job: Job) -> u64 {
+    async fn enqueue(&self, job: Job) -> Result<u64, QueueError> {
         let mut st = lock(&self.state);
         st.last_id += 1;
         let id = st.last_id;
@@ -126,7 +152,7 @@ impl JobQueue for MemoryQueue {
             job,
             attempts: 0,
         });
-        id
+        Ok(id)
     }
 
     async fn next(&self) -> Option<QueuedJob> {
@@ -159,5 +185,14 @@ impl JobQueue for MemoryQueue {
 
     async fn pending(&self) -> usize {
         lock(&self.state).queued.len()
+    }
+
+    async fn unfinished(&self) -> Vec<QueuedJob> {
+        let st = lock(&self.state);
+        st.queued
+            .iter()
+            .chain(st.leased.values())
+            .cloned()
+            .collect()
     }
 }

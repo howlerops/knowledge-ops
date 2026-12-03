@@ -159,7 +159,14 @@
         ]
       ],
       "max_per_name": 1,
-      "min_found": 7
+      "min_found": 7,
+      "exclude_type_any_words": [
+        "contract",
+        "agreement",
+        "document",
+        "deal",
+        "terms"
+      ]
     },
     {
       "type": "answered",

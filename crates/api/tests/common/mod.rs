@@ -337,6 +337,8 @@ impl World {
             },
             actions: ko_skills::ActionRegistry::new(),
             allowed_actions: Default::default(),
+            vault: None,
+            index: None,
         })
         .with_chat_retry(ko_worker::ChatRetry {
             // Tests never sleep: retries are instant and the jitter is seeded.
@@ -555,7 +557,8 @@ impl World {
                 sources: vec![id],
                 cause: Cause::Human,
             })
-            .await;
+            .await
+            .unwrap();
         Worker::new(self.rt.clone()).run_until_idle(ts()).await;
     }
 

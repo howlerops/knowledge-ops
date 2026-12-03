@@ -43,7 +43,8 @@ async fn ingest(e: &Env, t: &T, extraction: Value) {
             sources: vec![src],
             cause: Cause::Human,
         })
-        .await;
+        .await
+        .unwrap();
     Worker::new(e.rt.clone()).run_until_idle(ts()).await;
 }
 
@@ -84,7 +85,8 @@ async fn chat_ask_meters_and_queues_remember() {
             tenant: t.id(),
             turn: asked.turn.id,
         })
-        .await;
+        .await
+        .unwrap();
     t.rt.chat
         .delete_thread(&ctx, thread.id, ts())
         .await
@@ -207,7 +209,8 @@ async fn save_capture_queues_ingest_and_correct_queues_detect() {
             tenant: t.id(),
             claims: vec![new_claim],
         })
-        .await;
+        .await
+        .unwrap();
     Worker::new(e.rt.clone()).run_until_idle(ts()).await;
     let conflicts = t.all::<Conflict>().await;
     assert_eq!(conflicts.len(), 1);
@@ -305,7 +308,8 @@ async fn settle_builds_packs_of_popular_subjects_first() {
             tenant: t.id(),
             commit: extraction_commit.id.clone(),
         })
-        .await;
+        .await
+        .unwrap();
     Worker::new(e.rt.clone()).run_until_idle(ts()).await;
     let order = summary_subjects(&e)[mark..].to_vec();
     assert!(order.len() >= 2, "{order:?}");
@@ -330,7 +334,7 @@ async fn tick_rebuilds_stale_packs_of_popular_subjects_only() {
 
     let day = chrono::Duration::hours(24);
     // Under 24 hours old: left alone.
-    e.queue.enqueue(Job::Tick { tenant: t.id() }).await;
+    e.queue.enqueue(Job::Tick { tenant: t.id() }).await.unwrap();
     let later = ts() + day - chrono::Duration::minutes(1);
     Worker::new(e.rt.clone()).run_until_idle(later).await;
     assert!(
@@ -342,7 +346,7 @@ async fn tick_rebuilds_stale_packs_of_popular_subjects_only() {
 
     // Over 24 hours old: the popular subject's pack is rebuilt, the unpopular one is not.
     let now = ts() + day + chrono::Duration::minutes(1);
-    e.queue.enqueue(Job::Tick { tenant: t.id() }).await;
+    e.queue.enqueue(Job::Tick { tenant: t.id() }).await.unwrap();
     Worker::new(e.rt.clone()).run_until_idle(now).await;
     let rebuilt: Vec<_> = t
         .all::<Pack>()

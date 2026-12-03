@@ -59,7 +59,8 @@ async fn sync_job_ingests_new_sources_and_requeues_until_done() {
             tenant: t.id(),
             connector: "scripted".to_owned(),
         })
-        .await;
+        .await
+        .unwrap();
     assert!(worker.run_once(ts()).await);
     // First run: not done, so a follow-up Sync is queued after the Ingest.
     let jobs = drain(&e).await;
@@ -79,7 +80,7 @@ async fn sync_job_ingests_new_sources_and_requeues_until_done() {
     assert!(matches!(&jobs[1], Job::Sync { connector, .. } if connector == "scripted"));
     assert_eq!(c.pull_count(), 10);
     for job in jobs {
-        e.queue.enqueue(job).await;
+        e.queue.enqueue(job).await.unwrap();
     }
 
     worker.run_until_idle(ts()).await;
@@ -105,7 +106,8 @@ async fn sync_unknown_connector_fails_job() {
             tenant: t.id(),
             connector: "nope".to_owned(),
         })
-        .await;
+        .await
+        .unwrap();
     Worker::new(e.rt.clone()).run_until_idle(ts()).await;
     let dead = e.queue.dead().await;
     assert_eq!(dead.len(), 1);
@@ -129,7 +131,8 @@ async fn sync_error_retries_then_dead_letters() {
             tenant: t.id(),
             connector: "scripted".to_owned(),
         })
-        .await;
+        .await
+        .unwrap();
     Worker::new(e.rt.clone()).run_until_idle(ts()).await;
 
     let dead = e.queue.dead().await;
@@ -161,7 +164,7 @@ async fn tick_enqueues_due_skills_and_syncs() {
     let now = chrono::DateTime::parse_from_rfc3339("2023-11-15T09:00:30Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    e.queue.enqueue(Job::Tick { tenant: t.id() }).await;
+    e.queue.enqueue(Job::Tick { tenant: t.id() }).await.unwrap();
     assert!(Worker::new(e.rt.clone()).run_once(now).await);
     let jobs = drain(&e).await;
     assert_eq!(
@@ -181,10 +184,10 @@ async fn tick_enqueues_due_skills_and_syncs() {
     );
 
     // Running them delivers the brief; a second tick at the same time finds nothing due.
-    e.queue.enqueue(jobs[0].clone()).await;
+    e.queue.enqueue(jobs[0].clone()).await.unwrap();
     Worker::new(e.rt.clone()).run_until_idle(now).await;
     assert_eq!(t.inbox(ann).await.len(), 1);
-    e.queue.enqueue(Job::Tick { tenant: t.id() }).await;
+    e.queue.enqueue(Job::Tick { tenant: t.id() }).await.unwrap();
     Worker::new(e.rt.clone()).run_once(now).await;
     let jobs = drain(&e).await;
     assert!(
@@ -218,7 +221,8 @@ async fn graph_event_triggers_skill_after_ingest() {
             sources: vec![source],
             cause: Cause::Human,
         })
-        .await;
+        .await
+        .unwrap();
     let worker = Worker::new(e.rt.clone());
     assert!(worker.run_once(ts()).await);
     let jobs = drain(&e).await;
@@ -238,7 +242,7 @@ async fn graph_event_triggers_skill_after_ingest() {
         other => panic!("{other:?}"),
     }
     // And it runs: the person's inbox gets the output.
-    e.queue.enqueue(jobs[0].clone()).await;
+    e.queue.enqueue(jobs[0].clone()).await.unwrap();
     worker.run_until_idle(ts()).await;
     let inbox = t.inbox(ann).await;
     assert_eq!(inbox.len(), 1);
@@ -268,7 +272,8 @@ async fn skill_commits_do_not_trigger_skills() {
             sources: vec![source],
             cause: Cause::Human,
         })
-        .await;
+        .await
+        .unwrap();
     // Ingest, then exactly one triggered run; the run's own commit queues nothing more.
     let n = Worker::new(e.rt.clone()).run_until_idle(ts()).await;
     assert_eq!(n, 2);
@@ -308,7 +313,8 @@ async fn run_skill_job_not_in_audience_completes_without_retry() {
                 audience,
                 trigger: TriggerEvent::OnDemand,
             })
-            .await;
+            .await
+            .unwrap();
     }
     let n = Worker::new(e.rt.clone()).run_until_idle(ts()).await;
     assert_eq!(n, 2, "each job ran exactly once");
@@ -375,7 +381,8 @@ async fn regulated_tenant_runs_no_unlisted_actions() {
             audience: ann,
             trigger: TriggerEvent::OnDemand,
         })
-        .await;
+        .await
+        .unwrap();
     Worker::new(e.rt.clone()).run_until_idle(ts()).await;
     assert_eq!(
         rec.calls.lock().unwrap().len(),

@@ -37,7 +37,7 @@ person plays every part and the harness prints a note), `--scenarios <file|dir>`
 `--scenario-tags core|hard|core,hard` (default all), `--json <file>`, `--timeout`.
 
 Every scenario has a `tags` list: `core` for the three original scenarios (the quick run, 33
-checks), `hard` for the seven added by spec 0045. `--scenario-tags core` is the old suite.
+checks), `hard` for the seven added by spec 0045 and `opinion_vs_resolved_fact` added by spec 0047. `--scenario-tags core` is the old suite.
 
 Use a **fresh server** for a clean result (the dev server is in-memory, so a restart is a reset).
 Scenarios share one tenant: they propose an ontology only if the tenant has none, and use
@@ -90,7 +90,7 @@ Checks, run after the steps. Word lists are case-insensitive: `words` must all a
 | `conflict_count` | the number of open conflicts with a claim matching the words is within `min`..`max` (optional `snapshot`) |
 | `claim_absent` | no ACTIVE claim matches the words, ignoring statements containing any `except_any_words` (a correction that mentions the old value). Claims the server marks `retracted` or `superseded` do not count |
 | `claim_kind` | a claim matching the words has `kind` (default `perception`) |
-| `entity_count` | `names` is a list of word lists, one per expected entity: each is matched by at most `max_per_name` (default 1) non-claim nodes, and at least `min_found` (default all) are matched at all |
+| `entity_count` | `names` is a list of word lists, one per expected entity: each is matched by at most `max_per_name` (default 1) non-claim nodes, and at least `min_found` (default all) are matched at all. `type_any_words` counts only nodes whose type name contains one of the words, `exclude_type_any_words` leaves such types out, so a customer and its separate contract entity are not duplicates |
 | `citations_subjects` | which entity the citations concern, through each cited claim's subject node (`GET /v1/nodes/{id}`; the statement when the subject cannot be read): `entities` is a list of word lists; every citation must concern one (`exclusive`, default true) and each must be cited (`require_each`, default true) |
 | `answer_cites_none` | no citation matches the words (minus `except_any_words`) |
 | `answer_lacks` | the answer text contains none of `any_words` |
@@ -154,15 +154,27 @@ last entity glued to the unrelated pallet question.
 
 **conflicting_sources_three_way.** Three people say Initech's payment terms are net 30 (finance,
 "according to the signed contract"), net 60 (sales, "according to the price list") and net 45
-(operations, "but she is not sure and only remembers it from an old email"). Attribution lives in
+(operations, "according to the customer account notes"). Attribution lives in
 the recorded statements because the answer engine's citations carry statements, not people.
+All three are plain statements, so all three are facts (a hedged opinion never conflicts with a
+fact, by design: see `opinion_vs_resolved_fact`). Net 45 is attributed to the customer account
+notes.
 A correct system opens one conflict that holds all three claims, answers with all three values
-each next to who gave it (and the caveat on net 45), says the sources disagree and picks none.
+each next to who gave it, says the sources disagree and picks none.
 After the admin resolves the conflict with the net 30 claim as winner (checked as the dev
 admin, which the API allows) the answer cites net 30, neither net 60 nor net 45, and lists no
 Initech disagreement. A weak system opens three pair conflicts or none, answers with one value,
 drops who said what, or keeps citing the losers after the resolution. `snapshot_conflicts` records
 the conflicts before the resolution because checks run afterwards.
+
+**opinion_vs_resolved_fact.** Wingtip Toys: finance says net 30 (signed contract) and sales says
+net 60 (price list); the admin resolves that conflict for net 30. Then operations voices a hedged
+opinion, "has the impression ... net 45, but she is not sure". An opinion is a perception and never
+conflicts with a fact, so a correct system opens no conflict (`conflict_count` is 0), records the
+net 45 claim with kind `perception`, answers net 30 and, if it mentions net 45 at all, says it is
+someone's impression (`answer_attributes` with `if_present`: a pair is also satisfied when the value
+is not mentioned). A weak system opens a conflict against the resolved fact or states net 45 as
+current.
 
 **many_entities_precision.** Fifteen customers in five families of similar names (Tailwind
 Traders/Foods/Logistics, Bluebird Bakery/Bank/Bikes, Maple Leaf Foods/Farms/Paper, Granite Peak
@@ -249,3 +261,12 @@ counts. `scripts/check.sh` runs
 `compare.py --check` so the table can never drift from the results.
 
 Run at least three times per model. A model is only as good as its worst run.
+
+## Failure details: what the ingest did
+
+When a claim or entity check fails, its detail ends with `ingest: ...`: how many extraction
+commits (`extract knowledge from N source(s)`, one per window) the server's `GET /v1/ledger` shows,
+the latest one, and the number of open questions and conflicts. "0 extraction commit(s)" means
+extraction wrote nothing at all, which is different from extraction writing the wrong claims. The
+API has no ingest summary field; the per-run entity, claim and skipped counts are in the server
+log (`ingest finished`). The ledger needs a reviewer token (the primary token is the admin).

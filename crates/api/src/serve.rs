@@ -321,6 +321,8 @@ mod tests {
             connectors: Arc::new(NoConnectors),
             actions: ActionRegistry::new(),
             allowed_actions: BTreeSet::new(),
+            vault: None,
+            index: None,
         })
     }
 

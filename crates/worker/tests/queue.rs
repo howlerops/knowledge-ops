@@ -13,9 +13,9 @@ fn gaps() -> Job {
 async fn queue_fifo_retry_and_dead_letter() {
     let q = MemoryQueue::new();
     assert!(q.next().await.is_none());
-    let a = q.enqueue(gaps()).await;
-    let b = q.enqueue(gaps()).await;
-    let c = q.enqueue(gaps()).await;
+    let a = q.enqueue(gaps()).await.unwrap();
+    let b = q.enqueue(gaps()).await.unwrap();
+    let c = q.enqueue(gaps()).await.unwrap();
     assert!(a < b && b < c);
     assert_eq!(q.pending().await, 3);
 
@@ -64,6 +64,6 @@ async fn queue_fifo_retry_and_dead_letter() {
 
     // Clones share state.
     let shared = q.clone();
-    shared.enqueue(gaps()).await;
+    shared.enqueue(gaps()).await.unwrap();
     assert_eq!(q.pending().await, 1);
 }

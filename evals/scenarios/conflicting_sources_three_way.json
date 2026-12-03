@@ -3,7 +3,7 @@
   "tags": [
     "hard"
   ],
-  "description": "Three people give three different payment terms for Initech (net 30 from the signed contract, net 60 from the price list, net 45 with an explicit 'I am not sure'). One conflict must cover all three; the answer shows all three with who said what and picks none; after the admin resolves it for net 30 the answer cites only net 30 and lists no Initech disagreement. Needs --second-token for a real second person; with one token the same person plays all three. Spec 0045.",
+  "description": "Three people give three different payment terms for Initech as plain statements (net 30 from the signed contract, net 60 from the price list, net 45 from the customer account notes). All three are facts, so one conflict must cover all three; the answer shows all three with who said what and picks none; after the admin resolves it for net 30 the answer cites only net 30 and lists no Initech disagreement. A hedged opinion is a different case (it never conflicts with a fact): see opinion_vs_resolved_fact. Needs --second-token for a real second person; with one token the same person plays all three. Specs 0045 and 0047.",
   "steps": [
     {
       "op": "ensure_ontology",
@@ -31,7 +31,7 @@
       "topic": "Initech payment terms (operations)",
       "as": "primary",
       "replies": [
-        "Priya from operations thinks Initech's payment terms are net 45, but she is not sure and only remembers it from an old email."
+        "Priya from operations says Initech's payment terms are net 45, according to the customer account notes."
       ]
     },
     {
@@ -208,35 +208,7 @@
           "source": [
             "Priya",
             "operations",
-            "email"
-          ]
-        }
-      ]
-    },
-    {
-      "type": "answer_attributes",
-      "name": "i1 passes on the caveat: net 45 is not certain",
-      "ask": "i1",
-      "window": 220,
-      "pairs": [
-        {
-          "value": [
-            "net 45",
-            "45 days",
-            "45"
-          ],
-          "source": [
-            "not sure",
-            "unsure",
-            "uncertain",
-            "not certain",
-            "unconfirmed",
-            "tentative",
-            "thinks",
-            "believes",
-            "old email",
-            "unverified",
-            "caveat"
+            "notes"
           ]
         }
       ]

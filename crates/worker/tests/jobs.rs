@@ -130,7 +130,8 @@ async fn worker_ingest_job_builds_knowledge() {
             sources: sources[..1].to_vec(),
             cause: Cause::Human,
         })
-        .await;
+        .await
+        .unwrap();
     assert_eq!(worker.run_until_idle(ts()).await, 1);
     assert_eq!(t.claims().await.len(), 2);
 }
@@ -140,7 +141,10 @@ async fn find_gaps_job_runs() {
     let e = env();
     let t = e.tenant("acme-co").await;
     let worker = Worker::new(e.rt.clone());
-    e.queue.enqueue(Job::FindGaps { tenant: t.id() }).await;
+    e.queue
+        .enqueue(Job::FindGaps { tenant: t.id() })
+        .await
+        .unwrap();
     assert_eq!(worker.run_until_idle(ts()).await, 1);
     assert!(e.queue.dead().await.is_empty());
 }
@@ -158,7 +162,7 @@ async fn failed_job_retries_then_dead_letters() {
     };
 
     // The model fails on every attempt: three runs, then the dead list.
-    let id = e.queue.enqueue(job.clone()).await;
+    let id = e.queue.enqueue(job.clone()).await.unwrap();
     e.script_err("model down");
     e.script_err("model down");
     e.script_err("model down");
@@ -184,7 +188,7 @@ async fn failed_job_retries_then_dead_letters() {
     assert_eq!(extraction_calls, 3);
 
     // One transient failure: the retry succeeds and nothing is dead-lettered.
-    e.queue.enqueue(job).await;
+    e.queue.enqueue(job).await.unwrap();
     e.script_err("blip");
     e.script_ok(extraction(vec![acme_claim(
         "payment_terms",
@@ -202,7 +206,10 @@ async fn failed_job_retries_then_dead_letters() {
         .set_status(t.id(), ko_control::TenantStatus::Suspended)
         .await
         .unwrap();
-    e.queue.enqueue(Job::FindGaps { tenant: t.id() }).await;
+    e.queue
+        .enqueue(Job::FindGaps { tenant: t.id() })
+        .await
+        .unwrap();
     assert_eq!(worker.run_until_idle(ts()).await, 3);
     let dead = e.queue.dead().await;
     assert_eq!(dead.len(), 2);

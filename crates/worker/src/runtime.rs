@@ -11,11 +11,13 @@ use ko_control::{
     tenant_ctx,
 };
 use ko_graph::Graph;
-use ko_kernel::{Actor, Person, Region, TenantCtx, TenantId};
-use ko_models::{ModelSet, RetryPolicy, Sleeper};
+use ko_index::EmbeddingIndex;
+use ko_kernel::{Actor, Person, Region, SourceId, TenantCtx, TenantId};
+use ko_models::{Embedder, ModelSet, RetryPolicy, Sleeper};
 use ko_policy::{Authorizer, PolicySet};
 use ko_skills::{ActionRegistry, SkillSettings};
 use ko_store::{MemoryStore, Store};
+use ko_vault::Vault;
 
 use crate::error::RuntimeError;
 use crate::queue::{JobQueue, MemoryQueue};
@@ -79,6 +81,9 @@ impl ConnectorSource for FixedConnectors {
     }
 }
 
+/// The embedding index and the embedder that fills and queries it.
+pub type IndexHandles = (Arc<dyn EmbeddingIndex>, Arc<dyn Embedder>);
+
 /// Everything a `Runtime` is made of.
 pub struct RuntimeParts {
     pub store: Arc<dyn Store>,
@@ -92,6 +97,13 @@ pub struct RuntimeParts {
     pub actions: ActionRegistry,
     /// Tenant-approved outbound action names. Default empty: no outbound actions.
     pub allowed_actions: BTreeSet<String>,
+    /// When present, every graph the runtime builds seals new sources in it (so erasure
+    /// works). `None`: sources are stored as given.
+    pub vault: Option<Arc<Vault>>,
+    /// When present, claims are embedded after every commit that changes them, and answers and
+    /// conflict detection also retrieve by meaning. The embedder embeds both the stored claims
+    /// and the questions, so it must be the one the index was filled with.
+    pub index: Option<IndexHandles>,
 }
 
 /// How a tenant's chat calls are retried (see `ko_models::ResilientChat`).
@@ -149,6 +161,19 @@ pub struct Runtime {
     regulated_actions: BTreeSet<String>,
     chat_retry: ChatRetry,
     syncs: Arc<Mutex<BTreeMap<(TenantId, String), SyncSummary>>>,
+    vault: Option<Arc<Vault>>,
+    index: Option<IndexParts>,
+    /// Tenants whose crash repair ran in this process.
+    repaired_tenants: Arc<Mutex<BTreeSet<TenantId>>>,
+    /// Sources repair has queued in this process (so a repair run twice queues them once).
+    repaired_sources: Arc<Mutex<BTreeSet<SourceId>>>,
+}
+
+/// The embedding index and the embedder that fills and queries it.
+#[derive(Clone)]
+pub(crate) struct IndexParts {
+    pub index: Arc<dyn EmbeddingIndex>,
+    pub embedder: Arc<dyn Embedder>,
 }
 
 impl Runtime {
@@ -166,7 +191,25 @@ impl Runtime {
             regulated_actions: BTreeSet::new(),
             chat_retry: ChatRetry::default(),
             syncs: Arc::default(),
+            vault: parts.vault,
+            index: parts
+                .index
+                .map(|(index, embedder)| IndexParts { index, embedder }),
+            repaired_tenants: Arc::default(),
+            repaired_sources: Arc::default(),
         }
+    }
+
+    /// The vault that seals sources and holds secrets, when the runtime has one.
+    pub fn vault(&self) -> Option<&Arc<Vault>> {
+        self.vault.as_ref()
+    }
+
+    /// The embedding index (and its embedder), when the runtime has one.
+    pub fn index(&self) -> Option<IndexHandles> {
+        self.index
+            .as_ref()
+            .map(|i| (i.index.clone(), i.embedder.clone()))
     }
 
     /// The summary of the connector's last sync job for the tenant, if one ran.
@@ -219,6 +262,8 @@ impl Runtime {
             connectors,
             actions,
             allowed_actions: BTreeSet::new(),
+            vault: Some(Arc::new(Vault::in_memory())),
+            index: None,
         })
     }
 
@@ -233,10 +278,11 @@ impl Runtime {
         policy: ko_control::HostPolicy,
     ) -> Self {
         let registry = Arc::new(MemoryRegistry::new());
+        let vault = Arc::new(Vault::in_memory());
         let models = crate::TenantModels::new(
             Arc::new(FixedModels(default)),
             registry.clone(),
-            Arc::new(ko_control::MemorySecrets::new()),
+            Arc::new(crate::VaultSecrets::new(vault.clone())),
         )
         .with_host_policy(policy);
         Self::new(RuntimeParts {
@@ -249,6 +295,8 @@ impl Runtime {
             connectors,
             actions,
             allowed_actions: BTreeSet::new(),
+            vault: Some(vault),
+            index: None,
         })
     }
 
@@ -300,7 +348,7 @@ impl Runtime {
             regulated: tenant.regulated,
             regulated_actions: self.regulated_actions.clone(),
         };
-        Ok(TenantRuntime::build(
+        let rt = TenantRuntime::build(
             tenant,
             self.graph(),
             models,
@@ -311,8 +359,25 @@ impl Runtime {
                 actions: self.actions.clone(),
                 settings,
                 retry: self.chat_retry.clone(),
+                index: self.index.clone(),
+                repaired: self.repaired_sources.clone(),
             },
-        ))
+        );
+        // Crash repair, once per tenant after start. A failure is logged and tried again on
+        // the tenant's next use; it never keeps the tenant from working.
+        let first = self
+            .repaired_tenants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id);
+        if first && let Err(e) = rt.repair().await {
+            tracing::warn!(tenant = %id, error = %e, "crash repair failed");
+            self.repaired_tenants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+        }
+        Ok(rt)
     }
 
     /// The tenant-settable model providers, when the runtime was built over `TenantModels`.
@@ -341,7 +406,11 @@ impl Runtime {
     }
 
     fn graph(&self) -> Graph {
-        Graph::new(self.store.clone(), self.authorizer.clone())
+        let graph = Graph::new(self.store.clone(), self.authorizer.clone());
+        match &self.vault {
+            Some(vault) => graph.with_vault((**vault).clone()),
+            None => graph,
+        }
     }
 }
 

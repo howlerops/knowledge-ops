@@ -29,7 +29,8 @@ async fn ingest_claim(e: &Env, t: &T, author: PersonId, object: &str, statement:
             sources: vec![src],
             cause: Cause::Human,
         })
-        .await;
+        .await
+        .unwrap();
     worker.run_until_idle(ts()).await;
     t.claims()
         .await
@@ -138,7 +139,8 @@ async fn resolve_conflict_learns_and_settles() {
             tenant: t.id(),
             commit: commit.id,
         })
-        .await;
+        .await
+        .unwrap();
     assert_eq!(worker.run_until_idle(ts()).await, 1);
     let again = t.claims().await;
     assert_eq!(belief_of(&again, net30), belief_of(&after, net30));

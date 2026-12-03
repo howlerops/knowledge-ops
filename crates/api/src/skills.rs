@@ -80,7 +80,8 @@ pub async fn sync_connector(
             tenant: auth.rt.tenant.id,
             connector: connector.name().to_owned(),
         })
-        .await;
+        .await
+        .map_err(ko_worker::RuntimeError::Queue)?;
     settle(&state).await;
     Ok((
         StatusCode::ACCEPTED,

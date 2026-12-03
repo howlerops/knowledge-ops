@@ -144,7 +144,8 @@ async fn ingest_survives_one_unsummarisable_pack() {
             sources: vec![src],
             cause: Cause::Human,
         })
-        .await;
+        .await
+        .unwrap();
     assert_eq!(worker.run_until_idle(ts()).await, 1);
 
     // The job finished: not retried, not dead, the knowledge is there.

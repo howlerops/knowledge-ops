@@ -209,6 +209,14 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 | openai `gpt-6.2-astra` | claim in English from the German reply: two percent rebate | 1 of 1 runs |
 | zai `glm-5.4` | no check failed in 1 runs | |
 
+### opinion_vs_resolved_fact
+
+| Model | Check | Failed in |
+|---|---|---|
+| openai `gpt-5.4-mini-2026-03-17` | not run | |
+| openai `gpt-6.2-astra` | not run | |
+| zai `glm-5.4` | not run | |
+
 ### preference_adherence
 
 | Model | Check | Failed in |

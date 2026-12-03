@@ -191,6 +191,8 @@ impl Server {
             connectors: Arc::new(NoConnectors),
             actions: ActionRegistry::new(),
             allowed_actions: BTreeSet::new(),
+            vault: None,
+            index: None,
         });
         let tokens = dev_bootstrap(
             &runtime,

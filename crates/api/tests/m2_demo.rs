@@ -205,7 +205,8 @@ async fn m2_demo() {
         .enqueue(Job::Tick {
             tenant: acme.tenant,
         })
-        .await;
+        .await
+        .unwrap();
     Worker::new(w.rt.clone()).run_until_idle(at).await;
     assert!(
         w.rt.queue().dead().await.is_empty(),

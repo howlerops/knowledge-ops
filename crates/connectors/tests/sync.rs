@@ -3,7 +3,7 @@ mod common;
 
 use common::*;
 use ko_connectors::*;
-use ko_graph::GraphError;
+use ko_graph::{Graph, GraphError, Vault};
 use ko_kernel::*;
 use ko_store::Ref;
 
@@ -458,4 +458,131 @@ async fn sync_requires_system_ctx_and_known_scope() {
     assert!(matches!(err, ConnectorError::UnknownScope(_)));
     assert!(c.seen().is_empty(), "nothing was pulled");
     assert!(env.documents().await.is_empty());
+}
+
+/// Like `env()`, over a graph that seals sources in an in-memory vault.
+async fn vault_env() -> Env {
+    use std::sync::Arc;
+    let graph = Graph::new(
+        Arc::new(ko_store::MemoryStore::new()),
+        Arc::new(ko_policy::Authorizer::new(
+            ko_policy::PolicySet::default_policies(),
+        )),
+    )
+    .with_vault(Vault::in_memory());
+    let tenant = TenantId::new();
+    let admin = Person {
+        id: PersonId::new(),
+        display_name: "Ada".to_owned(),
+        email: Some("ada@example.com".to_owned()),
+        manager: None,
+        locale: None,
+    };
+    let boot = graph
+        .bootstrap(&ctx_for(tenant, Actor::Person(admin.id)), admin)
+        .await
+        .unwrap();
+    let engine = SyncEngine::new(graph.clone());
+    Env {
+        graph,
+        tenant,
+        boot,
+        engine,
+    }
+}
+
+#[tokio::test]
+async fn resync_of_unchanged_sealed_sources_writes_nothing() {
+    let env = vault_env().await;
+    let pages = || {
+        Scripted::pages(vec![page(
+            vec![item("a#1", "alpha", 1), item("a#2", "beta", 2)],
+            Some("c1"),
+            true,
+        )])
+    };
+    let r1 = env
+        .engine
+        .sync(&env.sys(), &pages(), &env.config(), ts(10))
+        .await
+        .unwrap();
+    assert_eq!(r1.new_sources.len(), 2);
+    // the stored nodes really are sealed
+    let stored = env.sources().await;
+    assert!(
+        stored
+            .iter()
+            .all(|s| matches!(s.value.content, SourceContent::Sealed { .. }))
+    );
+    let commits = env.commit_count().await;
+
+    // The cursor is already at c1; reset it by syncing the same items under a new cursor.
+    let again = Scripted::pages(vec![page(
+        vec![item("a#1", "alpha", 1), item("a#2", "beta", 2)],
+        Some("c2"),
+        true,
+    )]);
+    let r2 = env
+        .engine
+        .sync(&env.sys(), &again, &env.config(), ts(20))
+        .await
+        .unwrap();
+    assert_eq!(r2.unchanged, 2);
+    assert_eq!(r2.documents_created + r2.documents_updated, 0);
+    assert!(r2.new_sources.is_empty());
+    assert_eq!(r2.shredded, 0);
+    // only the cursor state moved: exactly one commit, and no source node was rewritten
+    assert_eq!(env.commit_count().await, commits + 1);
+    let store = env.graph.system_store(&env.sys()).unwrap();
+    let log = store.log(&env.sys(), &Ref::main(), 1).await.unwrap();
+    let head = &log[0];
+    for src in &r1.new_sources {
+        assert!(!head.changed_nodes.contains(&NodeId::from(*src)));
+    }
+}
+
+#[tokio::test]
+async fn deleted_item_is_shredded_with_a_vault() {
+    let env = vault_env().await;
+    let c = Scripted::pages(vec![page(vec![item("a#1", "secret", 1)], Some("c1"), true)]);
+    let r1 = env
+        .engine
+        .sync(&env.sys(), &c, &env.config(), ts(10))
+        .await
+        .unwrap();
+    let id = r1.new_sources[0];
+    let opened = env
+        .graph
+        .open_source(&env.sys(), &Ref::main(), id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(opened.value.content, SourceContent::Inline { .. }));
+
+    let mut gone = item("a#1", "", 5);
+    gone.deleted = true;
+    let c = Scripted::pages(vec![page(vec![gone], Some("c2"), true)]);
+    let r = env
+        .engine
+        .sync(&env.sys(), &c, &env.config(), ts(50))
+        .await
+        .unwrap();
+    assert_eq!(r.shredded, 1);
+    let opened = env
+        .graph
+        .open_source(&env.sys(), &Ref::main(), id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(opened.value.content, SourceContent::Shredded { at: ts(50) });
+    // deleting again is a no-op
+    let mut gone = item("a#1", "", 6);
+    gone.deleted = true;
+    let c = Scripted::pages(vec![page(vec![gone], Some("c2"), true)]);
+    let r = env
+        .engine
+        .sync(&env.sys(), &c, &env.config(), ts(60))
+        .await
+        .unwrap();
+    assert_eq!((r.shredded, r.unchanged), (0, 1));
 }

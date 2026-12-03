@@ -202,7 +202,7 @@ impl SyncEngine {
             }
             for item in latest.values() {
                 let doc_id = document_id(name, &item.external_id);
-                let existing = load_existing(&*store, ctx, &at, doc_id).await?;
+                let existing = load_existing(&self.graph, &*store, ctx, &at, doc_id).await?;
                 if item.deleted {
                     let mut shredded = 0;
                     for rec in existing.sources.values() {
@@ -386,7 +386,10 @@ fn shred(
     Ok(())
 }
 
+/// Reads the item's document and sources. Sources are read through the graph so that sealed
+/// content is opened (`Inline` while its key lives, `Shredded` after), never seen as `Sealed`.
 async fn load_existing(
+    graph: &Graph,
     store: &dyn Store,
     ctx: &TenantCtx,
     at: &Ref,
@@ -405,8 +408,10 @@ async fn load_existing(
             if let Some(n) = store.get_node(ctx, at, edge.from).await?
                 && n.ty.as_str() == Source::TYPE
             {
-                let rec = Record::<Source>::from_node(&n)?;
-                sources.insert(rec.value.id, rec);
+                let id = Record::<Source>::from_node(&n)?.value.id;
+                if let Some(rec) = graph.open_source(ctx, at, id).await? {
+                    sources.insert(id, rec);
+                }
             }
         }
     }

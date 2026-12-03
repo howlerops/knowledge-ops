@@ -69,7 +69,10 @@ impl Worker {
                 cause,
             } => {
                 let before = head(&rt, &sys).await?;
-                let report = rt.pipeline.ingest(&sys, &sources, cause, now).await?;
+                let ingested = rt.pipeline.ingest(&sys, &sources, cause, now).await;
+                // Commits made before a failure are indexed too; a retry resumes after them.
+                rt.index_since(&before).await;
+                let report = ingested?;
                 tracing::info!(
                     %tenant,
                     entities = report.extracted.entities_created.len(),
@@ -91,6 +94,10 @@ impl Worker {
                     now,
                 )
                 .await;
+                if let Err(e) = rt.mark_ingested(&sources, now).await {
+                    // Only repair relies on the marker; the ingest itself is done.
+                    tracing::warn!(%tenant, error = %e, "could not mark sources ingested");
+                }
                 trigger_since(&rt, &sys, &before).await?;
             }
             Job::Settle { commit, .. } => {
@@ -98,6 +105,7 @@ impl Worker {
                 let commit = store.get_commit(&sys, &commit).await?;
                 let before = head(&rt, &sys).await?;
                 settle_commits(&rt, &sys, &[commit], &[], now).await?;
+                rt.index_since(&before).await;
                 trigger_since(&rt, &sys, &before).await?;
             }
             Job::Detect { claims, .. } => {
@@ -108,6 +116,7 @@ impl Worker {
                     .await?;
                 let commits: Vec<Commit> = detection.commit.into_iter().collect();
                 settle_commits(&rt, &sys, &commits, &claims, now).await?;
+                rt.index_since(&before).await;
                 trigger_since(&rt, &sys, &before).await?;
             }
             Job::Remember { turn, .. } => match rt.chat.remember(&sys, turn, now).await {
@@ -154,7 +163,7 @@ impl Worker {
                     self.runtime
                         .queue()
                         .enqueue(Job::Sync { tenant, connector })
-                        .await;
+                        .await?;
                 }
             }
             Job::RunSkill {
@@ -180,7 +189,7 @@ impl Worker {
                                 audience,
                                 trigger: TriggerEvent::Schedule { fired_at: now },
                             })
-                            .await;
+                            .await?;
                     }
                 }
                 for connector in &rt.connectors {
@@ -189,9 +198,15 @@ impl Worker {
                             tenant,
                             connector: connector.name().to_owned(),
                         })
-                        .await;
+                        .await?;
                 }
                 refresh_popular(&rt, &sys, now).await?;
+            }
+            Job::Reindex { .. } => {
+                rt.reindex().await?;
+            }
+            Job::Repair { .. } => {
+                rt.repair().await?;
             }
         }
         Ok(())

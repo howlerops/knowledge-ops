@@ -7,12 +7,14 @@ use chrono::{DateTime, Utc};
 use ko_connectors::{Connector, ConnectorError, ExternalItem, Page};
 use ko_control::{MemoryMeter, MemoryRegistry, Meter, Metric, Tenant};
 use ko_graph::Graph;
+use ko_index::EmbeddingIndex;
 use ko_kernel::*;
-use ko_models::{ChatResponse, MockChat, ModelError, ModelSet, Purpose, Usage};
+use ko_models::{ChatResponse, Embedder, MockChat, ModelError, ModelSet, Purpose, Usage};
 use ko_ontology::{Ontology, PropDef, PropKind, TypeDef};
 use ko_policy::PolicySet;
 use ko_skills::{Action, ActionRegistry};
 use ko_store::{MemoryStore, Ref, Store};
+use ko_vault::Vault;
 use ko_worker::{
     ChatRetry, ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime,
     RuntimeError, RuntimeParts, TenantRuntime,
@@ -54,6 +56,8 @@ pub struct Env {
     pub cite: Arc<Mutex<String>>,
     pub registry: Arc<MemoryRegistry>,
     pub models: ModelSet,
+    /// Shared by every runtime of this env, so sealed sources open in all of them.
+    pub vault: Arc<Vault>,
 }
 
 /// The same connectors for every tenant.
@@ -76,6 +80,7 @@ pub struct Setup {
     pub actions: ActionRegistry,
     pub allowed: Vec<&'static str>,
     pub regulated_actions: Vec<&'static str>,
+    pub index: Option<(Arc<dyn EmbeddingIndex>, Arc<dyn Embedder>)>,
 }
 
 /// A connector replaying pages by cursor: the cursor is the index of the next page.
@@ -294,6 +299,7 @@ pub fn env_with(setup: Setup) -> Env {
         cite,
         registry,
         models,
+        vault: Arc::new(Vault::in_memory()),
     };
     env.rt = env.runtime(setup);
     env
@@ -331,6 +337,8 @@ impl Env {
             },
             actions: setup.actions,
             allowed_actions: setup.allowed.iter().map(|s| (*s).to_owned()).collect(),
+            vault: Some(self.vault.clone()),
+            index: setup.index,
         })
         .with_regulated_actions(regulated)
         .with_chat_retry(instant_retries())

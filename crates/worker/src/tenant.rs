@@ -1,6 +1,7 @@
 //! A tenant's engines over one shared graph.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use ko_answer::{AnswerConfig, AnswerEngine, Outcome, StepSink};
@@ -9,13 +10,15 @@ use ko_chat::{Asked, ChatConfig, ChatEngine, ProposalId, Saved, ThreadId, TurnId
 use ko_conflict::{ConflictEngine, DetectConfig};
 use ko_connectors::{Connector, SyncConfig, SyncEngine, SyncReport};
 use ko_control::{Meter, MeteredChat, Metric, Tenant};
-use ko_graph::Graph;
+use ko_graph::{Erasure, Graph, PersonErasure};
+use ko_index::Indexer;
 use ko_interview::{Agenda, AutonomyPolicy, Completed, Pipeline, Sessions};
 use ko_kernel::{
-    Actor, BranchName, Cause, ClaimId, CommitId, ConflictId, Goal, InterviewId, ScopeKind,
-    TenantCtx,
+    Actor, BranchName, Cause, ClaimId, CommitId, ConflictId, DERIVED_FROM, Goal, InterviewId,
+    KernelType, Label, LabelSet, Node, NodeId, PersonId, Record, ScopeKind, Source, SourceContent,
+    SourceId, TenantCtx, TypeName,
 };
-use ko_models::{ModelSet, ResilientChat};
+use ko_models::{Embedder, ModelError, ModelSet, ResilientChat};
 use ko_ontology::Proposal;
 use ko_packs::{PackBuilder, PackConfig};
 use ko_policy::{Action, Resource};
@@ -24,7 +27,7 @@ use ko_store::{Commit, Ref, records_of};
 
 use crate::error::RuntimeError;
 use crate::queue::{Job, JobQueue};
-use crate::runtime::{ChatRetry, record};
+use crate::runtime::{ChatRetry, IndexParts, record};
 
 /// A tenant's engines, built on demand; cheap to build.
 pub struct TenantRuntime {
@@ -49,6 +52,86 @@ pub struct TenantRuntime {
     pub connectors: Vec<Arc<dyn Connector>>,
     meter: Arc<dyn Meter>,
     queue: Arc<dyn JobQueue>,
+    indexer: Option<Indexer>,
+    repaired: Arc<Mutex<BTreeSet<SourceId>>>,
+}
+
+/// Node type of the marker that says a source has been through ingest.
+const MARKER_TYPE: &str = "IngestMarker";
+/// Sources per `Ingest` job queued by repair.
+const REPAIR_BATCH: usize = 25;
+/// Commits of `main` inspected when looking for what a handler just wrote.
+const LOG_SCAN: usize = 1000;
+
+fn marker_id(source: SourceId) -> NodeId {
+    NodeId::from_uuid(uuid::Uuid::new_v5(
+        &source.as_uuid(),
+        b"ko-worker/ingest-marker",
+    ))
+}
+
+/// Meters embedding calls like chat calls: after a successful call, the (estimated) input
+/// tokens of the texts, four characters to a token. Providers report no usage for embeddings.
+struct MeteredEmbedder {
+    inner: Arc<dyn Embedder>,
+    meter: Arc<dyn Meter>,
+    tenant: ko_kernel::TenantId,
+}
+
+#[async_trait::async_trait]
+impl Embedder for MeteredEmbedder {
+    fn info(&self) -> ko_models::ProviderInfo {
+        self.inner.info()
+    }
+
+    fn dimensions(&self) -> usize {
+        self.inner.dimensions()
+    }
+
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+        let vectors = self.inner.embed(texts).await?;
+        let tokens: u64 = texts
+            .iter()
+            .map(|t| (t.chars().count() as u64).div_ceil(4))
+            .sum();
+        record(
+            &*self.meter,
+            self.tenant,
+            Metric::InputTokens,
+            tokens,
+            Utc::now(),
+        )
+        .await;
+        Ok(vectors)
+    }
+}
+
+/// The embedder answers use: the index's embedder, and when it fails the tenant's own, so a
+/// failing embedding service costs semantic retrieval but never an answer.
+struct FallbackEmbedder {
+    primary: Arc<dyn Embedder>,
+    fallback: Arc<dyn Embedder>,
+}
+
+#[async_trait::async_trait]
+impl Embedder for FallbackEmbedder {
+    fn info(&self) -> ko_models::ProviderInfo {
+        self.primary.info()
+    }
+
+    fn dimensions(&self) -> usize {
+        self.primary.dimensions()
+    }
+
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+        match self.primary.embed(texts).await {
+            Ok(vectors) => Ok(vectors),
+            Err(_) => {
+                tracing::warn!("index embedder failed; answering with the tenant's embedder");
+                self.fallback.embed(texts).await
+            }
+        }
+    }
 }
 
 /// Host-configured pieces of a tenant's runtime.
@@ -57,6 +140,8 @@ pub(crate) struct Extras {
     pub actions: ActionRegistry,
     pub settings: SkillSettings,
     pub retry: ChatRetry,
+    pub index: Option<IndexParts>,
+    pub repaired: Arc<Mutex<BTreeSet<SourceId>>>,
 }
 
 impl TenantRuntime {
@@ -80,26 +165,57 @@ impl TenantRuntime {
         }
         models.chat = Arc::new(resilient);
         let chat = models.chat.clone();
+        // With an index, one metered embedder serves indexing, conflict candidates and
+        // questions, so what is stored and what is asked live in the same vector space.
+        let semantic = extras.index.map(|parts| {
+            let embedder: Arc<dyn Embedder> = Arc::new(MeteredEmbedder {
+                inner: parts.embedder,
+                meter: meter.clone(),
+                tenant: tenant.id,
+            });
+            (parts.index, embedder)
+        });
+        let mut indexer = None;
+        let mut conflicts =
+            ConflictEngine::new(graph.clone(), chat.clone(), DetectConfig::default());
+        let answer_engine = |models: &ModelSet| {
+            let engine = AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default());
+            match &semantic {
+                Some((index, _)) => engine.with_index(index.clone()),
+                None => engine,
+            }
+        };
+        if let Some((index, embedder)) = &semantic {
+            models.embedder = Arc::new(FallbackEmbedder {
+                primary: embedder.clone(),
+                fallback: models.embedder.clone(),
+            });
+            conflicts = conflicts.with_index(index.clone(), embedder.clone());
+            let sys = TenantCtx::new(tenant.id, tenant.region.clone(), Actor::System);
+            if let Ok(store) = graph.system_store(&sys) {
+                indexer = Some(Indexer::new(store, embedder.clone(), index.clone()));
+            }
+        }
         Self {
             agenda: Agenda::new(graph.clone()),
             sessions: Sessions::new(graph.clone(), chat.clone(), AutonomyPolicy::default()),
-            conflicts: ConflictEngine::new(graph.clone(), chat.clone(), DetectConfig::default()),
+            conflicts,
             beliefs: BeliefEngine::new(graph.clone(), BeliefConfig::default()),
             packs: PackBuilder::new(graph.clone(), chat.clone(), PackConfig::default()),
             pipeline: Pipeline::new(graph.clone(), chat),
-            answers: AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default()),
+            answers: answer_engine(&models),
             sync: SyncEngine::new(graph.clone()),
             skills: SkillEngine::new(
                 graph.clone(),
                 models.clone(),
-                AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default()),
+                answer_engine(&models),
                 extras.actions,
                 extras.settings,
             ),
             chat: ChatEngine::new(
                 graph.clone(),
                 models.clone(),
-                AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default()),
+                answer_engine(&models),
                 ChatConfig::default(),
             ),
             connectors: extras.connectors,
@@ -108,6 +224,8 @@ impl TenantRuntime {
             models,
             meter,
             queue,
+            indexer,
+            repaired: extras.repaired,
         }
     }
 
@@ -117,6 +235,226 @@ impl TenantRuntime {
 
     pub fn system_ctx(&self) -> TenantCtx {
         self.ctx(Actor::System)
+    }
+
+    /// The head of `main`.
+    pub(crate) async fn head(&self) -> Result<CommitId, RuntimeError> {
+        let sys = self.system_ctx();
+        let store = self.graph.system_store(&sys)?;
+        Ok(store.resolve(&sys, &Ref::main()).await?)
+    }
+
+    /// Commits of `main` made after `before`, oldest first.
+    pub(crate) async fn commits_since(
+        &self,
+        before: &CommitId,
+    ) -> Result<Vec<Commit>, RuntimeError> {
+        let sys = self.system_ctx();
+        let store = self.graph.system_store(&sys)?;
+        let mut fresh = Vec::new();
+        for commit in store.log(&sys, &Ref::main(), LOG_SCAN).await? {
+            if &commit.id == before {
+                break;
+            }
+            fresh.push(commit);
+        }
+        fresh.reverse();
+        Ok(fresh)
+    }
+
+    /// Brings the embedding index up to date with the commits of `main` after `before`. Does
+    /// nothing without an index. A failing index or embedder is logged (never its text) and
+    /// ignored: it must not fail ingest, an answer or an erasure; `Job::Reindex` repairs it.
+    pub(crate) async fn index_since(&self, before: &CommitId) {
+        let Some(indexer) = &self.indexer else {
+            return;
+        };
+        let commits = match self.commits_since(before).await {
+            Ok(commits) => commits,
+            Err(e) => {
+                tracing::warn!(tenant = %self.tenant.id, error = %e, "index update skipped: cannot read the log");
+                return;
+            }
+        };
+        let sys = self.system_ctx();
+        for commit in &commits {
+            if let Err(e) = indexer.apply(&sys, commit).await {
+                tracing::warn!(tenant = %self.tenant.id, error = %e, "index update failed");
+                return;
+            }
+        }
+    }
+
+    /// Re-embeds everything on `main` (`Job::Reindex`). Without an index there is nothing to
+    /// do. Unlike the incremental update this reports failure so the job is retried.
+    pub async fn reindex(&self) -> Result<usize, RuntimeError> {
+        match &self.indexer {
+            Some(indexer) => Ok(indexer.rebuild(&self.system_ctx()).await?),
+            None => Ok(0),
+        }
+    }
+
+    /// Erases a source (see `Graph::erase_source`), then queues `Settle` for the erasure's
+    /// commit and drops the retracted claims from the index. The erasure's commit on `main`
+    /// is the ledger entry: it names the actor and the source id, never text.
+    pub async fn erase_source(
+        &self,
+        ctx: &TenantCtx,
+        id: SourceId,
+        now: DateTime<Utc>,
+    ) -> Result<Erasure, RuntimeError> {
+        let before = self.head().await?;
+        let erasure = self.graph.erase_source(ctx, id, now).await?;
+        self.index_since(&before).await;
+        if let Some(commit) = &erasure.commit {
+            self.enqueue_settle(commit).await?;
+        }
+        Ok(erasure)
+    }
+
+    /// Erases every source the person authored, as [`TenantRuntime::erase_source`] does for
+    /// one: one `Settle` per erasure commit.
+    pub async fn erase_person(
+        &self,
+        ctx: &TenantCtx,
+        person: PersonId,
+        now: DateTime<Utc>,
+    ) -> Result<PersonErasure, RuntimeError> {
+        let before = self.head().await?;
+        let erasure = self.graph.erase_person(ctx, person, now).await;
+        // Some sources may be gone even if a later one failed: index and settle what happened.
+        self.index_since(&before).await;
+        let erasure = erasure?;
+        for commit in &erasure.commits {
+            self.enqueue_settle(commit).await?;
+        }
+        Ok(erasure)
+    }
+
+    async fn enqueue_settle(&self, commit: &CommitId) -> Result<(), RuntimeError> {
+        self.queue
+            .enqueue(Job::Settle {
+                tenant: self.tenant.id,
+                commit: commit.clone(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Records that `sources` went through ingest, so crash repair leaves them alone even
+    /// when they produced no claims. One commit; the marker nodes are internal, never indexed.
+    pub(crate) async fn mark_ingested(
+        &self,
+        sources: &[SourceId],
+        now: DateTime<Utc>,
+    ) -> Result<(), RuntimeError> {
+        let sys = self.system_ctx();
+        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+        for source in sources {
+            let mut props = ko_kernel::Props::new();
+            props.insert(
+                "sources".to_owned(),
+                serde_json::json!([source.to_string()]),
+            );
+            tx.put_node(Node {
+                id: marker_id(*source),
+                ty: TypeName::new(MARKER_TYPE),
+                props,
+                labels: LabelSet::from_labels([Label::new("internal")?]),
+                scopes: BTreeSet::new(),
+            })?;
+        }
+        if !tx.is_empty() {
+            tx.commit_at(
+                Cause::System {
+                    job: "ingest_marker".to_owned(),
+                },
+                "mark sources ingested",
+                Vec::new(),
+                now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Crash repair: queues `Ingest` for sources that were committed but never ingested, that
+    /// is sources that are not erased, have no claim derived from them, carry no ingest marker
+    /// and are not already in an unfinished ingest job. Idempotent: a source it queued is not
+    /// queued again by this process, and ingest writes the marker. Returns how many sources
+    /// were queued.
+    pub async fn repair(&self) -> Result<usize, RuntimeError> {
+        let sys = self.system_ctx();
+        let store = self.graph.system_store(&sys)?;
+        let at = Ref::main();
+        let mut waiting: BTreeSet<SourceId> = BTreeSet::new();
+        for queued in self.queue.unfinished().await {
+            if let Job::Ingest {
+                tenant, sources, ..
+            } = queued.job
+                && tenant == self.tenant.id
+            {
+                waiting.extend(sources);
+            }
+        }
+        let mut todo: Vec<SourceId> = Vec::new();
+        for node in store
+            .nodes_by_type(&sys, &at, &TypeName::new(Source::TYPE))
+            .await?
+        {
+            let source = Record::<Source>::from_node(&node)?.value;
+            if matches!(source.content, SourceContent::Shredded { .. })
+                || waiting.contains(&source.id)
+                || self
+                    .repaired
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&source.id)
+            {
+                continue;
+            }
+            if store
+                .get_node(&sys, &at, marker_id(source.id))
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            let mut has_claim = false;
+            for edge in store
+                .edges_to(&sys, &at, source.id.into(), Some(DERIVED_FROM))
+                .await?
+            {
+                if let Some(from) = store.get_node(&sys, &at, edge.from).await?
+                    && from.ty.as_str() == ko_kernel::Claim::TYPE
+                {
+                    has_claim = true;
+                    break;
+                }
+            }
+            if !has_claim {
+                todo.push(source.id);
+            }
+        }
+        for batch in todo.chunks(REPAIR_BATCH) {
+            self.queue
+                .enqueue(Job::Ingest {
+                    tenant: self.tenant.id,
+                    sources: batch.to_vec(),
+                    cause: Cause::System {
+                        job: "repair".to_owned(),
+                    },
+                })
+                .await?;
+            self.repaired
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(batch.iter().copied());
+        }
+        if !todo.is_empty() {
+            tracing::info!(tenant = %self.tenant.id, sources = todo.len(), "queued ingest for uningested sources");
+        }
+        Ok(todo.len())
     }
 
     /// Completes the session and queues ingest of its replies. Meters `InterviewTurns`.
@@ -134,7 +472,7 @@ impl TenantRuntime {
                     sources: completed.sources.clone(),
                     cause: Cause::Interview(interview),
                 })
-                .await;
+                .await?;
             record(
                 &*self.meter,
                 self.tenant.id,
@@ -157,6 +495,7 @@ impl TenantRuntime {
         now: DateTime<Utc>,
     ) -> Result<Commit, RuntimeError> {
         let main = BranchName::main();
+        let before = self.head().await?;
         let commit = self
             .conflicts
             .resolve(ctx, &main, conflict, winner, note, now)
@@ -164,12 +503,13 @@ impl TenantRuntime {
         self.beliefs
             .learn_from_resolution(&self.system_ctx(), &main, conflict, now)
             .await?;
+        self.index_since(&before).await;
         self.queue
             .enqueue(Job::Settle {
                 tenant: self.tenant.id,
                 commit: commit.id.clone(),
             })
-            .await;
+            .await?;
         self.enqueue_triggered(&commit).await?;
         Ok(commit)
     }
@@ -191,7 +531,7 @@ impl TenantRuntime {
                             commit: commit.id.clone(),
                         },
                     })
-                    .await;
+                    .await?;
                 n += 1;
             }
         }
@@ -200,13 +540,13 @@ impl TenantRuntime {
 
     /// Queues ingest of the sources of the connector commits made on `main` after `before`.
     /// Best effort: a failure to read the log leaves them for a later full re-ingest.
-    async fn enqueue_committed(&self, name: &str, before: &CommitId) {
+    async fn enqueue_committed(&self, name: &str, before: &CommitId) -> Result<(), RuntimeError> {
         let sys = self.system_ctx();
         let Ok(store) = self.graph.system_store(&sys) else {
-            return;
+            return Ok(());
         };
         let Ok(log) = store.log(&sys, &Ref::main(), 1000).await else {
-            return;
+            return Ok(());
         };
         let mut sources = Vec::new();
         for commit in log {
@@ -226,8 +566,9 @@ impl TenantRuntime {
                         name: name.to_owned(),
                     },
                 })
-                .await;
+                .await?;
         }
+        Ok(())
     }
 
     /// Runs one sync for the named connector into the tenant scope and queues ingest of the
@@ -260,7 +601,9 @@ impl TenantRuntime {
             Err(e) => {
                 // Pages committed before the failure stay, and a retry resumes after them, so
                 // their sources would never be reported again: queue them for ingest now.
-                self.enqueue_committed(connector.name(), &before).await;
+                if let Err(queue_error) = self.enqueue_committed(connector.name(), &before).await {
+                    tracing::warn!(error = %queue_error, "could not queue ingest after a failed sync");
+                }
                 return Err(e.into());
             }
         };
@@ -273,7 +616,7 @@ impl TenantRuntime {
                         name: connector.name().to_owned(),
                     },
                 })
-                .await;
+                .await?;
         }
         Ok(report)
     }
@@ -307,7 +650,7 @@ impl TenantRuntime {
                 tenant: self.tenant.id,
                 turn: asked.turn.id,
             })
-            .await;
+            .await?;
         Ok(asked)
     }
 
@@ -329,7 +672,7 @@ impl TenantRuntime {
                 sources: vec![saved.source],
                 cause: Cause::Human,
             })
-            .await;
+            .await?;
         Ok(saved)
     }
 
@@ -343,17 +686,19 @@ impl TenantRuntime {
         confidential: bool,
         now: DateTime<Utc>,
     ) -> Result<Saved, RuntimeError> {
+        let before = self.head().await?;
         let saved = self
             .chat
             .correct(ctx, turn, claim, correction, confidential, now)
             .await?;
+        self.index_since(&before).await;
         if let Some(new_claim) = saved.claim {
             self.queue
                 .enqueue(Job::Detect {
                     tenant: self.tenant.id,
                     claims: vec![new_claim],
                 })
-                .await;
+                .await?;
         }
         Ok(saved)
     }

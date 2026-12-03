@@ -4,7 +4,7 @@
 //! questions in one commit. `Pipeline` then keeps the graph consistent: conflict detection,
 //! belief recomputation and pack refresh.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -34,7 +34,25 @@ Give the 1-based number of the source each claim comes from. Every entity has a 
 `name`; put only the ontology's other props in `props`, and leave out a prop whose value the \
 sources do not state in the prop's kind (dates as YYYY-MM-DD). Do not invent anything that is \
 not stated in the sources. Add a question only for something important that the sources leave \
-unclear.";
+unclear. \
+Entities: when the request lists already known entities, refer to them with exactly the listed \
+name and type instead of inventing variants. Never create an entity whose name is another \
+entity's name plus a property or document word (\"Acme payment terms\", \"Acme contract\") \
+unless the ontology has a type for exactly that; such facts are claims about the entity itself. \
+Reported speech: when a source relays what someone else said or what a document states, record \
+the underlying fact as a claim about the entity (subject, predicate and object exactly as for \
+any other fact) and keep the attribution inside the statement, for example \"Initech's payment \
+terms are net 60, according to Tom from sales, citing the price list\". Never make the act of \
+saying the claim (not \"Tom said ...\" as the subject of a claim). Use the same predicate for \
+the same attribute, so two relayed values for one attribute become two claims that can be \
+compared.";
+
+/// Longest text (in characters) sent in one extraction request, about.
+const WINDOW_CHARS: usize = 1_800;
+/// Output budget of one extraction request.
+const MAX_TOKENS: u32 = 8_000;
+/// Most already-known entities listed in a request.
+const KNOWN_LIMIT: usize = 150;
 
 /// Errors of extraction and the ingest pipeline.
 #[derive(Debug, thiserror::Error)]
@@ -67,7 +85,10 @@ pub struct Extracted {
     pub questions: Vec<QuestionId>,
     /// Human-readable reasons for items the model proposed that were rejected.
     pub skipped: Vec<String>,
+    /// The last commit this extraction made (see `commits`).
     pub commit: Option<Commit>,
+    /// Every commit made, in order: each window commits on its own.
+    pub commits: Vec<Commit>,
 }
 
 // ---- model reply -------------------------------------------------------------------------
@@ -197,6 +218,14 @@ impl LoadedSource {
     }
 }
 
+/// `name` is `base` followed by more words (both normalised).
+fn is_extension(name: &str, base: &str) -> bool {
+    !base.is_empty()
+        && name.len() > base.len() + 1
+        && name.starts_with(base)
+        && name[base.len()..].starts_with(char::is_whitespace)
+}
+
 /// A domain entity touched by one extraction.
 struct Entity {
     node: Node,
@@ -229,13 +258,96 @@ impl Extractor {
         Self { graph, model }
     }
 
-    /// Extracts from the given sources (already stored on `branch`) and writes the result in
-    /// one commit. `ctx` must be a system ctx; `cause` is recorded on the commit.
+    /// Extracts from the given sources (already stored on `branch`). `ctx` must be a system
+    /// ctx; `cause` is recorded on the commits.
+    ///
+    /// Source text is cut into windows of about 1,800 characters (short sources share a
+    /// window) and each window is one request and one commit, in order, so a failure in a
+    /// late window keeps the earlier ones. A window whose reply is truncated is split in half
+    /// and both halves are retried; a single sentence that still truncates is skipped.
     pub async fn extract(
         &self,
         ctx: &TenantCtx,
         branch: &BranchName,
         sources: &[SourceId],
+        cause: Cause,
+        now: DateTime<Utc>,
+    ) -> Result<Extracted, IngestError> {
+        let store = self.graph.system_store(ctx)?;
+        let store = &*store;
+        let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+        let at = Ref::Commit(head);
+        let loaded = load_sources(&self.graph, store, ctx, &at, sources).await?;
+        let mut queue: VecDeque<Vec<Segment>> = batches(window_segments(&loaded)).into();
+        if queue.is_empty() {
+            return Ok(Extracted::default());
+        }
+        let ontology = ko_ontology::load(store, ctx, &at).await?;
+
+        let mut out = Extracted::default();
+        let mut known_entities: Vec<(String, String)> = Vec::new();
+        while let Some(batch) = queue.pop_front() {
+            let part = match self
+                .extract_batch(
+                    ctx,
+                    branch,
+                    &ontology,
+                    &loaded,
+                    &batch,
+                    &mut known_entities,
+                    cause.clone(),
+                    now,
+                )
+                .await
+            {
+                Ok(part) => part,
+                Err(IngestError::Model(ModelError::Truncated { .. })) => {
+                    match split_batch(batch) {
+                        Ok((first, second)) => {
+                            queue.push_front(second);
+                            queue.push_front(first);
+                        }
+                        Err(whole) => {
+                            for seg in whole {
+                                out.skipped.push(format!(
+                                    "source {}: a passage of {} characters is too long to extract \
+                                     even as a single sentence; skipped",
+                                    seg.source + 1,
+                                    seg.text.chars().count()
+                                ));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            out.entities_created.extend(part.entities_created);
+            for c in part.claims {
+                if !out.claims.contains(&c) {
+                    out.claims.push(c);
+                }
+            }
+            out.questions.extend(part.questions);
+            out.skipped.extend(part.skipped);
+            if let Some(commit) = part.commit {
+                out.commit = Some(commit.clone());
+                out.commits.push(commit);
+            }
+        }
+        Ok(out)
+    }
+
+    /// One request and one commit for `segments`.
+    #[allow(clippy::too_many_arguments)]
+    async fn extract_batch(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        ontology: &Ontology,
+        loaded: &[LoadedSource],
+        segments: &[Segment],
+        known_entities: &mut Vec<(String, String)>,
         cause: Cause,
         now: DateTime<Utc>,
     ) -> Result<Extracted, IngestError> {
@@ -248,14 +360,10 @@ impl Extractor {
         let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
         let at = Ref::Commit(head);
 
-        let loaded = load_sources(&self.graph, store, ctx, &at, sources).await?;
-        if loaded.is_empty() {
-            return Ok(Extracted::default());
-        }
-
-        let ontology = ko_ontology::load(store, ctx, &at).await?;
-        let request = build_request(&ontology, &loaded);
+        let request = build_request(ontology, loaded, segments, known_entities);
         let reply: Reply = self.model.chat(request).await?.parse()?;
+        // Sources this window reads, as indexes into `loaded`.
+        let window_sources: BTreeSet<usize> = segments.iter().map(|s| s.source).collect();
 
         let mut out = Extracted::default();
         let mut refs: BTreeMap<String, NodeId> = BTreeMap::new();
@@ -275,6 +383,15 @@ impl Extractor {
             .collect();
         // Gap questions: (entity, text).
         let mut gaps: Vec<(NodeId, String)> = Vec::new();
+        let mut person_names: Vec<(String, String)> = Vec::new();
+        // (ref, type, normalised name) of every proposed entity, for the derived-entity rule.
+        let proposed: Vec<(String, String, String)> = reply
+            .entities
+            .iter()
+            .map(|e| (e.reference.clone(), e.ty.clone(), norm(&e.name)))
+            .collect();
+        // Derived entities of this reply: (their ref, base ref, name, type).
+        let mut deferred: Vec<(String, String, String, String)> = Vec::new();
         for entity in reply.entities {
             let name = entity.name.trim().to_owned();
             if name.is_empty() {
@@ -297,6 +414,7 @@ impl Extractor {
                 match found {
                     Some(n) => {
                         refs.insert(entity.reference, n.id);
+                        person_names.push((Person::TYPE.to_owned(), name.clone()));
                     }
                     None => out
                         .skipped
@@ -322,6 +440,65 @@ impl Extractor {
                 .into_iter()
                 .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1));
             if let Some(n) = existing {
+                refs.insert(entity.reference, n.id);
+                entities.entry(n.id).or_insert(Entity {
+                    node: n,
+                    is_new: false,
+                });
+                continue;
+            }
+            // Derived entity ("X payment terms" next to "X"): its facts are claims about X.
+            let lname = norm(&name);
+            let base_ref = proposed
+                .iter()
+                .filter(|(r, ty, n)| {
+                    *r != entity.reference
+                        && ontology.is_domain_type(ty)
+                        && ty != Person::TYPE
+                        && (*ty == entity.ty || entity.ty == TOPIC_TYPE)
+                        && is_extension(&lname, n)
+                        && !proposed.iter().any(|(_, t2, n2)| {
+                            // The base must not itself be derived from another entity.
+                            (*t2 == *ty || *ty == TOPIC_TYPE) && is_extension(n, n2)
+                        })
+                })
+                .max_by_key(|(_, _, n)| n.len())
+                .map(|(r, _, _)| r.clone());
+            if let Some(base_ref) = base_ref {
+                deferred.push((entity.reference, base_ref, name, entity.ty));
+                continue;
+            }
+            let base_types: Vec<String> = if entity.ty == TOPIC_TYPE {
+                ontology
+                    .types
+                    .iter()
+                    .map(|t| t.name.clone())
+                    .filter(|t| ontology.is_domain_type(t))
+                    .collect()
+            } else {
+                vec![entity.ty.clone()]
+            };
+            let mut base: Option<Node> = None;
+            for ty in base_types {
+                for n in store.nodes_by_type(ctx, &at, &TypeName::new(ty)).await? {
+                    let Some(bn) = name_of(&n, "name") else {
+                        continue;
+                    };
+                    if is_extension(&lname, &norm(bn))
+                        && base
+                            .as_ref()
+                            .is_none_or(|b| name_of(b, "name").is_some_and(|x| x.len() < bn.len()))
+                    {
+                        base = Some(n);
+                    }
+                }
+            }
+            if let Some(n) = base {
+                out.skipped.push(format!(
+                    "entity \"{name}\" ({}): derived from \"{}\"; its claims are about that entity",
+                    entity.ty,
+                    name_of(&n, "name").unwrap_or_default()
+                ));
                 refs.insert(entity.reference, n.id);
                 entities.entry(n.id).or_insert(Entity {
                     node: n,
@@ -404,6 +581,20 @@ impl Extractor {
             out.entities_created.push(id);
         }
 
+        for (reference, base_ref, name, ty) in deferred {
+            match refs.get(&base_ref).copied() {
+                Some(id) => {
+                    out.skipped.push(format!(
+                        "entity \"{name}\" ({ty}): derived from another entity; its claims are about that entity"
+                    ));
+                    refs.insert(reference, id);
+                }
+                None => out.skipped.push(format!(
+                    "entity \"{name}\" ({ty}): derived from an entity that could not be created"
+                )),
+            }
+        }
+
         // Claims.
         let mut known: Vec<KnownClaim> = records_of::<Claim>(store, ctx, &at)
             .await?
@@ -428,7 +619,7 @@ impl Extractor {
             let source_index = usize::try_from(claim.source)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .filter(|i| *i < loaded.len());
+                .filter(|i| *i < loaded.len() && window_sources.contains(i));
             let source = source_index.and_then(|i| loaded.get(i));
             let (Some(source), Some(source_index)) = (source, source_index) else {
                 out.skipped.push(format!(
@@ -593,10 +784,15 @@ impl Extractor {
             .into_iter()
             .map(|r| (r.value.id, r.value.kind))
             .collect();
+        let resolved: Vec<(String, String)> = entities
+            .values()
+            .filter_map(|e| Some((e.node.ty.to_string(), name_of(&e.node, "name")?.to_owned())))
+            .chain(person_names)
+            .collect();
         for (id, entity) in entities {
             let indexes: Vec<usize> = match mentions.get(&id) {
                 Some(m) if !m.is_empty() => m.iter().copied().collect(),
-                _ => (0..loaded.len()).collect(),
+                _ => window_sources.iter().copied().collect(),
             };
             let mut labels: Option<LabelSet> = None;
             let mut personal: BTreeSet<ScopeId> = BTreeSet::new();
@@ -678,7 +874,7 @@ impl Extractor {
             .filter(|q| q.value.status == QuestionStatus::Open)
             .map(|q| norm(&q.value.text))
             .collect();
-        let first = &loaded[0];
+        let first = &loaded[segments.first().map_or(0, |s| s.source)];
         let mut pending: Vec<(String, Option<NodeId>)> = gaps
             .into_iter()
             .map(|(id, text)| (text, Some(id)))
@@ -726,9 +922,19 @@ impl Extractor {
         }
 
         if !tx.is_empty() {
-            let message = format!("extract knowledge from {} source(s)", loaded.len());
-            let derived: Vec<SourceId> = loaded.iter().map(LoadedSource::id).collect();
-            out.commit = Some(tx.commit_at(cause, &message, derived, now).await?);
+            let message = format!("extract knowledge from {} source(s)", window_sources.len());
+            let derived: Vec<SourceId> = window_sources.iter().map(|i| loaded[*i].id()).collect();
+            let commit = tx.commit_at(cause, &message, derived, now).await?;
+            out.commits.push(commit.clone());
+            out.commit = Some(commit);
+        }
+        for (ty, name) in resolved {
+            if !known_entities
+                .iter()
+                .any(|(t, n)| *t == ty && norm(n) == norm(&name))
+            {
+                known_entities.push((ty, name));
+            }
         }
         Ok(out)
     }
@@ -772,21 +978,226 @@ async fn load_sources(
     Ok(out)
 }
 
-fn build_request(ontology: &Ontology, sources: &[LoadedSource]) -> ChatRequest {
+/// A piece of one source's text sent in a request.
+#[derive(Debug, Clone)]
+struct Segment {
+    /// Index into the loaded sources.
+    source: usize,
+    text: String,
+    /// (1-based window number, windows of the source) when the source was cut.
+    part: Option<(usize, usize)>,
+}
+
+/// Cuts every source into windows of at most about `WINDOW_CHARS` characters, in order.
+fn window_segments(sources: &[LoadedSource]) -> Vec<Segment> {
+    let mut out = Vec::new();
+    for (i, s) in sources.iter().enumerate() {
+        let text = match &s.record.value.content {
+            SourceContent::Inline { text, .. } => text.as_str(),
+            SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => "",
+        };
+        let windows = windows(text, WINDOW_CHARS);
+        let total = windows.len();
+        for (k, w) in windows.into_iter().enumerate() {
+            out.push(Segment {
+                source: i,
+                text: w,
+                part: (total > 1).then_some((k + 1, total)),
+            });
+        }
+    }
+    out
+}
+
+/// Groups consecutive segments into requests: short sources share a request while the sum
+/// stays within the window size.
+fn batches(segments: Vec<Segment>) -> Vec<Vec<Segment>> {
+    let mut out: Vec<Vec<Segment>> = Vec::new();
+    let mut size = 0usize;
+    for seg in segments {
+        let n = seg.text.chars().count();
+        match out.last_mut() {
+            Some(last) if size + n <= WINDOW_CHARS => {
+                last.push(seg);
+                size += n;
+            }
+            _ => {
+                out.push(vec![seg]);
+                size = n;
+            }
+        }
+    }
+    out
+}
+
+/// Splits a request whose reply was truncated: several segments by count, one segment in
+/// half on a sentence boundary. `Err` returns a segment that cannot be split further.
+fn split_batch(mut batch: Vec<Segment>) -> Result<(Vec<Segment>, Vec<Segment>), Vec<Segment>> {
+    if batch.len() > 1 {
+        let tail = batch.split_off(batch.len() / 2);
+        return Ok((batch, tail));
+    }
+    let Some(seg) = batch.pop() else {
+        return Err(Vec::new());
+    };
+    match halve(&seg.text) {
+        Some((a, b)) => Ok((
+            vec![Segment {
+                text: a,
+                ..seg.clone()
+            }],
+            vec![Segment { text: b, ..seg }],
+        )),
+        None => Err(vec![seg]),
+    }
+}
+
+/// Byte ranges (contiguous, covering `start..end`) of the sentences of a text slice. A
+/// sentence ends after `.`, `!`, `?` (or their CJK forms) followed by whitespace, or at a
+/// line break.
+fn sentence_ranges(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = start;
+    let mut saw_space = false;
+    let mut saw_newline = false;
+    let mut last_terminal = false;
+    let mut last_cjk = false;
+    for (i, c) in text[start..end].char_indices() {
+        let i = i + start;
+        if c.is_whitespace() {
+            saw_space = true;
+            saw_newline |= c == '\n';
+            continue;
+        }
+        if i > from && ((saw_space && (last_terminal || saw_newline)) || last_cjk) {
+            out.push((from, i));
+            from = i;
+        }
+        saw_space = false;
+        saw_newline = false;
+        last_cjk = matches!(c, '。' | '！' | '？');
+        last_terminal = last_cjk || matches!(c, '.' | '!' | '?' | '…');
+    }
+    out.push((from, end));
+    out
+}
+
+/// Byte ranges of the paragraphs (separated by a blank line) of a text.
+fn paragraph_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut newlines = 0;
+    for (i, c) in text.char_indices() {
+        if c == '\n' {
+            newlines += 1;
+            continue;
+        }
+        if c.is_whitespace() {
+            continue;
+        }
+        if newlines >= 2 && i > from {
+            out.push((from, i));
+            from = i;
+        }
+        newlines = 0;
+    }
+    out.push((from, text.len()));
+    out
+}
+
+/// Cuts `text` into windows of at most `max` characters on paragraph, then sentence
+/// boundaries. One sentence longer than `max` stays whole.
+fn windows(text: &str, max: usize) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let chars = |a: usize, b: usize| text[a..b].chars().count();
+    let mut units: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in paragraph_ranges(text) {
+        if chars(a, b) <= max {
+            units.push((a, b));
+        } else {
+            units.extend(sentence_ranges(text, a, b));
+        }
+    }
+    let mut out = Vec::new();
+    let mut cur: Option<(usize, usize)> = None;
+    for (a, b) in units {
+        cur = match cur {
+            Some((s, _)) if chars(s, b) > max => {
+                out.push(
+                    text[cur.map_or(s, |c| c.0)..cur.map_or(s, |c| c.1)]
+                        .trim()
+                        .to_owned(),
+                );
+                Some((a, b))
+            }
+            Some((s, _)) => Some((s, b)),
+            None => Some((a, b)),
+        };
+    }
+    if let Some((s, e)) = cur {
+        out.push(text[s..e].trim().to_owned());
+    }
+    out.retain(|w| !w.is_empty());
+    out
+}
+
+/// Halves a text on the sentence boundary nearest its middle; `None` for one sentence.
+fn halve(text: &str) -> Option<(String, String)> {
+    let ranges = sentence_ranges(text, 0, text.len());
+    if ranges.len() < 2 {
+        return None;
+    }
+    let half = text.chars().count() / 2;
+    let (mut best, mut best_gap) = (1, usize::MAX);
+    for (k, (start, _)) in ranges.iter().enumerate().skip(1) {
+        let gap = text[..*start].chars().count().abs_diff(half);
+        if gap < best_gap {
+            best = k;
+            best_gap = gap;
+        }
+    }
+    let cut = ranges[best].0;
+    Some((text[..cut].trim().to_owned(), text[cut..].trim().to_owned()))
+}
+
+fn build_request(
+    ontology: &Ontology,
+    sources: &[LoadedSource],
+    segments: &[Segment],
+    known: &[(String, String)],
+) -> ChatRequest {
     let mut prompt = String::new();
     prompt.push_str("Ontology:\n");
     prompt.push_str(&ontology.describe());
+    if !known.is_empty() {
+        prompt.push_str(
+            "\nAlready known entities (refer to these by exactly this name and type instead \
+             of inventing variants; list them again in \"entities\" when a claim is about them):\n",
+        );
+        let skip = known.len().saturating_sub(KNOWN_LIMIT);
+        for (ty, name) in known.iter().skip(skip) {
+            prompt.push_str(&format!("- {ty}: {name}\n"));
+        }
+    }
     prompt.push_str("\nSources:\n");
-    for (i, s) in sources.iter().enumerate() {
-        let (text, language) = match &s.record.value.content {
-            SourceContent::Inline { text, language } => (text.as_str(), language.as_str()),
+    for seg in segments {
+        let s = &sources[seg.source];
+        let language = match &s.record.value.content {
+            SourceContent::Inline { language, .. } => language.as_str(),
             // Opened before this point; never sent to a model.
-            SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => ("", ""),
+            SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => "",
         };
         let author = s.author_name.as_deref().unwrap_or("unknown");
+        let part = seg
+            .part
+            .map(|(k, n)| format!(" part {k} of {n}"))
+            .unwrap_or_default();
         prompt.push_str(&format!(
-            "\n[{}] (language: {language}, author: {author})\n{text}\n",
-            i + 1
+            "\n[{}] (language: {language}, author: {author}){part}\n{}\n",
+            seg.source + 1,
+            seg.text
         ));
     }
     prompt.push_str(
@@ -796,7 +1207,7 @@ fn build_request(ontology: &Ontology, sources: &[LoadedSource]) -> ChatRequest {
     ChatRequest::new(Purpose::Extraction, prompt)
         .with_system(SYSTEM_PROMPT)
         .with_schema(reply_schema())
-        .with_max_tokens(4096)
+        .with_max_tokens(MAX_TOKENS)
 }
 
 // ---- pipeline ----------------------------------------------------------------------------
@@ -847,7 +1258,7 @@ impl Pipeline {
             .extractor
             .extract(ctx, &main, sources, cause, now)
             .await?;
-        let mut commits: Vec<Commit> = extracted.commit.iter().cloned().collect();
+        let mut commits: Vec<Commit> = extracted.commits.clone();
         let mut conflicts = Vec::new();
         let mut follow_up_questions = extracted.questions.clone();
 

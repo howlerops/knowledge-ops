@@ -11,3 +11,31 @@ workspace = true
 
 [dependencies]
 ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-graph = { workspace = true }
+ko-control = { workspace = true }
+ko-answer = { workspace = true }
+ko-chat = { workspace = true }
+ko-interview = { workspace = true }
+ko-skills = { workspace = true }
+ko-worker = { workspace = true }
+ko-auth = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+axum = "0.8"
+hmac = "0.12"
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+
+[dev-dependencies]
+ko-models = { workspace = true }
+serde = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

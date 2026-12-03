@@ -346,7 +346,20 @@ impl From<RuntimeError> for ApiError {
             RuntimeError::Connector(c) => connector(c),
             RuntimeError::UnknownConnector(_) => ApiError::not_found(),
             RuntimeError::UnknownTenant(_) => ApiError::unauthorized(),
-            RuntimeError::Belief(_) | RuntimeError::Ingest(_) => internal(&e),
+            RuntimeError::Queue(q) => {
+                // The work was not queued: say so rather than report success.
+                tracing::error!(error = %q, "job queue unavailable");
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "queue_unavailable",
+                    "the job queue is unavailable; try again",
+                )
+            }
+            RuntimeError::Belief(_)
+            | RuntimeError::Ingest(_)
+            | RuntimeError::Kernel(_)
+            | RuntimeError::Vault(_)
+            | RuntimeError::Index(_) => internal(&e),
         }
     }
 }

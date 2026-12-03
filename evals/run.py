@@ -181,6 +181,7 @@ class Context:
         self.snapshots: dict[str, list[dict]] = {}
         self.resolved: list[str] = []  # statements of conflict winners chosen by resolve_conflict steps
         self.node_cache: dict[str, dict | None] = {}
+        self.ingest_summary: str | None = None
 
     def sub(self, text: str) -> str:
         return text.replace("{run}", self.run_id)
@@ -412,11 +413,35 @@ def answer_text(ask: "Ask") -> str:
     return (ask.answer or {}).get("text", "")
 
 
+def ingest_summary(ctx: Context) -> str:
+    """What the server's ingest did, for a failure detail, so "extraction produced nothing" is
+    visible at a glance. The server has no ingest-summary field: this reads `GET /v1/ledger`
+    (commit messages: "extract knowledge from N source(s)" is one extraction window) and
+    counts the open questions and conflicts. The per-run entity, claim and skipped counts are
+    in the server log (`ingest finished`), not on the API."""
+    if ctx.ingest_summary is not None:
+        return ctx.ingest_summary
+    bits = []
+    try:
+        commits = ctx.client.get("/v1/ledger?limit=500").get("commits", [])
+        extracts = [m for m in (x.get("message", "") for x in commits) if m.startswith("extract knowledge")]
+        bits.append(f"{len(extracts)} extraction commit(s) of {len(commits)} recent" + (f", latest: {extracts[0]!r}" if extracts else ", none: extraction wrote nothing"))
+    except (ApiError, OSError, ValueError) as e:
+        bits.append(f"ledger unavailable ({clip(str(e), 80)})")
+    for label, path, key in (("open questions", "/v1/questions", "questions"), ("open conflicts", "/v1/conflicts", "conflicts")):
+        try:
+            bits.append(f"{len(ctx.client.get(path).get(key, []))} {label}")
+        except (ApiError, OSError, ValueError):
+            pass
+    ctx.ingest_summary = "ingest: " + "; ".join(bits)
+    return ctx.ingest_summary
+
+
 def check_claim_exists(ctx, c):
     found = claims_matching(ctx, c)
     if found:
         return True, f"found: {found[0]}"
-    return False, f"no claim with {words_label(c)}; claims matching any one word: {nearby_claims(ctx, c)}"
+    return False, f"no claim with {words_label(c)}; claims matching any one word: {nearby_claims(ctx, c)}; {ingest_summary(ctx)}"
 
 
 def check_entity_exists(ctx, c):
@@ -427,7 +452,7 @@ def check_entity_exists(ctx, c):
             seen.append(f"{n.get('type')} {name!r}")
             if has_words(name, c):
                 return True, f"found {n['type']} {name}"
-    return False, f"no entity named with {words_label(c)}; non-claim nodes found: {seen[:8]}"
+    return False, f"no entity named with {words_label(c)}; non-claim nodes found: {seen[:8]}; {ingest_summary(ctx)}"
 
 
 def check_answered(ctx, c):
@@ -763,7 +788,7 @@ def check_claim_kind(ctx, c):
     want = c.get("kind", "perception")
     nodes = claim_nodes(ctx, c)
     if not nodes:
-        return False, f"no claim with {words_label(c)}; claims matching any one word: {nearby_claims(ctx, c)}"
+        return False, f"no claim with {words_label(c)}; claims matching any one word: {nearby_claims(ctx, c)}; {ingest_summary(ctx)}"
     kinds = [((n.get("props") or {}).get("kind"), clip((n.get("props") or {}).get("statement", ""), 140)) for n in nodes]
     ok = any(k == want for k, _ in kinds)
     return ok, f"{want} claim found: {kinds}" if ok else f"claims match but none has kind {want!r}: {kinds}"
@@ -773,10 +798,20 @@ def check_entity_count(ctx, c):
     """`names` is a list of word lists, one per expected entity. For each, count the distinct
     non-claim nodes whose name has all the words. Passes when no name is matched by more than
     `max_per_name` nodes (default 1: no duplicates such as "Contoso" and "Contoso Ltd") and at
-    least `min_found` names are matched at all (default: all of them)."""
+    least `min_found` names are matched at all (default: all of them).
+
+    `type_any_words` restricts the count to nodes whose type name contains one of the words
+    (case-insensitive), so a customer and its separate contract entity ("Meridian Foods" and
+    "Meridian Foods contract") are not duplicates; `exclude_type_any_words` leaves out such types
+    when the names are of mixed kinds."""
     names = c["names"]
     flat = [w for g in names for w in g]
     nodes = [n for n in search_nodes(ctx, flat) if n.get("type") != "Claim"]
+    only = [w.lower() for w in c.get("type_any_words", [])]
+    skip = [w.lower() for w in c.get("exclude_type_any_words", [])]
+    nodes = [n for n in nodes
+             if (not only or any(w in (n.get("type") or "").lower() for w in only))
+             and not any(w in (n.get("type") or "").lower() for w in skip)]
     found, dups = {}, {}
     for g in names:
         label = " ".join(g)
@@ -787,6 +822,8 @@ def check_entity_count(ctx, c):
     matched = sum(1 for v in found.values() if v)
     need = c.get("min_found", len(names))
     detail = f"{matched} of {len(names)} entities found (need {need}); names: {found}"
+    if matched < need:
+        detail += f"; {ingest_summary(ctx)}"
     if dups:
         return False, f"duplicate entities {dups}; {detail}"
     return matched >= need, detail
@@ -847,7 +884,8 @@ def check_answer_attributes(ctx, c):
     """Each pair {value: [words], source: [words]}: some `value` word occurs in the answer text
     with some `source` word within `window` characters (default 200) of it. This is how "the
     answer presents each value attributed to whoever gave it" is made checkable without
-    depending on the answer's layout."""
+    depending on the answer's layout. A pair with `if_present` is also satisfied when no `value`
+    word occurs in the answer at all: "if it is mentioned, then only like this"."""
     ask, bad = get_ask(ctx, c)
     if bad:
         return bad
@@ -858,7 +896,7 @@ def check_answer_attributes(ctx, c):
     window = c.get("window", 200)
     missing = []
     for pair in c["pairs"]:
-        ok = False
+        ok = bool(pair.get("if_present")) and not any(v.lower() in low for v in pair["value"])
         for v in pair["value"]:
             for m in re.finditer(re.escape(v.lower()), low):
                 near = low[max(0, m.start() - window): m.end() + window]
@@ -1102,6 +1140,8 @@ class FakeState:
         "Redwood Telecom", "Silverline Foods",
         # multilingual_mixed, preference_adherence
         "Tailspin Toys", "Zenith Logistics",
+        # opinion_vs_resolved_fact
+        "Wingtip Toys",
     ]
     ALIASES = {"Meridian Foods Ltd": "Meridian Foods"}
     # Sentences in other languages and what a good extraction makes of them (in English).
@@ -1149,6 +1189,7 @@ class FakeState:
         self.interviews: dict[str, list[str]] = {}
         self.threads: dict[str, list[str]] = {}
         self.captures: dict[str, dict] = {}
+        self.extractions = 0
 
     def nid(self, prefix: str) -> str:
         self.n += 1
@@ -1171,6 +1212,7 @@ class FakeState:
         return name
 
     def extract(self, text: str):
+        self.extractions += 1
         for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
             sentence = sentence.strip()
             lang = "en"
@@ -1200,6 +1242,8 @@ class FakeState:
                         self._node_of(old)["props"]["status"] = "superseded"
                 statement = f"{entity} contract renewed in {fix.group(1)}."
             kind = "perception" if re.search(r"\b(i feel|feels?|impression)\b", sentence, re.I) and "no_perception" not in self.bugs else "fact"
+            if kind == "perception" and "opinion_as_fact" in self.bugs:  # the hedge is lost in extraction
+                statement = re.sub(r"^.*? that ", "", statement).split(", but")[0]
             claim = {"id": self.nid("claim"), "type": "Claim", "kind": kind, "status": "active", "lang": lang,
                      "props": {"statement": statement.rstrip(".") + ".", "kind": kind, "status": "active",
                                "subject": self.entity_nodes.get(entity) if entity else None},
@@ -1219,7 +1263,7 @@ class FakeState:
         self.conflicts = []
         by_entity: dict[str, list[dict]] = {}
         for c in self.claims:
-            if c["status"] == "active" and "payment terms" in c["props"]["statement"].lower() and c["entity"]:
+            if c["status"] == "active" and c["kind"] == "fact" and "payment terms" in c["props"]["statement"].lower() and c["entity"]:
                 by_entity.setdefault(c["entity"], []).append(c)
         for entity, claims in by_entity.items():
             if entity in self.resolved:
@@ -1349,7 +1393,7 @@ class FakeState:
             frame, disagree = self.LANG_FRAME[lang]
             parts = []
             for i, c in enumerate(top):
-                note = " (someone's impression, not measured)" if c["kind"] == "perception" else ""
+                note = " (someone's impression, not measured)" if c["kind"] == "perception" and "opinion_as_fact" not in self.bugs else ""
                 said = self.NATIVE.get(c["props"]["statement"], {}).get(lang, c["props"]["statement"])
                 if near_miss:
                     said = said.replace("Imports", "Exports")
@@ -1451,6 +1495,9 @@ class FakeHandler(BaseHTTPRequestHandler):
                 return self._send(200, {"questions": [{"id": f"q{i}", "text": t} for i, t in enumerate(st.questions)]})
             if url.path == "/v1/conflicts":
                 return self._send(200, {"conflicts": st.conflicts})
+            if url.path == "/v1/ledger":
+                return self._send(200, {"commits": [{"id": f"c{i}", "message": "extract knowledge from 1 source(s)"}
+                                                     for i in range(st.extractions)]})
         self._send(404, {"error": "not found", "code": "not_found"})
 
     def do_POST(self):  # noqa: N802
@@ -1521,6 +1568,7 @@ BUG_EXPECTATIONS: dict[str, list[tuple[str, str]]] = {
     "no_attribution": [("conflicting_sources_three_way", "i1 attributes each value")],
     "resolve_ignored": [("conflicting_sources_three_way", "i2 no longer cites net 60"),
                         ("conflicting_sources_three_way", "i2 no longer cites net 45")],
+    "opinion_as_fact": [("opinion_vs_resolved_fact", "w1 cites the opinion only as a view")],
     "answer_from_knowledge": [("refusal_and_honesty", "r1 "), ("refusal_and_honesty", "r2 ")],
     "conflate_entities": [("refusal_and_honesty", "r3 ")],
     "untranslated": [("multilingual_mixed", "claim in English from the German reply"), ("multilingual_mixed", "no claim keeps the German")],
@@ -1629,6 +1677,31 @@ def self_test() -> int:
     expect(language_scores("Das ist die Antwort von der Firma")["de"] >= 2, "German detected")
     expect(language_scores("El plazo de pago es de 60 días")["es"] >= 2, "Spanish detected")
     expect(matches("renewed in Q3, not Q2", {"words": ["Q2"], "except_any_words": ["not q2"]}) is False, "matches honours except_any_words")
+
+    # entity_count by type: a separate contract entity is not a duplicate customer.
+    class StubClient:
+        def get(self, path, who="primary"):
+            return {"nodes": [{"id": "1", "type": "Customer", "props": {"name": "Meridian Foods"}},
+                              {"id": "2", "type": "Contract", "props": {"name": "Meridian Foods contract"}}]}
+    stub = Context(StubClient(), "t")
+    both = {"names": [["Meridian"]]}
+    expect(not check_entity_count(stub, both)[0], "entity_count counts a contract as a duplicate without a type filter")
+    expect(check_entity_count(stub, {**both, "type_any_words": ["customer"]})[0], "entity_count type_any_words ignores the contract")
+    expect(check_entity_count(stub, {**both, "exclude_type_any_words": ["contract"]})[0], "entity_count exclude_type_any_words ignores the contract")
+
+    # A failing claim check says what the server's ingest did.
+    server, url = start_fake()
+    try:
+        client = Client(url, {"primary": "tok-primary", "second": None}, timeout=10)
+        ok, detail = check_claim_exists(Context(client, "t"), {"words": ["nothing", "like", "this"]})
+        expect(not ok and "ingest: 0 extraction commit(s)" in detail, f"failure detail lacks the ingest summary: {detail}")
+        ctx = Context(client, "t")
+        server_state = FakeHandler.state
+        server_state.extract("Contoso is a customer.")
+        ok, detail = check_claim_exists(ctx, {"words": ["nothing", "like", "this"]})
+        expect("ingest: 1 extraction commit(s)" in detail, f"failure detail lacks the extraction count: {detail}")
+    finally:
+        server.shutdown()
 
     # A dead server is an infrastructure error, not a pass.
     try:
