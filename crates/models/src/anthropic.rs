@@ -96,6 +96,12 @@ impl ChatModel for AnthropicChat {
             .header("content-type", "application/json")
             .body(self.body(&request).to_string());
         let v = http::send(rb, Some(&self.api_key)).await?;
+        if v.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+            return Err(ModelError::Truncated {
+                purpose: request.purpose,
+                max_tokens: request.max_tokens,
+            });
+        }
         let blocks = v
             .get("content")
             .and_then(Value::as_array)

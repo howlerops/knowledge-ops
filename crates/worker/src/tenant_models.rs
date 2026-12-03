@@ -77,6 +77,7 @@ impl ProviderErrorKind {
             ModelError::InvalidResponse(_)
             | ModelError::SchemaViolation(_)
             | ModelError::NoFixture(_)
+            | ModelError::Truncated { .. }
             | ModelError::Scripted(_) => Self::BadResponse,
         }
     }

@@ -11,6 +11,7 @@ enum Scripted {
     Text(String),
     Json(Value),
     Error(String),
+    Truncated,
 }
 
 #[derive(Default)]
@@ -70,6 +71,13 @@ impl MockChat {
         self
     }
 
+    /// Scripts a reply cut off by the output limit: `ModelError::Truncated` carrying the
+    /// request's purpose and `max_tokens`.
+    pub fn push_truncated(&self) -> &Self {
+        lock(&self.state).queue.push_back(Scripted::Truncated);
+        self
+    }
+
     /// Fallback when the queue is empty; without one, an empty queue is a `Scripted` error.
     pub fn with_handler(
         mut self,
@@ -115,6 +123,10 @@ impl ChatModel for MockChat {
             Some(Scripted::Text(t)) => Ok(reply(t, None)),
             Some(Scripted::Json(v)) => Ok(reply(String::new(), Some(v))),
             Some(Scripted::Error(m)) => Err(ModelError::Scripted(m)),
+            Some(Scripted::Truncated) => Err(ModelError::Truncated {
+                purpose: request.purpose,
+                max_tokens: request.max_tokens,
+            }),
             None => match &self.handler {
                 Some(h) => h(&request),
                 None => Err(ModelError::Scripted("no scripted response queued".into())),

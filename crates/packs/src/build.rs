@@ -197,6 +197,7 @@ impl PackBuilder {
                     ModelError::SchemaViolation(_) => "schema_violation",
                     ModelError::NoFixture(_) => "no_fixture",
                     ModelError::NotPermitted(_) => "not_permitted",
+                    ModelError::Truncated { .. } => "truncated",
                     ModelError::Scripted(_) => "scripted",
                 };
                 tracing::warn!(

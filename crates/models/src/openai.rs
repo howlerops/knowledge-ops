@@ -106,6 +106,12 @@ impl ChatModel for OpenAiCompatChat {
             rb = rb.bearer_auth(k);
         }
         let v = http::send(rb, self.api_key.as_deref()).await?;
+        if v.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("length") {
+            return Err(ModelError::Truncated {
+                purpose: request.purpose,
+                max_tokens: request.max_tokens,
+            });
+        }
         let content = v
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)

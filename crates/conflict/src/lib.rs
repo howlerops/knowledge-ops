@@ -11,11 +11,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ko_graph::{Graph, View};
+use ko_index::EmbeddingIndex;
 use ko_kernel::{
     BranchName, Claim, ClaimId, ClaimKind, ClaimStatus, Conflict, ConflictId, ConflictStatus,
     QuestionId, Record, TenantCtx,
 };
-use ko_models::ChatModel;
+use ko_models::{ChatModel, Embedder};
 use ko_policy::Authorized;
 use ko_store::Commit;
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,9 @@ pub enum Relation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectConfig {
-    /// Lexical neighbours sent to the model per new claim.
+    /// Candidates sent to the model per new claim, gathered from the same subject, linked
+    /// subjects, statements that name the subject, lexical neighbours and (when an index is
+    /// supplied) nearest-by-meaning claims.
     pub neighbours: usize,
     /// `false` = structural detection only.
     pub use_model: bool,
@@ -42,7 +45,7 @@ pub struct DetectConfig {
 impl Default for DetectConfig {
     fn default() -> Self {
         Self {
-            neighbours: 8,
+            neighbours: 12,
             use_model: true,
         }
     }
@@ -63,6 +66,7 @@ pub struct ConflictEngine {
     graph: Graph,
     model: Arc<dyn ChatModel>,
     config: DetectConfig,
+    index: Option<detect::NearIndex>,
 }
 
 impl ConflictEngine {
@@ -71,7 +75,19 @@ impl ConflictEngine {
             graph,
             model,
             config,
+            index: None,
         }
+    }
+
+    /// Also draws candidates from the claims nearest in meaning to each new claim. Use the
+    /// index the `Indexer` fills (claim statements embedded with the same embedder).
+    pub fn with_index(
+        mut self,
+        index: Arc<dyn EmbeddingIndex>,
+        embedder: Arc<dyn Embedder>,
+    ) -> Self {
+        self.index = Some((index, embedder));
+        self
     }
 
     /// Compares each new claim with existing active claims on `branch` and records what it
@@ -85,8 +101,11 @@ impl ConflictEngine {
     ) -> Result<Detection, ConflictError> {
         detect::detect(
             &self.graph,
-            &*self.model,
-            &self.config,
+            detect::Setup {
+                model: &*self.model,
+                config: &self.config,
+                index: self.index.as_ref(),
+            },
             ctx,
             branch,
             new_claims,

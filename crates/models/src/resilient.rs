@@ -58,7 +58,7 @@ impl RetryPolicy {
 /// Retried: transport errors; provider statuses 408, 409, 429 and 5xx; and, for a request
 /// with a `json_schema`, replies that are not a JSON object with every top-level `required`
 /// key of the right simple type. Never retried: any other error (400, 401, 403, 404,
-/// `NotPermitted`, and so on). Waits use exponential backoff with full jitter.
+/// `NotPermitted`, `Truncated`, and so on). Waits use exponential backoff with full jitter.
 pub struct ResilientChat {
     inner: Arc<dyn ChatModel>,
     policy: RetryPolicy,
@@ -134,6 +134,7 @@ fn error_kind(e: &ModelError) -> String {
         ModelError::SchemaViolation(_) => "schema_violation".to_owned(),
         ModelError::NoFixture(_) => "no_fixture".to_owned(),
         ModelError::NotPermitted(_) => "not_permitted".to_owned(),
+        ModelError::Truncated { .. } => "truncated".to_owned(),
         ModelError::Scripted(_) => "scripted".to_owned(),
     }
 }
@@ -249,6 +250,15 @@ impl ChatModel for ResilientChat {
                     (ModelError::SchemaViolation(message), Some(keys))
                 }
                 Err(e) if retryable(&e) => (e, None),
+                // The same request would be cut off again: report it, never retry it.
+                Err(e @ ModelError::Truncated { .. }) => {
+                    tracing::warn!(
+                        purpose = ?request.purpose,
+                        max_tokens = request.max_tokens,
+                        "model reply truncated by the output limit; not retrying"
+                    );
+                    return Err(e);
+                }
                 Err(e) => return Err(e),
             };
             if attempt >= attempts {

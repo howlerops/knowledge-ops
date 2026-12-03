@@ -103,6 +103,7 @@ pub fn model_error_kind(e: &ModelError) -> String {
         ModelError::SchemaViolation(_) => "schema_violation".to_owned(),
         ModelError::NoFixture(_) => "no_fixture".to_owned(),
         ModelError::NotPermitted(_) => "not_permitted".to_owned(),
+        ModelError::Truncated { .. } => "truncated".to_owned(),
         ModelError::Scripted(_) => "scripted".to_owned(),
     }
 }
