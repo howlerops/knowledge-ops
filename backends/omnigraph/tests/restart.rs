@@ -261,13 +261,13 @@ impl Server {
         )
         .await;
         self.post(
-            &format!("/v1/interviews/{id}/reply"),
+            &format!("/v1/interviews/{id}/reply?wait=25"),
             json!({ "text": reply_text, "language": "en", "confidential": false }),
             StatusCode::OK,
         )
         .await;
         self.post(
-            &format!("/v1/interviews/{id}/complete"),
+            &format!("/v1/interviews/{id}/complete?wait=25"),
             json!({}),
             StatusCode::OK,
         )

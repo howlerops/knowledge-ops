@@ -21,6 +21,9 @@
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
 //! - `KO_MODEL_MAX_CONCURRENCY` (1 to 32, default 8): most chat calls in flight at once to one
 //!   model; a 429 from the provider lowers it for a while (see `ko_models::RateLimiter`).
+//! - `KO_MODEL_THINKING` (`on` or `off`, with `KO_PROVIDER=openai` on a server other than
+//!   OpenAI's): sent as the provider's `thinking` switch. glm-5.4 with thinking on can spend
+//!   its whole output limit on reasoning; `off` is recommended there.
 //!
 //! Secrets are read here and never logged; error messages name a variable, never its value.
 

@@ -309,7 +309,16 @@ async fn settle_commits(
     // Claims retracted by an erasure or correction: a conflict left without two living sides
     // is closed (as withdrawn, not resolved), its question dropped, and its remaining claims
     // are scored again like any claim a conflict commit touches.
-    if let Some(commit) = rt.conflicts.close_withdrawn(sys, &main, now).await?.commit {
+    let withdrawn = rt.conflicts.close_withdrawn(sys, &main, now).await?;
+    // The sweep (spec 0063) may have written commits of its own in the same pass: their
+    // claims are scored and their packs refreshed like the withdrawal's.
+    let mut settled: Vec<Commit> = withdrawn.sweep.commits.clone();
+    if let Some(commit) = withdrawn.commit
+        && !settled.iter().any(|c| c.id == commit.id)
+    {
+        settled.push(commit);
+    }
+    for commit in settled {
         to_score.extend(rt.beliefs.affected_by(sys, &commit).await?);
         all.push(commit);
     }

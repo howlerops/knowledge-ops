@@ -2327,6 +2327,20 @@ impl Pipeline {
             to_score.extend(self.beliefs.affected_by(ctx, c).await?);
         }
         let mut all: Vec<Commit> = commits.to_vec();
+        // A claim the pairwise checks left outside an open conflict about its subject joins
+        // it here (spec 0063). A failed sweep costs nothing that was stored: it is logged and
+        // the next settle pass tries again.
+        match self.conflicts.sweep(ctx, &main, now).await {
+            Ok(sweep) => {
+                for commit in sweep.commits {
+                    to_score.extend(self.beliefs.affected_by(ctx, &commit).await?);
+                    all.push(commit);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error_kind = %e, "conflict sweep failed; left for the next pass")
+            }
+        }
         let mut beliefs_updated = 0;
         if !to_score.is_empty() {
             let ids: Vec<ClaimId> = to_score.into_iter().collect();

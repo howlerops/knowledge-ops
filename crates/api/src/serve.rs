@@ -105,11 +105,17 @@ pub fn models_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ModelSet, Api
             let base =
                 get("KO_OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com".to_owned());
             let key = get("OPENAI_API_KEY").unwrap_or_else(|| PLACEHOLDER_KEY.to_owned());
-            Ok(ModelSet::offline(Arc::new(OpenAiCompatChat::new(
-                base,
-                Some(key),
-                model,
-            ))))
+            // `KO_MODEL_THINKING=off|on`: for OpenAI-compatible servers that take a
+            // `thinking` switch (Z.ai). Unset sends nothing.
+            let thinking = match get("KO_MODEL_THINKING").as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some("off") => Some(false),
+                Some("on") => Some(true),
+                Some(_) => return Err(bad("KO_MODEL_THINKING must be `on` or `off`")),
+            };
+            Ok(ModelSet::offline(Arc::new(
+                OpenAiCompatChat::new(base, Some(key), model).thinking(thinking),
+            )))
         }
         _ => Err(bad("KO_PROVIDER must be `anthropic` or `openai`")),
     }
