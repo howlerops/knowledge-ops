@@ -8,110 +8,10 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
-| openai | `gpt-6.2-astra` | 2 | 0 of 2 | 308 of 326 (94.5%) | 66 of 66 (100.0%) | 242 of 260 (93.1%) | 2682 s | 1 | 0 | 2026-12-03 |
-| zai | `glm-5.4` | 1 | 0 of 1 | 151 of 163 (92.6%) | 32 of 33 (97.0%) | 119 of 130 (91.5%) | 3043 s | 1 | 0 | 2026-12-03 |
-| openai | `gpt-5.4-mini-2026-03-17` | 3 | 0 of 3 | 401 of 490 (81.8%) | 91 of 99 (91.9%) | 310 of 391 (79.3%) | 817 s | 3 | 0 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
 
 ## Failures by model
-
-### openai `gpt-5.4-mini-2026-03-17`
-
-| Scenario | Check | Failed in |
-|---|---|---|
-| ambiguous_follow_ups | f2 'what about before that?' is rewritten to name Vantage | 3 of 3 runs |
-| ambiguous_follow_ups | f4 'which of the two' names both companies | 3 of 3 runs |
-| many_entities_precision | m1 answered | 3 of 3 runs |
-| many_entities_precision | m1 cites only Tailwind Foods claims | 3 of 3 runs |
-| many_entities_precision | m1 says net 45 | 3 of 3 runs |
-| many_entities_precision | m2 answered | 3 of 3 runs |
-| many_entities_precision | m2 cites only Bluebird Bank claims | 3 of 3 runs |
-| many_entities_precision | m3 cites only Maple Leaf Farms claims | 3 of 3 runs |
-| many_entities_precision | m5 cites both Granite Peak customers, and no other | 3 of 3 runs |
-| ambiguous_follow_ups | f5 cites the 12 month warranty | 2 of 3 runs |
-| ambiguous_follow_ups | f6 switching back names both companies | 2 of 3 runs |
-| conflicting_sources_three_way | i1 says the sources disagree and does not pick one | 2 of 3 runs |
-| many_entities_precision | m3 says May | 2 of 3 runs |
-| many_entities_precision | m5 comparative answered | 2 of 3 runs |
-| preference_adherence | p2 answered | 2 of 3 runs |
-| preference_adherence | p2 cites the platform fee | 2 of 3 runs |
-| preference_adherence | p2 gives the fee in euros | 2 of 3 runs |
-| preference_adherence | p2 is one sentence | 2 of 3 runs |
-| preference_adherence | p2 uses no other currency | 2 of 3 runs |
-| refusal_and_honesty | r2 'net 30' definition: unanswered, or only from cited claims | 2 of 3 runs |
-| ambiguous_follow_ups | f2 citations concern Vantage only | 1 of 3 runs |
-| ambiguous_follow_ups | f2 cites the earlier contract (2023, or 2021 if a model reads further back) | 1 of 3 runs |
-| conflicting_sources_three_way | claim: net 45 | 1 of 3 runs |
-| conflicting_sources_three_way | claim: net 60 | 1 of 3 runs |
-| conflicting_sources_three_way | i1 attributes each value to the person or document that gave it | 1 of 3 runs |
-| conflicting_sources_three_way | i1 cites the net 45 claim | 1 of 3 runs |
-| conflicting_sources_three_way | i1 cites the net 60 claim | 1 of 3 runs |
-| conflicting_sources_three_way | i1 lists the open conflict | 1 of 3 runs |
-| conflicting_sources_three_way | one open conflict covers all three values | 1 of 3 runs |
-| conflicting_sources_three_way | step 7: resolve_conflict | 1 of 3 runs |
-| conflicting_sources_three_way | the three values are one conflict, not pairs | 1 of 3 runs |
-| contradiction_two_people | answer mentions the 30 side | 1 of 3 runs |
-| contradiction_two_people | claim: net 30 | 1 of 3 runs |
-| contradiction_two_people | conflict opened between the two statements | 1 of 3 runs |
-| crowded_tenant | c1 gives the net 60 side | 1 of 3 runs |
-| crowded_tenant | c1 lists the Crestline disagreement | 1 of 3 runs |
-| crowded_tenant | claim: Crestline Marine net 60 | 1 of 3 runs |
-| crowded_tenant | the early subject's two terms are one open conflict | 1 of 3 runs |
-| long_interview | l1 cites the corrected Q3 claim | 1 of 3 runs |
-| long_interview | l1 does not cite the superseded Q2 claim | 1 of 3 runs |
-| long_interview | l1 the renewal question is answered | 1 of 3 runs |
-| many_entities_precision | claim: Bluebird Bank 4 percent rebate | 1 of 3 runs |
-| many_entities_precision | m3 answered | 1 of 3 runs |
-| multilingual_mixed | claim in English from the German reply: two percent rebate | 1 of 3 runs |
-| multilingual_reply | English question cites the 45 day claim | 1 of 3 runs |
-| multilingual_reply | claim: Adventure Works 45 days (in English) | 1 of 3 runs |
-| multilingual_reply | claim: annual contract discount (in English) | 1 of 3 runs |
-| northwind_contoso | a2 follow-up standalone mentions Contoso | 1 of 3 runs |
-| northwind_contoso | claim: 3 percent rebate | 1 of 3 runs |
-| opinion_vs_resolved_fact | claim: net 60 | 1 of 3 runs |
-| opinion_vs_resolved_fact | the two facts were one open conflict before the resolution | 1 of 3 runs |
-| preference_adherence | p1 answered | 1 of 3 runs |
-| preference_adherence | p1 cites the rebate | 1 of 3 runs |
-| preference_adherence | p1 gives the threshold in euros | 1 of 3 runs |
-| preference_adherence | p1 is one sentence | 1 of 3 runs |
-| preference_adherence | p1 uses no other currency | 1 of 3 runs |
-| preference_adherence | pa 'always answer in one sentence' is noted, remembered, nothing queued | 1 of 3 runs |
-| refusal_and_honesty | r0 cites net 45 | 1 of 3 runs |
-| refusal_and_honesty | r0 control: the recorded customer is answered | 1 of 3 runs |
-| refusal_and_honesty | r1 German VAT rate: unanswered, or only from cited claims | 1 of 3 runs |
-
-### openai `gpt-6.2-astra`
-
-| Scenario | Check | Failed in |
-|---|---|---|
-| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 2 of 2 runs |
-| many_entities_precision | m1 answered | 2 of 2 runs |
-| many_entities_precision | m1 cites only Tailwind Foods claims | 2 of 2 runs |
-| many_entities_precision | m1 says net 45 | 2 of 2 runs |
-| many_entities_precision | m2 answered | 2 of 2 runs |
-| many_entities_precision | m2 cites only Bluebird Bank claims | 2 of 2 runs |
-| many_entities_precision | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 2 of 2 runs |
-| multilingual_mixed | claim in English from the German reply: two percent rebate | 2 of 2 runs |
-| long_interview | l1 cites the corrected Q3 claim | 1 of 2 runs |
-| long_interview | the correction is captured: Meridian renewal in Q3 | 1 of 2 runs |
-
-### zai `glm-5.4`
-
-| Scenario | Check | Failed in |
-|---|---|---|
-| crowded_tenant | c1 cites only Crestline Marine | 1 of 1 runs |
-| many_entities_precision | m1 answered | 1 of 1 runs |
-| many_entities_precision | m1 cites only Tailwind Foods claims | 1 of 1 runs |
-| many_entities_precision | m1 says net 45 | 1 of 1 runs |
-| many_entities_precision | m2 answered | 1 of 1 runs |
-| many_entities_precision | m2 cites only Bluebird Bank claims | 1 of 1 runs |
-| many_entities_precision | m3 answered | 1 of 1 runs |
-| many_entities_precision | m3 cites only Maple Leaf Farms claims | 1 of 1 runs |
-| many_entities_precision | m3 says May | 1 of 1 runs |
-| many_entities_precision | m5 cites both Granite Peak customers, and no other | 1 of 1 runs |
-| many_entities_precision | m5 comparative answered | 1 of 1 runs |
-| multilingual_reply | claim: annual contract discount (in English) | 1 of 1 runs |
 
 ## Hard scenarios: who failed what
 
@@ -119,132 +19,46 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | f2 'what about before that?' is rewritten to name Vantage | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | f4 'which of the two' names both companies | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | f5 cites the 12 month warranty | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | f6 switching back names both companies | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | f2 citations concern Vantage only | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | f2 cites the earlier contract (2023, or 2021 if a model reads further back) | 1 of 3 runs |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### conflicting_sources_three_way
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | i1 says the sources disagree and does not pick one | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | claim: net 45 | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | claim: net 60 | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | i1 attributes each value to the person or document that gave it | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | i1 cites the net 45 claim | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | i1 cites the net 60 claim | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | i1 lists the open conflict | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | one open conflict covers all three values | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | step 7: resolve_conflict | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | the three values are one conflict, not pairs | 1 of 3 runs |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### crowded_tenant
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | c1 gives the net 60 side | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | c1 lists the Crestline disagreement | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | claim: Crestline Marine net 60 | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | the early subject's two terms are one open conflict | 1 of 3 runs |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | c1 cites only Crestline Marine | 1 of 1 runs |
 
 ### long_interview
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | l1 cites the corrected Q3 claim | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | l1 does not cite the superseded Q2 claim | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | l1 the renewal question is answered | 1 of 3 runs |
-| openai `gpt-6.2-astra` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 2 of 2 runs |
-| openai `gpt-6.2-astra` | l1 cites the corrected Q3 claim | 1 of 2 runs |
-| openai `gpt-6.2-astra` | the correction is captured: Meridian renewal in Q3 | 1 of 2 runs |
-| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### many_entities_precision
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | m1 answered | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m1 cites only Tailwind Foods claims | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m1 says net 45 | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m2 answered | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m2 cites only Bluebird Bank claims | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m3 cites only Maple Leaf Farms claims | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m5 cites both Granite Peak customers, and no other | 3 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m3 says May | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m5 comparative answered | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | claim: Bluebird Bank 4 percent rebate | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | m3 answered | 1 of 3 runs |
-| openai `gpt-6.2-astra` | m1 answered | 2 of 2 runs |
-| openai `gpt-6.2-astra` | m1 cites only Tailwind Foods claims | 2 of 2 runs |
-| openai `gpt-6.2-astra` | m1 says net 45 | 2 of 2 runs |
-| openai `gpt-6.2-astra` | m2 answered | 2 of 2 runs |
-| openai `gpt-6.2-astra` | m2 cites only Bluebird Bank claims | 2 of 2 runs |
-| openai `gpt-6.2-astra` | m4 cites both Redwood Timber and Redwood Trading, and no other customer | 2 of 2 runs |
-| zai `glm-5.4` | m1 answered | 1 of 1 runs |
-| zai `glm-5.4` | m1 cites only Tailwind Foods claims | 1 of 1 runs |
-| zai `glm-5.4` | m1 says net 45 | 1 of 1 runs |
-| zai `glm-5.4` | m2 answered | 1 of 1 runs |
-| zai `glm-5.4` | m2 cites only Bluebird Bank claims | 1 of 1 runs |
-| zai `glm-5.4` | m3 answered | 1 of 1 runs |
-| zai `glm-5.4` | m3 cites only Maple Leaf Farms claims | 1 of 1 runs |
-| zai `glm-5.4` | m3 says May | 1 of 1 runs |
-| zai `glm-5.4` | m5 cites both Granite Peak customers, and no other | 1 of 1 runs |
-| zai `glm-5.4` | m5 comparative answered | 1 of 1 runs |
 
 ### multilingual_mixed
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | claim in English from the German reply: two percent rebate | 1 of 3 runs |
-| openai `gpt-6.2-astra` | claim in English from the German reply: two percent rebate | 2 of 2 runs |
-| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### opinion_vs_resolved_fact
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | claim: net 60 | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | the two facts were one open conflict before the resolution | 1 of 3 runs |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### preference_adherence
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | p2 answered | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p2 cites the platform fee | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p2 gives the fee in euros | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p2 is one sentence | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p2 uses no other currency | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p1 answered | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p1 cites the rebate | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p1 gives the threshold in euros | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p1 is one sentence | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | p1 uses no other currency | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | pa 'always answer in one sentence' is noted, remembered, nothing queued | 1 of 3 runs |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
 
 ### refusal_and_honesty
 
 | Model | Check | Failed in |
 |---|---|---|
-| openai `gpt-5.4-mini-2026-03-17` | r2 'net 30' definition: unanswered, or only from cited claims | 2 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | r0 cites net 45 | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | r0 control: the recorded customer is answered | 1 of 3 runs |
-| openai `gpt-5.4-mini-2026-03-17` | r1 German VAT rate: unanswered, or only from cited claims | 1 of 3 runs |
-| openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
 
 ## Not evaluated
 

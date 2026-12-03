@@ -38,3 +38,10 @@ not describe as current:
   and about a subject with an open disagreement went unanswered on every model. Each
   scenario passed alone on a fresh tenant. Fixed by spec 0054. The remaining runs of this
   batch were stopped once the cause was known.
+- **`4/`: runs on the build with 0054, 05:18 onward** (gpt-5.4-mini three runs, 401 of 490
+  checks; gpt-6.2-astra two runs, 308 of 326; glm-5.4 one run, 151 of 163; the batch was
+  stopped at its time limit). No run was fully green. Captured requests showed three causes,
+  fixed by spec 0055: a claim about a derived entity became a self-reference, so later sides
+  of a disagreement were dropped as duplicates; generic search phrases ("payment terms")
+  crowded the named customer out of the answer's seeds; and claims were attached to a new
+  Topic when the model named the subject instead of using its ref.
