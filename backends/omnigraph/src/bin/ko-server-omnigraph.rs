@@ -1,37 +1,44 @@
 #![recursion_limit = "512"]
 //! `ko-server-omnigraph`: the dev and single-node server whose knowledge and tenants survive
 //! a restart. Tenant graphs live in Omnigraph under `<KO_DATA_DIR>/graphs`, the tenant
-//! registry in `<KO_DATA_DIR>/tenants.json`; the meter and job queue stay in memory.
+//! registry in `<KO_DATA_DIR>/tenants.json` (or Postgres, see `KO_DATABASE_URL`).
 //!
-//! Configuration comes from the environment; the token and the API key are never logged.
+//! It reads the same environment as `ko-server` and behaves the same way: the shared assembly
+//! lives in `ko_api::assemble`. Configuration comes from the environment; tokens and keys are
+//! never logged.
 //!
 //! - `KO_DATA_DIR` data directory (required)
 //! - `KO_BIND` (default `127.0.0.1:8080`)
-//! - `KO_DEV_TENANT` slug (default `dev`)
-//! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
-//! - `KO_DEV_TOKEN` bearer token for the admin (required)
+//! - `KO_DEV_TENANT` slug (default `dev`), `KO_DEV_TENANT_NAME`, `KO_DEV_ADMIN_EMAIL`
+//!   (default `admin@dev.example`)
+//! - `KO_DEV_TOKEN` bearer token for the admin. Dev tokens exist only when this is set;
+//!   without it the only way in is OpenID Connect (`KO_OIDC_*`, `KO_PUBLIC_URL`).
 //! - `KO_PROVIDER` `anthropic` (default) or `openai`; see `ko_api::models_from` for the
 //!   per-provider variables (`ANTHROPIC_API_KEY`, `KO_MODEL`, `KO_OPENAI_BASE_URL`,
-//!   `OPENAI_API_KEY`)
+//!   `OPENAI_API_KEY`), and `KO_ALLOW_PRIVATE_MODEL_HOSTS`
+//! - `KO_DATABASE_URL`, `KO_VAULT_DIR` plus `KO_MASTER_KEY` (required without a dev token; with a
+//!   dev token and no vault, sources are stored unsealed and erasure is unavailable, because a
+//!   throwaway key would make them unreadable after a restart), `KO_EMBEDDINGS_*`, `KO_STT_*`,
+//!   `KO_TTS_*`, `KO_QUOTA_QUESTIONS_PER_DAY`, `KO_QUOTA_TOKENS_PER_DAY`,
+//!   `KO_SLACK_SIGNING_SECRET`, `KO_SLACK_BOT_TOKEN`, `KO_UI_DIR`: see `docs/DEPLOY.md`
 //!
 //! One server process per data directory: Omnigraph supports a single writer process.
 
-use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use chrono::Utc;
-use ko_api::{ApiState, DevBootstrap, dev_bootstrap, models_from_env, serve};
-use ko_control::{FileRegistry, MemoryMeter};
-use ko_policy::PolicySet;
-use ko_skills::ActionRegistry;
+use ko_api::{
+    ApiState, Backend, DevBootstrap, SignIn, assemble, dev_bootstrap, env_lookup, models_from_env,
+    reindex_all, serve_with, ui_dir_from_env,
+};
+use ko_control::FileRegistry;
 use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore};
-use ko_worker::{FixedModels, MemoryQueue, NoConnectors, Runtime, RuntimeParts};
 
 fn var(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+    env_lookup(name)
 }
 
 async fn run() -> Result<(), String> {
@@ -41,8 +48,14 @@ async fn run() -> Result<(), String> {
     let bind = var("KO_BIND").unwrap_or_else(|| "127.0.0.1:8080".to_owned());
     let slug = var("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
-    let token = var("KO_DEV_TOKEN")
-        .ok_or("KO_DEV_TOKEN is not set: choose a bearer token for the dev admin")?;
+    let dev_token = var("KO_DEV_TOKEN");
+    if dev_token.is_none() && var("KO_OIDC_ISSUER").is_none() {
+        return Err(
+            "neither KO_DEV_TOKEN nor KO_OIDC_ISSUER is set: choose a bearer token for the dev \
+             admin or configure sign-in"
+                .to_owned(),
+        );
+    }
     let models = models_from_env().map_err(|e| e.message)?;
     let info = models.chat.info();
     let (provider, model) = (info.name, info.model);
@@ -65,26 +78,31 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot open the tenant registry: {e}"))?;
 
-    let runtime = Runtime::new(RuntimeParts {
-        store: Arc::new(store),
-        registry: Arc::new(registry),
-        meter: Arc::new(MemoryMeter::new()),
-        models: Arc::new(FixedModels(models)),
-        queue: Arc::new(MemoryQueue::new()),
-        policies: PolicySet::default_policies(),
-        connectors: Arc::new(NoConnectors),
-        actions: ActionRegistry::new(),
-        allowed_actions: BTreeSet::new(),
-        vault: None,
-        index: None,
-    });
+    let assembled = assemble(
+        &env_lookup,
+        Backend {
+            store: Arc::new(store),
+            registry: Arc::new(registry),
+            persistent: true,
+        },
+        models,
+        dev_token.is_some(),
+    )
+    .await
+    .map_err(|e| e.0)?;
+    let runtime = assembled.runtime.clone();
 
     let tokens = dev_bootstrap(
         &runtime,
         &DevBootstrap {
             tenant_slug: slug.clone(),
             admin_email: email,
-            token,
+            // Without a dev token the tenant is still created; the unused token is random
+            // and never registered with the server.
+            token: match &dev_token {
+                Some(t) => t.clone(),
+                None => ko_auth::random_token(32).ok_or("no source of randomness")?,
+            },
         },
         Utc::now(),
     )
@@ -92,13 +110,30 @@ async fn run() -> Result<(), String> {
     .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
 
     tracing::info!(tenant = %slug, %provider, %model, data_dir = %data_dir.display(), "ko-server-omnigraph starting");
-    serve(
+    // Dev tokens only when KO_DEV_TOKEN is set; sign-in and SCIM are always available.
+    let bearer: Option<Arc<dyn ko_api::Authenticator>> =
+        dev_token.is_some().then(|| Arc::new(tokens) as _);
+    let mut sign_in = SignIn::from_env(
+        runtime.clone(),
+        assembled.secrets.clone(),
+        dev_token.is_some(),
+    )
+    .map_err(|e| e.message)?;
+    if let Some(sessions) = assembled.sessions.clone() {
+        sign_in = sign_in.with_sessions(sessions);
+    }
+    // The embedding index lives in memory: refill it for every tenant after a start.
+    let indexing = runtime.clone();
+    tokio::spawn(async move { reindex_all(&indexing).await });
+    serve_with(
         ApiState {
             runtime,
-            auth: Arc::new(tokens),
+            auth: sign_in.wrap(bearer),
             worker_inline: true,
         },
+        assembled.extras,
         addr,
+        ui_dir_from_env(),
     )
     .await
     .map_err(|e| format!("server error on {bind}: {e}"))

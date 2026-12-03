@@ -14,6 +14,7 @@ omnigraph-compiler = { git = "https://github.com/ModernRelay/omnigraph", rev = "
 ko-kernel = { path = "../../crates/kernel" }
 ko-store = { path = "../../crates/store" }
 ko-api = { path = "../../crates/api" }
+ko-auth = { path = "../../crates/auth" }
 ko-control = { path = "../../crates/control" }
 ko-models = { path = "../../crates/models" }
 ko-policy = { path = "../../crates/policy" }
