@@ -421,6 +421,69 @@ test("real_ontology_questions_and_interview_screens_work_on_real_payloads", asyn
   await visible("Tell me more.");
 });
 
+// --- Erasure and resuming an interview (spec 0048) ---------------------------------------------------
+test("real_erase_a_source_from_the_evidence_panel_removes_it_from_answers", async () => {
+  const stated = "Acme visitor parking is behind building two.";
+  const q = "Where is Acme visitor parking?";
+  const ben = await newPage(); // a member who wrote it
+  await signIn("ben-token", "/", ben.pg);
+  await ask(stated, ben.pg);
+  await visible("Save this to company knowledge?", ben.pg);
+  await button("Save", ben.pg).click();
+  await visible("Saved. It will be checked against what's already known.", ben.pg);
+  await button("New question", ben.pg).click();
+  await ask(q, ben.pg);
+  await visible("behind building two", ben.pg);
+  const chip = ben.pg.getByRole("button", { name: /^Citation \d+$/ }).first();
+  await chip.click();
+  const panel = ben.pg.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  await ben.pg.getByRole("button", { name: /^Erase source / }).first().click();
+  await visible("This cannot be undone", ben.pg);
+  assert.equal(requested(/^DELETE \/v1\/sources\//).length, 0, "erased before the confirmation");
+  await settle(ben.pg);
+  await ben.pg.screenshot({ path: path.join(shotDir, "real-erase.png") });
+  await ben.pg.getByRole("button", { name: /^Confirm erase of source / }).click();
+  await visible("Erased.", ben.pg);
+  assert.equal(requested(/^DELETE \/v1\/sources\//).length, 1);
+  // Gone from answers (a new thread), and from search.
+  await button("New question", ben.pg).click();
+  await ask(q, ben.pg);
+  await visible("I couldn't answer that from what's recorded", ben.pg);
+  const found = (await api("ben-token", "/v1/search?q=parking")).json.nodes ?? [];
+  assert.equal(found.filter((n) => JSON.stringify(n).includes("building two")).length, 0, "the erased statement is still offered by search");
+  await ben.c.close();
+});
+
+test("real_interviews_lists_what_can_be_resumed_and_resume_carries_on", async () => {
+  const made = await api("ann-token", "/v1/interviews", { method: "POST", body: JSON.stringify({ topic: "Resume me", mode: "text", language: "en" }) });
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  const id = made.json.id;
+  assert.equal((await api("ann-token", `/v1/interviews/${id}/start`, { method: "POST", body: "{}" })).status, 200);
+  const first = await api("ann-token", `/v1/interviews/${id}/reply`, { method: "POST", body: JSON.stringify({ text: "One thing.", language: "en", confidential: false }) });
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  await signIn("ann-token");
+  await button("Interviews").click();
+  await visible("Your interviews");
+  await visible("Resume me");
+  await visible("1 reply so far");
+  // The server keeps topics in lower case.
+  await page.getByRole("button", { name: /^Resume resume me$/i }).click();
+  await visible("Your 1 earlier reply is saved");
+  await field(page, "Your reply").fill("Another thing.");
+  await page.keyboard.press("Enter");
+  await visible("Saved");
+  const mine = (await api("ann-token", "/v1/interviews")).json.interviews.filter((r) => r.topic.toLowerCase() === "resume me");
+  assert.equal(mine.length, 1, "resuming made another interview");
+  assert.equal(mine[0].replies, 2);
+  assert.equal(mine[0].status, "active");
+  assert.equal(requested(/^POST \/v1\/interviews$/).length, 0, "resuming created an interview");
+  // Someone else does not see it.
+  assert.equal((await api("ben-token", "/v1/interviews")).json.interviews.filter((r) => r.topic.toLowerCase() === "resume me").length, 0);
+  await settle();
+  await page.screenshot({ path: path.join(shotDir, "real-interview-resume.png") });
+});
+
 // --- Settings > Models (spec 0038) -------------------------------------------------------------
 const FAKE_KEY = "fake-key-for-tests-0001"; // never a real-looking provider key
 const preset = (name, pg = page) => pg.getByRole("radio", { name, exact: true });

@@ -6,8 +6,8 @@
 #     decision D6). Horizontal scaling of writers is not supported yet, so do not raise replicas.
 #   - No secret values here. Every secret is read from an existing Kubernetes Secret named in
 #     `secrets`. Create that Secret yourself (or with your secret manager).
-#   - Settings marked "being added" are wired so the release is ready, but the server does not
-#     read them until the named spec lands. They are noted inline.
+#   - Every optional feature (sign-in, vault, Postgres, search index, voice, Slack, quotas) is
+#     off until enabled below; each maps to the variables listed in docs/DEPLOY.md section 6.
 
 nameOverride: ""
 fullnameOverride: ""
@@ -47,6 +47,9 @@ server:
   model: ""
   # KO_OPENAI_BASE_URL, for provider openai only (any OpenAI-compatible endpoint).
   openaiBaseUrl: ""
+  # KO_ALLOW_PRIVATE_MODEL_HOSTS: lets a tenant point a self-hosted provider at a private address.
+  # Link-local addresses (the cloud metadata address) are never allowed.
+  allowPrivateModelHosts: false
 
 # ---------------------------------------------------------------- secrets (references only)
 # Names of EXISTING Kubernetes Secrets and their keys. Values never appear in this chart.
@@ -54,37 +57,83 @@ server:
 secrets:
   # The Secret that holds the values. Create it before installing the chart.
   name: knowledge-ops-secrets
-  # KO_DEV_TOKEN: bearer token of the dev admin. Required: the server refuses to start without it.
+  # KO_DEV_TOKEN: bearer token of the dev admin. The server refuses to start with neither this
+  # nor sign-in (oidc.enabled). Set to "" to run without a dev token once sign-in works.
   devToken: KO_DEV_TOKEN
   # ANTHROPIC_API_KEY: read when server.provider is anthropic.
   anthropicApiKey: ANTHROPIC_API_KEY
   # OPENAI_API_KEY: optional, read when server.provider is openai (a placeholder is used if absent).
   openaiApiKey: OPENAI_API_KEY
 
-# ---------------------------------------------------------------- sign-in (being added: spec 0040)
+# ---------------------------------------------------------------- sign-in
 oidc:
-  # When true, KO_OIDC_* and KO_PUBLIC_URL are set. Being added: the server does not read them
-  # yet. Keep false until spec 0040 lands.
+  # When true, KO_OIDC_* and KO_PUBLIC_URL are set and the client secret is read from the Secret.
   enabled: false
   issuer: ""          # KO_OIDC_ISSUER, e.g. https://login.example.com/realms/ko
   clientId: ""        # KO_OIDC_CLIENT_ID
   name: "Sign in"     # KO_OIDC_NAME: label of the sign-in button
-  publicUrl: ""       # KO_PUBLIC_URL: https://ko.example.com (for the redirect URI)
+  publicUrl: ""       # KO_PUBLIC_URL: https://ko.example.com (for the redirect URI); match ingress.host
+  allowedDomains: ""  # KO_OIDC_ALLOWED_DOMAINS: comma-separated email domains; empty allows any
   clientSecretKey: KO_OIDC_CLIENT_SECRET   # key in secrets.name holding KO_OIDC_CLIENT_SECRET
 
-# ---------------------------------------------------------------- vault (being added: spec 0039)
+# ---------------------------------------------------------------- vault
 vault:
-  # When true, KO_MASTER_KEY is read from the Secret. Being added: the local key provider
-  # (LocalKms) reads it. A cloud KMS replaces it in production (not built).
+  # When true, KO_VAULT_DIR is set and KO_MASTER_KEY is read from the Secret. Both are needed:
+  # without a vault the server cannot erase sources or store provider keys and the Slack mapping
+  # (docs/DEPLOY.md, "The vault rule"). The master key is local; a cloud KMS is not built.
   enabled: false
+  # KO_VAULT_DIR: must be on the persistent volume.
+  dir: /data/vault
   masterKeyKey: KO_MASTER_KEY   # key in secrets.name holding the base64 32-byte key
 
-# ---------------------------------------------------------------- control plane (being added: spec 0044)
+# ---------------------------------------------------------------- control plane
 postgres:
-  # When true, the database URL is read from the Secret. Being added: spec 0044 does not yet name
-  # the runtime variable; KO_DATABASE_URL is a placeholder name.
+  # When true, KO_DATABASE_URL is read from the Secret: the tenant registry, meter, sessions and
+  # job queue move to Postgres. Untested against a real database in this release.
   enabled: false
   urlKey: KO_DATABASE_URL       # key in secrets.name holding the connection URL
+
+# ---------------------------------------------------------------- search index
+embeddings:
+  # When true, the semantic index is on. All of baseUrl, model and dimensions are required.
+  enabled: false
+  baseUrl: ""         # KO_EMBEDDINGS_BASE_URL (OpenAI-compatible)
+  model: ""           # KO_EMBEDDINGS_MODEL
+  dimensions: 0       # KO_EMBEDDINGS_DIMENSIONS: the vector size
+  selfHosted: false   # KO_EMBEDDINGS_SELF_HOSTED: required for a regulated workspace
+  apiKeyKey: KO_EMBEDDINGS_API_KEY   # optional key in secrets.name
+
+# ---------------------------------------------------------------- voice interviews
+speech:
+  stt:
+    # Speech-to-text. Without it POST /v1/interviews/{id}/voice answers 501.
+    enabled: false
+    baseUrl: ""       # KO_STT_BASE_URL
+    model: ""         # KO_STT_MODEL
+    selfHosted: false # KO_STT_SELF_HOSTED
+    apiKeyKey: KO_STT_API_KEY
+  tts:
+    # Text-to-speech, so the interviewer's reply also comes as audio. Optional.
+    enabled: false
+    baseUrl: ""       # KO_TTS_BASE_URL
+    model: ""         # KO_TTS_MODEL
+    voice: alloy      # KO_TTS_VOICE
+    selfHosted: false # KO_TTS_SELF_HOSTED
+    apiKeyKey: KO_TTS_API_KEY
+
+# ---------------------------------------------------------------- quotas
+# Per workspace and UTC day. Empty: unlimited. Over the limit a request is HTTP 429.
+quotas:
+  questionsPerDay: ""   # KO_QUOTA_QUESTIONS_PER_DAY
+  tokensPerDay: ""      # KO_QUOTA_TOKENS_PER_DAY
+
+# ---------------------------------------------------------------- Slack
+slack:
+  # When true, the Slack routes are mounted. Needs the vault (the mapping is kept in it).
+  enabled: false
+  apiBase: ""                          # KO_SLACK_API_BASE (empty: https://slack.com/api/)
+  signingSecretKey: KO_SLACK_SIGNING_SECRET   # keys in secrets.name
+  botTokenKey: KO_SLACK_BOT_TOKEN
 
 # ---------------------------------------------------------------- storage
 persistence:

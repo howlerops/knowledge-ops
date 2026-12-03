@@ -1,14 +1,24 @@
-import { batch, createMotion, effect, Scroll, signal, Text, View } from "nsh";
+import { batch, createMotion, effect, Picker, Scroll, signal, Sound, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { api, describeError } from "../api";
-import { Button } from "../ui/Button";
+import type { InterviewRow } from "../api";
+import { Button, TextButton } from "../ui/Button";
 import { Composer } from "../ui/Composer";
 import { Icon } from "../ui/Icon";
-import { Card, Column } from "../ui/Parts";
+import { Card, Chip, Column } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { PageHeader } from "../ui/Page";
 import { Field } from "../ui/Field";
 import { go } from "../state/router";
+import {
+  AUDIO_EXTENSIONS,
+  audioMime,
+  interviewList,
+  interviewListError,
+  MAX_AUDIO_BYTES,
+  refreshInterviewList,
+  resumable,
+} from "../state/interviews";
 import { MOTION } from "../ui/tokens";
 
 interface Message {
@@ -18,6 +28,10 @@ interface Message {
   confidential: boolean;
   /** The server has accepted the reply. */
   saved: boolean;
+  /** The reply was spoken: this is what the server heard. */
+  heard?: boolean;
+  /** The interviewer's message as base64 audio, when the server could speak it. */
+  audio?: string;
 }
 
 // Module-level so the conversation survives navigating away and back.
@@ -31,11 +45,14 @@ const busy = signal(false);
 const finished = signal(false); // the interviewer has no more questions
 const completed = signal(false);
 const failure = signal<string | null>(null);
+/** Said above the conversation of a resumed interview. */
+const resumedNote = signal<string | null>(null);
+const playError = signal<string | null>(null);
 let nextId = 1;
 
-function say(who: Message["who"], text: string, conf = false, saved = true): number {
+function say(who: Message["who"], text: string, conf = false, saved = true, extra: Partial<Message> = {}): number {
   const id = nextId++;
-  messages.update((l) => [...l, { id, who, text, confidential: conf, saved }]);
+  messages.update((l) => [...l, { id, who, text, confidential: conf, saved, ...extra }]);
   return id;
 }
 
@@ -52,6 +69,7 @@ async function start() {
     const turn = await api.startInterview(iv.id);
     batch(() => {
       interviewId.set(iv.id);
+      resumedNote.set(null);
       messages.set([]);
       completed.set(false);
       finished.set(turn.done);
@@ -64,6 +82,103 @@ async function start() {
   }
 }
 
+/** Picks an interview up again: a scheduled one is started, an active one carries on where it stopped. */
+async function resume(row: InterviewRow) {
+  if (busy()) return;
+  busy.set(true);
+  failure.set(null);
+  try {
+    if (row.status === "scheduled") {
+      const turn = await api.startInterview(row.id);
+      batch(() => {
+        topic.set(row.topic);
+        language.set(row.language);
+        interviewId.set(row.id);
+        resumedNote.set(null);
+        messages.set([]);
+        completed.set(false);
+        finished.set(turn.done);
+        say("interviewer", turn.interviewer);
+      });
+    } else {
+      const n = row.replies ?? 0;
+      batch(() => {
+        topic.set(row.topic);
+        language.set(row.language);
+        interviewId.set(row.id);
+        resumedNote.set(
+          `Picked up again. ${n === 0 ? "You have not replied yet." : `Your ${n} earlier ${n === 1 ? "reply is" : "replies are"} saved.`} The interviewer's last message is below.`,
+        );
+        messages.set([]);
+        completed.set(false);
+        finished.set(false);
+        say("interviewer", row.last_interviewer ?? "Welcome back. Carry on when you are ready.");
+      });
+    }
+  } catch (e) {
+    failure.set(describeError(e));
+  } finally {
+    busy.set(false);
+  }
+}
+
+/** Sends a recorded answer chosen from the device's files. This app cannot record by itself. */
+async function sendRecording() {
+  const id = interviewId();
+  if (id === null || busy() || completed()) return;
+  failure.set(null);
+  let picked;
+  try {
+    picked = await Picker.pickFiles({
+      multiple: false,
+      filters: [{ name: "Audio", extensions: AUDIO_EXTENSIONS }],
+      maxSize: MAX_AUDIO_BYTES,
+    });
+  } catch (e) {
+    failure.set(describeError(e));
+    return;
+  }
+  const f = picked[0];
+  if (f === undefined) return; // cancelled
+  if (f.status === "tooLarge" || f.file === null) {
+    failure.set("That recording is larger than 25 MB. Cut it into shorter parts and send them one at a time.");
+    return;
+  }
+  const mime = audioMime(f.type, f.name);
+  if (mime === null) {
+    failure.set("That file is not a recording the server accepts. Use mp3, m4a, wav, webm, ogg or flac.");
+    return;
+  }
+  busy.set(true);
+  const conf = confidential();
+  try {
+    const turn = await api.voiceInterview(id, f.file, mime, conf);
+    batch(() => {
+      say("you", turn.transcript.text, conf, true, { heard: true });
+      say("interviewer", turn.interviewer, false, true, turn.audio ? { audio: turn.audio } : {});
+      finished.set(turn.done);
+    });
+  } catch (e) {
+    failure.set(describeError(e));
+  } finally {
+    busy.set(false);
+  }
+}
+
+/** Plays the interviewer's spoken message (base64 audio from the server). */
+async function play(b64: string) {
+  playError.set(null);
+  try {
+    const raw = atob(b64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const sound = await Sound.load(bytes);
+    sound.play();
+  } catch (e) {
+    playError.set(`This message could not be played here (${describeError(e)}). Read it above instead.`);
+  }
+}
+
 /** "Answer this" on an open question: opens Interviews and starts one on that topic. */
 export function startOn(text: string): void {
   if (busy()) return;
@@ -73,6 +188,7 @@ export function startOn(text: string): void {
     messages.set([]);
     completed.set(false);
     failure.set(null);
+    resumedNote.set(null);
   });
   go({ screen: "interview", branch: null });
   void start();
@@ -129,7 +245,10 @@ function reset() {
     draft.set("");
     failure.set(null);
     confidential.set(false);
+    resumedNote.set(null);
+    playError.set(null);
   });
+  void refreshInterviewList();
 }
 
 function Bubble(props: { message: Message }) {
@@ -147,6 +266,13 @@ function Bubble(props: { message: Message }) {
           <Text class="text-prose text-text">
             {m().text}
           </Text>
+          <If when={m().audio}>
+            {(a) => (
+              <View class="flex-row">
+                <TextButton label="Play" icon="spark" accessibilityLabel="Play the interviewer's message" onPress={() => void play(a())} />
+              </View>
+            )}
+          </If>
         </View>
       }
     >
@@ -157,6 +283,9 @@ function Bubble(props: { message: Message }) {
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
+          <If when={m().heard}>
+            <Chip label="Heard from your recording" />
+          </If>
           <If when={m().confidential}>
             <View accessibilityLabel="Confidential">
               <Icon name="lock" tone="warn" />
@@ -170,6 +299,49 @@ function Bubble(props: { message: Message }) {
           </If>
         </View>
       </View>
+    </If>
+  );
+}
+
+function ResumeRow(props: { row: InterviewRow }) {
+  const r = () => props.row;
+  const detail = () =>
+    r().status === "scheduled"
+      ? "Not started yet"
+      : `${r().replies ?? 0} ${(r().replies ?? 0) === 1 ? "reply" : "replies"} so far`;
+  return (
+    <View class="flex-row items-center gap-3 border-t border-border pt-3" role="group" accessibilityLabel={`Interview: ${r().topic}`}>
+      <View class="flex-1 gap-1">
+        <Text class="text-ui font-medium text-text" style={{ numberOfLines: 1 }}>
+          {r().topic}
+        </Text>
+        <Text class="text-meta text-text-2">{detail()}</Text>
+      </View>
+      <Button
+        label={r().status === "scheduled" ? "Start" : "Resume"}
+        accessibilityLabel={`${r().status === "scheduled" ? "Start" : "Resume"} ${r().topic}`}
+        variant="secondary"
+        small
+        disabled={busy()}
+        onPress={() => void resume(r())}
+      />
+    </View>
+  );
+}
+
+function YourInterviews() {
+  void refreshInterviewList();
+  return (
+    <If when={resumable().length > 0 || interviewListError() !== null}>
+      <Card>
+        <Text class="text-ui font-semibold text-text" role="header">
+          Your interviews
+        </Text>
+        <ErrorLine message={interviewListError()} />
+        <Each of={resumable()} key={(r) => r.id}>
+          {(r) => <ResumeRow row={r()} />}
+        </Each>
+      </Card>
     </If>
   );
 }
@@ -189,6 +361,7 @@ function StartCard() {
           <Button label="Start interview" icon="spark" onPress={() => void start()} busy={busy()} />
         </View>
       </Card>
+      <YourInterviews />
     </Column>
   );
 }
@@ -215,6 +388,9 @@ function Conversation() {
       <View class="flex-1">
         <Scroll class="flex-1">
           <Column class="gap-6 pt-8">
+            <If when={resumedNote()}>
+              {(n) => <Text class="text-ui text-text-2">{n()}</Text>}
+            </If>
             <Each of={messages()} key={(m) => m.id}>
               {(m) => <Bubble message={m()} />}
             </Each>
@@ -244,6 +420,17 @@ function Conversation() {
             style={{ pointerEvents: "box-none" }}
           >
             <ErrorLine message={failure()} />
+            <ErrorLine message={playError()} />
+            <View class="flex-row">
+              <Button
+                label="Answer with a recording"
+                variant="secondary"
+                small
+                icon="plus"
+                disabled={busy()}
+                onPress={() => void sendRecording()}
+              />
+            </View>
             <Composer
               value={draft()}
               onChange={(v) => draft.set(v)}

@@ -91,6 +91,41 @@ passing test of the current values), "Save without testing", Reset to default. E
 `ko-server-scripted` (its fake provider, and the `regco-admin-token` regulated tenant). Screenshots:
 `settings-models*.png`, `answer-model-attribution.png`, `real-settings-*.png`.
 
+## Erasure, roles, audit, search index, interviews to resume, voice (spec 0048)
+
+- **Erase a source** (`state/erase.ts`, `SourceRow` in `screens/Evidence.tsx`): each citation in the
+  evidence panel lists its underlying sources (the ids the answer cites) with an "Erase" action.
+  It asks first and says what cannot be undone (the text and its key are destroyed, the statements
+  resting on it are withdrawn); then `DELETE /v1/sources/{id}`. Anyone sees the action; the server
+  refuses a source you did not write unless you are an admin, and the page says so in plain words.
+  There is no screen that lists every source, because the API has no such route.
+- **Settings** (`screens/Admin.tsx`, `state/admin.ts`, below the Models sections, admins only):
+  *Who can read what* edits each role's clearances (`GET /v1/roles`, `PUT /v1/roles/{role}/clearances`);
+  *Audit export* reads `GET /v1/audit` page by page (the cursor is in `X-Next-Cursor`) between two
+  optional dates, and offers **Copy export**; *Search* has **Rebuild search index**
+  (`POST /v1/admin/reindex`).
+- **Audit file download.** nsh has no "save a file" call, and `openUrl` refuses `blob:` and `data:`
+  addresses, so the page cannot hand over a file it built. What it can do: with a cookie session
+  (OpenID Connect) **Download as file** opens `/v1/audit?...` in the browser, which the server
+  sends as `Content-Disposition: attachment`. A dev-token session has no cookie, so it gets the
+  copy button only.
+- **Interviews** (`screens/Interview.tsx`, `state/interviews.ts`): "Your interviews" lists the
+  caller's scheduled and active interviews from `GET /v1/interviews`. **Start** begins a scheduled
+  one, **Resume** reopens an active one with the interviewer's last message (the API returns only that
+  message and the number of replies, not the whole transcript, and the page says so).
+- **Voice**: "Answer with a recording" opens the system file picker (`Picker.pickFiles`, audio
+  extensions, 25 MB) and sends the file as the body of `POST /v1/interviews/{id}/voice`. The page
+  shows what the server heard as your reply and the next question. **This app cannot record from a
+  microphone**: nsh has no capture API. If the server returns audio, "Play" decodes it with nsh's
+  `Sound` (short clips only: at most 5 seconds and 8 MB; a longer message says it cannot be played
+  and the text is shown). `media-src` is not in the content-security policy, so an `<audio>` element
+  (`AudioPlayer` on a `blob:` or `data:` address) would be blocked.
+- Tests: the mock implements every new route (`mock.state.interviews`, `voice`, `erased`, `roles`,
+  `auditPageSize`); one mock test per element in `tests/ui.test.mjs`, and two against the real
+  server (`real_erase_a_source_...` erases a statement written in the browser and checks answers and
+  search; `real_interviews_lists_...` resumes an interview made through the API). The real server
+  has an in-memory vault for this.
+
 ## Layout
 
     App.tsx                  entry: mount(App)

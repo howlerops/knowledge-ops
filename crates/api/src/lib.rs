@@ -26,14 +26,14 @@ mod views;
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::Extension;
+use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post, put};
 use ko_worker::Runtime;
 
-pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
 pub use audit::NEXT_CURSOR_HEADER;
+pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
 pub use config::{
     Assembled, Backend, ConfigError, PgJobQueue, assemble, env_lookup, index_from, reindex_all,
     slack_config_from, vault_from, with_speech,
@@ -45,8 +45,8 @@ pub use serve::{
     DevBootstrap, dev_bootstrap, models_from, models_from_env, serve, serve_with, serve_with_ui,
     ui_dir_from_env,
 };
-pub use slack::ApiSlackDirectory;
 pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};
+pub use slack::ApiSlackDirectory;
 pub use ui::{UI_CSP, UiError};
 
 /// Shared state of the router.

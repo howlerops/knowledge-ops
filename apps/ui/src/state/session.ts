@@ -10,6 +10,9 @@
 import { UrlScheme, openUrl, signal } from "nsh";
 import { api, describeError, setSessionEndedHandler, setToken } from "../api";
 import type { AuthConfig, Me } from "../api";
+import { resetAdminState } from "./admin";
+import { resetErase } from "./erase";
+import { resetInterviewList } from "./interviews";
 import { refreshMemory, resetMemory } from "./memory";
 import { resetModelsState } from "./models";
 import { refreshConflicts, resetShell } from "./shell";
@@ -139,6 +142,9 @@ function clear(): void {
   resetThreads();
   resetMemory();
   resetModelsState();
+  resetAdminState();
+  resetInterviewList();
+  resetErase();
 }
 
 /** Ends the session on the server and forgets everything here. */

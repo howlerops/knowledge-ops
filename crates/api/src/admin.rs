@@ -9,6 +9,7 @@ use ko_kernel::{
     Actor, BranchName, Cause, KernelType, Label, LabelSet, Person, PersonId, Record, Role, Source,
     SourceId,
 };
+use ko_policy::{Action, Resource};
 use ko_store::Ref;
 use ko_worker::Job;
 use serde::Deserialize;
@@ -72,6 +73,14 @@ pub async fn erase_person(
     let person: PersonId = parse_id(&id)?;
     let ctx = auth.ctx();
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    // The graph lets a person erase their own sources one by one; erasing everything a person
+    // wrote is the admin's call (`Action::Erase`), including for their own.
+    auth.rt.graph.authorizer().authorize(
+        view.principal(),
+        Action::Erase,
+        &Resource::of_type("Source"),
+        (),
+    )?;
     if view.record::<Person>(person.into()).await?.is_none() {
         return Err(ApiError::not_found());
     }
@@ -192,14 +201,20 @@ pub async fn put_clearances(
             }
         }
     }
-    Err(ApiError::conflict("head_moved", "the branch changed; retry"))
+    Err(ApiError::conflict(
+        "head_moved",
+        "the branch changed; retry",
+    ))
 }
 
 // ---------------------------------------------------------------- search index
 
 /// `POST /v1/admin/reindex`: queues `Job::Reindex` for the tenant. 202 with the job id; 503
 /// when the queue cannot take it. Admin.
-pub async fn reindex(State(state): State<ApiState>, auth: Authed) -> ApiResult<(StatusCode, Json<Value>)> {
+pub async fn reindex(
+    State(state): State<ApiState>,
+    auth: Authed,
+) -> ApiResult<(StatusCode, Json<Value>)> {
     require_admin(&auth).await?;
     let job = state
         .runtime

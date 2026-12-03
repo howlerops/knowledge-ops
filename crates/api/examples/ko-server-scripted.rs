@@ -39,7 +39,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{FakeProvider, Fixture, World, claim, extraction};
+use common::{FakeProvider, Fixture, World, WorldOptions, claim, extraction};
 use ko_api::{ApiState, Identity, SignIn, router_with_ui, ui_dir_from_env};
 use ko_auth::OidcClient;
 use ko_auth::testkit::FakeOidc;
@@ -53,6 +53,8 @@ const MEMORY: &str = "Runs renewals and prefers short answers.";
 const SECRET: &str = "Acme gets SECRETDISCOUNT of forty percent.";
 /// The company statement the browser test types, and the claim the worker extracts from it.
 const ONBOARDING: &str = "Acme onboarding takes six weeks.";
+/// A statement that exists to be erased by the browser test (spec 0048).
+const ERASABLE: &str = "Acme visitor parking is behind building two.";
 
 fn router_reply(standalone: &str, intent: &str, noted: Option<&str>, terms: &[&str]) -> Value {
     json!({
@@ -90,6 +92,7 @@ fn script(req: &ChatRequest) -> Option<Result<Value, String>> {
                     router_reply("", "preference", Some(&message), &[])
                 }
                 ONBOARDING => router_reply("", "statement", Some(ONBOARDING), &[]),
+                ERASABLE => router_reply("", "statement", Some(ERASABLE), &[]),
                 _ => return None,
             };
             Some(Ok(reply))
@@ -121,6 +124,11 @@ fn script(req: &ChatRequest) -> Option<Result<Value, String>> {
             "onboarding_duration",
             "six weeks",
             ONBOARDING,
+        )]))),
+        Purpose::Extraction if text.contains(ERASABLE) => Some(Ok(extraction(vec![claim(
+            "visitor_parking",
+            "behind building two",
+            ERASABLE,
         )]))),
         _ => None,
     }
@@ -328,8 +336,13 @@ async fn run() -> Result<(), String> {
     }
     let ui_dir = ui_dir_from_env().ok_or("KO_UI_DIR is not set: point it at the built UI")?;
 
-    let w = World::with_host_policy(HostPolicy {
-        allow_private: true,
+    // An in-memory vault, so that erasing a source works (spec 0048).
+    let w = World::with_options(WorldOptions {
+        vault: true,
+        policy: HostPolicy {
+            allow_private: true,
+        },
+        ..WorldOptions::default()
     });
     *w.hook.lock().unwrap() = Some(Box::new(script));
     let provider = FakeProvider::start().await;

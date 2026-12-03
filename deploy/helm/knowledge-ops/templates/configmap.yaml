@@ -17,10 +17,52 @@ data:
   KO_OPENAI_BASE_URL: {{ . | quote }}
   {{- end }}
   RUST_LOG: {{ .Values.server.logLevel | quote }}
+  {{- if .Values.server.allowPrivateModelHosts }}
+  KO_ALLOW_PRIVATE_MODEL_HOSTS: "1"
+  {{- end }}
   {{- if .Values.oidc.enabled }}
-  # Being added (spec 0040): read by the server once that spec lands.
   KO_PUBLIC_URL: {{ .Values.oidc.publicUrl | quote }}
   KO_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
   KO_OIDC_CLIENT_ID: {{ .Values.oidc.clientId | quote }}
   KO_OIDC_NAME: {{ .Values.oidc.name | quote }}
+  {{- with .Values.oidc.allowedDomains }}
+  KO_OIDC_ALLOWED_DOMAINS: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- if .Values.vault.enabled }}
+  KO_VAULT_DIR: {{ .Values.vault.dir | quote }}
+  {{- end }}
+  {{- if .Values.embeddings.enabled }}
+  KO_EMBEDDINGS_BASE_URL: {{ .Values.embeddings.baseUrl | quote }}
+  KO_EMBEDDINGS_MODEL: {{ .Values.embeddings.model | quote }}
+  KO_EMBEDDINGS_DIMENSIONS: {{ .Values.embeddings.dimensions | quote }}
+  {{- if .Values.embeddings.selfHosted }}
+  KO_EMBEDDINGS_SELF_HOSTED: "1"
+  {{- end }}
+  {{- end }}
+  {{- if .Values.speech.stt.enabled }}
+  KO_STT_BASE_URL: {{ .Values.speech.stt.baseUrl | quote }}
+  KO_STT_MODEL: {{ .Values.speech.stt.model | quote }}
+  {{- if .Values.speech.stt.selfHosted }}
+  KO_STT_SELF_HOSTED: "1"
+  {{- end }}
+  {{- end }}
+  {{- if .Values.speech.tts.enabled }}
+  KO_TTS_BASE_URL: {{ .Values.speech.tts.baseUrl | quote }}
+  KO_TTS_MODEL: {{ .Values.speech.tts.model | quote }}
+  KO_TTS_VOICE: {{ .Values.speech.tts.voice | quote }}
+  {{- if .Values.speech.tts.selfHosted }}
+  KO_TTS_SELF_HOSTED: "1"
+  {{- end }}
+  {{- end }}
+  {{- with .Values.quotas.questionsPerDay }}
+  KO_QUOTA_QUESTIONS_PER_DAY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.quotas.tokensPerDay }}
+  KO_QUOTA_TOKENS_PER_DAY: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.slack.enabled }}
+  {{- with .Values.slack.apiBase }}
+  KO_SLACK_API_BASE: {{ . | quote }}
+  {{- end }}
   {{- end }}

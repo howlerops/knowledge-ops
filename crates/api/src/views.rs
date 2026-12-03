@@ -57,8 +57,15 @@ pub async fn search(
 ) -> Result<Vec<Value>, ApiError> {
     let types = knowledge_types(rt).await?;
     let hits = view.search(query, Some(&types), limit).await?;
+    // A retracted claim (its source was erased, or it was corrected away) is not current
+    // knowledge: search does not offer it.
     Ok(hits
         .into_iter()
+        .filter(|(node, _)| {
+            let n = node.get();
+            !(n.ty.as_str() == "Claim"
+                && n.props.get("status").and_then(Value::as_str) == Some("retracted"))
+        })
         .map(|(node, score)| {
             let mut v = node_json(node.get());
             v["score"] = json!(score);

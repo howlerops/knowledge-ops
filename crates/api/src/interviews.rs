@@ -85,10 +85,10 @@ pub async fn list(auth: Authed) -> ApiResult<Json<Value>> {
         if !own && !admin {
             continue;
         }
-        let name = match view.record::<Person>(iv.interviewee.into()).await? {
-            Some(p) => Some(p.get().value.display_name.clone()),
-            None => None,
-        };
+        let name = view
+            .record::<Person>(iv.interviewee.into())
+            .await?
+            .map(|p| p.get().value.display_name.clone());
         let mut row = json!({
             "id": iv.id,
             "topic": iv.topic,
@@ -108,7 +108,7 @@ pub async fn list(auth: Authed) -> ApiResult<Json<Value>> {
         }
         rows.push((iv.created_at, row));
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.0));
     Ok(Json(json!({
         "interviews": rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>(),
     })))
@@ -121,7 +121,11 @@ pub struct VoiceParams {
 }
 
 fn base_mime(raw: &str) -> String {
-    raw.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+    raw.split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
 }
 
 fn voice_error(e: VoiceError) -> ApiError {
@@ -168,7 +172,10 @@ fn too_large() -> ApiError {
     ApiError::new(
         StatusCode::PAYLOAD_TOO_LARGE,
         "audio_too_large",
-        format!("the recording is larger than {} MB", MAX_AUDIO_BYTES / (1024 * 1024)),
+        format!(
+            "the recording is larger than {} MB",
+            MAX_AUDIO_BYTES / (1024 * 1024)
+        ),
     )
 }
 
@@ -260,14 +267,7 @@ pub async fn voice(
         .and_then(|v| v.with_regulated(auth.rt.tenant.regulated))
         .map_err(voice_error)?;
     let turn = voice
-        .reply(
-            &ctx,
-            id,
-            &audio,
-            &mime,
-            params.confidential,
-            Utc::now(),
-        )
+        .reply(&ctx, id, &audio, &mime, params.confidential, Utc::now())
         .await
         .map_err(voice_error)?;
     drop(audio);

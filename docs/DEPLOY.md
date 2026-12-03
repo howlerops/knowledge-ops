@@ -31,6 +31,11 @@ was started and answered `/healthz`. Neither happened for any artefact in this r
 | Helm chart | Linted, rendered and validated | Helm 3.17.3 `lint`, `template` with defaults and with all optional features enabled. kubeconform 0.6.7 in strict mode against Kubernetes 1.30.0 schemas: 7 resources valid in each render. Not installed in a cluster. |
 | `.dockerignore` | Written and reviewed | Not exercised by a build. |
 
+Spec 0048 added the variables of section 6 to the compose file and the chart. They were re-checked
+the same way: `docker compose config` renders with `deploy/.env.example`; `helm lint` passes, and
+`helm template` with every optional feature enabled and with the defaults gives 7 resources that
+kubeconform (strict, Kubernetes 1.30.0) accepts. Still nothing was started.
+
 The helm and kubeconform binaries were downloaded to scratch space (not installed system-wide) and
 checked against the checksums published with the releases. Nothing was installed in a cluster.
 
@@ -96,9 +101,9 @@ not tested with a read-only root filesystem. The omnigraph image declares `/data
     curl -fsS http://127.0.0.1:8080/healthz
 
 What runs by default: `ko-server` (the persistent server, port 8080 on 127.0.0.1, data in the named
-volume `ko-data`) and `dex` (port 5556 on 127.0.0.1, for sign-in tries once spec 0040 lands).
-`postgres` runs only with `--profile postgres`, and only once spec 0044 lands the server does not
-use it.
+volume `ko-data`) and `dex` (port 5556 on 127.0.0.1, the test sign-in). `postgres` runs only
+with `--profile postgres`; the server uses it only when `KO_DATABASE_URL` points at it (see
+`deploy/.env.example`). `KO_MASTER_KEY` is required: the server keeps its vault in `/data/vault`.
 
 Compose needs `POSTGRES_PASSWORD` even when the postgres profile is off, because the service
 definition interpolates it. Set any value in `deploy/.env`.
@@ -169,9 +174,12 @@ storage behaviour are untested in a real cluster.
 
 ## 6. Environment variable reference
 
-These are the variables the code reads today, taken from `crates/api/src/main.rs`,
-`crates/api/src/serve.rs`, `crates/api/src/ui.rs`, `backends/omnigraph/src/bin/ko-server-omnigraph.rs`
-and `crates/control/src/hosts.rs`. The Helm column gives the value key in `values.yaml`.
+These are the variables the code reads, taken from `crates/api/src/main.rs`,
+`crates/api/src/config.rs`, `crates/api/src/serve.rs`, `crates/api/src/ui.rs`,
+`backends/omnigraph/src/bin/ko-server-omnigraph.rs` and `crates/control/src/hosts.rs`. Since spec
+0048 `ko-server` and `ko-server-omnigraph` read the same environment through one function
+(`ko_api::assemble`); a variable listed as "both" behaves the same in each. The Helm column gives
+the value key in `values.yaml`.
 
 | Variable | Read by | Default | Required | Helm key | Meaning |
 |---|---|---|---|---|---|
@@ -180,14 +188,14 @@ and `crates/control/src/hosts.rs`. The Helm column gives the value key in `value
 | `KO_DEV_TENANT` | both | `dev` | no | `server.devTenant` | Slug of the bootstrap tenant. |
 | `KO_DEV_TENANT_NAME` | both | the slug, capitalised | no | not set | Display name of the bootstrap tenant (`serve.rs`). |
 | `KO_DEV_ADMIN_EMAIL` | both | `admin@dev.example` | no | `server.devAdminEmail` | Email of the bootstrap admin. |
-| `KO_DEV_TOKEN` | both | none | **yes** | `secrets.devToken` (Secret) | Bearer token of the bootstrap admin. The server refuses to start without it. Treat it as a password. |
+| `KO_DEV_TOKEN` | both | none | one of this or `KO_OIDC_ISSUER` | `secrets.devToken` (Secret) | Bearer token of the bootstrap admin. Dev tokens exist only while it is set. The server refuses to start with neither this nor `KO_OIDC_ISSUER`. Treat it as a password, and leave it unset in production once sign-in works. |
 | `KO_PROVIDER` | both | `anthropic` | no | `server.provider` | `anthropic` or `openai`, case-insensitive. Sets the environment default model provider. |
 | `ANTHROPIC_API_KEY` | both | none | **yes** with `anthropic` | `secrets.anthropicApiKey` (Secret) | Anthropic API key. |
 | `KO_MODEL` | both | `claude-fable-5-2` (anthropic) | **yes** with `openai` | `server.model` | Model name. |
 | `KO_OPENAI_BASE_URL` | both | `https://api.openai.com` | no | `server.openaiBaseUrl` | Base URL of an OpenAI-compatible endpoint. |
 | `OPENAI_API_KEY` | both | a placeholder | no | `secrets.openaiApiKey` (Secret) | Key for the OpenAI-compatible endpoint. The placeholder suits endpoints where the network injects the credential. |
 | `KO_UI_DIR` | both (`serve.rs`) | unset | no | not set | Serves the built web UI from this directory on the API's origin. Must contain `index.html`; a missing directory or file is a start-up error. The image sets it through the entrypoint when a UI is present. |
-| `KO_ALLOW_PRIVATE_MODEL_HOSTS` | `ko-server` only | unset (refused) | no | not set | `1` or `true` lets a tenant point a self-hosted provider at a loopback or private address. Link-local addresses, including the cloud metadata address, are never allowed. **`ko-server-omnigraph` does not read this variable**, so its tenants can use only public model hosts. |
+| `KO_ALLOW_PRIVATE_MODEL_HOSTS` | both | unset (refused) | no | `server.allowPrivateModelHosts` | `1` or `true` lets a tenant point a self-hosted provider at a loopback or private address. Link-local addresses, including the cloud metadata address, are never allowed. Both servers read it since spec 0048. |
 | `RUST_LOG` | both | `info` | no | `server.logLevel` | Log filter (`tracing` `EnvFilter`). |
 
 Notes:
@@ -198,34 +206,69 @@ Notes:
   (`docs/HANDOFF.md`). The environment default above is the only model it uses.
 - `/healthz` needs no token. Everything under `/v1` and `/mcp` needs the bearer token.
 
-### Being added (not read by the code yet)
+### Added by spec 0048 (read by both servers)
 
-These variables are wired into the compose file and the Helm chart so a release is ready when the
-specs land. **The server does not read them today.** Setting them has no effect until the named
-spec is merged.
+All of these are optional unless a row says otherwise. A feature whose variables are unset is off,
+and the server says nothing is configured (HTTP 501) rather than guessing.
 
-| Variable | Spec | Status | Purpose |
+| Variable | Default | Helm key | Meaning |
 |---|---|---|---|
-| `KO_OIDC_ISSUER` | 0040 | being added | OIDC issuer URL (for example Dex or a hosted identity provider). |
-| `KO_OIDC_CLIENT_ID` | 0040 | being added | OIDC client identifier. |
-| `KO_OIDC_CLIENT_SECRET` | 0040 | being added | OIDC client secret. A Secret value. |
-| `KO_OIDC_NAME` | 0040 | being added | Label of the sign-in button. |
-| `KO_PUBLIC_URL` | 0040 | being added | Public URL of the app, used for the redirect URI `/auth/callback`. |
-| `KO_INSECURE_COOKIES` | 0040 | being added | `1` makes session cookies non-`Secure` for local plain-HTTP development only. Never set it in production. |
-| `KO_MASTER_KEY` | 0039 | being added | Base64 of 32 random bytes; the local key-wrapping key of the vault (`LocalKms`). A Secret value. Losing it makes stored secrets unreadable. A cloud KMS replaces it in production; that is not built. |
-| `KO_DATABASE_URL` | 0044 | being added, **name not fixed** | Postgres connection URL for the control plane. Spec 0044 does not name the runtime variable; this name is a placeholder. `KO_TEST_DATABASE_URL` in 0044 is for tests only. |
+| `KO_DATABASE_URL` | unset | `postgres.enabled`, Secret key `postgres.urlKey` | Postgres connection URL. Moves the tenant registry, the usage meter, cookie sessions and the job queue into Postgres; migrations run at start. Unset: the backend's own registry (`tenants.json` on the omnigraph server, memory on `ko-server`), an in-memory meter and queue, memory sessions. A Secret value. **Not tested against a real database in this release** (needs `KO_TEST_DATABASE_URL`, which was not available); the queue adapter is tested against a fake. |
+| `KO_VAULT_DIR` | unset | `vault.dir` | Directory for sealed blobs and secrets. Must be given together with `KO_MASTER_KEY`. Put it on a persistent volume (the chart's default is `/data/vault`). |
+| `KO_MASTER_KEY` | unset | `vault.enabled`, Secret key `vault.masterKeyKey` | Base64 of 32 random bytes (`openssl rand -base64 32`), the local key that wraps every per-source key and secret. A Secret value. Losing it makes stored secrets and sealed sources unreadable. A cloud KMS replaces it in production; that is not built. |
+| `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET` | unset | `oidc.*`, Secret key `oidc.clientSecretKey` | OpenID Connect sign-in. All three, plus `KO_PUBLIC_URL`, turn it on. The client secret is a Secret value. |
+| `KO_OIDC_NAME` | `Sign in` | `oidc.name` | Label of the sign-in button. |
+| `KO_OIDC_ALLOWED_DOMAINS` | unset | `oidc.allowedDomains` | Comma-separated email domains allowed to sign in. |
+| `KO_PUBLIC_URL` | unset | `oidc.publicUrl` | The site's public URL, for the redirect URI `/auth/callback` and the same-origin check. Must match `ingress.host`. |
+| `KO_INSECURE_COOKIES` | unset | not set | `1` makes session cookies non-`Secure`, for plain-HTTP local development only. Never set it in production. |
+| `KO_EMBEDDINGS_BASE_URL`, `KO_EMBEDDINGS_MODEL`, `KO_EMBEDDINGS_DIMENSIONS` | unset | `embeddings.*` | The embedding endpoint (OpenAI-compatible) and the vector size. All three together turn the semantic search index on; `KO_EMBEDDINGS_DIMENSIONS` is required with them (1 to 16384). |
+| `KO_EMBEDDINGS_API_KEY` or `KO_EMBEDDINGS_KEY_NAME` | unset | Secret key `embeddings.apiKeyKey` | The key: either its value, or (`KEY_NAME`) the name of the environment variable that holds it. A Secret value. |
+| `KO_EMBEDDINGS_SELF_HOSTED` | unset | `embeddings.selfHosted` | `1` marks the endpoint as self-hosted, which a regulated workspace requires. |
+| `KO_STT_BASE_URL`, `KO_STT_MODEL` | unset | `speech.stt.*` | Speech-to-text (OpenAI-compatible `/audio/transcriptions`). Both together turn voice interviews on; without them `POST /v1/interviews/{id}/voice` is HTTP 501. |
+| `KO_STT_API_KEY` or `KO_STT_KEY_NAME`, `KO_STT_SELF_HOSTED` | unset | Secret key `speech.stt.apiKeyKey`, `speech.stt.selfHosted` | As for embeddings. |
+| `KO_TTS_BASE_URL`, `KO_TTS_MODEL`, `KO_TTS_VOICE` | unset, voice `alloy` | `speech.tts.*` | Text-to-speech, so the interviewer's reply also comes as audio. Optional. |
+| `KO_TTS_API_KEY` or `KO_TTS_KEY_NAME`, `KO_TTS_SELF_HOSTED` | unset | Secret key `speech.tts.apiKeyKey`, `speech.tts.selfHosted` | As for embeddings. |
+| `KO_QUOTA_QUESTIONS_PER_DAY` | unlimited | `quotas.questionsPerDay` | Questions each workspace may ask per UTC day. Over the limit: HTTP 429 `quota_exceeded`, no model is called. The call that crosses the limit completes; the next is refused. |
+| `KO_QUOTA_TOKENS_PER_DAY` | unlimited | `quotas.tokensPerDay` | Model tokens (input plus output) each workspace may use per UTC day; same behaviour. |
+| `KO_SLACK_SIGNING_SECRET` | unset | `slack.enabled`, Secret key `slack.signingSecretKey` | Mounts the Slack routes (`/slack/*`). A Secret value. Needs `KO_SLACK_BOT_TOKEN`. |
+| `KO_SLACK_BOT_TOKEN` | unset | Secret key `slack.botTokenKey` | The bot token used to post replies. A Secret value. |
+| `KO_SLACK_API_BASE` | `https://slack.com/api/` | `slack.apiBase` | Slack's API address, for a test double. |
 
-Spec 0040 keeps the dev token only while `KO_DEV_TOKEN` is set. Keep it secret until sign-in lands.
+**The vault rule.** The vault holds provider keys, the Slack mapping and the keys of sealed
+sources, so a throwaway one would make them unreadable after a restart:
+
+- `KO_VAULT_DIR` and `KO_MASTER_KEY` both set: a durable vault.
+- Neither set, and no `KO_DEV_TOKEN`: the server refuses to start.
+- Neither set, with `KO_DEV_TOKEN`: `ko-server` (memory graphs) gets an in-memory vault, and
+  `ko-server-omnigraph` (graphs on disk) gets **no** vault, so erasing a source answers HTTP 501
+  `erasure_unavailable` and the Slack mapping cannot be stored. Set both variables to fix that.
+- Only one of the two set: the server refuses to start.
+
+**Slack.** After the routes are mounted, a workspace admin ties a Slack team to the workspace with
+`PUT /v1/settings/slack/team` (`{"team":"T0123ABC"}`) and each Slack user to a person with
+`PUT /v1/settings/slack/users/{slack_user}` (`{"person":"<person id>"}`). Slack reads nothing for a
+team or user that is not mapped. Matching users by email is not done.
+
+Notes for operators:
+
+- `KO_DEV_TOKEN` is optional when sign-in is configured. Without it the only way in is OpenID Connect.
+- The semantic index is held in memory. The server refills it for every workspace in the
+  background after a start; **Settings, Search, "Rebuild search index"** (`POST /v1/admin/reindex`)
+  queues the same rebuild on demand.
+- Every administrative action (erasure, role changes, reindex, Slack mapping, each audit export)
+  leaves an entry in the audit ledger; admins export it from Settings or with
+  `GET /v1/audit?since=&until=&cursor=` (JSON lines, newest first, the next page's cursor in the
+  `X-Next-Cursor` header). Entries hold ids and counts, never content.
 
 ## 7. Not production-ready
 
 Each item below is a real gap, taken from `docs/HANDOFF.md`, the ADRs and the specs. None of them is
 hidden behind a passing test.
 
-- **Sign-in is a dev token.** The running code has no OIDC, SAML or SCIM yet (spec 0040 is being
-  added). The web UI keeps the token in memory.
-- **Provider keys are in memory.** Keys entered in Settings are lost on restart. There is no
-  production secret store. The vault (spec 0039) is being added, and it still needs a cloud KMS.
+- **Sign-in.** OpenID Connect works when configured (section 6). SAML is not built. Leave
+  `KO_DEV_TOKEN` unset in production.
+- **Provider keys are in the vault.** With `KO_VAULT_DIR` and `KO_MASTER_KEY` they survive a
+  restart. Without a vault on the omnigraph server they cannot be stored.
 - **No cloud KMS.** `KO_MASTER_KEY` is a local key. Production needs a KMS implementation of the
   vault's key-wrapping trait.
 - **Object storage for graphs is not built or tested.** The omnigraph server uses local disk only.
@@ -234,14 +277,18 @@ hidden behind a passing test.
   volume loses the data unless backups exist.
 - **No backups.** Nothing snapshots `/data` or Postgres. An operator must add volume snapshots or
   file copies, with a restore test.
-- **No durable job queue.** The job queue and meter are in memory (`ko-server-omnigraph` says so).
-  Queued work is lost on restart. Spec 0044 adds a Postgres queue, not yet built.
-- **Control plane is not in Postgres yet.** The tenant registry is a JSON file. Spec 0044 is being
-  added.
+- **The Postgres control plane is untested here.** With `KO_DATABASE_URL` the registry, meter,
+  sessions and the job queue use Postgres. That code compiles and its logic is tested against
+  fakes, but it was never run against a real database (`KO_TEST_DATABASE_URL` was not available).
+  Without `KO_DATABASE_URL` the queue and meter are in memory and queued work is lost on restart.
+- **Erasure leaves derived text.** Erasing a source destroys its text and key and retracts the
+  claims that rested only on it, but a retracted claim keeps its own statement text in the graph
+  (the graph crate's design). The API no longer offers retracted claims in search, but
+  `GET /v1/nodes/{id}` still returns one to someone who knows its id.
 - **Merge, diff and search on the Omnigraph backend load whole snapshots** (ADR 0006), so cost grows
   with graph size.
-- **Retrieval is lexical.** No vector search yet.
-- **No erasure** of content yet (crypto-shredding is planned in spec 0039 and PLAN section 7).
+- **The semantic index is in memory.** It is refilled after each start (and on demand), so
+  semantic search is degraded for a while after a restart on a large graph.
 - **DNS rebinding** on a tenant-supplied model URL is narrowed, not closed (`docs/HANDOFF.md`).
 - **Region is a label.** Per-region releases and tenant pinning are not enforced.
 - **No image publishing, no CI for these artefacts.** Images are built by hand; the registry, the
@@ -256,7 +303,7 @@ hidden behind a passing test.
 
 - Keep `values.yaml` and `docs/DEPLOY.md` section 6 in step. Each Helm key that maps to a variable
   is listed there.
-- When a "being added" spec lands, move its variables from the table in section 6 into the reads
-  table, check the code for the real name, and update the compose file and chart to match.
+- When a variable is added to `ko_api::assemble` or a server binary, add it to the table in
+  section 6, the compose file and the chart together.
 - Recheck `RUST_IMAGE`, `RUNTIME_IMAGE`, `CARGO_CHEF_VERSION` and the Dex image tag when you pin
   for a release.

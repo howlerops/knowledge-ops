@@ -6,7 +6,8 @@ import { openConflicts } from "../state/shell";
 import { activeThread, closeEvidence, evidence, highlight } from "../state/thread";
 import type { Turn } from "../state/thread";
 import type { Citation } from "../api";
-import { FOCUS, IconButton } from "../ui/Button";
+import { askErase, eraseAsk, eraseOutcome, eraseSource, erasing, keepSource, shortId } from "../state/erase";
+import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Meter } from "../ui/Parts";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { LAYOUT, MOTION } from "../ui/tokens";
@@ -40,6 +41,55 @@ const turnOf = (): Turn | null => {
 /** The conflict a citation's claim is part of, if one is open. */
 const conflictOf = (c: Citation) => openConflicts().find((k) => k.claims.some((x) => x.id === c.claim)) ?? null;
 
+/** One underlying source, with the erase action: asked twice, because it cannot be undone. */
+function SourceRow(props: { id: string }) {
+  const outcome = () => eraseOutcome()[props.id];
+  return (
+    <View class="gap-2 rounded-control bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`Source ${shortId(props.id)}`}>
+      <View class="flex-row items-center gap-2">
+        <Text class="flex-1 font-mono text-meta text-text-2" style={{ numberOfLines: 1 }}>
+          {`Source ${shortId(props.id)}`}
+        </Text>
+        <If when={eraseAsk() !== props.id && outcome()?.ok !== true}>
+          <TextButton
+            label="Erase"
+            meta
+            icon="trash"
+            accessibilityLabel={`Erase source ${shortId(props.id)}`}
+            onPress={() => askErase(props.id)}
+          />
+        </If>
+      </View>
+      <If when={eraseAsk() === props.id}>
+        <View class="gap-2" role="group" accessibilityLabel="Confirm erase">
+          <Text class="text-meta text-text">
+            Erase this source for good? Its text and its encryption key are destroyed, and the statements that rest on it
+            are withdrawn from answers. This cannot be undone and no one can get it back.
+          </Text>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Button
+              label="Erase for good"
+              variant="secondary"
+              small
+              busy={erasing() === props.id}
+              accessibilityLabel={`Confirm erase of source ${shortId(props.id)}`}
+              onPress={() => void eraseSource(props.id)}
+            />
+            <TextButton label="Keep it" meta accessibilityLabel="Keep the source" onPress={keepSource} />
+          </View>
+        </View>
+      </If>
+      <If when={outcome()}>
+        {(o) => (
+          <View role={o().ok ? undefined : "alert"}>
+            <Text class={`text-meta ${o().ok ? "text-text-2" : "text-danger"}`}>{o().text}</Text>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
 function Block(props: { turn: number; citation: Citation }) {
   const c = () => props.citation;
   let ref: ViewRef | undefined;
@@ -70,6 +120,11 @@ function Block(props: { turn: number; citation: Citation }) {
       <Text class="text-meta text-text-2">
         {`${c().sources.length} underlying ${c().sources.length === 1 ? "source" : "sources"}`}
       </Text>
+      <View class="gap-2">
+        <Each of={c().sources} key={(id) => id}>
+          {(id) => <SourceRow id={id()} />}
+        </Each>
+      </View>
       <If when={conflictOf(c())}>
         {(k) => (
           <View class="flex-row flex-wrap items-center gap-2">

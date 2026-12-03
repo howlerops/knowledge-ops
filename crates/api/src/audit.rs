@@ -123,15 +123,12 @@ pub async fn export(auth: Authed, ApiQuery(p): ApiQuery<AuditParams>) -> ApiResu
     let mut next: Option<String> = None;
     let mut examined = 0usize;
     'scan: loop {
-        let batch = store
-            .log(&sys, &at, 200)
-            .await
-            .map_err(|e| match e {
-                StoreError::CommitNotFound(_) | StoreError::BranchNotFound(_) => {
-                    ApiError::bad_request("the cursor is not valid")
-                }
-                other => other.into(),
-            })?;
+        let batch = store.log(&sys, &at, 200).await.map_err(|e| match e {
+            StoreError::CommitNotFound(_) | StoreError::BranchNotFound(_) => {
+                ApiError::bad_request("the cursor is not valid")
+            }
+            other => other.into(),
+        })?;
         if batch.is_empty() {
             break;
         }
@@ -199,6 +196,11 @@ pub async fn export(auth: Authed, ApiQuery(p): ApiQuery<AuditParams>) -> ApiResu
         HeaderValue::from_static("application/x-ndjson"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // A browser asked to open the address saves it as a file instead of showing it.
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"audit.ndjson\""),
+    );
     if let Some(c) = next
         && let Ok(v) = HeaderValue::from_str(&c)
     {

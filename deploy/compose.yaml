@@ -6,10 +6,10 @@
 #   docker compose -f deploy/compose.yaml up --build
 #   curl http://127.0.0.1:8080/healthz
 #
-# Labels used below:
-#   [being added: spec N]  the variable is wired here, but the code that reads it has not landed.
-#                          The server ignores it until then.
+# Label used below:
 #   [demo only]            not for anything but a laptop.
+# Every variable below is read by the server (docs/DEPLOY.md section 6). An empty value is the
+# same as unset.
 #
 # Nothing here is a secret: every secret comes from deploy/.env (git-ignored), never from this file.
 
@@ -40,7 +40,7 @@ services:
       KO_MODEL: ${KO_MODEL:-}
       RUST_LOG: ${RUST_LOG:-info}
 
-      # [being added: spec 0040] OIDC sign-in via the Dex service below.
+      # OIDC sign-in via the Dex service below [demo only: static test user, local client secret].
       KO_PUBLIC_URL: http://localhost:8080
       KO_OIDC_ISSUER: http://dex:5556/dex
       KO_OIDC_CLIENT_ID: knowledge-ops
@@ -48,13 +48,35 @@ services:
       KO_OIDC_NAME: Local test sign-in
       KO_INSECURE_COOKIES: "1"
 
-      # [being added: spec 0039] envelope-encryption key for the vault. 32 random bytes,
-      # base64. Set in deploy/.env. Losing it makes stored secrets unreadable.
-      KO_MASTER_KEY: ${KO_MASTER_KEY:-}
+      # The vault: sealed sources (so a source can be erased), provider keys and the Slack mapping.
+      # Both variables are needed. KO_MASTER_KEY is 32 random bytes, base64: set it in
+      # deploy/.env. Losing it makes everything in the vault unreadable.
+      KO_VAULT_DIR: /data/vault
+      KO_MASTER_KEY: ${KO_MASTER_KEY:?set KO_MASTER_KEY in deploy/.env (openssl rand -base64 32)}
 
-      # [being added: spec 0044] control-plane database. The variable name is a placeholder:
-      # spec 0044 does not name the runtime variable yet. Requires the postgres service below.
-      KO_DATABASE_URL: postgres://ko:${POSTGRES_PASSWORD:-}@postgres:5432/ko
+      # Control-plane database (tenants, sessions, job queue, meter). Empty: files and memory.
+      # To use the postgres service below: start with `--profile postgres` and set, in
+      # deploy/.env, KO_DATABASE_URL=postgres://ko:<POSTGRES_PASSWORD>@postgres:5432/ko
+      KO_DATABASE_URL: ${KO_DATABASE_URL:-}
+
+      # Semantic search index (all three together), voice interviews and limits. Empty: off.
+      KO_EMBEDDINGS_BASE_URL: ${KO_EMBEDDINGS_BASE_URL:-}
+      KO_EMBEDDINGS_MODEL: ${KO_EMBEDDINGS_MODEL:-}
+      KO_EMBEDDINGS_DIMENSIONS: ${KO_EMBEDDINGS_DIMENSIONS:-}
+      KO_EMBEDDINGS_API_KEY: ${KO_EMBEDDINGS_API_KEY:-}
+      KO_STT_BASE_URL: ${KO_STT_BASE_URL:-}
+      KO_STT_MODEL: ${KO_STT_MODEL:-}
+      KO_STT_API_KEY: ${KO_STT_API_KEY:-}
+      KO_TTS_BASE_URL: ${KO_TTS_BASE_URL:-}
+      KO_TTS_MODEL: ${KO_TTS_MODEL:-}
+      KO_TTS_API_KEY: ${KO_TTS_API_KEY:-}
+      KO_QUOTA_QUESTIONS_PER_DAY: ${KO_QUOTA_QUESTIONS_PER_DAY:-}
+      KO_QUOTA_TOKENS_PER_DAY: ${KO_QUOTA_TOKENS_PER_DAY:-}
+      # Slack (both together): mounts /slack/*. Map the team and users in Settings afterwards.
+      KO_SLACK_SIGNING_SECRET: ${KO_SLACK_SIGNING_SECRET:-}
+      KO_SLACK_BOT_TOKEN: ${KO_SLACK_BOT_TOKEN:-}
+      # Lets a tenant point a self-hosted model at a private address (`1`). Leave empty.
+      KO_ALLOW_PRIVATE_MODEL_HOSTS: ${KO_ALLOW_PRIVATE_MODEL_HOSTS:-}
     volumes:
       # Exactly one server per volume: Omnigraph supports one writer process per graph.
       - ko-data:/data
@@ -66,8 +88,8 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # [being added: spec 0040] OIDC broker with one static test user (test@example.com / password).
-  # Local tries only. Its config is deploy/dex/config.yaml.
+  # OIDC broker with one static test user (test@example.com / password). [demo only]
+  # Its config is deploy/dex/config.yaml.
   dex:
     image: ghcr.io/dexidp/dex:v2.41.1
     command: ["dex", "serve", "/etc/dex/config.yaml"]
@@ -82,9 +104,9 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # [being added: spec 0044] Postgres for the control plane (tenants, users, connector
-  # credentials, job queue, meter). Start it with `--profile postgres`. Until spec 0044 lands the
-  # server does not connect to it, and its data is only a placeholder.
+  # Postgres for the control plane (tenants, sessions, job queue, meter). Start it with
+  # `--profile postgres` and point KO_DATABASE_URL at it (see above). Not tested against a real
+  # database in this release.
   postgres:
     profiles: ["postgres"]
     image: postgres:16

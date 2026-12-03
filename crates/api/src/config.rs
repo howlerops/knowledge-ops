@@ -26,9 +26,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ko_auth::{Secret, SessionStore};
-use ko_control::{
-    HostPolicy, MemoryMeter, Meter, SecretStore, TenantRegistry, MemorySecrets,
-};
+use ko_control::{HostPolicy, MemoryMeter, MemorySecrets, Meter, SecretStore, TenantRegistry};
 use ko_control_pg::{JsonJobQueue, PgMeter, PgQueue, PgRegistry, PgSessions};
 use ko_index::MemoryIndex;
 use ko_kernel::TenantId;
@@ -43,8 +41,8 @@ use ko_worker::{
     RuntimeParts, TenantModels, VaultSecrets,
 };
 
-use crate::quota::Quotas;
 use crate::ApiExtras;
+use crate::quota::Quotas;
 
 /// A configuration problem, as a message that names a variable and never a value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -260,10 +258,11 @@ pub fn with_speech(
     Ok(models)
 }
 
+/// The semantic index and the embedder that fills it.
+pub type IndexParts = (Arc<MemoryIndex>, Arc<dyn Embedder>);
+
 /// The embedding index and its embedder from `KO_EMBEDDINGS_*`, or `None` when unset.
-pub fn index_from(
-    get: &dyn Fn(&str) -> Option<String>,
-) -> Result<Option<(Arc<MemoryIndex>, Arc<dyn Embedder>)>, ConfigError> {
+pub fn index_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<IndexParts>, ConfigError> {
     let get = lookup(get);
     let base = get("KO_EMBEDDINGS_BASE_URL");
     let model = get("KO_EMBEDDINGS_MODEL");
@@ -285,9 +284,8 @@ pub fn index_from(
         .ok_or_else(|| err("KO_EMBEDDINGS_DIMENSIONS must be a whole number from 1 to 16384"))?;
     let key = key_of(&get, "KO_EMBEDDINGS");
     let self_hosted = get("KO_EMBEDDINGS_SELF_HOSTED").as_deref() == Some("1");
-    let embedder: Arc<dyn Embedder> = Arc::new(
-        OpenAiCompatEmbedder::new(base, key, model, dimensions).self_hosted(self_hosted),
-    );
+    let embedder: Arc<dyn Embedder> =
+        Arc::new(OpenAiCompatEmbedder::new(base, key, model, dimensions).self_hosted(self_hosted));
     Ok(Some((Arc::new(MemoryIndex::new()), embedder)))
 }
 
@@ -314,6 +312,14 @@ pub fn slack_config_from(
 }
 
 // ---------------------------------------------------------------- assembling
+
+/// The registry, meter, job queue and cookie sessions, from Postgres or from memory.
+type ControlPlane = (
+    Arc<dyn TenantRegistry>,
+    Arc<dyn Meter>,
+    Arc<dyn JobQueue>,
+    Option<Arc<dyn SessionStore>>,
+);
 
 /// What the host binary brings: where graphs and tenants live by default.
 pub struct Backend {
@@ -353,12 +359,7 @@ pub async fn assemble(
     let quotas = Quotas::from_lookup(&get_).map_err(ConfigError)?;
     let slack_config = slack_config_from(get)?;
 
-    let (registry, meter, queue, sessions): (
-        Arc<dyn TenantRegistry>,
-        Arc<dyn Meter>,
-        Arc<dyn JobQueue>,
-        Option<Arc<dyn SessionStore>>,
-    ) = match get_("KO_DATABASE_URL") {
+    let (registry, meter, queue, sessions): ControlPlane = match get_("KO_DATABASE_URL") {
         Some(url) => {
             let pool = ko_control_pg::connect(&url)
                 .await
@@ -388,7 +389,9 @@ pub async fn assemble(
     };
     let policy = HostPolicy {
         allow_private: matches!(
-            get_("KO_ALLOW_PRIVATE_MODEL_HOSTS").as_deref().map(str::trim),
+            get_("KO_ALLOW_PRIVATE_MODEL_HOSTS")
+                .as_deref()
+                .map(str::trim),
             Some("1" | "true" | "TRUE" | "True")
         ),
     };
@@ -489,7 +492,9 @@ mod tests {
     impl JsonJobQueue for Fake {
         async fn enqueue(&self, tenant: TenantId, job: Value) -> Result<u64, PgError> {
             if *self.fail.lock().unwrap() {
-                return Err(PgError::Corrupt("password=hunter2 in the message".to_owned()));
+                return Err(PgError::Corrupt(
+                    "password=hunter2 in the message".to_owned(),
+                ));
             }
             let mut jobs = self.jobs.lock().unwrap();
             let id = jobs.len() as u64 + 1;
@@ -560,7 +565,10 @@ mod tests {
         assert!(vault_from(&env(&[("KO_MASTER_KEY", "AAAA")]), true, false).is_err());
         // A bad key is refused and the message does not echo it.
         let e = vault_from(
-            &env(&[("KO_VAULT_DIR", "/tmp/x"), ("KO_MASTER_KEY", "not-a-key-zzz")]),
+            &env(&[
+                ("KO_VAULT_DIR", "/tmp/x"),
+                ("KO_MASTER_KEY", "not-a-key-zzz"),
+            ]),
             true,
             false,
         )
@@ -594,7 +602,10 @@ mod tests {
         assert!(m.stt.is_none() && m.tts.is_none());
         assert!(with_speech(&env(&[("KO_STT_BASE_URL", "http://x")]), offline()).is_err());
         let m = with_speech(
-            &env(&[("KO_STT_BASE_URL", "http://x"), ("KO_STT_MODEL", "whisper-1")]),
+            &env(&[
+                ("KO_STT_BASE_URL", "http://x"),
+                ("KO_STT_MODEL", "whisper-1"),
+            ]),
             offline(),
         )
         .unwrap();

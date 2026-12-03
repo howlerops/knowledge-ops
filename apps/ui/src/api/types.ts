@@ -193,6 +193,54 @@ export interface Interview {
   language: string;
 }
 
+/** One row of `GET /v1/interviews`: the caller's own, or (for an admin) anyone's. */
+export interface InterviewRow {
+  id: string;
+  topic: string;
+  mode: string;
+  /** "scheduled", "active", "completed" or another status the server adds. */
+  status: string;
+  language: string;
+  created_at: string;
+  interviewee: string;
+  interviewee_name: string | null;
+  own: boolean;
+  /** True for the caller's own interview that is scheduled (start it) or active (resume it). */
+  resumable: boolean;
+  /** Only on the caller's own rows: how many replies were given and the interviewer's last message. */
+  replies?: number;
+  last_interviewer?: string | null;
+}
+
+/** `POST /v1/interviews/{id}/voice` (spec 0048): what was heard, and the next question. */
+export interface VoiceTurn {
+  transcript: { text: string; language: string };
+  interviewer: string;
+  /** The interviewer's message as base64 audio, when the server has a text-to-speech provider. */
+  audio: string | null;
+  audio_mime: string | null;
+  done: boolean;
+}
+
+/** `DELETE /v1/sources/{id}`. */
+export interface Erased {
+  source: string;
+  already_erased: boolean;
+  retracted_claims: string[];
+}
+
+export interface RoleClearances {
+  name: string;
+  clearances: string[];
+}
+
+export interface AuditPage {
+  /** One JSON object per line, as the server sent them. */
+  lines: string[];
+  /** Pass back as `cursor` for the next page; null on the last one. */
+  next: string | null;
+}
+
 export interface InterviewTurn {
   interviewer: string;
   done: boolean;

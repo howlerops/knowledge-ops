@@ -95,6 +95,15 @@ const MESSAGES = [
   "Rebuilt the connections between Contract and Customer",
 ];
 
+/** A 0.1 s silent mono WAV, as base64: a short clip the browser can decode. */
+export function tinyWavBase64() {
+  const rate = 8000, n = 800, data = Buffer.alloc(n * 2), h = Buffer.alloc(44);
+  h.write("RIFF", 0); h.writeUInt32LE(36 + data.length, 4); h.write("WAVEfmt ", 8); h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]).toString("base64");
+}
+
 function hex(i) {
   let h = (i * 2654435761) >>> 0;
   return h.toString(16).padStart(8, "0") + ((h ^ 0x9e3779b9) >>> 0).toString(16).padStart(8, "0");
@@ -132,6 +141,18 @@ function initialState() {
     interviewReplies: 0,
     corrections: [],
     ratings: [],
+    // Spec 0048: interviews to resume, a voice provider, erasure, roles, audit and the index.
+    interviews: [
+      { id: "iv-act", topic: "Supplier onboarding", mode: "text", status: "active", language: "en", created_at: "2026-12-02T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: true, replies: 2, last_interviewer: "Who signs off a supplier before the first order?" },
+      { id: "iv-sched", topic: "Returns policy", mode: "text", status: "scheduled", language: "en", created_at: "2026-12-01T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: true, replies: 0, last_interviewer: null },
+      { id: "iv-done", topic: "Old pricing", mode: "text", status: "completed", language: "en", created_at: "2026-11-20T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: false, replies: 4, last_interviewer: "Thanks." },
+    ],
+    voice: { available: true, withAudio: true, uploads: [] },
+    erased: [],
+    roles: [{ name: "admin", clearances: ["confidential"] }, { name: "lead", clearances: ["confidential"] }, { name: "member", clearances: [] }],
+    clearanceBodies: [],
+    auditPageSize: 1000,
+    reindexJobs: 0,
     models: { settings: null, keySet: false, regulated: false, testPlan: [], testBodies: [], savedKeys: [] },
     // Sign-in (spec 0040). `oidc` turns on the provider button; `refuse` is the reason the next
     // provider sign-in is refused with (null: it succeeds as `person`); `session` is the cookie
@@ -366,8 +387,14 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
   const err = (res, status, code, message, details) =>
     json(res, status, details ? { error: message, code, details } : { error: message, code });
 
+  // The body as JSON; `req.rawBytes` is how many bytes arrived (a recording is not JSON).
   const readBody = (req) => new Promise((resolve) => {
-    let s = ""; req.on("data", (c) => (s += c)); req.on("end", () => { try { resolve(s ? JSON.parse(s) : {}); } catch { resolve({}); } });
+    const chunks = []; req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks); req.rawBytes = raw.length;
+      const s = raw.toString("utf8");
+      try { resolve(s ? JSON.parse(s) : {}); } catch { resolve({}); }
+    });
   });
 
   const sse = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -623,6 +650,70 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (!mem) return err(res, 404, "not_found", "not found");
       if (m === "PATCH") { mem.text = body.text; mem.updated_at = new Date().toISOString(); return json(res, 200, mem); }
       if (m === "DELETE") { state.memories = state.memories.filter((x) => x.id !== mem.id); res.writeHead(204); return res.end(); }
+    }
+
+    // --- Spec 0048 ----------------------------------------------------------------------
+    if (p === "/v1/interviews" && m === "GET") {
+      const rows = state.interviews.map((r) => (r.own && r.interviewee === who.person ? r : { ...r, own: false, resumable: false }));
+      return json(res, 200, { interviews: rows.filter((r) => r.own || reviewer) });
+    }
+    if ((r = p.match(/^\/v1\/interviews\/(iv-act|iv-sched)\/(start|reply|voice|complete)$/)) && m === "POST") {
+      const row = state.interviews.find((x) => x.id === r[1]);
+      if (r[2] === "start") { row.status = "active"; return json(res, 200, { interviewer: "Let's pick the returns policy apart: who decides when a return is refused?", done: false }); }
+      if (r[2] === "reply") { row.replies += 1; return json(res, 200, { interviewer: "And what happens after that?", done: false }); }
+      if (r[2] === "complete") { row.status = "completed"; row.resumable = false; return json(res, 200, { id: row.id, status: "completed", replies: row.replies }); }
+      // voice: the recording is the body.
+      const type = String(req.headers["content-type"] ?? "").split(";")[0];
+      state.voice.uploads.push({ id: row.id, type, bytes: req.rawBytes, query: url.search });
+      if (!type.startsWith("audio/")) return err(res, 415, "unsupported_audio", "this audio type is not supported");
+      if (!state.voice.available) return err(res, 501, "voice_unavailable", "this server has no speech-to-text provider configured");
+      row.replies += 1;
+      return json(res, 200, {
+        transcript: { text: "They usually pay in 45 days.", language: "en" },
+        interviewer: "Thanks. Who approves the exceptions?",
+        audio: state.voice.withAudio ? tinyWavBase64() : null, audio_mime: state.voice.withAudio ? "audio/wav" : null, done: false,
+      });
+    }
+    if ((r = p.match(/^\/v1\/sources\/([^/]+)$/)) && m === "DELETE") {
+      // A member may erase what they wrote ("s1"); an admin any source.
+      if (!reviewer && r[1] !== "s1") return err(res, 404, "not_found", "not found");
+      const already = state.erased.includes(r[1]);
+      if (!already) state.erased.push(r[1]);
+      return json(res, 200, { source: r[1], already_erased: already, retracted_claims: already ? [] : ["claim-a"] });
+    }
+    if (p === "/v1/roles" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      return json(res, 200, { roles: state.roles });
+    }
+    if ((r = p.match(/^\/v1\/roles\/([^/]+)\/clearances$/)) && m === "PUT") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const role = state.roles.find((x) => x.name === decodeURIComponent(r[1]));
+      if (!role) return err(res, 404, "not_found", "not found");
+      state.clearanceBodies.push(body);
+      if ((body.clearances ?? []).includes("internal")) return err(res, 400, "bad_request", "the system label cannot be granted to a role");
+      role.clearances = body.clearances ?? [];
+      return json(res, 200, { role: role.name, clearances: role.clearances });
+    }
+    if (p === "/v1/audit" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const all = Array.from({ length: 5 }, (_, i) => ({
+        id: hex(100 + i), at: new Date(Date.UTC(2026, 11, 3 - i, 12)).toISOString(), actor: { person: "person-lea" }, cause: "human",
+        message: ["audit: audit_export", "role clearances: member", "erase source", "audit: reindex", "audit: slack_team"][i],
+      }));
+      const since = url.searchParams.get("since"), until = url.searchParams.get("until"), cursor = url.searchParams.get("cursor");
+      let rows = all.filter((e) => (!since || e.at >= since) && (!until || e.at < until));
+      if (cursor) rows = rows.slice(rows.findIndex((e) => e.id === cursor) + 1);
+      const size = Math.min(Number(url.searchParams.get("limit") || 100), state.auditPageSize);
+      const page = rows.slice(0, size);
+      const headers = { "content-type": "application/x-ndjson" };
+      if (rows.length > size) headers["x-next-cursor"] = page.at(-1).id;
+      res.writeHead(200, headers);
+      return res.end(page.map((e) => JSON.stringify(e) + "\n").join(""));
+    }
+    if (p === "/v1/admin/reindex" && m === "POST") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      state.reindexJobs += 1;
+      return json(res, 202, { job: state.reindexJobs, index: true });
     }
 
     if (p === "/v1/interviews" && m === "POST")

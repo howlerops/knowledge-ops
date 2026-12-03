@@ -46,9 +46,7 @@ pub async fn serve_with(
     ui_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
     let app = match &ui_dir {
-        Some(dir) => {
-            router_with_ui_and(state, dir, extras).map_err(std::io::Error::other)?
-        }
+        Some(dir) => router_with_ui_and(state, dir, extras).map_err(std::io::Error::other)?,
         None => router_with(state, extras),
     };
     let listener = tokio::net::TcpListener::bind(addr).await?;

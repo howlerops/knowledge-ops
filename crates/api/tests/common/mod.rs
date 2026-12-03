@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
-use ko_api::{ApiState, DevTokens, Identity, router};
+use ko_api::{ApiExtras, ApiState, DevTokens, Identity, Quotas, router_with};
 use ko_connectors::{Connector, ConnectorError, ExternalItem, Page};
 use ko_control::{HostPolicy, MemoryMeter, MemoryRegistry, MemorySecrets, Tenant};
 use ko_kernel::{Person, PersonId, Region, TenantId};
@@ -19,8 +19,8 @@ use ko_models::{ChatRequest, ChatResponse, MockChat, ModelError, ModelSet, Purpo
 use ko_policy::PolicySet;
 use ko_store::MemoryStore;
 use ko_worker::{
-    ConnectorSource, FixedModels, MemoryQueue, NewTenant, NoConnectors, Runtime, RuntimeError,
-    RuntimeParts, TenantModels,
+    ConnectorSource, FixedModels, Job, JobQueue, MemoryQueue, NewTenant, NoConnectors, QueueError,
+    QueuedJob, Runtime, RuntimeError, RuntimeParts, TenantModels,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -52,6 +52,58 @@ pub struct World {
     pub hook: Hook,
     /// How far the clock of the connection-test rate limit has been moved (see [`World::advance`]).
     pub clock_offset: Arc<Mutex<std::time::Duration>>,
+    /// While true, the job queue refuses every job (see [`FlakyQueue`]).
+    pub queue_down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What a test asks of the world beyond the defaults.
+#[derive(Default)]
+pub struct WorldOptions {
+    /// Seal sources in an in-memory vault, so erasure works.
+    pub vault: bool,
+    /// Speech providers (the fake speech server) for voice interviews.
+    pub speech: Option<String>,
+    pub quotas: Quotas,
+    pub connectors: Vec<Arc<dyn Connector>>,
+    pub policy: HostPolicy,
+    /// Mount the Slack routes (signing secret [`SLACK_SECRET`]).
+    pub slack: bool,
+}
+
+pub const SLACK_SECRET: &str = "slack-signing-secret-for-tests";
+
+/// A queue that can be told to refuse jobs, like a database that went away.
+pub struct FlakyQueue {
+    inner: MemoryQueue,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl JobQueue for FlakyQueue {
+    async fn enqueue(&self, job: Job) -> Result<u64, QueueError> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(QueueError::Unavailable("connection refused".to_owned()));
+        }
+        self.inner.enqueue(job).await
+    }
+    async fn next(&self) -> Option<QueuedJob> {
+        self.inner.next().await
+    }
+    async fn done(&self, id: u64) {
+        self.inner.done(id).await
+    }
+    async fn failed(&self, id: u64, error: String) {
+        self.inner.failed(id, error).await
+    }
+    async fn dead(&self) -> Vec<(QueuedJob, String)> {
+        self.inner.dead().await
+    }
+    async fn pending(&self) -> usize {
+        self.inner.pending().await
+    }
+    async fn unfinished(&self) -> Vec<QueuedJob> {
+        self.inner.unfinished().await
+    }
 }
 
 /// A scripted judge that agrees with the structural rule: a candidate the detector marked as
@@ -240,16 +292,34 @@ impl World {
     }
 
     pub fn with_connectors(connectors: Vec<Arc<dyn Connector>>) -> Self {
-        Self::build(connectors, HostPolicy::default())
+        Self::with_options(WorldOptions {
+            connectors,
+            ..WorldOptions::default()
+        })
     }
 
     /// Like [`World::new`] with the operator's rule for private model hosts given
     /// (`KO_ALLOW_PRIVATE_MODEL_HOSTS`).
     pub fn with_host_policy(policy: HostPolicy) -> Self {
-        Self::build(Vec::new(), policy)
+        Self::with_options(WorldOptions {
+            policy,
+            ..WorldOptions::default()
+        })
     }
 
-    fn build(connectors: Vec<Arc<dyn Connector>>, policy: HostPolicy) -> Self {
+    pub fn with_options(options: WorldOptions) -> Self {
+        Self::build(options)
+    }
+
+    fn build(options: WorldOptions) -> Self {
+        let WorldOptions {
+            vault,
+            speech,
+            quotas,
+            connectors,
+            policy,
+            slack,
+        } = options;
         let script: Script = Arc::default();
         let queue_script = script.clone();
         let ontology_reply: Arc<Mutex<Option<Value>>> = Arc::default();
@@ -316,19 +386,32 @@ impl World {
         let offset = clock_offset.clone();
         // Every tenant without a setting of its own uses the scripted chat model; the connection
         // test's rate limit reads a clock the tests move by hand (no sleeping).
+        let mut default_models = ModelSet::offline(chat.clone());
+        if let Some(base) = &speech {
+            default_models.stt = Some(Arc::new(
+                ko_models::OpenAiCompatStt::new(base.clone(), None, "whisper-1").self_hosted(true),
+            ));
+            default_models.tts = Some(Arc::new(
+                ko_models::OpenAiCompatTts::new(base.clone(), None, "tts-1").self_hosted(true),
+            ));
+        }
         let models = TenantModels::new(
-            Arc::new(FixedModels(ModelSet::offline(chat.clone()))),
+            Arc::new(FixedModels(default_models)),
             registry.clone(),
             Arc::new(MemorySecrets::new()),
         )
         .with_host_policy(policy)
         .with_clock(move || clock_base + *offset.lock().unwrap());
+        let queue_down: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let rt = Runtime::new(RuntimeParts {
             store: Arc::new(MemoryStore::new()),
             registry,
             meter: Arc::new(MemoryMeter::new()),
             models: Arc::new(models),
-            queue: Arc::new(MemoryQueue::new()),
+            queue: Arc::new(FlakyQueue {
+                inner: MemoryQueue::new(),
+                down: queue_down.clone(),
+            }),
             policies: PolicySet::default_policies(),
             connectors: if connectors.is_empty() {
                 Arc::new(NoConnectors)
@@ -337,7 +420,7 @@ impl World {
             },
             actions: ko_skills::ActionRegistry::new(),
             allowed_actions: Default::default(),
-            vault: None,
+            vault: vault.then(|| Arc::new(ko_vault::Vault::in_memory())),
             index: None,
         })
         .with_chat_retry(ko_worker::ChatRetry {
@@ -347,11 +430,28 @@ impl World {
             ..ko_worker::ChatRetry::default()
         });
         let tokens = DevTokens::new();
-        let router = router(ApiState {
-            runtime: rt.clone(),
-            auth: Arc::new(tokens.clone()),
-            worker_inline: true,
-        });
+        let router = router_with(
+            ApiState {
+                runtime: rt.clone(),
+                auth: Arc::new(tokens.clone()),
+                worker_inline: true,
+            },
+            ApiExtras {
+                quotas,
+                slack: slack.then(|| {
+                    ko_slack::SlackSurface::new(
+                        ko_slack::SlackConfig {
+                            signing_secret: ko_auth::Secret::new(SLACK_SECRET),
+                            bot_token: ko_auth::Secret::new("xoxb-test-token"),
+                            // Nothing in these tests reaches Slack; this address never answers.
+                            api_base: url::Url::parse("http://127.0.0.1:9/").unwrap(),
+                        },
+                        rt.clone(),
+                        Arc::new(ko_api::ApiSlackDirectory::new(rt.clone())),
+                    )
+                }),
+            },
+        );
         Self {
             rt,
             tokens,
@@ -363,6 +463,7 @@ impl World {
             answer_fails,
             hook,
             clock_offset,
+            queue_down,
         }
     }
 
@@ -603,6 +704,40 @@ impl World {
             None => req.body(Body::empty()).unwrap(),
         };
         self.router.clone().oneshot(req).await.unwrap()
+    }
+
+    /// A request whose body is raw bytes with the given content type.
+    pub async fn post_bytes(
+        &self,
+        uri: &str,
+        token: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Resp {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap();
+        let response = self.router.clone().oneshot(req).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        Resp {
+            status,
+            headers,
+            body: bytes.to_vec(),
+        }
+    }
+
+    pub async fn put(&self, uri: &str, token: &str, body: Value) -> Resp {
+        self.send(Method::PUT, uri, Some(token), Some(body)).await
+    }
+
+    pub async fn delete(&self, uri: &str, token: &str) -> Resp {
+        self.send(Method::DELETE, uri, Some(token), None).await
     }
 
     pub async fn get(&self, uri: &str, token: &str) -> Resp {
@@ -989,5 +1124,156 @@ impl FakeProvider {
 
     pub fn seen(&self) -> Vec<Seen> {
         self.shared.seen.lock().unwrap().clone()
+    }
+}
+
+// ---------------------------------------------------------------- a fake speech provider
+
+struct SpeechShared {
+    transcriptions: std::sync::atomic::AtomicUsize,
+    speeches: std::sync::atomic::AtomicUsize,
+    transcript: Mutex<String>,
+    audio_back: Mutex<Vec<u8>>,
+    /// The bytes of the last upload, so a test can check what reached the provider.
+    last_upload_len: std::sync::atomic::AtomicUsize,
+}
+
+/// An OpenAI-compatible speech service in this process (127.0.0.1, free port): transcription
+/// returns a fixed text, synthesis returns fixed bytes. It counts what it is asked, so a test can
+/// show that a refused request never reached it.
+pub struct FakeSpeech {
+    pub base_url: String,
+    shared: Arc<SpeechShared>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeSpeech {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn fake_transcribe(
+    axum::extract::State(shared): axum::extract::State<Arc<SpeechShared>>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use std::sync::atomic::Ordering;
+    shared.transcriptions.fetch_add(1, Ordering::SeqCst);
+    shared.last_upload_len.store(body.len(), Ordering::SeqCst);
+    let text = shared.transcript.lock().unwrap().clone();
+    axum::Json(json!({ "text": text, "language": "english" })).into_response()
+}
+
+async fn fake_synthesize(
+    axum::extract::State(shared): axum::extract::State<Arc<SpeechShared>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    shared
+        .speeches
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let bytes = shared.audio_back.lock().unwrap().clone();
+    ([(header::CONTENT_TYPE, "audio/mpeg")], bytes).into_response()
+}
+
+impl FakeSpeech {
+    pub async fn start() -> Self {
+        let shared = Arc::new(SpeechShared {
+            transcriptions: Default::default(),
+            speeches: Default::default(),
+            transcript: Mutex::new("I ran the Acme onboarding in 2019.".to_owned()),
+            audio_back: Mutex::new(b"FAKE-MP3-REPLY".to_vec()),
+            last_upload_len: Default::default(),
+        });
+        let app = Router::new()
+            .route(
+                "/v1/audio/transcriptions",
+                axum::routing::post(fake_transcribe),
+            )
+            .route("/v1/audio/speech", axum::routing::post(fake_synthesize))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            base_url: format!("http://{addr}"),
+            shared,
+            task,
+        }
+    }
+
+    pub fn transcription_calls(&self) -> usize {
+        self.shared
+            .transcriptions
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn synthesis_calls(&self) -> usize {
+        self.shared
+            .speeches
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn last_upload_len(&self) -> usize {
+        self.shared
+            .last_upload_len
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn set_transcript(&self, text: &str) {
+        *self.shared.transcript.lock().unwrap() = text.to_owned();
+    }
+
+    pub fn set_reply_audio(&self, bytes: &[u8]) {
+        *self.shared.audio_back.lock().unwrap() = bytes.to_vec();
+    }
+}
+
+// ---------------------------------------------------------------- reading the store directly
+
+impl World {
+    /// Every source in the tenant, with its author, read as the system.
+    pub async fn sources(&self, f: &Fixture) -> Vec<(ko_kernel::SourceId, Option<PersonId>)> {
+        use ko_kernel::{Source, SourceId};
+        use ko_store::Ref;
+        let rt = self.rt.tenant(f.tenant).await.unwrap();
+        let view = rt.graph.view(&rt.system_ctx(), &Ref::main()).await.unwrap();
+        let mut out: Vec<(SourceId, Option<PersonId>)> = view
+            .records::<Source>()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                let r = r.into_inner();
+                (r.value.id, r.value.author)
+            })
+            .collect();
+        out.sort_by_key(|(id, _)| id.to_string());
+        out
+    }
+
+    /// True when `needle` appears anywhere in the tenant's history: every node of every commit of
+    /// `main`, as stored (sealed sources are ciphertext there).
+    pub async fn history_contains(&self, f: &Fixture, needle: &str) -> bool {
+        use ko_store::Ref;
+        let rt = self.rt.tenant(f.tenant).await.unwrap();
+        let sys = rt.system_ctx();
+        let store = rt.graph.system_store(&sys).unwrap();
+        for commit in store.log(&sys, &Ref::main(), 100_000).await.unwrap() {
+            if commit.meta.message.contains(needle) {
+                return true;
+            }
+            let at = Ref::Commit(commit.id.clone());
+            for id in &commit.changed_nodes {
+                if let Ok(Some(node)) = store.get_node(&sys, &at, *id).await
+                    && serde_json::to_string(&node).unwrap().contains(needle)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }

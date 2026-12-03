@@ -1227,6 +1227,236 @@ test("ui_dev_token_still_works_beside_the_provider", async () => {
   assert.equal(requests("GET", "/v1/me").at(-1).header, "ko");
 });
 
+// ---- Spec 0048: erasure, interviews to resume, voice, roles, audit, the search index ----------
+
+const openEvidence = async (n = 1) => {
+  mock.releaseAsk();
+  await ask(Q.default);
+  await visible("Northwind has 42 active customers");
+  await button(`Citation ${n}`).click();
+  const panel = page.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  return panel;
+};
+const deletes = () => mock.log.filter((r) => r.method === "DELETE" && r.path.startsWith("/v1/sources/"));
+
+test("ui_erase_source_says_what_cannot_be_undone_and_asks_twice", async () => {
+  await signIn("ann-token");
+  const panel = await openEvidence(1);
+  const t = await panel.innerText();
+  assert.ok(t.includes("3 underlying sources"), t);
+  await button("Erase source s1").click();
+  await visible("This cannot be undone");
+  const warning = await panel.innerText();
+  assert.ok(/destroyed/.test(warning) && /withdrawn from answers/.test(warning), warning);
+  assert.equal(deletes().length, 0, "erased before the confirmation");
+  // Keeping it closes the question and sends nothing.
+  await button("Keep the source").click();
+  await until(async () => !(await body()).includes("This cannot be undone"), "the question to close");
+  assert.equal(deletes().length, 0);
+  // Confirming erases it.
+  await button("Erase source s1").click();
+  await button("Confirm erase of source s1").click();
+  await visible("Erased. 1 statement was withdrawn");
+  assert.deepEqual(deletes().map((r) => r.path), ["/v1/sources/s1"]);
+  assert.equal(await button("Erase source s1").count(), 0, "an erased source can be erased again");
+});
+
+test("ui_erase_source_that_is_not_yours_is_refused_in_plain_words", async () => {
+  await signIn("ann-token");
+  await openEvidence(1);
+  await button("Erase source s2").click();
+  await button("Confirm erase of source s2").click();
+  await visible("You can erase a source you wrote. An admin can erase any source.");
+  assert.deepEqual(mock.state.erased, []);
+});
+
+test("ui_interviews_list_resumes_an_active_interview_and_starts_a_scheduled_one", async () => {
+  await signIn("ann-token");
+  await nav("Interviews");
+  await visible("Your interviews");
+  await visible("Supplier onboarding");
+  await visible("2 replies so far");
+  await visible("Returns policy");
+  await visible("Not started yet");
+  assert.ok(!(await body()).includes("Old pricing"), "a finished interview can be resumed");
+  assert.equal(requests("GET", "/v1/interviews").length >= 1, true);
+  await button("Resume Supplier onboarding").click();
+  await visible("Who signs off a supplier before the first order?");
+  await visible("Your 2 earlier replies are saved");
+  // It carries on: the reply goes to the same interview.
+  await field(page, "Your reply").fill("The purchasing lead signs off.");
+  await page.keyboard.press("Enter");
+  await visible("And what happens after that?");
+  assert.equal(requests("POST", "/v1/interviews/iv-act/reply").length, 1);
+  assert.equal(requests("POST", "/v1/interviews").length, 0, "resuming created a new interview");
+  await button("Finish").click();
+  await visible("Interview finished");
+  await button("New interview").click();
+  await visible("Returns policy");
+  assert.ok(!(await body()).includes("Supplier onboarding"), "the finished interview is still offered");
+  // A scheduled one is started.
+  await button("Start Returns policy").click();
+  await visible("who decides when a return is refused?");
+  assert.equal(requests("POST", "/v1/interviews/iv-sched/start").length, 1);
+});
+
+const recording = (name, mimeType, size = 12) => ({ name, mimeType, buffer: Buffer.alloc(size, 1) });
+async function pickRecording(file) {
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button("Answer with a recording").click()]);
+  await chooser.setFiles(file);
+}
+async function resumeActive() {
+  await signIn("ann-token");
+  await nav("Interviews");
+  await button("Resume Supplier onboarding").click();
+  await visible("Who signs off a supplier before the first order?");
+}
+
+test("ui_voice_upload_sends_the_recording_shows_what_was_heard_and_plays_the_reply", async () => {
+  await page.addInitScript(() => {
+    window.__plays = 0;
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...a) {
+      window.__plays += 1;
+      return start.apply(this, a);
+    };
+  });
+  await resumeActive();
+  await pickRecording(recording("answer.mp3", "audio/mpeg", 12));
+  await visible("They usually pay in 45 days.");
+  await visible("Heard from your recording");
+  await visible("Thanks. Who approves the exceptions?");
+  const up = mock.state.voice.uploads;
+  assert.equal(up.length, 1);
+  assert.deepEqual({ id: up[0].id, type: up[0].type, bytes: up[0].bytes }, { id: "iv-act", type: "audio/mpeg", bytes: 12 });
+  // The returned audio plays on request.
+  await button("Play the interviewer's message").click();
+  await until(() => page.evaluate(() => window.__plays >= 1), "the reply to play");
+});
+
+test("ui_voice_upload_without_audio_back_has_no_play_button_and_confidential_is_sent", async () => {
+  mock.state.voice.withAudio = false;
+  await resumeActive();
+  await button("Confidential").click();
+  await pickRecording(recording("answer.wav", "audio/wav"));
+  await visible("Thanks. Who approves the exceptions?");
+  assert.equal(await button("Play the interviewer's message").count(), 0);
+  assert.equal(mock.state.voice.uploads[0].query, "?confidential=true");
+});
+
+test("ui_voice_upload_says_why_it_cannot_be_sent", async () => {
+  await resumeActive();
+  // Not a recording: nothing is sent.
+  await pickRecording(recording("notes.txt", "text/plain"));
+  await visible("That file is not a recording the server accepts");
+  assert.equal(mock.state.voice.uploads.length, 0);
+  // The server has no speech-to-text: its words are shown, and the conversation stays.
+  mock.state.voice.available = false;
+  await pickRecording(recording("answer.mp3", "audio/mpeg"));
+  await visible("this server has no speech-to-text provider configured");
+  assert.equal(await field(page, "Your reply").count(), 1);
+});
+
+const clearancesBox = (role) => field(page, `Clearances for ${role}`);
+
+test("ui_settings_roles_clearances_edit_and_save", async () => {
+  await signIn("lea-token", "/settings/models");
+  await visible("Who can read what");
+  for (const r of ["admin", "lead", "member"]) await clearancesBox(r).waitFor({ state: "visible" });
+  assert.equal(await clearancesBox("lead").inputValue(), "confidential");
+  assert.equal(await button("Save clearances for member").isDisabled(), true, "save is offered with nothing changed");
+  await clearancesBox("member").fill("confidential,  hr");
+  await button("Save clearances for member").click();
+  await visible("member is now cleared for confidential, hr");
+  assert.deepEqual(mock.state.clearanceBodies, [{ clearances: ["confidential", "hr"] }]);
+  assert.deepEqual(mock.state.roles.find((r) => r.name === "member").clearances, ["confidential", "hr"]);
+  // Taking them away says so.
+  await clearancesBox("member").fill("");
+  await button("Save clearances for member").click();
+  await visible("member is now cleared for no sensitive labels");
+  assert.deepEqual(mock.state.roles.find((r) => r.name === "member").clearances, []);
+  // The server's refusal is shown beside the role.
+  await clearancesBox("lead").fill("internal");
+  await button("Save clearances for lead").click();
+  await visible("the system label cannot be granted to a role");
+});
+
+test("ui_settings_audit_export_reads_every_page_and_copies_it", async () => {
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  mock.state.auditPageSize = 2;
+  await signIn("lea-token", "/settings/models");
+  await visible("Audit export");
+  assert.equal(await button("Download as file").count(), 0, "a file download is offered to a dev-token session");
+  await button("Export audit log").click();
+  await visible("5 entries exported.");
+  const audits = mock.log.filter((r) => r.method === "GET" && r.path.startsWith("/v1/audit"));
+  assert.equal(audits.length, 3, audits.map((a) => a.path).join("\n"));
+  assert.ok(!audits[0].path.includes("cursor") && audits[1].path.includes("cursor="), audits.map((a) => a.path).join("\n"));
+  await button("Copy export").click();
+  await visible("Copied 5 entries.");
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  const lines = copied.trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.length, 5);
+  assert.equal(lines[0].message, "audit: audit_export");
+});
+
+test("ui_settings_audit_export_takes_dates_and_refuses_a_bad_one", async () => {
+  await signIn("lea-token", "/settings/models");
+  await field(page, "From (date, optional)").fill("tomorrow");
+  await button("Export audit log").click();
+  await visible("From must be a date like 2026-12-01.");
+  assert.equal(mock.log.filter((r) => r.path.startsWith("/v1/audit")).length, 0, "a bad date was sent");
+  await field(page, "From (date, optional)").fill("2026-12-02");
+  await field(page, "Until (date, optional)").fill("2026-12-04");
+  await button("Export audit log").click();
+  await visible("2 entries exported.");
+  const q = new URL(mock.url + mock.log.filter((r) => r.path.startsWith("/v1/audit")).at(-1).path).searchParams;
+  assert.equal(q.get("since"), "2026-12-02T00:00:00Z");
+  assert.equal(q.get("until"), "2026-12-04T00:00:00Z");
+});
+
+test("ui_settings_audit_download_is_offered_to_a_cookie_session", async () => {
+  await signedOut({ oidc: true, devTokens: false, person: "lea-token" });
+  const tab = await providerSignIn();
+  await tab.waitForURL(mock.url + "/");
+  await inApp();
+  await page.goto(mock.url + "/settings/models");
+  await visible("Audit export");
+  const popup = ctx.waitForEvent("page");
+  await button("Download as file").click();
+  await popup;
+  // The browser asked the server for the file itself, with the session cookie and no token.
+  await until(() => mock.log.some((r) => r.path.startsWith("/v1/audit")), "the browser to ask for the file");
+  const asked = mock.log.find((r) => r.path.startsWith("/v1/audit"));
+  assert.equal(asked.path, "/v1/audit?limit=1000");
+  assert.equal(asked.cookie, true);
+  assert.equal(asked.auth, "");
+});
+
+test("ui_settings_rebuild_search_index_queues_a_job", async () => {
+  await signIn("lea-token", "/settings/models");
+  await visible("Rebuild search index");
+  assert.equal(requests("POST", "/v1/admin/reindex").length, 0);
+  await button("Rebuild search index").click();
+  await visible("Rebuild queued (job 1).");
+  assert.equal(requests("POST", "/v1/admin/reindex").length, 1);
+});
+
+test("ui_settings_admin_sections_are_not_shown_to_a_member", async () => {
+  const ann = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const ap = await ann.newPage();
+  ap.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/settings/models", ap);
+  await ap.getByText("This page isn't available").first().waitFor({ state: "visible" });
+  const t = await body(ap);
+  assert.ok(!/Who can read what|Audit export|Rebuild search index/.test(t), t);
+  for (const p of ["/v1/roles", "/v1/audit", "/v1/admin/reindex"]) {
+    assert.equal(mock.log.filter((r) => r.path.startsWith(p)).length, 0, `a member asked for ${p}`);
+  }
+  await ann.close();
+});
+
 // The screenshots of the spec, at deviceScaleFactor 2 (the phone at its own).
 test("ui_screenshots_are_written", async () => {
   const shot = (name, pg = page) => pg.screenshot({ path: path.join(shotDir, name) });

@@ -11,8 +11,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use ko_control::Metric;
 use serde_json::json;
 
-use crate::ApiState;
 use crate::ApiExtras;
+use crate::ApiState;
 use crate::auth::Authed;
 use crate::error::ApiError;
 
@@ -37,7 +37,10 @@ impl Quotas {
     /// is an error, not silently unlimited.
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
         let number = |name: &str| -> Result<Option<u64>, String> {
-            match get(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+            match get(name)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+            {
                 None => Ok(None),
                 Some(v) => v
                     .parse::<u64>()

@@ -36,7 +36,9 @@ const MAX_USERS: usize = 10_000;
 fn valid_slack_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 32
-        && id.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 /// [`SlackDirectory`] over the tenant registry and the per-tenant mapping in the vault.
@@ -206,7 +208,11 @@ pub async fn put_user(
     let existing = vault.list_secrets(tenant).await.map_err(vault_failed)?;
     let name = format!("{USER_PREFIX}{slack_user}");
     if !existing.contains(&name)
-        && existing.iter().filter(|n| n.starts_with(USER_PREFIX)).count() >= MAX_USERS
+        && existing
+            .iter()
+            .filter(|n| n.starts_with(USER_PREFIX))
+            .count()
+            >= MAX_USERS
     {
         return Err(ApiError::bad_request("too many Slack users are mapped"));
     }
@@ -220,7 +226,9 @@ pub async fn put_user(
         json!({ "slack_user": slack_user, "person": body.person }),
     )
     .await?;
-    Ok(Json(json!({ "slack_user": slack_user, "person": body.person })))
+    Ok(Json(
+        json!({ "slack_user": slack_user, "person": body.person }),
+    ))
 }
 
 /// `DELETE /v1/settings/slack/users/{slack_user}`: removes a mapping. Admin.
@@ -241,6 +249,11 @@ pub async fn delete_user(
     if !removed {
         return Err(ApiError::not_found());
     }
-    audit::record(&auth, "slack_user_removed", json!({ "slack_user": slack_user })).await?;
+    audit::record(
+        &auth,
+        "slack_user_removed",
+        json!({ "slack_user": slack_user }),
+    )
+    .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

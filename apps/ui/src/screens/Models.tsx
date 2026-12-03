@@ -42,6 +42,7 @@ import { Icon } from "../ui/Icon";
 import { Page } from "../ui/Page";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
+import { AuditExport, Clearances, SearchIndex } from "./Admin";
 
 /** The evaluation line, in secondary text; a result we have gets a quiet check mark in front. */
 function Evidence(props: { line: string; known: boolean }) {
@@ -437,6 +438,9 @@ export function Models() {
           <ErrorLine message={selected() === null ? (saveError()?.message ?? null) : null} />
           <Reset />
         </If>
+        <Clearances />
+        <AuditExport />
+        <SearchIndex />
       </If>
     </Page>
   );

@@ -12,12 +12,15 @@ import type {
   AskEvent,
   Branch,
   BranchDiff,
+  AuditPage,
   Conflict,
   CurrentModel,
   ErrorBody,
+  Erased,
   HistoryTurn,
   Interview,
   InterviewDone,
+  InterviewRow,
   InterviewTurn,
   LedgerCommit,
   Me,
@@ -34,9 +37,11 @@ import type {
   Proposal,
   Question,
   Rating,
+  RoleClearances,
   ThreadDetail,
   ThreadRole,
   ThreadSummary,
+  VoiceTurn,
 } from "./types";
 
 /** A failed API call: HTTP status (0 for a network failure), stable code, safe message. */
@@ -115,6 +120,21 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
   if (!res.ok) {
     // The cookie session ended (idle, expired or revoked): back to sign-in, said plainly.
     if (res.status === 401 && token === null && path !== "/v1/me") onSessionEnded?.();
+    throw await failure(res);
+  }
+  return res;
+}
+
+/** A request whose body is raw bytes (a recording), not JSON. */
+async function sendRaw(method: string, path: string, body: Blob, contentType: string): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method, headers: { ...headers(false), "Content-Type": contentType }, body });
+  } catch (e) {
+    throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (!res.ok) {
+    if (res.status === 401 && token === null) onSessionEnded?.();
     throw await failure(res);
   }
   return res;
@@ -264,6 +284,44 @@ export const api = {
     }),
   completeInterview: (id: string) =>
     json<InterviewDone>("POST", `/v1/interviews/${encodeURIComponent(id)}/complete`),
+  async interviews(): Promise<InterviewRow[]> {
+    return (await json<{ interviews: InterviewRow[] }>("GET", "/v1/interviews")).interviews;
+  },
+  /**
+   * One voice turn: the recording is the request body (at most 25 MB; `mime` is its audio type).
+   * The server transcribes it, stores the transcript as the reply and answers with the next question.
+   */
+  async voiceInterview(id: string, audio: Blob, mime: string, confidential: boolean): Promise<VoiceTurn> {
+    const q = confidential ? "?confidential=true" : "";
+    const res = await sendRaw("POST", `/v1/interviews/${encodeURIComponent(id)}/voice${q}`, audio, mime);
+    return (await res.json()) as VoiceTurn;
+  },
+
+  // Erasure, roles, audit and the search index (spec 0048)
+  /** Erases a source for good (its text and its key). Its author or an admin; anyone else gets a 404. */
+  eraseSource: (id: string) => json<Erased>("DELETE", `/v1/sources/${encodeURIComponent(id)}`),
+  async roles(): Promise<RoleClearances[]> {
+    return (await json<{ roles: RoleClearances[] }>("GET", "/v1/roles")).roles;
+  },
+  /** Replaces the sensitivity labels a role is cleared for. */
+  setClearances: (role: string, clearances: string[]) =>
+    json<RoleClearances & { role: string }>("PUT", `/v1/roles/${encodeURIComponent(role)}/clearances`, { clearances }),
+  /** One page of the audit export (`since` inclusive, `until` exclusive, RFC 3339). */
+  async auditPage(since: string | null, until: string | null, cursor: string | null): Promise<AuditPage> {
+    const q = new URLSearchParams();
+    if (since) q.set("since", since);
+    if (until) q.set("until", until);
+    if (cursor) q.set("cursor", cursor);
+    q.set("limit", "1000");
+    const res = await send("GET", `/v1/audit?${q.toString()}`);
+    const text = await res.text();
+    return {
+      lines: text.split("\n").filter((l) => l !== ""),
+      next: res.headers.get("x-next-cursor"),
+    };
+  },
+  /** Queues a rebuild of the search index; the server answers 202 at once. */
+  reindex: () => json<{ job: number; index: boolean }>("POST", "/v1/admin/reindex", {}),
 
   async questions(): Promise<Question[]> {
     return (await json<{ questions: Question[] }>("GET", "/v1/questions")).questions;

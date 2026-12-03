@@ -159,3 +159,44 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 - Tests: `tests/auth.rs` drives the router with `FakeOidc` (`ko-auth` testkit). The scripted
   server serves the fake provider (`fake oidc: ...`, identity chosen by
   `GET <fake>/fake/identity?email=&name=&verified=`).
+
+## Erasure, voice, admin, Postgres, Slack (spec 0048)
+
+- `ApiState` did not change (the omnigraph tests build it literally). What is new rides in
+  `ApiExtras { quotas, slack }`, attached as an `Extension<Arc<ApiExtras>>` by `router_with`,
+  `router_with_ui_and` and `serve_with`; `router()` uses the defaults (no limits, no Slack).
+- `src/config.rs`: `assemble(get, Backend, models, dev_token)` is the one place both server
+  binaries read the environment (`KO_DATABASE_URL`, `KO_VAULT_DIR` + `KO_MASTER_KEY`,
+  `KO_EMBEDDINGS_*`, `KO_STT_*`/`KO_TTS_*`, `KO_QUOTA_*`, `KO_SLACK_*`,
+  `KO_ALLOW_PRIVATE_MODEL_HOSTS`). Every variable is in `docs/DEPLOY.md` section 6, the chart
+  and the compose file: keep them together. `vault_from` is the vault rule: both variables, or
+  neither with a dev token (memory graphs get an in-memory vault, persistent graphs get none and
+  erasure answers 501 `erasure_unavailable`), or a start error. `PgJobQueue` adapts
+  `ko_control_pg::JsonJobQueue` to the worker's queue; tests use a fake. Postgres itself is
+  untested without `KO_TEST_DATABASE_URL`.
+- Routes: `DELETE /v1/sources/{id}` (its author or an admin; unreadable and missing are both 404),
+  `POST /v1/people/{id}/erase` (admin), `GET /v1/interviews` (own; an admin sees all, without
+  what was said), `POST /v1/interviews/{id}/voice`, `GET /v1/roles` and
+  `PUT /v1/roles/{role}/clearances` (admin; the `internal` label is refused),
+  `GET /v1/audit?since=&until=&cursor=&limit=` (admin, JSON lines, `X-Next-Cursor`),
+  `POST /v1/admin/reindex` (admin, 202), and `GET /v1/settings/slack`,
+  `PUT /v1/settings/slack/team`, `PUT|DELETE /v1/settings/slack/users/{slack_user}` (admin).
+- Voice is ordered for safety (`interviews.rs::voice`): who (the interviewee, else 404), status
+  (open, else 409), audio type (415), declared size (413), quota (429), speech configured (501),
+  and only then is the body read (still bounded) and sent to the provider. A test with a
+  counting fake provider asserts a refused request sends nothing.
+- Audit (`audit.rs`): erasure, role changes and replies are their own commits; actions that
+  write nothing else (reindex, each export page, Slack mapping, an erase that found the source
+  already erased) write an `AuditEntry` node labelled `internal` via `audit::record`. Entries
+  hold ids and counts, never content. Writes use `tx_on_behalf` with the caller as actor and
+  retry on `HeadMoved`.
+- Quotas (`quota.rs`): per tenant and UTC day from the meter, checked before the work; the call
+  that crosses the limit completes, the next one is a 429 `quota_exceeded`. Questions count
+  against both limits, every other model call against tokens only.
+- Slack (`slack.rs`): the team-to-tenant and user-to-person mapping lives in the tenant's vault
+  as secrets (`slack_team`, `slack_user:<ID>`), set by admins; an unmapped team or user reads
+  nothing. `ApiSlackDirectory` scans the registry for the team.
+- Search (`views.rs::search`) does not offer retracted claims. A retracted claim still holds its
+  own statement text in the graph (graph crate design), so erasure is not text-free there.
+- `ko-server-scripted` has an in-memory vault so the browser tests can erase a source, and a
+  statement (`ERASABLE`) that exists to be erased.
