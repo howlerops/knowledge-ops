@@ -10,6 +10,7 @@
 mod action;
 mod api;
 mod config;
+mod public;
 mod render;
 mod surface;
 mod verify;

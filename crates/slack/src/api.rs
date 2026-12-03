@@ -44,7 +44,11 @@ fn safe_code(code: &str) -> String {
         && code
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if ok { code.to_owned() } else { "error".to_owned() }
+    if ok {
+        code.to_owned()
+    } else {
+        "error".to_owned()
+    }
 }
 
 impl SlackApi {

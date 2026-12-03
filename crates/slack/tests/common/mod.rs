@@ -71,13 +71,13 @@ async fn slack_method(
         body: body.clone(),
     });
     if let Some(code) = *s.status.lock().unwrap() {
-        return (
-            StatusCode::from_u16(code).unwrap(),
-            axum::Json(Value::Null),
-        );
+        return (StatusCode::from_u16(code).unwrap(), axum::Json(Value::Null));
     }
     if let Some(err) = s.fail.lock().unwrap().clone() {
-        return (StatusCode::OK, axum::Json(json!({ "ok": false, "error": err })));
+        return (
+            StatusCode::OK,
+            axum::Json(json!({ "ok": false, "error": err })),
+        );
     }
     let n = s.counter.fetch_add(1, Ordering::SeqCst);
     let reply = match method.as_str() {
@@ -216,10 +216,21 @@ fn handler(script: &Script, req: &ChatRequest) -> Result<ChatResponse, ModelErro
                 .find_map(|l| l.strip_prefix("Question: "))
                 .unwrap_or_default()
                 .to_owned();
+            // Like a real router: a follow-up is rewritten with the question before it.
+            let previous = req.messages[0]
+                .content
+                .lines()
+                .rev()
+                .find_map(|l| l.strip_prefix("User: "))
+                .map(str::to_owned);
+            let standalone = match &previous {
+                Some(p) => format!("{message} ({p})"),
+                None => message.clone(),
+            };
             reply(json!({
                 "ack": "Looking into it.", "plan": "answer", "clarifying_question": null,
-                "search_terms": words(&message), "types": [],
-                "standalone_question": message, "intent": "question", "noted": null
+                "search_terms": words(&standalone), "types": [],
+                "standalone_question": standalone, "intent": "question", "noted": null
             }))
         }
         Purpose::Answer => {
@@ -279,7 +290,8 @@ impl World {
             skill: json!({ "output": "ok", "actions": [] }),
         }));
         let s = script.clone();
-        let chat = Arc::new(MockChat::new().with_handler(move |req| handler(&s.lock().unwrap(), req)));
+        let chat =
+            Arc::new(MockChat::new().with_handler(move |req| handler(&s.lock().unwrap(), req)));
         let rt = Runtime::in_memory(ModelSet::offline(chat.clone()));
         let slack = FakeSlack::start().await;
         let clock = ManualClock::new(ts());
@@ -350,8 +362,7 @@ impl World {
             locale: None,
         };
         let id = person.id;
-        t.rt
-            .graph
+        t.rt.graph
             .add_person(&t.ctx(Actor::Person(t.admin)), person, &["member"], &[])
             .await
             .unwrap();
@@ -395,7 +406,12 @@ impl World {
     }
 
     /// A correctly signed request at the clock's time.
-    pub async fn signed(&self, path: &str, body: &[u8], content_type: &str) -> (StatusCode, Vec<u8>) {
+    pub async fn signed(
+        &self,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> (StatusCode, Vec<u8>) {
         let t = self.clock.now_ts();
         self.raw(
             path,
@@ -412,7 +428,11 @@ impl World {
     /// Posts an event, then waits for its handler.
     pub async fn event(&self, body: Value) -> StatusCode {
         let (status, _) = self
-            .signed("/slack/events", body.to_string().as_bytes(), "application/json")
+            .signed(
+                "/slack/events",
+                body.to_string().as_bytes(),
+                "application/json",
+            )
             .await;
         self.surface.drain().await;
         status
@@ -430,7 +450,10 @@ impl World {
             )
             .await;
         self.surface.drain().await;
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     pub fn model_requests(&self) -> Vec<ChatRequest> {
@@ -466,6 +489,7 @@ pub fn sign_with(secret: &str, timestamp: i64, body: &[u8]) -> String {
 }
 
 /// An `app_mention` or direct-message event payload.
+#[allow(clippy::too_many_arguments)]
 pub fn event(
     id: &str,
     team: &str,
@@ -507,7 +531,12 @@ impl T {
             scopes: Default::default(),
         };
         let id = node.id;
-        let mut tx = self.rt.graph.tx(&self.sys(), &BranchName::main()).await.unwrap();
+        let mut tx = self
+            .rt
+            .graph
+            .tx(&self.sys(), &BranchName::main())
+            .await
+            .unwrap();
         tx.put_node(node).unwrap();
         tx.commit_at(Cause::Human, "node", Vec::new(), ts())
             .await
@@ -523,7 +552,12 @@ impl T {
         statement: &str,
         scopes: &[ScopeId],
     ) -> ClaimId {
-        let mut tx = self.rt.graph.tx(&self.sys(), &BranchName::main()).await.unwrap();
+        let mut tx = self
+            .rt
+            .graph
+            .tx(&self.sys(), &BranchName::main())
+            .await
+            .unwrap();
         let src = Source {
             id: SourceId::new(),
             kind: SourceKind::Other("test".into()),
@@ -567,7 +601,12 @@ impl T {
     }
 
     pub async fn open_conflict(&self, claims: Vec<ClaimId>, owner: Option<PersonId>) {
-        let mut tx = self.rt.graph.tx(&self.sys(), &BranchName::main()).await.unwrap();
+        let mut tx = self
+            .rt
+            .graph
+            .tx(&self.sys(), &BranchName::main())
+            .await
+            .unwrap();
         tx.put(Record::new(Conflict {
             id: ConflictId::new(),
             claims,
@@ -584,9 +623,13 @@ impl T {
     }
 
     pub async fn all<K: KernelType>(&self) -> Vec<Record<K>> {
-        ko_store::records_of::<K>(&*self.rt.graph.system_store(&self.sys()).unwrap(), &self.sys(), &Ref::main())
-            .await
-            .unwrap()
+        ko_store::records_of::<K>(
+            &*self.rt.graph.system_store(&self.sys()).unwrap(),
+            &self.sys(),
+            &Ref::main(),
+        )
+        .await
+        .unwrap()
     }
 
     pub async fn head(&self) -> CommitId {

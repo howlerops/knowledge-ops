@@ -86,3 +86,28 @@ implements it.
 - `test_connection` makes one structured call with an unsaved candidate, stores nothing, and is
   limited to one call per `TEST_INTERVAL` (5 s) per tenant (`with_clock` for tests; a refused
   configuration does not use the slot). Provider failures become `ProviderErrorKind`, never a body.
+
+## Runtime wiring (spec 0041)
+
+- `RuntimeParts.vault`: every graph the runtime builds is `with_vault` (sealed sources, working
+  erasure); `Runtime::in_memory*` use `Vault::in_memory()`. `VaultSecrets` is a `SecretStore` over
+  `Vault::{put,get,delete,has}_secret`; errors carry the vault's fixed messages only.
+- `RuntimeParts.index = Some((index, embedder))`: `TenantRuntime::build` wraps the embedder in a
+  metering wrapper (estimated input tokens, 4 chars per token) and uses it for the `Indexer`,
+  `ConflictEngine::with_index`, and `models.embedder` (so questions and claims share one vector
+  space; it falls back to the tenant's own embedder if the index embedder fails). Every
+  `AnswerEngine` gets `with_index`. `index_since(before)` applies the commits of `main` after
+  `before`; it logs and swallows failures. Called after Ingest (even a failed one), Settle, Detect,
+  `resolve_conflict`, `correct` and erasure. `Job::Reindex` is the only index failure that fails a job.
+  `Pipeline` (ko-interview) builds its own `ConflictEngine` without the index, so conflicts found
+  inside an ingest do not use it; `Detect` jobs and `rt.conflicts` do.
+- `JobQueue::enqueue` is fallible (`QueueError`, `RuntimeError::Queue`); the API maps it to 503.
+  `JobQueue::unfinished()` (default: none) lists queued and leased jobs for repair.
+- Erasure: `TenantRuntime::erase_source/erase_person` call the graph, index the retraction, then
+  queue `Settle` per erasure commit. The erasure commit on `main` is the ledger entry (actor and
+  source id in the message, never text).
+- Crash repair: a successful Ingest writes an `IngestMarker` node per source (internal label, no
+  string props so it is never indexed). `TenantRuntime::repair` queues `Ingest` (cause
+  `System { job: "repair" }`) for sources that are not shredded, have no claim, no marker and no
+  unfinished ingest job. It runs on a tenant's first `Runtime::tenant` after start and as
+  `Job::Repair`; a source it queued is not queued again by the same process.

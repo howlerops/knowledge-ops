@@ -2,4 +2,46 @@
 
 Slack as a surface: interviews by direct message and questions in channels. CLOSED.
 
-Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
+Read the root `AGENTS.md` first. Spec: `docs/specs/0049-slack-surface.md`. Spec 0048 (`ko-api`)
+mounts `router(surface)`.
+
+## Commands
+
+    cargo test -p ko-slack
+    cargo clippy -p ko-slack --all-targets -- -D warnings
+
+## Invariants
+
+- Signature first (`verify.rs`): HMAC-SHA256 over `v0:{ts}:{body}`, constant-time compare, and
+  a timestamp within 300 s of the surface's `Clock`. Nothing is read from the body before that;
+  failures are an empty 401. `with_clock` takes a `ko_auth::Clock` (tests use `ManualClock`).
+- Events are acknowledged in the request and handled on a spawned task; `drain()` awaits them
+  (shutdown, tests). `event_id` is de-duplicated in memory (last 10 000).
+- Identity: `SlackDirectory` maps team -> tenant and (tenant, user) -> person. Unmapped means
+  one short reply and no read of any kind (no `Runtime::tenant`, no model call).
+- Channels (mentions, `/ask` outside a DM) are answered as the **public profile**
+  (`public.rs`): a hidden per-tenant person with role `member`, no team, no clearance and no
+  personal scope, labelled `internal` so no human can read or list it. Id = UUIDv5 of the
+  tenant id; created on first use as the system. Channel answers never queue a question
+  (`queue_unanswered: false`) and never use chat threads, memories or captures.
+- Channel thread context is the caller's `AskContext.history`, kept in memory per
+  (tenant, channel, thread_ts) (last 6 exchanges, 1 000 threads). Only public answers go in.
+- If the public answer is `Unanswered` but the asker's own read-only answer is `Answered`, the
+  channel only gets "I can answer that in a direct message." Only that boolean leaves the probe.
+- DMs: the asker's own ctx. One `ko-chat` thread per Slack thread, found by title
+  `slack:{channel}:{thread_ts}` (no state kept here). A slash command's thread is renamed to its
+  acknowledgement's ts once known.
+- Interviews: a top-level DM while the person has an `Active` text interview and has not paused
+  is one `Sessions::reply`. "stop"/"later" (exact word) pauses (in memory only, cleared by
+  `/interview`). `/interview [topic]` and `start_scheduled_interview` start the `Scheduled`
+  one, resume the `Active` one, or `self_start` a new one. `done` completes through
+  `TenantRuntime::complete_interview` (queues ingest, meters).
+- Answers carry numbered sources (context block) and, per open conflict they touch, a note
+  naming the conflict's owner, read through the view of the ctx the answer was made for.
+- `SlackPost` (`slack.post`, args `channel`, `text`, optional `thread_ts`) is a `ko_skills::Action`.
+  Who may use it is the tenant's allowed-actions list, enforced by `ko-skills`.
+- Secrets: `bot_token` and `signing_secret` are `Secret`; `SlackError` messages never carry a
+  token, URL, Slack message text or response body (Slack's own error code only if it is
+  snake_case). No message text is logged; logs say what failed, never what was said.
+- Tests are offline: a fake Slack Web API on 127.0.0.1:0, a scripted `MockChat`, a manual
+  clock, the router driven in-process with `tower::oneshot`.

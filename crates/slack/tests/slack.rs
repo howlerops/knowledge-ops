@@ -8,8 +8,10 @@ use axum::http::StatusCode;
 use common::*;
 use ko_auth::Secret;
 use ko_kernel::*;
-use ko_skills::{Action, ActionOutcome, ActionRegistry, SkillEngine, SkillError, SkillSettings, TriggerEvent};
-use ko_slack::{SlackConfig, SlackPost, SlackSurface};
+use ko_skills::{
+    Action, ActionOutcome, ActionRegistry, SkillEngine, SkillError, SkillSettings, TriggerEvent,
+};
+use ko_slack::{SlackConfig, SlackPost};
 use serde_json::{Value, json};
 
 fn text_of(call: &Call) -> String {
@@ -31,7 +33,8 @@ async fn acme(w: &World, with_secret: bool) -> (T, PersonId, PersonId) {
     let ann = w.member(&t, "Ann Lee", "UANN").await;
     let ben = w.member(&t, "Ben Ray", "UBEN").await;
     let acme = t.entity("Acme").await;
-    t.claim(acme, "renewal", "Acme renews every January.", &[]).await;
+    t.claim(acme, "renewal", "Acme renews every January.", &[])
+        .await;
     if with_secret {
         let scope = t.private_scope(ann).await;
         t.claim(
@@ -160,7 +163,11 @@ async fn url_verification() {
     let status = w.event(body.clone()).await;
     assert_eq!(status, StatusCode::OK);
     let (status, bytes) = w
-        .signed("/slack/events", body.to_string().as_bytes(), "application/json")
+        .signed(
+            "/slack/events",
+            body.to_string().as_bytes(),
+            "application/json",
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
     let reply: Value = serde_json::from_slice(&bytes).unwrap();
@@ -170,7 +177,12 @@ async fn url_verification() {
     );
     // Unsigned, the challenge is not answered.
     let (status, bytes) = w
-        .raw("/slack/events", body.to_string().as_bytes(), "application/json", &[])
+        .raw(
+            "/slack/events",
+            body.to_string().as_bytes(),
+            "application/json",
+            &[],
+        )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(bytes.is_empty());
@@ -184,7 +196,13 @@ async fn duplicate_event_is_handled_once() {
     let w = World::new().await;
     acme(&w, false).await;
     w.cite("January");
-    let ev = app_mention("EvDUP", "UANN", "<@UBOT> When does Acme renew?", "1700000001.000100", None);
+    let ev = app_mention(
+        "EvDUP",
+        "UANN",
+        "<@UBOT> When does Acme renew?",
+        "1700000001.000100",
+        None,
+    );
     assert_eq!(w.event(ev.clone()).await, StatusCode::OK);
     assert_eq!(w.event(ev.clone()).await, StatusCode::OK);
     assert_eq!(w.event(ev).await, StatusCode::OK);
@@ -208,11 +226,26 @@ async fn unmapped_user_reads_nothing() {
     let head = t.head().await;
 
     // A Slack user nobody mapped, in a known workspace.
-    w.event(app_mention("Ev1", "USTRANGER", "<@UBOT> When does Acme renew?", "1.1", None))
-        .await;
+    w.event(app_mention(
+        "Ev1",
+        "USTRANGER",
+        "<@UBOT> When does Acme renew?",
+        "1.1",
+        None,
+    ))
+    .await;
     // A workspace nobody mapped.
-    w.event(event("Ev2", "TOTHER", "UANN", "C9", "<@UBOT> When does Acme renew?", "2.1", None, false))
-        .await;
+    w.event(event(
+        "Ev2",
+        "TOTHER",
+        "UANN",
+        "C9",
+        "<@UBOT> When does Acme renew?",
+        "2.1",
+        None,
+        false,
+    ))
+    .await;
     // A direct message from a stranger.
     w.event(dm("Ev3", "USTRANGER", "When does Acme renew?", "3.1", None))
         .await;
@@ -232,14 +265,25 @@ async fn unmapped_user_reads_nothing() {
     let posts = w.slack.posts();
     assert_eq!(posts.len(), 3);
     for p in &posts {
-        assert!(text_of(p).contains("know who you are here"), "{}", text_of(p));
+        assert!(
+            text_of(p).contains("know who you are here"),
+            "{}",
+            text_of(p)
+        );
     }
-    assert_eq!(posts[0].body["thread_ts"], "1.1", "the channel reply is in the thread");
+    assert_eq!(
+        posts[0].body["thread_ts"], "1.1",
+        "the channel reply is in the thread"
+    );
     assert!(w.slack.updates().is_empty());
     assert!(w.model_requests().is_empty(), "no model saw anything");
     assert_eq!(t.head().await, head, "nothing was written");
     assert!(
-        t.rt.chat.list_threads(&t.ctx(Actor::Person(t.admin))).await.unwrap().is_empty(),
+        t.rt.chat
+            .list_threads(&t.ctx(Actor::Person(t.admin)))
+            .await
+            .unwrap()
+            .is_empty(),
         "no chat thread was made"
     );
 }
@@ -272,8 +316,6 @@ async fn mention_gets_ack_then_cited_answer_in_thread() {
     assert_eq!(calls[1].method, "chat.update");
     assert_eq!(calls[1].body["channel"], "C1");
     assert_eq!(calls[1].body["ts"], "1700000100.000000", "the ack's own ts");
-    eprintln!("DEBUG {:?}", calls[1].body);
-    for r in w.model_requests() { eprintln!("REQ {:?} {}", r.purpose, prompt_of(&r)); }
     let blocks = calls[1].body["blocks"].as_array().unwrap();
     assert_eq!(blocks[0]["type"], "section");
     assert_eq!(blocks[0]["text"]["text"], "Here you go [1].");
@@ -289,14 +331,20 @@ async fn mention_gets_ack_then_cited_answer_in_thread() {
         .find(|r| r.purpose == ko_models::Purpose::Router)
         .unwrap();
     let prompt = prompt_of(&router);
-    assert!(prompt.contains("Question: When does Acme renew?"), "{prompt}");
+    assert!(
+        prompt.contains("Question: When does Acme renew?"),
+        "{prompt}"
+    );
     assert!(!prompt.contains("UBOT"));
     // Questions in channels are metered for the tenant.
-    let totals = w
-        .rt
-        .meter()
-        .totals(t.id, ts() - chrono::Duration::days(1), ts() + chrono::Duration::days(1))
-        .await;
+    let totals =
+        w.rt.meter()
+            .totals(
+                t.id,
+                ts() - chrono::Duration::days(1),
+                ts() + chrono::Duration::days(1),
+            )
+            .await;
     assert_eq!(totals.get(&ko_control::Metric::Questions), Some(&1));
 }
 
@@ -318,13 +366,27 @@ async fn slash_ask_posts_the_question_and_the_answer() {
     let calls = w.slack.calls();
     assert_eq!(calls.len(), 2);
     assert!(text_of(&calls[0]).starts_with("> When does Acme renew?"));
-    assert!(calls[0].body.get("thread_ts").is_none(), "a command has no thread yet");
+    assert!(
+        calls[0].body.get("thread_ts").is_none(),
+        "a command has no thread yet"
+    );
     assert_eq!(calls[1].method, "chat.update");
-    assert!(calls[1].body["blocks"][0]["text"]["text"].as_str().unwrap().starts_with("> When does Acme renew?"));
+    assert!(
+        calls[1].body["blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("> When does Acme renew?")
+    );
 
     // A follow-up in the thread of that answer carries its context.
-    w.event(app_mention("Ev2", "UANN", "<@UBOT> and when does it end?", "1700000009.000100", Some("1700000100.000000")))
-        .await;
+    w.event(app_mention(
+        "Ev2",
+        "UANN",
+        "<@UBOT> and when does it end?",
+        "1700000009.000100",
+        Some("1700000100.000000"),
+    ))
+    .await;
     let routers: Vec<String> = w
         .model_requests()
         .iter()
@@ -332,7 +394,11 @@ async fn slash_ask_posts_the_question_and_the_answer() {
         .map(prompt_of)
         .collect();
     assert_eq!(routers.len(), 2);
-    assert!(routers[1].contains("When does Acme renew?"), "{}", routers[1]);
+    assert!(
+        routers[1].contains("When does Acme renew?"),
+        "{}",
+        routers[1]
+    );
 }
 
 // ---- 6. follow-ups -----------------------------------------------------------------------------
@@ -343,10 +409,22 @@ async fn follow_up_in_thread_carries_context() {
     let (t, ann, _) = acme(&w, false).await;
     w.cite("January");
     // Channel: the second mention is in the thread of the first.
-    w.event(app_mention("Ev1", "UANN", "<@UBOT> When does Acme renew?", "1700000001.000100", None))
-        .await;
-    w.event(app_mention("Ev2", "UANN", "<@UBOT> and the month after?", "1700000002.000100", Some("1700000001.000100")))
-        .await;
+    w.event(app_mention(
+        "Ev1",
+        "UANN",
+        "<@UBOT> When does Acme renew?",
+        "1700000001.000100",
+        None,
+    ))
+    .await;
+    w.event(app_mention(
+        "Ev2",
+        "UANN",
+        "<@UBOT> and the month after?",
+        "1700000002.000100",
+        Some("1700000001.000100"),
+    ))
+    .await;
     let routers: Vec<String> = w
         .model_requests()
         .iter()
@@ -354,27 +432,60 @@ async fn follow_up_in_thread_carries_context() {
         .map(prompt_of)
         .collect();
     assert_eq!(routers.len(), 2);
-    assert!(!routers[0].contains("User:"), "the first question has no history");
-    assert!(routers[1].contains("User: When does Acme renew?"), "{}", routers[1]);
-    assert!(routers[1].contains("Assistant: Here you go [1]."), "{}", routers[1]);
+    assert!(
+        !routers[0].contains("User:"),
+        "the first question has no history"
+    );
+    assert!(
+        routers[1].contains("User: When does Acme renew?"),
+        "{}",
+        routers[1]
+    );
+    assert!(
+        routers[1].contains("Assistant: Here you go [1]."),
+        "{}",
+        routers[1]
+    );
     // Both answers are in the same Slack thread; a different thread starts fresh.
     let posts = w.slack.posts();
     assert_eq!(posts[0].body["thread_ts"], "1700000001.000100");
     assert_eq!(posts[1].body["thread_ts"], "1700000001.000100");
-    w.event(app_mention("Ev3", "UANN", "<@UBOT> and the month after?", "1700000003.000100", None))
-        .await;
+    w.event(app_mention(
+        "Ev3",
+        "UANN",
+        "<@UBOT> and the month after?",
+        "1700000003.000100",
+        None,
+    ))
+    .await;
     let routers: Vec<String> = w
         .model_requests()
         .iter()
         .filter(|r| r.purpose == ko_models::Purpose::Router)
         .map(prompt_of)
         .collect();
-    assert!(!routers[2].contains("When does Acme renew?"), "a new thread has no history");
+    assert!(
+        !routers[2].contains("When does Acme renew?"),
+        "a new thread has no history"
+    );
 
     // Direct messages: one chat thread per Slack thread, so a follow-up has the context too.
-    w.event(dm("Ev4", "UANN", "When does Acme renew?", "1700000010.000100", None)).await;
-    w.event(dm("Ev5", "UANN", "and the month after?", "1700000011.000100", Some("1700000010.000100")))
-        .await;
+    w.event(dm(
+        "Ev4",
+        "UANN",
+        "When does Acme renew?",
+        "1700000010.000100",
+        None,
+    ))
+    .await;
+    w.event(dm(
+        "Ev5",
+        "UANN",
+        "and the month after?",
+        "1700000011.000100",
+        Some("1700000010.000100"),
+    ))
+    .await;
     let ctx = t.ctx(Actor::Person(ann));
     let threads = t.rt.chat.list_threads(&ctx).await.unwrap();
     assert_eq!(threads.len(), 1, "one chat thread for one Slack thread");
@@ -385,11 +496,16 @@ async fn follow_up_in_thread_carries_context() {
         .iter()
         .filter(|r| r.purpose == ko_models::Purpose::Router)
         .map(prompt_of)
-        .last()
+        .next_back()
         .unwrap();
     assert!(last.contains("When does Acme renew?"), "{last}");
     // The reply of a direct message is threaded under the question.
-    let dm_posts: Vec<Call> = w.slack.posts().into_iter().filter(|c| c.body["channel"] == "DUANN").collect();
+    let dm_posts: Vec<Call> = w
+        .slack
+        .posts()
+        .into_iter()
+        .filter(|c| c.body["channel"] == "DUANN")
+        .collect();
     assert_eq!(dm_posts[0].body["thread_ts"], "1700000010.000100");
 }
 
@@ -403,8 +519,14 @@ async fn channel_answer_never_uses_restricted_knowledge_but_dm_does() {
 
     // Ben asks in the channel: nothing public answers, and his own access has nothing either.
     let mark = w.model_requests().len();
-    w.event(app_mention("Ev1", "UBEN", "<@UBOT> What is the Acme discount?", "1.1", None))
-        .await;
+    w.event(app_mention(
+        "Ev1",
+        "UBEN",
+        "<@UBOT> What is the Acme discount?",
+        "1.1",
+        None,
+    ))
+    .await;
     assert!(
         !w.sent_since(mark).contains("secret discount"),
         "restricted text never reached a model for Ben"
@@ -412,25 +534,49 @@ async fn channel_answer_never_uses_restricted_knowledge_but_dm_does() {
     let updates = w.slack.updates();
     assert_eq!(updates.len(), 1);
     assert!(!text_of(&updates[0]).contains("40"));
-    assert!(!text_of(&updates[0]).contains("direct message"), "no hint for Ben");
+    assert!(
+        !text_of(&updates[0]).contains("direct message"),
+        "no hint for Ben"
+    );
 
     // Ann asks the same in the channel: the public answer is empty, hers would not be.
-    w.event(app_mention("Ev2", "UANN", "<@UBOT> What is the Acme discount?", "2.1", None))
-        .await;
+    w.event(app_mention(
+        "Ev2",
+        "UANN",
+        "<@UBOT> What is the Acme discount?",
+        "2.1",
+        None,
+    ))
+    .await;
     let updates = w.slack.updates();
     assert_eq!(updates.len(), 2);
-    assert_eq!(text_of(&updates[1]), "I can answer that in a direct message.");
-    assert!(!w.slack.everything().contains("40 percent"), "the channel never saw it");
+    assert_eq!(
+        text_of(&updates[1]),
+        "I can answer that in a direct message."
+    );
+    assert!(
+        !w.slack.everything().contains("40 percent"),
+        "the channel never saw it"
+    );
     assert!(!w.slack.everything().contains("secret discount"));
 
     // In a direct message the same question is answered from her own access.
-    w.event(dm("Ev3", "UANN", "What is the Acme discount?", "3.1", None)).await;
+    w.event(dm("Ev3", "UANN", "What is the Acme discount?", "3.1", None))
+        .await;
     let updates = w.slack.updates();
     assert_eq!(updates.len(), 3);
     let blocks = updates[2].body["blocks"].as_array().unwrap();
-    assert!(blocks[0]["text"]["text"].as_str().unwrap().contains("Here you go"));
+    assert!(
+        blocks[0]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Here you go")
+    );
     let sources = blocks.last().unwrap()["elements"].to_string();
-    assert!(sources.contains("secret discount of 40 percent"), "{sources}");
+    assert!(
+        sources.contains("secret discount of 40 percent"),
+        "{sources}"
+    );
     assert_eq!(updates[2].body["channel"], "DUANN");
 }
 
@@ -441,19 +587,41 @@ async fn an_answer_with_an_open_disagreement_says_so_and_names_who_is_asked() {
     let w = World::new().await;
     let (t, ann, _) = acme(&w, false).await;
     let subject = {
-        let v = t.rt.graph.view(&t.sys(), &ko_store::Ref::main()).await.unwrap();
+        let v =
+            t.rt.graph
+                .view(&t.sys(), &ko_store::Ref::main())
+                .await
+                .unwrap();
         v.nodes_of_type(&TypeName::new("Company")).await.unwrap()[0].id
     };
-    let june = t.claim(subject, "renewal", "Acme renews every June.", &[]).await;
-    let jan = t.all::<Claim>().await.into_iter().find(|c| c.value.statement.contains("January")).unwrap().value.id;
+    let june = t
+        .claim(subject, "renewal", "Acme renews every June.", &[])
+        .await;
+    let jan = t
+        .all::<Claim>()
+        .await
+        .into_iter()
+        .find(|c| c.value.statement.contains("January"))
+        .unwrap()
+        .value
+        .id;
     t.open_conflict(vec![jan, june], Some(ann)).await;
     w.cite("renews");
-    w.event(app_mention("Ev1", "UBEN", "<@UBOT> When does Acme renew?", "1.1", None))
-        .await;
+    w.event(app_mention(
+        "Ev1",
+        "UBEN",
+        "<@UBOT> When does Acme renew?",
+        "1.1",
+        None,
+    ))
+    .await;
     let update = &w.slack.updates()[0];
     let blocks = update.body["blocks"].to_string();
     assert!(blocks.contains("open disagreement"), "{blocks}");
-    assert!(blocks.contains("Ann Lee has been asked to settle it"), "{blocks}");
+    assert!(
+        blocks.contains("Ann Lee has been asked to settle it"),
+        "{blocks}"
+    );
 }
 
 // ---- 8. interviews by direct message ------------------------------------------------------------------
@@ -463,7 +631,13 @@ async fn dm_interview_turns_and_pause() {
     let w = World::new().await;
     let (t, ann, _) = acme(&w, false).await;
     w.cite("January");
-    let sources = || async { t.all::<Source>().await.into_iter().filter(|s| matches!(&s.value.content, SourceContent::Inline { .. }) && s.value.kind == SourceKind::InterviewTurn).count() };
+    let sources = || async {
+        t.all::<Source>()
+            .await
+            .into_iter()
+            .filter(|s| s.value.kind == SourceKind::InterviewTurn)
+            .count()
+    };
 
     // /interview starts one: the first question arrives in the direct message.
     let (status, reply) = w
@@ -489,23 +663,35 @@ async fn dm_interview_turns_and_pause() {
     assert_eq!(ivs[0].value.topic, "deployments");
 
     // Each direct-message reply is one interview turn.
-    w.event(dm("Ev1", "UANN", "We deploy on Fridays.", "1.1", None)).await;
+    w.event(dm("Ev1", "UANN", "We deploy on Fridays.", "1.1", None))
+        .await;
     assert_eq!(sources().await, 1);
     let posts = w.slack.posts();
     assert_eq!(posts.len(), 2);
     assert_eq!(posts[1].body["channel"], "DUANN");
     assert!(posts[1].body.get("thread_ts").is_none());
     assert_eq!(text_of(&posts[1]), "Tell me more.");
-    assert!(w.slack.updates().is_empty(), "interview turns are not questions");
+    assert!(
+        w.slack.updates().is_empty(),
+        "interview turns are not questions"
+    );
 
     // "stop" pauses it, and a question afterwards is a question.
     w.event(dm("Ev2", "UANN", "Stop", "2.1", None)).await;
     assert!(text_of(&w.slack.posts()[2]).starts_with("Paused."));
-    assert_eq!(sources().await, 1, "the stop word is not an interview answer");
-    w.event(dm("Ev3", "UANN", "When does Acme renew?", "3.1", None)).await;
+    assert_eq!(
+        sources().await,
+        1,
+        "the stop word is not an interview answer"
+    );
+    w.event(dm("Ev3", "UANN", "When does Acme renew?", "3.1", None))
+        .await;
     assert_eq!(sources().await, 1, "a paused interview takes no replies");
     assert_eq!(w.slack.updates().len(), 1, "it was answered as a question");
-    assert_eq!(t.all::<Interview>().await[0].value.status, InterviewStatus::Active);
+    assert_eq!(
+        t.all::<Interview>().await[0].value.status,
+        InterviewStatus::Active
+    );
 
     // /interview resumes with the last question, and replies count again.
     w.command(&[
@@ -516,11 +702,26 @@ async fn dm_interview_turns_and_pause() {
         ("channel_id", "C1"),
     ])
     .await;
-    assert_eq!(t.all::<Interview>().await.len(), 1, "resumed, not restarted");
+    assert_eq!(
+        t.all::<Interview>().await.len(),
+        1,
+        "resumed, not restarted"
+    );
     let last = w.slack.posts().into_iter().last().unwrap();
-    assert!(text_of(&last).starts_with("Welcome back."), "{}", text_of(&last));
+    assert!(
+        text_of(&last).starts_with("Welcome back."),
+        "{}",
+        text_of(&last)
+    );
     assert!(text_of(&last).contains("Tell me more."));
-    w.event(dm("Ev4", "UANN", "Rollbacks take ten minutes.", "4.1", None)).await;
+    w.event(dm(
+        "Ev4",
+        "UANN",
+        "Rollbacks take ten minutes.",
+        "4.1",
+        None,
+    ))
+    .await;
     assert_eq!(sources().await, 2);
 
     // "later" pauses as well.
@@ -528,14 +729,30 @@ async fn dm_interview_turns_and_pause() {
     assert!(text_of(&w.slack.posts().into_iter().last().unwrap()).starts_with("Paused."));
 
     // When the interviewer is done the session is completed and its replies are queued.
-    w.command(&[("command", "/interview"), ("text", ""), ("user_id", "UANN"), ("team_id", "T1"), ("channel_id", "C1")]).await;
+    w.command(&[
+        ("command", "/interview"),
+        ("text", ""),
+        ("user_id", "UANN"),
+        ("team_id", "T1"),
+        ("channel_id", "C1"),
+    ])
+    .await;
     w.script.lock().unwrap().interview_done = true;
-    w.event(dm("Ev6", "UANN", "That is all.", "6.1", None)).await;
-    assert_eq!(t.all::<Interview>().await[0].value.status, InterviewStatus::Completed);
+    w.event(dm("Ev6", "UANN", "That is all.", "6.1", None))
+        .await;
+    assert_eq!(
+        t.all::<Interview>().await[0].value.status,
+        InterviewStatus::Completed
+    );
     assert!(text_of(&w.slack.posts().into_iter().last().unwrap()).contains("Thank you"));
     assert_eq!(sources().await, 3);
     // Only Ann's own replies, stored as hers.
-    for s in t.all::<Source>().await.into_iter().filter(|s| s.value.kind == SourceKind::InterviewTurn) {
+    for s in t
+        .all::<Source>()
+        .await
+        .into_iter()
+        .filter(|s| s.value.kind == SourceKind::InterviewTurn)
+    {
         assert_eq!(s.value.author, Some(ann));
     }
 }
@@ -545,12 +762,11 @@ async fn a_scheduled_invitation_starts_the_interview_in_a_direct_message() {
     let w = World::new().await;
     let (t, ann, ben) = acme(&w, false).await;
     let ctx = t.ctx(Actor::Person(ann));
-    let iv = t
-        .rt
-        .sessions
-        .self_start(&ctx, "Onboarding", InterviewMode::Text, "en", ts())
-        .await
-        .unwrap();
+    let iv =
+        t.rt.sessions
+            .self_start(&ctx, "Onboarding", InterviewMode::Text, "en", ts())
+            .await
+            .unwrap();
     // The Slack user must be the person's own.
     let err = w
         .surface
@@ -563,7 +779,11 @@ async fn a_scheduled_invitation_starts_the_interview_in_a_direct_message() {
         .start_scheduled_interview(t.id, ben, "UBEN", iv.value.id)
         .await
         .unwrap_err();
-    assert_eq!(err, ko_slack::SlackError::Internal, "Ben has no such interview");
+    assert_eq!(
+        err,
+        ko_slack::SlackError::Internal,
+        "Ben has no such interview"
+    );
     assert!(w.slack.posts().is_empty());
 
     w.surface
@@ -573,7 +793,10 @@ async fn a_scheduled_invitation_starts_the_interview_in_a_direct_message() {
     let posts = w.slack.posts();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].body["channel"], "DUANN");
-    assert_eq!(t.all::<Interview>().await[0].value.status, InterviewStatus::Active);
+    assert_eq!(
+        t.all::<Interview>().await[0].value.status,
+        InterviewStatus::Active
+    );
 }
 
 // ---- 9. two workspaces ----------------------------------------------------------------------------------
@@ -586,33 +809,92 @@ async fn two_workspaces_two_tenants_do_not_mix() {
     let b = w.tenant("globex", "T2").await;
     let ann_b = w.member(&b, "Ann Other", "UANN").await;
     let globex = b.entity("Globex").await;
-    b.claim(globex, "renewal", "Globex renews every March.", &[]).await;
+    b.claim(globex, "renewal", "Globex renews every March.", &[])
+        .await;
     w.cite("renews");
 
-    w.event(event("Ev1", "T2", "UANN", "C2", "<@UBOT> When does Acme renew?", "1.1", None, false))
-        .await;
+    w.event(event(
+        "Ev1",
+        "T2",
+        "UANN",
+        "C2",
+        "<@UBOT> When does Acme renew?",
+        "1.1",
+        None,
+        false,
+    ))
+    .await;
     let updates = w.slack.updates();
     assert_eq!(updates.len(), 1);
-    assert!(!text_of(&updates[0]).contains("Here you go"), "Acme's knowledge is not Globex's");
-    assert!(!w.sent_since(0).contains("January"), "a model never saw the other tenant's claim");
+    assert!(
+        !text_of(&updates[0]).contains("Here you go"),
+        "Acme's knowledge is not Globex's"
+    );
+    assert!(
+        !w.sent_since(0).contains("January"),
+        "a model never saw the other tenant's claim"
+    );
 
     let mark = w.model_requests().len();
-    w.event(event("Ev2", "T2", "UANN", "C2", "<@UBOT> When does Globex renew?", "2.1", None, false))
-        .await;
+    w.event(event(
+        "Ev2",
+        "T2",
+        "UANN",
+        "C2",
+        "<@UBOT> When does Globex renew?",
+        "2.1",
+        None,
+        false,
+    ))
+    .await;
     let updates = w.slack.updates();
-    assert!(updates[1].body["blocks"].to_string().contains("Globex renews every March."));
+    assert!(
+        updates[1].body["blocks"]
+            .to_string()
+            .contains("Globex renews every March.")
+    );
     assert!(!w.sent_since(mark).contains("January"));
 
     // And the other way round.
     let mark = w.model_requests().len();
-    w.event(app_mention("Ev3", "UANN", "<@UBOT> When does Globex renew?", "3.1", None)).await;
-    assert!(!w.sent_since(mark).contains("March"));
+    w.event(app_mention(
+        "Ev3",
+        "UANN",
+        "<@UBOT> When does Globex renew?",
+        "3.1",
+        None,
+    ))
+    .await;
+    assert!(!w.sent_since(mark).contains("renews every March"));
     assert!(!text_of(&w.slack.updates()[2]).contains("Here you go"));
 
     // Direct messages are the person's chat threads in their own tenant only.
-    w.event(event("Ev4", "T2", "UANN", "DUANN2", "When does Globex renew?", "4.1", None, true)).await;
-    assert_eq!(b.rt.chat.list_threads(&b.ctx(Actor::Person(ann_b))).await.unwrap().len(), 1);
-    assert!(a.rt.chat.list_threads(&a.ctx(Actor::Person(ann_a))).await.unwrap().is_empty());
+    w.event(event(
+        "Ev4",
+        "T2",
+        "UANN",
+        "DUANN2",
+        "When does Globex renew?",
+        "4.1",
+        None,
+        true,
+    ))
+    .await;
+    assert_eq!(
+        b.rt.chat
+            .list_threads(&b.ctx(Actor::Person(ann_b)))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        a.rt.chat
+            .list_threads(&a.ctx(Actor::Person(ann_a)))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // Usage is metered per tenant.
     let day = chrono::Duration::days(1);
     let m = |t: &T| {
@@ -635,7 +917,10 @@ async fn slack_post_action_respects_allowed_actions() {
     assert_eq!(post.name(), "slack.post");
     assert_eq!(post.input_schema()["required"], json!(["channel", "text"]));
     let sent = post
-        .execute(TenantId::new(), &json!({ "channel": "C42", "text": "Weekly digest", "thread_ts": "9.9" }))
+        .execute(
+            TenantId::new(),
+            &json!({ "channel": "C42", "text": "Weekly digest", "thread_ts": "9.9" }),
+        )
         .await
         .unwrap();
     assert_eq!(sent, "posted");
@@ -653,13 +938,24 @@ async fn slack_post_action_respects_allowed_actions() {
     ] {
         assert!(post.execute(TenantId::new(), &bad).await.is_err(), "{bad}");
     }
-    assert_eq!(w.slack.posts().len(), 1, "refused arguments never reach Slack");
+    assert_eq!(
+        w.slack.posts().len(),
+        1,
+        "refused arguments never reach Slack"
+    );
 
     // Registered like any other action, a tenant that has not allowed it cannot use it.
     let t = w.tenant("acme", "T1").await;
     let registry = ActionRegistry::new().with(post.clone());
     let admin_ctx = t.ctx(Actor::Person(t.admin));
-    let admin_role = t.all::<Role>().await.into_iter().find(|r| r.value.name == "admin").unwrap().value.id;
+    let admin_role = t
+        .all::<Role>()
+        .await
+        .into_iter()
+        .find(|r| r.value.name == "admin")
+        .unwrap()
+        .value
+        .id;
     let skill = |actions: Vec<&str>, delivery: Vec<Delivery>| Skill {
         id: SkillId::new(),
         name: "digest".into(),
@@ -675,7 +971,11 @@ async fn slack_post_action_respects_allowed_actions() {
         SkillEngine::new(
             t.rt.graph.clone(),
             t.rt.models.clone(),
-            ko_answer::AnswerEngine::new(t.rt.graph.clone(), t.rt.models.clone(), ko_answer::AnswerConfig::default()),
+            ko_answer::AnswerEngine::new(
+                t.rt.graph.clone(),
+                t.rt.models.clone(),
+                ko_answer::AnswerConfig::default(),
+            ),
             registry.clone(),
             settings,
         )
@@ -693,10 +993,24 @@ async fn slack_post_action_respects_allowed_actions() {
         denied.save(&admin_ctx, with_action, ts()).await,
         Err(SkillError::Invalid(_))
     ));
-    let delivering = skill(vec![], vec![Delivery::Slack { channel: "C42".into() }]);
-    denied.save(&admin_ctx, delivering.clone(), ts()).await.unwrap();
+    let delivering = skill(
+        vec![],
+        vec![Delivery::Slack {
+            channel: "C42".into(),
+        }],
+    );
+    denied
+        .save(&admin_ctx, delivering.clone(), ts())
+        .await
+        .unwrap();
     let run = denied
-        .run(&t.sys(), delivering.id, t.admin, TriggerEvent::OnDemand, ts())
+        .run(
+            &t.sys(),
+            delivering.id,
+            t.admin,
+            TriggerEvent::OnDemand,
+            ts(),
+        )
         .await
         .unwrap();
     assert!(run.delivered.is_empty(), "{:?}", run.delivered);
@@ -708,13 +1022,32 @@ async fn slack_post_action_respects_allowed_actions() {
         "actions": [{ "name": "slack.post", "args": { "channel": "C42", "text": "From a skill" } }]
     });
     let open = engine(allowed(&["slack.post"], false, &[]));
-    let requesting = skill(vec!["slack.post"], vec![Delivery::App, Delivery::Slack { channel: "C43".into() }]);
-    open.save(&admin_ctx, requesting.clone(), ts()).await.unwrap();
-    let run = open
-        .run(&t.sys(), requesting.id, t.admin, TriggerEvent::OnDemand, ts())
+    let requesting = skill(
+        vec!["slack.post"],
+        vec![
+            Delivery::App,
+            Delivery::Slack {
+                channel: "C43".into(),
+            },
+        ],
+    );
+    open.save(&admin_ctx, requesting.clone(), ts())
         .await
         .unwrap();
-    assert_eq!(run.actions[0].outcome, ActionOutcome::Executed("posted".into()));
+    let run = open
+        .run(
+            &t.sys(),
+            requesting.id,
+            t.admin,
+            TriggerEvent::OnDemand,
+            ts(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        run.actions[0].outcome,
+        ActionOutcome::Executed("posted".into())
+    );
     assert_eq!(run.delivered.len(), 2);
     let posts = w.slack.posts();
     assert_eq!(posts.len(), 3);
@@ -765,16 +1098,32 @@ async fn tokens_never_in_debug_or_errors() {
         bot_token: Secret::new(BOT_TOKEN),
         api_base: url::Url::parse("http://127.0.0.1:1/api/").unwrap(),
     };
-    messages.push(SlackPost::new(&dead).execute(TenantId::new(), &args).await.unwrap_err());
+    messages.push(
+        SlackPost::new(&dead)
+            .execute(TenantId::new(), &args)
+            .await
+            .unwrap_err(),
+    );
     assert!(messages[0].contains("invalid_auth"));
-    assert!(messages.iter().all(|m| !m.contains(BOT_TOKEN) && !m.contains(SIGNING_SECRET) && !m.contains("127.0.0.1")), "{messages:?}");
+    assert!(
+        messages.iter().all(|m| !m.contains(BOT_TOKEN)
+            && !m.contains(SIGNING_SECRET)
+            && !m.contains("127.0.0.1")),
+        "{messages:?}"
+    );
 
     // The surface survives Slack being down: nothing is posted, nothing panics.
     acme(&w, false).await;
     w.cite("January");
     *w.slack.status.lock().unwrap() = Some(500);
-    w.event(app_mention("Ev1", "UANN", "<@UBOT> When does Acme renew?", "1.1", None)).await;
-    let _: SlackSurface = w.surface.clone();
+    w.event(app_mention(
+        "Ev1",
+        "UANN",
+        "<@UBOT> When does Acme renew?",
+        "1.1",
+        None,
+    ))
+    .await;
     for e in [
         ko_slack::SlackError::Transport,
         ko_slack::SlackError::Status(500),

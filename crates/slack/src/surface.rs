@@ -17,17 +17,17 @@ use ko_auth::{Clock, SystemClock};
 use ko_control::{Metric, UsageEvent};
 use ko_kernel::{
     Actor, Conflict, ConflictId, Interview, InterviewId, InterviewMode, InterviewStatus, Person,
-    PersonId, Record, SkillId, TenantCtx, TenantId,
+    PersonId, Record, TenantCtx, TenantId,
 };
 use ko_store::Ref;
 use ko_worker::{Runtime, TenantRuntime};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
 use crate::api::{SlackApi, SlackError};
 use crate::config::{SlackConfig, SlackDirectory};
+use crate::public;
 use crate::render::{
     DM_HINT, EMPTY_QUESTION, FAILED, INTERVIEW_DONE, PAUSED, Rendered, UNKNOWN_PERSON,
     conflict_note, escape, render,
@@ -42,15 +42,6 @@ const KEPT_CONVERSATIONS: usize = 1_000;
 const HISTORY_TURNS: usize = 6;
 /// Characters of an earlier answer passed along.
 const HISTORY_ANSWER_CHARS: usize = 1_200;
-
-/// The ctx actor behind "the public clearance profile": a skill actor has no person, no role
-/// and no clearance, so the graph shows it exactly what every member of the tenant may read
-/// (unlabelled knowledge in tenant, team and entity scopes) and none of the personal scopes.
-fn public_actor() -> Actor {
-    Actor::Skill(SkillId::from_uuid(Uuid::from_u128(
-        0x6b6f_736c_6163_6b50_7562_6c69_6300_0001,
-    )))
-}
 
 #[derive(Clone, Copy)]
 struct Who {
@@ -195,11 +186,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl SlackSurface {
-    pub fn new(
-        config: SlackConfig,
-        runtime: Runtime,
-        directory: Arc<dyn SlackDirectory>,
-    ) -> Self {
+    pub fn new(config: SlackConfig, runtime: Runtime, directory: Arc<dyn SlackDirectory>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 api: SlackApi::new(&config),
@@ -266,10 +253,8 @@ impl SlackSurface {
 
     fn verified(&self, headers: &HeaderMap, body: &[u8]) -> bool {
         let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-        let (Some(ts), Some(sig)) = (
-            get("x-slack-request-timestamp"),
-            get("x-slack-signature"),
-        ) else {
+        let (Some(ts), Some(sig)) = (get("x-slack-request-timestamp"), get("x-slack-signature"))
+        else {
             return false;
         };
         verify(
@@ -325,7 +310,11 @@ async fn events(State(surface): State<SlackSurface>, headers: HeaderMap, body: B
     }
 }
 
-async fn commands(State(surface): State<SlackSurface>, headers: HeaderMap, body: Bytes) -> Response {
+async fn commands(
+    State(surface): State<SlackSurface>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if !surface.verified(&headers, &body) {
         return unauthorized();
     }
@@ -429,7 +418,11 @@ impl StepSink for AckSink<'_> {
             .quote
             .map_or_else(String::new, |q| format!("> {}\n", escape(q)));
         let message = format!("{lead}{}", escape(&text));
-        match self.api.post(self.channel, &message, None, self.thread).await {
+        match self
+            .api
+            .post(self.channel, &message, None, self.thread)
+            .await
+        {
             Ok(ts) => *lock(&self.ts) = Some(ts),
             Err(e) => tracing::warn!(error = %e, "could not post the acknowledgement"),
         }
@@ -658,7 +651,7 @@ impl Inner {
         sink: &AckSink<'_>,
         now: DateTime<Utc>,
     ) -> Option<Rendered> {
-        let public = tenant.ctx(public_actor());
+        let public = public::ctx(tenant, now).await?;
         let mut key: Option<ConvoKey> = place
             .thread
             .as_ref()
@@ -690,7 +683,9 @@ impl Inner {
             .await;
         let mut outcome = asked.outcome;
         if matches!(outcome, Outcome::Unanswered { .. })
-            && self.own_access_would_answer(tenant, who, text, &context, now).await
+            && self
+                .own_access_would_answer(tenant, who, text, &context, now)
+                .await
         {
             outcome = Outcome::Unanswered {
                 text: DM_HINT.to_owned(),
@@ -699,15 +694,14 @@ impl Inner {
             };
         }
         let notes = if let Outcome::Answered(a) = &outcome {
-            self.conflict_notes(tenant, &public, &a.open_conflicts).await
+            self.conflict_notes(tenant, &public, &a.open_conflicts)
+                .await
         } else {
             Vec::new()
         };
         if let Outcome::Answered(a) = &outcome {
             if key.is_none() {
-                key = sink
-                    .ts()
-                    .map(|ts| (who.tenant, place.channel.clone(), ts));
+                key = sink.ts().map(|ts| (who.tenant, place.channel.clone(), ts));
             }
             if let Some(key) = key {
                 let answer = a.text.chars().take(HISTORY_ANSWER_CHARS).collect();
@@ -747,7 +741,11 @@ impl Inner {
     }
 
     fn history(&self, key: &ConvoKey) -> Vec<PriorTurn> {
-        lock(&self.convos).turns.get(key).cloned().unwrap_or_default()
+        lock(&self.convos)
+            .turns
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn remember(&self, key: ConvoKey, turn: PriorTurn) {
@@ -909,7 +907,9 @@ impl Inner {
             .iter()
             .find(|r| r.value.status == InterviewStatus::Active)
         {
-            let last = self.last_interviewer_line(tenant, &ctx, active.value.id).await;
+            let last = self
+                .last_interviewer_line(tenant, &ctx, active.value.id)
+                .await;
             let text = match last {
                 Some(line) => format!("Welcome back. {}", escape(&line)),
                 None => "Welcome back. Tell me where we were.".to_owned(),

@@ -29,9 +29,7 @@ impl SlackPost {
 }
 
 fn channel_ok(channel: &str) -> bool {
-    !channel.is_empty()
-        && channel.len() <= 32
-        && channel.chars().all(|c| c.is_ascii_alphanumeric())
+    !channel.is_empty() && channel.len() <= 32 && channel.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 #[async_trait]
