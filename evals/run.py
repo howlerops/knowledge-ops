@@ -812,7 +812,13 @@ def check_entity_count(ctx, c):
     `type_any_words` restricts the count to nodes whose type name contains one of the words
     (case-insensitive), so a customer and its separate contract entity ("Meridian Foods" and
     "Meridian Foods contract") are not duplicates; `exclude_type_any_words` leaves out such types
-    when the names are of mixed kinds."""
+    when the names are of mixed kinds. Both depend on a type name the model chose when it proposed
+    the ontology ("CustomerContract" contains "contract"), so a scenario should prefer
+    `per_type` (spec 0056): duplicates are counted within one type, so "Meridian Foods" and
+    "Meridian Foods contract" of another type are not duplicates but "Meridian Foods" and
+    "Meridian Foods Ltd" of one type are; and `ignore_name_any_words` leaves out nodes whose name
+    has one of the words (a digression such as the Antwerp canteen is a different thing at the
+    same place, not a second depot and not a depot either)."""
     names = c["names"]
     flat = [w for g in names for w in g]
     nodes = [n for n in search_nodes(ctx, flat) if n.get("type") != "Claim"]
@@ -821,12 +827,22 @@ def check_entity_count(ctx, c):
     nodes = [n for n in nodes
              if (not only or any(w in (n.get("type") or "").lower() for w in only))
              and not any(w in (n.get("type") or "").lower() for w in skip)]
+    ignore = {"any_words": c["ignore_name_any_words"]} if c.get("ignore_name_any_words") else None
+    if ignore:
+        nodes = [n for n in nodes if not has_words((n.get("props") or {}).get("name", ""), ignore)]
     found, dups = {}, {}
     for g in names:
         label = " ".join(g)
-        hit = sorted({(n.get("props") or {}).get("name", "") for n in nodes if has_words((n.get("props") or {}).get("name", ""), {"words": g})})
+        ours = [n for n in nodes if has_words((n.get("props") or {}).get("name", ""), {"words": g})]
+        hit = sorted({(n.get("props") or {}).get("name", "") for n in ours})
         found[label] = hit
-        if len(hit) > c.get("max_per_name", 1):
+        if c.get("per_type"):
+            by_type: dict[str, set] = {}
+            for n in ours:
+                by_type.setdefault(n.get("type") or "", set()).add((n.get("props") or {}).get("name", ""))
+            if any(len(v) > c.get("max_per_name", 1) for v in by_type.values()):
+                dups[label] = {t: sorted(v) for t, v in by_type.items()}
+        elif len(hit) > c.get("max_per_name", 1):
             dups[label] = hit
     matched = sum(1 for v in found.values() if v)
     need = c.get("min_found", len(names))
@@ -1712,6 +1728,19 @@ def self_test() -> int:
     expect(not check_entity_count(stub, both)[0], "entity_count counts a contract as a duplicate without a type filter")
     expect(check_entity_count(stub, {**both, "type_any_words": ["customer"]})[0], "entity_count type_any_words ignores the contract")
     expect(check_entity_count(stub, {**both, "exclude_type_any_words": ["contract"]})[0], "entity_count exclude_type_any_words ignores the contract")
+    # Spec 0056: like with like, whatever the model named its types.
+    expect(check_entity_count(stub, {**both, "per_type": True})[0], "entity_count per_type: a contract is not a duplicate customer")
+
+    class StubTwins:
+        def get(self, path, who="primary"):
+            return {"nodes": [{"id": "1", "type": "CustomerContract", "props": {"name": "Meridian Foods"}},
+                              {"id": "2", "type": "CustomerContract", "props": {"name": "Meridian Foods Ltd"}},
+                              {"id": "3", "type": "Depot", "props": {"name": "Antwerp depot"}},
+                              {"id": "4", "type": "Depot", "props": {"name": "Antwerp site canteen"}}]}
+    twins = Context(StubTwins(), "t")
+    expect(not check_entity_count(twins, {"names": [["Meridian"]], "per_type": True})[0], "entity_count per_type still catches a duplicate of one type")
+    expect(not check_entity_count(twins, {"names": [["Antwerp"]], "per_type": True})[0], "entity_count per_type counts two Antwerp depots")
+    expect(check_entity_count(twins, {"names": [["Antwerp"]], "per_type": True, "ignore_name_any_words": ["canteen"]})[0], "entity_count ignore_name_any_words leaves the canteen out")
 
     # A failing claim check says what the server's ingest did.
     server, url = start_fake()

@@ -85,35 +85,90 @@ async fn router_failure_falls_back_to_default_ack() {
     answered(out.unwrap());
 }
 
+fn clarify_reply(terms: &[&str]) -> serde_json::Value {
+    json!({"ack": "Got it Grace.", "plan": "clarify",
+           "clarifying_question": "Which customer do you mean?",
+           "search_terms": terms, "types": []})
+}
+
 #[tokio::test]
-async fn clarify_short_circuits() {
-    let t = T::scripted(
-        json!({"ack": "Got it Grace.", "plan": "clarify",
-               "clarifying_question": "Which customer do you mean?",
-               "search_terms": [], "types": []}),
-        answer_reply(&[1], 0.9),
-    )
-    .await;
+async fn clarify_with_nothing_found_still_clarifies() {
+    let t = T::scripted(clarify_reply(&["zzzqx"]), answer_reply(&[1], 0.9)).await;
     acme(&t).await;
     let grace = t.add_person("Grace Hopper", &["member"]).await;
-    let (out, steps) = t.ask(&t.ctx(grace), "When does it renew?").await;
+    let (out, steps) = t.ask(&t.ctx(grace), "zzzqx?").await;
     assert_eq!(
         out.unwrap(),
         Outcome::Clarify("Which customer do you mean?".into())
     );
+    // ADR 0012: the search runs first; nothing else is read, no pack, no compose.
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert!(matches!(&steps[0], Step::Ack { text } if text == "Got it Grace."));
+    assert!(matches!(
+        &steps[1],
+        Step::Tool {
+            tool: ToolName::Search,
+            ..
+        }
+    ));
     assert_eq!(
-        steps,
-        vec![
-            Step::Ack {
-                text: "Got it Grace.".into()
-            },
-            Step::Clarify {
-                question: "Which customer do you mean?".into()
-            }
-        ]
+        steps[2],
+        Step::Clarify {
+            question: "Which customer do you mean?".into()
+        }
     );
     assert_eq!(t.chat.requests().len(), 1);
     assert!(t.questions().await.is_empty());
+}
+
+#[tokio::test]
+async fn clarify_with_matching_evidence_is_answered() {
+    let t = T::scripted(clarify_reply(&["Acme"]), answer_reply(&[1], 0.9)).await;
+    acme(&t).await;
+    let grace = t.add_person("Grace Hopper", &["member"]).await;
+    let (out, steps) = t.ask(&t.ctx(grace), "When does it renew?").await;
+    let a = answered(out.unwrap());
+    assert_eq!(a.citations.len(), 1);
+    assert!(!steps.iter().any(|s| matches!(s, Step::Clarify { .. })));
+    assert!(matches!(
+        &steps[1],
+        Step::Tool {
+            tool: ToolName::Search,
+            ..
+        }
+    ));
+    assert_eq!(steps.last(), Some(&Step::Answer(a)));
+    assert_eq!(t.requests_for(Purpose::Answer).len(), 1);
+}
+
+#[tokio::test]
+async fn clarify_ignores_what_the_reader_may_not_see() {
+    let t = T::scripted(clarify_reply(&["SECRETWORD"]), answer_reply(&[1], 0.9)).await;
+    let acme_node = t.node("Customer", "Acme").await;
+    t.claim(
+        acme_node,
+        "Acme has SECRETWORD terms",
+        0.9,
+        &["confidential"],
+        &[],
+    )
+    .await;
+    let member = t.add_person("Grace Hopper", &["member"]).await;
+    let (out, steps) = t
+        .ask(&t.ctx(member), "What are the SECRETWORD terms?")
+        .await;
+    assert_eq!(
+        out.unwrap(),
+        Outcome::Clarify("Which customer do you mean?".into())
+    );
+    let everything = format!("{} {:?}", t.sent_text(), steps);
+    assert!(!everything.contains("Acme has SECRETWORD"), "leak");
+    assert!(t.requests_for(Purpose::Answer).is_empty());
+
+    // Control: someone cleared for confidential finds it and gets an answer.
+    let lead = t.add_person("Hedy Lamarr", &["lead"]).await;
+    let (out, _) = t.ask(&t.ctx(lead), "What are the SECRETWORD terms?").await;
+    answered(out.unwrap());
 }
 
 #[tokio::test]

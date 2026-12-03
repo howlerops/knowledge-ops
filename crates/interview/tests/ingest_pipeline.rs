@@ -558,6 +558,52 @@ async fn ingest_extract_reuses_entities_by_name() {
 }
 
 #[tokio::test]
+async fn ingest_extract_subject_that_extends_an_entity_name_is_that_entity() {
+    // Captured from a real model (spec 0056): the entity is "Meridian Foods" and one claim
+    // names its subject "Meridian Foods Ltd", which is not declared. It must not become a
+    // second, empty Topic next to the customer.
+    let w = world().await;
+    let src = w
+        .source(
+            "Meridian Foods Ltd buys pallets",
+            "en",
+            Some(w.bob),
+            &[],
+            &[],
+        )
+        .await;
+    w.script(json!({
+        "entities": [
+            { "ref": "m", "type": "Company", "name": "Meridian Foods", "props": {} }
+        ],
+        "claims": [
+            { "subject": "Meridian Foods Ltd", "predicate": "buys", "object_ref": null,
+              "object_value": "pallets", "statement": "Meridian Foods Ltd buys pallets.",
+              "kind": "fact", "source": 1 },
+            { "subject": "Meridian Group", "predicate": "buys", "object_ref": null,
+              "object_value": "crates", "statement": "Meridian Group buys crates.",
+              "kind": "fact", "source": 1 }
+        ],
+        "questions": []
+    }));
+    let out = w
+        .extractor()
+        .extract(&w.sys(), &main_branch(), &[src], Cause::Human, ts())
+        .await
+        .unwrap();
+    let nodes = w.nodes_of("Company").await;
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(out.claims.len(), 2);
+    let first = w.claim(out.claims[0]).await;
+    assert_eq!(first.value.subject, nodes[0].id);
+    // Only a variant of the name is the entity; a different name stays a Topic of its own.
+    let topics = w.nodes_of("Topic").await;
+    assert_eq!(topics.len(), 1, "{:?}", out.skipped);
+    let second = w.claim(out.claims[1]).await;
+    assert_eq!(second.value.subject, topics[0].id);
+}
+
+#[tokio::test]
 async fn ingest_extract_skips_unknown_types_and_bad_refs_with_reasons() {
     let w = world().await;
     let src = w.source("text", "en", Some(w.bob), &[], &[]).await;

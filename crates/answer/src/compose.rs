@@ -20,7 +20,11 @@ statements are perceptions, answer with them: attribute each as someone's impres
 that it is an impression, and say whether anything measured is recorded (when none is, say it \
 has not been measured). Answer the question that was asked, not a narrower one: a question about \
 how reliable or how good something is is answered by what is recorded about its reliability or \
-quality, whether measured or only felt. Set `answerable` to false only when nothing relevant to \
+quality, whether measured or only felt. A question about what a term, abbreviation or figure means is \
+answered only by a statement that explains it. A statement that merely uses the term (who has it, \
+what it applies to) is not a definition: do not define the term yourself from general knowledge, \
+not even briefly or as \"usually\". Say that the records do not define it, and you may add, \
+cited, who is recorded as having it. Set `answerable` to false only when nothing relevant to \
 the question is recorded at all; then say so and leave `used` empty. Put your confidence, 0 to 1, \
 in `confidence`.";
 

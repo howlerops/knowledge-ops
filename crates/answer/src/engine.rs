@@ -478,9 +478,12 @@ impl AnswerEngine {
         }
         // A clarifying question only makes sense in reply to a question. Models sometimes
         // answer a stated preference or fact with one; never let that through.
-        if let Some(q) = route.clarify.filter(|_| route.intent == Intent::Question) {
-            return finish(sink, Outcome::Clarify(q), meta, context.focus.clone()).await;
-        }
+        // The router proposes it without seeing the records (ADR 0012), so the seed search
+        // runs first and the question is asked only when it finds nothing.
+        let clarify = route
+            .clarify
+            .clone()
+            .filter(|_| route.intent == Intent::Question);
 
         // Seeds.
         let mut queries: Vec<String> = Vec::new();
@@ -497,6 +500,10 @@ impl AnswerEngine {
         };
         tool(sink, ToolName::Search, detail).await;
         let mut seeds = self.seeds(ctx, &view, &queries, question).await?;
+        // Seeds are read through the asker's view, so nothing it hides counts as found.
+        if let Some(q) = clarify.filter(|_| seeds.is_empty() && files.is_empty()) {
+            return finish(sink, Outcome::Clarify(q), meta, context.focus.clone()).await;
+        }
         // Carried focus: read through the asker's view, unreadable ones dropped silently.
         for id in &context.focus {
             if seeds.iter().any(|(n, _)| n.id == *id) {

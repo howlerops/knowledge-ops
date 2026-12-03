@@ -21,7 +21,10 @@ implements it.
   nothing the view did not return may reach a model, a step or the outcome.
 - Order: one `Ack` (before any search or pack load), then `Tool` steps each emitted before
   that tool's work (Search, LoadPack per pack found, WalkGraph, CheckConflicts, Compose only
-  when there are candidates), then exactly one terminal step equal to the `Outcome`.
+  when there are candidates), then exactly one terminal step equal to the `Outcome`. A `clarify`
+  plan is a proposal (ADR 0012): `Ack`, `Search`, then `Clarify` only when the seed search found
+  nothing the asker's view returns (and no file is attached); otherwise the question is answered
+  as usual and the clarifying question is dropped. A clarify never loads packs or composes.
 - Router failure or an empty ack never fails the request: default ack and the question's own
   words (3+ chars) as search terms. Clarify needs plan `clarify` and a non-empty question.
 - Walk (`walk.rs`): best-first on relevance*probability, only Active claims are collected;
@@ -138,3 +141,13 @@ implements it.
   is a preference even when the model said question (`looks_like_preference`). The prompt tells the
   small model to name what a follow-up refers to ("before that", "the two") and not to clarify a
   message that names its own subject.
+
+## Third eval pass (spec 0056)
+
+- Clarify: captured router replies for "How long is the standard pallet warranty?" were
+  `plan: clarify` with search terms that matched the one warranty claim. The engine now searches
+  first (see "Order"). Tests: `clarify_with_*` in `tests/answer.rs`.
+- Definitions: the compose prompt says a statement that merely uses a term is not its definition;
+  the answer says the records do not define it (may add, cited, who has it) instead of explaining
+  it from the model's knowledge. Real calls of "What does net 30 mean?" in a crowded tenant went
+  from 3 of 5 own-knowledge definitions to 0 of 5, the model now returning not answerable.

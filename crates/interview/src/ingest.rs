@@ -773,6 +773,28 @@ impl Extractor {
             {
                 claim.subject = r.clone();
             }
+            // A subject that is only a known entity's name plus more words ("Meridian Foods Ltd"
+            // for "Meridian Foods") is that entity, by the same rule as a declared entity
+            // (`derives_from`): a Topic of its own would be a second, empty copy.
+            if !refs.contains_key(&claim.subject) {
+                let wanted = norm(&claim.subject);
+                let base = proposed
+                    .iter()
+                    .filter(|(r, ty, n)| {
+                        refs.contains_key(r)
+                            && ty != Person::TYPE
+                            && ontology.is_domain_type(ty)
+                            && derives_from(&wanted, ty, n, ty)
+                    })
+                    .max_by_key(|(_, _, n)| n.len());
+                if let Some((r, _, n)) = base {
+                    out.skipped.push(format!(
+                        "claim \"{label}\": subject \"{}\" is a variant of \"{n}\"; attached to that entity",
+                        claim.subject
+                    ));
+                    claim.subject = r.clone();
+                }
+            }
             if let Some(r) = claim.object_ref.as_ref()
                 && !refs.contains_key(r)
                 && let Some(by_name) = name_refs.get(&norm(r))
