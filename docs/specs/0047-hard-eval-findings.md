@@ -31,6 +31,13 @@ Z.ai `glm-5.4`:
 5. **Derived objects become entities**: "Meridian Foods payment terms" was created as an
    entity next to "Meridian Foods".
 
+6. **Reported speech hides disagreements** (flagship run). One person relayed three other
+   people's values for a customer's payment terms. Extraction produced "Maria from finance
+   reports that the contract specifies net 30" and "Tom from sales said net 60": both
+   literally true, so no conflict was opened. The underlying facts contradict.
+7. **The flagship timed out on the fifteen-customer reply** (over 400 s for one extraction
+   request): a single huge request is also a latency problem, which windows address.
+
 ## Part A: `ko-models` and `ko-conflict` (can start now)
 
 **Files:** `crates/models/**`, `crates/conflict/**`.
@@ -96,6 +103,15 @@ Z.ai `glm-5.4`:
   proposed entity whose name starts with an existing or co-proposed entity's name followed
   by more words, and whose type is the same as that entity's or is `Topic`, is dropped and
   its claims are re-pointed to the base entity, with a `skipped` note.
+- **Reported speech.** The extraction prompt requires: when a source relays what someone
+  else said or what a document states, record the underlying fact as a claim about the
+  entity (subject, predicate and object as for any fact) with the attribution kept in the
+  statement ("Initech's payment terms are net 60, according to Tom from sales, citing the
+  price list"). Do not make the act of saying the claim. `asserted_by` stays the source's
+  author (the person who relayed it). Two relayed values therefore land as two fact claims
+  with the same subject and predicate, which conflict detection can compare.
+- The conflict prompt gains the matching rule (part A): judge the underlying claims, not
+  the act of saying.
 - Tests (scripted model): a 15-entity reply spread over several windows yields all 15
   entities and their claims; an entity mentioned in two windows is one node; a truncated
   window is split and both halves land; a window that fails after earlier windows committed
