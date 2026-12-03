@@ -73,11 +73,11 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0045 | Harder evals | 19 | tooling | claude-code-standard | landed | b07b508 |
 | 0046 | ADLC fixes found in use | 19 | tooling | claude-code-economy | landed | 621975d |
 | 0047 | What the hard evals found: long replies lost, disagreements mis-detected | 20 | fix | claude-code-standard | landed | f911caa |
-| 0048 | Erasure, voice, admin and Postgres over HTTP; the Omnigraph server at parity | 21 | code | claude-code-standard | ready |  |
+| 0048 | Erasure, voice, admin and Postgres over HTTP; the Omnigraph server at parity | 21 | code | claude-code-standard | landed | adbf758 |
 | 0049 | Slack as a surface | 20 | code | claude-code-standard | landed | f75b6a3 |
-| 0050 | Engine follow-ups: public answers, paused interviews, index in ingest, conflicts after erasure | 21 | fix | claude-code-standard | ready |  |
+| 0050 | Engine follow-ups: public answers, paused interviews, index in ingest, conflicts after erasure | 21 | fix | claude-code-standard | landed | adbf758 |
 | 0051 | The upload vault: files as evidence (library and worker) | 22 | code | claude-code-standard | ready |  |
-| 0053 | Erasure that leaves nothing readable | 22 | fix | claude-code-standard | blocked |  |
+| 0053 | Erasure that leaves nothing readable | 22 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
