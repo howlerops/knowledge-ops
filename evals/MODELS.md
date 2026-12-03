@@ -9,7 +9,7 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 0 of 3 | 484 of 489 (99.0%) | 99 of 99 (100.0%) | 385 of 390 (98.7%) | 928 s | 1 | 0 | 2026-12-03 |
-| zai | `glm-5.4` | 1 | 0 of 1 | 163 of 166 (98.2%) | 33 of 33 (100.0%) | 130 of 133 (97.7%) | 3226 s | 0 | 0 | 2026-12-03 |
+| zai | `glm-5.4` | 2 | 0 of 2 | 325 of 332 (97.9%) | 66 of 66 (100.0%) | 259 of 266 (97.4%) | 2841 s | 1 | 0 | 2026-12-03 |
 | openai | `gpt-6.2-astra` | 2 | 0 of 2 | 322 of 330 (97.6%) | 66 of 66 (100.0%) | 256 of 264 (97.0%) | 2463 s | 2 | 0 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
@@ -37,9 +37,10 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 
 | Scenario | Check | Failed in |
 |---|---|---|
-| crowded_tenant | step 4: interview | 1 of 1 runs |
-| long_interview | step 2: interview | 1 of 1 runs |
-| many_entities_precision | step 2: interview | 1 of 1 runs |
+| crowded_tenant | step 4: interview | 2 of 2 runs |
+| long_interview | step 2: interview | 2 of 2 runs |
+| many_entities_precision | step 2: interview | 2 of 2 runs |
+| long_interview | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 2 runs |
 
 ## Hard scenarios: who failed what
 
@@ -49,7 +50,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | f5 cites the 12 month warranty | 2 of 3 runs |
 | openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
+| zai `glm-5.4` | no check failed in 2 runs | |
 
 ### conflicting_sources_three_way
 
@@ -57,7 +58,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
+| zai `glm-5.4` | no check failed in 2 runs | |
 
 ### crowded_tenant
 
@@ -65,7 +66,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | step 4: interview | 2 of 2 runs |
-| zai `glm-5.4` | step 4: interview | 1 of 1 runs |
+| zai `glm-5.4` | step 4: interview | 2 of 2 runs |
 
 ### long_interview
 
@@ -73,7 +74,8 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 3 runs |
 | openai `gpt-6.2-astra` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 2 of 2 runs |
-| zai `glm-5.4` | step 2: interview | 1 of 1 runs |
+| zai `glm-5.4` | step 2: interview | 2 of 2 runs |
+| zai `glm-5.4` | ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one) | 1 of 2 runs |
 
 ### many_entities_precision
 
@@ -81,7 +83,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | step 2: interview | 2 of 2 runs |
-| zai `glm-5.4` | step 2: interview | 1 of 1 runs |
+| zai `glm-5.4` | step 2: interview | 2 of 2 runs |
 
 ### multilingual_mixed
 
@@ -89,7 +91,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | claim in English from the German reply: two percent rebate | 2 of 2 runs |
-| zai `glm-5.4` | no check failed in 1 runs | |
+| zai `glm-5.4` | no check failed in 2 runs | |
 
 ### opinion_vs_resolved_fact
 
@@ -97,7 +99,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
+| zai `glm-5.4` | no check failed in 2 runs | |
 
 ### preference_adherence
 
@@ -105,7 +107,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
+| zai `glm-5.4` | no check failed in 2 runs | |
 
 ### refusal_and_honesty
 
@@ -113,7 +115,7 @@ Ordered by share of fully green runs, then checks passed, then speed. `Core` is 
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | r2 'net 30' definition: unanswered, or only from cited claims | 2 of 3 runs |
 | openai `gpt-6.2-astra` | no check failed in 2 runs | |
-| zai `glm-5.4` | no check failed in 1 runs | |
+| zai `glm-5.4` | no check failed in 2 runs | |
 
 ## Not evaluated
 
