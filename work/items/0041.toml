@@ -1,0 +1,9 @@
+id = "0041"
+title = "Wire the vault, the index and a fallible queue into the runtime"
+spec = "docs/specs/0041-runtime-wiring.md"
+wave = "20"
+kind = "code"
+depends_on = ["0039", "0042", "0044"]
+owns = ["crates/worker/**", "crates/connectors/src/sync.rs", "crates/connectors/tests/sync.rs"]
+crates = ["ko-worker", "ko-connectors"]
+harness = "claude-code-standard"
