@@ -1,0 +1,9 @@
+id = "0069"
+title = "Erasing a person reaches Slack conversations and their own messages"
+spec = "docs/specs/0069-slack-and-conversation-erasure.md"
+wave = "32"
+kind = "code"
+depends_on = ["0068"]
+owns = ["crates/slack/**", "crates/chat/**", "crates/api/**", "crates/graph/src/mark.rs"]
+crates = ["ko-slack", "ko-chat", "ko-api"]
+harness = "claude-code-standard"

@@ -1,0 +1,9 @@
+id = "0070"
+title = "Several server processes on one database"
+spec = "docs/specs/0070-several-server-processes.md"
+wave = "32"
+kind = "code"
+depends_on = ["0068"]
+owns = ["crates/control-pg/**", "crates/api/**", "docs/DEPLOY.md", "crates/worker/AGENTS.md"]
+crates = ["ko-control-pg", "ko-api"]
+harness = "claude-code-standard"

@@ -1,0 +1,9 @@
+id = "0071"
+title = "Tenant model URL pinned to the checked address; credential scope for every source"
+spec = "docs/specs/0071-model-url-pinning-and-credential-scope.md"
+wave = "32"
+kind = "code"
+depends_on = ["0068"]
+owns = ["crates/control/**", "crates/models/**", "crates/worker/**"]
+crates = ["ko-control", "ko-models", "ko-worker"]
+harness = "claude-code-standard"

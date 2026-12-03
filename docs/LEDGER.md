@@ -94,6 +94,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0066 | Purge erased text from stored history (ADR 0014) | 30 | code | claude-code-standard | landed | 8387910 |
 | 0067 | Purge erased history on the Omnigraph backend | 30 | code | claude-code-standard | landed | a967022 |
 | 0068 | Erasure purge followed through: file erasure, retry, state in API and UI, image health check | 31 | code | claude-code-standard | landed | 1ad766e |
+| 0069 | Erasing a person reaches Slack conversations and their own messages | 32 | code | claude-code-standard | ready |  |
+| 0070 | Several server processes on one database | 32 | code | claude-code-standard | ready |  |
+| 0071 | Tenant model URL pinned to the checked address; credential scope for every source | 32 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
