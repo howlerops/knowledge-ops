@@ -111,3 +111,25 @@ implements it.
   `System { job: "repair" }`) for sources that are not shredded, have no claim, no marker and no
   unfinished ingest job. It runs on a tenant's first `Runtime::tenant` after start and as
   `Job::Repair`; a source it queued is not queued again by the same process.
+
+## Uploaded files (spec 0051/0052)
+
+- `TenantRuntime::files()` is the tenant's `ko_files::Files` (`RuntimeError::NoVault` when the runtime
+  has no vault). Everything below is a thin wrapper that adds queueing and settling around it.
+- `upload_file` stores the bytes (`Files::upload`), meters them and queues `Job::ExtractFile`, also
+  for a duplicate that was never extracted. `Job::ExtractFile` reads the text, and ingests it
+  when the item is the company's, a team's, or was uploaded straight into an interview; a personal
+  file is read but its text stays out of the graph's shared claims until it is shared.
+- `share_file` widens who sees an item (never narrows), settles beliefs and packs for the commit,
+  and queues ingest of its text when it just became the company's or a team's.
+- `relabel_file` replaces labels (adding is the uploader's; removing needs clearance) and settles.
+  Adding a label the uploader lacks clearance for hides the item from them too.
+- `erase_file` destroys bytes, text and the claims drawn only from the file, queues `Settle` per
+  commit and drops the retracted claims from the index. The commit message holds ids, never text.
+- `chat_ask_with_files(ctx, thread, message, attach, sink, now)` attaches `attach` to the thread and
+  the stored turn first (the asker must read each; otherwise a not-found error before any model
+  call), then asks with the thread's files the asker may read. The text is quoted material for the
+  answer, never evidence in the graph. `complete_interview` ingests the files attached to the
+  interview with the session.
+- Audit entries and metrics hold ids, sizes and counts only. `Metric::TranscriptionSeconds` meters
+  speech-to-text (spec 0052).

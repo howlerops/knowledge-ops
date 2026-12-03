@@ -62,7 +62,7 @@ deep link, memory, the capture offer and a second person citing it, "this is wro
 Conflicts screen, sharing with a hidden turn, the locked Ledger, rename and delete. It also
 fails on any console error or content-security violation. `mock-api.mjs` is kept to the same
 payload shapes (the 0035 report lists every difference that was found); change both together.
-Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more).
+Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more, and `real-attachment.png`). The Vault tests there upload, ask with an attachment, share then cite as another person, and erase.
 
 ## Design tokens and components (spec 0031)
 
@@ -120,6 +120,27 @@ passing test of the current values), "Save without testing", Reset to default. E
   `Sound` (short clips only: at most 5 seconds and 8 MB; a longer message says it cannot be played
   and the text is shown). `media-src` is not in the content-security policy, so an `<audio>` element
   (`AudioPlayer` on a `blob:` or `data:` address) would be blocked.
+- **Vault** (spec 0052; `screens/Vault.tsx`, `state/vault.ts`, `ui/Attach.tsx`): `/vault` lists the files the
+  caller may read (`GET /v1/files`: search, mine / shared with me, company / team, type) with each one's
+  reading state ("Reading...", "Ready", "No text found", "Could not be read: why"); a file still being
+  read is looked at again every two seconds. **Upload files** opens the system picker
+  (`Picker.pickFiles`, up to 10 files, 25 MB each) and sends each as multipart form data with `FormData`
+  and `fetch` (`api.uploadFile`; the browser sets the boundary, so no Content-Type is given). The person
+  chooses who can read it (only me, the company, one of their teams from `/v1/me`) and optional labels.
+  `/vault/<id>` is the item page: who can see it, share (company or a team) behind a confirmation,
+  labels, the extracted text (40 lines, then "Show all"), views with their authors and an "Add your
+  view" box that says views are not facts, where it is attached, the statements drawn from it, download
+  and erase (asked twice, like sources). An item the caller cannot read is "not found".
+  **Chat**: "Upload a file" / "From the Vault" above the composer; chips in the composer and on the turn;
+  `[A1]` in an answer is a chip, "Read from A1 · name" opens the evidence panel, which lists the files
+  read, and "An attachment you don't have access to" stands for one the reader may not see.
+  **Interviews**: the same control; the transcript says "Shared a file: name". **Conflicts**: "Add
+  evidence" under each side.
+- **What nsh cannot do for the Vault.** No drag and drop (nsh has no event for files dropped on the
+  window; the page says so and offers the button). **Download** is only offered to a cookie session
+  (`openUrl` on `/v1/files/{id}/content`, which the server sends as an attachment); nsh cannot save a
+  file it fetched itself, and a dev token is not a cookie. The picker reads the whole file into memory
+  (nsh), which is why the size is capped at the server's default of 25 MB.
 - Tests: the mock implements every new route (`mock.state.interviews`, `voice`, `erased`, `roles`,
   `auditPageSize`); one mock test per element in `tests/ui.test.mjs`, and two against the real
   server (`real_erase_a_source_...` erases a statement written in the browser and checks answers and

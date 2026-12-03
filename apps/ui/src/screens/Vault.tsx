@@ -153,15 +153,19 @@ function UploadCard() {
               <Text class="text-meta text-text-2">Sending…</Text>
             </If>
             <If when={u().phase === "done" ? u().item : null}>
-              {(it) => (
-                <Text class="text-meta text-text-2">
-                  {u().duplicate
-                    ? "Already added here: the same file was kept as it was."
-                    : readingLine(it().extraction).text === "Ready"
-                      ? "Added and read."
-                      : `Added. ${readingLine(it().extraction).text}`}
-                </Text>
-              )}
+              {(it) => {
+                // The row follows the list, so "Reading…" turns into "Ready" by itself.
+                const now = () => (items() ?? []).find((x) => x.id === it().id) ?? it();
+                return (
+                  <Text class="text-meta text-text-2">
+                    {u().duplicate
+                      ? "Already added here: the same file was kept as it was."
+                      : readingLine(now().extraction).text === "Ready"
+                        ? "Added and read."
+                        : `Added. ${readingLine(now().extraction).text}`}
+                  </Text>
+                );
+              }}
             </If>
             <If when={u().phase === "failed"}>
               <ErrorLine message={u().error} />
@@ -203,7 +207,7 @@ function Filters() {
     <View class="gap-3">
       <Field label="Search file names" value={query()} onChange={setQuery} onSubmit={() => void loadList()} placeholder="Search by file name" hideLabel />
       <View class="flex-row flex-wrap items-center gap-2">
-        <Choice label="Everyone's" on={owner() === "" && placement() === ""} onPress={() => { setPlacement(""); setOwner(""); }} accessibilityLabel="Filter: all files" />
+        <Choice label="All files" on={owner() === "" && placement() === ""} onPress={() => { setPlacement(""); setOwner(""); }} accessibilityLabel="Filter: all files" />
         <Choice label="Mine" on={owner() === "mine"} onPress={() => setOwner(owner() === "mine" ? "" : "mine")} accessibilityLabel="Filter: mine" />
         <Choice label="Shared with me" on={owner() === "others"} onPress={() => setOwner(owner() === "others" ? "" : "others")} accessibilityLabel="Filter: shared with me" />
         <Choice label="Company" on={placement() === "company"} onPress={() => setPlacement(placement() === "company" ? "" : "company")} accessibilityLabel="Filter: company files" />

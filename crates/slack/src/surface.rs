@@ -500,7 +500,8 @@ impl Inner {
         if !inc.files.is_empty() {
             if !inc.dm {
                 // Files are kept for a person, in a place only they can see: never in a channel.
-                self.say(&inc.channel, thread.as_deref(), FILES_DM_ONLY).await;
+                self.say(&inc.channel, thread.as_deref(), FILES_DM_ONLY)
+                    .await;
                 return;
             }
             let root = inc.thread_ts.clone().unwrap_or_else(|| inc.ts.clone());

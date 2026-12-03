@@ -109,6 +109,13 @@ fn script(req: &ChatRequest) -> Option<Result<Value, String>> {
         // prompt, which the organisation summary does for every question of a tenant that has
         // one open conflict. Only an answer that uses two or more statements can disagree.
         Purpose::Answer => {
+            // A question with an attached file (spec 0052): the answer is read from the file.
+            if text.contains("[A1] file") {
+                return Some(Ok(json!({
+                    "answerable": true, "answer": "Acme pays net 45 days [A1].",
+                    "used": [], "used_attachments": [1], "confidence": 0.9
+                })));
+            }
             let mut reply = common::answer(req);
             let uses = reply["used"].as_array().map_or(0, Vec::len);
             if uses < 2

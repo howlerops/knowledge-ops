@@ -200,3 +200,20 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   own statement text in the graph (graph crate design), so erasure is not text-free there.
 - `ko-server-scripted` has an in-memory vault so the browser tests can erase a source, and a
   statement (`ERASABLE`) that exists to be erased.
+
+## Uploaded files (spec 0052, `files.rs`)
+
+- Routes: `POST/GET /v1/files`, `GET/DELETE /v1/files/{id}`, `GET .../text`, `.../content`,
+  `POST .../perceptions`, `.../share`, `PUT .../labels`, `POST|GET /v1/interviews/{id}/attachments`,
+  `POST /v1/conflicts/{id}/evidence`; thread asks take `attachments`; MCP tools `list_files`,
+  `read_file`, `attach_file`. Every file route is a call made as the caller; an item the caller may
+  not read is a 404 everywhere (never 403). No vault configured is 501.
+- Upload is ordered like voice: token, declared size (413) and storage quota (429,
+  `KO_QUOTA_STORAGE_BYTES`, computed from live item sizes so erased files free space), only then the
+  body, bounded again while it streams. The upload route has its own body limit over the router's.
+- Download is always an attachment, `nosniff`, a sandboxing CSP, and the type found from the bytes.
+- Audit entries for upload, share, relabel, perceive, attach and erase hold ids, sizes and counts.
+- Diffs are read with `Graph::diff` (redacts erased claims), never `store.diff`.
+- Thread reads show attachments the reader may see and a `hidden` count; names of files a reader
+  may not see are `null` in `attachments_used`. `ko-server-scripted` answers a question with an
+  attached file by citing it as `[A1]`.

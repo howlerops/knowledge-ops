@@ -1268,7 +1268,6 @@ async fn paused_interview_stays_paused_across_a_new_surface() {
     assert_eq!(sources().await, 2);
 }
 
-
 // ---- files -----------------------------------------------------------------------------------
 
 const TERMS: &[u8] = b"Payment terms are net 45 days for Acme.\n";
@@ -1331,14 +1330,28 @@ async fn dm_file_becomes_a_personal_item_attached_to_the_conversation() {
     let posts = w.slack.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
     let said = text_of(&posts[0]);
-    assert!(said.contains("terms.txt") && said.contains("Only you"), "{said}");
+    assert!(
+        said.contains("terms.txt") && said.contains("Only you"),
+        "{said}"
+    );
     assert_eq!(posts[0].body["thread_ts"], "1.1");
+
+    // The file's text is read by the worker, as it is in a running server.
+    ko_worker::Worker::new(w.rt.clone())
+        .run_until_idle(ts())
+        .await;
 
     // A question in that thread reads the file.
     let mark = w.model_requests().len();
     w.cite("Acme renews");
     let status = w
-        .event(dm("EvF2", "UANN", "How many days are the payment terms?", "1.2", Some("1.1")))
+        .event(dm(
+            "EvF2",
+            "UANN",
+            "What are the payment terms?",
+            "1.2",
+            Some("1.1"),
+        ))
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -1359,7 +1372,11 @@ async fn dm_file_becomes_a_personal_item_attached_to_the_conversation() {
     ))
     .await;
     assert_eq!(
-        files.list(&ann_ctx, &ItemFilter::default()).await.unwrap().len(),
+        files
+            .list(&ann_ctx, &ItemFilter::default())
+            .await
+            .unwrap()
+            .len(),
         1
     );
 
@@ -1378,7 +1395,11 @@ async fn dm_file_becomes_a_personal_item_attached_to_the_conversation() {
     .await;
     assert_eq!(w.slack.file_fetches.lock().unwrap().len(), before);
     assert_eq!(
-        files.list(&ann_ctx, &ItemFilter::default()).await.unwrap().len(),
+        files
+            .list(&ann_ctx, &ItemFilter::default())
+            .await
+            .unwrap()
+            .len(),
         1
     );
     assert!(text_of(w.slack.posts().last().unwrap()).contains("could not take"));
@@ -1396,7 +1417,11 @@ async fn dm_file_becomes_a_personal_item_attached_to_the_conversation() {
     ))
     .await;
     assert_eq!(
-        files.list(&t.ctx(Actor::System), &ItemFilter::default()).await.unwrap().len(),
+        files
+            .list(&t.ctx(Actor::System), &ItemFilter::default())
+            .await
+            .unwrap()
+            .len(),
         1
     );
     assert!(!w.slack.everything().contains(BOT_TOKEN));

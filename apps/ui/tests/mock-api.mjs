@@ -156,6 +156,7 @@ function initialState() {
     noVault: false,
     uploads: [],
     interviewFiles: {},
+    attachAsks: [],
     conflictFiles: {},
     erased: [],
     roles: [{ name: "admin", clearances: ["confidential"] }, { name: "lead", clearances: ["confidential"] }, { name: "member", clearances: [] }],
@@ -452,12 +453,18 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     });
   });
 
+  const conflictEvidence = (c, who) => ({
+    ...chipsFor(state.conflictFiles[`${c.id}`] ?? [], who),
+    sides: Object.fromEntries(c.claims.map((k) => [k.id, chipsFor(state.conflictFiles[`${c.id}:${k.id}`] ?? [], who)])),
+  });
+
   const sse = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
   const modelUsed = () => {
     const s = state.models.settings;
     return s ? { provider: PRESETS.find((x) => x.id === s.preset)?.provider ?? "openai-compat", model: s.model } : { ...SERVER_DEFAULT };
   };
+  const TOKEN_TEAMS = { "person-ann": ["team-sales"], "person-lea": [] };
   const hasPerson = (th, who) => th.owner === who || who in th.members;
   const roleOf = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
   const summary = (th, who) => ({
@@ -468,20 +475,47 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     ...summary(th, who),
     people: [{ person: th.owner, display_name: nameOf(th.owner), role: "owner" },
       ...Object.entries(th.members).map(([person, role]) => ({ person, display_name: nameOf(person), role }))],
-    turns: th.turns.map((t) => (t.clearedFor && !t.clearedFor.includes(who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : publicTurn(t))),
+    turns: th.turns.map((t) => (t.clearedFor && !t.clearedFor.includes(who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : readerTurn(th, t, who))),
+    attachments: chipsFor(th.files ?? [], who),
   });
-  const publicTurn = (t) => { const { clearedFor, ...rest } = t; return rest; };
+  const publicTurn = (t) => { const { clearedFor, fileIds, ...rest } = t; return rest; };
+  const canRead = (f, who) => !f.erased && f.labels.every((l) => (CLEARED[who] ?? []).includes(l)) &&
+    (f.uploader === who || f.placement === "company" || (f.placement.startsWith("team:") && (TOKEN_TEAMS[who] ?? []).includes(f.placement.slice(5))) ||
+      (f.placement.startsWith("thread:") && state.threads.some((t) => `thread:${t.id}` === f.placement && hasPerson(t, who))));
+  const chip = (f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, extraction: f.extraction });
+  const chipsFor = (ids, who) => {
+    const all = ids.map((id) => state.files.find((f) => f.id === id)).filter((f) => f && !f.erased);
+    return { items: all.filter((f) => canRead(f, who)).map(chip), hidden: all.filter((f) => !canRead(f, who)).length };
+  };
+  /** A turn as one reader sees it: the files they may not read are a count, and their names in the answer are null. */
+  const readerTurn = (th, t, who) => {
+    const out = publicTurn(t);
+    if (!t.fileIds?.length && !(th.files ?? []).length) return out;
+    const readable = new Set(chipsFor(th.files ?? [], who).items.map((c) => c.name));
+    const numbered = chipsFor(th.files ?? [], who).items.filter((c) => c.extraction.state === "done").map((c) => c.name);
+    out.steps = out.steps.map((st) => (st.event === "answer" && st.data.attachments_used
+      ? { ...st, data: { ...st.data, attachments_used: st.data.attachments_used.map((n) => (readable.has(n) ? n : null)) } } : st));
+    const used = out.steps.find((st) => st.event === "answer")?.data.attachments_used ?? [];
+    out.attachments = chipsFor(t.fileIds ?? [], who);
+    out.attachment_refs = used.map((n) => ({ marker: n !== null && t.asker === who && numbered.includes(n) ? `A${numbered.indexOf(n) + 1}` : null, name: n }));
+    return out;
+  };
 
   /** Streams one ask. `thread` is null for the threadless POST /v1/ask. */
-  async function ask(req, res, question, who, thread) {
+  async function ask(req, res, question, who, thread, askedFiles = []) {
     let closed = false;
     res.on("close", () => { if (!res.writableEnded) { closed = true; state.aborted += 1; } });
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     const basePlan = planFor(question, thread);
     // Answers carry the model that wrote them (spec 0038); seeded older turns do not.
-    const plan = basePlan.terminal.event === "answer"
+    const read = thread ? (thread.files ?? []).map((id) => state.files.find((f) => f.id === id)).filter((f) => f && !f.erased && f.extraction.state === "done") : [];
+    const withModel = basePlan.terminal.event === "answer"
       ? { ...basePlan, terminal: { event: "answer", data: { ...basePlan.terminal.data, model: modelUsed() } } }
       : basePlan;
+    // Attached files that were read: the answer cites them as [A1] and names them (spec 0052).
+    const plan = withModel.terminal.event === "answer" && read.length > 0
+      ? { ...withModel, terminal: { event: "answer", data: { ...withModel.terminal.data, text: `${withModel.terminal.data.text}\n\nThe attached file says: ${read[0].text.split("\n")[0]} [A1]`, attachments_used: read.map((f) => f.name) } } }
+      : withModel;
     const step = async () => { if (eventDelayMs) await wait(eventDelayMs); };
     const tool = async (name, detail) => { await step(); if (!closed) sse(res, "tool", { tool: name, detail }); };
     sse(res, "ack", { text: plan.ack });
@@ -502,7 +536,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (plan.capture) {
         capture = { id: `cap-${turnSeq}`, turn: "", text: plan.capture, kind: "statement", claim: null, status: "offered" };
       }
-      const turn = storedTurn(thread.turns.length, who, question, plan, 0, capture ? { capture } : {});
+      const turn = storedTurn(thread.turns.length, who, question, plan, 0, { ...(capture ? { capture } : {}), fileIds: askedFiles });
       if (capture) capture.turn = turn.id;
       turn.at = new Date().toISOString();
       thread.turns.push(turn);
@@ -513,7 +547,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (plan.memory && state.memoryEnabled) {
         state.memories.push({ id: `mem-${memorySeq++}`, kind: plan.memory.kind, text: plan.memory.text, from_thread: thread.id, created_at: turn.at, updated_at: turn.at });
       }
-      sse(res, "turn", publicTurn(turn));
+      sse(res, "turn", readerTurn(thread, turn, who));
       if (capture) sse(res, "capture", capture);
     }
     return res.end();
@@ -641,7 +675,13 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const th = mine().find((t) => t.id === r[1]);
       if (!th) return noThread();
       if (roleOf(th, who.person) === "viewer") return err(res, 403, "read_only", "you can read this conversation but not ask in it");
-      return ask(req, res, body.message, who.person, th);
+      // Attached files: one the caller cannot read is a 404 before anything is asked.
+      const ids = Array.isArray(body.attachments) ? body.attachments : [];
+      const unreadable = ids.some((id) => { const f = state.files.find((x) => x.id === id); return !f || !canRead(f, who.person); });
+      if (unreadable) return noThread();
+      state.attachAsks.push({ thread: th.id, ids });
+      th.files = [...new Set([...(th.files ?? []), ...ids])];
+      return ask(req, res, body.message, who.person, th, ids);
     }
     if ((r = p.match(/^\/v1\/threads\/([^/]+)\/people\/([^/]+)$/))) {
       const th = mine().find((t) => t.id === r[1]);
@@ -705,6 +745,127 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (!mem) return err(res, 404, "not_found", "not found");
       if (m === "PATCH") { mem.text = body.text; mem.updated_at = new Date().toISOString(); return json(res, 200, mem); }
       if (m === "DELETE") { state.memories = state.memories.filter((x) => x.id !== mem.id); res.writeHead(204); return res.end(); }
+    }
+
+
+    // --- The upload vault (spec 0052) -----------------------------------------------------
+    const noFile = () => err(res, 404, "not_found", "not found");
+    const vaultOff = () => err(res, 501, "no_vault", "this server keeps no uploaded files");
+    const fileOf = (id) => { const f = state.files.find((x) => x.id === id); return f && canRead(f, who.person) ? f : null; };
+    const placementKind = (pl) => (pl.startsWith("team:") ? "team" : pl.startsWith("interview:") ? "interview" : pl.startsWith("thread:") ? "thread" : pl);
+    const itemJson = (f) => ({
+      id: f.id, name: f.name, mime: f.mime, size: f.size, uploader: f.uploader, uploader_name: nameOf(f.uploader), mine: f.uploader === who.person,
+      placement: f.placement, placement_kind: placementKind(f.placement), labels: f.labels, extraction: f.extraction, uploaded_at: f.uploaded_at,
+    });
+    const visibility = (f) => {
+      const who1 = f.uploader === who.person ? "Only you" : `Only ${nameOf(f.uploader)}`;
+      const base = f.placement === "personal" ? who1 : f.placement === "company" ? "Everyone in the company"
+        : f.placement.startsWith("team:") ? "People in the Sales team, and admins" : "Everyone in the company (it was shared in an interview)";
+      return { kind: placementKind(f.placement), summary: f.labels.length ? `${base}, and only those cleared for: ${f.labels.join(", ")}` : base };
+    };
+    if (p.startsWith("/v1/files") || /^\/v1\/(interviews\/[^/]+\/attachments|conflicts\/[^/]+\/evidence)$/.test(p)) {
+      if (state.noVault) return vaultOff();
+    }
+    if (p === "/v1/files" && m === "GET") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase(), own = url.searchParams.get("owner"), kind = url.searchParams.get("placement"), type = url.searchParams.get("type");
+      const rows = state.files.filter((f) => canRead(f, who.person))
+        .filter((f) => !q || f.name.toLowerCase().includes(q))
+        .filter((f) => !own || (own === "mine" ? f.uploader === who.person : f.uploader !== who.person))
+        .filter((f) => !kind || placementKind(f.placement) === kind)
+        .filter((f) => !type || f.mime.startsWith(type))
+        .sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at));
+      const limit = Number(url.searchParams.get("limit") || 50);
+      const start = Number(url.searchParams.get("cursor") || 0);
+      const page = rows.slice(start, start + limit);
+      return json(res, 200, { items: page.map(itemJson), next_cursor: start + limit < rows.length ? String(start + limit) : null });
+    }
+    if (p === "/v1/files" && m === "POST") {
+      const parts = parseMultipart(req.rawBuffer ?? Buffer.alloc(0), req.headers["content-type"]);
+      if (!parts) return err(res, 415, "unsupported_media_type", "send the file as multipart form data");
+      const file = parts.find((x) => x.name === "file");
+      if (!file) return err(res, 400, "bad_request", "the form has no `file` field with the file to upload");
+      const field = (n) => parts.find((x) => x.name === n)?.data.toString("utf8");
+      state.uploads.push({ name: file.filename, type: file.type, bytes: file.data.length, placement: field("placement"), labels: field("labels") ?? null, auth: auth ?? "cookie", header: req.headers["x-requested-with"] ?? null });
+      if (/oversize/i.test(file.filename)) return err(res, 413, "file_too_large", "the file is larger than the limit of 25 MB", { limit: 25 * 1024 * 1024 });
+      if (/quota/i.test(file.filename)) return err(res, 429, "quota_exceeded", "this workspace has reached its storage limit for uploaded files; erase a file you no longer need or ask an admin to raise the limit");
+      const placement = field("placement") || "personal";
+      const dup = state.files.find((f) => !f.erased && f.uploader === who.person && f.placement === placement && Buffer.compare(f.bytes, file.data) === 0);
+      if (dup) return json(res, 200, { ...itemJson(dup), duplicate: true });
+      const name = file.filename || "untitled";
+      const pending = /pending/i.test(name);
+      const extraction = pending ? { state: "pending" } : /\.(png|jpg)$/i.test(name) ? { state: "none", why: "no text found in the image" }
+        : /broken/i.test(name) ? { state: "failed", why: "the file is damaged" } : { state: "done", chars: file.data.length, parts: 1 };
+      const f = { id: `f-${state.fileSeq++}`, name, mime: file.type || "application/octet-stream", uploader: who.person, placement, size: file.data.length,
+        labels: (field("labels") ?? "").split(",").map((l) => l.trim()).filter(Boolean), uploaded_at: new Date().toISOString(), extraction,
+        text: extraction.state === "done" ? file.data.toString("utf8") : null, perceptions: [], knowledge: [], bytes: file.data };
+      state.files.push(f);
+      return json(res, 201, { ...itemJson(f), duplicate: false });
+    }
+    if ((r = p.match(/^\/v1\/files\/([^/]+)(?:\/(text|content|perceptions|share|labels))?$/))) {
+      const f = fileOf(r[1]);
+      if (!f) return noFile();
+      const sub = r[2];
+      const manage = f.uploader === who.person || reviewer;
+      if (!sub && m === "GET") {
+        const attached = [];
+        for (const th of state.threads) if ((th.files ?? []).includes(f.id) && hasPerson(th, who.person)) attached.push({ kind: "thread", id: th.id, label: th.title });
+        for (const [iv, ids] of Object.entries(state.interviewFiles)) if (ids.includes(f.id)) attached.push({ kind: "interview", id: iv, label: state.interviews.find((x) => x.id === iv)?.topic ?? iv });
+        return json(res, 200, { ...itemJson(f), visibility: visibility(f),
+          perceptions: f.perceptions.map((v) => ({ id: v.id, author: v.author, author_name: nameOf(v.author), mine: v.author === who.person, text: v.text, at: v.at })),
+          attached_to: attached, knowledge: f.knowledge, can_share: manage && f.placement !== "company", can_relabel: manage, can_erase: manage });
+      }
+      if (sub === "text" && m === "GET") return json(res, 200, { id: f.id, extraction: f.extraction, text: f.text });
+      if (sub === "content" && m === "GET") {
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${f.name}"`, "x-content-type-options": "nosniff" });
+        return res.end(f.bytes);
+      }
+      if (sub === "perceptions" && m === "POST") {
+        if (!body.text || !String(body.text).trim()) return err(res, 400, "bad_request", "your view must not be empty");
+        state.perceptionBodies = [...(state.perceptionBodies ?? []), body];
+        f.perceptions.push({ id: `view-${f.perceptions.length + 10}`, author: who.person, text: body.text, at: new Date().toISOString() });
+        return json(res, 201, { id: `view-${f.perceptions.length + 9}`, item: f.id });
+      }
+      if (sub === "share" && m === "POST") {
+        if (!manage) return err(res, 403, "forbidden", "not permitted");
+        const rank = (pl) => (pl === "company" ? 2 : pl.startsWith("team:") ? 1 : 0);
+        if (rank(body.placement) <= rank(f.placement)) return err(res, 409, "not_wider", "sharing can only widen who sees a file");
+        f.placement = body.placement;
+        state.shares = [...(state.shares ?? []), { id: f.id, to: body.placement }];
+        return json(res, 200, itemJson(f));
+      }
+      if (sub === "labels" && m === "PUT") {
+        if (!manage) return err(res, 403, "forbidden", "not permitted");
+        f.labels = body.labels ?? [];
+        return json(res, 200, itemJson(f));
+      }
+      if (!sub && m === "DELETE") {
+        if (!manage) return err(res, 403, "forbidden", "not permitted");
+        f.erased = true; f.bytes = Buffer.alloc(0); f.text = null;
+        const retracted = f.knowledge.map((k) => k.id);
+        f.knowledge = [];
+        state.erasedFiles = [...(state.erasedFiles ?? []), f.id];
+        return json(res, 200, { id: f.id, erased: true, sources_erased: 1, retracted_claims: retracted });
+      }
+    }
+    if ((r = p.match(/^\/v1\/interviews\/([^/]+)\/attachments$/))) {
+      const row = state.interviews.find((x) => x.id === r[1] || (r[1] === "iv-1" && x.id === "iv-act"));
+      if (!row || row.interviewee !== who.person) return noFile();
+      const key = r[1];
+      if (m === "POST") {
+        const f = fileOf(body.item);
+        if (!f) return noFile();
+        state.interviewFiles[key] = [...new Set([...(state.interviewFiles[key] ?? []), f.id])];
+        return json(res, 201, chip(f));
+      }
+      if (m === "GET") return json(res, 200, chipsFor(state.interviewFiles[key] ?? [], who.person));
+    }
+    if ((r = p.match(/^\/v1\/conflicts\/([^/]+)\/evidence$/)) && m === "POST") {
+      const c = state.conflicts.find((x) => x.id === r[1]);
+      const f = fileOf(body.item);
+      if (!c || !f) return noFile();
+      const key = body.side ? `${c.id}:${body.side}` : c.id;
+      state.conflictFiles[key] = [...new Set([...(state.conflictFiles[key] ?? []), f.id])];
+      return json(res, 201, chip(f));
     }
 
     // --- Spec 0048 ----------------------------------------------------------------------
@@ -801,7 +962,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     }
 
     if (p === "/v1/conflicts" && m === "GET")
-      return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status === "open") });
+      return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status === "open").map((c) => ({ ...c, evidence: conflictEvidence(c, who.person) })) });
     if ((r = p.match(/^\/v1\/conflicts\/([^/]+)\/resolve$/)) && m === "POST") {
       if (!reviewer) return err(res, 403, "forbidden", "not permitted");
       const c = state.conflicts.find((x) => x.id === r[1]);
@@ -884,6 +1045,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     get aborted() { return state.aborted; },
     releaseTools: () => { toolsOpen(); },
     releaseAsk: () => { toolsOpen(); answerOpen(); },
+    /** A file that is still being read finishes (spec 0052). */
+    finishReading: (id) => { const f = state.files.find((x) => x.id === id); if (f) { f.extraction = { state: "done", chars: 20, parts: 1 }; f.text = "Read at last."; } },
     addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
     /** Mock state the tests look at: corrections, ratings, memories, threads. */
     get state() { return state; },

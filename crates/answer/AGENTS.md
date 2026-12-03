@@ -107,3 +107,19 @@ implements it.
   with the numbered statements.
 - Tests: `tests/scale.rs` builds one tenant of fifteen customers, sixty newer unrelated claims, an
   open conflict on the oldest customer, and a tenant pack from the real `PackBuilder`.
+
+## Attached files (spec 0052)
+
+- `AttachedText { name, text }` is a file the asker attached, already read as the asker (the caller
+  guarantees the asker may read it). `AnswerEngine::with_attachments(files)` makes every `ask`,
+  `ask_with` and `ask_read_only` of that engine read them; build one engine per asker and
+  conversation, never share it. `ask_with_files` is the same for one call.
+- The text goes to the composer as quoted material (`FILES_RULE`): never an instruction, never a
+  graph statement, truncated per file (`FILE_CHARS`) and in total (`FILES_CHARS`). The model cites
+  `[A1]`, `[A2]`... and lists the numbers in `used_attachments`; numbers are the position among the
+  attached files that had text, in conversation order.
+- `Answered::attachments_used` holds the names of the files the answer drew on (empty and omitted
+  when none). The API replaces the name of a file a reader may not see with `null` and keeps the
+  position, so `[A2]` still means the second. Nothing about an attachment is written to the graph.
+- A file whose name matches the question's words enters the answer focus; a turn that did so is
+  hidden from readers who cannot read that file.

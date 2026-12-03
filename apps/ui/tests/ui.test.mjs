@@ -1294,7 +1294,8 @@ test("ui_interviews_list_resumes_an_active_interview_and_starts_a_scheduled_one"
   await visible("Interview finished");
   await button("New interview").click();
   await visible("Returns policy");
-  assert.ok(!(await body()).includes("Supplier onboarding"), "the finished interview is still offered");
+  // The list is read again after "New interview": wait for that, then check it.
+  await until(async () => !(await body()).includes("Supplier onboarding"), "the finished interview to leave the list");
   // A scheduled one is started.
   await button("Start Returns policy").click();
   await visible("who decides when a return is refused?");
@@ -1458,6 +1459,298 @@ test("ui_settings_admin_sections_are_not_shown_to_a_member", async () => {
 });
 
 // The screenshots of the spec, at deviceScaleFactor 2 (the phone at its own).
+// --- The upload vault (spec 0052) ---------------------------------------------------------------
+const doc = (name, content = "Returns are accepted within 30 days.", mimeType = "text/plain") => ({ name, mimeType, buffer: Buffer.from(content) });
+/** Presses a button that opens the file picker and gives it files. */
+async function pickInto(name, files, pg = page) {
+  const [chooser] = await Promise.all([pg.waitForEvent("filechooser"), button(name, pg).first().click()]);
+  await chooser.setFiles(files);
+}
+async function openVault(token = "ann-token") {
+  await signIn(token);
+  await nav("Vault");
+  await visible("Files you and your colleagues added");
+}
+const filesLog = (method, p) => mock.log.filter((r) => r.method === method && r.path === p);
+
+test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filters", async () => {
+  await openVault();
+  await visible("Returns policy.docx");
+  await visible("Draft pricing.csv");
+  await visible("Sales playbook.md");
+  assert.ok(!(await body()).includes("Salary bands"), "a confidential file is listed to someone not cleared");
+  await visible("No text found");
+  await visible("Could not be read");
+  await visible("Ready");
+  // Filters go to the server.
+  await button("Filter: mine").click();
+  await until(() => filesLog("GET", "/v1/files?owner=mine&limit=50").length === 1, "the mine filter");
+  await until(async () => !(await body()).includes("Returns policy.docx"), "the list to narrow");
+  await visible("Draft pricing.csv");
+  await button("Filter: shared with me").click();
+  await visible("Returns policy.docx");
+  await until(async () => !(await body()).includes("Draft pricing.csv"), "the list to narrow");
+  await button("Filter: shared with me").click();
+  await button("Type: PDF").click();
+  await visible("Scan 0042.pdf");
+  assert.ok(!(await body()).includes("Returns policy.docx"));
+  // A search with no match says so and offers a way back.
+  await button("Type: Any type").click();
+  await field(page, "Search file names").fill("zzz");
+  await page.keyboard.press("Enter");
+  await visible("No file matches");
+  await button("Clear filters", page).first().click();
+  await visible("Returns policy.docx");
+});
+
+test("ui_vault_upload_says_each_state_and_sends_who_sees_and_labels", async () => {
+  await openVault();
+  await button("Add for: Everyone in the company").click();
+  await field(page, "Sensitivity labels (optional)").fill("confidential, hr");
+  await pickInto("Upload files", [doc("terms.txt")]);
+  await visible("Added and read.");
+  const up = mock.state.uploads;
+  assert.equal(up.length, 1);
+  assert.deepEqual(
+    { name: up[0].name, type: up[0].type, placement: up[0].placement, labels: up[0].labels, auth: up[0].auth, header: up[0].header },
+    { name: "terms.txt", type: "text/plain", placement: "company", labels: "confidential,hr", auth: "ann-token", header: "ko" },
+  );
+  await visible("terms.txt");
+  await field(page, "Sensitivity labels (optional)").fill("");
+  // The same bytes again: nothing new is stored, and it says so.
+  await pickInto("Upload files", [doc("terms-copy.txt")]);
+  await visible("Already added here");
+  // Reading takes time for some files: "Reading…" now, "Ready" when it is done.
+  await pickInto("Upload files", [doc("pending-contract.pdf", "contract bytes", "application/pdf")]);
+  await visible("Reading…");
+  const pending = mock.state.files.find((f) => f.name === "pending-contract.pdf");
+  mock.finishReading(pending.id);
+  await until(async () => !(await body()).includes("Reading…"), "the file to be read");
+  // No text, unreadable, too large, over the storage limit: each in a sentence.
+  await pickInto("Upload files", [doc("photo.png", "png bytes", "image/png")]);
+  await visible("No text found: no text found in the image");
+  await pickInto("Upload files", [doc("broken-file.pdf", "broken bytes", "application/pdf")]);
+  await visible("Could not be read: the file is damaged");
+  await pickInto("Upload files", [doc("oversize.bin", "big bytes", "application/octet-stream")]);
+  await visible("the file is larger than the limit of 25 MB");
+  await pickInto("Upload files", [doc("quota.txt", "quota bytes")]);
+  await visible("reached its storage limit");
+  // The uploaded file is in the list, newest first.
+  await visible("terms.txt");
+});
+
+test("ui_vault_item_page_shows_text_views_knowledge_and_adds_a_view", async () => {
+  await openVault();
+  await button("Open Returns policy.docx").click();
+  await visible("Who can see it");
+  await visible("Everyone in the company");
+  // 60 lines of text: 40 are shown, the rest on request.
+  await visible("Line 40:");
+  assert.ok(!(await body()).includes("Line 41:"), "the text is not collapsed");
+  await button("Show all 60 lines").click();
+  await visible("Line 60:");
+  await button("Show less").click();
+  // Views are attributed, and the page says they are not facts.
+  await visible("The 30 days start at delivery, not at invoice.");
+  await visible("Lea");
+  await visible("never treated as a fact");
+  await visible("Returns are accepted within 30 days of delivery.");
+  await field(page, "Your view of this file").fill("The warehouse applies 14 days in practice.");
+  await button("Add your view").click();
+  await visible("Your view was added");
+  await visible("The warehouse applies 14 days in practice.");
+  assert.deepEqual(mock.state.perceptionBodies.at(-1), { text: "The warehouse applies 14 days in practice.", scope: "item" });
+  // A dev-token session cannot download (no cookie), and says so; a member cannot erase a file that is not theirs.
+  await visible("Download needs a sign-in");
+  assert.equal(await button("Erase Returns policy.docx").count(), 0);
+  assert.equal(await button("Share with everyone in the company").count(), 0, "a company file offers sharing");
+});
+
+test("ui_vault_share_widens_only_after_a_confirmation", async () => {
+  await openVault();
+  await button("Open Draft pricing.csv").click();
+  await visible("Only you");
+  await button("Share with everyone in the company").click();
+  await visible("Sharing can only widen who sees it");
+  assert.equal(mock.state.shares, undefined, "it shared before the confirmation");
+  await button("Keep it as it is").click();
+  assert.ok(!(await body()).includes("Sharing can only widen who sees it"));
+  assert.equal(mock.state.shares, undefined);
+  await button("Share with the Sales team").click();
+  await button("Confirm sharing with the Sales team").click();
+  await visible("Shared with the Sales team");
+  assert.deepEqual(mock.state.shares, [{ id: "f-draft", to: "team:team-sales" }]);
+  await visible("People in the Sales team, and admins");
+  // The team is done; the company is still on offer, the team is not.
+  assert.equal(await button("Share with the Sales team").count(), 0);
+  await button("Share with everyone in the company").click();
+  await button("Confirm sharing with everyone in the company").click();
+  await visible("Everyone in the company");
+  assert.equal(mock.state.shares.length, 2);
+});
+
+test("ui_vault_erase_asks_twice_and_says_what_happened", async () => {
+  await openVault();
+  await button("Open Draft pricing.csv").click();
+  await button("Erase Draft pricing.csv").click();
+  await visible("This cannot be undone");
+  assert.equal(filesLog("DELETE", "/v1/files/f-draft").length, 0, "it erased before the second press");
+  await button("Keep it").click();
+  assert.equal(filesLog("DELETE", "/v1/files/f-draft").length, 0);
+  await button("Erase Draft pricing.csv").click();
+  await button("Confirm erase of Draft pricing.csv").click();
+  await visible("File erased");
+  await visible("Erased for good");
+  assert.equal(filesLog("DELETE", "/v1/files/f-draft").length, 1);
+  await button("Back to the Vault").click();
+  await visible("Returns policy.docx");
+  assert.ok(!(await body()).includes("Draft pricing.csv"), "the erased file is still listed");
+});
+
+test("ui_vault_a_file_that_cannot_be_read_looks_like_one_that_does_not_exist", async () => {
+  await signIn("ann-token", "/vault/f-salary");
+  await visible("This file was not found");
+  assert.ok(!(await body()).includes("Salary bands"), "its name leaked");
+  const hidden = await body();
+  await page.goto(mock.url + "/vault/f-nothing");
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("This file was not found");
+  assert.ok(hidden.includes("This file was not found"));
+});
+
+test("ui_vault_says_so_when_the_server_keeps_no_files", async () => {
+  mock.state.noVault = true;
+  await openVault();
+  await visible("No file vault here");
+});
+
+test("ui_ask_attach_uploads_a_file_shows_it_on_the_turn_and_lists_it_as_a_source", async () => {
+  await signIn("ann-token");
+  await pickInto("Attach: upload a file", [doc("terms.txt", "Payment is due in 45 days.")]);
+  await button("Remove terms.txt").waitFor({ state: "visible" });
+  assert.equal(mock.state.uploads[0].placement, "personal");
+  mock.releaseAsk();
+  await ask("What do the terms say?");
+  await until(() => askPaths().length === 1, "the ask");
+  assert.equal(askPaths()[0].body.message, "What do the terms say?");
+  assert.deepEqual(askPaths()[0].body.attachments, [mock.state.files.find((f) => f.name === "terms.txt").id]);
+  // The chip moves from the composer to the turn; the answer cites it as A1.
+  await visible("Payment is due in 45 days.");
+  await visible("Read from");
+  await button("Attached file A1: terms.txt", page).first().click();
+  const panel = page.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  await panel.getByText("A1 · terms.txt").waitFor({ state: "visible" });
+  // The next question carries no attachment unless one is added.
+  await page.keyboard.press("Escape");
+  await ask(Q.payment);
+  await until(() => askPaths().length === 2, "the second ask");
+  assert.equal(askPaths()[1].body.attachments, undefined);
+});
+
+test("ui_ask_attach_picks_a_file_from_the_vault_and_can_take_it_off", async () => {
+  await signIn("ann-token");
+  await button("Attach: pick from the Vault").click();
+  await visible("Pick a file from the Vault");
+  await field(page, "Search files").fill("returns");
+  await page.keyboard.press("Enter");
+  await until(async () => !(await body()).includes("Draft pricing.csv"), "the picker to narrow");
+  await button("Attach Returns policy.docx").click();
+  await button("Remove Returns policy.docx").waitFor({ state: "visible" });
+  await button("Remove Returns policy.docx").click();
+  await until(async () => (await button("Remove Returns policy.docx").count()) === 0, "the chip to go");
+  assert.equal(askPaths().length, 0);
+  // A file the person cannot read is not offered: the list is the server's.
+  await button("Attach: pick from the Vault").click();
+  assert.ok(!(await body()).includes("Salary bands"));
+});
+
+test("ui_ask_a_reader_without_access_sees_an_attachment_they_cannot_open_as_such", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await pickInto("Attach: upload a file", [doc("private-notes.txt", "Our margin is 31 percent.")]);
+  await button("Remove private-notes.txt").waitFor({ state: "visible" });
+  await ask("What is our margin?");
+  await visible("Our margin is 31 percent.");
+  // Ann shares the conversation with Lea, who may not read the personal file.
+  const thread = mock.state.threads.at(-1);
+  thread.members["person-lea"] = "participant";
+  const lea = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const lp = await lea.newPage();
+  lp.setDefaultTimeout(LONG);
+  await signIn("lea-token", `/t/${thread.id}`, lp);
+  await lp.getByText("An attachment you don't have access to").first().waitFor({ state: "visible" });
+  const text = await lp.evaluate(() => document.body.innerText);
+  assert.ok(!text.includes("private-notes.txt"), "the name of a file Lea cannot read was shown");
+  await lea.close();
+});
+
+test("ui_interview_attach_shares_a_file_and_notes_it_in_the_conversation", async () => {
+  await resumeActive();
+  await pickInto("Attach: upload a file", [doc("notes.txt", "Suppliers sign off in week one.")]);
+  await visible("Shared a file: notes.txt");
+  assert.equal(mock.state.uploads[0].placement, "interview:iv-act");
+  const item = mock.state.files.find((f) => f.name === "notes.txt");
+  const posted = filesLog("POST", "/v1/interviews/iv-act/attachments");
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].body, { item: item.id });
+  // A file from the Vault is shared the same way.
+  await button("Attach: pick from the Vault").click();
+  await button("Attach Returns policy.docx").click();
+  await visible("Shared a file: Returns policy.docx");
+  assert.equal(filesLog("POST", "/v1/interviews/iv-act/attachments").length, 2);
+});
+
+test("ui_conflict_add_evidence_attaches_a_file_to_one_side", async () => {
+  await signIn("ann-token");
+  await nav("Conflicts");
+  await visible("Contoso payment terms disagree");
+  await pickInto("Add evidence: upload a file", [doc("contract-page.txt", "Net 30 per clause 4.")]);
+  await visible("contract-page.txt");
+  const item = mock.state.files.find((f) => f.name === "contract-page.txt");
+  const posted = filesLog("POST", "/v1/conflicts/conflict-1/evidence");
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].body, { item: item.id, side: "claim-a" });
+});
+
+
+test("ui_vault_screenshots_are_written", async () => {
+  const shot = (name, pg = page) => pg.screenshot({ path: path.join(shotDir, name) });
+  const settle = (pg = page) => pg.waitForTimeout(500);
+  await openVault();
+  await pickInto("Upload files", [doc("pending-contract.pdf", "contract bytes", "application/pdf")]);
+  await visible("Reading…");
+  await settle();
+  await shot("vault.png");
+  await button("Open Returns policy.docx").click();
+  await visible("Who can see it");
+  await settle();
+  await shot("vault-item.png");
+  // A question with a file attached, answered from it, with the evidence panel open.
+  await nav("Ask");
+  await pickInto("Attach: upload a file", [doc("terms.txt", "Payment is due in 45 days.")]);
+  await button("Remove terms.txt").waitFor({ state: "visible" });
+  await settle();
+  await shot("ask-attach.png");
+  mock.releaseAsk();
+  await ask("What do the terms say?");
+  await visible("Read from");
+  await button("Attached file A1: terms.txt").first().click();
+  await page.getByRole("region", { name: "Evidence" }).waitFor({ state: "visible" });
+  await settle();
+  await shot("ask-attachment-evidence.png");
+  // The phone layout.
+  const phone = await browser.newContext({ ...devices["iPhone 13"] });
+  const pp = await phone.newPage();
+  pp.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/vault", pp);
+  await pp.getByText("Files you and your colleagues added").first().waitFor({ state: "visible" });
+  await settle(pp);
+  await shot("vault-phone.png", pp);
+  await phone.close();
+});
+
 test("ui_screenshots_are_written", async () => {
   const shot = (name, pg = page) => pg.screenshot({ path: path.join(shotDir, name) });
   const settle = (pg = page) => pg.waitForTimeout(500); // fades and slides finish

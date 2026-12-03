@@ -675,3 +675,76 @@ test("real_oidc_refusals_are_plain_and_new_people_become_members", async () => {
   await tab.close();
   await identity("ada@acme.example", "Ada Admin");
 });
+
+// --- The upload vault (spec 0052), on the real server -------------------------------------------
+const pickInto = async (name, files, pg = page) => {
+  const [chooser] = await Promise.all([pg.waitForEvent("filechooser"), button(name, pg).first().click()]);
+  await chooser.setFiles(files);
+};
+const termsFile = (name) => ({ name, mimeType: "text/plain", buffer: Buffer.from(`Payment terms are net 45 days for Acme (${name}).\n\nRenewals happen in January.\n`) });
+
+test("real_upload_then_ask_with_the_attachment_cites_it_and_lists_it_in_the_evidence", async () => {
+  await signIn("ben-token");
+  await button("Vault").click();
+  await visible("Files you and your colleagues added");
+  await pickInto("Upload files", [termsFile("q3-notes.txt")]);
+  await visible("Added and read.");
+  assert.equal(requested(/^POST \/v1\/files$/).length, 1);
+  await button("Ask").click();
+  await button("Attach: pick from the Vault").click();
+  await button("Attach q3-notes.txt").click();
+  await button("Remove q3-notes.txt").waitFor({ state: "visible" });
+  await ask("What are the payment terms?");
+  await visible("net 45 days");
+  await visible("Read from");
+  await settle();
+  await page.screenshot({ path: path.join(shotDir, "real-attachment.png") });
+  await button("Attached file A1: q3-notes.txt").first().click();
+  const panel = page.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  await panel.getByText("A1 · q3-notes.txt").waitFor({ state: "visible" });
+});
+
+test("real_a_shared_file_can_be_found_and_cited_by_someone_else_but_a_private_one_cannot", async () => {
+  const ben = await newPage();
+  await signIn("ben-token", "/vault", ben.pg);
+  await pickInto("Upload files", [termsFile("acme-renewal-terms.txt")], ben.pg);
+  await visible("Added and read.", ben.pg);
+  const cara = await newPage();
+  await signIn("cara-token", "/vault", cara.pg);
+  await visible("Files you and your colleagues added", cara.pg);
+  await settle(cara.pg);
+  assert.ok(!(await body(cara.pg)).includes("acme-renewal-terms.txt"), "a private file is listed to someone else");
+  const mine = (await api("ben-token", "/v1/files?q=acme-renewal")).json.items[0];
+  await cara.pg.goto(origin + `/vault/${mine.id}`);
+  await field(cara.pg, "Dev token").fill("cara-token");
+  await cara.pg.getByRole("button", { name: "Sign in" }).click();
+  await visible("This file was not found", cara.pg);
+  await ben.pg.getByRole("button", { name: "Open acme-renewal-terms.txt" }).click();
+  await button("Share with everyone in the company", ben.pg).click();
+  await visible("Sharing can only widen who sees it", ben.pg);
+  await button("Confirm sharing with everyone in the company", ben.pg).click();
+  await visible("Shared with everyone in the company", ben.pg);
+  await signIn("cara-token", "/", cara.pg);
+  await button("Attach: pick from the Vault", cara.pg).click();
+  await button("Attach acme-renewal-terms.txt", cara.pg).click();
+  await ask("What are the renewal payment terms?", cara.pg);
+  await visible("net 45 days", cara.pg);
+  await visible("Read from", cara.pg);
+  await ben.c.close();
+  await cara.c.close();
+});
+
+test("real_erase_a_file_removes_it_from_the_list_after_two_presses", async () => {
+  await signIn("ben-token", "/vault");
+  await pickInto("Upload files", [termsFile("scratch-notes.txt")]);
+  await visible("Added and read.");
+  await page.getByRole("button", { name: "Open scratch-notes.txt" }).click();
+  await button("Erase scratch-notes.txt").click();
+  await visible("This cannot be undone");
+  assert.equal(requested(/^DELETE \/v1\/files\//).length, 0, "erased before the confirmation");
+  await button("Confirm erase of scratch-notes.txt").click();
+  await visible("File erased");
+  assert.equal(requested(/^DELETE \/v1\/files\//).length, 1);
+  assert.equal((await api("ben-token", "/v1/files?q=scratch")).json.items.length, 0);
+});
