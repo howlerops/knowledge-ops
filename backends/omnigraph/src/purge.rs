@@ -478,11 +478,6 @@ impl TenantDir {
         }
     }
 
-    /// The URI (or path) of a generation directory.
-    pub(crate) fn uri_of(&self, root: &str, tenant: impl std::fmt::Display, name: &str) -> String {
-        format!("{root}/{tenant}/{name}")
-    }
-
     /// Deletes one generation: a directory, or every object under its prefix.
     pub(crate) async fn remove(&self, name: &str) -> Result<(), StoreError> {
         match self {

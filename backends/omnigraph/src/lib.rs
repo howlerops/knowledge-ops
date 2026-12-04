@@ -66,6 +66,8 @@ pub struct OmnigraphStore {
     state: tokio::sync::Mutex<State>,
     /// Test hook: make the next purge fail after this step, leaving the disk as a crash would.
     failpoint: std::sync::Mutex<Option<PurgeStep>>,
+    /// The engine's storage client for an object-store root (`None` for a local root).
+    object: Option<Arc<dyn omnigraph::storage::StorageAdapter>>,
 }
 
 /// A tenant graph held for reading: a purge cannot swap its directory while this lives.
@@ -104,8 +106,15 @@ impl OmnigraphStore {
         if !is_uri(&config.root) {
             tokio::fs::create_dir_all(&config.root).await.map_err(be)?;
         }
+        let root = config.root.trim_end_matches('/').to_owned();
+        let object = if is_uri(&root) {
+            Some(omnigraph::storage::storage_for_uri(&root).map_err(be)?)
+        } else {
+            None
+        };
         Ok(Self {
-            root: config.root.trim_end_matches('/').to_owned(),
+            object,
+            root,
             max_open: config.max_open_graphs.max(1),
             state: tokio::sync::Mutex::new(State::default()),
             failpoint: std::sync::Mutex::new(None),
@@ -119,13 +128,22 @@ impl OmnigraphStore {
 
     /// The live graph of a tenant: `graph.omni`, or the directory the purge pointer names.
     async fn uri(&self, tenant: TenantId) -> Result<String, StoreError> {
-        let name = if is_uri(&self.root) {
-            purge::BASE.to_owned()
-        } else {
-            let dir = std::path::PathBuf::from(format!("{}/{tenant}", self.root));
-            purge::current_name(&dir).await?
-        };
+        let name = self.tenant_dir(tenant).pointer().await?.name;
         Ok(format!("{}/{tenant}/{name}", self.root))
+    }
+
+    /// Where the tenant's generations and pointer live.
+    fn tenant_dir(&self, tenant: TenantId) -> purge::TenantDir {
+        match &self.object {
+            Some(adapter) => purge::TenantDir::Object {
+                adapter: Arc::clone(adapter),
+                prefix: format!("{}/{tenant}", self.root),
+            },
+            None => purge::TenantDir::Local(std::path::PathBuf::from(format!(
+                "{}/{tenant}",
+                self.root
+            ))),
+        }
     }
 
     async fn ensure_dir(&self, tenant: TenantId) -> Result<(), StoreError> {
@@ -154,16 +172,18 @@ impl OmnigraphStore {
     }
 
     /// Completes or abandons a purge that stopped halfway (see `purge::recover`). Skipped for
-    /// a tenant a purge in this process is working on, and for object-store roots.
+    /// a tenant a purge in this process is working on.
     async fn recover(&self, st: &State, tenant: TenantId) -> Result<(), StoreError> {
-        if is_uri(&self.root) || st.pinned.contains_key(&tenant) {
+        if st.pinned.contains_key(&tenant) {
             return Ok(());
         }
-        let dir = std::path::PathBuf::from(format!("{}/{tenant}", self.root));
-        if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
-            purge::recover(&dir).await?;
+        if self.object.is_none() {
+            let dir = std::path::PathBuf::from(format!("{}/{tenant}", self.root));
+            if !tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+                return Ok(());
+            }
         }
-        Ok(())
+        self.tenant_dir(tenant).recover().await
     }
 
     /// The tenant's graph if it exists and was fully created.
@@ -241,10 +261,6 @@ impl OmnigraphStore {
     async fn purge_impl(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
         let tenant = ctx.tenant();
         let g = self.writer(ctx).await?;
-        if is_uri(&self.root) {
-            // The switch is a pointer file renamed over; an object store has no such thing.
-            return Err(StoreError::Unsupported);
-        }
         self.state
             .lock()
             .await
@@ -278,23 +294,23 @@ impl OmnigraphStore {
         purge: &Purge,
     ) -> Result<Swapped, (StoreError, bool)> {
         let pre = |e: StoreError| (e, false);
-        let tenant_dir = std::path::PathBuf::from(format!("{}/{tenant}", self.root));
-        let old_name = purge::current_name(&tenant_dir).await.map_err(pre)?;
+        let tenant_dir = self.tenant_dir(tenant);
+        let seen = tenant_dir.pointer().await.map_err(pre)?;
+        let old_name = seen.name.clone();
         let new_name = purge::next_name(&old_name);
-        let new_path = tenant_dir.join(&new_name);
         let new_uri = format!("{}/{tenant}/{new_name}", self.root);
         // Anything but the live graph is garbage from an earlier failed attempt.
-        purge::sweep(&tenant_dir, &old_name).await.map_err(pre)?;
+        tenant_dir.sweep(&old_name).await.map_err(pre)?;
         let built = match purge::rebuild(&g.g, purge, &new_uri, Arc::clone(&g.g.write)).await {
             Ok(Some(b)) => b,
             Ok(None) => return Ok(Swapped::Nothing(Purged::default())),
             Err(e) => {
-                let _ = purge::remove_dir(&new_path).await;
+                let _ = tenant_dir.remove(&new_name).await;
                 return Err((e, false));
             }
         };
         let fresh = async {
-            purge::sync_tree(new_path.clone()).await?;
+            tenant_dir.make_durable(&new_name).await?;
             // The new graph must open before anything points at it.
             let fresh = Graph::open(&new_uri, Arc::clone(&g.g.write)).await?;
             if !fresh.is_created().await? {
@@ -308,7 +324,7 @@ impl OmnigraphStore {
         let fresh = match fresh {
             Ok(f) => f,
             Err(e) => {
-                let _ = purge::remove_dir(&new_path).await;
+                let _ = tenant_dir.remove(&new_name).await;
                 return Err((e, false));
             }
         };
@@ -316,12 +332,12 @@ impl OmnigraphStore {
         // No reader holds the old directory while it is switched away and deleted.
         let _gate = Arc::clone(&g.g.gate).write_owned().await;
         let fail = |e: StoreError| (e, true);
-        purge::switch_to(&tenant_dir, &new_name)
-            .await
-            .map_err(fail)?;
+        // Losing the pointer race deletes nothing here; the next access recovers by the
+        // pointer, whoever it names.
+        tenant_dir.switch(&new_name, &seen).await.map_err(fail)?;
         g.g.mark_stale();
         self.failpoint(PurgeStep::Switched).map_err(fail)?;
-        purge::sweep(&tenant_dir, &new_name).await.map_err(fail)?;
+        tenant_dir.sweep(&new_name).await.map_err(fail)?;
         self.failpoint(PurgeStep::OldRemoved).map_err(fail)?;
         Ok(Swapped::Done(built.purged, fresh))
     }

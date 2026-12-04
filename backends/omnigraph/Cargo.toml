@@ -36,7 +36,13 @@ name = "ko-server-omnigraph"
 path = "src/bin/ko-server-omnigraph.rs"
 
 [dev-dependencies]
-omnigraph-engine = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2" }
+# `dst` (test builds only) lets an `s3://name` root resolve to an in-memory simulated bucket
+# inside the engine (`omnigraph_storage::simulated_bucket`); nothing else about the engine
+# changes when no harness installs a seam. Used by tests/purge_objects.rs.
+omnigraph-engine = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2", features = ["dst"] }
+omnigraph-storage = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2", features = ["dst"] }
+object_store = { version = "0.14.2", default-features = false }
+futures = "0.3"
 omnigraph-compiler = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2" }
 ko-store = { path = "../../crates/store", features = ["testkit"] }
 tempfile = "3"
