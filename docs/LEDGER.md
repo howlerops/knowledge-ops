@@ -99,6 +99,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0071 | Tenant model URL pinned to the checked address; credential scope for every source | 32 | code | claude-code-standard | landed | c75da46 |
 | 0072 | Erasing a person reaches the rest of what they wrote | 33 | code | claude-code-standard | landed | c223bc1 |
 | 0073 | The interview crate offers the two halves of a reply | 33 | code | claude-code-standard | landed | c223bc1 |
+| 0074 | The Omnigraph backend purges erased history on object storage | 34 | code | claude-code-standard | ready |  |
+| 0075 | A queued job is only taken by a process that holds the tenant graph | 34 | code | claude-code-standard | ready |  |
+| 0076 | Tenant-supplied model URLs where a proxy is the only way out | 34 | code | claude-code-standard | ready |  |
+| 0077 | Erasing a person deletes the bot replies in Slack; erasure tested through the routes | 34 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
