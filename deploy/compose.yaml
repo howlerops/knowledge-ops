@@ -77,6 +77,10 @@ services:
       KO_SLACK_BOT_TOKEN: ${KO_SLACK_BOT_TOKEN:-}
       # Lets a tenant point a self-hosted model at a private address (`1`). Leave empty.
       KO_ALLOW_PRIVATE_MODEL_HOSTS: ${KO_ALLOW_PRIVATE_MODEL_HOSTS:-}
+      # `proxy` only when a proxy is the only way out (see docs/DEPLOY.md); empty: direct.
+      KO_TENANT_MODEL_EGRESS: ${KO_TENANT_MODEL_EGRESS:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
       # Most chat calls in flight at once to one model (1 to 32; empty: 8). A 429 halves it.
       KO_MODEL_MAX_CONCURRENCY: ${KO_MODEL_MAX_CONCURRENCY:-}
       KO_MODEL_THINKING: ${KO_MODEL_THINKING:-}

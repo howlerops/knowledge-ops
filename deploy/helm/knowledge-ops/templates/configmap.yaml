@@ -20,6 +20,15 @@ data:
   {{- if .Values.server.allowPrivateModelHosts }}
   KO_ALLOW_PRIVATE_MODEL_HOSTS: "1"
   {{- end }}
+  {{- with .Values.server.tenantModelEgress }}
+  KO_TENANT_MODEL_EGRESS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.httpsProxy }}
+  HTTPS_PROXY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.noProxy }}
+  NO_PROXY: {{ . | quote }}
+  {{- end }}
   {{- with .Values.server.modelMaxConcurrency }}
   KO_MODEL_MAX_CONCURRENCY: {{ . | quote }}
   {{- end }}

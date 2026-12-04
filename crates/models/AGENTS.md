@@ -68,3 +68,11 @@ implements it.
   addresses reuse connections; `pinned_client_count()` is for tests. A 3xx on a pinned call is
   `NotPermitted`. `chat` (the platform's own providers) is untouched: one client, default
   redirects and proxy, no extra lookup. `MockChat` and replaying `RecordedChat` pass through.
+- Egress proxy (spec 0076). `ChatModel::chat_via_proxy(request, &EgressProxy)` (refusing default;
+  `OpenAiCompatChat` implements it, `MockChat` and replaying `RecordedChat` pass through). The
+  pinned design through a proxy (CONNECT to the checked address) is NOT possible with reqwest
+  0.12.28: a proxied request puts the host NAME in CONNECT, so the proxy resolves it again and
+  the pin does not hold. `tests/egress_proxy.rs` records what a loopback proxy receives; do not
+  claim a pin through a proxy unless that test is changed by a client that can do it. The call
+  uses only the given proxy (`no_proxy()` then `proxy()`), no redirects, https only;
+  `EgressProxy::applies_to` evaluates `NO_PROXY` (names, suffixes, addresses, CIDR, `*`).

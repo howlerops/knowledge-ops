@@ -50,6 +50,14 @@ server:
   # KO_ALLOW_PRIVATE_MODEL_HOSTS: lets a tenant point a self-hosted provider at a private address.
   # Link-local addresses (the cloud metadata address) are never allowed.
   allowPrivateModelHosts: false
+  # KO_TENANT_MODEL_EGRESS ("direct" or "proxy"; empty is direct). Set "proxy" only when a proxy
+  # is the only way out. A tenant's own model URL then goes through httpsProxy (below), which
+  # looks the name up again, so that proxy must itself refuse private and link-local
+  # destinations. See docs/DEPLOY.md.
+  tenantModelEgress: ""
+  # HTTPS_PROXY and NO_PROXY for the server (no credentials here: this is a ConfigMap).
+  httpsProxy: ""
+  noProxy: ""
   # KO_MODEL_MAX_CONCURRENCY (1 to 32): most chat calls in flight at once to one model. A 429
   # from the provider halves it for a while. Empty uses the default (8).
   modelMaxConcurrency: ""

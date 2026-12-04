@@ -56,3 +56,12 @@ implements it.
   matter, but the *answer itself* is only as good as the resolver (a hostile resolver is out of
   scope). Embeddings and speech clients are platform-configured and not behind this guard; tenant
   settings hold a chat provider only.
+
+## Tenant model egress (spec 0076)
+
+`TenantEgress` (`hosts.rs`): `Direct` (default: pinned to the checked address, no proxy) or
+`Proxy` (`KO_TENANT_MODEL_EGRESS=proxy`: through `HTTPS_PROXY`, which resolves the name again, so
+no pin; the address check still runs before every call). `GuardedChat::new` reads the environment
+(`TenantEgress::from_env`, unusable values fall back to direct; `ko-api` refuses to start with
+them); tests use `with_egress`. A host in `NO_PROXY` stays pinned and direct. Never set process
+environment variables in tests.

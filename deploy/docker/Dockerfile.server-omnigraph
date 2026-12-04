@@ -8,8 +8,8 @@
 # one container per volume. Never mount the same volume into two containers.
 #
 # COLD BUILD: about 40 minutes (the Omnigraph engine and Lance/DataFusion/Arrow dependency tree,
-# see docs/adr/0003 and 0006), and the release binary is large. Every later build reuses the
-# dependency layer (cargo-chef) unless Cargo.lock or a manifest changes.
+# see docs/adr/0003 and 0006), and the release binary is large. Later builds on the same machine
+# reuse the cache mounts.
 #
 # Build from the repository root (see docs/DEPLOY.md):
 #   docker build -f deploy/docker/Dockerfile.server-omnigraph -t knowledge-ops/server-omnigraph:dev .
@@ -24,34 +24,21 @@
 # placeholder fails the build on purpose; pass --build-arg RUST_IMAGE=... to build with a tag.
 ARG RUST_IMAGE=rust:1.100-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86
 ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-# Release of cargo-chef, pinned. Refresh deliberately: `cargo search cargo-chef` or the crate page.
-ARG CARGO_CHEF_VERSION=0.1.78
 ARG UI_DIR=deploy/docker/no-ui
 
-# ---------------------------------------------------------------- chef: tool
-FROM ${RUST_IMAGE} AS chef
-ARG CARGO_CHEF_VERSION
+# ---------------------------------------------------------------- build
+# No cargo-chef: backends/omnigraph is its own workspace and depends on crates/* by path, and a
+# chef recipe does not carry manifests from outside the workspace (found when CI first built
+# this image, 2026-12-04). Cache mounts keep the registry and target directory between builds
+# on one machine; a fresh machine pays the full build.
+FROM ${RUST_IMAGE} AS build
 ENV RUSTUP_TOOLCHAIN=stable
-RUN cargo install cargo-chef --version ${CARGO_CHEF_VERSION} --locked
 WORKDIR /src
-
-# ---------------------------------------------------------------- planner: recipe
-# The recipe lists the dependency graph only. Editing a source file does not change it.
-FROM chef AS planner
 COPY . .
 WORKDIR /src/backends/omnigraph
-RUN cargo chef prepare --recipe-path /recipe.json
-
-# ---------------------------------------------------------------- build
-FROM chef AS build
-COPY --from=planner /recipe.json /recipe.json
-WORKDIR /src/backends/omnigraph
-# Dependency layer: built from the recipe alone, so it is cached until Cargo.lock or a manifest
-# changes. backends/omnigraph is its own workspace (excluded from the root one) and depends on
-# crates/* by path, so the recipe includes those manifests too.
-RUN cargo chef cook --release --locked --recipe-path /recipe.json
-COPY . /src
-RUN cargo build --locked --release --bin ko-server-omnigraph \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/backends/omnigraph/target \
+    cargo build --locked --release --bin ko-server-omnigraph \
  && install -D -m 0755 /src/backends/omnigraph/target/release/ko-server-omnigraph /out/ko-server-omnigraph
 
 # ---------------------------------------------------------------- runtime

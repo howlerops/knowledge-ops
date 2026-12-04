@@ -415,3 +415,130 @@ async fn run(url: String) {
             .count()
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Spec 0075: a job is only taken by a process that holds its tenant's graph.
+//
+// Two runtimes in this test process stand in for two server processes: they share the
+// Postgres registry and queue and each has a store (graphs in memory) of its own.
+
+mod holding {
+    use super::*;
+    use ko_api::SharedJobQueue;
+    use ko_control_pg::PgMeter;
+    use ko_kernel::{Person, PersonId, Region, TenantId};
+    use ko_models::{MockChat, ModelSet};
+    use ko_policy::PolicySet;
+    use ko_skills::ActionRegistry;
+    use ko_store::MemoryStore;
+    use ko_worker::{FixedModels, NewTenant, NoConnectors, Runtime, RuntimeParts, Worker};
+
+    fn runtime(pool: &sqlx::PgPool) -> Runtime {
+        Runtime::new(RuntimeParts {
+            store: Arc::new(MemoryStore::new()),
+            registry: Arc::new(PgRegistry::new(pool.clone())),
+            meter: Arc::new(PgMeter::new(pool.clone())),
+            models: Arc::new(FixedModels(ModelSet::offline(Arc::new(MockChat::new())))),
+            queue: Arc::new(SharedJobQueue::new(Arc::new(PgQueue::new(pool.clone())))),
+            policies: PolicySet::default_policies(),
+            connectors: Arc::new(NoConnectors),
+            actions: ActionRegistry::new(),
+            allowed_actions: Default::default(),
+            vault: None,
+            index: None,
+        })
+    }
+
+    async fn provision(rt: &Runtime, slug: &str) -> TenantId {
+        let admin = Person {
+            id: PersonId::new(),
+            display_name: "Admin".to_owned(),
+            email: None,
+            manager: None,
+            locale: None,
+        };
+        rt.provision(
+            NewTenant {
+                slug: slug.to_owned(),
+                name: slug.to_owned(),
+                region: Region::new("us-east"),
+                domains: vec![format!("{slug}.example")],
+                regulated: false,
+                admin,
+            },
+            chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn two_processes_never_dead_letter_each_others_jobs() {
+        let Ok(base) = std::env::var("KO_TEST_DATABASE_URL") else {
+            eprintln!(
+                "SKIPPED two_processes_never_dead_letter_each_others_jobs: \
+                 KO_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let schema = format!("ko_hold_{}", uuid::Uuid::new_v4().simple());
+        let admin = sqlx::PgPool::connect(&base).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let url = schema_url(&base, &schema);
+        let outcome = tokio::spawn(hold(url)).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        if let Err(e) = outcome {
+            std::panic::resume_unwind(e.into_panic());
+        }
+    }
+
+    async fn hold(url: String) {
+        let pool = ko_control_pg::connect(&url).await.unwrap();
+        ko_control_pg::migrate(&pool).await.unwrap();
+        let (a, b) = (runtime(&pool), runtime(&pool));
+        let on_a = provision(&a, "acme").await;
+        let on_b = provision(&b, "birch").await;
+        assert_eq!(a.served_tenants().await, vec![on_a]);
+        assert_eq!(b.served_tenants().await, vec![on_b]);
+
+        let queue = PgQueue::new(pool.clone());
+        // Many jobs for each: more than the three attempts that dead-letter a job.
+        for _ in 0..5 {
+            for tenant in [on_a, on_b] {
+                let job = Job::FindGaps { tenant };
+                queue
+                    .enqueue(tenant, serde_json::to_value(&job).unwrap())
+                    .await
+                    .unwrap();
+            }
+        }
+        let (worker_a, worker_b) = (Worker::new(a), Worker::new(b));
+        let now = chrono::Utc::now();
+
+        // B drains first, repeatedly: it runs its five and touches none of A's.
+        for _ in 0..4 {
+            let drain = worker_b.drain(now).await;
+            assert!(drain.ran <= 5);
+            assert_eq!(drain.left.len(), 1);
+            assert_eq!(drain.left[0].tenant, on_a, "reports A's jobs as left over");
+        }
+        let left = queue.unfinished().await.unwrap();
+        assert_eq!(left.len(), 5, "A's jobs wait");
+        assert!(left.iter().all(|j| j.tenant == on_a && j.attempts == 0));
+        assert!(queue.dead().await.unwrap().is_empty());
+
+        // A takes its own and finishes them.
+        let drain = worker_a.drain(now).await;
+        assert_eq!(drain.ran, 5);
+        assert!(drain.left.is_empty());
+        assert!(queue.unfinished().await.unwrap().is_empty());
+        assert!(queue.dead().await.unwrap().is_empty());
+    }
+}

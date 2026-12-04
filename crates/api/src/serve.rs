@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ko_graph::{GraphError, ROLE_ADMIN};
@@ -45,10 +46,13 @@ pub async fn serve_with(
     addr: SocketAddr,
     ui_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
+    let app_runtime = (state.worker_inline).then(|| state.runtime.clone());
     let app = match &ui_dir {
         Some(dir) => router_with_ui_and(state, dir, extras).map_err(std::io::Error::other)?,
         None => router_with(state, extras),
     };
+    // Queued work is drained on an interval, so it does not wait for the next request (spec 0075).
+    let drain = state_drain(&app_runtime);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
@@ -61,7 +65,92 @@ pub async fn serve_with(
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("shutting down");
     })
-    .await
+    .await?;
+    if let Some(handle) = drain {
+        handle.abort();
+    }
+    Ok(())
+}
+
+/// How often a server process polls the job queue (`KO_JOB_POLL_SECS`), unless configured.
+pub const DEFAULT_JOB_POLL: Duration = Duration::from_secs(5);
+
+/// How long a leased job stays invisible to other processes (`KO_JOB_LEASE_SECS`) unless
+/// configured: the same 300 seconds as before the setting existed.
+pub const DEFAULT_JOB_LEASE: Duration = Duration::from_secs(300);
+
+fn seconds_setting(
+    get: &dyn Fn(&str) -> Option<String>,
+    name: &str,
+    default: Duration,
+    range: std::ops::RangeInclusive<u64>,
+) -> Result<Duration, String> {
+    match get(name)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        None => Ok(default),
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) if range.contains(&n) => Ok(Duration::from_secs(n)),
+            _ => Err(format!(
+                "{name} must be a whole number of seconds from {} to {}",
+                range.start(),
+                range.end()
+            )),
+        },
+    }
+}
+
+/// `KO_JOB_POLL_SECS`: seconds between background drains of the job queue, 1 to 3600 (default 5).
+pub fn job_poll_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Duration, String> {
+    seconds_setting(get, "KO_JOB_POLL_SECS", DEFAULT_JOB_POLL, 1..=3600)
+}
+
+/// `KO_JOB_LEASE_SECS`: how long a leased job stays invisible to other processes, 30 to 86400
+/// (default 300). It must exceed the longest time a job handler runs, or slow jobs run twice.
+/// For `PgQueue::with_lease`; `ko_api::assemble` should pass it (see the report of spec 0075).
+pub fn job_lease_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Duration, String> {
+    seconds_setting(get, "KO_JOB_LEASE_SECS", DEFAULT_JOB_LEASE, 30..=86_400)
+}
+
+/// Drains the job queue once for every tick received, until the sender is dropped. The
+/// interval lives in the caller (a timer in production, an explicit send in tests).
+pub async fn drain_on(runtime: Runtime, mut ticks: tokio::sync::mpsc::Receiver<()>) {
+    let worker = ko_worker::Worker::new(runtime);
+    while ticks.recv().await.is_some() {
+        worker.drain(Utc::now()).await;
+    }
+}
+
+/// Starts the background drain: one tick per `interval` (a tick that arrives while a drain is
+/// running is dropped, not queued). Abort the handle to stop it.
+pub fn spawn_drain(runtime: Runtime, interval: Duration) -> tokio::task::JoinHandle<()> {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(interval);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        timer.tick().await; // the first tick is immediate; a start-up drain is the caller's
+        loop {
+            timer.tick().await;
+            if tx.is_closed() {
+                break;
+            }
+            let _ = tx.try_send(());
+        }
+    });
+    tokio::spawn(drain_on(runtime, rx))
+}
+
+fn state_drain(runtime: &Option<Runtime>) -> Option<tokio::task::JoinHandle<()>> {
+    let runtime = runtime.clone()?;
+    let interval = match job_poll_from(&env_var) {
+        Ok(i) => i,
+        Err(message) => {
+            tracing::warn!("{message}; using {} seconds", DEFAULT_JOB_POLL.as_secs());
+            DEFAULT_JOB_POLL
+        }
+    };
+    Some(spawn_drain(runtime, interval))
 }
 
 /// Stand-in credential for providers whose real key is injected outside the process.

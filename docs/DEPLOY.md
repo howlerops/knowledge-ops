@@ -24,7 +24,7 @@ was started and answered `/healthz`. Neither happened for any artefact in this r
 | Artefact | Status | What ran |
 |---|---|---|
 | `Dockerfile.server` | Built and run once (2026-12-03) | Built with Docker 29.9 from the repository root with unpinned base images (the digests were pinned afterwards). The image is 143 MB. Run with a read-only root filesystem, `/tmp` as tmpfs and user 10001, it answered `/healthz` and passed the 33 core eval checks against glm-5.4. Not checked: the image with the web UI copied in. Rebuilt later the same day at the tree of spec 0071 (144 MB): with `KO_BIND=127.0.0.1:18099`, read-only root and user 10001, Docker reported the container `healthy` through `ko-healthcheck`. That rebuild was not put through the eval checks. |
-| `Dockerfile.server-omnigraph` | Structural check only | As above. **Not built.** The cargo-chef dependency layer over `backends/omnigraph`, whose path dependencies live in `crates/`, is untested. |
+| `Dockerfile.server-omnigraph` | Structural check only | As above. **Not built yet.** CI's first attempts (2026-12-04) showed the cargo-chef dependency layer could not work, because a recipe does not carry the manifests of `crates/`, which the backend depends on by path; the image now builds in one cache-mounted step like the in-memory one. |
 | `deploy/docker/entrypoint.sh` | Syntax checked | `sh -n`. |
 | `deploy/docker/healthcheck.sh` | Tested with `sh`, not in an image | `sh deploy/docker/test_healthcheck.sh` starts a throwaway server on a free port and checks that the script probes the port of `KO_BIND` (a wildcard address through loopback, a specific address as it is, IPv6 when the machine has `::1`), ignores proxy variables, and fails for a server that answers 500, a port nobody listens on and a `KO_BIND` that is not `host:port`. Both Dockerfiles install it as `/usr/local/bin/ko-healthcheck`; **no image was built with it**. |
 | `deploy/compose.yaml` | Validated | `docker compose config` (no daemon needed). Renders with `deploy/.env.example`; refuses to render without the required variables. Not started. |
@@ -62,8 +62,7 @@ Both Dockerfiles are built from the **repository root** as the context:
 (Lance, DataFusion, Arrow, Cedar and the object-store clients). ADR 0003 measured about 44 minutes of
 wall time for a release build on 4+ cores, and ADR 0006 measured 37 minutes for the dev profile.
 Expect roughly 40 minutes the first time, and the resulting binary is large (245 MiB stripped in
-ADR 0003). Later builds reuse the cargo-chef dependency layer until `backends/omnigraph/Cargo.lock`
-or a manifest changes. The in-memory image compiles only the server crates and is much faster.
+ADR 0003). Later builds on the same machine reuse the cache mounts; a fresh machine (CI) pays the full build. The in-memory image compiles only the server crates and is much faster.
 
 **CI builds both images.** `.github/workflows/images.yml` builds each image from the pinned
 base images, starts it read-only as the non-root user on a port other than the default, waits
@@ -82,8 +81,7 @@ refresh a digest:
 
 Put the result into the `ARG RUST_IMAGE=` and `ARG RUNTIME_IMAGE=` lines (both Dockerfiles), or
 pass `--build-arg RUST_IMAGE=rust:1.100-bookworm --build-arg RUNTIME_IMAGE=debian:bookworm-slim`
-for a quick local build that is not pinned. The cargo-chef version is `ARG CARGO_CHEF_VERSION`,
-pinned in `Dockerfile.server-omnigraph`.
+for a quick local build that is not pinned.
 
 **The web UI is a build input, not something the image builds.** The UI (`apps/ui`) is built with
 the nsh toolchain, which is not part of these images. Build it first (see `apps/ui/README.md`),
@@ -220,7 +218,9 @@ the value key in `values.yaml`.
 | `KO_OPENAI_BASE_URL` | both | `https://api.openai.com` | no | `server.openaiBaseUrl` | Base URL of an OpenAI-compatible endpoint. |
 | `OPENAI_API_KEY` | both | a placeholder | no | `secrets.openaiApiKey` (Secret) | Key for the OpenAI-compatible endpoint. The placeholder suits endpoints where the network injects the credential. |
 | `KO_UI_DIR` | both (`serve.rs`) | unset | no | not set | Serves the built web UI from this directory on the API's origin. Must contain `index.html`; a missing directory or file is a start-up error. The image sets it through the entrypoint when a UI is present. |
-| `KO_ALLOW_PRIVATE_MODEL_HOSTS` | both | unset (refused) | no | `server.allowPrivateModelHosts` | `1` or `true` lets a tenant point a self-hosted provider at a loopback or private address. Link-local addresses, including the cloud metadata address, are never allowed. Both servers read it since spec 0048. A tenant's own model URL is dialled at the address that passed this check and does not go through `HTTPS_PROXY`; if a proxy is the only egress, tenant-supplied models fail. |
+| `KO_ALLOW_PRIVATE_MODEL_HOSTS` | both | unset (refused) | no | `server.allowPrivateModelHosts` | `1` or `true` lets a tenant point a self-hosted provider at a loopback or private address. Link-local addresses, including the cloud metadata address, are never allowed. Both servers read it since spec 0048. A tenant's own model URL is dialled at the address that passed this check (no second lookup) and does not go through `HTTPS_PROXY` unless `KO_TENANT_MODEL_EGRESS=proxy`. |
+| `KO_TENANT_MODEL_EGRESS` | both | `direct` | no | `server.tenantModelEgress` | `direct` or `proxy` (spec 0076); anything else, or `proxy` with no `HTTPS_PROXY`/`ALL_PROXY`, is a start-up error. Set `proxy` only where a proxy is the only way out: tenant-supplied model URLs then go through that proxy, honouring `NO_PROXY`. **The pin does not hold through a proxy**: the client puts the host name in `CONNECT` (checked against `reqwest` 0.12.28), so the proxy resolves it again. The address is still checked before every call, but between that check and the proxy's lookup a name can be re-pointed. **The proxy must itself refuse private, loopback and link-local destinations (including the cloud metadata address)**; this deployment cannot enforce it. Plain `http` tenant URLs are refused through a proxy; list in-cluster model hosts in `NO_PROXY` and they are dialled directly at the checked address instead. The server still needs DNS for the name, to run the check. With `direct` and `HTTPS_PROXY` set, a failed connection test says that direct egress is not possible. Embeddings and speech do not use this setting. |
+| `HTTPS_PROXY` / `NO_PROXY` | both | unset | no | `server.httpsProxy`, `server.noProxy` | The usual proxy variables. Platform calls (the environment's own provider) always honour them; tenant model calls only with `KO_TENANT_MODEL_EGRESS=proxy`. No credentials in the chart (it is a ConfigMap). |
 | `RUST_LOG` | both | `info` | no | `server.logLevel` | Log filter (`tracing` `EnvFilter`). |
 
 Notes:

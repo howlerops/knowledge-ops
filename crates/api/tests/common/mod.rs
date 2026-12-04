@@ -54,6 +54,8 @@ pub struct World {
     pub clock_offset: Arc<Mutex<std::time::Duration>>,
     /// While true, the job queue refuses every job (see [`FlakyQueue`]).
     pub queue_down: Arc<std::sync::atomic::AtomicBool>,
+    /// The mounted Slack surface (with `WorldOptions::slack`), to wait for its handlers.
+    pub slack_surface: Option<ko_slack::SlackSurface>,
 }
 
 /// What a test asks of the world beyond the defaults.
@@ -70,6 +72,9 @@ pub struct WorldOptions {
     pub slack: bool,
     /// Nobody runs the queue unless the test does (`worker_inline` false).
     pub manual_worker: bool,
+    /// With `slack`: the base URL of a fake Slack Web API the bot token is sent to. Without
+    /// it the surface points at an address that never answers.
+    pub slack_api: Option<url::Url>,
 }
 
 pub const SLACK_SECRET: &str = "slack-signing-secret-for-tests";
@@ -322,6 +327,7 @@ impl World {
             policy,
             slack,
             manual_worker,
+            slack_api,
         } = options;
         let script: Script = Arc::default();
         let queue_script = script.clone();
@@ -433,6 +439,20 @@ impl World {
             ..ko_worker::ChatRetry::default()
         });
         let tokens = DevTokens::new();
+        let slack_surface = slack.then(|| {
+            ko_slack::SlackSurface::new(
+                ko_slack::SlackConfig {
+                    signing_secret: ko_auth::Secret::new(SLACK_SECRET),
+                    bot_token: ko_auth::Secret::new("xoxb-test-token"),
+                    // Without a fake Slack nothing reaches it: this address never answers.
+                    api_base: slack_api
+                        .clone()
+                        .unwrap_or_else(|| url::Url::parse("http://127.0.0.1:9/").unwrap()),
+                },
+                rt.clone(),
+                Arc::new(ko_api::ApiSlackDirectory::new(rt.clone())),
+            )
+        });
         let router = router_with(
             ApiState {
                 runtime: rt.clone(),
@@ -441,18 +461,7 @@ impl World {
             },
             ApiExtras {
                 quotas,
-                slack: slack.then(|| {
-                    ko_slack::SlackSurface::new(
-                        ko_slack::SlackConfig {
-                            signing_secret: ko_auth::Secret::new(SLACK_SECRET),
-                            bot_token: ko_auth::Secret::new("xoxb-test-token"),
-                            // Nothing in these tests reaches Slack; this address never answers.
-                            api_base: url::Url::parse("http://127.0.0.1:9/").unwrap(),
-                        },
-                        rt.clone(),
-                        Arc::new(ko_api::ApiSlackDirectory::new(rt.clone())),
-                    )
-                }),
+                slack: slack_surface.clone(),
                 ..ApiExtras::default()
             },
         );
@@ -468,6 +477,7 @@ impl World {
             hook,
             clock_offset,
             queue_down,
+            slack_surface,
         }
     }
 

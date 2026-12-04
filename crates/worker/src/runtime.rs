@@ -450,7 +450,12 @@ impl Runtime {
             let Ok(ctx) = tenant_ctx(&tenant, Actor::System) else {
                 continue;
             };
-            if self.store.resolve(&ctx, &ko_store::Ref::main()).await.is_ok() {
+            if self
+                .store
+                .resolve(&ctx, &ko_store::Ref::main())
+                .await
+                .is_ok()
+            {
                 served.push(tenant.id);
             }
         }
