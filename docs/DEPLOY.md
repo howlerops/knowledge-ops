@@ -65,6 +65,13 @@ Expect roughly 40 minutes the first time, and the resulting binary is large (245
 ADR 0003). Later builds reuse the cargo-chef dependency layer until `backends/omnigraph/Cargo.lock`
 or a manifest changes. The in-memory image compiles only the server crates and is much faster.
 
+**CI builds both images.** `.github/workflows/images.yml` builds each image from the pinned
+base images, starts it read-only as the non-root user on a port other than the default, waits
+for Docker to report it healthy, and restarts the persistent one on its volume. Run it by hand
+with `run_eval` to put the core eval scenarios through each container; that needs the
+repository secret `KO_EVAL_API_KEY` and, for a provider other than OpenAI, the repository
+variables `KO_EVAL_BASE_URL` and `KO_EVAL_MODEL`.
+
 **Base images are pinned by digest.** Both Dockerfiles name `rust:1.100-bookworm` and
 `debian:bookworm-slim` by the digests the registry served on 2026-12-03 (multi-architecture
 indexes). No image has been built from the pinned lines yet. To
