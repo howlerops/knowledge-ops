@@ -23,8 +23,8 @@ use ko_store::{
     ChangeSet, Commit, MemoryStore, MergeOutcome, Purge, Ref, Replacement, Store, VersionPurge,
 };
 use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore, PurgeStep};
-use object_store::{ObjectStore, ObjectStoreExt};
 use object_store::path::Path as KeyPath;
+use object_store::{ObjectStore, ObjectStoreExt};
 use omnigraph_storage::simulated_bucket::{BucketNames, Provider, SimulatedBucket};
 use serde_json::{Value, json};
 
@@ -350,12 +350,7 @@ fn prefix(ctx: &TenantCtx) -> KeyPath {
 
 /// Every object under the tenant's prefix, read in full.
 async fn objects(b: &Bucket, ctx: &TenantCtx) -> BTreeMap<String, Vec<u8>> {
-    let metas: Vec<_> = b
-        .sim
-        .list(Some(&prefix(ctx)))
-        .try_collect()
-        .await
-        .unwrap();
+    let metas: Vec<_> = b.sim.list(Some(&prefix(ctx))).try_collect().await.unwrap();
     let mut out = BTreeMap::new();
     for m in metas {
         let bytes = b
@@ -388,7 +383,7 @@ fn holding(all: &BTreeMap<String, Vec<u8>>, needle: &str) -> Vec<String> {
 /// The generation directories (and the pointer) under a tenant, by name.
 fn entries(all: &BTreeMap<String, Vec<u8>>, ctx: &TenantCtx) -> Vec<String> {
     let p = format!("kb/{}/", ctx.tenant());
-    let mut names: Vec<String> = all
+    let names: std::collections::BTreeSet<String> = all
         .keys()
         .map(|k| {
             k.strip_prefix(&p)
@@ -399,8 +394,7 @@ fn entries(all: &BTreeMap<String, Vec<u8>>, ctx: &TenantCtx) -> Vec<String> {
                 .to_owned()
         })
         .collect();
-    names.dedup();
-    names
+    names.into_iter().collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -139,10 +139,9 @@ impl OmnigraphStore {
                 adapter: Arc::clone(adapter),
                 prefix: format!("{}/{tenant}", self.root),
             },
-            None => purge::TenantDir::Local(std::path::PathBuf::from(format!(
-                "{}/{tenant}",
-                self.root
-            ))),
+            None => {
+                purge::TenantDir::Local(std::path::PathBuf::from(format!("{}/{tenant}", self.root)))
+            }
         }
     }
 

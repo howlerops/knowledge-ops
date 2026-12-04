@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ko_kernel::{BranchName, CommitId, Node};
-use omnigraph::storage::StorageAdapter;
 use ko_store::{Purge, Purged, Replacement, StoreError};
+use omnigraph::storage::StorageAdapter;
 use serde_json::Value;
 
 use crate::graph::{Graph, Rec, be, edge_key, node_key, og_branch, our_branch};
@@ -450,7 +450,7 @@ impl TenantDir {
                     None => Ok(Pointer {
                         name: BASE.to_owned(),
                         version: None,
-                            }),
+                    }),
                     Some((text, version)) => {
                         let name = text.lines().next().unwrap_or_default().trim().to_owned();
                         valid_name(&name)?;
@@ -501,7 +501,10 @@ impl TenantDir {
                         .await
                         .map_err(be)?
                         .is_some(),
-                    None => adapter.write_text_if_absent(&uri, &body).await.map_err(be)?,
+                    None => adapter
+                        .write_text_if_absent(&uri, &body)
+                        .await
+                        .map_err(be)?,
                 };
                 if won {
                     Ok(())
@@ -588,7 +591,11 @@ mod tests {
         let seen = dir.pointer().await.unwrap();
         assert!(seen.version.is_some());
         let other = adapter
-            .write_text_if_match(uri, "graph.omni.g2\nother-purger\n", seen.version.as_ref().unwrap())
+            .write_text_if_match(
+                uri,
+                "graph.omni.g2\nother-purger\n",
+                seen.version.as_ref().unwrap(),
+            )
             .await
             .unwrap();
         assert!(other.is_some());
