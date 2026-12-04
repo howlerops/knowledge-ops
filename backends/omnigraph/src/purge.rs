@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ko_kernel::{BranchName, CommitId, Node};
+use omnigraph::storage::StorageAdapter;
 use ko_store::{Purge, Purged, Replacement, StoreError};
 use serde_json::Value;
 
@@ -382,4 +383,179 @@ pub(crate) async fn sweep(tenant_dir: &Path, keep: &str) -> Result<(), StoreErro
 pub(crate) async fn recover(tenant_dir: &Path) -> Result<(), StoreError> {
     let keep = current_name(tenant_dir).await?;
     sweep(tenant_dir, &keep).await
+}
+
+// ---- the tenant directory, local or on an object store --------------------------------------
+
+/// Largest pointer object read back (a generation name is a few dozen bytes).
+const POINTER_MAX_BYTES: u64 = 4096;
+
+/// Where a tenant's graph generations and pointer live: a local directory, or a key prefix of
+/// an object store (`s3://bucket/root/<tenant>`).
+///
+/// On an object store the sequence is the same as on disk: build `graph.omni.g<N+1>`, write
+/// the pointer, delete the old prefix. The pointer write is the commit point and is
+/// **conditional**: `If-Match` on the ETag read when the purge started (`If-None-Match: *`
+/// when no pointer existed yet), so a second purger cannot overwrite the pointer silently. A
+/// lost race is an error and deletes nothing. What the condition does not cover: two purgers
+/// that both build the same generation name write into one prefix (one writer per tenant is
+/// the rule, as for the engine itself, ADR 0006 D6).
+#[derive(Clone)]
+pub(crate) enum TenantDir {
+    Local(PathBuf),
+    Object {
+        adapter: Arc<dyn StorageAdapter>,
+        /// `s3://bucket/root/<tenant>`, no trailing slash.
+        prefix: String,
+    },
+}
+
+/// The pointer as read: the live generation name and the version token to condition on.
+pub(crate) struct Pointer {
+    pub name: String,
+    /// The object's ETag; `None` for a local directory and for "no pointer yet" on a store.
+    pub version: Option<String>,
+    /// Whether a pointer object exists (a store needs create versus replace).
+    pub exists: bool,
+}
+
+fn valid_name(name: &str) -> Result<(), StoreError> {
+    let ok = name.starts_with(BASE) && !name.contains(['/', '\\']) && !name.contains("..");
+    if ok {
+        Ok(())
+    } else {
+        Err(StoreError::Backend(format!("bad graph pointer {name:?}")))
+    }
+}
+
+/// The generation number of a directory name (`graph.omni` is 0).
+fn generation(name: &str) -> u64 {
+    name.strip_prefix("graph.omni.g")
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn name_of(generation: u64) -> String {
+    if generation == 0 {
+        BASE.to_owned()
+    } else {
+        format!("{BASE}.g{generation}")
+    }
+}
+
+impl TenantDir {
+    /// The live graph directory name and the pointer's version.
+    pub(crate) async fn pointer(&self) -> Result<Pointer, StoreError> {
+        match self {
+            Self::Local(dir) => Ok(Pointer {
+                name: current_name(dir).await?,
+                version: None,
+                exists: false,
+            }),
+            Self::Object { adapter, prefix } => {
+                let uri = format!("{prefix}/{POINTER}");
+                match adapter
+                    .read_text_versioned_if_exists_bounded(&uri, POINTER_MAX_BYTES)
+                    .await
+                    .map_err(be)?
+                {
+                    None => Ok(Pointer {
+                        name: BASE.to_owned(),
+                        version: None,
+                        exists: false,
+                    }),
+                    Some((text, version)) => {
+                        let name = text.trim().to_owned();
+                        valid_name(&name)?;
+                        Ok(Pointer {
+                            name,
+                            version: Some(version),
+                            exists: true,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// The URI (or path) of a generation directory.
+    pub(crate) fn uri_of(&self, root: &str, tenant: impl std::fmt::Display, name: &str) -> String {
+        format!("{root}/{tenant}/{name}")
+    }
+
+    /// Deletes one generation: a directory, or every object under its prefix.
+    pub(crate) async fn remove(&self, name: &str) -> Result<(), StoreError> {
+        match self {
+            Self::Local(dir) => remove_dir(&dir.join(name)).await,
+            Self::Object { adapter, prefix } => adapter
+                .delete_prefix(&format!("{prefix}/{name}"))
+                .await
+                .map_err(be),
+        }
+    }
+
+    /// Makes the new generation durable where that is our job: fsync on disk, nothing on a
+    /// store (a put is acknowledged only once stored).
+    pub(crate) async fn make_durable(&self, name: &str) -> Result<(), StoreError> {
+        match self {
+            Self::Local(dir) => sync_tree(dir.join(name)).await,
+            Self::Object { .. } => Ok(()),
+        }
+    }
+
+    /// The commit point: from here on `name` is the live generation. `seen` is the pointer as
+    /// read when the purge started; on a store the write fails if the pointer has changed.
+    pub(crate) async fn switch(&self, name: &str, seen: &Pointer) -> Result<(), StoreError> {
+        match self {
+            Self::Local(dir) => switch_to(dir, name).await,
+            Self::Object { adapter, prefix } => {
+                let uri = format!("{prefix}/{POINTER}");
+                let body = format!("{name}\n");
+                let won = match &seen.version {
+                    Some(version) => adapter
+                        .write_text_if_match(&uri, &body, version)
+                        .await
+                        .map_err(be)?
+                        .is_some(),
+                    None => adapter.write_text_if_absent(&uri, &body).await.map_err(be)?,
+                };
+                if won {
+                    Ok(())
+                } else {
+                    Err(StoreError::Backend(
+                        "graph pointer changed during the purge; another writer won".to_owned(),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Deletes every generation except `keep` (and a stray pointer temp file on disk).
+    ///
+    /// A store cannot list sub-prefixes through the adapter, and a purge leaves at most the
+    /// neighbours of the live generation behind (the one it replaced and the one it was
+    /// building), so those are the names tried.
+    pub(crate) async fn sweep(&self, keep: &str) -> Result<(), StoreError> {
+        match self {
+            Self::Local(dir) => sweep(dir, keep).await,
+            Self::Object { .. } => {
+                let live = generation(keep);
+                let mut stray = vec![name_of(live + 1)];
+                if live > 0 {
+                    stray.push(name_of(live - 1));
+                }
+                for name in stray.into_iter().filter(|n| n != keep) {
+                    self.remove(&name).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Brings the tenant to a consistent state after a purge that stopped anywhere: the
+    /// pointer decides, everything else is deleted.
+    pub(crate) async fn recover(&self) -> Result<(), StoreError> {
+        let p = self.pointer().await?;
+        self.sweep(&p.name).await
+    }
 }

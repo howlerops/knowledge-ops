@@ -1584,3 +1584,242 @@ async fn channel_file_is_refused_politely() {
     // No model was asked anything about it.
     assert!(w.model_requests().is_empty());
 }
+
+// ---- spec 0077: the bot's replies are recorded and deleted when the asker is erased -------------
+
+async fn reply_nodes(t: &T) -> Vec<Node> {
+    let sys = t.sys();
+    let view = t.rt.graph.view(&sys, &ko_store::Ref::main()).await.unwrap();
+    view.nodes_of_type(&TypeName::new("SlackReply"))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|n| (*n).clone())
+        .collect()
+}
+
+fn recorded(nodes: &[Node]) -> Vec<(String, String, Value)> {
+    let mut v: Vec<_> = nodes
+        .iter()
+        .map(|n| {
+            let r = &n.props["reply"];
+            (
+                r["channel"].as_str().unwrap().to_owned(),
+                r["ts"].as_str().unwrap().to_owned(),
+                r["person"].clone(),
+            )
+        })
+        .collect();
+    v.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    v
+}
+
+/// Ann asks in a channel and in a direct message, Ben asks in a channel.
+async fn three_questions(w: &World) -> (T, PersonId, PersonId) {
+    let (t, ann, ben) = acme(w, false).await;
+    w.cite("January");
+    w.event(app_mention(
+        "Ev1",
+        "UANN",
+        "<@UBOT> When does Acme renew? ZQX-Q-1",
+        "1700000001.000100",
+        None,
+    ))
+    .await;
+    w.event(dm(
+        "Ev2",
+        "UANN",
+        "When does Acme renew? ZQX-Q-2",
+        "1700000002.000100",
+        None,
+    ))
+    .await;
+    w.event(app_mention(
+        "Ev3",
+        "UBEN",
+        "<@UBOT> When does Acme renew? KEPT-Q-3",
+        "1700000003.000100",
+        None,
+    ))
+    .await;
+    (t, ann, ben)
+}
+
+#[tokio::test]
+async fn the_bots_replies_are_recorded_with_their_ids() {
+    let w = World::new().await;
+    let (t, ann, ben) = three_questions(&w).await;
+    // Each acknowledgement became the answer in place, so the ts of the post is the reply.
+    let mut posted: Vec<(String, String)> = w
+        .slack
+        .posts()
+        .iter()
+        .map(|c| c.body["channel"].as_str().unwrap().to_owned())
+        .zip(0..)
+        .map(|(c, i)| (c, format!("1700000100.{i:06}")))
+        .collect();
+    posted.sort();
+    let nodes = reply_nodes(&t).await;
+    let got = recorded(&nodes);
+    assert_eq!(got.len(), 3, "{got:?}");
+    let mut want: Vec<(String, String)> = got.iter().map(|g| (g.0.clone(), g.1.clone())).collect();
+    want.sort();
+    assert_eq!(want, posted, "channel and ts of each post");
+    let by = |p: PersonId| got.iter().filter(|g| g.2 == json!(p)).count();
+    assert_eq!((by(ann), by(ben)), (2, 1));
+    // Ids only: no question, answer or token, and a member cannot read them.
+    for n in &nodes {
+        let text = format!("{n:?}");
+        for word in ["ZQX", "KEPT", "Acme", "January", "Here you go"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+        assert!(n.labels.contains(&Label::new("internal").unwrap()));
+        assert!(n.props.values().all(|v| !v.is_string()), "no top-level string");
+    }
+    let member = t
+        .rt
+        .graph
+        .view(&t.ctx(Actor::Person(ann)), &ko_store::Ref::main())
+        .await
+        .unwrap();
+    assert!(member.node(nodes[0].id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn erasing_a_person_deletes_the_bots_replies_to_them_in_slack() {
+    let w = World::new().await;
+    let (t, ann, _ben) = three_questions(&w).await;
+    let before = recorded(&reply_nodes(&t).await);
+    let ctx = t.ctx(Actor::Person(t.admin));
+    let out = w
+        .surface
+        .erase_replies(&t.rt, &ctx, ann, w.clock.now())
+        .await
+        .unwrap();
+    assert_eq!((out.deleted, out.pending, out.failed), (2, 0, 0));
+    let deletes = w.slack.of("chat.delete");
+    assert_eq!(deletes.len(), 2);
+    for d in &deletes {
+        assert_eq!(d.auth, format!("Bearer {BOT_TOKEN}"));
+    }
+    let mut asked: Vec<(String, String)> = deletes
+        .iter()
+        .map(|d| {
+            (
+                d.body["channel"].as_str().unwrap().to_owned(),
+                d.body["ts"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    asked.sort();
+    let mut mine: Vec<(String, String)> = before
+        .iter()
+        .filter(|b| b.2 == json!(ann))
+        .map(|b| (b.0.clone(), b.1.clone()))
+        .collect();
+    mine.sort();
+    assert_eq!(asked, mine, "exactly Ann's replies, by their recorded ids");
+    // Ben's reply is still recorded and was not touched.
+    let left = recorded(&reply_nodes(&t).await);
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0].2, json!(ann));
+    // Again: nothing more to delete, nothing claimed.
+    let again = w
+        .surface
+        .erase_replies(&t.rt, &ctx, ann, w.clock.now())
+        .await
+        .unwrap();
+    assert_eq!(again, ko_slack::SlackReplies::default());
+    assert_eq!(w.slack.of("chat.delete").len(), 2);
+    // Another tenant's person has nothing here.
+    let other = w.tenant("rival", "T2").await;
+    let none = w
+        .surface
+        .erase_replies(&other.rt, &other.ctx(Actor::Person(other.admin)), ann, w.clock.now())
+        .await
+        .unwrap();
+    assert_eq!(none, ko_slack::SlackReplies::default());
+    // Only admins may.
+    let denied = w
+        .surface
+        .erase_replies(&t.rt, &t.ctx(Actor::Person(ann)), ann, w.clock.now())
+        .await;
+    assert!(denied.is_err());
+}
+
+#[tokio::test]
+async fn a_reply_already_gone_counts_as_deleted() {
+    let w = World::new().await;
+    let (t, ann, _) = three_questions(&w).await;
+    *w.slack.fail_delete.lock().unwrap() = Some("message_not_found".to_owned());
+    let out = w
+        .surface
+        .erase_replies(&t.rt, &t.ctx(Actor::Person(t.admin)), ann, w.clock.now())
+        .await
+        .unwrap();
+    assert_eq!((out.deleted, out.pending, out.failed), (2, 0, 0));
+    assert_eq!(reply_nodes(&t).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_reply_slack_refuses_to_delete_is_reported_pending_and_retried() {
+    let w = World::new().await;
+    let (t, ann, _) = three_questions(&w).await;
+    let ctx = t.ctx(Actor::Person(t.admin));
+    *w.slack.fail_delete.lock().unwrap() = Some("ratelimited".to_owned());
+    let out = w
+        .surface
+        .erase_replies(&t.rt, &ctx, ann, w.clock.now())
+        .await
+        .unwrap();
+    assert_eq!((out.deleted, out.pending, out.failed), (0, 2, 0), "not claimed");
+    // Still recorded, with the attempt and Slack's code, and nothing else.
+    let nodes = reply_nodes(&t).await;
+    assert_eq!(nodes.len(), 3);
+    let refused: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.props["reply"]["attempts"] == json!(1))
+        .collect();
+    assert_eq!(refused.len(), 2);
+    assert!(refused.iter().all(|n| n.props["reply"]["last_error"] == json!("ratelimited")));
+
+    // The automatic retry, while Slack still refuses: still pending, attempts rise.
+    let r = w.surface.retry_pending_deletions(w.clock.now()).await;
+    assert_eq!(r, vec![(t.id, ko_slack::SlackReplies { deleted: 0, pending: 2, failed: 0 })]);
+    // Slack recovers: the retry deletes them and nobody else's.
+    *w.slack.fail_delete.lock().unwrap() = None;
+    let calls_before = w.slack.of("chat.delete").len();
+    let r = w.surface.retry_pending_deletions(w.clock.now()).await;
+    assert_eq!(r, vec![(t.id, ko_slack::SlackReplies { deleted: 2, pending: 0, failed: 0 })]);
+    assert_eq!(w.slack.of("chat.delete").len(), calls_before + 2);
+    assert_eq!(reply_nodes(&t).await.len(), 1, "Ben's reply was never tried");
+    assert!(w.surface.retry_pending_deletions(w.clock.now()).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_reply_refused_again_and_again_is_failed_until_an_admin_retries() {
+    let w = World::new().await;
+    let (t, ann, _) = three_questions(&w).await;
+    let ctx = t.ctx(Actor::Person(t.admin));
+    *w.slack.fail_delete.lock().unwrap() = Some("missing_scope".to_owned());
+    let mut last = ko_slack::SlackReplies::default();
+    for _ in 0..5 {
+        last = w
+            .surface
+            .erase_replies(&t.rt, &ctx, ann, w.clock.now())
+            .await
+            .unwrap();
+    }
+    assert_eq!((last.deleted, last.pending, last.failed), (0, 0, 2));
+    // The automatic retry leaves failed ones alone; the admin's retry does not.
+    let calls = w.slack.of("chat.delete").len();
+    assert!(w.surface.retry_pending_deletions(w.clock.now()).await.is_empty());
+    assert_eq!(w.slack.of("chat.delete").len(), calls);
+    *w.slack.fail_delete.lock().unwrap() = None;
+    let r = w
+        .surface
+        .retry_deletions(&t.rt, &ctx, w.clock.now())
+        .await
+        .unwrap();
+    assert_eq!((r.deleted, r.pending, r.failed), (2, 0, 0));
+}

@@ -49,6 +49,8 @@ pub struct FakeSlack {
     pub fail: Arc<Mutex<Option<String>>>,
     /// When set, every call answers this HTTP status with an empty body.
     pub status: Arc<Mutex<Option<u16>>>,
+    /// When set, `chat.delete` alone answers `{ok: false, error: <this>}`.
+    pub fail_delete: Arc<Mutex<Option<String>>>,
     counter: Arc<AtomicU64>,
     /// Files Slack would serve, by name, and the `Authorization` header of each fetch.
     pub files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
@@ -93,6 +95,14 @@ async fn slack_method(
     if let Some(code) = *s.status.lock().unwrap() {
         return (StatusCode::from_u16(code).unwrap(), axum::Json(Value::Null));
     }
+    if method == "chat.delete"
+        && let Some(err) = s.fail_delete.lock().unwrap().clone()
+    {
+        return (
+            StatusCode::OK,
+            axum::Json(json!({ "ok": false, "error": err })),
+        );
+    }
     if let Some(err) = s.fail.lock().unwrap().clone() {
         return (
             StatusCode::OK,
@@ -119,6 +129,7 @@ impl FakeSlack {
             calls: Arc::default(),
             fail: Arc::default(),
             status: Arc::default(),
+            fail_delete: Arc::default(),
             counter: Arc::default(),
             files: Arc::default(),
             file_fetches: Arc::default(),
