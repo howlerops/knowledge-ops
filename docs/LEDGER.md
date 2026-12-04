@@ -99,10 +99,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0071 | Tenant model URL pinned to the checked address; credential scope for every source | 32 | code | claude-code-standard | landed | c75da46 |
 | 0072 | Erasing a person reaches the rest of what they wrote | 33 | code | claude-code-standard | landed | c223bc1 |
 | 0073 | The interview crate offers the two halves of a reply | 33 | code | claude-code-standard | landed | c223bc1 |
-| 0074 | The Omnigraph backend purges erased history on object storage | 34 | code | claude-code-standard | ready |  |
-| 0075 | A queued job is only taken by a process that holds the tenant graph | 34 | code | claude-code-standard | ready |  |
-| 0076 | Tenant-supplied model URLs where a proxy is the only way out | 34 | code | claude-code-standard | ready |  |
-| 0077 | Erasing a person deletes the bot replies in Slack; erasure tested through the routes | 34 | code | claude-code-standard | ready |  |
+| 0074 | The Omnigraph backend purges erased history on object storage | 34 | code | claude-code-standard | landed | 943be0e |
+| 0075 | A queued job is only taken by a process that holds the tenant graph | 34 | code | claude-code-standard | landed | 943be0e |
+| 0076 | Tenant-supplied model URLs where a proxy is the only way out | 34 | code | claude-code-standard | landed | 943be0e |
+| 0077 | Erasing a person deletes the bot replies in Slack; erasure tested through the routes | 34 | code | claude-code-standard | landed | 943be0e |
 
 <!-- adlc:end -->
 
@@ -308,3 +308,14 @@ Append-only. Newest last.
   Omnigraph 11; mock UI 97; real UI 27). Person erasure reaches capture proposals,
   feedback, skill runs, resolution notes and interviewer messages; the interviewer prompt
   exists once. The server image was rebuilt and seen healthy on a non-default port.
+
+- 2026-12-04 — Pull request #1 opened. CI had never run: the checkout action cannot fetch
+  this SHA-256 repository (replaced by a manual checkout in all three workflows), and the
+  first build of the Omnigraph image showed its cargo-chef layer could not work (path
+  dependencies outside the workspace), so it builds in one cache-mounted step now.
+  `images.yml` builds both images and checks health.
+- 2026-12-04 — 0074 to 0077 landed together (1,039 Rust tests; 204 with a real Postgres;
+  Omnigraph 18; mock UI 97; real UI 27): purge on object storage, jobs stay with the
+  process that holds the graph plus a background drain, tenant models through an egress
+  proxy by operator setting, and the bot's Slack replies deleted on erasure. WIP
+  checkpoints carry `[skip ci]` so they do not cancel image builds.

@@ -31,7 +31,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 | Area | Verified by |
 |---|---|
-| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: 1,010 Rust tests with scripted models, three end-to-end demos over HTTP |
+| Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: 1,039 Rust tests with scripted models, three end-to-end demos over HTTP |
 | Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. glm-5.4 on the 0073 build (thinking off): 163 of 163 three times. On the 0059 build: gpt-5.4-mini 162 of 164, 162 of 163, 163; gpt-6.2-astra one run, 163 of 163, before the OpenAI account ran out of credit (all three of its runs were green on the 0058 build) |
 | Persistent storage | `backends/omnigraph`: store conformance cases; `restart_keeps_knowledge` |
 | Web UI | `node apps/ui/tests/run.mjs` (97 tests, mock API) and `run-real.mjs` (27 tests, real server, scripted model); screenshots in `apps/ui/docs/` |
@@ -42,11 +42,11 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 - **Claude**, as above.
 - **Several replicas.** Two real `ko-server` processes on one Postgres share cookie
-  sessions, one-time download links and the job queue, and each queued job runs once
-  (spec 0070, `crates/api/tests/two_processes.rs`, run with `KO_TEST_DATABASE_URL`). They
-  do **not** share tenant graphs: each tenant's graph, files and index belong to one
-  process, a job leased by a process without that graph fails and is dead-lettered after
-  three attempts, and there is no background poller. Keep `replicas: 1`.
+  sessions, one-time download links and the job queue (spec 0070). A process only takes
+  jobs of tenants whose graph it holds, so a second process or a rolling restart cannot
+  dead-letter another's work, and queued work drains on a timer (spec 0075). Tenant graphs
+  are still **not** shared: each tenant's graph, files and index belong to one process.
+  Keep `replicas: 1`.
 - **The persistent image and the Kubernetes manifests.** `Dockerfile.server` was built and
   run once (2026-12-03, 33 of 33 core checks from the container). `Dockerfile.server-omnigraph`
   has never been built, and nothing in `deploy/` has been applied to a cluster. `dockerd`
@@ -85,8 +85,9 @@ shape of the real one (`evals/results/superseded/README.md`).
 - **Erasure in raw storage (ADR 0014).** Erased text is unreadable at once and is purged
   from stored history by a job after the erasure (in-memory store: spec 0066; Omnigraph on
   local disk: spec 0067, by rebuilding the tenant's graph, so a purge costs a full rewrite
-  and a second copy on disk for a moment; Omnigraph on object storage cannot purge and the
-  erasure then reads "pending", later "overdue", with the reason). Since spec 0068 every
+  and a second copy on disk for a moment; Omnigraph on object storage: spec 0074, the same rebuild under a new prefix with a
+  conditional pointer write, tested on the engine's in-memory bucket and never on real S3
+  or R2). Since spec 0068 every
   erase path is purged (source, person, file, and an item deleted at a connector's source,
   which is now a real erasure; since specs 0069 and 0072 erasing a person also blanks their own chat
   turns, memories, Slack turns, capture proposals, feedback, skill runs, typed resolution
@@ -95,8 +96,8 @@ shape of the real one (`evals/results/superseded/README.md`).
   still remain in: backups (operators must keep retention within `KO_ERASURE_PURGE_DAYS`;
   nothing enforces it); chat answers that quoted an attached file that was later erased on its own;
   other people's text that quotes the person; Slack turns kept before spec 0069 (no asker recorded; they age out in
-  14 days) and the bot's replies inside Slack itself (reply ids are not stored, so they
-  cannot be deleted there); the title and address of a connector document deleted
+  14 days) the bot's replies posted before spec 0077 and the person's own Slack messages (later
+  replies are deleted in Slack on erasure, and a refusal is reported and retried); the title and address of a connector document deleted
   at its source; claims from connector chunks replaced by an update; and a merge made between an erasure and
   its purge. A rewritten commit keeps its id but the id no longer verifies as a hash.
 - **Pause** is a flag, not a kernel status.
@@ -104,8 +105,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   exception for authorship).
 - **A tenant-supplied model URL is dialled at the address that was checked** (spec 0071), so
   the DNS rebinding gap is closed for chat models. Those calls do not use `HTTPS_PROXY`
-  (a proxy would look the name up again): where a proxy is the only way out, a tenant's own
-  model fails rather than run unpinned. Redirects are refused. Embeddings and speech URLs
+  (a proxy would look the name up again). Where a proxy is the only way out, the operator
+  sets `KO_TENANT_MODEL_EGRESS=proxy` (spec 0076): the address check still runs, but the
+  proxy resolves the name again, so the proxy itself must refuse private and link-local
+  destinations. No call has been made end to end through a real proxy. Redirects are refused. Embeddings and speech URLs
   are platform settings and are not guarded this way.
 - **Merge, diff and search on the Omnigraph backend load whole snapshots.**
 - **Memory content rules** are a keyword filter and a prompt; deliberately blunt.
@@ -129,7 +132,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 
 ## How this was built
 
-Seventy-three specs, each implemented by a cheaper worker agent against acceptance tests and
+Seventy-seven specs, each implemented by a cheaper worker agent against acceptance tests and
 verified by the lead before landing. The lesson that held throughout: nothing was known to
 work until it ran for real, and every time something first ran for real it found faults
 that green tests had missed. The eval history in `evals/results/superseded/README.md` is the

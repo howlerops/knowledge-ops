@@ -1,0 +1,6 @@
+id = "0077"
+commit = "943be0e"
+landed_at = "2026-12-04T02:57:56Z"
+agent = "worker77"
+tests_passed = 1039
+notes = "Bot replies are recorded (channel, ts, person) and deleted in Slack when the person is erased; refusals are reported pending or failed, retried on a timer (wired by the lead in serve.rs), on the next erase and by an admin route. Erasure is now tested with records made through the product's routes. Left: the person's own Slack messages, replies posted before this spec, skill action arguments (seeded test only), voice interviews."
