@@ -94,6 +94,25 @@ pub enum Job {
 }
 
 impl Job {
+    /// The job's kind as a fixed word (never any content), for logs and the admin view.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Job::Ingest { .. } => "ingest",
+            Job::Settle { .. } => "settle",
+            Job::FindGaps { .. } => "find_gaps",
+            Job::Sync { .. } => "sync",
+            Job::RunSkill { .. } => "run_skill",
+            Job::Tick { .. } => "tick",
+            Job::Remember { .. } => "remember",
+            Job::Detect { .. } => "detect",
+            Job::Reindex { .. } => "reindex",
+            Job::Repair { .. } => "repair",
+            Job::ExtractFile { .. } => "extract_file",
+            Job::InterviewWork { .. } => "interview_work",
+            Job::PurgeErased { .. } => "purge_erased",
+        }
+    }
+
     pub fn tenant(&self) -> TenantId {
         match self {
             Job::Ingest { tenant, .. }
@@ -138,6 +157,21 @@ pub trait JobQueue: Send + Sync {
     /// an ingest on its way. A backend that cannot list returns none, and repair may then
     /// queue an ingest that is already queued (ingest is idempotent).
     async fn unfinished(&self) -> Vec<QueuedJob> {
+        Vec::new()
+    }
+    /// Leases the oldest queued job of one of `tenants` and no other (spec 0075). A process
+    /// that does not hold a tenant's graph must neither run nor fail that tenant's jobs: they
+    /// stay queued, with their attempt count unchanged, for a process that does. The default
+    /// ignores the filter (a queue that only one process reads); `MemoryQueue` and the
+    /// Postgres queue filter.
+    async fn next_for(&self, tenants: &[TenantId]) -> Option<QueuedJob> {
+        let _ = tenants;
+        self.next().await
+    }
+    /// Jobs waiting to be leased whose tenant is not in `tenants`: what this process leaves
+    /// to others. The default lists none.
+    async fn waiting_outside(&self, tenants: &[TenantId]) -> Vec<QueuedJob> {
+        let _ = tenants;
         Vec::new()
     }
 }
@@ -185,6 +219,26 @@ impl JobQueue for MemoryQueue {
         let job = st.queued.pop_front()?;
         st.leased.insert(job.id, job.clone());
         Some(job)
+    }
+
+    async fn next_for(&self, tenants: &[TenantId]) -> Option<QueuedJob> {
+        let mut st = lock(&self.state);
+        let at = st
+            .queued
+            .iter()
+            .position(|j| tenants.contains(&j.job.tenant()))?;
+        let job = st.queued.remove(at)?;
+        st.leased.insert(job.id, job.clone());
+        Some(job)
+    }
+
+    async fn waiting_outside(&self, tenants: &[TenantId]) -> Vec<QueuedJob> {
+        lock(&self.state)
+            .queued
+            .iter()
+            .filter(|j| !tenants.contains(&j.job.tenant()))
+            .cloned()
+            .collect()
     }
 
     async fn done(&self, id: u64) {

@@ -24,4 +24,4 @@ pub use tenant::{
 pub use tenant_models::{
     Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,
 };
-pub use worker::Worker;
+pub use worker::{Drain, Unserved, Worker};

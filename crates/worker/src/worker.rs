@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ko_chat::ChatError;
 use ko_control::Metric;
 use ko_files::{FilesError, Placement};
-use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx};
+use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx, TenantId};
 use ko_packs::PackKey;
 use ko_skills::{SkillError, TriggerEvent};
 use ko_store::{Commit, Ref};
@@ -25,6 +25,24 @@ const POPULAR_FOR_REFRESH: usize = 500;
 /// A popular subject's Node pack older than this is rebuilt on a tick.
 const PACK_MAX_AGE_HOURS: i64 = 24;
 
+/// Jobs of one kind waiting for one tenant that this process does not serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unserved {
+    pub tenant: TenantId,
+    /// [`Job::kind`]: a fixed word, never content.
+    pub kind: &'static str,
+    pub count: usize,
+}
+
+/// What one [`Worker::drain`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drain {
+    /// Jobs run.
+    pub ran: usize,
+    /// Queued jobs this process left alone, by tenant and kind.
+    pub left: Vec<Unserved>,
+}
+
 /// Runs queued jobs against the runtime.
 pub struct Worker {
     runtime: Runtime,
@@ -35,10 +53,12 @@ impl Worker {
         Self { runtime }
     }
 
-    /// Runs one job if any is queued. Returns whether a job was taken.
+    /// Runs one job of a tenant this process serves, if any is queued. Returns whether a job
+    /// was taken. A job of a tenant whose graph this process does not hold is not touched.
     pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
         let queue = self.runtime.queue().clone();
-        let Some(QueuedJob { id, job, attempts }) = queue.next().await else {
+        let served = self.runtime.served_tenants().await;
+        let Some(QueuedJob { id, job, attempts }) = queue.next_for(&served).await else {
             return false;
         };
         match self.handle(job, now).await {
@@ -58,6 +78,38 @@ impl Worker {
             n += 1;
         }
         n
+    }
+
+    /// One background drain (spec 0075): runs queued work to idle, then reports what this
+    /// process had to leave queued because it does not serve the tenant. Each such
+    /// (tenant, kind) is logged once at warn with its count; no job content. Called on an
+    /// interval by the server, and directly (no clock) by tests.
+    pub async fn drain(&self, now: DateTime<Utc>) -> Drain {
+        let ran = self.run_until_idle(now).await;
+        let served = self.runtime.served_tenants().await;
+        let mut counts: BTreeMap<(TenantId, &'static str), usize> = BTreeMap::new();
+        for queued in self.runtime.queue().waiting_outside(&served).await {
+            *counts
+                .entry((queued.job.tenant(), queued.job.kind()))
+                .or_default() += 1;
+        }
+        let left = counts
+            .into_iter()
+            .map(|((tenant, kind), count)| Unserved {
+                tenant,
+                kind,
+                count,
+            })
+            .collect::<Vec<_>>();
+        for u in &left {
+            tracing::warn!(
+                tenant = %u.tenant,
+                kind = u.kind,
+                count = u.count,
+                "queued jobs for a tenant this process does not serve; they wait for a process that holds its graph"
+            );
+        }
+        Drain { ran, left }
     }
 
     async fn handle(&self, job: Job, now: DateTime<Utc>) -> Result<(), RuntimeError> {

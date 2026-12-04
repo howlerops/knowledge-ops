@@ -429,6 +429,34 @@ impl Runtime {
         self.models.tenant_models()
     }
 
+    /// The tenants this process can serve: active tenants whose graph its store holds (for
+    /// the in-memory store the graphs of this process, for a persistent one every tenant whose
+    /// data directory it has opened). A tenant whose graph cannot be reached, for any reason,
+    /// is left out: its jobs wait for a process that holds it (spec 0075). Registry or store
+    /// trouble yields fewer tenants, never a job run against a graph that is not there.
+    pub async fn served_tenants(&self) -> Vec<TenantId> {
+        let tenants = match self.registry.list().await {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot list tenants to find the ones this process serves");
+                return Vec::new();
+            }
+        };
+        let mut served = Vec::new();
+        for tenant in tenants {
+            if tenant.status != TenantStatus::Active {
+                continue;
+            }
+            let Ok(ctx) = tenant_ctx(&tenant, Actor::System) else {
+                continue;
+            };
+            if self.store.resolve(&ctx, &ko_store::Ref::main()).await.is_ok() {
+                served.push(tenant.id);
+            }
+        }
+        served
+    }
+
     pub fn registry(&self) -> &Arc<dyn TenantRegistry> {
         &self.registry
     }
