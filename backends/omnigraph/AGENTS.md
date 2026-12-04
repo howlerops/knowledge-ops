@@ -49,3 +49,7 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
 - The conformance kit is never edited to make this backend pass: a case it cannot satisfy goes
   in `KNOWN_GAPS` in `tests/conformance.rs` with a reason, and the test fails if a listed case
   starts passing.
+- Object-store roots (`s3://...`) purge by the same rebuild-and-switch, with the pointer object
+  `graph.current` written conditionally (ADR 0006 addendum 2026-12-04). `tests/purge_objects.rs` runs the
+  engine on its in-memory simulated bucket: test builds enable the engine's `dst` feature for that (see
+  `Cargo.toml`); it is not a real S3 or R2.

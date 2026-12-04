@@ -124,3 +124,35 @@ backends. No method is a gap: `KNOWN_GAPS` in `backends/omnigraph/tests/conforma
   graphs (this store) and tenant registry (`ko_control::FileRegistry`) survive a restart.
 - Branch names map to engine refs `b/<name>`; names the engine refuses (an "incarnation-shaped"
   segment) surface as `StoreError::Backend`.
+
+## Addendum 2026-12-04 (spec 0074): purging erased history on an object-store root
+Spec 0067's rebuild-and-switch now also runs on an `s3://` (or other object-store) root.
+- **Same three steps.** Rebuild the tenant graph into `<root>/<tenant>/graph.omni.g<N+1>`, write
+  the pointer object `<root>/<tenant>/graph.current`, delete every object under the old prefix
+  (`StorageAdapter::delete_prefix`). The pointer write is the commit point. `recover()` on the next
+  open reads the pointer and deletes the generations next to the live one (the one a stopped purge
+  left half built, or the old one): before the pointer write the old graph wins, after it the new
+  one. The same `fail_purge_after(PurgeStep)` hook shows each stop.
+- **Conditional pointer.** The pointer is read with its ETag when the purge starts and written with
+  `If-Match` on that ETag (`write_text_if_match`), or create-if-absent when there was none. A lost
+  race is an error, and the writer that lost deletes nothing. The pointer body is the generation name
+  plus a second line unique to the attempt: the engine's create-if-absent reads the key back after a
+  lost answer and treats equal bytes as its own, so two purgers naming the same generation must not
+  write equal bytes. Stores without conditional puts are not supported by the engine's S3 client
+  either (Lance's manifest commits need them).
+- **Still one writer per tenant** (D6). The condition protects the pointer, not the data: two
+  processes purging the same tenant at once would both build into the same generation prefix.
+- **Listing and deleting.** The engine's adapter cannot list sub-prefixes, so the sweep tries the two
+  neighbouring generation names (`g<live-1>`, `g<live+1>`; `graph.omni` is generation 0). That is
+  sufficient because every purge and every open sweeps first, so at most those two exist.
+  `delete_prefix` lists then deletes: not atomic, idempotent, retried by the next sweep.
+- **What the tests used.** The engine, built with its `dst` feature in test builds only, resolves
+  `s3://<name>` to an in-memory bucket (`omnigraph_storage::simulated_bucket`, `object_store`'s
+  `InMemory` behind the engine's real S3 URI mapping, Lance object-store layer and conditional manifest
+  commits). It shows: the engine runs a whole tenant graph on an object store; our generation, pointer,
+  recovery and byte-scan logic; ETag-conditional create and replace. It does not show: real S3 or R2
+  HTTP behaviour, listing consistency (the fake is immediately consistent, as S3 and R2 are today),
+  `DeleteObjects` batching and its 1000-key limit, latency or partial failures mid-delete, credentials,
+  or R2's treatment of `If-Match`. Not run against a real bucket.
+- **Cost on a store.** A purge rewrites the whole tenant graph as PUTs and then deletes the old
+  one; there is no rename, so no step is cheaper than on disk.
