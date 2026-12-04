@@ -47,12 +47,15 @@ pub async fn serve_with(
     ui_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
     let app_runtime = (state.worker_inline).then(|| state.runtime.clone());
+    let slack = extras.slack.clone();
     let app = match &ui_dir {
         Some(dir) => router_with_ui_and(state, dir, extras).map_err(std::io::Error::other)?,
         None => router_with(state, extras),
     };
     // Queued work is drained on an interval, so it does not wait for the next request (spec 0075).
     let drain = state_drain(&app_runtime);
+    // Replies Slack refused to delete after an erasure are tried again on a timer (spec 0077).
+    let slack_retry = slack.map(|surface| spawn_slack_retry(surface, SLACK_RETRY_INTERVAL));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
@@ -69,7 +72,40 @@ pub async fn serve_with(
     if let Some(handle) = drain {
         handle.abort();
     }
+    if let Some(handle) = slack_retry {
+        handle.abort();
+    }
     Ok(())
+}
+
+/// How often refused Slack reply deletions are retried.
+pub const SLACK_RETRY_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Retries, on every `interval`, the deletion of bot replies that Slack refused after an
+/// erasure. Replies that have failed for good are left to the admin route. Abort to stop.
+pub fn spawn_slack_retry(
+    surface: ko_slack::SlackSurface,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(interval);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        timer.tick().await; // the first tick is immediate; nothing can be pending at start-up
+        loop {
+            timer.tick().await;
+            for (tenant, replies) in surface.retry_pending_deletions(Utc::now()).await {
+                if replies.deleted + replies.pending + replies.failed > 0 {
+                    tracing::info!(
+                        tenant = %tenant,
+                        deleted = replies.deleted,
+                        pending = replies.pending,
+                        failed = replies.failed,
+                        "slack reply deletions retried"
+                    );
+                }
+            }
+        }
+    })
 }
 
 /// How often a server process polls the job queue (`KO_JOB_POLL_SECS`), unless configured.

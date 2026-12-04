@@ -436,6 +436,7 @@ pub async fn assemble(
     let chat_retry = chat_retry_from(get)?;
     tenant_egress_from(get)?;
     let purge_days = erasure_purge_days_from(get)?;
+    let job_lease = crate::job_lease_from(get).map_err(err)?;
 
     let (registry, meter, queue, sessions, tickets): ControlPlane = match get_("KO_DATABASE_URL") {
         Some(url) => {
@@ -451,7 +452,11 @@ pub async fn assemble(
             (
                 Arc::new(PgRegistry::new(pool.clone())),
                 Arc::new(PgMeter::new(pool.clone())),
-                Arc::new(PgJobQueue::new(Arc::new(PgQueue::new(pool.clone())))),
+                // Leases only jobs of tenants this process can serve (spec 0075).
+                Arc::new(crate::SharedJobQueue::new(Arc::new(PgQueue::with_lease(
+                    pool.clone(),
+                    job_lease,
+                )))),
                 Some(Arc::new(PgSessions::new(pool.clone()))),
                 Arc::new(PgTicketStore::new(PgTickets::new(pool))),
             )

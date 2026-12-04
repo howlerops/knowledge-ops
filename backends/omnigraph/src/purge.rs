@@ -452,7 +452,7 @@ impl TenantDir {
                         version: None,
                             }),
                     Some((text, version)) => {
-                        let name = text.trim().to_owned();
+                        let name = text.lines().next().unwrap_or_default().trim().to_owned();
                         valid_name(&name)?;
                         Ok(Pointer {
                             name,
@@ -491,7 +491,10 @@ impl TenantDir {
             Self::Local(dir) => switch_to(dir, name).await,
             Self::Object { adapter, prefix } => {
                 let uri = format!("{prefix}/{POINTER}");
-                let body = format!("{name}\n");
+                // The second line names this attempt: the adapter reads a create back after a
+                // lost answer and takes equal bytes as its own, so two purgers that chose the
+                // same generation must not write equal bytes.
+                let body = format!("{name}\n{}\n", ko_kernel::NodeId::new());
                 let won = match &seen.version {
                     Some(version) => adapter
                         .write_text_if_match(&uri, &body, version)
@@ -573,7 +576,7 @@ mod tests {
         let uri = "s3://ko-unit-race-create/kb/t/graph.current";
         assert!(
             adapter
-                .write_text_if_absent(uri, "graph.omni.g1\n")
+                .write_text_if_absent(uri, "graph.omni.g1\nother-purger\n")
                 .await
                 .unwrap()
         );
@@ -585,7 +588,7 @@ mod tests {
         let seen = dir.pointer().await.unwrap();
         assert!(seen.version.is_some());
         let other = adapter
-            .write_text_if_match(uri, "graph.omni.g2\n", seen.version.as_ref().unwrap())
+            .write_text_if_match(uri, "graph.omni.g2\nother-purger\n", seen.version.as_ref().unwrap())
             .await
             .unwrap();
         assert!(other.is_some());
