@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use ko_worker::{Job, JobQueue};
+use ko_worker::Job;
 
 #[tokio::test]
 async fn queued_work_is_drained_without_a_request() {

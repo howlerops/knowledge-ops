@@ -58,6 +58,22 @@ mounts `router(surface)`.
   commit with an `ErasureMark::text`; ids, focus, channel, thread and other askers' turns stay. A turn kept
   before 0069 has no asker and cannot be attributed (it ages out after 14 days). The purge gives older versions
   of the node the props of the blanked one, so in a shared thread an older version also shows the
-  other people's later turns. `keep_exchange` is the public writer used by tests. Calling Slack to delete
-  the bot's posted messages is not done: `chat.delete` needs the message `ts` and the bot token, and
-  the `ts` of replies is not stored.
+  other people's later turns. `keep_exchange` is the public writer used by tests. Deleting the bot's posted
+  messages is spec 0077, below.
+
+- (0077) Every reply to a question (the acknowledgement that becomes the answer, or the answer
+  posted whole; also the interviewer's lines in a DM) is recorded as a `SlackReply` node, id =
+  UUIDv5(tenant, channel, ts), label `internal`, system-written, one prop `reply` =
+  `{channel, ts, person, posted, attempts, last_error}` (ids and Slack's error code only, no
+  top-level string). The ts is recorded when Slack returns it, so an acknowledgement whose update
+  failed is still deletable. Static replies (errors, "I can answer that in a direct message",
+  pause/finish notices) carry none of the person's text and are not recorded. Records are kept
+  until deleted; they do not age out.
+- `SlackSurface::erase_replies(tenant, ctx, person, now)` (needs `Action::Erase`) calls `chat.delete`
+  for each of the person's records. `ok` or `message_not_found` = deleted, record removed. Any other
+  refusal keeps the record, raises `attempts`, and is `pending`, or `failed` from 5 attempts.
+  `retry_deletions` (admin, includes failed) and `retry_pending_deletions(now)` (all active tenants,
+  not failed; for a host timer) retry. `recorded_replies` counts a person's records.
+- Deletion needs the bot token's `chat:write` scope (the one posting needs). The bot cannot delete
+  the person's own Slack messages (and the quote of a slash command is part of the bot's reply, so it
+  goes with it); those are theirs to delete. Turns and replies made before 0077 have no record.

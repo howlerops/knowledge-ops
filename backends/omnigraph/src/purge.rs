@@ -377,14 +377,6 @@ pub(crate) async fn sweep(tenant_dir: &Path, keep: &str) -> Result<(), StoreErro
     sync_dir(tenant_dir.to_path_buf()).await
 }
 
-/// Brings a tenant directory to a consistent state after a purge that stopped anywhere. The
-/// pointer decides: its target is the graph, everything else (a half-built copy, or the old
-/// graph that still holds the erased text) is deleted.
-pub(crate) async fn recover(tenant_dir: &Path) -> Result<(), StoreError> {
-    let keep = current_name(tenant_dir).await?;
-    sweep(tenant_dir, &keep).await
-}
-
 // ---- the tenant directory, local or on an object store --------------------------------------
 
 /// Where a tenant's graph generations and pointer live: a local directory, or a key prefix of
@@ -412,8 +404,6 @@ pub(crate) struct Pointer {
     pub name: String,
     /// The object's ETag; `None` for a local directory and for "no pointer yet" on a store.
     pub version: Option<String>,
-    /// Whether a pointer object exists (a store needs create versus replace).
-    pub exists: bool,
 }
 
 fn valid_name(name: &str) -> Result<(), StoreError> {
@@ -447,7 +437,6 @@ impl TenantDir {
             Self::Local(dir) => Ok(Pointer {
                 name: current_name(dir).await?,
                 version: None,
-                exists: false,
             }),
             Self::Object { adapter, prefix } => {
                 let uri = format!("{prefix}/{POINTER}");
@@ -461,15 +450,13 @@ impl TenantDir {
                     None => Ok(Pointer {
                         name: BASE.to_owned(),
                         version: None,
-                        exists: false,
-                    }),
+                            }),
                     Some((text, version)) => {
                         let name = text.trim().to_owned();
                         valid_name(&name)?;
                         Ok(Pointer {
                             name,
                             version: Some(version),
-                            exists: true,
                         })
                     }
                 }
@@ -582,7 +569,7 @@ mod tests {
         let (dir, adapter, _names) = object_dir("ko-unit-race-create");
         // Both purgers read "no pointer"; the other one writes first.
         let seen = dir.pointer().await.unwrap();
-        assert!(!seen.exists);
+        assert!(seen.version.is_none());
         let uri = "s3://ko-unit-race-create/kb/t/graph.current";
         assert!(
             adapter
@@ -596,7 +583,7 @@ mod tests {
 
         // Both read the pointer at g1; the other one swaps it to g2 first.
         let seen = dir.pointer().await.unwrap();
-        assert!(seen.exists && seen.version.is_some());
+        assert!(seen.version.is_some());
         let other = adapter
             .write_text_if_match(uri, "graph.omni.g2\n", seen.version.as_ref().unwrap())
             .await

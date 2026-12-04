@@ -23,7 +23,7 @@ use ko_store::{
     ChangeSet, Commit, MemoryStore, MergeOutcome, Purge, Ref, Replacement, Store, VersionPurge,
 };
 use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore, PurgeStep};
-use object_store::ObjectStore;
+use object_store::{ObjectStore, ObjectStoreExt};
 use object_store::path::Path as KeyPath;
 use omnigraph_storage::simulated_bucket::{BucketNames, Provider, SimulatedBucket};
 use serde_json::{Value, json};

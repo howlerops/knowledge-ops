@@ -296,3 +296,22 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   `drain_on(runtime, ticks)` is the same loop driven by explicit ticks (tests, no clock).
 - Tests: `tests/drain.rs`; `tests/two_processes.rs::holding` (two runtimes, one Postgres, one
   store each; needs `KO_TEST_DATABASE_URL`).
+
+## The bot's replies in Slack (spec 0077)
+
+- `POST /v1/people/{id}/erase` also deletes, with `chat.delete`, the bot's replies in Slack to that
+  person's questions (`SlackSurface::erase_replies`, from `ApiExtras::slack`). The response gains
+  `slack_replies: {deleted, pending, failed}`: `deleted` were removed in this call or Slack said
+  they were already gone; `pending` were refused (rate limit, missing scope, network) and stay
+  recorded by channel and `ts` only; `failed` were refused five times and stay recorded. Nothing
+  counted `deleted` is still in Slack. With no Slack configured recorded replies count `pending`.
+- Retry: the next erase call for the person, `POST /v1/admin/slack/replies/retry` (admin, this
+  tenant, includes `failed`), and `SlackSurface::retry_pending_deletions(now)` for a host timer
+  (all active tenants, skips `failed`). No timer is wired: `serve.rs` (not part of spec 0077's lane)
+  would call it on an interval, see the report. `ko-worker` cannot do it (it sits below `ko-slack`).
+- The person's own messages in Slack are theirs to delete: the bot cannot, and they remain. Deletion
+  needs the bot token's `chat:write` scope, nothing more.
+- Test: `tests/erase_person_product.rs` makes every record through routes (`/slack/events`, chat,
+  captures, ratings, interviews, skills, conflict resolve) and scans every version after the purge.
+  Not made that way: a skill's outbound action arguments and outcome (no action is registered in the
+  test world), voice interviews. The interviewee's replies are sealed sources (vault), not graph text.
