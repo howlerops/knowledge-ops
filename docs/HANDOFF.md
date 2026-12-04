@@ -48,8 +48,12 @@ shape of the real one (`evals/results/superseded/README.md`).
   are still **not** shared: each tenant's graph, files and index belong to one process.
   Keep `replicas: 1`.
 - **The persistent image and the Kubernetes manifests.** `Dockerfile.server` was built and
-  run once (2026-12-03, 33 of 33 core checks from the container). `Dockerfile.server-omnigraph`
-  has never been built, and nothing in `deploy/` has been applied to a cluster. `dockerd`
+  run once (2026-12-03, 33 of 33 core checks from the container). Both images are now built by CI
+  from the pinned base images on every pull request that touches them
+  (`.github/workflows/images.yml`), started read-only as the non-root user and seen
+  healthy; the persistent one also after a restart on its volume. Neither CI-built image
+  has been through the evals (that needs the `KO_EVAL_API_KEY` secret and a manual run),
+  and nothing in `deploy/` has been applied to a cluster. `dockerd`
   starts in the build container with `--iptables=false --bridge=none --storage-driver=vfs`;
   builds need `--network host` and base images that trust the build proxy.
 - **OIDC sign-in and SCIM against a real identity provider.** Tested against an in-process
@@ -122,8 +126,8 @@ shape of the real one (`evals/results/superseded/README.md`).
 ## Suggested order
 
 1. The Claude eval above, then the open eval faults below.
-2. Merge this branch to `main` through a pull request, so lane checks and CI mean something.
-3. Build the persistent image; apply `deploy/` to a cluster with object storage.
+2. Merge pull request #1 (CI is green on it: `check` and both image jobs).
+3. Run the `images` workflow with `run_eval`; apply `deploy/` to a cluster with object storage.
 4. One real identity provider, one real Slack workspace, one connector with a read-only
    token.
 5. Seal claim statements under per-claim keys if erasure must be immediate in raw storage
