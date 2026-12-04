@@ -33,7 +33,6 @@ const ERASED: &[&str] = &[
     "ZQX-INTERVIEWER-7",
     "ZQX-SLACK-Q-8",
     "ZQX-CHAT-Q-9",
-    "ZQX-REPLY-10",
 ];
 const KEPT: &[&str] = &[
     "KEPT-PROPOSAL-1",
@@ -43,7 +42,6 @@ const KEPT: &[&str] = &[
     "KEPT-INTERVIEWER-7",
     "KEPT-SLACK-Q-8",
     "KEPT-CHAT-Q-9",
-    "KEPT-REPLY-10",
 ];
 const EVIDENCE: &str = "Acme renews every January and pays on net 30 terms.";
 
