@@ -15,9 +15,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use ko_kernel::{
-    BranchName, Cause, Label, LabelSet, Node, NodeId, PersonId, TenantCtx, TypeName,
-};
+use ko_kernel::{BranchName, Cause, Label, LabelSet, Node, NodeId, PersonId, TenantCtx, TypeName};
 use ko_policy::{Action, Resource};
 use ko_store::{Ref, StoreError};
 use ko_worker::TenantRuntime;
@@ -152,7 +150,10 @@ async fn try_record(
     .map_err(|e| matches!(e, ko_graph::GraphError::Store(StoreError::HeadMoved { .. })))
 }
 
-fn authorize(tenant: &TenantRuntime, view_principal: &ko_policy::Principal) -> Result<(), SlackEraseError> {
+fn authorize(
+    tenant: &TenantRuntime,
+    view_principal: &ko_policy::Principal,
+) -> Result<(), SlackEraseError> {
     tenant.graph.authorizer().authorize(
         view_principal,
         Action::Erase,
@@ -245,7 +246,9 @@ pub(crate) async fn delete_replies(
                 continue;
             };
             match outcome {
-                Outcome::Gone => tx.delete_node(e.id),
+                Outcome::Gone => {
+                    tx.delete_node(e.id);
+                }
                 Outcome::Refused(code) => {
                     let mut n = (*node).clone();
                     let Some(Value::Object(r)) = n.props.get_mut("reply") else {

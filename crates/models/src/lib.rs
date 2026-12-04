@@ -1,6 +1,7 @@
 //! ModelProvider trait and implementations (Anthropic, OpenAI-compatible, recorded).
 
 mod anthropic;
+mod egress;
 mod embed;
 mod error;
 mod http;
@@ -13,6 +14,7 @@ mod speech;
 mod types;
 
 pub use anthropic::AnthropicChat;
+pub use egress::EgressProxy;
 pub use embed::{HashEmbedder, OpenAiCompatEmbedder, cosine};
 pub use error::ModelError;
 pub use mock::MockChat;

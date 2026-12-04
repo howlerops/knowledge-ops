@@ -554,3 +554,89 @@ impl TenantDir {
         self.sweep(&p.name).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use omnigraph_storage::simulated_bucket::{Provider, SimulatedBucket};
+
+    /// A tenant prefix on a fresh simulated bucket, with the engine's own storage client.
+    fn object_dir(name: &str) -> (TenantDir, Arc<dyn StorageAdapter>, impl Drop) {
+        let sim = SimulatedBucket::new(Provider::S3);
+        let names = sim.answer_to(&[name]).unwrap();
+        let prefix = format!("s3://{name}/kb/t");
+        let adapter = omnigraph::storage::storage_for_uri(&prefix).unwrap();
+        (
+            TenantDir::Object {
+                adapter: Arc::clone(&adapter),
+                prefix,
+            },
+            adapter,
+            names,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_lost_pointer_race_is_an_error_and_keeps_the_winners_pointer() {
+        let (dir, adapter, _names) = object_dir("ko-unit-race-create");
+        // Both purgers read "no pointer"; the other one writes first.
+        let seen = dir.pointer().await.unwrap();
+        assert!(!seen.exists);
+        let uri = "s3://ko-unit-race-create/kb/t/graph.current";
+        assert!(
+            adapter
+                .write_text_if_absent(uri, "graph.omni.g1\n")
+                .await
+                .unwrap()
+        );
+        let lost = dir.switch("graph.omni.g1", &seen).await;
+        assert!(lost.is_err(), "the create must lose");
+        assert_eq!(dir.pointer().await.unwrap().name, "graph.omni.g1");
+
+        // Both read the pointer at g1; the other one swaps it to g2 first.
+        let seen = dir.pointer().await.unwrap();
+        assert!(seen.exists && seen.version.is_some());
+        let other = adapter
+            .write_text_if_match(uri, "graph.omni.g2\n", seen.version.as_ref().unwrap())
+            .await
+            .unwrap();
+        assert!(other.is_some());
+        let lost = dir.switch("graph.omni.g2", &seen).await;
+        assert!(lost.is_err(), "the swap must lose");
+        assert_eq!(dir.pointer().await.unwrap().name, "graph.omni.g2");
+
+        // With a fresh read the swap goes through.
+        let seen = dir.pointer().await.unwrap();
+        dir.switch("graph.omni.g3", &seen).await.unwrap();
+        assert_eq!(dir.pointer().await.unwrap().name, "graph.omni.g3");
+    }
+
+    #[tokio::test]
+    async fn sweep_removes_only_the_neighbours_of_the_live_generation() {
+        let (dir, adapter, _names) = object_dir("ko-unit-sweep");
+        for name in ["graph.omni.g1", "graph.omni.g2", "graph.omni.g3", "other"] {
+            let uri = format!("s3://ko-unit-sweep/kb/t/{name}/f");
+            assert!(adapter.write_text_if_absent(&uri, "x").await.unwrap());
+        }
+        dir.sweep("graph.omni.g2").await.unwrap();
+        for (name, kept) in [
+            ("graph.omni.g1", false),
+            ("graph.omni.g2", true),
+            ("graph.omni.g3", false),
+            ("other", true),
+        ] {
+            let uri = format!("s3://ko-unit-sweep/kb/t/{name}/f");
+            assert_eq!(adapter.exists(&uri).await.unwrap(), kept, "{name}");
+        }
+    }
+
+    #[test]
+    fn generation_names_round_trip() {
+        assert_eq!(generation(BASE), 0);
+        assert_eq!(name_of(0), BASE);
+        assert_eq!(name_of(generation("graph.omni.g7")), "graph.omni.g7");
+        assert_eq!(next_name(&name_of(3)), name_of(4));
+    }
+}

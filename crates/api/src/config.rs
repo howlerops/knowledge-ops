@@ -21,6 +21,10 @@
 //! - `KO_ERASURE_PURGE_DAYS` (1 to 365, default 30): days within which the text of an erased item
 //!   is purged from stored history and every older backup must have expired (ADR 0014).
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
+//! - `KO_TENANT_MODEL_EGRESS` (`direct`, the default, or `proxy`): how a tenant's own model URL
+//!   leaves the deployment. `proxy` sends it through `HTTPS_PROXY` (honouring `NO_PROXY`), which
+//!   looks the name up again, so the address pin does not hold; see `ko_control::TenantEgress`.
+//!   `proxy` without `HTTPS_PROXY`/`ALL_PROXY`, or any other value, is a startup error.
 //! - `KO_MODEL_MAX_CONCURRENCY` (1 to 32, default 8): most chat calls in flight at once to one
 //!   model; a 429 from the provider lowers it for a while (see `ko_models::RateLimiter`).
 //! - `KO_MODEL_THINKING` (`on` or `off`, with `KO_PROVIDER=openai` on a server other than
@@ -310,6 +314,24 @@ pub fn index_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<IndexPa
     Ok(Some((Arc::new(MemoryIndex::new()), embedder)))
 }
 
+/// `KO_TENANT_MODEL_EGRESS` with the proxy variables, checked at startup. The calls read the
+/// same variables themselves (`TenantEgress::from_env`), so a value refused here never runs.
+pub fn tenant_egress_from(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<ko_control::TenantEgress, ConfigError> {
+    let get = lookup(get);
+    ko_control::TenantEgress::from_values(
+        get("KO_TENANT_MODEL_EGRESS").as_deref(),
+        get("HTTPS_PROXY")
+            .or_else(|| get("https_proxy"))
+            .or_else(|| get("ALL_PROXY"))
+            .or_else(|| get("all_proxy"))
+            .as_deref(),
+        get("NO_PROXY").or_else(|| get("no_proxy")).as_deref(),
+    )
+    .map_err(|e| err(e.to_string()))
+}
+
 /// How chat calls are retried and limited, from `KO_MODEL_MAX_CONCURRENCY` (1 to 32).
 fn chat_retry_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ChatRetry, ConfigError> {
     let mut retry = ChatRetry::default();
@@ -412,6 +434,7 @@ pub async fn assemble(
     let quotas = Quotas::from_lookup(&get_).map_err(ConfigError)?;
     let slack_config = slack_config_from(get)?;
     let chat_retry = chat_retry_from(get)?;
+    tenant_egress_from(get)?;
     let purge_days = erasure_purge_days_from(get)?;
 
     let (registry, meter, queue, sessions, tickets): ControlPlane = match get_("KO_DATABASE_URL") {
@@ -719,6 +742,24 @@ mod tests {
             let e = set(bad).err().unwrap();
             assert!(e.0.contains("KO_MODEL_MAX_CONCURRENCY"), "{bad}");
         }
+    }
+
+    #[test]
+    fn tenant_model_egress_is_validated_at_startup() {
+        let set = |pairs: &[(&str, &str)]| tenant_egress_from(&env(pairs));
+        assert!(set(&[]).is_ok());
+        assert!(set(&[("KO_TENANT_MODEL_EGRESS", "direct")]).is_ok());
+        assert!(
+            set(&[
+                ("KO_TENANT_MODEL_EGRESS", "proxy"),
+                ("HTTPS_PROXY", "http://proxy:3128")
+            ])
+            .is_ok()
+        );
+        let missing = set(&[("KO_TENANT_MODEL_EGRESS", "proxy")]).err().unwrap();
+        assert!(missing.0.contains("HTTPS_PROXY"), "{}", missing.0);
+        let bad = set(&[("KO_TENANT_MODEL_EGRESS", "tunnel")]).err().unwrap();
+        assert!(bad.0.contains("KO_TENANT_MODEL_EGRESS"), "{}", bad.0);
     }
 
     #[test]

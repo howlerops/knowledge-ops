@@ -19,7 +19,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ko_models::{ChatModel, ChatRequest, ChatResponse, ModelError, ProviderInfo};
+use ko_models::{ChatModel, ChatRequest, ChatResponse, EgressProxy, ModelError, ProviderInfo};
 use url::{Host, Url};
 
 /// What the server operator allows.
@@ -36,6 +36,100 @@ impl HostPolicy {
             .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "True"))
             .unwrap_or(false);
         Self { allow_private: on }
+    }
+}
+
+/// How a tenant's own model URL leaves the deployment (spec 0076, `KO_TENANT_MODEL_EGRESS`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TenantEgress {
+    /// The default: the call dials the address that was checked (no second lookup) and does
+    /// not use a proxy. `proxy_in_environment` records that `HTTPS_PROXY` is set, which makes
+    /// a connection failure likely to mean that direct egress is not possible here.
+    Direct { proxy_in_environment: bool },
+    /// `proxy`: the call goes through the proxy, which looks the name up AGAIN, so the pin does
+    /// not hold. The address is still checked before every call. The proxy must itself refuse
+    /// private and link-local destinations.
+    Proxy(EgressProxy),
+}
+
+impl Default for TenantEgress {
+    fn default() -> Self {
+        TenantEgress::Direct {
+            proxy_in_environment: false,
+        }
+    }
+}
+
+/// Why `KO_TENANT_MODEL_EGRESS` could not be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EgressError {
+    #[error("KO_TENANT_MODEL_EGRESS must be `direct` or `proxy`")]
+    BadMode,
+    #[error("KO_TENANT_MODEL_EGRESS=proxy needs HTTPS_PROXY (or ALL_PROXY) to be set")]
+    NoProxy,
+}
+
+impl TenantEgress {
+    /// Reads `KO_TENANT_MODEL_EGRESS`, `HTTPS_PROXY`/`https_proxy` (else `ALL_PROXY`/
+    /// `all_proxy`) and `NO_PROXY`/`no_proxy`.
+    pub fn from_env() -> Result<Self, EgressError> {
+        let get = |k: &str| std::env::var(k).ok();
+        Self::from_values(
+            get("KO_TENANT_MODEL_EGRESS").as_deref(),
+            get("HTTPS_PROXY")
+                .or_else(|| get("https_proxy"))
+                .or_else(|| get("ALL_PROXY"))
+                .or_else(|| get("all_proxy"))
+                .as_deref(),
+            get("NO_PROXY").or_else(|| get("no_proxy")).as_deref(),
+        )
+    }
+
+    /// [`from_env`](Self::from_env) with the values given (an empty value counts as unset).
+    pub fn from_values(
+        mode: Option<&str>,
+        proxy: Option<&str>,
+        no_proxy: Option<&str>,
+    ) -> Result<Self, EgressError> {
+        let proxy = proxy.map(str::trim).filter(|p| !p.is_empty());
+        match mode.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("" | "direct") => Ok(TenantEgress::Direct {
+                proxy_in_environment: proxy.is_some(),
+            }),
+            Some("proxy") => {
+                let url = proxy.ok_or(EgressError::NoProxy)?;
+                // A bare `host:port` is read as an http proxy, as curl does.
+                let url = if url.contains("://") {
+                    url.to_owned()
+                } else {
+                    format!("http://{url}")
+                };
+                Ok(TenantEgress::Proxy(EgressProxy::new(
+                    url,
+                    no_proxy.unwrap_or_default(),
+                )))
+            }
+            Some(_) => Err(EgressError::BadMode),
+        }
+    }
+
+    /// What the connection test says when a call failed to connect, if this setting likely
+    /// explains it. Never contains a URL.
+    pub fn unreachable_detail(&self) -> Option<&'static str> {
+        match self {
+            TenantEgress::Direct {
+                proxy_in_environment: true,
+            } => Some(
+                "Direct egress is not possible here: this server reaches the internet only \
+                 through a proxy, and a model URL you enter is dialled directly. Ask the \
+                 operator to set KO_TENANT_MODEL_EGRESS=proxy.",
+            ),
+            TenantEgress::Direct { .. } => None,
+            TenantEgress::Proxy(_) => Some(
+                "The call went through the server's egress proxy and did not get through. \
+                 Check that the proxy allows this host.",
+            ),
+        }
     }
 }
 
@@ -274,6 +368,7 @@ pub struct GuardedChat {
     self_hosted: bool,
     policy: HostPolicy,
     resolver: Arc<dyn Resolver>,
+    egress: TenantEgress,
 }
 
 impl GuardedChat {
@@ -289,7 +384,15 @@ impl GuardedChat {
             self_hosted,
             policy,
             resolver: Arc::new(SystemResolver),
+            // A setting that cannot be used (the server refuses to start with one) is direct.
+            egress: TenantEgress::from_env().unwrap_or_default(),
         }
+    }
+
+    /// Chooses how the call leaves the deployment instead of reading the environment.
+    pub fn with_egress(mut self, egress: TenantEgress) -> Self {
+        self.egress = egress;
+        self
     }
 
     /// Resolves through `resolver` instead of the system (tests).
@@ -314,6 +417,14 @@ impl ChatModel for GuardedChat {
         )
         .await
         .map_err(|e| ModelError::NotPermitted(e.to_string()))?;
+        if let TenantEgress::Proxy(proxy) = &self.egress
+            && let Ok(url) = Url::parse(&self.base_url)
+            && let Some(host) = url.host_str()
+            && proxy.applies_to(host)
+        {
+            // The address was checked above; the proxy resolves the name again.
+            return self.inner.chat_via_proxy(request, proxy).await;
+        }
         self.inner.chat_pinned(request, &addrs).await
     }
 }

@@ -21,6 +21,8 @@ pub struct OpenAiCompatChat {
     /// Clients for `chat_pinned`, by the sorted address set they dial. A call whose checked
     /// addresses are unchanged reuses its client (and its connections).
     pinned: Mutex<Vec<(Vec<SocketAddr>, reqwest::Client)>>,
+    /// The client for `chat_via_proxy`, with the proxy URL it was built for.
+    proxied: Mutex<Option<(String, reqwest::Client)>>,
 }
 
 impl fmt::Debug for OpenAiCompatChat {
@@ -50,6 +52,7 @@ impl OpenAiCompatChat {
             thinking: None,
             client: http::client(),
             pinned: Mutex::default(),
+            proxied: Mutex::default(),
         }
     }
 
@@ -87,6 +90,26 @@ impl OpenAiCompatChat {
             cache.remove(0);
         }
         cache.push((key, client.clone()));
+        Ok(client)
+    }
+
+    /// The client for calls through `proxy`: that proxy and no other, no redirects.
+    fn proxied_client(&self, proxy: &crate::EgressProxy) -> Result<reqwest::Client, ModelError> {
+        let mut slot = self.proxied.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((url, c)) = slot.as_ref()
+            && url == proxy.url()
+        {
+            return Ok(c.clone());
+        }
+        let p = reqwest::Proxy::all(proxy.url())
+            .map_err(|_| ModelError::NotPermitted("the egress proxy URL is not valid".into()))?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .proxy(p)
+            .build()
+            .map_err(|_| ModelError::Http("could not build the HTTP client".into()))?;
+        *slot = Some((proxy.url().to_owned(), client.clone()));
         Ok(client)
     }
 
@@ -170,6 +193,37 @@ impl ChatModel for OpenAiCompatChat {
         let client = self.pinned_client(addrs)?;
         match self.chat_with(&client, request).await {
             // A redirect is never followed: its target was not checked.
+            Err(ModelError::Status { status, .. }) if (300..400).contains(&status) => Err(
+                ModelError::NotPermitted("the endpoint answered with a redirect".into()),
+            ),
+            other => other,
+        }
+    }
+
+    async fn chat_via_proxy(
+        &self,
+        request: ChatRequest,
+        proxy: &crate::EgressProxy,
+    ) -> Result<ChatResponse, ModelError> {
+        let url = reqwest::Url::parse(&self.base_url)
+            .map_err(|_| ModelError::NotPermitted("the base URL is not valid".into()))?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| ModelError::NotPermitted("the base URL has no host".into()))?;
+        if !proxy.applies_to(host) {
+            // NO_PROXY names this host: the call would not use the proxy at all. The caller
+            // pins instead; reaching here is a mistake, so refuse rather than dial unpinned.
+            return Err(ModelError::NotPermitted(
+                "this host is excluded from the egress proxy".into(),
+            ));
+        }
+        if url.scheme() != "https" {
+            return Err(ModelError::NotPermitted(
+                "a plain http model URL is not sent through an egress proxy".into(),
+            ));
+        }
+        let client = self.proxied_client(proxy)?;
+        match self.chat_with(&client, request).await {
             Err(ModelError::Status { status, .. }) if (300..400).contains(&status) => Err(
                 ModelError::NotPermitted("the endpoint answered with a redirect".into()),
             ),

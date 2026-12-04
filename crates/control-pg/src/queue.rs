@@ -55,6 +55,20 @@ pub trait JsonJobQueue: Send + Sync {
     async fn unfinished(&self) -> Result<Vec<QueuedValue>, PgError> {
         Ok(Vec::new())
     }
+    /// Like [`JsonJobQueue::next`], but only a job of one of `tenants` is leased (spec 0075):
+    /// a process that cannot serve a tenant's graph must not take, or count an attempt on,
+    /// that tenant's jobs. The default ignores the filter (a queue used by one process only);
+    /// `PgQueue` filters.
+    async fn next_for(&self, tenants: &[TenantId]) -> Result<Option<QueuedValue>, PgError> {
+        let _ = tenants;
+        self.next().await
+    }
+    /// Jobs waiting to be leased (queued, or with an expired lease) whose tenant is not in
+    /// `tenants`: the ones the caller leaves to another process. The default lists none.
+    async fn waiting_outside(&self, tenants: &[TenantId]) -> Result<Vec<QueuedValue>, PgError> {
+        let _ = tenants;
+        Ok(Vec::new())
+    }
 }
 
 /// Postgres-backed queue. Cheap to clone (it shares the pool).
@@ -90,6 +104,46 @@ impl PgQueue {
     /// exceed the longest time a handler runs, or slow jobs run twice.
     pub fn with_lease(pool: PgPool, lease: Duration) -> Self {
         Self { pool, lease }
+    }
+
+    /// Leases the oldest available job, of one of `only` when given.
+    async fn lease(&self, only: Option<Vec<uuid::Uuid>>) -> Result<Option<QueuedValue>, PgError> {
+        loop {
+            // One statement: pick the oldest available job (queued, or leased with an expired
+            // lease), skipping rows other workers hold locked, and lease it. Taking over an
+            // expired lease counts as a failed attempt; at the limit the job is dead-lettered
+            // instead and the loop looks at the next one.
+            let row = sqlx::query(
+                "WITH picked AS (
+                     SELECT id FROM jobs
+                     WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now()))
+                       AND ($3::uuid[] IS NULL OR tenant_id = ANY($3))
+                     ORDER BY position
+                     FOR UPDATE SKIP LOCKED
+                     LIMIT 1
+                 )
+                 UPDATE jobs j SET
+                     attempts = CASE WHEN j.state = 'leased' THEN j.attempts + 1 ELSE j.attempts END,
+                     last_error = CASE WHEN j.state = 'leased' THEN 'lease expired' ELSE j.last_error END,
+                     state = CASE WHEN j.state = 'leased' AND j.attempts + 1 >= $2 THEN 'dead' ELSE 'leased' END,
+                     lease_expires_at = CASE
+                         WHEN j.state = 'leased' AND j.attempts + 1 >= $2 THEN NULL
+                         ELSE now() + ($1::float8 * interval '1 second') END
+                 FROM picked
+                 WHERE j.id = picked.id
+                 RETURNING j.id, j.tenant_id, j.payload, j.attempts, j.state",
+            )
+            .bind(self.lease.as_secs_f64())
+            .bind(MAX_ATTEMPTS as i32)
+            .bind(&only)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(row) = row else { return Ok(None) };
+            if row.try_get::<String, _>("state")? == "dead" {
+                continue;
+            }
+            return Ok(Some(row_job(&row)?));
+        }
     }
 
     /// Jobs of one tenant waiting to be leased.
@@ -136,40 +190,29 @@ impl JsonJobQueue for PgQueue {
     }
 
     async fn next(&self) -> Result<Option<QueuedValue>, PgError> {
-        loop {
-            // One statement: pick the oldest available job (queued, or leased with an expired
-            // lease), skipping rows other workers hold locked, and lease it. Taking over an
-            // expired lease counts as a failed attempt; at the limit the job is dead-lettered
-            // instead and the loop looks at the next one.
-            let row = sqlx::query(
-                "WITH picked AS (
-                     SELECT id FROM jobs
-                     WHERE state = 'queued' OR (state = 'leased' AND lease_expires_at <= now())
-                     ORDER BY position
-                     FOR UPDATE SKIP LOCKED
-                     LIMIT 1
-                 )
-                 UPDATE jobs j SET
-                     attempts = CASE WHEN j.state = 'leased' THEN j.attempts + 1 ELSE j.attempts END,
-                     last_error = CASE WHEN j.state = 'leased' THEN 'lease expired' ELSE j.last_error END,
-                     state = CASE WHEN j.state = 'leased' AND j.attempts + 1 >= $2 THEN 'dead' ELSE 'leased' END,
-                     lease_expires_at = CASE
-                         WHEN j.state = 'leased' AND j.attempts + 1 >= $2 THEN NULL
-                         ELSE now() + ($1::float8 * interval '1 second') END
-                 FROM picked
-                 WHERE j.id = picked.id
-                 RETURNING j.id, j.tenant_id, j.payload, j.attempts, j.state",
-            )
-            .bind(self.lease.as_secs_f64())
-            .bind(MAX_ATTEMPTS as i32)
-            .fetch_optional(&self.pool)
-            .await?;
-            let Some(row) = row else { return Ok(None) };
-            if row.try_get::<String, _>("state")? == "dead" {
-                continue;
-            }
-            return Ok(Some(row_job(&row)?));
+        self.lease(None).await
+    }
+
+    async fn next_for(&self, tenants: &[TenantId]) -> Result<Option<QueuedValue>, PgError> {
+        if tenants.is_empty() {
+            return Ok(None);
         }
+        self.lease(Some(tenants.iter().map(|t| t.as_uuid()).collect()))
+            .await
+    }
+
+    async fn waiting_outside(&self, tenants: &[TenantId]) -> Result<Vec<QueuedValue>, PgError> {
+        let ids: Vec<uuid::Uuid> = tenants.iter().map(|t| t.as_uuid()).collect();
+        let rows = sqlx::query(
+            "SELECT id, tenant_id, payload, attempts FROM jobs
+             WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now()))
+               AND NOT (tenant_id = ANY($1))
+             ORDER BY position",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_job).collect()
     }
 
     async fn done(&self, id: u64) -> Result<(), PgError> {

@@ -257,3 +257,34 @@ pub async fn delete_user(
     .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
+
+/// `POST /v1/admin/slack/replies/retry`: tries again to delete the bot's replies whose deletion
+/// Slack refused earlier (`pending` and `failed` both), for this tenant. Admin
+/// (`Action::Erase`). Answers `{slack_replies: {deleted, pending, failed}}`; with no Slack
+/// configured nothing can be deleted and the answer is 501.
+pub async fn retry_reply_deletions(
+    axum::Extension(extras): axum::Extension<Arc<crate::ApiExtras>>,
+    auth: Authed,
+) -> ApiResult<Json<Value>> {
+    let Some(surface) = &extras.slack else {
+        return Err(ApiError::new(
+            axum::http::StatusCode::NOT_IMPLEMENTED,
+            "not_configured",
+            "this server has no Slack connection, so it cannot delete replies",
+        ));
+    };
+    let ctx = auth.ctx();
+    let out = surface
+        .retry_deletions(&auth.rt, &ctx, chrono::Utc::now())
+        .await
+        .map_err(crate::admin::slack_error)?;
+    audit::record(
+        &auth,
+        "slack_replies_retry",
+        json!({ "deleted": out.deleted, "pending": out.pending, "failed": out.failed }),
+    )
+    .await?;
+    Ok(Json(
+        json!({ "slack_replies": crate::admin::replies_json(&out) }),
+    ))
+}

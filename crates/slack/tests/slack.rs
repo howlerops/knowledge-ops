@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::*;
-use ko_auth::Secret;
+use ko_auth::{Clock, Secret};
 use ko_kernel::*;
 use ko_skills::{
     Action, ActionOutcome, ActionRegistry, SkillEngine, SkillError, SkillSettings, TriggerEvent,
@@ -1652,11 +1652,14 @@ async fn the_bots_replies_are_recorded_with_their_ids() {
     // Each acknowledgement became the answer in place, so the ts of the post is the reply.
     let mut posted: Vec<(String, String)> = w
         .slack
-        .posts()
+        .updates()
         .iter()
-        .map(|c| c.body["channel"].as_str().unwrap().to_owned())
-        .zip(0..)
-        .map(|(c, i)| (c, format!("1700000100.{i:06}")))
+        .map(|c| {
+            (
+                c.body["channel"].as_str().unwrap().to_owned(),
+                c.body["ts"].as_str().unwrap().to_owned(),
+            )
+        })
         .collect();
     posted.sort();
     let nodes = reply_nodes(&t).await;
@@ -1674,14 +1677,16 @@ async fn the_bots_replies_are_recorded_with_their_ids() {
             assert!(!text.contains(word), "{word} in {text}");
         }
         assert!(n.labels.contains(&Label::new("internal").unwrap()));
-        assert!(n.props.values().all(|v| !v.is_string()), "no top-level string");
+        assert!(
+            n.props.values().all(|v| !v.is_string()),
+            "no top-level string"
+        );
     }
-    let member = t
-        .rt
-        .graph
-        .view(&t.ctx(Actor::Person(ann)), &ko_store::Ref::main())
-        .await
-        .unwrap();
+    let member =
+        t.rt.graph
+            .view(&t.ctx(Actor::Person(ann)), &ko_store::Ref::main())
+            .await
+            .unwrap();
     assert!(member.node(nodes[0].id).await.unwrap().is_none());
 }
 
@@ -1735,7 +1740,12 @@ async fn erasing_a_person_deletes_the_bots_replies_to_them_in_slack() {
     let other = w.tenant("rival", "T2").await;
     let none = w
         .surface
-        .erase_replies(&other.rt, &other.ctx(Actor::Person(other.admin)), ann, w.clock.now())
+        .erase_replies(
+            &other.rt,
+            &other.ctx(Actor::Person(other.admin)),
+            ann,
+            w.clock.now(),
+        )
         .await
         .unwrap();
     assert_eq!(none, ko_slack::SlackReplies::default());
@@ -1772,7 +1782,11 @@ async fn a_reply_slack_refuses_to_delete_is_reported_pending_and_retried() {
         .erase_replies(&t.rt, &ctx, ann, w.clock.now())
         .await
         .unwrap();
-    assert_eq!((out.deleted, out.pending, out.failed), (0, 2, 0), "not claimed");
+    assert_eq!(
+        (out.deleted, out.pending, out.failed),
+        (0, 2, 0),
+        "not claimed"
+    );
     // Still recorded, with the attempt and Slack's code, and nothing else.
     let nodes = reply_nodes(&t).await;
     assert_eq!(nodes.len(), 3);
@@ -1781,19 +1795,52 @@ async fn a_reply_slack_refuses_to_delete_is_reported_pending_and_retried() {
         .filter(|n| n.props["reply"]["attempts"] == json!(1))
         .collect();
     assert_eq!(refused.len(), 2);
-    assert!(refused.iter().all(|n| n.props["reply"]["last_error"] == json!("ratelimited")));
+    assert!(
+        refused
+            .iter()
+            .all(|n| n.props["reply"]["last_error"] == json!("ratelimited"))
+    );
 
     // The automatic retry, while Slack still refuses: still pending, attempts rise.
     let r = w.surface.retry_pending_deletions(w.clock.now()).await;
-    assert_eq!(r, vec![(t.id, ko_slack::SlackReplies { deleted: 0, pending: 2, failed: 0 })]);
+    assert_eq!(
+        r,
+        vec![(
+            t.id,
+            ko_slack::SlackReplies {
+                deleted: 0,
+                pending: 2,
+                failed: 0
+            }
+        )]
+    );
     // Slack recovers: the retry deletes them and nobody else's.
     *w.slack.fail_delete.lock().unwrap() = None;
     let calls_before = w.slack.of("chat.delete").len();
     let r = w.surface.retry_pending_deletions(w.clock.now()).await;
-    assert_eq!(r, vec![(t.id, ko_slack::SlackReplies { deleted: 2, pending: 0, failed: 0 })]);
+    assert_eq!(
+        r,
+        vec![(
+            t.id,
+            ko_slack::SlackReplies {
+                deleted: 2,
+                pending: 0,
+                failed: 0
+            }
+        )]
+    );
     assert_eq!(w.slack.of("chat.delete").len(), calls_before + 2);
-    assert_eq!(reply_nodes(&t).await.len(), 1, "Ben's reply was never tried");
-    assert!(w.surface.retry_pending_deletions(w.clock.now()).await.is_empty());
+    assert_eq!(
+        reply_nodes(&t).await.len(),
+        1,
+        "Ben's reply was never tried"
+    );
+    assert!(
+        w.surface
+            .retry_pending_deletions(w.clock.now())
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -1813,7 +1860,12 @@ async fn a_reply_refused_again_and_again_is_failed_until_an_admin_retries() {
     assert_eq!((last.deleted, last.pending, last.failed), (0, 0, 2));
     // The automatic retry leaves failed ones alone; the admin's retry does not.
     let calls = w.slack.of("chat.delete").len();
-    assert!(w.surface.retry_pending_deletions(w.clock.now()).await.is_empty());
+    assert!(
+        w.surface
+            .retry_pending_deletions(w.clock.now())
+            .await
+            .is_empty()
+    );
     assert_eq!(w.slack.of("chat.delete").len(), calls);
     *w.slack.fail_delete.lock().unwrap() = None;
     let r = w

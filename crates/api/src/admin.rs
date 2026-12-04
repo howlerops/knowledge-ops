@@ -123,8 +123,18 @@ pub async fn erase_source(
 
 /// `POST /v1/people/{id}/erase`: erases every source the person authored. Admin
 /// (`Action::Erase`).
+///
+/// `slack_replies: {deleted, pending, failed}` (spec 0077) is the bot's replies in Slack to the
+/// person's questions: `deleted` were removed with `chat.delete` in this call (or were already
+/// gone); `pending` were refused (rate limit, missing scope, network) and stay recorded, by
+/// channel and message id only, to be retried by the next erase call, by
+/// `POST /v1/admin/slack/replies/retry` and by the host's timer; `failed` were refused five
+/// times and stay recorded until an admin retries. Nothing counted `deleted` is still in
+/// Slack. Without Slack configured, recorded replies cannot be deleted and count `pending`.
+/// The person's own messages in Slack are theirs to delete: the bot cannot, and they remain.
 pub async fn erase_person(
     State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
     auth: Authed,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
@@ -150,6 +160,18 @@ pub async fn erase_person(
     let slack = ko_slack::erase_person(&auth.rt, &ctx, person, now)
         .await
         .map_err(slack_error)?;
+    let slack_replies = match &extras.slack {
+        Some(surface) => surface
+            .erase_replies(&auth.rt, &ctx, person, now)
+            .await
+            .map_err(slack_error)?,
+        None => ko_slack::SlackReplies {
+            pending: ko_slack::recorded_replies(&auth.rt, &ctx, person)
+                .await
+                .map_err(slack_error)?,
+            ..ko_slack::SlackReplies::default()
+        },
+    };
     let chat = auth.rt.chat.erase_person_text(&ctx, person, now).await?;
     // The rest of what they wrote (spec 0072): capture proposals, feedback comments, skill
     // runs, the notes they typed on conflicts and the interviewer's side of their interviews.
@@ -193,6 +215,7 @@ pub async fn erase_person(
             "sources_erased": erasure.sources_erased.len(),
             "already_erased": erasure.already_erased,
             "slack_turns": slack.turns,
+            "slack_replies": replies_json(&slack_replies),
             "chat_turns": chat.turns.len(),
             "capture_proposals": records.capture_proposals.len(),
             "feedback": records.feedback.len(),
@@ -214,6 +237,7 @@ pub async fn erase_person(
         "purge": purge,
         "purge_days": auth.rt.erasure_purge_days(),
         "slack_turns": slack.turns,
+        "slack_replies": replies_json(&slack_replies),
         "chat_turns": chat.turns.len(),
         "capture_proposals": records.capture_proposals.len(),
         "feedback": records.feedback.len(),
@@ -223,7 +247,12 @@ pub async fn erase_person(
     })))
 }
 
-fn slack_error(e: ko_slack::SlackEraseError) -> ApiError {
+/// `{deleted, pending, failed}` of [`ko_slack::SlackReplies`].
+pub(crate) fn replies_json(r: &ko_slack::SlackReplies) -> Value {
+    json!({ "deleted": r.deleted, "pending": r.pending, "failed": r.failed })
+}
+
+pub(crate) fn slack_error(e: ko_slack::SlackEraseError) -> ApiError {
     match e {
         ko_slack::SlackEraseError::Graph(g) => g.into(),
         ko_slack::SlackEraseError::Store(s) => s.into(),

@@ -13,8 +13,8 @@ pub use config::{EmbeddingConfig, ModelConfig, ModelSecrets, ProviderConfig, bui
 pub use error::ControlError;
 pub use file_registry::FileRegistry;
 pub use hosts::{
-    BaseUrlError, GuardedChat, HostPolicy, Resolver, SystemResolver, check_base_url,
-    check_resolved, check_resolved_with, is_private_ip,
+    BaseUrlError, EgressError, GuardedChat, HostPolicy, Resolver, SystemResolver, TenantEgress,
+    check_base_url, check_resolved, check_resolved_with, is_private_ip,
 };
 pub use meter::{MemoryMeter, Meter, MeteredChat, Metric, UsageEvent};
 pub use secrets::{CHAT_API_KEY, EnvSecrets, MemorySecrets, SecretStore};

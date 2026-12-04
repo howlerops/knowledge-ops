@@ -169,6 +169,22 @@ pub trait ChatModel: Send + Sync {
             "this provider cannot be pinned to a checked address".into(),
         ))
     }
+
+    /// Like `chat_pinned`, for deployments whose only way out is a proxy (spec 0076): the call
+    /// goes through `proxy`, which looks the host name up itself, so it is NOT pinned (the
+    /// caller has checked the address before the call; the proxy must refuse private and
+    /// link-local destinations). TLS verifies the URL's host name; plain `http` and redirects
+    /// are refused. The default refuses.
+    async fn chat_via_proxy(
+        &self,
+        request: ChatRequest,
+        proxy: &crate::EgressProxy,
+    ) -> Result<ChatResponse, ModelError> {
+        let _ = (request, proxy);
+        Err(ModelError::NotPermitted(
+            "this provider cannot go through an egress proxy".into(),
+        ))
+    }
 }
 
 #[async_trait]

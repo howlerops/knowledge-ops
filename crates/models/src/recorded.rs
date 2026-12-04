@@ -53,6 +53,19 @@ impl ChatModel for RecordedChat {
         self.chat(request).await
     }
 
+    async fn chat_via_proxy(
+        &self,
+        request: ChatRequest,
+        _proxy: &crate::EgressProxy,
+    ) -> Result<ChatResponse, ModelError> {
+        if self.inner.is_some() {
+            return Err(ModelError::NotPermitted(
+                "a recording provider cannot go through an egress proxy".into(),
+            ));
+        }
+        self.chat(request).await
+    }
+
     fn info(&self) -> ProviderInfo {
         match &self.inner {
             Some(inner) => inner.info(),

@@ -27,13 +27,13 @@ use tokio::task::JoinHandle;
 
 use crate::api::{SlackApi, SlackError};
 use crate::config::{SlackConfig, SlackDirectory};
-use crate::conversation::{self, HISTORY_ANSWER_CHARS};
-use crate::replies::{self, Scope, SlackReplies};
 use crate::conversation::SlackEraseError;
+use crate::conversation::{self, HISTORY_ANSWER_CHARS};
 use crate::render::{
     DM_HINT, EMPTY_QUESTION, FAILED, FILE_FAILED, FILE_TOO_LARGE, FILES_DM_ONLY, FILES_NOT_KEPT,
     INTERVIEW_DONE, PAUSED, Rendered, UNKNOWN_PERSON, conflict_note, escape, file_added, render,
 };
+use crate::replies::{self, Scope, SlackReplies};
 use crate::verify::verify;
 
 /// Event ids remembered for de-duplication (Slack retries an event until it is acknowledged).
@@ -284,7 +284,10 @@ impl SlackSurface {
     /// The automatic retry: for every active tenant, the replies whose deletion was refused and
     /// has not yet failed for good. Meant to be called on a timer by the host. A tenant that
     /// cannot be read is skipped (and logged).
-    pub async fn retry_pending_deletions(&self, now: DateTime<Utc>) -> Vec<(TenantId, SlackReplies)> {
+    pub async fn retry_pending_deletions(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Vec<(TenantId, SlackReplies)> {
         let mut out = Vec::new();
         let Ok(tenants) = self.inner.runtime.registry().list().await else {
             return out;
@@ -464,12 +467,7 @@ struct AckSink<'a> {
 }
 
 impl<'a> AckSink<'a> {
-    fn new(
-        api: &'a SlackApi,
-        log: ReplyLog<'a>,
-        place: &'a Place,
-        quote: Option<&'a str>,
-    ) -> Self {
+    fn new(api: &'a SlackApi, log: ReplyLog<'a>, place: &'a Place, quote: Option<&'a str>) -> Self {
         Self {
             api,
             log,

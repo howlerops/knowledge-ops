@@ -10,12 +10,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use chrono::Utc;
-use ko_control::{ControlError, ProviderConfig, TenantModelSettings};
+use ko_control::{ControlError, ProviderConfig, TenantEgress, TenantModelSettings};
 use ko_graph::GraphError;
 use ko_kernel::{Actor, BranchName, Cause, Label, LabelSet, Node, NodeId, TypeName};
 use ko_models::ModelError;
 use ko_store::StoreError;
-use ko_worker::{Candidate, ConnectionTest, TenantModels};
+use ko_worker::{Candidate, ConnectionTest, ProviderErrorKind, TenantModels};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -282,10 +282,24 @@ pub async fn test(
             });
             if let (Some(kind), Some(map)) = (r.error_kind, out.as_object_mut()) {
                 map.insert("error_kind".to_owned(), json!(kind.as_str()));
+                // A connection failure on a server whose only way out is a proxy reads as that
+                // (spec 0076), not as a bare "unreachable".
+                if kind == ProviderErrorKind::Unreachable
+                    && let Some(detail) =
+                        egress_detail(&TenantEgress::from_env().unwrap_or_default())
+                {
+                    map.insert("detail".to_owned(), json!(detail));
+                }
             }
             Ok(Json(out))
         }
     }
+}
+
+/// What to tell an admin whose connection test could not connect, given how this server's
+/// tenant model calls leave the deployment. Never names a URL.
+fn egress_detail(egress: &TenantEgress) -> Option<&'static str> {
+    egress.unreachable_detail()
 }
 
 // GET /v1/models/current (any member)
@@ -356,4 +370,25 @@ async fn record_change(
         }
     }
     Err(internal("ledger commit", &"head kept moving"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_settings_test_says_when_direct_egress_is_not_possible() {
+        // Direct with a proxy in the environment: the failure reads as the cause.
+        let d = egress_detail(&TenantEgress::Direct {
+            proxy_in_environment: true,
+        })
+        .unwrap();
+        assert!(d.contains("Direct egress is not possible"), "{d}");
+        assert!(d.contains("KO_TENANT_MODEL_EGRESS=proxy"), "{d}");
+        // No proxy anywhere: nothing to add to a plain connection failure.
+        assert!(egress_detail(&TenantEgress::default()).is_none());
+        // Through a proxy that did not let the call through.
+        let p = TenantEgress::from_values(Some("proxy"), Some("http://p:3128"), None).unwrap();
+        assert!(egress_detail(&p).unwrap().contains("egress proxy"));
+    }
 }

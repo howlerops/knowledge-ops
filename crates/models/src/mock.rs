@@ -113,6 +113,14 @@ impl ChatModel for MockChat {
         self.chat(request).await
     }
 
+    async fn chat_via_proxy(
+        &self,
+        request: ChatRequest,
+        _proxy: &crate::EgressProxy,
+    ) -> Result<ChatResponse, ModelError> {
+        self.chat(request).await
+    }
+
     fn info(&self) -> ProviderInfo {
         ProviderInfo {
             name: "mock".into(),
