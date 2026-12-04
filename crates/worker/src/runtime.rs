@@ -429,7 +429,7 @@ impl Runtime {
         self.models.tenant_models()
     }
 
-    /// The tenants this process can serve: active tenants whose graph its store holds (for
+    /// The tenants this process can serve: registered tenants whose graph its store holds (for
     /// the in-memory store the graphs of this process, for a persistent one every tenant whose
     /// data directory it has opened). A tenant whose graph cannot be reached, for any reason,
     /// is left out: its jobs wait for a process that holds it (spec 0075). Registry or store
@@ -444,12 +444,9 @@ impl Runtime {
         };
         let mut served = Vec::new();
         for tenant in tenants {
-            if tenant.status != TenantStatus::Active {
-                continue;
-            }
-            let Ok(ctx) = tenant_ctx(&tenant, Actor::System) else {
-                continue;
-            };
+            // Any status: a suspended tenant's job still runs here and fails on the active
+            // gate in `Runtime::tenant`, as before; whether the graph is here is what counts.
+            let ctx = TenantCtx::new(tenant.id, tenant.region.clone(), Actor::System);
             if self
                 .store
                 .resolve(&ctx, &ko_store::Ref::main())

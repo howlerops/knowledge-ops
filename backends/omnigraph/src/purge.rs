@@ -387,9 +387,6 @@ pub(crate) async fn recover(tenant_dir: &Path) -> Result<(), StoreError> {
 
 // ---- the tenant directory, local or on an object store --------------------------------------
 
-/// Largest pointer object read back (a generation name is a few dozen bytes).
-const POINTER_MAX_BYTES: u64 = 4096;
-
 /// Where a tenant's graph generations and pointer live: a local directory, or a key prefix of
 /// an object store (`s3://bucket/root/<tenant>`).
 ///
@@ -454,11 +451,13 @@ impl TenantDir {
             }),
             Self::Object { adapter, prefix } => {
                 let uri = format!("{prefix}/{POINTER}");
-                match adapter
-                    .read_text_versioned_if_exists_bounded(&uri, POINTER_MAX_BYTES)
-                    .await
-                    .map_err(be)?
-                {
+                // The pointer is never deleted once written, so exists-then-read cannot race.
+                let found = if adapter.exists(&uri).await.map_err(be)? {
+                    Some(adapter.read_text_versioned(&uri).await.map_err(be)?)
+                } else {
+                    None
+                };
+                match found {
                     None => Ok(Pointer {
                         name: BASE.to_owned(),
                         version: None,

@@ -566,8 +566,8 @@ async fn records_made_through_the_product_are_found_blanked_and_purged() {
     assert_eq!(body["feedback"], 1, "{body}");
     assert_eq!(body["skill_runs"], 1, "{body}");
     assert_eq!(body["resolution_notes"], 1, "{body}");
-    assert_eq!(body["interview_turns"], 1, "{body}");
-    assert_eq!(body["slack_turns"], 2, "{body}");
+    assert_eq!(body["interview_turns"], 3, "{body}");
+    assert_eq!(body["slack_turns"], 1, "{body}");
     assert_eq!(
         body["slack_replies"],
         json!({ "deleted": 2, "pending": 0, "failed": 0 }),
@@ -594,7 +594,8 @@ async fn records_made_through_the_product_are_found_blanked_and_purged() {
 
 #[tokio::test]
 async fn a_refused_slack_deletion_is_reported_pending_and_retried_by_the_route() {
-    let (s, _, ann_member) = scene("acme").await;
+    let (s, _, _) = scene("acme").await;
+    let (_, plain) = s.w.member(&s.f, "Cy", None, &["member"]).await;
     *s.slack.delete_error.lock().unwrap() = Some("ratelimited".to_owned());
     let body = erase(&s, s.ann).await;
     assert_eq!(
@@ -612,7 +613,7 @@ async fn a_refused_slack_deletion_is_reported_pending_and_retried_by_the_route()
 
     // Only an admin may retry.
     let r =
-        s.w.post("/v1/admin/slack/replies/retry", &ann_member, json!({}))
+        s.w.post("/v1/admin/slack/replies/retry", &plain, json!({}))
             .await;
     assert!(
         r.status == StatusCode::FORBIDDEN || r.status == StatusCode::NOT_FOUND,

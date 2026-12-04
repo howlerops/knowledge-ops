@@ -173,12 +173,13 @@ implements it.
 
 ## Jobs stay with the process that holds the graph (spec 0075)
 
-- `Runtime::served_tenants()`: active tenants whose graph the store can resolve (`main` found).
+- `Runtime::served_tenants()`: registered tenants whose graph the store can resolve (`main` found).
   Any error leaves a tenant out. `Worker::run_once` leases with `JobQueue::next_for(&served)`, so a
   job of another tenant is neither run nor failed nor counted. `next_for` defaults to `next`
   (a queue only one process reads); `MemoryQueue` and `ko_api::SharedJobQueue` filter. A new
   `JobQueue` for a shared backend must override `next_for` and `waiting_outside`.
 - `Worker::drain(now)` = run to idle, then warn once per (tenant, `Job::kind()`) for jobs left
   to others (`Drain.left`). The server calls it on `KO_JOB_POLL_SECS` (`ko_api::spawn_drain`).
-- A job whose tenant is suspended, deleted or unknown waits forever (nobody serves it); before
-  this spec it failed and dead-lettered. Tests: `tests/served.rs`.
+- Status is not part of serving: a suspended tenant whose graph is here still has its jobs run
+  here and fail on the active gate (as before). A job for a tenant missing from the registry waits
+  forever (nobody serves it); before this spec it failed and dead-lettered. Tests: `tests/served.rs`.

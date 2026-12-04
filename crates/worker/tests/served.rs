@@ -117,14 +117,33 @@ async fn a_job_nobody_can_serve_stays_queued_and_is_reported() {
 }
 
 #[tokio::test]
-async fn a_tenant_that_is_not_active_is_not_served() {
+async fn a_suspended_tenants_job_still_runs_here_and_fails_on_the_active_gate() {
     let env = env();
     let tenant = env.tenant("acme").await.id();
-    assert_eq!(env.rt.served_tenants().await, vec![tenant]);
     env.rt
         .registry()
         .set_status(tenant, ko_control::TenantStatus::Suspended)
         .await
         .unwrap();
-    assert!(env.rt.served_tenants().await.is_empty());
+    // The graph is here, so this process serves it; the job then fails as it always did.
+    assert_eq!(env.rt.served_tenants().await, vec![tenant]);
+    env.queue.enqueue(gaps(tenant)).await.unwrap();
+    assert!(Worker::new(env.rt.clone()).run_once(ts()).await);
+    assert_eq!(
+        env.queue.pending().await,
+        1,
+        "requeued with an attempt spent"
+    );
+}
+
+#[tokio::test]
+async fn a_tenant_nobody_registered_is_not_served() {
+    let env = env();
+    let _ = env.tenant("acme").await;
+    let stranger = TenantId::new();
+    env.queue.enqueue(gaps(stranger)).await.unwrap();
+    let drain = Worker::new(env.rt.clone()).drain(ts()).await;
+    assert_eq!(drain.ran, 0);
+    assert_eq!(drain.left.len(), 1);
+    assert_eq!(env.queue.pending().await, 1);
 }

@@ -163,7 +163,7 @@ longest job. Migrations are safe to start together. What is **not** shared is ea
 its files and its search index: a tenant's graph is opened by one process (above), so the processes
 are not interchangeable replicas of one tenant.
 
-A process only leases the jobs of tenants it can serve: the active tenants whose graph its store
+A process only leases the jobs of tenants it can serve: the registered tenants whose graph its store
 holds (for `ko-server`, the graphs in its own memory; for a persistent host, every tenant whose data
 directory it has opened). A job for any other tenant is left in the queue for the process that holds
 it, untouched: it is not run, not failed, and its attempt count does not move, so a second process
