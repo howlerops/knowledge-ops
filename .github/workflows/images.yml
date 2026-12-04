@@ -55,6 +55,10 @@ jobs:
       KO_DEV_TOKEN: ci-only-token-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The branch head, not GitHub's merge ref: the merge ref could not be fetched
+          # on this repository (2026-12-04).
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Free disk space
         run: |
