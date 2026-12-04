@@ -34,3 +34,7 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
 - `JsonJobQueue::unfinished` (default: none) lists queued and leased jobs; `PgQueue` implements it.
   Tests: `tests/tickets.rs`, `tests/processes.rs` (a lease taken again after its worker died, each
   job leased by one of two pools, `unfinished`).
+- `JsonJobQueue::next_for(tenants)` (spec 0075) leases only jobs of those tenants (default: ignores
+  the filter; an empty list leases nothing); `waiting_outside(tenants)` lists jobs waiting for
+  others (default: none). A job outside the list is not touched: no lease, no attempt, no dead-letter.
+  Test: `tests/processes.rs::a_lease_is_limited_to_the_tenants_the_caller_serves`.

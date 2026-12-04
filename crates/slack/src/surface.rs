@@ -553,6 +553,15 @@ impl Inner {
         }
     }
 
+    /// [`Inner::say`] for text of the interviewer, which is conditioned on what the person
+    /// said: the reply is recorded by id so erasing the person can delete it (spec 0077).
+    async fn say_to(&self, tenant: &TenantRuntime, person: PersonId, channel: &str, text: &str) {
+        match self.api.post(channel, text, None, None).await {
+            Ok(ts) => replies::record(tenant, channel, &ts, person, self.clock.now()).await,
+            Err(e) => tracing::warn!(error = %e, "could not post to Slack"),
+        }
+    }
+
     /// Serialises the messages of one conversation, so follow-ups see the earlier answers.
     async fn conversation_lock(&self, key: String) -> OwnedMutexGuard<()> {
         let mutex = {
@@ -1108,7 +1117,8 @@ impl Inner {
             .await
         {
             Ok(turn) => {
-                self.say(channel, None, &escape(&turn.interviewer)).await;
+                self.say_to(tenant, who.person, channel, &escape(&turn.interviewer))
+                    .await;
                 if turn.done {
                     self.finish_interview(tenant, &ctx, channel, interview, now)
                         .await;
@@ -1175,7 +1185,7 @@ impl Inner {
                 Some(line) => format!("Welcome back. {}", escape(&line)),
                 None => "Welcome back. Tell me where we were.".to_owned(),
             };
-            self.say(&channel, None, &text).await;
+            self.say_to(tenant, who.person, &channel, &text).await;
             return Ok(());
         }
         let scheduled = mine
@@ -1202,7 +1212,8 @@ impl Inner {
             .start(&ctx, id, false, now)
             .await
             .map_err(|_| SlackError::Internal)?;
-        self.say(&channel, None, &escape(&turn.interviewer)).await;
+        self.say_to(tenant, who.person, &channel, &escape(&turn.interviewer))
+            .await;
         if turn.done {
             self.finish_interview(tenant, &ctx, &channel, id, now).await;
         }

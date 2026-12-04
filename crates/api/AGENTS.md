@@ -286,3 +286,13 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   resolution notes the person typed and the interviewer's text in their interviews (each in its
   crate, one marked commit each) and queues the purge. The response gains `capture_proposals`,
   `feedback`, `skill_runs`, `resolution_notes`, `interview_turns`. `tests/erase_person_rest.rs`.
+
+## Jobs and several processes (spec 0075)
+
+- `SharedJobQueue` = `PgJobQueue` plus `next_for` / `waiting_outside` (tenant-filtered leasing).
+  `assemble` (config.rs, spec 0076's file) must build the Postgres queue with it, and with
+  `PgQueue::with_lease(pool, job_lease_from(get)?)`; see the 0075 report for the exact line.
+- `serve_with` spawns `spawn_drain(runtime, job_poll_from(env))` when `worker_inline` is true.
+  `drain_on(runtime, ticks)` is the same loop driven by explicit ticks (tests, no clock).
+- Tests: `tests/drain.rs`; `tests/two_processes.rs::holding` (two runtimes, one Postgres, one
+  store each; needs `KO_TEST_DATABASE_URL`).

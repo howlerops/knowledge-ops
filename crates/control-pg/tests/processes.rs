@@ -125,3 +125,43 @@ async fn unfinished_lists_waiting_and_leased_jobs_but_not_done_or_dead_ones() {
     assert_eq!((left[0].tenant, left[0].job.clone()), (t, job(3)));
     db.cleanup().await;
 }
+
+/// Spec 0075: a process leases only the jobs of tenants it serves; the others keep their place,
+/// their state and their attempt count, and an expired lease on one is not taken over either.
+#[tokio::test]
+async fn a_lease_is_limited_to_the_tenants_the_caller_serves() {
+    let Some(db) = TestDb::migrated("a_lease_is_limited_to_the_tenants_the_caller_serves").await
+    else {
+        return;
+    };
+    let (mine, theirs) = (TenantId::new(), TenantId::new());
+    let q = PgQueue::with_lease(db.pool.clone(), Duration::ZERO);
+    let first = q.enqueue(theirs, job(1)).await.unwrap();
+    let second = q.enqueue(mine, job(2)).await.unwrap();
+    let third = q.enqueue(theirs, job(3)).await.unwrap();
+
+    // Nothing is served: nothing leased.
+    assert!(q.next_for(&[]).await.unwrap().is_none());
+    // The oldest job is theirs, but the caller gets its own.
+    let got = q.next_for(&[mine]).await.unwrap().unwrap();
+    assert_eq!((got.id, got.tenant, got.attempts), (second, mine, 0));
+    assert!(q.next_for(&[]).await.unwrap().is_none());
+    // The lease on `second` has already run out (zero), and taking it over counts an attempt;
+    // while theirs are never touched, however often the caller asks.
+    let again = q.next_for(&[mine]).await.unwrap().unwrap();
+    assert_eq!((again.id, again.attempts), (second, 1));
+    let waiting = q.waiting_outside(&[mine]).await.unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|j| (j.id, j.attempts))
+            .collect::<Vec<_>>(),
+        vec![(first, 0), (third, 0)]
+    );
+    // Waiting for others is not the same as dead.
+    assert!(q.dead().await.unwrap().is_empty());
+    // Unfiltered `next` still sees everything (the single-process path).
+    let any = q.next().await.unwrap().unwrap();
+    assert_eq!(any.id, first);
+    db.cleanup().await;
+}
