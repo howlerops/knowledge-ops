@@ -8,9 +8,21 @@ jobs:
     if: startsWith(github.head_ref, 'work/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      # This repository uses SHA-256 object ids, which actions/checkout@v4 cannot fetch (it
+      # initialises a SHA-1 repository and takes a 64-character id for a branch name).
+      - name: Check out
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git -c "http.https://github.com/.extraheader=$auth" fetch origin "+refs/heads/*:refs/remotes/origin/*"
+          git log -1 --format='%H %s'
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
