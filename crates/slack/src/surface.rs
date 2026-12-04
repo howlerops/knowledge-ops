@@ -28,6 +28,8 @@ use tokio::task::JoinHandle;
 use crate::api::{SlackApi, SlackError};
 use crate::config::{SlackConfig, SlackDirectory};
 use crate::conversation::{self, HISTORY_ANSWER_CHARS};
+use crate::replies::{self, Scope, SlackReplies};
+use crate::conversation::SlackEraseError;
 use crate::render::{
     DM_HINT, EMPTY_QUESTION, FAILED, FILE_FAILED, FILE_TOO_LARGE, FILES_DM_ONLY, FILES_NOT_KEPT,
     INTERVIEW_DONE, PAUSED, Rendered, UNKNOWN_PERSON, conflict_note, escape, file_added, render,
@@ -250,6 +252,63 @@ impl SlackSurface {
         }
     }
 
+    /// Deletes the bot's recorded replies to `person` in Slack (`chat.delete` with the bot
+    /// token, which needs the `chat:write` scope). A reply already gone counts as deleted; a
+    /// refusal keeps its record and is counted `pending`, or `failed` after five attempts, so
+    /// nothing is reported deleted that is not. The person's own messages are theirs to delete:
+    /// the bot cannot. Needs `Action::Erase`.
+    pub async fn erase_replies(
+        &self,
+        tenant: &TenantRuntime,
+        ctx: &TenantCtx,
+        person: PersonId,
+        now: DateTime<Utc>,
+    ) -> Result<SlackReplies, SlackEraseError> {
+        replies::delete_replies(&self.inner.api, tenant, ctx, Scope::Person(person), now).await
+    }
+
+    /// Tries again every reply of this tenant whose deletion was refused, `failed` ones
+    /// included (the admin's retry). Needs `Action::Erase`.
+    pub async fn retry_deletions(
+        &self,
+        tenant: &TenantRuntime,
+        ctx: &TenantCtx,
+        now: DateTime<Utc>,
+    ) -> Result<SlackReplies, SlackEraseError> {
+        let scope = Scope::Refused {
+            include_failed: true,
+        };
+        replies::delete_replies(&self.inner.api, tenant, ctx, scope, now).await
+    }
+
+    /// The automatic retry: for every active tenant, the replies whose deletion was refused and
+    /// has not yet failed for good. Meant to be called on a timer by the host. A tenant that
+    /// cannot be read is skipped (and logged).
+    pub async fn retry_pending_deletions(&self, now: DateTime<Utc>) -> Vec<(TenantId, SlackReplies)> {
+        let mut out = Vec::new();
+        let Ok(tenants) = self.inner.runtime.registry().list().await else {
+            return out;
+        };
+        for t in tenants {
+            if t.status != ko_control::TenantStatus::Active {
+                continue;
+            }
+            let Ok(rt) = self.inner.runtime.tenant(t.id).await else {
+                continue;
+            };
+            let scope = Scope::Refused {
+                include_failed: false,
+            };
+            match replies::delete_replies(&self.inner.api, &rt, &rt.system_ctx(), scope, now).await
+            {
+                Ok(r) if r != SlackReplies::default() => out.push((t.id, r)),
+                Ok(_) => {}
+                Err(_) => tracing::warn!("could not retry the deletion of Slack replies"),
+            }
+        }
+        out
+    }
+
     /// A scheduled invitation: opens the person's direct message with the bot and starts the
     /// given `Scheduled` text interview (the first question is posted). `slack_user` must be
     /// the Slack user the directory maps to `person`, so an invitation can never be sent to
@@ -379,10 +438,25 @@ async fn commands(
     }
 }
 
+/// Who a reply is for, to record it by id once Slack has given it a `ts`.
+struct ReplyLog<'a> {
+    tenant: &'a TenantRuntime,
+    person: PersonId,
+    now: DateTime<Utc>,
+}
+
+impl ReplyLog<'_> {
+    async fn posted(&self, channel: &str, ts: &str) {
+        replies::record(self.tenant, channel, ts, self.person, self.now).await;
+    }
+}
+
 /// Posts the acknowledgement the moment the engine emits it, remembers where, and later
 /// replaces it with the answer.
 struct AckSink<'a> {
     api: &'a SlackApi,
+    /// Where each reply is recorded by id, so erasing the asker can delete it (spec 0077).
+    log: ReplyLog<'a>,
     channel: &'a str,
     thread: Option<&'a str>,
     quote: Option<&'a str>,
@@ -390,9 +464,15 @@ struct AckSink<'a> {
 }
 
 impl<'a> AckSink<'a> {
-    fn new(api: &'a SlackApi, place: &'a Place, quote: Option<&'a str>) -> Self {
+    fn new(
+        api: &'a SlackApi,
+        log: ReplyLog<'a>,
+        place: &'a Place,
+        quote: Option<&'a str>,
+    ) -> Self {
         Self {
             api,
+            log,
             channel: &place.channel,
             thread: place.thread.as_deref(),
             quote,
@@ -425,6 +505,12 @@ impl<'a> AckSink<'a> {
                     *lock(&self.ts) = Some(ts);
                 }),
         };
+        if result.is_ok()
+            && let Some(ts) = self.ts()
+        {
+            // Idempotent: the acknowledgement's ts was recorded when it was posted.
+            self.log.posted(self.channel, &ts).await;
+        }
         if let Err(e) = result {
             tracing::warn!(error = %e, "could not deliver the answer to Slack");
         }
@@ -447,7 +533,10 @@ impl StepSink for AckSink<'_> {
             .post(self.channel, &message, None, self.thread)
             .await
         {
-            Ok(ts) => *lock(&self.ts) = Some(ts),
+            Ok(ts) => {
+                *lock(&self.ts) = Some(ts.clone());
+                self.log.posted(self.channel, &ts).await;
+            }
             Err(e) => tracing::warn!(error = %e, "could not post the acknowledgement"),
         }
     }
@@ -680,7 +769,12 @@ impl Inner {
             None => None,
         };
         let now = self.clock.now();
-        let sink = AckSink::new(&self.api, place, quote);
+        let log = ReplyLog {
+            tenant,
+            person: who.person,
+            now,
+        };
+        let sink = AckSink::new(&self.api, log, place, quote);
         let rendered = if place.dm {
             self.ask_dm(tenant, who, place, text, quote, &sink, now)
                 .await

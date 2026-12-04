@@ -14,6 +14,7 @@ mod api;
 mod config;
 mod conversation;
 mod render;
+mod replies;
 mod surface;
 mod verify;
 
@@ -21,4 +22,5 @@ pub use action::SlackPost;
 pub use api::SlackError;
 pub use config::{SlackConfig, SlackDirectory};
 pub use conversation::{SlackEraseError, SlackErasure, erase_person, keep_exchange};
+pub use replies::{SlackReplies, recorded_replies};
 pub use surface::{SlackSurface, router};

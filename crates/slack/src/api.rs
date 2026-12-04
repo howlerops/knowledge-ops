@@ -131,6 +131,13 @@ impl SlackApi {
         self.call("chat.update", body).await.map(|_| ())
     }
 
+    /// `chat.delete`: removes a message of the bot (needs the bot's `chat:write` scope).
+    pub(crate) async fn delete(&self, channel: &str, ts: &str) -> Result<(), SlackError> {
+        self.call("chat.delete", json!({ "channel": channel, "ts": ts }))
+            .await
+            .map(|_| ())
+    }
+
     /// Whether `url` is somewhere the bot token may be sent: Slack's file host over HTTPS, or
     /// the configured API host itself.
     fn file_url_ok(&self, url: &url::Url) -> bool {
