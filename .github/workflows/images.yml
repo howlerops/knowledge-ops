@@ -99,7 +99,8 @@ jobs:
           # Passed to the container by name, never written to a file or a command line.
           OPENAI_API_KEY: ${{ secrets.KO_EVAL_API_KEY || 'placeholder-not-a-key' }}
           EVAL_BASE_URL: ${{ vars.KO_EVAL_BASE_URL }}
-          EVAL_MODEL: ${{ vars.KO_EVAL_MODEL }}
+          # The server refuses to start without a model name; this one is only called with run_eval.
+          EVAL_MODEL: ${{ vars.KO_EVAL_MODEL || 'gpt-5.4-mini-2026-03-17' }}
         run: |
           set -eu
           # Without a key the server still starts and answers /healthz; model calls would fail.
