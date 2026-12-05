@@ -11,8 +11,7 @@
 //! assertions that only an enforcing server can satisfy are skipped (each says so on stderr).
 //! CI does not set it.
 //!
-//! Test names are kept on one line each in `tests` of the workflow's log: run them with
-//! `--test-threads=1 --nocapture` as the workflow does.
+//! Run with `--test-threads=1 --nocapture`, as the workflow does.
 #![recursion_limit = "512"]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

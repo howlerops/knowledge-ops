@@ -105,3 +105,36 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
 - `tests/read_cost.rs` counts the requests the engine makes on its simulated bucket:
   repeated reads touch no table data, never grow, and a write, an older commit, tenants and a
   purge are all checked for stale reads.
+
+## The purge on a server that enforces conditional writes (spec 0087)
+
+- `tests/real_s3.rs` runs the store against a real S3 API. It does nothing (one line on stderr per
+  test, no `#[ignore]`) unless `KO_TEST_S3_URI=s3://bucket/prefix` is set, plus the engine's `AWS_*`
+  variables. The `s3` workflow (`.github/workflows/s3.yml`) sets them for a MinIO started on the runner
+  and runs `cargo test --locked --test real_s3 -- --nocapture --test-threads=1`. Each test works under its
+  own `run-<id>` prefix and deletes it on exit. Stores use the default configuration.
+- Tests: a second store on the root reads what the first wrote; `purge_blocked` is `None` (fails on
+  Garage, by design); an erased text is in no object under the tenant prefix after one and after a
+  second purge (pointer `g1` then `g2`, the replaced generation gone); two stores purge one tenant at
+  the same moment for four rounds; repeated reads at one commit do not slow down (timed: the request
+  counter of `tests/read_cost.rs` exists only in the engine's simulated bucket).
+- The objects are listed and read through `object_store::aws::AmazonS3Builder` built from the same
+  variables (the engine enables its `aws` feature, so the dev-dependency needs none). The storage
+  adapter lists one level only, so it cannot walk a tenant's tree.
+- `KO_TEST_S3_UNCONDITIONAL=1` (local only, CI never sets it) builds the stores with
+  `allow_unconditional_pointer` and skips what needs an enforcing server, saying so on stderr. Use it
+  with Garage (`scripts/real/s3.sh` shows how to start one) to exercise the rest of the test code.
+- The race test accepts, per purger, exactly: `Ok` with rewritten versions (the winner; exactly one per
+  round when conditions are enforced), `Ok` with zero versions (it read the pointer after the winner
+  and had nothing left to rewrite), or `Backend("... another writer won")` (it lost the pointer write,
+  deletes nothing). Anything else is a failure, and so is a pointer that names a missing generation,
+  a leftover generation, erased text in any object, or a reader (third store, either purger) that
+  cannot read the survivor.
+- Known failure of that test (found while writing it, on Garage with the unconditional switch): two
+  purgers that start together both pick the next generation name from the pointer they read
+  (`graph.omni.g1`) and both build into that one prefix, so the engine fails them before the pointer
+  write ever happens (`Dataset already exists`, `branch 'ko/index' already exists`, `historical
+  published dataset version 1 was reclaimed`, `__manifest/_versions` not found). Neither wins, the
+  pointer stays absent, the purge is not done. Each failing purger then removes `new_name`, the prefix
+  the other is using, and if the other had already switched to it that is the live generation. This is
+  the limit `TenantDir` already documents ("one writer per tenant"), not a server property.
