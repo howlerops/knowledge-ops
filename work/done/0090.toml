@@ -1,0 +1,6 @@
+id = "0090"
+commit = "e8aa18e"
+landed_at = "2026-12-05T14:52:55Z"
+agent = "worker90"
+tests_passed = 4
+notes = "The whole Store trait on slate-orm passes all 25 conformance cases in memory and on SlateDB over local files, and a differential test against MemoryStore. Findings: commits serialise per tenant (222/s at 32 writers), type listings are linear in history, erasure reaches the bytes only with a forced full merge, short checkpoints and GC, and writer fencing silently fails on a bucket without conditional writes. Recommendation: not as the graph store; a candidate for the control plane and a small-tenant vector index. Not determined: real S3, sizes above 40,000 items, slate-server failover."

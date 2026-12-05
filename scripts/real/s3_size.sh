@@ -10,6 +10,7 @@
 # $OUT/size-<size>-<backend>.log, then removes the container and its data. The size is skipped when
 # free space on / is under MIN_FREE_GB (8), and the run is stopped after SIZE_SECS (default 2400,
 # of which KO_READ_COST_LOAD_SECS, default 600, is for loading).
+# TAG=-c20 adds a suffix to the log names (use with KO_READ_COST_COMMIT_ITEMS=20 for small bulk commits).
 # Needs docker (image dxflrs/garage:v1.0.1, no other image), openssl; credentials are never printed.
 set -uo pipefail
 
@@ -85,14 +86,14 @@ for SIZE in "$@"; do
     continue
   fi
   if [ -n "${LOCAL:-}" ]; then
-    LOG="$OUT/size-$SIZE-local.log"
+    LOG="$OUT/size-$SIZE-local${TAG:-}.log"
     echo "== size $SIZE on local disk -> $LOG"
     env -u KO_TEST_S3_URI KO_READ_COST_SIZES="$SIZE" \
       timeout "$SIZE_SECS" cargo test --test read_cost_at_size -- --nocapture --test-threads=1 > "$LOG" 2>&1
     echo "   exit $?"
     continue
   fi
-  LOG="$OUT/size-$SIZE-s3.log"
+  LOG="$OUT/size-$SIZE-s3${TAG:-}.log"
   echo "== size $SIZE on Garage -> $LOG (free $(free_gb) GB)"
   start_garage || { echo "cannot start Garage" | tee "$LOG"; cleanup; continue; }
   env AWS_ENDPOINT_URL="http://127.0.0.1:$S3_PORT" AWS_REGION="$REGION" AWS_ACCESS_KEY_ID="$AK" \

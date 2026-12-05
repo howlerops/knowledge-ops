@@ -31,6 +31,16 @@ use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore};
 use serde_json::json;
 
 const BULK_COMMIT_ITEMS: usize = 200;
+
+/// Items per bulk commit: 200 unless `KO_READ_COST_COMMIT_ITEMS` says otherwise (a file's worth, 20,
+/// shows what many small commits do to a read).
+fn bulk_commit_items() -> usize {
+    std::env::var("KO_READ_COST_COMMIT_ITEMS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(BULK_COMMIT_ITEMS)
+}
 const BACK: usize = 50;
 
 fn meta(s: i64) -> CommitMeta {
@@ -60,12 +70,56 @@ impl Rng {
 }
 
 const WORDS: &[&str] = &[
-    "payment", "terms", "net", "days", "invoice", "customer", "contract", "renewal", "annual",
-    "price", "discount", "volume", "support", "escalation", "response", "hours", "severity",
-    "incident", "review", "quarterly", "budget", "approved", "owner", "vendor", "security",
-    "audit", "retention", "policy", "access", "region", "data", "export", "backup", "recovery",
-    "objective", "target", "launch", "feature", "roadmap", "migration", "deprecated", "legacy",
-    "integration", "partner", "usage", "limit", "seats", "plan", "tier", "upgrade",
+    "payment",
+    "terms",
+    "net",
+    "days",
+    "invoice",
+    "customer",
+    "contract",
+    "renewal",
+    "annual",
+    "price",
+    "discount",
+    "volume",
+    "support",
+    "escalation",
+    "response",
+    "hours",
+    "severity",
+    "incident",
+    "review",
+    "quarterly",
+    "budget",
+    "approved",
+    "owner",
+    "vendor",
+    "security",
+    "audit",
+    "retention",
+    "policy",
+    "access",
+    "region",
+    "data",
+    "export",
+    "backup",
+    "recovery",
+    "objective",
+    "target",
+    "launch",
+    "feature",
+    "roadmap",
+    "migration",
+    "deprecated",
+    "legacy",
+    "integration",
+    "partner",
+    "usage",
+    "limit",
+    "seats",
+    "plan",
+    "tier",
+    "upgrade",
 ];
 
 fn sentence(r: &mut Rng, words: usize) -> String {
@@ -362,6 +416,7 @@ enum Op {
     ListDocs,
     ListClaims,
     EdgesFrom,
+    Search,
 }
 
 impl Op {
@@ -371,6 +426,7 @@ impl Op {
             Op::ListDocs => "nodes_by_type(Doc)",
             Op::ListClaims => "nodes_by_type(Claim)",
             Op::EdgesFrom => "edges_from(doc)",
+            Op::Search => "search_text(3 words, limit 32)",
         }
     }
 }
@@ -396,6 +452,10 @@ async fn run_op(
             .await?
             .len()),
         Op::EdgesFrom => Ok(store.edges_from(ctx, at, d.doc, None).await?.len()),
+        Op::Search => Ok(store
+            .search_text(ctx, at, "payment renewal discount", None, 32)
+            .await?
+            .len()),
     }
 }
 
@@ -481,7 +541,7 @@ async fn measure_size(size: usize) {
         let mut chunks: Vec<(usize, usize)> = Vec::new();
         let mut at = 0;
         while at < bulk_total {
-            let end = (at + BULK_COMMIT_ITEMS).min(bulk_total);
+            let end = (at + bulk_commit_items()).min(bulk_total);
             chunks.push((at, end));
             at = end;
         }
@@ -516,7 +576,7 @@ async fn measure_size(size: usize) {
         let reqs = m.log.since(load_mark).await;
         println!(
             "LOAD size={size} backend={backend} items={size} commits={commits} (bulk {} items each, then {} of {} items) secs={:.1} requests=\"{}\"",
-            BULK_COMMIT_ITEMS,
+            bulk_commit_items(),
             BACK,
             tail_item,
             started.elapsed().as_secs_f64(),
@@ -542,10 +602,7 @@ async fn measure_size(size: usize) {
         "",
     );
     assert!(log.len() > BACK, "log shorter than {BACK}: {}", log.len());
-    let head: CommitId = probe_store
-        .resolve(&ctx, &Ref::main())
-        .await
-        .unwrap();
+    let head: CommitId = probe_store.resolve(&ctx, &Ref::main()).await.unwrap();
     assert_eq!(log[0].id, head, "log is not newest first");
     let old: CommitId = log[BACK].id.clone();
     drop(probe_store);
@@ -572,11 +629,21 @@ async fn measure_size(size: usize) {
             Ok(1)
         })
         .await;
-        println!("RSS size={size} backend={backend} after=\"open + resolve + get_commit (handle {i})\" rss_mb={:.0} delta_mb={:.0}", rss_mb(), rss_mb() - rss0);
+        println!(
+            "RSS size={size} backend={backend} after=\"open + resolve + get_commit (handle {i})\" rss_mb={:.0} delta_mb={:.0}",
+            rss_mb(),
+            rss_mb() - rss0
+        );
     }
 
     // ---- head and 50 commits back, per operation ---------------------------------------------
-    for op in [Op::GetNode, Op::ListDocs, Op::ListClaims, Op::EdgesFrom] {
+    for op in [
+        Op::GetNode,
+        Op::ListDocs,
+        Op::ListClaims,
+        Op::EdgesFrom,
+        Op::Search,
+    ] {
         let rss0 = rss_mb();
         let store = fresh_store(&root, s3).await;
         let name = op.name();
@@ -592,7 +659,11 @@ async fn measure_size(size: usize) {
             run_op(&store, &ctx, &at_head, op, &probes)
         })
         .await;
-        println!("RSS size={size} backend={backend} after=\"{name} @head x4 on one fresh handle\" rss_mb={:.0} delta_mb={:.0}", rss_mb(), rss_mb() - rss0);
+        println!(
+            "RSS size={size} backend={backend} after=\"{name} @head x4 on one fresh handle\" rss_mb={:.0} delta_mb={:.0}",
+            rss_mb(),
+            rss_mb() - rss0
+        );
         // 50 commits back, on the same (warm at head) handle.
         m.once(
             &format!("{name} @{BACK} back"),
@@ -605,11 +676,18 @@ async fn measure_size(size: usize) {
             run_op(&store, &ctx, &at_old, op, &probes)
         })
         .await;
-        println!("RSS size={size} backend={backend} after=\"{name} also @{BACK} back\" rss_mb={:.0} delta_mb={:.0}", rss_mb(), rss_mb() - rss0);
+        println!(
+            "RSS size={size} backend={backend} after=\"{name} also @{BACK} back\" rss_mb={:.0} delta_mb={:.0}",
+            rss_mb(),
+            rss_mb() - rss0
+        );
         // Back at the head: is it still served from memory?
-        m.repeat(&format!("{name} @head"), "after reading the old commit", 2, || {
-            run_op(&store, &ctx, &at_head, op, &probes)
-        })
+        m.repeat(
+            &format!("{name} @head"),
+            "after reading the old commit",
+            2,
+            || run_op(&store, &ctx, &at_head, op, &probes),
+        )
         .await;
         // The same read through the branch name instead of the pinned commit.
         m.repeat(&format!("{name} @main"), "branch ref, repeat", 2, || {
@@ -629,12 +707,10 @@ async fn measure_size(size: usize) {
 
     // ---- the first read after a new commit ---------------------------------------------------
     let mut seq = 10_000i64;
-    for op in [Op::GetNode, Op::ListDocs, Op::EdgesFrom] {
+    for op in [Op::GetNode, Op::ListDocs, Op::EdgesFrom, Op::Search] {
         let store = fresh_store(&root, s3).await;
         run_op(&store, &ctx, &at_head, op, &probes).await.unwrap();
-        run_op(&store, &ctx, &main_ref, op, &probes)
-            .await
-            .unwrap();
+        run_op(&store, &ctx, &main_ref, op, &probes).await.unwrap();
         // One small ingest of ten new items by the same handle.
         let extra = dataset(10);
         seq += 1;
@@ -696,7 +772,10 @@ async fn read_cost_at_size() {
         eprintln!("read_cost_at_size: skipped (KO_READ_COST_SIZES is not set)");
         return;
     };
-    for size in sizes.split(',').filter_map(|s| s.trim().parse::<usize>().ok()) {
+    for size in sizes
+        .split(',')
+        .filter_map(|s| s.trim().parse::<usize>().ok())
+    {
         measure_size(size).await;
     }
 }
