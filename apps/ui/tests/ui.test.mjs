@@ -2423,6 +2423,7 @@ test("ui_customise_shows_what_is_in_effect_and_where_each_part_comes_from", asyn
   mock.seedItem({ kind: "settings", name: "Org default", scope: "org", author: "person-lea", content: { density: "compact", text_size: "large" } });
   mock.seedItem({ kind: "settings", name: "Mandatory text", scope: "org", author: "person-lea", mandatory: true, content: { text_size: "small" } });
   mock.seedItem({ kind: "settings", name: "Mine", scope: "personal", author: "person-ann", content: { reduce_motion: true } });
+  mock.seedItem({ kind: "theme", name: "Rose", scope: "personal", author: "person-ann", content: { light: { accent: "#D6336C" } } });
   await signIn("ann-token");
   await openCustomise();
   const inEffect = page.getByRole("list", { name: "Settings in effect" });
@@ -2459,7 +2460,7 @@ test("ui_customise_edit_previews_before_saving_and_reverts_to_the_last_saved", a
   await until(() => puts().length === 1, "the first save");
   assert.ok(!puts()[0].ifMatch, "a create sent If-Match");
   assert.deepEqual(puts()[0].body, { kind: "theme", name: "Rose", scope: "personal", content: { light: { accent: "#D6336C" } } });
-  await visible("My theme: Rose");
+  await page.getByRole("group", { name: "My theme: Rose" }).waitFor({ state: "visible" });
   // Edit it: the change previews, Revert puts the saved copy back, Save sends If-Match: 1.
   await button("Edit Rose").click();
   await field(page, "Light accent").fill("#00AA55");

@@ -113,7 +113,7 @@ Every timer and background task in the code, read from it (`serve.rs`, `crates/w
 | **Purge check** (new in this spec; at every start, then every 30 min while up) | Queues `PurgeErased` again for an erasure pending longer than an hour with no purge job waiting (`TenantRuntime::purge_tick`). | **Yes until its first pass has finished** (a failed pass blocks again). | **The scheduled wake** (section 5): every start runs it. |
 | **A pending purge** (state, not a timer) | The purge must have run within `KO_ERASURE_PURGE_DAYS`. | **Yes while a purgeable erasure is pending**: busy from one hour after the erasure (the retry age), and also if its deadline falls before the next wake. An erasure the store cannot purge, or refuses to on this storage, does not keep the Machine up (staying awake would change nothing); it shows `overdue` to admins. | The scheduled wake. |
 | **Slack reply-deletion retry** (`SLACK_RETRY_INTERVAL`, 300 s; now also once at start; only with Slack configured) | Tries again to delete bot replies Slack refused to delete after an erasure; they fail for good after five tries. | **Yes until its first pass, then while a reply is still pending** (due 300 s after the pass). Bounded by the five tries. | The scheduled wake (the start pass). |
-| **Search index refill** (`reindex_all` at start; in `ko-server`'s `main.rs` and in the omnigraph binary) | Rebuilds the in-memory semantic index. | **Yes in `ko-server`.** **No in `ko-server-omnigraph`**: its binary does not register the work (section 11). Cut off, it is simply redone at the next start. | Every start. |
+| **Search index refill** (`reindex_all` at start; in `ko-server`'s `main.rs` and in the omnigraph binary) | Rebuilds the in-memory semantic index. | **Yes in `ko-server`.** **No in `ko-server-omnigraph`**: its binary does not register the work (section 12). Cut off, it is simply redone at the next start. | Every start. |
 | **Crash repair** (`TenantRuntime::repair`, once per tenant after a start) | Queues ingest for sources committed but never ingested. | Yes, as queued jobs. | Every start: the purge check opens each tenant, which runs it. |
 | **Spawned ask and Slack tasks** | See section 3. | Held 5 minutes after a cut stream or a Slack request. | A request. |
 | **Connector syncs** | `Job::Tick` queues a sync per connector. | n/a | **Nothing schedules `Job::Tick`** (grep the server and both binaries: only tests enqueue it). Syncs run only when an admin calls `POST /v1/connectors/{name}/sync`. |
@@ -167,7 +167,7 @@ The deadline is `KO_ERASURE_PURGE_DAYS` (1 to 365, default 30) after the erasure
 4. If the deadline itself is nearer than the next wake, the Machine cannot exit until the
    purge is done (the deadline counts as a due time).
 5. Not covered: a store that cannot purge, or refuses to on this storage (a bucket without
-   conditional writes, section 10). No process can fix that by staying up; admins see
+   conditional writes, section 11). No process can fix that by staying up; admins see
    `overdue` in `GET /v1/admin/erasures`. The purge check logs it at warn every 30 minutes while
    the Machine is up.
 6. Not covered either: **backups** (volume snapshots must expire within the period, as in
@@ -215,11 +215,21 @@ The first request after a stop waits for: Fly to start the Machine, the process 
 tenant's graph to open (and the control plane connection, with Postgres). Measured locally by
 `scripts/real/idle_exit.sh` (debug build, local disk, Postgres on loopback, shared machine):
 
-MEASUREMENTS_PLACEHOLDER
+| From process start to the first authenticated answer (`GET /v1/threads`) | Local disk | Garage bucket (`KO_GRAPH_ROOT=s3://...`) |
+|---|---|---|
+| New, empty data (provisions the tenant) | 0.22 to 0.47 s | 0.75 s |
+| Data from an earlier run, no queued job | 0.11 to 0.20 s | 0.36 s |
+| Data, and a job queued while the server was stopped | 0.16 to 0.17 s (the job then ran and the process exited) | not run |
 
-Not measured here: Fly's own Machine start time (the platform's figure applies on top; Fly's
-documentation gives a range, not checked), a release build, a bucket (no Garage run: the script is
-local disk only), and a workspace beyond a few items. From `docs/spikes/0092-after.md`, the cost
+Two runs of the script, on a shared machine, a debug build, a workspace with one thread in it, Postgres and
+Garage on loopback. They are the cost of the process and of opening a tiny tenant, **not** of a real
+workspace and **not** of Fly. The job queued at stop time does not delay the first answer: the drain
+runs it in the background. The last request to the idle exit took 4.8 to 5.0 s with a 4 s idle period
+(the monitor looks every second). SIGTERM to exit: 0.11 s idle, and 6.1 s with a question stream in
+flight and a 6 s grace period.
+
+Not measured here: Fly's own Machine start time (the platform's figure applies on top; not checked),
+a release build, a real object store, and a workspace beyond a few items. From `docs/spikes/0092-after.md`, the cost
 of opening a tenant on a bucket grows with its history: a cold tenant open is 88 requests
 (0.3 s on loopback Garage) at 500 items and 593 requests (1 s) at 100,000, about 90 ms per
 request on a real bucket if they were serial, and the first search after it builds the text index
@@ -248,7 +258,12 @@ The unit and HTTP tests are `crates/api/tests/idle_exit.rs` (injectable clock, n
 SIGTERM path is `Shutdown::trigger(StopReason::Terminate)`, which is what the signal listener
 calls, so the test process is never signalled).
 
-Not run: any of it on Fly; a bucket (Garage); a purge retry across a stop; SIGTERM while a job is
+Step 9 of the script repeats start, write, idle exit and restart with the graphs in a Garage bucket
+(`dxflrs/garage:v1.0.1`, `--network host`, container `w103-garage`; `NO_GARAGE=1` skips it): the
+thread written before the exit is read back from the bucket after the restart. No purge was run
+there (Garage does not enforce conditional writes, section 11).
+
+Not run: any of it on Fly; a purge retry across a stop; SIGTERM while a job is
 running (the job's lease and re-offer on Postgres is `ko-control-pg`'s tested behaviour).
 
 ## 10. Steps
@@ -320,7 +335,7 @@ bucket also makes every cold start slower (section 8), and the registry and file
 - Everything about Fly: the `fly.toml` keys, `auto_start_machines` for a Machine that exited, the
   restart policy, volume ownership and the Fly layer's entrypoint, the cold-start time of the
   platform, billing, a host that is full when a stopped Machine with a volume starts, the cron wake.
-- The bucket variant on Garage and on Fly; the Garage run was not done.
+- The bucket variant on Fly's object storage or any real S3 or R2 (Garage only).
 - A purge retried across a stop; a job cut off by SIGTERM mid-run.
 - Tick-driven duties (connector sync, scheduled skills and interviews, pack refresh): they do not
   run on a timer in any server; this spec does not add that.
