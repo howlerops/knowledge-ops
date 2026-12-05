@@ -49,6 +49,8 @@ hmac = "0.12"
 subtle = "2"
 base64 = "0.22"
 url = "2"
+# The dispatch to CI (spec 0097): same version and features as ko-models and ko-slack.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio-stream = "0.1"
 futures = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

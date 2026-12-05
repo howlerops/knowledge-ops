@@ -88,7 +88,11 @@ pub async fn healthz() -> Json<Value> {
 
 // ---------------------------------------------------------------- me
 
-pub async fn me(auth: Authed) -> ApiResult<Json<Value>> {
+pub async fn me(
+    auth: Authed,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+) -> ApiResult<Json<Value>> {
+    let dev_access = crate::dev::has_access(&extras.dev, &auth).await?;
     let ctx = auth.ctx();
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     let principal = view.principal();
@@ -124,6 +128,7 @@ pub async fn me(auth: Authed) -> ApiResult<Json<Value>> {
         "teams": teams,
         "roles": principal.roles,
         "can": can,
+        "dev_access": dev_access,
         "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },
     })))
 }

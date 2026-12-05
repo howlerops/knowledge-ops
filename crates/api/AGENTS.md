@@ -346,3 +346,32 @@ Test: `the_erase_response_and_the_listing_say_blocked_over_http` (`tests/erasure
   in a held commit (an await, not a sleep), the other completes first. The hook of the test
   world is called under a mutex, so a test cannot block a model call to stage "stuck": hold a
   store commit instead (`gated::Gated`).
+
+## Dev access and change requests (spec 0097, ADR 0015 layer 3)
+
+- `src/dev.rs` (+ `src/dev/{access,dispatch,store}.rs`). `ApiExtras.dev: DevSettings` (`Default`: nobody,
+  no CI, memory store, system clock; `ApiState` is unchanged). `GET /v1/me` has `dev_access`.
+- The flag is the operator's: `KO_DEV_ACCESS` = `tenant-slug:email,...` (emails normalised like
+  sign-in), read by `config::dev_from` at start; a bad entry stops the server naming its position.
+  It is resolved per request: the caller's `Person.email` in their tenant's graph plus the tenant
+  slug, against the list (`dev::has_access`). No API, role, group or SCIM field is consulted. A
+  tenant that can write a person's email can therefore give that person a listed address; the list
+  names the tenant, so only tenants the operator already listed can do it.
+- Routes (`POST|GET /v1/dev/requests`, `GET /v1/dev/requests/{id}`, `POST .../{id}/cancel`) use the
+  `DevAuthed` extractor: no list, no token, a bad token, or no flag is the same 404 as an unknown
+  path, and a method the routes do not offer is a 404 too (never 401, 403 or 405). The body is read
+  only after the flag is checked, up to 4 MiB; title 120 chars, description 8000, route 512 (422),
+  screenshot 2 MiB decoded (413) and a PNG (422). Text is stored and sent exactly as typed.
+- Dispatch happens inside `POST /v1/dev/requests`: `status` in the 201 is `dispatched`, `failed`
+  (with `reason`) or, with `NoDispatcher` (no `KO_DEV_REPO`), `queued` with `dispatch:
+  "not_configured"`. `DispatchError` prints fixed text and at most an HTTP status; a response body,
+  URL or the token never reaches a reason, a log or the ledger. `GithubWorkflowDispatcher` checks
+  repo, workflow, ref and API base once at start, builds the URL from path segments, sends the
+  text only as JSON values (`inputs`: `request_id`, `title`, `description`, `route`), does not
+  follow redirects and times out at 10 s. `KO_DEV_DISPATCH_TOKEN` is a `ko_auth::Secret`.
+- Requests are operator data behind `ChangeRequests` (memory now; the Postgres table and the atomic
+  count-and-insert it needs are in `dev/store.rs`). 20 per person per hour, counted from the store
+  with the injectable `DevSettings.clock`; cancelled and failed ones count.
+- Ledger: `audit::record` with `dev_request.filed|dispatched|failed|cancelled` (ids and status).
+- Tests: `tests/dev_access.rs` mounts its own router over the world's runtime (the world's people
+  have no emails) and a stub GitHub on loopback; no change to `tests/common`.

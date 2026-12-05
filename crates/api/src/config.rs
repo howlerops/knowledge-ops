@@ -20,6 +20,10 @@
 //!   Slack routes.
 //! - `KO_ERASURE_PURGE_DAYS` (1 to 365, default 30): days within which the text of an erased item
 //!   is purged from stored history and every older backup must have expired (ADR 0014).
+//! - `KO_DEV_ACCESS` (`tenant-slug:email,...`), `KO_DEV_REPO` (`owner/name`), `KO_DEV_WORKFLOW`
+//!   (default `dev-request.yml`), `KO_DEV_REF` (default `main`), `KO_DEV_GITHUB_API` (default
+//!   `https://api.github.com`) and `KO_DEV_DISPATCH_TOKEN`: dev access and change requests (spec
+//!   0097); see [`dev_from`]. All unset: no one has dev access.
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
 //! - `KO_TENANT_MODEL_EGRESS` (`direct`, the default, or `proxy`): how a tenant's own model URL
 //!   leaves the deployment. `proxy` sends it through `HTTPS_PROXY` (honouring `NO_PROXY`), which
@@ -332,6 +336,42 @@ pub fn tenant_egress_from(
     .map_err(|e| err(e.to_string()))
 }
 
+/// Dev access and CI dispatch from the environment (spec 0097), checked at startup.
+///
+/// `KO_DEV_ACCESS` is the operator's list of people with dev access (blank or unset: nobody).
+/// `KO_DEV_REPO` turns dispatch on and then needs `KO_DEV_DISPATCH_TOKEN`, a token that can only
+/// dispatch that workflow. Without `KO_DEV_REPO`, requests stay queued. Errors name a variable or
+/// an entry's position, never a value.
+pub fn dev_from(get: &dyn Fn(&str) -> Option<String>) -> Result<crate::DevSettings, ConfigError> {
+    let get = lookup(get);
+    let access = match get("KO_DEV_ACCESS") {
+        Some(raw) => crate::DevAccess::parse(&raw).map_err(|e| err(e.to_string()))?,
+        None => crate::DevAccess::none(),
+    };
+    let settings = crate::DevSettings::new(access);
+    let Some(repo) = get("KO_DEV_REPO") else {
+        return Ok(settings);
+    };
+    let token = get("KO_DEV_DISPATCH_TOKEN")
+        .map(Secret::new)
+        .ok_or_else(|| err(crate::DispatchConfigError::Token.to_string()))?;
+    let dispatcher = crate::GithubWorkflowDispatcher::new(
+        repo.trim(),
+        get("KO_DEV_WORKFLOW")
+            .as_deref()
+            .unwrap_or("dev-request.yml")
+            .trim(),
+        get("KO_DEV_REF").as_deref().unwrap_or("main").trim(),
+        get("KO_DEV_GITHUB_API")
+            .as_deref()
+            .unwrap_or("https://api.github.com")
+            .trim(),
+        &token,
+    )
+    .map_err(|e| err(e.to_string()))?;
+    Ok(settings.with_dispatcher(Arc::new(dispatcher)))
+}
+
 /// How chat calls are retried and limited, from `KO_MODEL_MAX_CONCURRENCY` (1 to 32).
 fn chat_retry_from(get: &dyn Fn(&str) -> Option<String>) -> Result<ChatRetry, ConfigError> {
     let mut retry = ChatRetry::default();
@@ -437,6 +477,7 @@ pub async fn assemble(
     tenant_egress_from(get)?;
     let purge_days = erasure_purge_days_from(get)?;
     let job_lease = crate::job_lease_from(get).map_err(err)?;
+    let dev = dev_from(get)?;
 
     let (registry, meter, queue, sessions, tickets): ControlPlane = match get_("KO_DATABASE_URL") {
         Some(url) => {
@@ -520,6 +561,7 @@ pub async fn assemble(
             quotas,
             slack,
             tickets,
+            dev,
         },
         indexed,
     })

@@ -8,6 +8,7 @@ mod audit;
 mod auth;
 mod chat;
 mod config;
+mod dev;
 mod directory;
 mod download;
 mod error;
@@ -38,8 +39,13 @@ use ko_worker::Runtime;
 pub use audit::NEXT_CURSOR_HEADER;
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
 pub use config::{
-    Assembled, Backend, ConfigError, PgJobQueue, assemble, env_lookup, erasure_purge_days_from,
-    index_from, reindex_all, slack_config_from, vault_from, with_speech,
+    Assembled, Backend, ConfigError, PgJobQueue, assemble, dev_from, env_lookup,
+    erasure_purge_days_from, index_from, reindex_all, slack_config_from, vault_from, with_speech,
+};
+pub use dev::{
+    ChangeDispatcher, ChangeRequest, ChangeRequests, DevAccess, DevAccessError, DevSettings,
+    DispatchConfigError, DispatchError, DispatchRequest, GithubWorkflowDispatcher, MemoryRequests,
+    NoDispatcher, RateWindow, RequestStatus, RequestsError, Screenshot,
 };
 pub use download::{MemoryTickets, PgTicketStore, TicketStore};
 pub use error::ApiError;
@@ -75,6 +81,9 @@ pub struct ApiExtras {
     /// Where one-time download tickets are kept (spec 0070): Postgres when `KO_DATABASE_URL` is
     /// set, so any server process can redeem a ticket another issued; memory otherwise.
     pub tickets: Arc<dyn TicketStore>,
+    /// Dev access and change requests (spec 0097). `Default`: nobody has access and every
+    /// `/v1/dev/*` route is a 404.
+    pub dev: DevSettings,
 }
 
 impl Default for ApiExtras {
@@ -83,6 +92,7 @@ impl Default for ApiExtras {
             quotas: Quotas::default(),
             slack: None,
             tickets: Arc::new(MemoryTickets::new()),
+            dev: DevSettings::default(),
         }
     }
 }
@@ -158,6 +168,7 @@ fn api_routes() -> Router<ApiState> {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/me", get(me))
+        .merge(dev::routes())
         .route(
             "/v1/interviews",
             post(create_interview).get(interviews::list),
