@@ -214,6 +214,8 @@ struct Images {
 }
 
 pub(crate) struct Graph {
+    /// The URI this handle was opened or created at (a purge compares it with the pointer).
+    uri: String,
     session: Session,
     /// The `Item` rows of recently read commits (spec 0086).
     images: Mutex<Images>,
@@ -284,7 +286,7 @@ impl Graph {
         write: Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Self, StoreError> {
         let db = Omnigraph::init(uri, SCHEMA).await.map_err(be)?;
-        Ok(Self::wrap(db, write))
+        Ok(Self::wrap(uri, db, write))
     }
 
     pub(crate) async fn open(
@@ -292,15 +294,16 @@ impl Graph {
         write: Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Self, StoreError> {
         let db = Omnigraph::open(uri).await.map_err(be)?;
-        Ok(Self::wrap(db, write))
+        Ok(Self::wrap(uri, db, write))
     }
 
     pub(crate) async fn exists(uri: &str) -> Result<bool, StoreError> {
         Omnigraph::exists(uri).await.map_err(be)
     }
 
-    fn wrap(db: Omnigraph, write: Arc<tokio::sync::Mutex<()>>) -> Self {
+    fn wrap(uri: &str, db: Omnigraph, write: Arc<tokio::sync::Mutex<()>>) -> Self {
         Self {
+            uri: uri.to_owned(),
             session: Session::from_defaults(Arc::new(db), SessionSettings::default()),
             gate: Arc::new(tokio::sync::RwLock::new(())),
             stale: AtomicBool::new(false),
@@ -311,6 +314,10 @@ impl Graph {
             scanning: tokio::sync::Mutex::new(()),
             heads: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn uri(&self) -> &str {
+        &self.uri
     }
 
     pub(crate) fn mark_stale(&self) {

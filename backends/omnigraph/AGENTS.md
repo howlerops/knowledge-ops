@@ -115,7 +115,7 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
   own `run-<id>` prefix and deletes it on exit. Stores use the default configuration.
 - Tests: a second store on the root reads what the first wrote; `purge_blocked` is `None` (fails on
   Garage, by design); an erased text is in no object under the tenant prefix after one and after a
-  second purge (pointer `g1` then `g2`, the replaced generation gone); two stores purge one tenant at
+  second purge (pointer `g1.<id>` then `g2.<id>`, the replaced generation gone); two stores purge one tenant at
   the same moment for four rounds; repeated reads at one commit do not slow down (timed: the request
   counter of `tests/read_cost.rs` exists only in the engine's simulated bucket).
 - The objects are listed and read through `object_store::aws::AmazonS3Builder` built from the same
@@ -130,11 +130,72 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
   deletes nothing). Anything else is a failure, and so is a pointer that names a missing generation,
   a leftover generation, erased text in any object, or a reader (third store, either purger) that
   cannot read the survivor.
-- Known failure of that test (found while writing it, on Garage with the unconditional switch): two
-  purgers that start together both pick the next generation name from the pointer they read
-  (`graph.omni.g1`) and both build into that one prefix, so the engine fails them before the pointer
-  write ever happens (`Dataset already exists`, `branch 'ko/index' already exists`, `historical
-  published dataset version 1 was reclaimed`, `__manifest/_versions` not found). Neither wins, the
-  pointer stays absent, the purge is not done. Each failing purger then removes `new_name`, the prefix
-  the other is using, and if the other had already switched to it that is the live generation. This is
-  the limit `TenantDir` already documents ("one writer per tenant"), not a server property.
+- The failure that test found (two purgers both building `graph.omni.g1`) is fixed by spec 0088, next section.
+
+## Two purgers on one tenant (spec 0088)
+
+Out of scope still: several server processes per bucket as a supported deployment. What is made safe
+is overlapping purges of one tenant on an object store (two stores or two processes), by naming and
+by what may be deleted. `scripts/real/s3.sh` and MinIO in CI run the single-writer and race paths.
+
+- **Names.** On an object store a purge builds under `graph.omni.g<N+1>.<attempt id>` (`N` = the number of
+  the generation the pointer names, id = a fresh uuid: `purge::attempt_name`), so no two attempts share a
+  prefix. On local disk the name is `graph.omni.g<N+1>` as before (one process, the tenant's writer lock,
+  and a sweep that deletes every other generation). Reading: `purge::valid_name` accepts `graph.omni`,
+  `graph.omni.g<N>` and `graph.omni.g<N>.<id>` (id = letters, digits, `-`) and nothing else; the generation number is
+  `purge::generation`. A root whose pointer names `graph.omni` or `graph.omni.g<N>`, or has no pointer,
+  opens and purges with no migration; its next purge moves to `g<N+1>.<id>`.
+- **Pointer body** (store only): line 1 the generation, line 2 a fresh id (the adapter's read-back after a
+  lost answer must not see equal bytes), line 3 `retired <generation it replaced>`. Older pointers have
+  one or two lines; a missing `retired` is fine.
+- **Marker.** Before it builds, an attempt writes `<tenant>/graph.attempts/<name>` holding the time (epoch
+  milliseconds, the writer's clock). `Heartbeat` rewrites it while the rebuild runs, at most every
+  `abandoned_after / 4`. The attempt deletes it when it ends, wins or loses. A marker is old when
+  `now - time >= OmnigraphConfig::abandoned_after` (default one hour; tests inject
+  `Duration::ZERO`, which makes every other build abandoned and is only for single-purger tests). Clock
+  skew between server processes must be far below the limit. A build is taken for abandoned only by its marker,
+  never by its number, and a build without a marker (left by a purge of before spec 0088) is never swept: it
+  stays until someone deletes it by hand (one prefix per crashed old-style purge).
+- **Every delete of a generation** goes through `TenantDir::delete_generation(name)`: it re-reads the pointer and
+  does nothing if the pointer names `name`, else deletes the prefix, then the marker. Callers, each of which
+  knows nobody builds into that name:
+  1. the loser, its own build: after a lost pointer write (`Switch::Lost`: nothing was written), or after its
+     build, its verification or a hook failed (`abandon`). A failed pointer write whose answer is unknown
+     (an `Err`, not `Lost`) deletes nothing: the write may have landed, and the pointer decides at the next open.
+  2. the winner after its switch (`finish_switch`): the generation it replaced (`seen.name`) and the one the
+     pointer it replaced had retired (`seen.retired`), then its own marker. Both are names the pointer has
+     moved past for good.
+  3. `TenantDir::sweep`, at the start of every purge and at every open (`recover`): the generation the
+     current pointer retired, and every build whose marker is old. A marker whose name is the live
+     generation is only a leftover marker and is deleted without touching the generation.
+  Nothing else deletes a generation. The pointer object is never deleted. On local disk `sweep`/`finish_switch`
+  delete every `graph.omni*` directory except the one the pointer file names, read just before.
+  The check and the delete are two requests: that is safe because the names they apply to can never become
+  the pointer's value (an attempt writes only its own fresh name; a retired or old-marker name has no writer).
+  A live build whose process stalls for longer than `abandoned_after` between heartbeats is the one case
+  that is not covered; it then fails (lost race) and deletes nothing it does not own.
+- **The handle.** `purge_impl` reads the pointer once the writer lock is held and compares it with the
+  handle's URI (`Graph::uri`). A handle of a generation the pointer no longer names (another store switched
+  after this one opened it) is dropped and the live generation opened, so the rebuild starts from what is
+  live (the purger then finds nothing to rewrite, `Ok` with zero versions).
+- **What the loser does.** Lost at the switch: deletes its own build and marker, `mark_stale`, returns
+  `Backend("graph pointer changed during the purge; another writer won")`. Build breaks after the winner switched
+  (the winner deletes the generation the loser reads): `abandon` deletes its own build and, because the pointer is no
+  longer the one it read, returns the same lost-race error. Build breaks with the pointer unchanged: its own
+  error, own build gone. Reads the pointer after the winner: nothing to rewrite, `Ok` with zero versions.
+- **Tests.** `tests/purge_objects.rs` (the engine's simulated bucket, which enforces conditions): all 252
+  interleavings of the five segments of two purgers (`Duel`, driven through the hidden
+  `OmnigraphStore::set_purge_hook`, which a test makes wait at `PurgeHookPoint::{Chosen, Built, Switched, Cleaned}`
+  or fail), the named bad interleavings (`a_loser_never_deletes_the_live_generation`, a loser whose build breaks
+  after the winner switched, a lone failure), 16 rounds of two purgers released together, the abandoned build
+  swept only when old (young left alone through a purge and an open; old swept by a store with
+  `abandoned_after = 0`), and an old-style root made by `use_legacy_generation_names` (hidden test hook).
+  Every end state is checked the same way: one winner, the pointer names the winner's own build, the only
+  generation left, no marker, the text in no object, a third store reads it and writes to it, and no delete
+  request touched the live generation or the pointer after the switch.
+- **Not covered, still unsafe.** A server that does not enforce conditions (Garage, `allow_unconditional_pointer`):
+  two purgers can both "win" the pointer write; the later write wins, and the generation the first switched to is
+  then named by nothing and is left (the last pointer's `retired` names only `graph.omni`/the old one). Nothing
+  deletes it by number; it is leaked until it has a marker (it has none after its switch). Reads, commits and
+  graph creation by two processes at once remain unsupported (the engine's one-writer rule), and a reader that
+  has the retired generation open loses it when the winner deletes it. Clocks: see the marker.

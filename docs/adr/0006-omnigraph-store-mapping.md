@@ -156,3 +156,48 @@ Spec 0067's rebuild-and-switch now also runs on an `s3://` (or other object-stor
   or R2's treatment of `If-Match`. Not run against a real bucket.
 - **Cost on a store.** A purge rewrites the whole tenant graph as PUTs and then deletes the old
   one; there is no rename, so no step is cheaper than on disk.
+
+## Addendum 2026-12-05 (spec 0088): two purgers of one tenant must not collide
+Spec 0087's race test showed that the addendum of 2026-12-04 left a hole: two purgers that read one pointer
+chose the same build prefix `graph.omni.g<N+1>`, the engine failed both before the conditional pointer write, and
+the clean-up (`remove(new_name)` after a failed build, the start-of-purge sweep of `g<live+1>` and `g<live-1>`)
+could delete a generation another purger was building or had just made live. This addendum replaces the naming
+and the clean-up on object stores; the earlier text above is left as written (the three steps, the conditional
+pointer and its probe stand). Local disk is unchanged: one process, one writer lock, `graph.omni.g<N+1>`, a sweep
+of every other generation.
+- **Names.** An attempt builds under `graph.omni.g<N+1>.<attempt id>` (`N` from the pointer it read, id a fresh
+  uuid), so no two attempts share a prefix. The pointer names the whole name. A name is read as `graph.omni`,
+  `graph.omni.g<N>` or `graph.omni.g<N>.<id>` (anything else is refused); roots made earlier (pointer naming
+  `graph.omni` or `graph.omni.g<N>`, or no pointer) open and purge with no migration, and their next purge writes a
+  name of the new kind. The pointer body is now: generation, a fresh id, and `retired <generation it replaced>`.
+- **Marker.** Before building, an attempt writes `<tenant>/graph.attempts/<name>` holding its clock in epoch
+  milliseconds, refreshes it while it replays (at most every quarter of the limit), and deletes it when it ends.
+  Replaces the "listing" paragraph of 2026-12-04: the adapter still cannot list sub-prefixes, so builds are
+  found by listing the one marker directory (`list_dir`), not by guessing neighbouring numbers.
+  `OmnigraphConfig::abandoned_after` (default one hour) is the age at which a marker's build counts as
+  abandoned; it assumes clock skew between server processes far below it.
+- **Deletes.** Exactly one function deletes a generation, `TenantDir::delete_generation(name)`: it re-reads the
+  pointer, does nothing if the pointer names `name`, and otherwise deletes the prefix and then the marker. Its
+  callers: (1) a loser deletes its own build, after a lost conditional write (nothing was written) or after its
+  build, verification or a hook failed; a pointer write that fails with an unknown outcome deletes nothing;
+  (2) the winner, after its switch, deletes the generation it replaced and the one the pointer it replaced had
+  retired, then its marker; (3) the sweep (start of every purge, every open) deletes the generation the current
+  pointer retired and every build whose marker is older than the limit, and removes the leftover marker of the
+  live generation. No delete is decided by a generation number. A build with no marker (left by a purge of before
+  this change) is never swept. The pointer object is never deleted.
+- **A loser's outcome.** Lost at the write: own build and marker deleted, `Backend("graph pointer changed during
+  the purge; another writer won")`. Build broken after the winner switched (the winner deletes the generation the
+  loser reads): own build deleted and, since the pointer is no longer the one read, the same error. A purge that
+  starts after the winner's switch drops its stale handle (the handle's URI is compared with the pointer), opens
+  the live generation and finds nothing to rewrite: `Ok` with zero versions. Build broken with the pointer
+  unchanged: its own error, own build deleted.
+- **What it shows and does not.** Tested on the engine's simulated bucket, which enforces conditions: all 252
+  interleavings of the five segments of two purgers (driven through test hooks), the named bad interleavings
+  (loser at the swap after the winner; loser's build broken after the winner switched; a third purge with a young
+  abandoned build, which it leaves alone, and an old one, which a later open sweeps), many rounds of two purgers
+  released together, and roots made with the old names. Not shown: real S3/MinIO timing (the `s3` workflow runs the
+  race test there), a stalled live build older than the limit, clock skew. On a server that does not enforce the
+  conditions (Garage v1.0.1, `allow_unconditional_pointer`) both purgers can win the pointer write; the later
+  write stands, and the generation the first switched to is left unnamed and, having no marker, is never swept:
+  a leak, never a deletion of a named generation. Garage also answers `NoSuchKey` to the delete of an absent
+  marker, which is treated as success. Several server processes per bucket stay unsupported.

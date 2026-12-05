@@ -146,6 +146,7 @@ pub(crate) async fn rebuild(
     purge: &Purge,
     new_uri: &str,
     lock: Arc<tokio::sync::Mutex<()>>,
+    beat: Option<&Heartbeat<'_>>,
 ) -> Result<Option<Built>, StoreError> {
     let recs: HashMap<CommitId, Rec> = old_graph
         .all_recs()
@@ -165,6 +166,9 @@ pub(crate) async fn rebuild(
     let mut redacted: BTreeSet<CommitId> = BTreeSet::new();
     if !purge.is_empty() {
         for rec in &order {
+            if let Some(b) = beat {
+                b.beat().await?;
+            }
             if keep.contains(&rec.commit.id) {
                 continue;
             }
@@ -213,6 +217,9 @@ pub(crate) async fn rebuild(
     let mut scratch: HashMap<String, String> = HashMap::new();
     let mut made = 0usize;
     for rec in &order {
+        if let Some(b) = beat {
+            b.beat().await?;
+        }
         let id = &rec.commit.id;
         let r = replay_rows(old_graph, rec, purge, !keep.contains(id)).await?;
         let is_redacted = rec.redacted || redacted.contains(id);
@@ -284,30 +291,23 @@ pub(crate) async fn rebuild(
 
 // ---- the directory swap ---------------------------------------------------------------------
 
-/// The live graph directory name of a tenant: what the pointer says, else [`BASE`].
+/// The live graph directory name of a tenant on disk: what the pointer says, else [`BASE`].
 pub(crate) async fn current_name(tenant_dir: &Path) -> Result<String, StoreError> {
     match tokio::fs::read_to_string(tenant_dir.join(POINTER)).await {
         Ok(s) => {
-            let name = s.trim();
-            let ok = name.starts_with(BASE) && !name.contains(['/', '\\']) && !name.contains("..");
-            if ok {
-                Ok(name.to_owned())
-            } else {
-                Err(StoreError::Backend(format!("bad graph pointer {name:?}")))
-            }
+            let name = s.lines().next().unwrap_or_default().trim();
+            valid_name(name)?;
+            Ok(name.to_owned())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BASE.to_owned()),
         Err(e) => Err(be(e)),
     }
 }
 
-/// The directory name that follows `current` (`graph.omni` then `graph.omni.g1`, `.g2`, ...).
+/// The directory name that follows `current` on disk (`graph.omni` then `graph.omni.g1`,
+/// `.g2`, ...). One process purges a local tenant at a time, so the name needs no attempt id.
 pub(crate) fn next_name(current: &str) -> String {
-    let n = current
-        .strip_prefix("graph.omni.g")
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(0);
-    format!("{BASE}.g{}", n + 1)
+    name_of(generation(current) + 1)
 }
 
 pub(crate) async fn remove_dir(p: &Path) -> Result<(), StoreError> {
@@ -379,16 +379,29 @@ pub(crate) async fn sweep(tenant_dir: &Path, keep: &str) -> Result<(), StoreErro
 
 // ---- the tenant directory, local or on an object store --------------------------------------
 
+/// The directory (a key prefix on a store) of one marker object per build in progress.
+pub(crate) const ATTEMPTS: &str = "graph.attempts";
+
+/// The message of a lost pointer race (the documented outcome of the loser).
+pub(crate) const LOST_RACE: &str = "graph pointer changed during the purge; another writer won";
+
 /// Where a tenant's graph generations and pointer live: a local directory, or a key prefix of
 /// an object store (`s3://bucket/root/<tenant>`).
 ///
-/// On an object store the sequence is the same as on disk: build `graph.omni.g<N+1>`, write
-/// the pointer, delete the old prefix. The pointer write is the commit point and is
-/// **conditional**: `If-Match` on the ETag read when the purge started (`If-None-Match: *`
-/// when no pointer existed yet), so a second purger cannot overwrite the pointer silently. A
-/// lost race is an error and deletes nothing. What the condition does not cover: two purgers
-/// that both build the same generation name write into one prefix (one writer per tenant is
-/// the rule, as for the engine itself, ADR 0006 D6).
+/// **On disk** (one process, the tenant's writer lock): build `graph.omni.g<N+1>`, switch the
+/// pointer file, delete every other generation.
+///
+/// **On an object store** (spec 0088) several purgers may overlap, so every attempt builds under
+/// a name no other attempt can choose, `graph.omni.g<N+1>.<attempt id>`, and writes a marker
+/// object `graph.attempts/<name>` (the time, refreshed while it builds) before it builds. The
+/// pointer write is the commit point and is **conditional** (`If-Match` on the ETag read when
+/// the purge started, `If-None-Match: *` when there was no pointer): of any number of attempts
+/// that read one pointer, one wins. The pointer also names the generation it replaced
+/// (`retired <name>`), so whoever finds it can finish the winner's clean-up. The only deletes
+/// of a generation are in [`TenantDir::delete_generation`], which re-reads the pointer first and
+/// never deletes the name it holds; callers are: the loser (its own build), the winner (the
+/// generation it replaced, and the one the previous pointer retired), and a sweep (a retired
+/// generation the pointer names, or an abandoned build whose marker is older than the limit).
 #[derive(Clone)]
 pub(crate) enum TenantDir {
     Local(PathBuf),
@@ -404,22 +417,58 @@ pub(crate) struct Pointer {
     pub name: String,
     /// The object's ETag; `None` for a local directory and for "no pointer yet" on a store.
     pub version: Option<String>,
+    /// The generation the write of this pointer replaced (store pointers only).
+    pub retired: Option<String>,
 }
 
-fn valid_name(name: &str) -> Result<(), StoreError> {
-    let ok = name.starts_with(BASE) && !name.contains(['/', '\\']) && !name.contains("..");
-    if ok {
-        Ok(())
-    } else {
-        Err(StoreError::Backend(format!("bad graph pointer {name:?}")))
+impl Pointer {
+    /// Whether `other` is not the pointer this one was read as.
+    pub(crate) fn differs(&self, other: &Pointer) -> bool {
+        self.name != other.name || self.version != other.version
+    }
+}
+
+/// How a conditional pointer write ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Switch {
+    Won,
+    /// The pointer was not the one read: another purger wrote it. Nothing was written.
+    Lost,
+}
+
+/// The parts of a generation name: its number and, for a name made by an attempt, the id.
+fn parse_name(name: &str) -> Option<(u64, Option<&str>)> {
+    if name == BASE {
+        return Some((0, None));
+    }
+    let rest = name.strip_prefix("graph.omni.g")?;
+    let (n, attempt) = match rest.split_once('.') {
+        Some((n, a)) => (n, Some(a)),
+        None => (rest, None),
+    };
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(a) = attempt
+        && (a.is_empty() || !a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    {
+        return None;
+    }
+    Some((n.parse().ok()?, attempt))
+}
+
+/// A generation name is `graph.omni`, `graph.omni.g<N>` (every root made before spec 0088) or
+/// `graph.omni.g<N>.<attempt id>`; nothing else is ever read from a pointer or deleted.
+pub(crate) fn valid_name(name: &str) -> Result<(), StoreError> {
+    match parse_name(name) {
+        Some(_) => Ok(()),
+        None => Err(StoreError::Backend(format!("bad graph pointer {name:?}"))),
     }
 }
 
 /// The generation number of a directory name (`graph.omni` is 0).
 fn generation(name: &str) -> u64 {
-    name.strip_prefix("graph.omni.g")
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(0)
+    parse_name(name).map_or(0, |(n, _)| n)
 }
 
 fn name_of(generation: u64) -> String {
@@ -428,6 +477,22 @@ fn name_of(generation: u64) -> String {
     } else {
         format!("{BASE}.g{generation}")
     }
+}
+
+/// The name an attempt builds under when the pointer names `current`: the next generation
+/// number and an id nobody else draws.
+pub(crate) fn attempt_name(current: &str) -> String {
+    format!(
+        "{BASE}.g{}.{}",
+        generation(current) + 1,
+        ko_kernel::NodeId::new()
+    )
+}
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
 }
 
 /// Whether `message` is the failure of deleting the bare prefix key `uri` itself because the
@@ -445,13 +510,53 @@ fn marker_delete_missed(message: &str, uri: &str) -> bool {
     }
 }
 
+/// Keeps the marker of a build in progress fresh, so a long rebuild is not taken for an
+/// abandoned one. Writes at most once per `every`.
+pub(crate) struct Heartbeat<'a> {
+    dir: &'a TenantDir,
+    name: &'a str,
+    every: std::time::Duration,
+    last: std::sync::Mutex<std::time::Instant>,
+}
+
+impl<'a> Heartbeat<'a> {
+    pub(crate) fn new(
+        dir: &'a TenantDir,
+        name: &'a str,
+        abandoned_after: std::time::Duration,
+    ) -> Self {
+        Self {
+            dir,
+            name,
+            every: abandoned_after / 4,
+            last: std::sync::Mutex::new(std::time::Instant::now()),
+        }
+    }
+
+    pub(crate) async fn beat(&self) -> Result<(), StoreError> {
+        let due = {
+            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            let due = last.elapsed() >= self.every;
+            if due {
+                *last = std::time::Instant::now();
+            }
+            due
+        };
+        if due {
+            self.dir.write_marker(self.name).await?;
+        }
+        Ok(())
+    }
+}
+
 impl TenantDir {
-    /// The live graph directory name and the pointer's version.
+    /// The live graph directory name, the pointer's version and the generation it retired.
     pub(crate) async fn pointer(&self) -> Result<Pointer, StoreError> {
         match self {
             Self::Local(dir) => Ok(Pointer {
                 name: current_name(dir).await?,
                 version: None,
+                retired: None,
             }),
             Self::Object { adapter, prefix } => {
                 let uri = format!("{prefix}/{POINTER}");
@@ -465,17 +570,36 @@ impl TenantDir {
                     None => Ok(Pointer {
                         name: BASE.to_owned(),
                         version: None,
+                        retired: None,
                     }),
                     Some((text, version)) => {
-                        let name = text.lines().next().unwrap_or_default().trim().to_owned();
+                        let mut lines = text.lines();
+                        let name = lines.next().unwrap_or_default().trim().to_owned();
                         valid_name(&name)?;
+                        let mut retired = None;
+                        for line in lines {
+                            if let Some(r) = line.strip_prefix("retired ") {
+                                valid_name(r.trim())?;
+                                retired = Some(r.trim().to_owned());
+                            }
+                        }
                         Ok(Pointer {
                             name,
                             version: Some(version),
+                            retired,
                         })
                     }
                 }
             }
+        }
+    }
+
+    /// The name an attempt builds under: on a store one that no other attempt can draw, on
+    /// disk the next generation number.
+    pub(crate) fn attempt_name(&self, current: &str) -> String {
+        match self {
+            Self::Local(_) => next_name(current),
+            Self::Object { .. } => attempt_name(current),
         }
     }
 
@@ -518,8 +642,10 @@ impl TenantDir {
         outcome
     }
 
-    /// Deletes one generation: a directory, or every object under its prefix.
-    pub(crate) async fn remove(&self, name: &str) -> Result<(), StoreError> {
+    /// Deletes the prefix of one generation, whatever the pointer says. Private: every caller
+    /// outside this block goes through [`TenantDir::delete_generation`].
+    async fn remove(&self, name: &str) -> Result<(), StoreError> {
+        valid_name(name)?;
         match self {
             Self::Local(dir) => remove_dir(&dir.join(name)).await,
             Self::Object { adapter, prefix } => {
@@ -546,6 +672,74 @@ impl TenantDir {
         }
     }
 
+    /// The one delete of a generation. Re-reads the pointer first and does nothing when it
+    /// names `name` (`Ok(false)`); otherwise deletes the generation and its marker. The caller
+    /// must know that nobody builds into `name` (its own build, a generation the pointer has
+    /// moved past, or a build whose marker is old).
+    pub(crate) async fn delete_generation(&self, name: &str) -> Result<bool, StoreError> {
+        valid_name(name)?;
+        if self.pointer().await?.name == name {
+            return Ok(false);
+        }
+        self.remove(name).await?;
+        self.drop_marker(name).await?;
+        Ok(true)
+    }
+
+    fn marker_uri(&self, name: &str) -> Option<(Arc<dyn StorageAdapter>, String)> {
+        match self {
+            Self::Local(_) => None,
+            Self::Object { adapter, prefix } => {
+                Some((Arc::clone(adapter), format!("{prefix}/{ATTEMPTS}/{name}")))
+            }
+        }
+    }
+
+    /// Writes (or refreshes) the marker of the build `name`. Nothing on disk.
+    pub(crate) async fn write_marker(&self, name: &str) -> Result<(), StoreError> {
+        valid_name(name)?;
+        match self.marker_uri(name) {
+            Some((adapter, uri)) => adapter
+                .write_text(&uri, &format!("{}\n", now_millis()))
+                .await
+                .map_err(be),
+            None => Ok(()),
+        }
+    }
+
+    /// Deletes the marker of `name` (absent is fine).
+    pub(crate) async fn drop_marker(&self, name: &str) -> Result<(), StoreError> {
+        match self.marker_uri(name) {
+            // Garage (v1.0.1) answers NoSuchKey to a delete of an absent key where AWS S3 and
+            // R2 answer 204 (and the adapter documents Ok): an absent marker is what is wanted.
+            Some((adapter, uri)) => match adapter.delete(&uri).await {
+                Ok(()) => Ok(()),
+                Err(e) if marker_delete_missed(&e.to_string(), &uri) => Ok(()),
+                Err(e) => Err(be(e)),
+            },
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the marker of `name` is older than `limit`. A vanished marker (its attempt
+    /// finished) is not; one that cannot be parsed is.
+    async fn marker_is_old(
+        &self,
+        name: &str,
+        limit: std::time::Duration,
+    ) -> Result<bool, StoreError> {
+        let Some((adapter, uri)) = self.marker_uri(name) else {
+            return Ok(false);
+        };
+        match adapter.read_text_if_exists(&uri).await.map_err(be)? {
+            None => Ok(false),
+            Some(text) => {
+                let at = text.trim().parse::<u128>().unwrap_or(0);
+                Ok(now_millis().saturating_sub(at) >= limit.as_millis())
+            }
+        }
+    }
+
     /// Makes the new generation durable where that is our job: fsync on disk, nothing on a
     /// store (a put is acknowledged only once stored).
     pub(crate) async fn make_durable(&self, name: &str) -> Result<(), StoreError> {
@@ -556,16 +750,21 @@ impl TenantDir {
     }
 
     /// The commit point: from here on `name` is the live generation. `seen` is the pointer as
-    /// read when the purge started; on a store the write fails if the pointer has changed.
-    pub(crate) async fn switch(&self, name: &str, seen: &Pointer) -> Result<(), StoreError> {
+    /// read when the purge started; on a store the write is conditional on it and `Lost` means
+    /// nothing was written. An `Err` leaves it unknown whether the write landed.
+    pub(crate) async fn switch(&self, name: &str, seen: &Pointer) -> Result<Switch, StoreError> {
         match self {
-            Self::Local(dir) => switch_to(dir, name).await,
+            Self::Local(dir) => switch_to(dir, name).await.map(|()| Switch::Won),
             Self::Object { adapter, prefix } => {
                 let uri = format!("{prefix}/{POINTER}");
                 // The second line names this attempt: the adapter reads a create back after a
-                // lost answer and takes equal bytes as its own, so two purgers that chose the
-                // same generation must not write equal bytes.
-                let body = format!("{name}\n{}\n", ko_kernel::NodeId::new());
+                // lost answer and takes equal bytes as its own, so two writers must not write
+                // equal bytes. The third names the generation this write replaces.
+                let body = format!(
+                    "{name}\n{}\nretired {}\n",
+                    ko_kernel::NodeId::new(),
+                    seen.name
+                );
                 let won = match &seen.version {
                     Some(version) => adapter
                         .write_text_if_match(&uri, &body, version)
@@ -577,33 +776,60 @@ impl TenantDir {
                         .await
                         .map_err(be)?,
                 };
-                if won {
-                    Ok(())
-                } else {
-                    Err(StoreError::Backend(
-                        "graph pointer changed during the purge; another writer won".to_owned(),
-                    ))
-                }
+                Ok(if won { Switch::Won } else { Switch::Lost })
             }
         }
     }
 
-    /// Deletes every generation except `keep` (and a stray pointer temp file on disk).
-    ///
-    /// A store cannot list sub-prefixes through the adapter, and a purge leaves at most the
-    /// neighbours of the live generation behind (the one it replaced and the one it was
-    /// building), so those are the names tried.
-    pub(crate) async fn sweep(&self, keep: &str) -> Result<(), StoreError> {
+    /// The winner's clean-up after its switch to `new_name` from the pointer `seen`: on disk
+    /// every other generation; on a store the generation it replaced and the one the previous
+    /// pointer had retired (each only if the pointer does not name it now), then its marker.
+    pub(crate) async fn finish_switch(
+        &self,
+        new_name: &str,
+        seen: &Pointer,
+    ) -> Result<(), StoreError> {
         match self {
-            Self::Local(dir) => sweep(dir, keep).await,
+            Self::Local(dir) => sweep(dir, new_name).await,
             Self::Object { .. } => {
-                let live = generation(keep);
-                let mut stray = vec![name_of(live + 1)];
-                if live > 0 {
-                    stray.push(name_of(live - 1));
+                self.delete_generation(&seen.name).await?;
+                if let Some(r) = &seen.retired {
+                    self.delete_generation(r).await?;
                 }
-                for name in stray.into_iter().filter(|n| n != keep) {
-                    self.remove(&name).await?;
+                self.drop_marker(new_name).await
+            }
+        }
+    }
+
+    /// Deletes what a stopped purge left, by the rules above: on disk everything but the live
+    /// generation (one process, nothing is building); on a store the generation the pointer
+    /// retired, and every build whose marker is older than `abandoned_after`. A marker of the
+    /// live generation is stale and goes. A build that is not old is never touched.
+    pub(crate) async fn sweep(
+        &self,
+        abandoned_after: std::time::Duration,
+    ) -> Result<(), StoreError> {
+        let live = self.pointer().await?;
+        match self {
+            Self::Local(dir) => sweep(dir, &live.name).await,
+            Self::Object { adapter, prefix } => {
+                if let Some(r) = &live.retired {
+                    self.delete_generation(r).await?;
+                }
+                let markers = adapter
+                    .list_dir(&format!("{prefix}/{ATTEMPTS}"))
+                    .await
+                    .map_err(be)?;
+                for uri in markers {
+                    let name = uri.rsplit('/').next().unwrap_or_default();
+                    if valid_name(name).is_err() {
+                        continue;
+                    }
+                    if name == live.name {
+                        self.drop_marker(name).await?;
+                    } else if self.marker_is_old(name, abandoned_after).await? {
+                        self.delete_generation(name).await?;
+                    }
                 }
                 Ok(())
             }
@@ -611,10 +837,12 @@ impl TenantDir {
     }
 
     /// Brings the tenant to a consistent state after a purge that stopped anywhere: the
-    /// pointer decides, everything else is deleted.
-    pub(crate) async fn recover(&self) -> Result<(), StoreError> {
-        let p = self.pointer().await?;
-        self.sweep(&p.name).await
+    /// pointer decides, and see [`TenantDir::sweep`] for what is deleted.
+    pub(crate) async fn recover(
+        &self,
+        abandoned_after: std::time::Duration,
+    ) -> Result<(), StoreError> {
+        self.sweep(abandoned_after).await
     }
 }
 
@@ -638,6 +866,12 @@ mod tests {
             uri
         ));
         assert!(!marker_delete_missed(msg, "/tmp/graph.omni.g1"));
+        // the same answer for a marker object (`TenantDir::drop_marker`)
+        let marker = "s3://b/graphs/t/graph.attempts/graph.omni";
+        let msg = "storage delete failed for 's3://b/graphs/t/graph.attempts/graph.omni': Generic \
+                   S3 error: DeleteObjects request failed for key graphs/t/graph.attempts/graph.omni: \
+                   Key not found (code: NoSuchKey)";
+        assert!(marker_delete_missed(msg, marker));
     }
 
     use omnigraph_storage::simulated_bucket::{Provider, SimulatedBucket};
@@ -671,8 +905,8 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let lost = dir.switch("graph.omni.g1", &seen).await;
-        assert!(lost.is_err(), "the create must lose");
+        let lost = dir.switch("graph.omni.g1.mine", &seen).await.unwrap();
+        assert_eq!(lost, Switch::Lost, "the create must lose");
         assert_eq!(dir.pointer().await.unwrap().name, "graph.omni.g1");
 
         // Both read the pointer at g1; the other one swaps it to g2 first.
@@ -687,33 +921,90 @@ mod tests {
             .await
             .unwrap();
         assert!(other.is_some());
-        let lost = dir.switch("graph.omni.g2", &seen).await;
-        assert!(lost.is_err(), "the swap must lose");
+        let lost = dir.switch("graph.omni.g2.mine", &seen).await.unwrap();
+        assert_eq!(lost, Switch::Lost, "the swap must lose");
         assert_eq!(dir.pointer().await.unwrap().name, "graph.omni.g2");
 
         // With a fresh read the swap goes through.
         let seen = dir.pointer().await.unwrap();
-        dir.switch("graph.omni.g3", &seen).await.unwrap();
-        assert_eq!(dir.pointer().await.unwrap().name, "graph.omni.g3");
+        assert_eq!(
+            dir.switch("graph.omni.g3.mine", &seen).await.unwrap(),
+            Switch::Won
+        );
+        let now = dir.pointer().await.unwrap();
+        assert_eq!(now.name, "graph.omni.g3.mine");
+        assert_eq!(now.retired.as_deref(), Some("graph.omni.g2"));
+    }
+
+    async fn put(adapter: &Arc<dyn StorageAdapter>, uri: &str) {
+        assert!(adapter.write_text_if_absent(uri, "x").await.unwrap());
+    }
+
+    async fn has(adapter: &Arc<dyn StorageAdapter>, uri: &str) -> bool {
+        adapter.exists(uri).await.unwrap()
     }
 
     #[tokio::test]
-    async fn sweep_removes_only_the_neighbours_of_the_live_generation() {
+    async fn sweep_deletes_by_marker_age_and_never_by_number() {
+        use std::time::Duration;
         let (dir, adapter, _names) = object_dir("ko-unit-sweep");
-        for name in ["graph.omni.g1", "graph.omni.g2", "graph.omni.g3", "other"] {
-            let uri = format!("s3://ko-unit-sweep/kb/t/{name}/f");
-            assert!(adapter.write_text_if_absent(&uri, "x").await.unwrap());
-        }
-        dir.sweep("graph.omni.g2").await.unwrap();
-        for (name, kept) in [
-            ("graph.omni.g1", false),
-            ("graph.omni.g2", true),
-            ("graph.omni.g3", false),
-            ("other", true),
+        let base = "s3://ko-unit-sweep/kb/t";
+        // The live generation (made by an attempt), a leftover marker of it, an unmarked
+        // neighbour of the live number (an old-style build: never deleted by number), and two
+        // builds with markers.
+        let live = "graph.omni.g2.live";
+        for name in [
+            live,
+            "graph.omni.g3",
+            "graph.omni.g3.young",
+            "graph.omni.g1.gone",
         ] {
-            let uri = format!("s3://ko-unit-sweep/kb/t/{name}/f");
-            assert_eq!(adapter.exists(&uri).await.unwrap(), kept, "{name}");
+            put(&adapter, &format!("{base}/{name}/f")).await;
         }
+        put(&adapter, &format!("{base}/other/f")).await;
+        let seen = dir.pointer().await.unwrap();
+        assert_eq!(dir.switch(live, &seen).await.unwrap(), Switch::Won);
+        dir.write_marker(live).await.unwrap();
+        dir.write_marker("graph.omni.g3.young").await.unwrap();
+        dir.write_marker("graph.omni.g1.gone").await.unwrap();
+
+        // Young markers: nothing but the live one's marker goes.
+        dir.sweep(Duration::from_secs(3600)).await.unwrap();
+        assert!(has(&adapter, &format!("{base}/{live}/f")).await);
+        assert!(has(&adapter, &format!("{base}/graph.omni.g3.young/f")).await);
+        assert!(has(&adapter, &format!("{base}/graph.omni.g1.gone/f")).await);
+        assert!(has(&adapter, &format!("{base}/graph.omni.g3/f")).await);
+        assert!(!has(&adapter, &format!("{base}/{ATTEMPTS}/{live}")).await);
+
+        // Old markers: the builds go, the live generation, the unmarked name and `other` stay.
+        dir.sweep(Duration::ZERO).await.unwrap();
+        assert!(has(&adapter, &format!("{base}/{live}/f")).await);
+        assert!(has(&adapter, &format!("{base}/graph.omni.g3/f")).await);
+        assert!(has(&adapter, &format!("{base}/other/f")).await);
+        assert!(!has(&adapter, &format!("{base}/graph.omni.g3.young/f")).await);
+        assert!(!has(&adapter, &format!("{base}/graph.omni.g1.gone/f")).await);
+        assert!(!has(&adapter, &format!("{base}/{ATTEMPTS}")).await);
+    }
+
+    #[tokio::test]
+    async fn delete_generation_never_deletes_the_name_the_pointer_holds() {
+        let (dir, adapter, _names) = object_dir("ko-unit-guard");
+        let base = "s3://ko-unit-guard/kb/t";
+        put(&adapter, &format!("{base}/graph.omni/f")).await;
+        put(&adapter, &format!("{base}/graph.omni.g1.a/f")).await;
+        let seen = dir.pointer().await.unwrap();
+        assert_eq!(dir.pointer().await.unwrap().name, BASE);
+        // No pointer: `graph.omni` is the live one and stays.
+        assert!(!dir.delete_generation(BASE).await.unwrap());
+        assert!(has(&adapter, &format!("{base}/graph.omni/f")).await);
+        dir.switch("graph.omni.g1.a", &seen).await.unwrap();
+        assert!(!dir.delete_generation("graph.omni.g1.a").await.unwrap());
+        assert!(has(&adapter, &format!("{base}/graph.omni.g1.a/f")).await);
+        assert!(dir.delete_generation(BASE).await.unwrap());
+        assert!(!has(&adapter, &format!("{base}/graph.omni/f")).await);
+        // Anything that is not a generation name is refused.
+        assert!(dir.delete_generation("other").await.is_err());
+        assert!(dir.delete_generation("graph.omni.g1/../x").await.is_err());
     }
 
     #[test]
@@ -721,6 +1012,32 @@ mod tests {
         assert_eq!(generation(BASE), 0);
         assert_eq!(name_of(0), BASE);
         assert_eq!(name_of(generation("graph.omni.g7")), "graph.omni.g7");
+        assert_eq!(generation("graph.omni.g7.0a-9f"), 7);
         assert_eq!(next_name(&name_of(3)), name_of(4));
+        for ok in [BASE, "graph.omni.g1", "graph.omni.g12.ab-12"] {
+            assert!(valid_name(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "graph.omni.g",
+            "graph.omni.gx",
+            "graph.omni.g1.",
+            "graph.omni.g1.a/b",
+            "graph.omni.g1..",
+            "graph.omni2",
+            "graph.omni.g1.a.b",
+            "../graph.omni",
+            "",
+        ] {
+            assert!(valid_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_attempts_never_draw_one_name() {
+        let a = attempt_name("graph.omni.g4.x");
+        let b = attempt_name("graph.omni.g4.x");
+        assert_ne!(a, b);
+        assert_eq!(generation(&a), 5);
+        assert!(valid_name(&a).is_ok(), "{a}");
     }
 }

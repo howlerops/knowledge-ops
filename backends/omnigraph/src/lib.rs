@@ -44,7 +44,41 @@ pub struct OmnigraphConfig {
     /// protect against a second purger. With one server process per bucket, which is the
     /// supported deployment, turning it on loses nothing in practice.
     pub allow_unconditional_pointer: bool,
+    /// How old the marker of a purge build on an object store must be before a later purge or
+    /// open deletes the build as abandoned (spec 0088). A running purge refreshes its marker
+    /// at least every quarter of this, so only a build whose process died, or a clock more
+    /// than this far off, is old. Default one hour. Keep it far above the clock skew between
+    /// server processes; `Duration::ZERO` (tests only) makes every other build abandoned.
+    pub abandoned_after: std::time::Duration,
 }
+
+/// Where a test hook is called during a purge (spec 0088). Not part of the supported API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PurgeHookPoint {
+    /// The attempt chose its name and wrote its marker; nothing is built yet.
+    Chosen,
+    /// The new graph is built and opens; the pointer is not written yet.
+    Built,
+    /// The pointer names the new graph; nothing is deleted yet.
+    Switched,
+    /// The clean-up is done.
+    Cleaned,
+}
+
+/// A test hook: called at each [`PurgeHookPoint`] with the attempt's generation name; it may
+/// wait (a barrier, a channel) and an `Err` fails the purge there, as a crash at that point
+/// would (before the switch the attempt removes its own build first).
+#[doc(hidden)]
+pub type PurgeHook = Arc<
+    dyn Fn(
+            PurgeHookPoint,
+            String,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl OmnigraphConfig {
     /// A configuration with the default handle cap (64).
@@ -53,6 +87,7 @@ impl OmnigraphConfig {
             root: root.into(),
             max_open_graphs: 64,
             allow_unconditional_pointer: false,
+            abandoned_after: std::time::Duration::from_secs(3600),
         }
     }
 }
@@ -73,6 +108,7 @@ pub struct OmnigraphStore {
     root: String,
     max_open: usize,
     allow_unconditional_pointer: bool,
+    abandoned_after: std::time::Duration,
     /// What the conditional-write probe found on this store's server (a property of the
     /// server, so one answer serves every tenant). Only a finished probe is kept: a probe
     /// that failed to run is tried again.
@@ -80,6 +116,11 @@ pub struct OmnigraphStore {
     state: tokio::sync::Mutex<State>,
     /// Test hook: make the next purge fail after this step, leaving the disk as a crash would.
     failpoint: std::sync::Mutex<Option<PurgeStep>>,
+    /// Test hook called at each step of a purge (spec 0088).
+    hook: std::sync::Mutex<Option<PurgeHook>>,
+    /// Test hook: name builds as before spec 0088 (`graph.omni.g<N+1>`, no attempt id), to make
+    /// roots of that kind.
+    legacy_names: std::sync::atomic::AtomicBool,
     /// The engine's storage client for an object-store root (`None` for a local root).
     object: Option<Arc<dyn omnigraph::storage::StorageAdapter>>,
 }
@@ -131,9 +172,12 @@ impl OmnigraphStore {
             root,
             max_open: config.max_open_graphs.max(1),
             allow_unconditional_pointer: config.allow_unconditional_pointer,
+            abandoned_after: config.abandoned_after,
             probed: std::sync::Mutex::new(None),
             state: tokio::sync::Mutex::new(State::default()),
             failpoint: std::sync::Mutex::new(None),
+            hook: std::sync::Mutex::new(None),
+            legacy_names: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -198,7 +242,7 @@ impl OmnigraphStore {
                 return Ok(());
             }
         }
-        self.tenant_dir(tenant).recover().await
+        self.tenant_dir(tenant).recover(self.abandoned_after).await
     }
 
     /// The tenant's graph if it exists and was fully created.
@@ -263,6 +307,31 @@ impl OmnigraphStore {
         *self.failpoint.lock().unwrap_or_else(|e| e.into_inner()) = step;
     }
 
+    /// Test hook: `hook` is awaited at each [`PurgeHookPoint`] of every purge of this store.
+    /// `None` clears it.
+    #[doc(hidden)]
+    pub fn set_purge_hook(&self, hook: Option<PurgeHook>) {
+        *self.hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    async fn at(&self, point: PurgeHookPoint, name: &str) -> Result<(), StoreError> {
+        let hook = self.hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match hook {
+            Some(h) => h(point, name.to_owned())
+                .await
+                .map_err(|m| StoreError::Backend(format!("purge hook at {point:?}: {m}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Test hook: while on, a purge names its build `graph.omni.g<N+1>` as stores did before
+    /// spec 0088, so a test can make a root of that kind. Two purgers then collide again.
+    #[doc(hidden)]
+    pub fn use_legacy_generation_names(&self, on: bool) {
+        self.legacy_names
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn failpoint(&self, step: PurgeStep) -> Result<(), StoreError> {
         let mut f = self.failpoint.lock().unwrap_or_else(|e| e.into_inner());
         if *f == Some(step) {
@@ -290,13 +359,30 @@ impl OmnigraphStore {
     /// The purge (spec 0067): rebuild, then switch. See `purge.rs`.
     async fn purge_impl(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
         let tenant = ctx.tenant();
-        let g = self.writer(ctx).await?;
+        // The handle must be the generation the pointer names now. It is not when another
+        // purger (another store on this root) switched it after this handle opened: such a
+        // handle is dropped and the live generation opened, so the rebuild starts from what
+        // is live.
+        let mut tries = 0;
+        let (g, seen) = loop {
+            let g = self.writer(ctx).await?;
+            let seen = self.tenant_dir(tenant).pointer().await?;
+            if g.g.uri() == format!("{}/{tenant}/{}", self.root, seen.name) {
+                break (g, seen);
+            }
+            tries += 1;
+            if tries > 3 {
+                return Err(StoreError::Backend(purge::LOST_RACE.to_owned()));
+            }
+            g.g.mark_stale();
+            self.state.lock().await.open.retain(|(t, _)| *t != tenant);
+        };
         self.state
             .lock()
             .await
             .pinned
             .insert(tenant, Arc::clone(&g.g));
-        let result = self.purge_pinned(&g, tenant, purge).await;
+        let result = self.purge_pinned(&g, tenant, purge, seen).await;
         let mut st = self.state.lock().await;
         st.pinned.remove(&tenant);
         match result {
@@ -317,11 +403,32 @@ impl OmnigraphStore {
         }
     }
 
+    /// An attempt that failed before its switch: its own build and marker go (never the
+    /// generation the pointer names), and when the pointer is no longer the one the attempt
+    /// read, the error is the lost race, whatever broke (the winner deletes the generation
+    /// this attempt was reading, so a build usually breaks that way).
+    async fn abandon(
+        &self,
+        dir: &purge::TenantDir,
+        seen: &purge::Pointer,
+        new_name: &str,
+        e: StoreError,
+    ) -> (StoreError, bool) {
+        let _ = dir.delete_generation(new_name).await;
+        match dir.pointer().await {
+            Ok(now) if seen.differs(&now) => {
+                (StoreError::Backend(purge::LOST_RACE.to_owned()), true)
+            }
+            _ => (e, false),
+        }
+    }
+
     async fn purge_pinned(
         &self,
         g: &Writing,
         tenant: TenantId,
         purge: &Purge,
+        seen: purge::Pointer,
     ) -> Result<Swapped, (StoreError, bool)> {
         let pre = |e: StoreError| (e, false);
         let tenant_dir = self.tenant_dir(tenant);
@@ -333,19 +440,29 @@ impl OmnigraphStore {
         if self.purge_refusal(tenant).await.map_err(pre)?.is_some() {
             return Err(pre(StoreError::Unsupported));
         }
-        let seen = tenant_dir.pointer().await.map_err(pre)?;
-        let old_name = seen.name.clone();
-        let new_name = purge::next_name(&old_name);
+        let new_name = if self.legacy_names.load(std::sync::atomic::Ordering::SeqCst) {
+            purge::next_name(&seen.name)
+        } else {
+            tenant_dir.attempt_name(&seen.name)
+        };
         let new_uri = format!("{}/{tenant}/{new_name}", self.root);
-        // Anything but the live graph is garbage from an earlier failed attempt.
-        tenant_dir.sweep(&old_name).await.map_err(pre)?;
-        let built = match purge::rebuild(&g.g, purge, &new_uri, Arc::clone(&g.g.write)).await {
+        // What an earlier attempt left and is provably dead (see `TenantDir::sweep`); a build
+        // that may be in progress is left alone.
+        tenant_dir.sweep(self.abandoned_after).await.map_err(pre)?;
+        tenant_dir.write_marker(&new_name).await.map_err(pre)?;
+        let beat = purge::Heartbeat::new(&tenant_dir, &new_name, self.abandoned_after);
+        let built = async {
+            self.at(PurgeHookPoint::Chosen, &new_name).await?;
+            purge::rebuild(&g.g, purge, &new_uri, Arc::clone(&g.g.write), Some(&beat)).await
+        }
+        .await;
+        let built = match built {
             Ok(Some(b)) => b,
-            Ok(None) => return Ok(Swapped::Nothing(Purged::default())),
-            Err(e) => {
-                let _ = tenant_dir.remove(&new_name).await;
-                return Err((e, false));
+            Ok(None) => {
+                let _ = tenant_dir.drop_marker(&new_name).await;
+                return Ok(Swapped::Nothing(Purged::default()));
             }
+            Err(e) => return Err(self.abandon(&tenant_dir, &seen, &new_name, e).await),
         };
         let fresh = async {
             tenant_dir.make_durable(&new_name).await?;
@@ -361,22 +478,38 @@ impl OmnigraphStore {
         .await;
         let fresh = match fresh {
             Ok(f) => f,
-            Err(e) => {
-                let _ = tenant_dir.remove(&new_name).await;
-                return Err((e, false));
-            }
+            Err(e) => return Err(self.abandon(&tenant_dir, &seen, &new_name, e).await),
         };
         self.failpoint(PurgeStep::Built).map_err(pre)?;
+        if let Err(e) = self.at(PurgeHookPoint::Built, &new_name).await {
+            return Err(self.abandon(&tenant_dir, &seen, &new_name, e).await);
+        }
         // No reader holds the old directory while it is switched away and deleted.
         let _gate = Arc::clone(&g.g.gate).write_owned().await;
         let fail = |e: StoreError| (e, true);
-        // Losing the pointer race deletes nothing here; the next access recovers by the
-        // pointer, whoever it names.
-        tenant_dir.switch(&new_name, &seen).await.map_err(fail)?;
+        match tenant_dir.switch(&new_name, &seen).await.map_err(fail)? {
+            purge::Switch::Won => {}
+            purge::Switch::Lost => {
+                // Another purger's pointer stands and nothing of ours is named by it: our
+                // build goes (the delete re-reads the pointer), the winner's is untouched.
+                g.g.mark_stale();
+                let _ = tenant_dir.delete_generation(&new_name).await;
+                return Err(fail(StoreError::Backend(purge::LOST_RACE.to_owned())));
+            }
+        }
         g.g.mark_stale();
         self.failpoint(PurgeStep::Switched).map_err(fail)?;
-        tenant_dir.sweep(&new_name).await.map_err(fail)?;
+        self.at(PurgeHookPoint::Switched, &new_name)
+            .await
+            .map_err(fail)?;
+        tenant_dir
+            .finish_switch(&new_name, &seen)
+            .await
+            .map_err(fail)?;
         self.failpoint(PurgeStep::OldRemoved).map_err(fail)?;
+        self.at(PurgeHookPoint::Cleaned, &new_name)
+            .await
+            .map_err(fail)?;
         Ok(Swapped::Done(built.purged, fresh))
     }
 

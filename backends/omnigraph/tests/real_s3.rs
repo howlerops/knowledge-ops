@@ -297,6 +297,12 @@ fn pointer(all: &BTreeMap<String, Vec<u8>>) -> String {
         .to_owned()
 }
 
+/// Whether `name` is a generation made by an attempt of generation number `n`.
+fn is_attempt_of(name: &str, n: u64) -> bool {
+    name.strip_prefix(&format!("graph.omni.g{n}."))
+        .is_some_and(|id| !id.is_empty() && !id.contains('.'))
+}
+
 /// What a reader must see after the purge: the erased text at the first commit, the other
 /// rows untouched, the edge present.
 async fn assert_reads_purged(store: &OmnigraphStore, t: &Tenant, docs_at_head: usize, who: &str) {
@@ -469,8 +475,11 @@ async fn an_erased_text_is_in_no_object_after_the_purge() {
     let after = run.objects(&t.ctx).await;
     let left = holding(&after, SECRET);
     assert!(left.is_empty(), "text left in {left:?}");
-    assert_eq!(entries(&after), ["graph.current", "graph.omni.g1"]);
-    assert_eq!(pointer(&after), "graph.omni.g1");
+    // Spec 0088: a generation is named by its attempt, `graph.omni.g1.<id>`; the only
+    // generation left is the one the pointer names, and no marker is left.
+    let g1 = pointer(&after);
+    assert!(is_attempt_of(&g1, 1), "{g1}");
+    assert_eq!(entries(&after), ["graph.current", g1.as_str()]);
     assert_eq!(run.objects(&other).await, other_before);
     assert_reads_purged(&store, &t, 1, "same store").await;
 
@@ -521,7 +530,9 @@ async fn an_erased_text_is_in_no_object_after_the_purge() {
         .expect(REFUSED);
     assert!(again.versions >= 1, "{again:?}");
     let last = run.objects(&t.ctx).await;
-    assert_eq!(entries(&last), ["graph.current", "graph.omni.g2"]);
+    let g2 = pointer(&last);
+    assert!(is_attempt_of(&g2, 2), "{g2}");
+    assert_eq!(entries(&last), ["graph.current", g2.as_str()]);
     assert!(holding(&last, SECRET).is_empty());
     assert_reads_purged(&restarted, &t, 3, "after the second purge").await;
 }
@@ -529,9 +540,10 @@ async fn an_erased_text_is_in_no_object_after_the_purge() {
 /// Two store values on one root purge the same tenant at the same moment, several times over
 /// (a fresh tenant per round). `src/purge.rs` says what each may do: the pointer is created
 /// with `If-None-Match: *` (or swapped with `If-Match`), so one switch wins; the other purger
-/// either lost the switch (`Backend("graph pointer changed during the purge; another writer
-/// won")`, which deletes nothing) or read the pointer after the winner and found nothing left
-/// to rewrite (`Ok` with zero versions).
+/// either lost (`Backend("graph pointer changed during the purge; another writer won")`: at the
+/// switch, or because its build broke after the winner moved the pointer; it deletes only its own
+/// build, spec 0088) or read the pointer after the winner and found nothing left to rewrite
+/// (`Ok` with zero versions).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_purgers_race_for_the_pointer_and_one_complete_generation_survives() {
     const ROUNDS: usize = 4;
@@ -614,11 +626,32 @@ async fn two_purgers_race_for_the_pointer_and_one_complete_generation_survives()
             v.sort();
             v
         };
-        if entries(&after) != expect {
-            problems.push(format!(
-                "round {round}: objects under the tenant are {:?}, expected {expect:?}",
-                entries(&after)
-            ));
+        if !run.unconditional {
+            if entries(&after) != expect {
+                problems.push(format!(
+                    "round {round}: objects under the tenant are {:?}, expected {expect:?}",
+                    entries(&after)
+                ));
+            }
+        } else {
+            // A server that ignores the conditions lets both purgers "win" the pointer write: the
+            // later write stands and the generation the first one switched to is named by
+            // nothing. Nothing may delete the named one, and nothing but generations of attempts
+            // may be left.
+            let got = entries(&after);
+            let others: Vec<&String> = got
+                .iter()
+                .filter(|n| **n != "graph.current" && **n != live)
+                .collect();
+            if !got.contains(&live) || others.iter().any(|n| !n.starts_with("graph.omni.g1.")) {
+                problems.push(format!(
+                    "round {round}: objects under the tenant are {got:?}, the pointer names {live}"
+                ));
+            }
+            eprintln!(
+                "real_s3::race round {round}: {} orphaned generation(s) left (no conditions enforced)",
+                others.len()
+            );
         }
         let left = holding(&after, SECRET);
         if !left.is_empty() {
