@@ -121,8 +121,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0093 | Acknowledged writes survive concurrent writers | 42 | fix | claude-code-standard | landed | 73c5400c55f87fb8b5732ed606bd4c2ba685a9f31c2d36e86df1da97cec1b74e |
 | 0094 | In-memory store shares structure between commits | 42 | fix | claude-code-standard | landed | a9af9736ef0453a82fffd8be657c0e7ff0ce7e91702d2e79be3caf279a0ffcd5 |
 | 0095 | Large-tenant load rerun after 0093 and 0094 | 43 | spike | claude-code-standard | ready |  |
-| 0096 | nsh run-time reload and code loading (spike) | 44 | spike | claude-code-standard | ready |  |
+| 0096 | nsh run-time reload and code loading (spike) | 44 | spike | claude-code-standard | landed | 47eaa9c1ff1279cc2e25aa18f68902c43745120984d31a7e42a52bcdc43142ef |
 | 0097 | Dev access flag and change requests (server side) | 45 | code | claude-code-standard | landed | 35b5350d74285d14cf8b31066438703225895d15102a335b2c8ce43d5593180c |
+| 0098 | Customisation as data: personal, team, organisation (server side) | 46 | code | claude-code-standard | ready |  |
+| 0099 | CI workflow that carries out a change request | 46 | tooling | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

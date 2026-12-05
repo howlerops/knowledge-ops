@@ -1,0 +1,9 @@
+id = "0098"
+title = "Customisation as data: personal, team, organisation (server side)"
+spec = "docs/specs/0098-customisation-as-data.md"
+wave = "46"
+kind = "code"
+depends_on = ["0097"]
+owns = ["crates/api/src/custom.rs", "crates/api/src/custom/**", "crates/api/tests/customisation.rs", "crates/api/AGENTS.md", "crates/api/src/lib.rs", "crates/api/Cargo.toml", "Cargo.lock"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

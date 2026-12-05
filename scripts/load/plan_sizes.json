@@ -7,7 +7,7 @@
    "pg": true,
    "build": "release",
    "seed": 1000,
-   "seed_concurrency": 16,
+   "seed_concurrency": 3,
    "people": 128,
    "max_rss_mb": 6144,
    "levels": [
@@ -110,7 +110,7 @@
     {
      "workload": "seed",
      "to": 10000,
-     "concurrency": 16
+     "concurrency": 3
     },
     {
      "workload": "search",
@@ -206,12 +206,18 @@
      "workload": "ask",
      "clients": 1024,
      "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "mix",
+     "clients": 256,
+     "secs": 60,
      "warm": 5
     },
     {
      "workload": "seed",
      "to": 100000,
-     "concurrency": 16
+     "concurrency": 3
     },
     {
      "workload": "search",

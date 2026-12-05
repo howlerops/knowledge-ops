@@ -146,6 +146,20 @@ def reply_for(kind: str, body: dict):
         claims, ents = [], {}
         for m in re.finditer(r"\[(\d+)\] \(language: [^,]*, author: [^)]*\)[^\n]*\n<<<source\n(.*?)\nsource>>>", p, re.S):
             n, text = int(m.group(1)), m.group(2).strip()
+            if text.startswith("BULK\n"):
+                # Bulk seed (spec 0095): a document with one statement per line; the stub returns
+                # one claim per line, as a real extraction of a long document would.
+                for line in text.splitlines()[1:]:
+                    line = " ".join(line.split())[:400]
+                    if not line:
+                        continue
+                    uid = hashlib.sha1(line.encode()).hexdigest()[:12]
+                    em = re.search(r"the (\w+) team", line)
+                    ref = (em.group(1) if em else "acme").lower()
+                    ents[ref] = {"ref": ref, "type": "Company", "name": ref.capitalize(), "props": {}}
+                    claims.append({"subject": ref, "predicate": f"fact_{uid}", "object_ref": None,
+                                   "object_value": uid, "statement": line, "kind": "fact", "source": n})
+                continue
             first = " ".join(text.split())[:400]
             uid = hashlib.sha1(first.encode()).hexdigest()[:12]
             em = re.search(r"the (\w+) team", first)

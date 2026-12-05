@@ -245,6 +245,28 @@ class Client:
             self.w.acked.append({"kind": "file", "who": self.idx % len(self.w.people), "tok": tok, "id": fid,
                                  "conf": False, "t": time.time()})
 
+    async def write_bulk(self, lines: int = 50):
+        """Seed path 2 (spec 0095): one upload of a document with `lines` statements, one per
+        line (the stub model's extraction returns a claim per line of a document that starts
+        with BULK). Same public route as any upload, same ingest job, `lines` claims per job."""
+        toks = [self.w.token(self.idx, "b") for _ in range(lines)]
+        body_text = "BULK\n" + "\n".join(
+            f"FACT Marker {t} was recorded by the {self.w.rng.choice(ITEMS)} team at the {self.w.rng.choice(SITES)}." for t in toks)
+        boundary = "----bulk" + toks[0]
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{toks[0]}.txt\"\r\n"
+                f"Content-Type: text/plain\r\n\r\n").encode() + body_text.encode() + f"\r\n--{boundary}--\r\n".encode()
+        t = time.monotonic()
+        try:
+            r = await self.p.req("POST", "/v1/files", body, extra={"content-type": f"multipart/form-data; boundary={boundary}"})
+            err = classify(r.status, None)
+        except Exception as ex:  # noqa: BLE001
+            r, err = None, classify(None, ex)
+        self.rec("write_bulk", time.monotonic() - t, err)
+        if not err:
+            who = self.idx % len(self.w.people)
+            for tk in toks:
+                self.w.acked.append({"kind": "bulk", "who": who, "tok": tk, "conf": False, "t": time.time()})
+
     async def write_feedback(self):
         await self.ensure_thread()
         if not self.turn:
@@ -307,6 +329,7 @@ WORKLOADS = {
     "ask": [("ask", 1)],
     "write_chat": [("write_chat", 1)],
     "write_file": [("write_file", 1)],
+    "write_bulk": [("write_bulk", 1)],
     "write_feedback": [("write_feedback", 1)],
     "write_interview": [("write_interview", 1)],
     # 90 percent reads, 10 percent writes

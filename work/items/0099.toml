@@ -1,0 +1,9 @@
+id = "0099"
+title = "CI workflow that carries out a change request"
+spec = "docs/specs/0099-dev-request-workflow.md"
+wave = "46"
+kind = "tooling"
+depends_on = ["0097"]
+owns = [".github/workflows/dev-request.yml", "scripts/dev/**", "docs/DEV-REQUESTS.md"]
+crates = []
+harness = "claude-code-standard"
