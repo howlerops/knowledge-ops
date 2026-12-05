@@ -22,7 +22,7 @@ let browser, ctx, page;
 const problems = [];
 const button = (name, pg = page) => pg.getByRole("button", { name, exact: true });
 const providerButton = (pg = page) => button("Continue with Dex", pg);
-const inApp = (pg = page) => button("Open menu", pg).waitFor({ state: "visible" }).catch(() => button("New question", pg).first().waitFor({ state: "visible" }));
+const inApp = (pg = page) => button("Open menu", pg).or(button("New question", pg).first()).first().waitFor({ state: "visible" });
 const cookies = async () => (await ctx.cookies(origin)).filter((c) => c.name === "ko_session");
 const shot = (pg, name) => pg.screenshot({ path: path.join(shots, `oidc-real-${name}.png`) });
 
@@ -107,7 +107,8 @@ test("the static user signs in, calls the API, survives a reload, signs out and 
   });
   assert.equal(me.status, 200);
   assert.equal(me.body.display_name, "Test");
-  assert.equal(me.body.role, "admin");
+  assert.ok(me.body.roles.includes("admin"), JSON.stringify(me.body.roles));
+  assert.equal(me.body.tenant.slug, "dev");
   assert.equal((await fetch(origin + "/v1/me")).status, 401, "a request without the cookie was accepted");
 
   await page.reload();

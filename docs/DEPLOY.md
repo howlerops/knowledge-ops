@@ -28,7 +28,7 @@ was started and answered `/healthz`. Neither happened for any artefact in this r
 | `deploy/docker/entrypoint.sh` | Syntax checked | `sh -n`. |
 | `deploy/docker/healthcheck.sh` | Tested with `sh`, not in an image | `sh deploy/docker/test_healthcheck.sh` starts a throwaway server on a free port and checks that the script probes the port of `KO_BIND` (a wildcard address through loopback, a specific address as it is, IPv6 when the machine has `::1`), ignores proxy variables, and fails for a server that answers 500, a port nobody listens on and a `KO_BIND` that is not `host:port`. Both Dockerfiles install it as `/usr/local/bin/ko-healthcheck`; **no image was built with it**. |
 | `deploy/compose.yaml` | Validated | `docker compose config` (no daemon needed). Renders with `deploy/.env.example`; refuses to render without the required variables. Not started. |
-| `deploy/dex/config.yaml` | Parsed; hash checked | YAML parse. The bcrypt hash of the test user verifies against `password`. Dex was not run. |
+| `deploy/dex/config.yaml` | Parsed; hash checked | YAML parse. The bcrypt hash of the test user verifies against `password`. Sign-in was run against a real Dex in a real browser by `scripts/real/oidc.sh` (spec 0079) with `deploy/dex/config.test.yaml`, server and Dex on one host. The compose arrangement itself (server in the Dex container's network) was not run. |
 | Helm chart | Linted, rendered and validated | Helm 3.17.3 `lint`, `template` with defaults and with all optional features enabled. kubeconform 0.6.7 in strict mode against Kubernetes 1.30.0 schemas: 7 resources valid in each render. Not installed in a cluster. |
 | `.dockerignore` | Written and reviewed | Not exercised by a build. |
 
@@ -103,12 +103,11 @@ not tested with a read-only root filesystem. The omnigraph image declares `/data
 ## 4. Running locally with compose
 
     cp deploy/.env.example deploy/.env       # then set KO_DEV_TOKEN, ANTHROPIC_API_KEY, POSTGRES_PASSWORD
-    echo '127.0.0.1 dex' | sudo tee -a /etc/hosts   # only if you want the sign-in test stack
     docker compose -f deploy/compose.yaml up --build
     curl -fsS http://127.0.0.1:8080/healthz
 
 What runs by default: `ko-server` (the persistent server, port 8080 on 127.0.0.1, data in the named
-volume `ko-data`) and `dex` (port 5556 on 127.0.0.1, the test sign-in). `postgres` runs only
+volume `ko-data`) and `dex` (port 5556 on 127.0.0.1, the test sign-in). The server runs in the Dex container's network so that both it and your browser use the issuer `http://localhost:5556/dex`: the server accepts a plain-http issuer only on loopback, so an issuer such as `http://dex:5556` is refused at start. `postgres` runs only
 with `--profile postgres`; the server uses it only when `KO_DATABASE_URL` points at it (see
 `deploy/.env.example`). `KO_MASTER_KEY` is required: the server keeps its vault in `/data/vault`.
 

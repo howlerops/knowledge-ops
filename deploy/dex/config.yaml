@@ -5,13 +5,12 @@
 # anywhere reachable from outside your machine. Regenerate a hash with:
 #   htpasswd -bnBC 10 "" 'your-password' | tr -d ':\n'
 #
-# The issuer host is "dex" (the compose service name), so the server container and your browser
-# must both resolve it: add "127.0.0.1 dex" to your hosts file (see docs/DEPLOY.md).
-#
-# Sign-in in Knowledge Ops is being added (docs/specs/0040-auth.md). Until it lands the server
-# does not read these settings, and the dev token (KO_DEV_TOKEN) is the only way in.
+# The issuer is http://localhost:5556/dex for both the browser and the server. ko-server accepts
+# plain http only for a loopback issuer, so in deploy/compose.yaml the server shares this
+# container's network (network_mode: "service:dex") and reaches Dex on localhost.
+# Signed in against for real by scripts/real/oidc.sh (with deploy/dex/config.test.yaml).
 
-issuer: http://dex:5556/dex
+issuer: http://localhost:5556/dex
 
 storage:
   type: memory
