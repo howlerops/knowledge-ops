@@ -173,14 +173,14 @@ async def session(plan: dict, out_path: str):
         off = 0
         total_seeded = 0
 
-        async def grow(to: int, conc: int, mode: str = "chat"):
+        async def grow(to: int, conc: int, mode: str = "chat", every: int = 0):
             """Seeds up to `to` records through the public chat + save path, reporting memory
             and rate every `step` records, then waits for the queue and reads back."""
             nonlocal total_seeded, off
             n = to - total_seeded
             if n <= 0:
                 return
-            step = max(250, min(5000, n // 10))
+            step = every or max(250, min(5000, n // 10))
 
             def progress(done, secs, errs):
                 emit({"event": "seed_progress", "records": total_seeded + done, "secs": round(secs, 1),
@@ -253,13 +253,19 @@ async def session(plan: dict, out_path: str):
                 emit({"event": "stopped_low_disk", "free_gb": round(free_gb(), 1)})
                 break
             if lv["workload"] == "seed":  # grow the workspace to lv["to"] records
-                await grow(lv["to"], lv.get("concurrency", 8), lv.get("mode", "chat"))
+                await grow(lv["to"], lv.get("concurrency", 8), lv.get("mode", "chat"), lv.get("every", 0))
                 await loadgen.collect_ids(w)
                 continue
             await w.stub.request("POST", "/_config", {"latency": lv.get("latency", 0)})
             before = len(w.acked)
+            prof = None
+            if lv.get("profile"):
+                prof = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "prof.py"), str(srv.pid), str(lv["profile"])],
+                                        stdout=subprocess.PIPE, text=True)
             rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5))
             rec["model_latency_s"] = lv.get("latency", 0)
+            if prof:
+                rec["profile"] = (await asyncio.to_thread(prof.communicate, None, 120))[0]
             lc, off = log_counts(logp, off)
             rec["log"] = lc
             rec["event"] = "level"

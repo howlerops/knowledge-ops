@@ -1,0 +1,24 @@
+{
+ "sessions": [
+  {
+   "label": "M",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 1000,
+   "seed_concurrency": 1,
+   "people": 64,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "seed",
+     "to": 100000,
+     "concurrency": 1,
+     "mode": "interview",
+     "every": 500
+    }
+   ]
+  }
+ ]
+}
