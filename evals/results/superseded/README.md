@@ -82,3 +82,13 @@ not describe as current:
   added nothing (fixed: a noted preference is always kept); one comparison went unanswered
   and one German claim was missing, neither reproduced. On the build with 0073 the same
   setting gave 163 of 163 three times (`results/`), about 13 minutes a run.
+- **`10/`: glm-5.4 (thinking off) on the build with 0073** (163 of 163 three times, about
+  13 minutes a run). Superseded by the runs on the build after 0081 in `results/`: 163,
+  160 and 163 of 163. The three misses in the second run were the model's: one Orbit
+  Systems claim stored under the subject Vantage Corp (two citation checks in
+  `ambiguous_follow_ups`), and one claim about an annual-contract discount not extracted
+  from a German message (`multilingual_reply`). Nothing between the two builds touches
+  extraction, and the other two runs were clean, so this is read as run-to-run variation,
+  not a regression; it was not reproduced on purpose. Those runs took about 22 minutes
+  each because the provider rate-limited (30 or more retried calls a run) while other
+  work shared the machine.

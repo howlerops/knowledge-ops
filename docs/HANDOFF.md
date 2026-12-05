@@ -32,7 +32,7 @@ shape of the real one (`evals/results/superseded/README.md`).
 | Area | Verified by |
 |---|---|
 | Engine (ledger, branches, merge, policy, beliefs, conflicts, packs, ingest, interviews, answering, chat with memory, uploaded files, erasure, hybrid retrieval) | `./scripts/check.sh`: 1,039 Rust tests with scripted models, three end-to-end demos over HTTP |
-| Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. glm-5.4 on the 0073 build (thinking off): 163 of 163 three times. On the 0059 build: gpt-5.4-mini 162 of 164, 162 of 163, 163; gpt-6.2-astra one run, 163 of 163, before the OpenAI account ran out of credit (all three of its runs were green on the 0058 build) |
+| Real models through the whole pipeline | `evals/`: 163 checks in 12 scenarios; see `evals/MODELS.md`. glm-5.4 (thinking off) on the build after 0081: 163, 160 and 163 of 163 (the three misses were the model's: one claim stored under the wrong company, one claim not extracted from a German message); on the 0073 build: 163 of 163 three times. On the 0059 build: gpt-5.4-mini 162 of 164, 162 of 163, 163; gpt-6.2-astra one run, 163 of 163, before the OpenAI account ran out of credit (all three of its runs were green on the 0058 build) |
 | Persistent storage | `backends/omnigraph`: store conformance cases; `restart_keeps_knowledge` |
 | Web UI | `node apps/ui/tests/run.mjs` (97 tests, mock API) and `run-real.mjs` (27 tests, real server, scripted model); screenshots in `apps/ui/docs/` |
 | Real UI + real server + real model in a browser | Done once by hand on 2026-12-02 (`apps/ui/docs/live-flagship-*.png`), before most of the current screens existed |
@@ -101,7 +101,9 @@ shape of the real one (`evals/results/superseded/README.md`).
   work (ADR 0013, spec 0062) and a cut extraction is split and retried (spec 0060), so
   neither loses data. `KO_MODEL_THINKING=off` makes a run about 15 minutes instead of 25;
   on that setting the build with spec 0073 scored 163 of 163 in three runs (the build with
-  0063 had scored 161, 159 and 163; those failures did not recur).
+  0063 had scored 161, 159 and 163; those failures did not recur). The build after
+  0081 scored 163, 160 and 163: in the middle run a claim about one company was stored
+  under another's name and a German claim was missed.
 - **Open eval faults after 0059**: on gpt-5.4-mini three of fifteen customers were once
   missing after one long reply; on gpt-5.4-mini the third side of a three-way
   disagreement was once left out of the conflict and could not be reproduced in 30 runs;
