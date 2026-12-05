@@ -8,6 +8,7 @@ mod audit;
 mod auth;
 mod chat;
 mod config;
+mod custom;
 mod dev;
 mod directory;
 mod download;
@@ -41,6 +42,11 @@ pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
 pub use config::{
     Assembled, Backend, ConfigError, PgJobQueue, assemble, dev_from, env_lookup,
     erasure_purge_days_from, index_from, reindex_all, slack_config_from, vault_from, with_speech,
+};
+pub use custom::{
+    CustomError, ENABLE_TYPE, ErasedCustomisation, ITEM_TYPE, Invalid, Item, Kind,
+    MAX_CONTENT_BYTES, MAX_NAME_CHARS, ORDER as CUSTOM_ORDER, Scope, content_hash,
+    erase_person as erase_person_customisation,
 };
 pub use dev::{
     ChangeDispatcher, ChangeRequest, ChangeRequests, DevAccess, DevAccessError, DevSettings,
@@ -169,6 +175,7 @@ fn api_routes() -> Router<ApiState> {
         .route("/healthz", get(healthz))
         .route("/v1/me", get(me))
         .merge(dev::routes())
+        .merge(custom::routes())
         .route(
             "/v1/interviews",
             post(create_interview).get(interviews::list),

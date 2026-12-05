@@ -148,7 +148,7 @@ async def session(plan: dict, out_path: str):
 
     try:
         wd = asyncio.create_task(watchdog(srv, plan.get("max_rss_mb", 6144), emit, asyncio.current_task()))
-        w = loadgen.World("127.0.0.1", API_PORT, STUB_PORT, max(l["clients"] for l in plan["levels"]), token,
+        w = loadgen.World("127.0.0.1", API_PORT, STUB_PORT, max(l.get("clients", 1) for l in plan["levels"]), token,
                           PG_URL if plan.get("pg") else None, srv.pid)
         for _ in range(120):
             try:
