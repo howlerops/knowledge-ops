@@ -89,8 +89,13 @@ shape of the real one (`evals/results/superseded/README.md`).
   object in the bucket that finds none of the erased text. Garage does not enforce
   `If-None-Match` or `If-Match`, so the purge's pointer swap is unprotected there: the
   purge refuses to run on such a server unless `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1` (one
-  server process per bucket). The swap under contention has therefore still only run on the
-  engine's simulated bucket. AWS S3 and R2 themselves were not used (no account).
+  server process per bucket). The purge is also run in CI (`.github/workflows/s3.yml`,
+  spec 0087) against a server that does enforce both conditions: LocalStack 4, an S3
+  emulator, because the MinIO images could not be pulled. That run found that two purgers
+  of one tenant collided and that a loser's clean-up could delete the winner's generation;
+  spec 0088 gives every attempt its own name and one guarded delete. AWS S3 and R2
+  themselves were not used (no account). Several server processes on one bucket remain
+  unsupported.
   Reads on the bucket took four to six seconds each until spec 0086 (about 15 ms now, by
   caching inside the backend; 33 of 33 core eval checks pass on the persistent server
   with that cache). Not measured: a workspace large enough to exceed the cache limits.
