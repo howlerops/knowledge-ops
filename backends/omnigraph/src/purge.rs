@@ -479,6 +479,48 @@ impl TenantDir {
         }
     }
 
+    /// On an object store: checks that the server enforces the conditions the pointer write
+    /// relies on, with a throwaway object next to the tenant directory: a create over an
+    /// existing key must lose (`If-None-Match: *`) and an update with a stale version must
+    /// lose (`If-Match`). A server that accepts either (Garage v1.0.1 does) makes the pointer
+    /// swap an unprotected overwrite, so the purge is refused rather than run unguarded.
+    pub(crate) async fn require_conditional_writes(&self) -> Result<(), StoreError> {
+        let Self::Object { adapter, prefix } = self else {
+            return Ok(());
+        };
+        let uri = format!("{prefix}.conditional-probe-{}", ko_kernel::NodeId::new());
+        let refused = |what: &str| {
+            StoreError::Backend(format!(
+                "the object store does not enforce {what}, which the purge pointer \
+                 `graph.current` needs; refusing to purge (set KO_S3_ALLOW_UNCONDITIONAL_POINTER=1 \
+                 only when exactly one server process uses this bucket)"
+            ))
+        };
+        let outcome = async {
+            if !adapter.write_text_if_absent(&uri, "a").await.map_err(be)? {
+                return Err(StoreError::Backend(
+                    "probe object already exists".to_owned(),
+                ));
+            }
+            if adapter.write_text_if_absent(&uri, "b").await.map_err(be)? {
+                return Err(refused("If-None-Match"));
+            }
+            if adapter
+                .write_text_if_match(&uri, "c", "\"not-the-current-etag\"")
+                .await
+                .map_err(be)?
+                .is_some()
+            {
+                return Err(refused("If-Match"));
+            }
+            Ok(())
+        }
+        .await;
+        // Best effort: the probe lies beside the tenant directory, not in a graph.
+        let _ = adapter.delete(&uri).await;
+        outcome
+    }
+
     /// Deletes one generation: a directory, or every object under its prefix.
     pub(crate) async fn remove(&self, name: &str) -> Result<(), StoreError> {
         match self {

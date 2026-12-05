@@ -26,8 +26,8 @@ async fn lru_evicts_and_reopens_without_loss() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap().to_owned();
     let store = OmnigraphStore::open(OmnigraphConfig {
-        root,
         max_open_graphs: 3,
+        ..OmnigraphConfig::new(root)
     })
     .await
     .unwrap();

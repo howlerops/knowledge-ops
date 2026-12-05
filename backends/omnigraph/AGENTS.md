@@ -53,3 +53,10 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
   `graph.current` written conditionally (ADR 0006 addendum 2026-12-04). `tests/purge_objects.rs` runs the
   engine on its in-memory simulated bucket: test builds enable the engine's `dst` feature for that (see
   `Cargo.toml`); it is not a real S3 or R2.
+- `KO_GRAPH_ROOT` (spec 0078, `src/root.rs`): `s3://bucket/prefix` puts the graphs in a bucket; endpoint, region and keys come from
+  the engine's `AWS_*` variables (`AWS_ENDPOINT_URL`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ALLOW_HTTP=true`
+  for a plain-http endpoint). `scripts/real/s3.sh` runs the server on Garage v1.0.1. What that found: Garage ignores `If-None-Match`
+  and `If-Match` on PutObject, so a purge refuses to run there unless `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1`
+  (`OmnigraphConfig::allow_unconditional_pointer`; probe in `TenantDir::require_conditional_writes`); and Garage answers
+  `NoSuchKey` inside a DeleteObjects for an absent key, which the engine's `delete_prefix` surfaces as an error (handled in
+  `TenantDir::remove`).

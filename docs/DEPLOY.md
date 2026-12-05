@@ -19,7 +19,7 @@ it lists what a production deployment still needs. Read section 2 before you run
 ## 2. Verification status of this release
 
 Read this before trusting any artefact. "Built" means a container image was built. "Run" means it
-was started and answered `/healthz`. Neither happened for any artefact in this release.
+was started and answered `/healthz`. The table says which happened for each artefact.
 
 | Artefact | Status | What ran |
 |---|---|---|
@@ -29,16 +29,16 @@ was started and answered `/healthz`. Neither happened for any artefact in this r
 | `deploy/docker/healthcheck.sh` | Tested with `sh`, not in an image | `sh deploy/docker/test_healthcheck.sh` starts a throwaway server on a free port and checks that the script probes the port of `KO_BIND` (a wildcard address through loopback, a specific address as it is, IPv6 when the machine has `::1`), ignores proxy variables, and fails for a server that answers 500, a port nobody listens on and a `KO_BIND` that is not `host:port`. Both Dockerfiles install it as `/usr/local/bin/ko-healthcheck`; **no image was built with it**. |
 | `deploy/compose.yaml` | Validated | `docker compose config` (no daemon needed). Renders with `deploy/.env.example`; refuses to render without the required variables. Not started. |
 | `deploy/dex/config.yaml` | Parsed; hash checked | YAML parse. The bcrypt hash of the test user verifies against `password`. Sign-in was run against a real Dex in a real browser by `scripts/real/oidc.sh` (spec 0079) with `deploy/dex/config.test.yaml`, server and Dex on one host. The compose arrangement itself (server in the Dex container's network) was not run. |
-| Helm chart | Linted, rendered and validated | Helm 3.17.3 `lint`, `template` with defaults and with all optional features enabled. kubeconform 0.6.7 in strict mode against Kubernetes 1.30.0 schemas: 7 resources valid in each render. Not installed in a cluster. |
+| Helm chart | Linted, rendered, validated; installed on kind by CI (2026-12-05) | Helm 3.17.3 `lint`, `template` with defaults and with all optional features enabled. kubeconform 0.6.7 in strict mode against Kubernetes 1.30.0 schemas: 7 resources valid in each render. Installed on a one-node kind cluster by CI (section 5); not on a managed cluster. |
 | `.dockerignore` | Written and reviewed | Not exercised by a build. |
 
 Spec 0048 added the variables of section 6 to the compose file and the chart. They were re-checked
 the same way: `docker compose config` renders with `deploy/.env.example`; `helm lint` passes, and
 `helm template` with every optional feature enabled and with the defaults gives 7 resources that
-kubeconform (strict, Kubernetes 1.30.0) accepts. Still nothing was started.
+kubeconform (strict, Kubernetes 1.30.0) accepts.
 
 The helm and kubeconform binaries were downloaded to scratch space (not installed system-wide) and
-checked against the checksums published with the releases. Nothing was installed in a cluster.
+checked against the checksums published with the releases.
 
 Before you rely on the images, run these on a machine with a Docker daemon:
 
@@ -204,9 +204,13 @@ release per region, with each tenant pinned to a region. That enforcement is not
 volume is kept across upgrades. Helm does not remove the PersistentVolumeClaim on uninstall, so
 delete it deliberately if you want the data gone.
 
-**Not verified.** The chart was linted and rendered, and the manifests validated against Kubernetes
-schemas. It was not installed in a cluster. The probes, the Ingress, the NetworkPolicy and the
-storage behaviour are untested in a real cluster.
+**Verified on one small cluster.** CI installs the chart on a kind cluster with the image it
+just built (`.github/workflows/images.yml`, spec 0081): defaults for pod security, NetworkPolicy,
+Ingress and PodDisruptionBudget, vault on. The pod becomes ready through its probes, answers
+`/healthz`, refuses a request without the token, accepts a write, and after the pod is deleted the
+new pod has that write on the same volume. **Not verified:** a real ingress controller and
+certificate, a cloud volume class, more than one node, an upgrade between chart versions, and
+Postgres or sign-in inside the cluster.
 
 ## 6. Environment variable reference
 
@@ -221,6 +225,8 @@ the value key in `values.yaml`.
 |---|---|---|---|---|---|
 | `KO_BIND` | both | `127.0.0.1:8080` | no | `server.bind` | Address to listen on. Containers set `0.0.0.0:8080`. |
 | `KO_DATA_DIR` | omnigraph only | none | **yes** | `server.dataDir` | Data directory. Graphs go in `$KO_DATA_DIR/graphs`, the tenant registry in `$KO_DATA_DIR/tenants.json`. The directory is created if missing. The image sets `/data`. |
+| `KO_GRAPH_ROOT` | omnigraph only | `$KO_DATA_DIR/graphs` | no | not set | Where tenant graphs live: a path, or `s3://bucket/prefix` (spec 0078; credentials and endpoint from the `AWS_*` variables). Any other scheme is a start-up error. Run against Garage only, see section 7. |
+| `KO_S3_ALLOW_UNCONDITIONAL_POINTER` | omnigraph only | unset | no | not set | `1` lets the erasure purge run on an S3 server that does not enforce conditional writes. Only with exactly one server process per bucket. |
 | `KO_DEV_TENANT` | both | `dev` | no | `server.devTenant` | Slug of the bootstrap tenant. |
 | `KO_DEV_TENANT_NAME` | both | the slug, capitalised | no | not set | Display name of the bootstrap tenant (`serve.rs`). |
 | `KO_DEV_ADMIN_EMAIL` | both | `admin@dev.example` | no | `server.devAdminEmail` | Email of the bootstrap admin. |
@@ -340,8 +346,15 @@ hidden behind a passing test.
   restart. Without a vault on the omnigraph server they cannot be stored.
 - **No cloud KMS.** `KO_MASTER_KEY` is a local key. Production needs a KMS implementation of the
   vault's key-wrapping trait.
-- **Object storage for graphs is not built or tested.** The omnigraph server uses local disk only.
-  S3, Azure and GCS were not exercised (ADR 0006, "Limits").
+- **Object storage for graphs has run on one S3 server, not on AWS S3 or R2.** Set
+  `KO_GRAPH_ROOT=s3://bucket/prefix` (spec 0078) with the usual `AWS_ENDPOINT_URL`, `AWS_REGION`,
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (and `AWS_ALLOW_HTTP=true` for a plain-http
+  endpoint); `KO_DATA_DIR` is still needed for the registry and files. `scripts/real/s3.sh` runs
+  the server on Garage v1.0.1 and passes: store, restart, erase, purge, and no erased text in any
+  object afterwards. **Garage does not enforce `If-None-Match`/`If-Match`.** The purge checks this
+  first and refuses to run on such a server (erased text then stays in old versions and the
+  erasure stays `pending`) unless `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1`, which is safe only with
+  one server process per bucket. Neither variable is in the chart yet. Azure and GCS are refused.
 - **One writer, one volume, one pod.** No horizontal scaling of writers; no failover. Losing the
   volume loses the data unless backups exist.
 - **No backups.** Nothing snapshots `/data` or Postgres. An operator must add volume snapshots or

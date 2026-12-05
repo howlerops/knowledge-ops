@@ -38,6 +38,12 @@ pub struct OmnigraphConfig {
     pub root: String,
     /// LRU cap on open graph handles (ADR 0003 condition 4).
     pub max_open_graphs: usize,
+    /// Allow a purge on an object store that does not enforce `If-None-Match` / `If-Match`
+    /// (Garage v1.0.1 does not: spec 0078). Off by default: the purge then refuses to run on
+    /// such a server, because the compare-and-swap of the `graph.current` pointer would not
+    /// protect against a second purger. With one server process per bucket, which is the
+    /// supported deployment, turning it on loses nothing in practice.
+    pub allow_unconditional_pointer: bool,
 }
 
 impl OmnigraphConfig {
@@ -46,6 +52,7 @@ impl OmnigraphConfig {
         Self {
             root: root.into(),
             max_open_graphs: 64,
+            allow_unconditional_pointer: false,
         }
     }
 }
@@ -65,6 +72,7 @@ struct State {
 pub struct OmnigraphStore {
     root: String,
     max_open: usize,
+    allow_unconditional_pointer: bool,
     state: tokio::sync::Mutex<State>,
     /// Test hook: make the next purge fail after this step, leaving the disk as a crash would.
     failpoint: std::sync::Mutex<Option<PurgeStep>>,
@@ -118,6 +126,7 @@ impl OmnigraphStore {
             object,
             root,
             max_open: config.max_open_graphs.max(1),
+            allow_unconditional_pointer: config.allow_unconditional_pointer,
             state: tokio::sync::Mutex::new(State::default()),
             failpoint: std::sync::Mutex::new(None),
         })
@@ -296,6 +305,9 @@ impl OmnigraphStore {
     ) -> Result<Swapped, (StoreError, bool)> {
         let pre = |e: StoreError| (e, false);
         let tenant_dir = self.tenant_dir(tenant);
+        if !self.allow_unconditional_pointer {
+            tenant_dir.require_conditional_writes().await.map_err(pre)?;
+        }
         let seen = tenant_dir.pointer().await.map_err(pre)?;
         let old_name = seen.name.clone();
         let new_name = purge::next_name(&old_name);

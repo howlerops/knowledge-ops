@@ -53,11 +53,23 @@ shape of the real one (`evals/results/superseded/README.md`).
   (`.github/workflows/images.yml`), started read-only as the non-root user and seen
   healthy; the persistent one also after a restart on its volume. Neither CI-built image
   has been through the evals (that needs the `KO_EVAL_API_KEY` secret and a manual run),
-  and nothing in `deploy/` has been applied to a cluster. `dockerd`
+  and the chart is installed on a kind cluster in the same CI job (spec 0081): default pod
+  security, NetworkPolicy, Ingress object and PodDisruptionBudget, vault on; the pod answers,
+  refuses a request without the token, and a deleted pod comes back with a write made before.
+  That is one node on a CI runner: no ingress controller or certificate, no cloud volume
+  class, no upgrade between versions, no Postgres or sign-in inside the cluster. `dockerd`
   starts in the build container with `--iptables=false --bridge=none --storage-driver=vfs`;
   builds need `--network host` and base images that trust the build proxy.
-- **OIDC sign-in and SCIM against a real identity provider.** Tested against an in-process
-  provider only.
+- **OIDC sign-in against other providers, and SCIM against any.** Sign-in now passes against
+  a real Dex (local password connector) through the built UI in Chromium
+  (`scripts/real/oidc.sh`, spec 0079): sign in, authenticated call, reload, sign out, wrong
+  password, refused email domain. Plain http on localhost only. Not run: https issuers,
+  key rotation, a first sign-in that creates a person, Keycloak, Okta, Entra, Google. SCIM
+  has only met the in-process provider.
+- **Tenant models through a proxy, in part.** `scripts/real/egress.sh` (spec 0080) passes
+  through the build machine's real forward proxy: proxy mode end to end, direct mode
+  skipping the proxy, `NO_PROXY` hosts dialled directly. Not run: a proxy whose log can be
+  read (to see the `CONNECT` line) and a proxy that refuses private destinations.
 - **Slack surface against Slack.** Signature checks, events and file handling are tested
   with recorded shapes. One bot token serves all tenants.
 - **Speech providers through the voice endpoint.** Voice is file upload only (the UI
@@ -66,8 +78,15 @@ shape of the real one (`evals/results/superseded/README.md`).
 - **Connectors against live services** (Slack, Notion, Google Drive, Jira, Linear, GitHub):
   in-process mocks only.
 - **PDF extraction on real-world files**; images and scanned PDFs give no text (no OCR).
-- **The agent-host runner on a real host**, and **`ko-server-omnigraph` on object storage**
-  (S3, R2): local disk only.
+- **The agent-host runner on a real host.**
+- **`ko-server-omnigraph` on AWS S3 or Cloudflare R2.** It now runs on a bucket
+  (`KO_GRAPH_ROOT=s3://bucket/prefix`, spec 0078) and `scripts/real/s3.sh` passes against a
+  real S3 server, Garage v1.0.1: store, restart, erase, purge, and a byte scan of every
+  object in the bucket that finds none of the erased text. Garage does not enforce
+  `If-None-Match` or `If-Match`, so the purge's pointer swap is unprotected there: the
+  purge refuses to run on such a server unless `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1` (one
+  server process per bucket). The swap under contention has therefore still only run on the
+  engine's simulated bucket. AWS S3 and R2 themselves were not used (no account).
 
 ## Known gaps (none are hidden behind passing tests)
 
@@ -90,8 +109,8 @@ shape of the real one (`evals/results/superseded/README.md`).
   from stored history by a job after the erasure (in-memory store: spec 0066; Omnigraph on
   local disk: spec 0067, by rebuilding the tenant's graph, so a purge costs a full rewrite
   and a second copy on disk for a moment; Omnigraph on object storage: spec 0074, the same rebuild under a new prefix with a
-  conditional pointer write, tested on the engine's in-memory bucket and never on real S3
-  or R2). Since spec 0068 every
+  conditional pointer write, tested on the engine's in-memory bucket and, since spec 0078,
+  on a real S3 server (Garage) that does not enforce the condition; never on AWS S3 or R2). Since spec 0068 every
   erase path is purged (source, person, file, and an item deleted at a connector's source,
   which is now a real erasure; since specs 0069 and 0072 erasing a person also blanks their own chat
   turns, memories, Slack turns, capture proposals, feedback, skill runs, typed resolution

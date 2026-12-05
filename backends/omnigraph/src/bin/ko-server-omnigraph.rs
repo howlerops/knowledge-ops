@@ -11,6 +11,9 @@
 //! - `KO_GRAPH_ROOT` (optional) where tenant graphs live: a directory, or `s3://bucket/prefix`
 //!   (endpoint, region and credentials from the engine's `AWS_*` variables). Default
 //!   `<KO_DATA_DIR>/graphs`. Any other scheme is a start-up error.
+//! - `KO_S3_ALLOW_UNCONDITIONAL_POINTER` (`1`) let purges run on an object store that ignores
+//!   `If-None-Match`/`If-Match` (Garage v1.0.1). Without it such a purge is refused. Only with
+//!   one server process per bucket.
 //! - `KO_BIND` (default `127.0.0.1:8080`)
 //! - `KO_DEV_TENANT` slug (default `dev`), `KO_DEV_TENANT_NAME`, `KO_DEV_ADMIN_EMAIL`
 //!   (default `admin@dev.example`)
@@ -71,7 +74,12 @@ async fn run() -> Result<(), String> {
         .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
     let graphs =
         graph_root(&data_dir, var("KO_GRAPH_ROOT").as_deref()).map_err(|e| e.to_string())?;
-    let store = OmnigraphStore::open(OmnigraphConfig::new(graphs.clone()))
+    let mut config = OmnigraphConfig::new(graphs.clone());
+    config.allow_unconditional_pointer = matches!(
+        var("KO_S3_ALLOW_UNCONDITIONAL_POINTER").as_deref(),
+        Some("1" | "true")
+    );
+    let store = OmnigraphStore::open(config)
         .await
         .map_err(|e| format!("cannot open the graph store: {e}"))?;
     let registry = FileRegistry::open(data_dir.join("tenants.json"))
