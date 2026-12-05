@@ -1,0 +1,6 @@
+id = "0095"
+commit = "2cb8c86"
+landed_at = "2026-12-05T19:56:56Z"
+agent = "worker95"
+tests_passed = 0
+notes = "Measurement only. 0 chat saves lost at 1-256 writers; memory linear ~1 MB/record, guard at ~7,800 records; 10k and 100k not reached; interview loss and upload 500 found"
