@@ -106,7 +106,7 @@ vault:
 # ---------------------------------------------------------------- control plane
 postgres:
   # When true, KO_DATABASE_URL is read from the Secret: the tenant registry, meter, sessions and
-  # job queue move to Postgres. Untested against a real database in this release.
+  # job queue move to Postgres. Tested against a real Postgres 16 (docs/DEPLOY.md section 6).
   enabled: false
   urlKey: KO_DATABASE_URL       # key in secrets.name holding the connection URL
 

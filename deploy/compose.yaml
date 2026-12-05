@@ -127,8 +127,8 @@ services:
       - no-new-privileges:true
 
   # Postgres for the control plane (tenants, sessions, job queue, meter). Start it with
-  # `--profile postgres` and point KO_DATABASE_URL at it (see above). Not tested against a real
-  # database in this release.
+  # `--profile postgres` and point KO_DATABASE_URL at it (see above). The server's Postgres code is
+  # tested against a real Postgres 16; this compose service itself was not started.
   postgres:
     profiles: ["postgres"]
     image: postgres:16

@@ -28,7 +28,7 @@ was started and answered `/healthz`. The table says which happened for each arte
 | `deploy/docker/entrypoint.sh` | Syntax checked | `sh -n`. |
 | `deploy/docker/healthcheck.sh` | Tested with `sh`, not in an image | `sh deploy/docker/test_healthcheck.sh` starts a throwaway server on a free port and checks that the script probes the port of `KO_BIND` (a wildcard address through loopback, a specific address as it is, IPv6 when the machine has `::1`), ignores proxy variables, and fails for a server that answers 500, a port nobody listens on and a `KO_BIND` that is not `host:port`. Both Dockerfiles install it as `/usr/local/bin/ko-healthcheck`; **no image was built with it**. |
 | `deploy/compose.yaml` | Validated | `docker compose config` (no daemon needed). Renders with `deploy/.env.example`; refuses to render without the required variables. Not started. |
-| `deploy/dex/config.yaml` | Parsed; hash checked | YAML parse. The bcrypt hash of the test user verifies against `password`. Sign-in was run against a real Dex in a real browser by `scripts/real/oidc.sh` (spec 0079) with `deploy/dex/config.test.yaml`, server and Dex on one host. The compose arrangement itself (server in the Dex container's network) was not run. |
+| `deploy/dex/config.yaml` | Parsed; hash checked | YAML parse. The bcrypt hash of the test user verifies against `password`. Sign-in was run against a real Dex in a real browser by `scripts/real/oidc.sh` (specs 0079 and 0083), server and Dex on one host, Dex on https with a private CA (`deploy/dex/config.test-tls.yaml`): sign in and out, a first sign-in that creates a member, deactivation, a rotated signing key, and a session across a server restart with and without Postgres. The compose arrangement itself (server in the Dex container's network) was not run. |
 | Helm chart | Linted, rendered, validated; installed on kind by CI (2026-12-05) | Helm 3.17.3 `lint`, `template` with defaults and with all optional features enabled. kubeconform 0.6.7 in strict mode against Kubernetes 1.30.0 schemas: 7 resources valid in each render. Installed on a one-node kind cluster by CI (section 5); not on a managed cluster. |
 | `.dockerignore` | Written and reviewed | Not exercised by a build. |
 
@@ -257,10 +257,10 @@ and the server says nothing is configured (HTTP 501) rather than guessing.
 
 | Variable | Default | Helm key | Meaning |
 |---|---|---|---|
-| `KO_DATABASE_URL` | unset | `postgres.enabled`, Secret key `postgres.urlKey` | Postgres connection URL. Moves the tenant registry, the usage meter, cookie sessions and the job queue into Postgres; migrations run at start. Unset: the backend's own registry (`tenants.json` on the omnigraph server, memory on `ko-server`), an in-memory meter and queue, memory sessions. A Secret value. **Not tested against a real database in this release** (needs `KO_TEST_DATABASE_URL`, which was not available); the queue adapter is tested against a fake. |
+| `KO_DATABASE_URL` | unset | `postgres.enabled`, Secret key `postgres.urlKey` | Postgres connection URL. Moves the tenant registry, the usage meter, cookie sessions and the job queue into Postgres; migrations run at start. Unset: the backend's own registry (`tenants.json` on the omnigraph server, memory on `ko-server`), an in-memory meter and queue, memory sessions. A Secret value. Tested against a real Postgres 16: the suite run with `KO_TEST_DATABASE_URL` (204 tests), two server processes sharing one database (spec 0070), a session across a restart (spec 0083), and inside a kind cluster in CI (spec 0084, once that job is green). |
 | `KO_VAULT_DIR` | unset | `vault.dir` | Directory for sealed blobs and secrets. Must be given together with `KO_MASTER_KEY`. Put it on a persistent volume (the chart's default is `/data/vault`). |
 | `KO_MASTER_KEY` | unset | `vault.enabled`, Secret key `vault.masterKeyKey` | Base64 of 32 random bytes (`openssl rand -base64 32`), the local key that wraps every per-source key and secret. A Secret value. Losing it makes stored secrets and sealed sources unreadable. A cloud KMS replaces it in production; that is not built. |
-| `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET` | unset | `oidc.*`, Secret key `oidc.clientSecretKey` | OpenID Connect sign-in. All three, plus `KO_PUBLIC_URL`, turn it on. The client secret is a Secret value. |
+| `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET` | unset | `oidc.*`, Secret key `oidc.clientSecretKey` | OpenID Connect sign-in. All three, plus `KO_PUBLIC_URL`, turn it on. The client secret is a Secret value. An issuer whose certificate comes from a private CA is trusted by setting `SSL_CERT_FILE` to that CA's PEM file for the server (run that way against Dex); plain http is accepted only for a loopback issuer. After the provider rotates its signing key the server fetches the new one on demand, at most once every 30 seconds: a sign-in inside that window is refused with a readable message and works on retry. |
 | `KO_OIDC_NAME` | `Sign in` | `oidc.name` | Label of the sign-in button. |
 | `KO_OIDC_ALLOWED_DOMAINS` | unset | `oidc.allowedDomains` | Comma-separated email domains allowed to sign in. |
 | `KO_PUBLIC_URL` | unset | `oidc.publicUrl` | The site's public URL, for the redirect URI `/auth/callback` and the same-origin check. Must match `ingress.host`. |
@@ -359,10 +359,10 @@ hidden behind a passing test.
   volume loses the data unless backups exist.
 - **No backups.** Nothing snapshots `/data` or Postgres. An operator must add volume snapshots or
   file copies, with a restore test.
-- **The Postgres control plane is untested here.** With `KO_DATABASE_URL` the registry, meter,
-  sessions and the job queue use Postgres. That code compiles and its logic is tested against
-  fakes, but it was never run against a real database (`KO_TEST_DATABASE_URL` was not available).
-  Without `KO_DATABASE_URL` the queue and meter are in memory and queued work is lost on restart.
+- **The Postgres control plane has run on one small database only.** Its tests pass against a
+  real Postgres 16 (see `KO_DATABASE_URL` in section 6). Not covered: a managed Postgres,
+  failover, connection limits under load, and backups. Without `KO_DATABASE_URL` the queue and
+  meter are in memory and queued work is lost on restart.
 - **Erasure removes derived text from stored history only after the purge, and not from backups.**
   Erasing makes text unreadable at once; the purge (section 6, "Erasure") rewrites old stored
   versions within `KO_ERASURE_PURGE_DAYS`, on a store that supports it. Backups must expire within

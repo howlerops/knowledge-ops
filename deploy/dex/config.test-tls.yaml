@@ -1,0 +1,49 @@
+# Dex for the https sign-in test (scripts/real/oidc.sh, spec 0083). TEST ONLY.
+#
+# A template: the script replaces @ISSUER_HOST@ (a name that resolves to this machine's
+# loopback, normally the host name, else localhost) and mounts the throwaway certificate it
+# generated at /certs. Like config.test.yaml, but:
+#  - the issuer is https://@ISSUER_HOST@:39100/dex, served with TLS from a private CA;
+#  - two more users in example.com: one who has never signed in (a first sign-in creates a
+#    person) and one for a workspace that is managed by SCIM.
+# Every password is "password". Never reachable from outside the machine; never reuse.
+
+issuer: https://@ISSUER_HOST@:39100/dex
+
+storage:
+  type: memory
+
+web:
+  https: 127.0.0.1:39100
+  tlsCert: /certs/dex.pem
+  tlsKey: /certs/dex.key
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  - id: knowledge-ops
+    name: Knowledge Ops (real sign-in test)
+    secret: local-only-client-secret
+    redirectURIs:
+      - http://localhost:39101/auth/callback
+
+enablePasswordDB: true
+
+staticPasswords:
+  - email: test@example.com
+    hash: "$2b$10$D0tH8MV6jUnoDQ6AvEWip.vZKKMLA1GMhXQmbtzsXcVDyf0rG7xQC"
+    username: test
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
+  - email: outsider@other.example
+    hash: "$2b$10$D0tH8MV6jUnoDQ6AvEWip.vZKKMLA1GMhXQmbtzsXcVDyf0rG7xQC"
+    username: outsider
+    userID: "5d0f4b0e-7c52-4a0b-9d0e-39100000a079"
+  - email: newcomer@example.com
+    hash: "$2b$10$D0tH8MV6jUnoDQ6AvEWip.vZKKMLA1GMhXQmbtzsXcVDyf0rG7xQC"
+    username: "Nina Newcomer"
+    userID: "7c1a0c3e-5b1d-4f0e-8a77-39100000a083"
+  - email: ghost@example.com
+    hash: "$2b$10$D0tH8MV6jUnoDQ6AvEWip.vZKKMLA1GMhXQmbtzsXcVDyf0rG7xQC"
+    username: ghost
+    userID: "2f6b9d44-0c3a-4e8a-b1f1-39100000b083"

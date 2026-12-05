@@ -63,9 +63,11 @@ shape of the real one (`evals/results/superseded/README.md`).
 - **OIDC sign-in against other providers, and SCIM against any.** Sign-in now passes against
   a real Dex (local password connector) through the built UI in Chromium
   (`scripts/real/oidc.sh`, spec 0079): sign in, authenticated call, reload, sign out, wrong
-  password, refused email domain. Plain http on localhost only. Not run: https issuers,
-  key rotation, a first sign-in that creates a person, Keycloak, Okta, Entra, Google. SCIM
-  has only met the in-process provider.
+  password, refused email domain; and since spec 0083 over https with a private CA
+  (`SSL_CERT_FILE`), a first sign-in that creates a member, deactivation through SCIM
+  refusing the next sign-in, a rotated signing key, and a session across a server restart
+  with and without Postgres. Not run: Keycloak, Okta, Entra, Google; a real SCIM client
+  (the script calls the SCIM routes itself); the server itself behind TLS.
 - **Tenant models through a proxy, in part.** `scripts/real/egress.sh` (spec 0080) passes
   through the build machine's real forward proxy: proxy mode end to end, direct mode
   skipping the proxy, `NO_PROXY` hosts dialled directly. Not run: a proxy whose log can be
