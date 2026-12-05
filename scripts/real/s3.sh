@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Spec 0078: ko-server-omnigraph on a real S3 API (Garage in Docker).
+#
+# Starts Garage, makes a bucket and key, runs the server with KO_GRAPH_ROOT=s3://..., then
+# through HTTP: stores a file (its name and text carry a marker), reads it back, restarts the
+# server and reads it again, erases the file, and finally lists every object in the bucket and
+# searches their bytes for the marker. Exits non-zero on any failure.
+#
+# Needs: docker (images dxflrs/garage:v1.0.1), curl, jq, python3, openssl, and a built
+# backends/omnigraph/target/debug/ko-server-omnigraph (cargo build --bin ko-server-omnigraph).
+# Ports 39001..39010 and containers named w78-* are used; override with S3_BASE_PORT / W78_*.
+# The model is only used by the file's text extraction and one question (Z.ai through the
+# machine's proxy); set KO_SKIP_MODEL=1 to skip the question.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SERVER_BIN="${SERVER_BIN:-$ROOT/backends/omnigraph/target/debug/ko-server-omnigraph}"
+SCAN="$ROOT/scripts/real/s3_scan.py"
+IMAGE="${GARAGE_IMAGE:-dxflrs/garage:v1.0.1}"
+CONTAINER="w78-garage"
+BASE="${S3_BASE_PORT:-39000}"
+S3_PORT=$((BASE + 1)); RPC_PORT=$((BASE + 2)); ADMIN_PORT=$((BASE + 3)); SERVER_PORT=$((BASE + 10))
+WORK="${W78_WORK:-$(mktemp -d /tmp/w78-s3.XXXXXX)}"
+BUCKET="ko-graphs"
+PREFIX="graphs"
+REGION="garage"
+TOKEN="dev-$(openssl rand -hex 12)"
+MARKER="ZQX-S3-$(openssl rand -hex 6)"
+BODY_MARKER="BODYTEXT-$(openssl rand -hex 6)"
+SERVER_PID=""
+FAILED=0
+
+say()  { printf '\n== %s\n' "$*"; }
+note() { printf '   %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; FAILED=1; cleanup; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1" >&2; exit 2; }; }
+
+cleanup() {
+  if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null
+  fi
+  SERVER_PID=""
+  docker rm -f "$CONTAINER" >/dev/null 2>&1
+  if [ -z "${KEEP_WORK:-}" ]; then rm -rf "$WORK"; fi
+}
+trap 'cleanup' EXIT
+
+for t in docker curl jq python3 openssl; do need "$t"; done
+[ -x "$SERVER_BIN" ] || { echo "build first: (cd backends/omnigraph && cargo build --bin ko-server-omnigraph)" >&2; exit 2; }
+mkdir -p "$WORK/meta" "$WORK/data" "$WORK/server" "$WORK/vault"
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}" no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
+
+# ---- Garage ---------------------------------------------------------------------------------
+say "Garage ($IMAGE) on 127.0.0.1:$S3_PORT"
+docker rm -f "$CONTAINER" >/dev/null 2>&1
+cat > "$WORK/garage.toml" <<TOML
+metadata_dir = "/meta"
+data_dir = "/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "127.0.0.1:$RPC_PORT"
+rpc_public_addr = "127.0.0.1:$RPC_PORT"
+rpc_secret = "$(openssl rand -hex 32)"
+
+[s3_api]
+s3_region = "$REGION"
+api_bind_addr = "127.0.0.1:$S3_PORT"
+
+[admin]
+api_bind_addr = "127.0.0.1:$ADMIN_PORT"
+admin_token = "$(openssl rand -hex 16)"
+TOML
+docker run -d --name "$CONTAINER" --network host \
+  -v "$WORK/garage.toml:/etc/garage.toml:ro" -v "$WORK/meta:/meta" -v "$WORK/data:/data" \
+  "$IMAGE" /garage -c /etc/garage.toml server >/dev/null || fail "cannot start Garage"
+g() { docker exec "$CONTAINER" /garage -c /etc/garage.toml "$@"; }
+for _ in $(seq 1 60); do g status >/dev/null 2>&1 && break; sleep 1; done
+g status >/dev/null 2>&1 || { docker logs "$CONTAINER" 2>&1 | tail -20; fail "Garage did not come up"; }
+NODE="$(g node id 2>/dev/null | head -1 | cut -d@ -f1)"
+[ -n "$NODE" ] || fail "no node id"
+g layout assign -z dc1 -c 1G "$NODE" >/dev/null || fail "layout assign"
+g layout apply --version 1 >/dev/null || fail "layout apply"
+KEYOUT="$(g key create ko-key)" || fail "key create"
+AK="$(printf '%s\n' "$KEYOUT" | awk '/Key ID/ {print $3}')"
+SK="$(printf '%s\n' "$KEYOUT" | awk '/Secret key/ {print $3}')"
+[ -n "$AK" ] && [ -n "$SK" ] || fail "cannot read the new key"
+g bucket create "$BUCKET" >/dev/null || fail "bucket create"
+g bucket allow --read --write --owner "$BUCKET" --key ko-key >/dev/null || fail "bucket allow"
+note "bucket $BUCKET, key $AK (Garage's own key, local only), region $REGION"
+note "$(docker run --rm --entrypoint /garage "$IMAGE" --version 2>/dev/null | head -1)"
+
+export S3_ENDPOINT="http://127.0.0.1:$S3_PORT" S3_REGION="$REGION" S3_BUCKET="$BUCKET" \
+       S3_ACCESS_KEY="$AK" S3_SECRET_KEY="$SK"
+
+# ---- the server -----------------------------------------------------------------------------
+[ -f "$WORK/master.key" ] || openssl rand -base64 32 > "$WORK/master.key"
+start_server() {
+  env \
+    AWS_ENDPOINT_URL="$S3_ENDPOINT" AWS_REGION="$REGION" AWS_ACCESS_KEY_ID="$AK" \
+    AWS_SECRET_ACCESS_KEY="$SK" AWS_ALLOW_HTTP=true \
+    KO_DATA_DIR="$WORK/server" KO_GRAPH_ROOT="s3://$BUCKET/$PREFIX" \
+    KO_BIND="127.0.0.1:$SERVER_PORT" KO_DEV_TOKEN="$TOKEN" KO_DEV_TENANT=s3 \
+    KO_DEV_ADMIN_EMAIL=admin@s3.example KO_VAULT_DIR="$WORK/vault" KO_MASTER_KEY="$(cat "$WORK/master.key")" \
+    KO_PROVIDER=openai KO_OPENAI_BASE_URL=https://api.z.ai/api/coding/paas/v4 \
+    KO_MODEL=glm-5.4 KO_MODEL_THINKING=off OPENAI_API_KEY=placeholder \
+    RUST_LOG=info \
+    "$SERVER_BIN" >> "$WORK/server.log" 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 1 120); do
+    kill -0 "$SERVER_PID" 2>/dev/null || { tail -20 "$WORK/server.log"; fail "the server exited"; }
+    curl -s -o /dev/null -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$SERVER_PORT/v1/files" && return 0
+    sleep 1
+  done
+  tail -20 "$WORK/server.log"; fail "the server did not answer"
+}
+stop_server() {
+  kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
+}
+api() { # method path [curl args...]
+  local m="$1" p="$2"; shift 2
+  curl -sS --max-time 300 -X "$m" -H "Authorization: Bearer $TOKEN" "$@" "http://127.0.0.1:$SERVER_PORT$p"
+}
+
+say "start ko-server-omnigraph with KO_GRAPH_ROOT=s3://$BUCKET/$PREFIX"
+start_server
+note "up (pid $SERVER_PID)"
+
+# ---- store ----------------------------------------------------------------------------------
+say "store a file whose name and text carry $MARKER"
+printf 'Payment terms for %s are net 45 days. %s is in the body.\n' "$MARKER" "$BODY_MARKER" > "$WORK/note.txt"
+UP="$(api POST /v1/files -F placement=company -F "file=@$WORK/note.txt;filename=$MARKER-terms.txt;type=text/plain")"
+FILE_ID="$(printf '%s' "$UP" | jq -r '.id // empty')"
+[ -n "$FILE_ID" ] || { echo "$UP"; fail "upload failed"; }
+note "uploaded file $FILE_ID: $(printf '%s' "$UP" | jq -c '{name,status:(.status // .state // null)}')"
+for _ in $(seq 1 60); do
+  TXT="$(api GET "/v1/files/$FILE_ID/text")"
+  printf '%s' "$TXT" | grep -q "$MARKER" && break
+  sleep 1
+done
+printf '%s' "$TXT" | grep -q "$MARKER" || { echo "$TXT" | head -c 400; fail "file text not readable before restart"; }
+note "file text read back through the API"
+
+say "objects in the bucket now, and a search for the marker (it must be found, or the later search proves nothing)"
+python3 -I "$SCAN" list --prefix "$PREFIX/" | head -15
+python3 -I "$SCAN" scan --prefix "$PREFIX/" --expect-present "$MARKER" || fail "marker not found in the bucket after the write: the scan cannot prove anything"
+
+if [ -z "${KO_SKIP_MODEL:-}" ]; then
+  say "ask once (model call through Z.ai)"
+  ASK="$(api POST /v1/ask -H 'Content-Type: application/json' -d '{"question":"What are the payment terms?"}' | head -c 1500)"
+  note "answer stream: $(printf '%s' "$ASK" | tr '\n' ' ' | head -c 400)"
+fi
+
+# ---- restart --------------------------------------------------------------------------------
+say "stop the server, start it again on the same bucket"
+stop_server
+start_server
+note "up again (pid $SERVER_PID)"
+TXT="$(api GET "/v1/files/$FILE_ID/text")"
+printf '%s' "$TXT" | grep -q "$MARKER" || { echo "$TXT" | head -c 400; fail "file text lost after restart"; }
+LIST="$(api GET "/v1/files?q=$MARKER")"
+[ "$(printf '%s' "$LIST" | jq '[.items[]?] | length')" -ge 1 ] || { echo "$LIST" | head -c 400; fail "file list lost after restart"; }
+note "after the restart the file and its text are read from the bucket"
+SEARCH="$(api GET "/v1/search?q=$MARKER&limit=5")"
+note "search for the marker: $(printf '%s' "$SEARCH" | jq -c '[.results // .hits // .nodes // [] | length]' 2>/dev/null)"
+
+# ---- erase and purge ------------------------------------------------------------------------
+say "erase the file (the server runs the purge queue inline)"
+ER="$(api DELETE "/v1/files/$FILE_ID")"
+note "erase response: $(printf '%s' "$ER" | jq -c '{erased,purge}' 2>/dev/null || printf '%s' "$ER" | head -c 300)"
+[ "$(printf '%s' "$ER" | jq -r '.erased')" = "true" ] || fail "erase refused"
+[ "$(printf '%s' "$ER" | jq -r '.purge.state')" = "done" ] || fail "purge is not done: $(printf '%s' "$ER" | jq -c '.purge')"
+LST="$(api GET /v1/admin/erasures)"
+note "erasures: $(printf '%s' "$LST" | jq -c '[.erasures[] | {kind, state: .purge.state}]')"
+
+say "objects in the bucket after the purge, searched for the erased text"
+python3 -I "$SCAN" list --prefix "$PREFIX/" | head -30
+python3 -I "$SCAN" scan --prefix "$PREFIX/" --expect-absent "$MARKER" "net 45" "$BODY_MARKER" || fail "erased text is still in the bucket"
+python3 -I "$SCAN" scan --prefix "" --expect-absent "$MARKER" || fail "erased text is somewhere in the bucket"
+
+say "a restart after the purge still reads the graph"
+stop_server
+start_server
+api GET /v1/admin/erasures | jq -e '.erasures | length >= 1' >/dev/null || fail "erasure list lost after the purge and restart"
+note "ok"
+
+say "RESULT: every step passed"

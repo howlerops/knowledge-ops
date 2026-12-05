@@ -8,8 +8,10 @@
 mod commit_id;
 mod graph;
 mod purge;
+mod root;
 
 pub use purge::PurgeStep;
+pub use root::{GraphRootError, graph_root};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;

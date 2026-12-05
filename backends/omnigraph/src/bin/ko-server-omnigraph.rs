@@ -8,6 +8,9 @@
 //! never logged.
 //!
 //! - `KO_DATA_DIR` data directory (required)
+//! - `KO_GRAPH_ROOT` (optional) where tenant graphs live: a directory, or `s3://bucket/prefix`
+//!   (endpoint, region and credentials from the engine's `AWS_*` variables). Default
+//!   `<KO_DATA_DIR>/graphs`. Any other scheme is a start-up error.
 //! - `KO_BIND` (default `127.0.0.1:8080`)
 //! - `KO_DEV_TENANT` slug (default `dev`), `KO_DEV_TENANT_NAME`, `KO_DEV_ADMIN_EMAIL`
 //!   (default `admin@dev.example`)
@@ -35,7 +38,7 @@ use ko_api::{
     reindex_all, serve_with, ui_dir_from_env,
 };
 use ko_control::FileRegistry;
-use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore};
+use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore, graph_root};
 
 fn var(name: &str) -> Option<String> {
     env_lookup(name)
@@ -66,12 +69,8 @@ async fn run() -> Result<(), String> {
     tokio::fs::create_dir_all(&data_dir)
         .await
         .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
-    let graphs = data_dir.join("graphs");
-    let graphs = graphs
-        .to_str()
-        .ok_or("KO_DATA_DIR is not valid UTF-8")?
-        .to_owned();
-    let store = OmnigraphStore::open(OmnigraphConfig::new(graphs))
+    let graphs = graph_root(&data_dir, var("KO_GRAPH_ROOT").as_deref()).map_err(|e| e.to_string())?;
+    let store = OmnigraphStore::open(OmnigraphConfig::new(graphs.clone()))
         .await
         .map_err(|e| format!("cannot open the graph store: {e}"))?;
     let registry = FileRegistry::open(data_dir.join("tenants.json"))
@@ -109,7 +108,7 @@ async fn run() -> Result<(), String> {
     .await
     .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
 
-    tracing::info!(tenant = %slug, %provider, %model, data_dir = %data_dir.display(), "ko-server-omnigraph starting");
+    tracing::info!(tenant = %slug, %provider, %model, data_dir = %data_dir.display(), graph_root = %graphs, "ko-server-omnigraph starting");
     // Dev tokens only when KO_DEV_TOKEN is set; sign-in and SCIM are always available.
     let bearer: Option<Arc<dyn ko_api::Authenticator>> =
         dev_token.is_some().then(|| Arc::new(tokens) as _);
