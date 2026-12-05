@@ -1,0 +1,6 @@
+id = "0093"
+commit = "73c5400c55f87fb8b5732ed606bd4c2ba685a9f31c2d36e86df1da97cec1b74e"
+landed_at = "2026-12-05T15:38:47Z"
+agent = "worker93"
+tests_passed = 264
+notes = "Per-tenant lane; head-moved retried in place (bound 100); 8 and 64 writers lose nothing. Follow-ups: no surface counts dead letters; settle can return before another drain's job for the tenant finishes; pipeline jobs can starve under sustained direct writes."
