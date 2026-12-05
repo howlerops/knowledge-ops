@@ -1,0 +1,85 @@
+name: s3
+
+# Runs the object-storage tests of the persistent backend against a real S3 server that
+# enforces conditional writes (MinIO, started on the runner). The backend build is large:
+# expect about half an hour.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - backends/omnigraph/**
+      - .github/workflows/s3.yml
+
+concurrency:
+  group: s3-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  real-s3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      # Not secrets: credentials of a MinIO that lives for this job only.
+      AWS_ACCESS_KEY_ID: ci-only-access
+      AWS_SECRET_ACCESS_KEY: ci-only-secret-key
+      AWS_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://127.0.0.1:9000
+      AWS_ALLOW_HTTP: "true"
+      KO_TEST_S3_URI: s3://ko-ci/graphs
+    steps:
+      # This repository uses SHA-256 object ids, which actions/checkout@v4 cannot fetch.
+      - name: Check out
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null
+          df -h /
+
+      - name: Start MinIO and create the bucket
+        run: |
+          set -eu
+          docker run -d --name minio --network host \
+            -e MINIO_ROOT_USER="$AWS_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$AWS_SECRET_ACCESS_KEY" \
+            minio/minio:latest server /data --address 127.0.0.1:9000
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 1
+          done
+          docker logs minio 2>&1 | head -5
+          aws --endpoint-url "$AWS_ENDPOINT_URL" s3 mb s3://ko-ci
+          # The server must refuse a conditional create over an existing key, or this job
+          # proves nothing about the pointer swap.
+          echo a > /tmp/a
+          aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-object --bucket ko-ci --key probe --body /tmp/a --if-none-match '*'
+          if aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-object --bucket ko-ci --key probe --body /tmp/a --if-none-match '*'; then
+            echo "::error::this MinIO accepted a conditional create over an existing key"; exit 1
+          fi
+
+      - name: Rust toolchain
+        run: |
+          rustup show
+          cargo --version
+
+      - name: Object-storage tests against MinIO
+        working-directory: backends/omnigraph
+        run: cargo test --locked --test real_s3 -- --nocapture --test-threads=1
+
+      - name: MinIO log
+        if: always()
+        run: docker logs minio 2>&1 | tail -40 || true

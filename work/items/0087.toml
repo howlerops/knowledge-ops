@@ -1,0 +1,9 @@
+id = "0087"
+title = "The purge on an S3 server that enforces conditional writes (MinIO in CI)"
+spec = "docs/specs/0087-purge-on-a-server-that-enforces-conditions.md"
+wave = "38"
+kind = "code"
+depends_on = ["0078", "0086"]
+owns = ["backends/omnigraph/tests/real_s3.rs", "backends/omnigraph/AGENTS.md", ".github/workflows/s3.yml"]
+crates = []
+harness = "claude-code-standard"
