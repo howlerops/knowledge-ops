@@ -112,8 +112,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0084 | The chart: bucket settings, an upgrade, and Postgres inside the cluster | 36 | tooling | claude-code-standard | landed | 8496812 |
 | 0085 | The blocked purge through the API, and checked before the job runs | 37 | code | claude-code-standard | landed | 4e68fde |
 | 0086 | What a read costs on object storage, and reducing it | 37 | code | claude-code-standard | landed | c4ce845 |
-| 0087 | The purge on an S3 server that enforces conditional writes (MinIO in CI) | 38 | code | claude-code-standard | ready |  |
-| 0088 | Two purgers must not collide, and a loser must not delete the winner | 39 | fix | claude-code-standard | blocked |  |
+| 0087 | The purge on an S3 server that enforces conditional writes (MinIO in CI) | 38 | code | claude-code-standard | landed | 34a170f |
+| 0088 | Two purgers must not collide, and a loser must not delete the winner | 39 | fix | claude-code-standard | landed | 37b74b0 |
 
 <!-- adlc:end -->
 
