@@ -2456,8 +2456,10 @@ test("ui_customise_edit_previews_before_saving_and_reverts_to_the_last_saved", a
   await button("New theme").click();
   await field(page, "Name").fill("Rose");
   await field(page, "Light accent").fill("#D6336C");
+  const reads = customLog("GET", "/v1/custom/effective").length;
   await button("Save").click();
   await until(() => puts().length === 1, "the first save");
+  await until(() => customLog("GET", "/v1/custom/effective").length > reads, "effective to be read again after the save");
   assert.ok(!puts()[0].ifMatch, "a create sent If-Match");
   assert.deepEqual(puts()[0].body, { kind: "theme", name: "Rose", scope: "personal", content: { light: { accent: "#D6336C" } } });
   await page.getByRole("group", { name: "My theme: Rose" }).waitFor({ state: "visible" });

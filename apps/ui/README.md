@@ -181,3 +181,38 @@ card with "Your session ended", and Sign out calls `POST /auth/logout`. A refuse
 `/?signin_error=<code>` and the card shows the words for the code (unknown codes are named, other text is
 never echoed); the address is cleaned afterwards. Mock: `mock.state.auth` (`oidc`, `devTokens`, `refuse`).
 Screenshots: `signin-oidc.png`, `signin-refused.png` (mock), `real-signin-refused.png` (real server).
+
+## Customise and the dev panel (spec 0101)
+
+Addresses: `/settings/customise` (everyone; account menu > Customise) and `/settings/models` (admins). Settings opens on
+models for admins as before.
+
+**Applying `GET /v1/custom/effective`** (`src/state/custom.ts`, read after sign-in and after every change; a failure keeps the
+last good values and Customise says why; a `skipped` item is listed with its path and reason and everything else applies).
+- Theme: colour tokens and the `theme` group (radii, fonts) go through `setTheme`, light and dark. nsh fixes scale
+  classes at build, so text and radius classes were converted to tokens (`text-(length:--fs-ui)`, `rounded-(--radius-card)`,
+  `h-(--control-h)`) that `setTheme` can change. A bad colour is dropped token by token.
+- Settings: `theme_mode` (`setColorScheme`), `density` and `text_size` and `ui_scale_percent` (size tokens), `sidebar_collapsed`,
+  `start_screen` (only when the app opens at `/`), `reduce_motion` (transitions, pulses and motion durations become empty or 0),
+  `send_on_enter`.
+- Keys: `src/state/commands.ts` is the registry of all 13 server ids (`nav.<screen>` x9, `thread.new`, `composer.focus`,
+  `sidebar.toggle`, `evidence.toggle`); each really acts. Chords bind through `keymap.bind` (`?` is `shift+/`); a plain chord
+  is off while typing, a modified one works in text fields; duplicates and unusable chords are reported in Customise.
+- Layout: the tree draws the shell (`LayoutShell` in `App.tsx`). Containers are groups, `main` is the open screen, a screen id
+  is that screen only when open, `thread` is the Ask conversation, `evidence` places the evidence panel. An open screen the
+  tree does not place is added after it, a top bar is added if neither sidebar nor top bar is placed, below 700 wide groups stack.
+
+**Customise screen** (`src/screens/Customise.tsx`, `src/state/customise.ts`): per kind, what is in effect with the source of each
+part; mine (forms for settings and keys, colour fields, a JSON editor for layout with the server's error at its path), live
+preview before saving (layout previews only on "Preview this layout", because the shell remounts), Revert to last saved,
+Save (`If-Match`), share with my teams, team items on/off, mandatory items locked, organisation items and the mandatory
+switch for tenant admins only.
+
+**Dev panel** (`src/screens/DevPanel.tsx`, `src/state/dev.ts`): only when `me.dev_access`. Files `{title, description, route}`
+and nothing else; nsh cannot capture a screenshot, so the panel says none is sent. Lists my requests with status and the pull
+request; "Try this build" / "Back to normal" call `POST`/`DELETE /v1/dev/canary` and reload; a banner shows the way back while `me.canary` is set.
+Coded against the text of spec 0100 (canary routes, `me.canary`, statuses `opened`, `check_failed`, `refused`); reconcile when it lands.
+
+Mock: `tests/mock-custom.mjs` ports the server's validators and implements `/v1/custom/*` and `/v1/dev/*` (token `dan-token` has
+dev access; knobs in `mock.state.dev` and `mock.state.custom`). Tests: `ui_custom_*`, `ui_customise_*`, `ui_dev_*`.
+Screenshots (2x): `customise-{light,dark,phone}.png`, `customise-theme-editor-*`, `customise-layout-editor-*`, `dev-panel-*`, `canary-banner.png`.
