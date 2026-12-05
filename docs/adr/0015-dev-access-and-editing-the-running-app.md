@@ -1,6 +1,6 @@
 # ADR 0015: Dev access and editing the running app
 
-- **Status:** proposed 2026-12-05 (the owner decides; open decisions are listed at the end)
+- **Status:** accepted 2026-12-05 by the owner, with the decisions recorded at the end (layer 2 changed from the proposal)
 - **Date:** 2026-12-05
 
 ## Context
@@ -89,11 +89,35 @@ Three layers, from least to most powerful. Each is useful without the next.
 - **Unsandboxed mods for everyone on the hosted app (Herdr's model as is).** Rejected: a
   shared mod would run with every viewer's access to their tenant's knowledge.
 
-## Open decisions (owner)
+## Decisions (owner, 2026-12-05)
 
-1. Who can hold dev access: only the operator's own staff (proposed), or also people in
-   customer tenants (then: what they can change, and for whom).
-2. Canary scope: a per-person switch on the production API (proposed for UI-only changes),
-   or always a separate preview deployment.
-3. Where the agent runs: the repository's CI (proposed), or a hosted agent service.
-4. Mods on the hosted web app: admin-published and dev-authored (proposed), or desktop only.
+1. **Dev access:** operator staff only, set by a platform operator.
+2. **Canary:** the person's own session on the live API for UI-only changes; a separate
+   preview deployment with test data for server changes.
+3. **Agent host:** the repository's CI.
+4. **Mods (changes layer 2 above):** any person can write mods, share them with their
+   team, and an organisation can set mandatory defaults. So a mod is not limited to
+   dev-access authors or to admin publication.
+
+### What decision 4 requires
+
+A shared mod runs in other people's sessions, and people in one tenant do not all see the
+same knowledge (personal memory, confidential claims, private threads). So:
+
+- **A mod never gets the session.** It runs isolated (a worker or sandboxed frame, per
+  spike 0096) and reaches the product only through a mod API that the app mediates.
+- **Declared capabilities.** A mod's manifest lists what it reads and does (for example
+  `search`, `read:files`, `ask`, `write:capture`, `network:<host>`); the API refuses the
+  rest. Network access to other hosts is off unless declared, and an organisation can
+  forbid it outright.
+- **Scopes:** personal (only me), team (shared by its author with a team they belong to;
+  each member sees what it asks for and who wrote it, and can turn it off), organisation
+  (set by a tenant admin; may be mandatory, then members cannot turn it off). Layouts,
+  themes and keys follow the same three scopes, as data.
+- **Every version is recorded:** author, content hash, capabilities, who shared it and to
+  whom, in the audit ledger; a shared mod is pinned to the version that was shared, and a
+  new version is shared again. An admin can disable any mod for the tenant.
+- **A broken mod keeps the last good version** and reports its error to its author, not
+  to everyone.
+- If spike 0096 finds that nsh cannot isolate a mod on some target, code mods are personal
+  only on that target until it can, and sharing there is limited to data (layouts, themes).
