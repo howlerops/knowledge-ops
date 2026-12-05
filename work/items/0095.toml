@@ -1,0 +1,9 @@
+id = "0095"
+title = "Large-tenant load rerun after 0093 and 0094"
+spec = "docs/specs/0095-large-tenant-load-rerun.md"
+wave = "43"
+kind = "spike"
+depends_on = ["0091", "0093", "0094"]
+owns = ["scripts/load/**", "docs/spikes/0095-large-tenant-load-rerun.md"]
+crates = []
+harness = "claude-code-standard"
