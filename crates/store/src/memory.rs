@@ -1,7 +1,7 @@
 //! Deterministic in-memory backend.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
 use ko_kernel::{
@@ -13,15 +13,23 @@ use crate::merge::{Merge, three_way};
 use crate::snapshot::{Snapshot, changes_from_diff};
 use crate::store::{SearchHit, Store};
 use crate::types::{
-    BranchInfo, Change, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution,
-    Purge, Purged, Ref, Replacement, StoreError,
+    BranchInfo, Change, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeOutcome,
+    MergeResolution, Purge, Purged, Ref, Replacement, StoreError,
 };
+
+mod state;
+use state::{State, tokens};
+
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod tests;
 
 struct CommitRec {
     commit: Commit,
     /// Longest path from the root; used to pick the nearest merge base.
     depth: usize,
-    snap: Arc<Snapshot>,
+    snap: Arc<State>,
 }
 
 #[derive(Default)]
@@ -101,7 +109,7 @@ impl Graph {
         }
     }
 
-    fn snap(&self, at: &Ref) -> Result<Arc<Snapshot>, StoreError> {
+    fn snap(&self, at: &Ref) -> Result<Arc<State>, StoreError> {
         let id = self.resolve(at)?;
         Ok(Arc::clone(&self.rec(&id)?.snap))
     }
@@ -145,55 +153,57 @@ impl Graph {
     /// Rewrites every stored version the purge names, in every commit that is not `before`
     /// or its descendant. Computes everything first and applies it at the end, so a failure
     /// leaves the graph as it was.
+    ///
+    /// Only the nodes the purge names are looked at, in each commit. A node that is the same
+    /// allocation in many commits is rewritten once and the rewrite is shared by them, and
+    /// the rewritten state re-indexes the node (the erased tokens leave the index with it).
+    /// The old allocations are dropped when the commits' states are replaced.
     fn purge(&mut self, purge: &Purge) -> Result<Purged, StoreError> {
         self.rec(&purge.before)?;
         let keep = self.descendants(&purge.before);
-        let mut rewritten: Vec<(CommitId, Snapshot)> = Vec::new();
+        let ids: BTreeSet<NodeId> = purge
+            .nodes
+            .keys()
+            .copied()
+            .chain(purge.versions.iter().map(|v| v.node))
+            .collect();
+        // Old allocation address -> its rewrite (None: unchanged). The old allocations are
+        // alive for the whole call, so an address names one node.
+        let mut rewrites: HashMap<usize, Option<Arc<Node>>> = HashMap::new();
+        let mut rewritten: Vec<(CommitId, State)> = Vec::new();
         let mut versions = 0usize;
         let mut redacted: BTreeSet<CommitId> = BTreeSet::new();
         for (id, rec) in &self.commits {
             if keep.contains(id) {
                 continue;
             }
-            let mut snap: Option<Snapshot> = None;
-            for node in rec.snap.nodes.values() {
-                let mut new = node.clone();
-                if let Some(replacement) = purge.nodes.get(&node.id) {
-                    match replacement {
-                        Replacement::Props(set) => {
-                            for (k, v) in set {
-                                if let Some(slot) = new.props.get_mut(k) {
-                                    *slot = v.clone();
-                                }
-                            }
-                        }
-                        Replacement::Remove => new.props.clear(),
-                    }
-                } else if let Some(v) = purge
-                    .versions
-                    .iter()
-                    .find(|v| v.node == node.id && v.old == node.props)
-                {
-                    new.props = v.new.clone();
-                }
-                if new == *node {
+            let mut state: Option<State> = None;
+            for node_id in &ids {
+                let Some(old) = rec.snap.node(*node_id) else {
                     continue;
-                }
-                if rec.commit.changed_nodes.binary_search(&node.id).is_ok() {
+                };
+                let Some(new) = rewrites
+                    .entry(Arc::as_ptr(old) as usize)
+                    .or_insert_with(|| redact(old, purge))
+                    .clone()
+                else {
+                    continue;
+                };
+                if rec.commit.changed_nodes.binary_search(node_id).is_ok() {
                     versions += 1;
                     redacted.insert(id.clone());
                 }
-                snap.get_or_insert_with(|| (*rec.snap).clone())
-                    .nodes
-                    .insert(node.id, new);
+                state
+                    .get_or_insert_with(|| (*rec.snap).clone())
+                    .put_node_arc(new);
             }
-            if let Some(snap) = snap {
-                rewritten.push((id.clone(), snap));
+            if let Some(state) = state {
+                rewritten.push((id.clone(), state));
             }
         }
-        for (id, snap) in rewritten {
+        for (id, state) in rewritten {
             if let Some(rec) = self.commits.get_mut(&id) {
-                rec.snap = Arc::new(snap);
+                rec.snap = Arc::new(state);
             }
         }
         self.redacted.extend(redacted.iter().cloned());
@@ -209,7 +219,7 @@ impl Graph {
         parents: Vec<CommitId>,
         meta: CommitMeta,
         changes: &[Change],
-        snap: Snapshot,
+        snap: State,
     ) -> Result<Commit, StoreError> {
         let id = commit_id(tenant, &parents, &meta, changes)?;
         let mut nodes = BTreeSet::new();
@@ -253,26 +263,85 @@ impl Graph {
     }
 }
 
-fn tokens(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+/// The node as a purge leaves it, or `None` if the purge changes nothing in it.
+fn redact(node: &Arc<Node>, purge: &Purge) -> Option<Arc<Node>> {
+    let mut new = (**node).clone();
+    if let Some(replacement) = purge.nodes.get(&node.id) {
+        match replacement {
+            Replacement::Props(set) => {
+                for (k, v) in set {
+                    if let Some(slot) = new.props.get_mut(k) {
+                        *slot = v.clone();
+                    }
+                }
+            }
+            Replacement::Remove => new.props.clear(),
+        }
+    } else if let Some(v) = purge
+        .versions
+        .iter()
+        .find(|v| v.node == node.id && v.old == node.props)
+    {
+        new.props = v.new.clone();
+    }
+    (new != **node).then(|| Arc::new(new))
 }
 
-fn collect_strings(v: &serde_json::Value, out: &mut BTreeSet<String>) {
-    match v {
-        serde_json::Value::String(s) => out.extend(tokens(s)),
-        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
-        serde_json::Value::Object(m) => m.values().for_each(|x| collect_strings(x, out)),
-        _ => {}
+fn apply_changes(state: &mut State, changes: &[Change]) {
+    for c in changes {
+        match c {
+            Change::PutNode(n) => state.put_node(n.clone()),
+            Change::DeleteNode(id) => state.remove_node(*id),
+            Change::PutEdge(e) => state.put_edge(e.clone()),
+            Change::DeleteEdge(id) => state.remove_edge(*id),
+        }
+    }
+}
+
+/// Every edge must have both endpoints. `state` is the result of applying `changes` to a
+/// state that already held that invariant, so only edges the changes wrote and edges at a
+/// node they deleted can be wrong. Reports the lowest edge id first, as a full scan would.
+fn check_changes(state: &State, changes: &[Change]) -> Result<(), StoreError> {
+    let mut candidates: BTreeSet<EdgeId> = BTreeSet::new();
+    for c in changes {
+        match c {
+            Change::PutEdge(e) => {
+                candidates.insert(e.id);
+            }
+            Change::DeleteNode(id) => candidates.extend(state.incident(*id)),
+            Change::PutNode(_) | Change::DeleteEdge(_) => {}
+        }
+    }
+    for id in candidates {
+        let Some(e) = state.edge(id) else { continue };
+        for end in [e.from, e.to] {
+            if state.node(end).is_none() {
+                return Err(StoreError::DanglingEdge {
+                    edge: e.id,
+                    missing: end,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn to_snapshot(state: &State) -> Snapshot {
+    Snapshot {
+        nodes: state.nodes().map(|n| (n.id, (**n).clone())).collect(),
+        edges: state.edges().map(|e| (e.id, (**e).clone())).collect(),
     }
 }
 
 /// In-memory store. Clones share state.
+///
+/// Locking: a short read lock on the tenant map finds the tenant's graph; each tenant has its
+/// own mutex, so tenants never wait for each other. A read holds the tenant mutex only to
+/// clone an `Arc` of the commit's state (and resolve the ref), then scans without any lock.
+/// A commit holds it for the head check, an O(changes) edit of persistent maps and the hash.
 #[derive(Clone, Default)]
 pub struct MemoryStore {
-    inner: Arc<Mutex<HashMap<TenantId, Graph>>>,
+    inner: Arc<RwLock<HashMap<TenantId, Arc<Mutex<Graph>>>>>,
 }
 
 impl MemoryStore {
@@ -280,8 +349,13 @@ impl MemoryStore {
         Self::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<TenantId, Graph>> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    fn graph(&self, ctx: &TenantCtx) -> Result<Arc<Mutex<Graph>>, StoreError> {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ctx.tenant())
+            .cloned()
+            .ok_or(StoreError::GraphNotFound)
     }
 
     /// Run `f` against the tenant's graph, which must exist.
@@ -290,30 +364,37 @@ impl MemoryStore {
         ctx: &TenantCtx,
         f: impl FnOnce(&mut Graph) -> Result<R, StoreError>,
     ) -> Result<R, StoreError> {
-        let mut all = self.lock();
-        let graph = all
-            .get_mut(&ctx.tenant())
-            .ok_or(StoreError::GraphNotFound)?;
-        f(graph)
+        let graph = self.graph(ctx)?;
+        let mut guard = graph.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
+    }
+
+    /// A handle on the state at `at`; the lock is released before the caller reads it.
+    fn state_at(&self, ctx: &TenantCtx, at: &Ref) -> Result<Arc<State>, StoreError> {
+        self.with(ctx, |g| g.snap(at))
     }
 }
 
 #[async_trait::async_trait]
 impl Store for MemoryStore {
     async fn create_graph(&self, ctx: &TenantCtx, meta: CommitMeta) -> Result<Commit, StoreError> {
-        let mut all = self.lock();
+        let mut all = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if all.contains_key(&ctx.tenant()) {
             return Err(StoreError::GraphExists);
         }
         let mut graph = Graph::default();
-        let root = graph.write_commit(ctx.tenant(), Vec::new(), meta, &[], Snapshot::default())?;
+        let root = graph.write_commit(ctx.tenant(), Vec::new(), meta, &[], State::default())?;
         graph.branches.insert(BranchName::main(), root.id.clone());
-        all.insert(ctx.tenant(), graph);
+        all.insert(ctx.tenant(), Arc::new(Mutex::new(graph)));
         Ok(root)
     }
 
     async fn graph_exists(&self, ctx: &TenantCtx) -> Result<bool, StoreError> {
-        Ok(self.lock().contains_key(&ctx.tenant()))
+        Ok(self
+            .inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&ctx.tenant()))
     }
 
     async fn branches(&self, ctx: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
@@ -384,10 +465,11 @@ impl Store for MemoryStore {
                     actual: head.to_string(),
                 });
             }
-            let mut snap = (*g.rec(&head)?.snap).clone();
-            snap.apply(&changes.changes);
-            snap.check_integrity()?;
-            let commit = g.write_commit(ctx.tenant(), vec![head], meta, &changes.changes, snap)?;
+            // O(1) clone; the edit copies only the paths it touches.
+            let mut state = (*g.rec(&head)?.snap).clone();
+            apply_changes(&mut state, &changes.changes);
+            check_changes(&state, &changes.changes)?;
+            let commit = g.write_commit(ctx.tenant(), vec![head], meta, &changes.changes, state)?;
             g.branches.insert(branch.clone(), commit.id.clone());
             Ok(commit)
         })
@@ -432,17 +514,24 @@ impl Store for MemoryStore {
                 .iter()
                 .map(|r| (r.item, r.choice.clone()))
                 .collect();
-            let base = g.rec(&base_id)?.snap.clone();
-            let ours = g.rec(&t_head)?.snap.clone();
-            let theirs = g.rec(&s_head)?.snap.clone();
+            // Merge is the one operation that is linear in the graph: `three_way` is defined
+            // over whole snapshots. It runs under this tenant's mutex only.
+            let base = to_snapshot(&g.rec(&base_id)?.snap);
+            let ours_state = Arc::clone(&g.rec(&t_head)?.snap);
+            let ours = to_snapshot(&ours_state);
+            let theirs = to_snapshot(&g.rec(&s_head)?.snap);
             let merged = match three_way(&base, &ours, &theirs, &map)? {
                 Merge::Conflicts(c) => return Ok(MergeOutcome::Conflicts(c)),
                 Merge::Clean(s) => s,
             };
             merged.check_integrity()?;
             let changes = changes_from_diff(&ours.diff(&merged));
+            // `merged` is `ours` plus these changes; building it from `ours_state` keeps every
+            // untouched entry shared with the target's head.
+            let mut state = (*ours_state).clone();
+            apply_changes(&mut state, &changes);
             let commit =
-                g.write_commit(ctx.tenant(), vec![t_head, s_head], meta, &changes, merged)?;
+                g.write_commit(ctx.tenant(), vec![t_head, s_head], meta, &changes, state)?;
             g.branches.insert(target.clone(), commit.id.clone());
             Ok(MergeOutcome::Merged(commit))
         })
@@ -493,12 +582,31 @@ impl Store for MemoryStore {
     }
 
     async fn diff(&self, ctx: &TenantCtx, from: &Ref, to: &Ref) -> Result<Diff, StoreError> {
-        self.with(ctx, |g| {
-            let (a, b) = (g.snap(from)?, g.snap(to)?);
-            Ok(Diff {
-                entries: a.diff(&b),
-            })
-        })
+        let (a, b) = self.with(ctx, |g| Ok((g.snap(from)?, g.snap(to)?)))?;
+        let mut node_pairs = b.node_changes(&a);
+        node_pairs.sort_by_key(|(o, n)| n.or(*o).map(|x| x.id));
+        let mut edge_pairs = b.edge_changes(&a);
+        edge_pairs.sort_by_key(|(o, n)| n.or(*o).map(|x| x.id));
+        let mut entries = Vec::with_capacity(node_pairs.len() + edge_pairs.len());
+        for (o, n) in node_pairs {
+            if let Some(id) = n.or(o).map(|x| x.id) {
+                entries.push(DiffEntry {
+                    item: Item::Node(id),
+                    before: o.map(|x| ItemValue::Node((**x).clone())),
+                    after: n.map(|x| ItemValue::Node((**x).clone())),
+                });
+            }
+        }
+        for (o, n) in edge_pairs {
+            if let Some(id) = n.or(o).map(|x| x.id) {
+                entries.push(DiffEntry {
+                    item: Item::Edge(id),
+                    before: o.map(|x| ItemValue::Edge((**x).clone())),
+                    after: n.map(|x| ItemValue::Edge((**x).clone())),
+                });
+            }
+        }
+        Ok(Diff { entries })
     }
 
     async fn get_node(
@@ -507,7 +615,7 @@ impl Store for MemoryStore {
         at: &Ref,
         id: NodeId,
     ) -> Result<Option<Node>, StoreError> {
-        self.with(ctx, |g| Ok(g.snap(at)?.nodes.get(&id).cloned()))
+        Ok(self.state_at(ctx, at)?.node(id).map(|n| (**n).clone()))
     }
 
     async fn get_edge(
@@ -516,7 +624,7 @@ impl Store for MemoryStore {
         at: &Ref,
         id: EdgeId,
     ) -> Result<Option<Edge>, StoreError> {
-        self.with(ctx, |g| Ok(g.snap(at)?.edges.get(&id).cloned()))
+        Ok(self.state_at(ctx, at)?.edge(id).map(|e| (**e).clone()))
     }
 
     async fn nodes_by_type(
@@ -525,14 +633,12 @@ impl Store for MemoryStore {
         at: &Ref,
         ty: &TypeName,
     ) -> Result<Vec<Node>, StoreError> {
-        self.with(ctx, |g| {
-            Ok(g.snap(at)?
-                .nodes
-                .values()
-                .filter(|n| n.ty == *ty)
-                .cloned()
-                .collect())
-        })
+        let state = self.state_at(ctx, at)?;
+        Ok(state
+            .nodes()
+            .filter(|n| n.ty == *ty)
+            .map(|n| (**n).clone())
+            .collect())
     }
 
     async fn edges_from(
@@ -542,14 +648,13 @@ impl Store for MemoryStore {
         node: NodeId,
         ty: Option<&str>,
     ) -> Result<Vec<Edge>, StoreError> {
-        self.with(ctx, |g| {
-            Ok(g.snap(at)?
-                .edges
-                .values()
-                .filter(|e| e.from == node && ty.is_none_or(|t| e.ty.as_str() == t))
-                .cloned()
-                .collect())
-        })
+        let state = self.state_at(ctx, at)?;
+        Ok(state
+            .incident(node)
+            .filter_map(|id| state.edge(id))
+            .filter(|e| e.from == node && ty.is_none_or(|t| e.ty.as_str() == t))
+            .map(|e| (**e).clone())
+            .collect())
     }
 
     async fn edges_to(
@@ -559,14 +664,13 @@ impl Store for MemoryStore {
         node: NodeId,
         ty: Option<&str>,
     ) -> Result<Vec<Edge>, StoreError> {
-        self.with(ctx, |g| {
-            Ok(g.snap(at)?
-                .edges
-                .values()
-                .filter(|e| e.to == node && ty.is_none_or(|t| e.ty.as_str() == t))
-                .cloned()
-                .collect())
-        })
+        let state = self.state_at(ctx, at)?;
+        Ok(state
+            .incident(node)
+            .filter_map(|id| state.edge(id))
+            .filter(|e| e.to == node && ty.is_none_or(|t| e.ty.as_str() == t))
+            .map(|e| (**e).clone())
+            .collect())
     }
 
     async fn search_text(
@@ -577,34 +681,27 @@ impl Store for MemoryStore {
         types: Option<&[TypeName]>,
         limit: usize,
     ) -> Result<Vec<SearchHit>, StoreError> {
-        self.with(ctx, |g| {
-            let snap = g.snap(at)?;
-            let q = tokens(query);
-            if q.is_empty() || limit == 0 {
-                return Ok(Vec::new());
+        let state = self.state_at(ctx, at)?;
+        let q = tokens(query);
+        if q.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        // The index gives, per node, how many query tokens it holds; nodes come in id order.
+        let mut hits = Vec::new();
+        for (id, overlap) in state.overlaps(&q) {
+            let Some(n) = state.node(id) else { continue };
+            if types.is_some_and(|ts| !ts.contains(&n.ty)) {
+                continue;
             }
-            let mut hits = Vec::new();
-            for n in snap.nodes.values() {
-                if types.is_some_and(|ts| !ts.contains(&n.ty)) {
-                    continue;
-                }
-                let mut words = BTreeSet::new();
-                n.props
-                    .values()
-                    .for_each(|v| collect_strings(v, &mut words));
-                let overlap = q.intersection(&words).count();
-                if overlap > 0 {
-                    hits.push(SearchHit {
-                        node: n.id,
-                        score: overlap as f32 / q.len() as f32,
-                    });
-                }
-            }
-            // `hits` is in id order; the sort is stable, so ties stay by id.
-            hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-            hits.truncate(limit);
-            Ok(hits)
-        })
+            hits.push(SearchHit {
+                node: id,
+                score: overlap as f32 / q.len() as f32,
+            });
+        }
+        // `hits` is in id order; the sort is stable, so ties stay by id.
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.truncate(limit);
+        Ok(hits)
     }
 
     async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {

@@ -16,11 +16,14 @@ implements it.
 - Every `Store` method takes `&TenantCtx`; `MemoryStore` keys graphs by `ctx.tenant()` and keeps
   commits per tenant, so ids never resolve across tenants. Only `create_graph`/`graph_exists`
   work without an existing graph (others: `GraphNotFound`).
-- Commits are immutable snapshots (`Arc<Snapshot>`); reads at `Ref::Commit` never change.
+- Commits are immutable snapshots; reads at `Ref::Commit` never change. `MemoryStore` stores each as
+  an `Arc<State>` (see "In-memory store" below); `snapshot::Snapshot` is the plain-map form used
+  by `merge.rs` and other backends.
   Commit id = hex SHA-256 of canonical JSON (sorted keys) of `[tenant, parents, meta, changes]`.
 - A write is atomic: integrity (`DanglingEdge`), `EmptyCommit`, `HeadMoved` are all checked
-  before anything is stored. One mutex guards the whole store, so concurrent commits with the
-  same `expected_head` have exactly one winner. Never hold the lock across an `.await`.
+  before anything is stored. One mutex guards a tenant's graph, so concurrent commits with the
+  same `expected_head` have exactly one winner (`MemoryStore` has one mutex per tenant, see below).
+  Never hold a lock across an `.await`.
 - Merge (`merge.rs`) is pure over snapshots. Merge base = deepest common ancestor (ties by id).
   Per item: one-sided or identical change wins; nodes merge props per key and labels/scopes as
   sets; a different `ty`, edges changed differently, or delete-vs-modify are whole-item
@@ -55,3 +58,30 @@ implements it.
 - Conformance kit: `purge_history_rewrites_old_versions`, `purge_history_remove_leaves_tombstones`.
   A backend without purge fails them with a message starting `declared gap`; its known-gaps table
   lists them (a backend must not pass them by doing nothing).
+
+## In-memory store (spec 0094)
+
+- `memory/state.rs` holds `State`: `im::OrdMap`s of `Arc<Node>`, `Arc<Edge>`, an `incident` map
+  (node to its edge ids) and an inverted token `index` (token to node ids). Cloning is O(1); an
+  edit copies only the path to the changed entry, so a commit costs O(changes), not O(graph), in
+  time and memory, and an unchanged node is the same allocation in every commit. `im` was chosen
+  over hand-rolled `Arc` copy-on-write because every map level shares structure, not only the top.
+- Locking: `RwLock<HashMap<TenantId, Arc<Mutex<Graph>>>>`. The map lock is held to find a tenant;
+  each tenant has its own mutex, so tenants never block each other. A read takes the tenant mutex
+  only to resolve the ref and clone an `Arc<State>`, then scans with no lock. A commit holds it for
+  the head check, the edit, the integrity check and the hash. `merge` and `purge_history` are
+  linear in the graph (merge builds `Snapshot`s for `three_way`) and hold the tenant mutex only.
+- Integrity is checked incrementally (edges the commit wrote, plus edges at nodes it deleted, via
+  `incident`), reporting the lowest edge id as a full scan did. A merge still runs the full check.
+- `search_text` reads the index (no node is tokenised per query). The index is updated by the
+  difference between a node's old and new token sets, derived from the stored node, so there is no
+  per-node token cache. Results and ranking are as before (overlap/len, ties by node id).
+- Purge visits only the nodes the purge names, in each non-kept commit, rewrites each distinct old
+  allocation once (shared by every commit that held it) and re-indexes through `put_node_arc`, so
+  erased tokens leave each rewritten commit's index. After purge the old allocations are dropped
+  unless a kept commit (`before` and descendants) or an in-flight reader's handle still holds them.
+- Tests: `memory/reference.rs` is the pre-0094 store kept verbatim (test-only); `memory/tests.rs`
+  runs a seeded differential against it (commits, refused commits, branches, merges with
+  resolutions, purges; every read at every commit), an erasure test (index and `Weak` handles),
+  sharing and locking tests. `tests/memory_scale.rs` includes `state.rs` by path (keep it free of
+  `crate::` paths) and counts shared versus copied entries at commit 100 and 2,000.

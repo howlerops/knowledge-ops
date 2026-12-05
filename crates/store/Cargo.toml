@@ -18,9 +18,12 @@ chrono = { workspace = true }
 async-trait = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Persistent maps: a commit shares all unchanged structure with its parent (spec 0094).
+im = "15.1.0"
 
 [dev-dependencies]
 tokio = { workspace = true }
+uuid = { workspace = true }
 
 [features]
 # Backend conformance kit (`ko_store::testkit`); off by default.
