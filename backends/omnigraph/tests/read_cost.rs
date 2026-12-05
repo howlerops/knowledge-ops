@@ -372,3 +372,149 @@ async fn a_purge_invalidates_what_was_cached() {
         );
     }
 }
+
+// ---- spec 0092: reads at size cost a constant number of requests ------------------------------
+
+/// Requests one read may make at any size, with the freshness probe of a branch head included
+/// (two HEADs of the next manifest, plus a few the engine adds): measured at 5 or fewer on the
+/// simulated bucket, bounded here at 8. Table data (`get`) is never read: it is in memory.
+const HANDFUL: usize = 8;
+
+/// One commit of `n` items: a Doc, claims and `contains` edges from the Doc to the first claims.
+/// Returns (doc, a claim of it).
+async fn put_items(
+    store: &OmnigraphStore,
+    ctx: &TenantCtx,
+    n: usize,
+    at: i64,
+) -> (Node, Node) {
+    let claims = (n.saturating_sub(1)) * 3 / 5;
+    let edges = n - 1 - claims;
+    let doc = node("Doc", &format!("doc {at} payment"));
+    let cl: Vec<Node> = (0..claims)
+        .map(|i| node("Claim", &format!("claim {at} {i} payment terms net days")))
+        .collect();
+    store
+        .commit(
+            ctx,
+            &BranchName::main(),
+            None,
+            cs(|s| {
+                s.put_node(doc.clone());
+                for c in &cl {
+                    s.put_node(c.clone());
+                }
+                for c in cl.iter().take(edges) {
+                    s.put_edge(Edge::new("contains", doc.id, c.id));
+                }
+            }),
+            meta(at),
+        )
+        .await
+        .unwrap();
+    (doc, cl.first().cloned().unwrap_or_else(|| node("Claim", "x")))
+}
+
+/// What the four kinds of read cost right now: (requests, of which table data) each, and that
+/// they answered.
+async fn read_costs(
+    store: &OmnigraphStore,
+    ctx: &TenantCtx,
+    at: &Ref,
+    doc: &Node,
+    claim: &Node,
+    docs: usize,
+) -> Vec<(&'static str, usize, usize)> {
+    let mut out = Vec::new();
+    let m = mark();
+    assert!(store.get_node(ctx, at, claim.id).await.unwrap().is_some());
+    out.push(("get_node", total(m), since(m).get("get").copied().unwrap_or(0)));
+    let m = mark();
+    let n = store
+        .nodes_by_type(ctx, at, &TypeName::new("Doc"))
+        .await
+        .unwrap();
+    assert_eq!(n.len(), docs);
+    out.push(("nodes_by_type", total(m), since(m).get("get").copied().unwrap_or(0)));
+    let m = mark();
+    assert!(!store.edges_from(ctx, at, doc.id, None).await.unwrap().is_empty());
+    out.push(("edges_from", total(m), since(m).get("get").copied().unwrap_or(0)));
+    let m = mark();
+    let hits = store
+        .search_text(ctx, at, "payment terms", None, 32)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 32);
+    out.push(("search_text", total(m), since(m).get("get").copied().unwrap_or(0)));
+    out
+}
+
+fn assert_constant(costs: &[(&'static str, usize, usize)], what: &str) {
+    eprintln!("{what}: {costs:?}");
+    for (name, requests, data) in costs {
+        assert!(
+            *requests <= HANDFUL && *data == 0,
+            "{what}: {name} cost {requests} requests ({data} of table data)"
+        );
+    }
+}
+
+async fn reads_do_not_grow_at(items: usize) {
+    let _one = SERIAL.lock().await;
+    let b = bucket(&format!("size{items}"));
+    let store = OmnigraphStore::open(OmnigraphConfig::new(b.root.clone()))
+        .await
+        .unwrap();
+    let ctx = ctx_of(TenantId::new());
+    store.create_graph(&ctx, meta(0)).await.unwrap();
+    let per = 500;
+    let mut docs = 0;
+    let mut last = None;
+    for i in 0..items / per {
+        last = Some(put_items(&store, &ctx, per, 1 + i as i64).await);
+        docs += 1;
+    }
+    let (doc, claim) = last.unwrap();
+    let head = store.resolve(&ctx, &Ref::main()).await.unwrap();
+    // The first read of a handle that only wrote scans the table once (and the cost of that is
+    // the number of fragments, not a handful); every read after it is from memory.
+    let m = mark();
+    store.get_node(&ctx, &Ref::main(), claim.id).await.unwrap();
+    eprintln!("{items} items, the first read scans once: {:?}", since(m));
+    // Warm: the handle that wrote the data serves it from memory.
+    let warm = read_costs(&store, &ctx, &Ref::main(), &doc, &claim, docs).await;
+    assert_constant(&warm, &format!("{items} items, at the branch"));
+    let pinned = read_costs(&store, &ctx, &Ref::Commit(head), &doc, &claim, docs).await;
+    assert_constant(&pinned, &format!("{items} items, at the head commit"));
+    // Right after a commit: the first read of the new head is not a scan.
+    let (doc2, claim2) = put_items(&store, &ctx, 10, 9000).await;
+    let after = read_costs(&store, &ctx, &Ref::main(), &doc2, &claim2, docs + 1).await;
+    assert_constant(&after, &format!("{items} items, first read after a commit"));
+    docs += 1;
+    // And after 300 small commits (compaction ran three times in between).
+    for i in 0..300 {
+        put_items(&store, &ctx, 5, 10_000 + i).await;
+        docs += 1;
+        if i % 100 == 99 {
+            let c = read_costs(&store, &ctx, &Ref::main(), &doc2, &claim2, docs).await;
+            assert_constant(&c, &format!("{items} items, after {} small commits", i + 1));
+        }
+    }
+    let head = store.resolve(&ctx, &Ref::main()).await.unwrap();
+    let grown = read_costs(&store, &ctx, &Ref::Commit(head), &doc2, &claim2, docs).await;
+    assert_constant(&grown, &format!("{items} items, 300 small commits later"));
+    let stats = store.cache_stats(&ctx).await.unwrap();
+    eprintln!("{items} items: {stats:?}");
+    assert!(!stats.too_big && stats.bytes <= stats.budget);
+    assert!(stats.compacted_depth >= 200, "{stats:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_at_5000_items_cost_a_handful_of_requests_and_do_not_grow() {
+    reads_do_not_grow_at(5_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_at_20000_items_cost_a_handful_of_requests_and_do_not_grow() {
+    reads_do_not_grow_at(20_000).await;
+}

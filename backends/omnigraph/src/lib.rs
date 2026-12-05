@@ -11,6 +11,7 @@ mod image;
 mod purge;
 mod root;
 
+pub use graph::CacheStats;
 pub use purge::PurgeStep;
 pub use root::{GraphRootError, graph_root};
 
@@ -619,6 +620,13 @@ impl OmnigraphStore {
     pub async fn compact(&self, ctx: &TenantCtx) -> Result<bool, StoreError> {
         let g = self.writer(ctx).await?;
         g.compact_main().await
+    }
+
+    /// What the tenant's open graph holds in memory (a test and measurement hook).
+    #[doc(hidden)]
+    pub async fn cache_stats(&self, ctx: &TenantCtx) -> Result<CacheStats, StoreError> {
+        let g = self.reader(ctx).await?;
+        Ok(g.stats())
     }
 
     /// Every commit reachable from `id` through any parent, `id` included.

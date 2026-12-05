@@ -209,11 +209,6 @@ impl Image {
         self.bytes + self.text().map_or(0, |t| t.bytes())
     }
 
-    /// Number of stored rows (live and deleted).
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
     pub fn text(&self) -> Option<Arc<TextIndex>> {
         self.text.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

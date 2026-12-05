@@ -233,6 +233,24 @@ struct Delta {
     bytes: usize,
 }
 
+/// What a handle holds in memory right now (a test and measurement hook).
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct CacheStats {
+    /// Commit images held.
+    pub images: usize,
+    /// Their estimated size in bytes, text indexes included.
+    pub bytes: usize,
+    /// The budget the estimate is held to.
+    pub budget: usize,
+    /// The table did not fit the budget: reads go to the engine.
+    pub too_big: bool,
+    /// Commits of this handle whose rows are remembered for deriving their images.
+    pub pending_commits: usize,
+    /// Depth of the last commit known to have been compacted.
+    pub compacted_depth: usize,
+}
+
 #[derive(Default)]
 struct Images {
     /// Most recently used first.
@@ -763,6 +781,18 @@ impl Graph {
             .map_err(be)?;
         self.remember(rec);
         Ok(())
+    }
+
+    pub(crate) fn stats(&self) -> CacheStats {
+        let st = self.images();
+        CacheStats {
+            images: st.kept.len(),
+            bytes: st.kept.iter().map(|(_, i)| i.bytes()).sum(),
+            budget: self.limits.budget_bytes,
+            too_big: st.too_big,
+            pending_commits: st.pending.len(),
+            compacted_depth: self.compacted_depth.load(Ordering::SeqCst),
+        }
     }
 
     // ---- compaction (spec 0092) --------------------------------------------------------------
