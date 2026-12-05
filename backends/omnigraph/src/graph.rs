@@ -171,6 +171,10 @@ pub(crate) struct Graph {
     /// Serialises writers (shared across handles of one tenant by the store).
     pub write: Arc<tokio::sync::Mutex<()>>,
     cache: Mutex<Cache>,
+    /// Where each Omnigraph branch's head was last seen by this handle (branch -> graph commit).
+    /// Only a hint: a read at commit `og` that finds `og` here reads the branch (whose table
+    /// handles the engine keeps warm) and checks the head it ran against; see `query_at`.
+    heads: Mutex<HashMap<String, String>>,
 }
 
 fn lit(s: &str) -> Literal {
@@ -244,6 +248,7 @@ impl Graph {
             stale: AtomicBool::new(false),
             write,
             cache: Mutex::new(Cache::default()),
+            heads: Mutex::new(HashMap::new()),
         }
     }
 
@@ -257,6 +262,22 @@ impl Graph {
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn heads(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.heads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn note_head(&self, og_branch: &str, og: &str) {
+        self.heads().insert(og_branch.to_owned(), og.to_owned());
+    }
+
+    /// A branch whose head this handle last saw at `og`.
+    fn branch_at(&self, og: &str) -> Option<String> {
+        self.heads()
+            .iter()
+            .find(|(_, h)| h.as_str() == og)
+            .map(|(b, _)| b.clone())
     }
 
     // ---- raw queries -----------------------------------------------------------------------
@@ -273,6 +294,36 @@ impl Graph {
             .await
             .map_err(be)?;
         rows(&result)
+    }
+
+    /// A query at the Omnigraph commit `og`.
+    ///
+    /// The engine reads a snapshot id cold: every table is opened again over the network
+    /// (spec 0086: about 90 ms each on Garage, many per request). A read of a branch uses the
+    /// handle's table cache instead. So when `og` is the head this handle last saw for a
+    /// branch, the query runs on that branch and the head it executed against, which the engine
+    /// reports from the same pinned snapshot, must be `og`: if the branch moved, or the read
+    /// failed, the answer is discarded and the query runs at the snapshot as before.
+    async fn query_at(&self, og: &str, name: &str, p: ParamMap) -> Result<Vec<Value>, StoreError> {
+        if let Some(branch) = self.branch_at(og) {
+            let attempt = self
+                .session
+                .query_with_head(ReadTarget::Branch(branch.clone()), QUERIES, name, &p)
+                .await;
+            match attempt {
+                Ok((result, head)) if head.as_deref() == Some(og) => return rows(&result),
+                Ok((_, head)) => {
+                    // The branch moved on: remember where it is, and read the old commit cold.
+                    if let Some(h) = head {
+                        self.note_head(&branch, &h);
+                    }
+                }
+                Err(_) => {
+                    self.heads().remove(&branch);
+                }
+            }
+        }
+        self.query(Self::snap(og), name, p).await
     }
 
     /// Omnigraph's head commit id of a branch (`None` for a branch that has no commit).
@@ -342,6 +393,7 @@ impl Graph {
     }
 
     pub(crate) async fn delete_og_branch(&self, name: &BranchName) -> Result<(), StoreError> {
+        self.heads().remove(&og_branch(name));
         self.session
             .branch_delete_as(&og_branch(name), Some("ko:system"))
             .await
@@ -368,10 +420,20 @@ impl Graph {
 
     /// The head of one of our branches: (our commit id, Omnigraph commit id).
     pub(crate) async fn head(&self, b: &BranchName) -> Result<(CommitId, String), StoreError> {
-        if !self.branch_exists(b).await? {
-            return Err(StoreError::BranchNotFound(b.to_string()));
-        }
-        let og = self.og_head(&og_branch(b)).await?;
+        // The head comes from the engine's cheap branch resolution (one freshness probe on the
+        // branch the handle is on), not from a query; the branch list is read only to tell a
+        // missing branch from a failed read.
+        let ob = og_branch(b);
+        let og = match self.session.resolve_snapshot(&ob).await {
+            Ok(id) => id.as_str().to_owned(),
+            Err(e) => {
+                if !self.branch_exists(b).await? {
+                    return Err(StoreError::BranchNotFound(b.to_string()));
+                }
+                return Err(be(e));
+            }
+        };
+        self.note_head(&ob, &og);
         let ours = self.ours_of_og(&og).await?.ok_or_else(|| {
             StoreError::Backend(format!("branch {b} head {og} carries no commit tag"))
         })?;
@@ -465,6 +527,7 @@ impl Graph {
             .await
             .map_err(be)?;
         let og = receipt.commit.graph_commit_id;
+        self.note_head(ob, &og);
         self.cache().og_to_ours.insert(og.clone(), tag.clone());
         Ok(og)
     }
@@ -493,7 +556,7 @@ impl Graph {
         key: String,
     ) -> Result<Option<String>, StoreError> {
         let found = self
-            .query(Self::snap(og), "item_by_key", params(&[("k", lit(&key))]))
+            .query_at(og, "item_by_key", params(&[("k", lit(&key))]))
             .await?;
         match found.first() {
             Some(row) if field_bool(row, "live")? => Ok(Some(field_str(row, "body")?.to_owned())),
@@ -526,7 +589,7 @@ impl Graph {
         }
         let keys = Literal::List(ids.iter().map(|i| Literal::String(node_key(*i))).collect());
         let found = self
-            .query(Self::snap(og), "items_by_keys", params(&[("ks", keys)]))
+            .query_at(og, "items_by_keys", params(&[("ks", keys)]))
             .await?;
         let mut out = BTreeSet::new();
         for row in &found {
@@ -545,7 +608,7 @@ impl Graph {
 
     pub(crate) async fn nodes_of_type(&self, og: &str, ty: &str) -> Result<Vec<Node>, StoreError> {
         let found = self
-            .query(Self::snap(og), "nodes_of_type", params(&[("t", lit(ty))]))
+            .query_at(og, "nodes_of_type", params(&[("t", lit(ty))]))
             .await?;
         let mut out = Vec::with_capacity(found.len());
         for row in &found {
@@ -568,11 +631,7 @@ impl Graph {
             ("edges_in", "t")
         };
         let found = self
-            .query(
-                Self::snap(og),
-                name,
-                params(&[(param, lit(&node.to_string()))]),
-            )
+            .query_at(og, name, params(&[(param, lit(&node.to_string()))]))
             .await?;
         let mut out = Vec::new();
         for row in &found {
@@ -588,7 +647,7 @@ impl Graph {
     /// Every live node and edge at `og`.
     pub(crate) async fn load_snapshot(&self, og: &str) -> Result<Snapshot, StoreError> {
         let found = self
-            .query(Self::snap(og), "all_items", ParamMap::new())
+            .query_at(og, "all_items", ParamMap::new())
             .await?;
         let mut snap = Snapshot::default();
         for row in &found {
@@ -643,7 +702,7 @@ impl Graph {
         for chunk in keys.chunks(200) {
             let list = Literal::List(chunk.iter().map(|k| lit(k)).collect());
             let found = self
-                .query(Self::snap(og), "items_raw_by_keys", params(&[("ks", list)]))
+                .query_at(og, "items_raw_by_keys", params(&[("ks", list)]))
                 .await?;
             for row in &found {
                 let key = field_str(row, "key")?.to_owned();
@@ -679,11 +738,7 @@ impl Graph {
                 continue;
             }
             let found = self
-                .query(
-                    Self::snap(&og),
-                    "ledger_by_key",
-                    params(&[("k", lit(cur.as_str()))]),
-                )
+                .query_at(&og, "ledger_by_key", params(&[("k", lit(cur.as_str()))]))
                 .await?;
             let Some(row) = found.first() else { continue };
             let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
