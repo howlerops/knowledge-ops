@@ -357,7 +357,7 @@ hidden behind a passing test.
   object afterwards. **Garage does not enforce `If-None-Match`/`If-Match`.** The purge checks this
   first and refuses to run on such a server (erased text then stays in old versions and the
   erasure stays `pending`) unless `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1`, which is safe only with
-  one server process per bucket. The chart's `objectStorage` values and the compose file pass these through (rendered only: CI installs the chart with graphs on the volume). Azure and GCS are refused.
+  one server process per bucket. A purge refused this way shows `blocked: "storage_cannot_purge_safely"` on the erasure in `GET /v1/admin/erasures` and in the erase response (spec 0082); the check is made once per server start, so restart after changing the storage server. **Reads on a bucket are slow:** on Garage every read took four to six seconds on a nearly empty workspace, because the engine reloads its tables over S3 on each read (spec 0086 is open on this). Do not put a real workspace on a bucket yet. The chart's `objectStorage` values and the compose file pass these through (rendered only: CI installs the chart with graphs on the volume). Azure and GCS are refused.
 - **One writer, one volume, one pod.** No horizontal scaling of writers; no failover. Losing the
   volume loses the data unless backups exist.
 - **No backups.** Nothing snapshots `/data` or Postgres. An operator must add volume snapshots or
