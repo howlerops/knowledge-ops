@@ -20,7 +20,8 @@ import {
   refreshInterviewList,
   resumable,
 } from "../state/interviews";
-import { MOTION } from "../ui/tokens";
+import { MOTION } from "../ui/motion";
+import { PULSE } from "../ui/motion";
 
 interface Message {
   id: number;
@@ -406,7 +407,7 @@ function Working() {
   return (
     <If when={working() && !completed()}>
       <View class="flex-row items-center gap-2" accessibilityLabel="Working">
-        <View class="h-2 w-2 rounded-full bg-accent animate-pulse" />
+        <View class={`h-2 w-2 rounded-full bg-accent ${PULSE()}`} />
         <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{label()}</Text>
       </View>
     </If>

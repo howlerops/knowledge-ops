@@ -2178,3 +2178,406 @@ test("ui_screenshots_are_written", async () => {
   await shot("signin-refused.png", rp);
   await inCtx.close();
 });
+
+// ---------------------------------------------------------------------------------------
+// Spec 0101: customisations applied from `effective`, the Customise screen, the dev panel.
+
+const PERSONAL = (ann) => ({ author: ann });
+const css = (loc, prop) => loc.evaluate((el, p) => getComputedStyle(el)[p], prop);
+const customLog = (method, p) => mock.log.filter((r) => r.method === method && (typeof p === "string" ? r.path === p : p.test(r.path)));
+const boxOf = (loc) => loc.first().boundingBox();
+const tab = (name, pg = page) => pg.getByRole("tab", { name, exact: true });
+/** A keyboard chord as Playwright writes it. */
+const press = (keys) => page.keyboard.press(keys);
+const ACCENT = "rgb(214, 51, 108)";
+
+test("ui_custom_theme_and_settings_are_applied_from_effective", async () => {
+  mock.seedItem({ kind: "theme", name: "Pink", scope: "personal", author: "person-ann", content: { light: { accent: "#D6336C" }, dark: { accent: "#00AA55" }, theme: { "radius-card": "2px" } } });
+  mock.seedItem({ kind: "settings", name: "Large and compact", scope: "personal", author: "person-ann", content: { text_size: "large", density: "compact", theme_mode: "light" } });
+  await signIn("ann-token");
+  await visible("What would you like to know, Ann?");
+  assert.equal(customLog("GET", "/v1/custom/effective").length, 1, "effective is read once after sign-in");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === ACCENT, "the accent colour");
+  // Text size: 15 points at "medium" becomes 17.5 at "large".
+  const label = page.getByText("Interviews", { exact: true }).first();
+  assert.equal(await css(label, "fontSize"), "17.5px");
+  // Density: the 36-point "New question" button is 30 when compact.
+  assert.equal(Math.round((await boxOf(button("New question"))).height), 30);
+});
+
+test("ui_custom_theme_mode_dark_uses_the_dark_tokens_and_light_the_light_ones", async () => {
+  mock.seedItem({ kind: "theme", name: "Pink", scope: "personal", author: "person-ann", content: { light: { accent: "#D6336C" }, dark: { accent: "#00AA55" } } });
+  const s = mock.seedItem({ kind: "settings", name: "Dark", scope: "personal", author: "person-ann", content: { theme_mode: "dark" } });
+  await signIn("ann-token");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(0, 170, 85)", "the dark accent");
+  // The same person, switching the setting to light, gets the light accent without a reload.
+  s.content = { theme_mode: "light" };
+  await nav("Ask");
+  await page.getByRole("button", { name: "Account menu for Ann" }).click();
+  await page.getByRole("menuitem", { name: "Customise" }).click();
+  await visible("In effect now");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === ACCENT, "the light accent");
+});
+
+test("ui_custom_start_screen_applies_only_to_the_root_address_and_sidebar_starts_collapsed", async () => {
+  mock.seedItem({ kind: "settings", name: "Start", scope: "personal", author: "person-ann", content: { start_screen: "vault", sidebar_collapsed: true } });
+  await signIn("ann-token", "/");
+  await visible("Upload files");
+  assert.match(page.url(), /\/vault$/);
+  await button("Expand sidebar").waitFor({ state: "visible" });
+  // A link to another screen is honoured.
+  await signIn("ann-token", "/memory");
+  await visible("Remember things about me");
+  assert.match(page.url(), /\/memory$/);
+});
+
+test("ui_custom_enter_sends_can_be_turned_off", async () => {
+  mock.seedItem({ kind: "settings", name: "Careful", scope: "personal", author: "person-ann", content: { send_on_enter: false } });
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await composer().click();
+  await page.keyboard.type("first line");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("second line");
+  assert.equal(askPaths().length, 0, "Enter sent");
+  assert.equal(await composer().inputValue(), "first line\nsecond line");
+  await visible("Enter for a new line");
+  await page.keyboard.press("Control+Enter");
+  await until(() => askPaths().length === 1, "the request");
+  assert.equal(askPaths()[0].body.message, "first line\nsecond line");
+});
+
+test("ui_custom_reduce_motion_stops_the_pulse", async () => {
+  const pulsing = () => page.evaluate(() => [...document.querySelectorAll("*")].filter((e) => getComputedStyle(e).animationName.includes("pulse")).length);
+  mock.releaseTools();
+  mock.seedItem({ kind: "settings", name: "Still", scope: "personal", author: "person-ann", content: { reduce_motion: true } });
+  await signIn("ann-token");
+  await ask(Q.default);
+  await visible("Following connections");
+  await page.waitForTimeout(300);
+  assert.equal(await pulsing(), 0, "something still pulses");
+  // The same working step pulses when the setting is off.
+  mock.state.custom.items.length = 0;
+  await signIn("ann-token");
+  await ask(Q.default);
+  await visible("Following connections");
+  await until(async () => (await pulsing()) > 0, "the pulse of a working step");
+});
+
+const CHORDS = {
+  "nav.ask": "alt+1", "nav.interview": "alt+2", "nav.vault": "alt+3", "nav.questions": "alt+4", "nav.conflicts": "alt+5",
+  "nav.ontology": "alt+6", "nav.ledger": "alt+7", "nav.memory": "alt+8", "nav.settings": "alt+9",
+  "thread.new": "alt+n", "composer.focus": "alt+c", "sidebar.toggle": "alt+s", "evidence.toggle": "alt+e",
+};
+const playwrightChord = (c) => c.split("+").map((p) => (p === "alt" ? "Alt" : p.length === 1 ? p : p)).join("+");
+
+test("ui_custom_every_command_the_server_lists_does_its_action", async () => {
+  mock.seedItem({ kind: "keys", name: "All", scope: "personal", author: "person-lea", content: CHORDS });
+  await signIn("lea-token");
+  await visible("What would you like to know, Lea?");
+  await page.locator("body").click({ position: { x: 700, y: 20 } }); // the page holds the keyboard
+  const at = () => new URL(page.url()).pathname;
+  const go = async (id, where) => {
+    await press(playwrightChord(CHORDS[id]));
+    await until(() => at() === where, `${id} to reach ${where} (at ${at()})`);
+  };
+  await go("nav.vault", "/vault");
+  await go("nav.interview", "/interview");
+  await go("nav.questions", "/questions");
+  await go("nav.conflicts", "/conflicts");
+  await go("nav.ontology", "/ontology");
+  await go("nav.ledger", "/ledger");
+  await go("nav.memory", "/memory");
+  await go("nav.settings", "/settings/models"); // an admin's Settings is the models page
+  await go("nav.ask", "/ask");
+  // thread.new: from Vault to an empty Ask.
+  await go("nav.vault", "/vault");
+  await go("thread.new", "/ask");
+  await visible("What would you like to know, Lea?");
+  // composer.focus: from another screen to the composer, with the keyboard in it.
+  await go("nav.memory", "/memory");
+  await go("composer.focus", "/ask");
+  await until(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Question"), "the composer to hold the keyboard");
+  // sidebar.toggle: the sidebar becomes the icon rail and back.
+  await press("Alt+s");
+  await button("Expand sidebar").waitFor({ state: "visible" });
+  await press("Alt+s");
+  await button("Collapse sidebar").waitFor({ state: "visible" });
+  // evidence.toggle: opens the evidence of the newest answer and closes it.
+  await ask(Q.default);
+  mock.releaseAsk();
+  await visible("Medium confidence");
+  await page.locator("body").click({ position: { x: 700, y: 20 } });
+  await press("Alt+e");
+  await page.getByRole("region", { name: "Evidence" }).waitFor({ state: "visible" });
+  await press("Alt+e");
+  await page.getByRole("region", { name: "Evidence" }).waitFor({ state: "hidden" });
+});
+
+test("ui_custom_a_rebound_chord_replaces_the_built_in_one_and_unbinding_removes_it", async () => {
+  mock.seedItem({ kind: "keys", name: "Mine", scope: "personal", author: "person-ann", content: { "composer.focus": "alt+k" } });
+  await signIn("ann-token", "/memory");
+  await visible("Remember things about me");
+  await press("/");
+  await page.waitForTimeout(400);
+  assert.match(page.url(), /\/memory$/, "the old chord still works");
+  await press("Alt+k");
+  await until(() => /\/ask$/.test(page.url()), "the new chord");
+  // Unbound: "/" does nothing either.
+  mock.state.custom.items.length = 0;
+  mock.seedItem({ kind: "keys", name: "None", scope: "personal", author: "person-ann", content: { "composer.focus": null } });
+  await signIn("ann-token", "/memory");
+  await visible("Remember things about me");
+  await press("/");
+  await page.waitForTimeout(400);
+  assert.match(page.url(), /\/memory$/);
+});
+
+test("ui_custom_a_layout_rearranges_the_shell_and_never_leaves_a_screen_blank", async () => {
+  // The sidebar on the right, 300 wide.
+  mock.seedItem({ kind: "layout", name: "Right", scope: "personal", author: "person-ann", content: { root: { id: "main", direction: "row", children: [{ id: "ask", grow: 1 }, { id: "sidebar", size: 300 }] } } });
+  await signIn("ann-token");
+  await visible("What would you like to know, Ann?");
+  const side = await boxOf(button("New question"));
+  const q = await boxOf(composer());
+  assert.ok(side.x > q.x + q.width / 2, `the sidebar is not on the right: ${JSON.stringify([side, q])}`);
+  const width = await page.evaluate(() => {
+    const el = [...document.querySelectorAll('[aria-label="Main"]')][0];
+    return el?.getBoundingClientRect().width;
+  });
+  assert.ok(Math.abs(width - (300 - 16)) < 3, `sidebar width ${width}`);
+  // The screen the tree does not name still shows.
+  await nav("Vault");
+  await visible("Upload files");
+  await nav("Ask");
+  // Neither a sidebar nor a top bar: the top bar is added, so the menu and the account stay reachable.
+  mock.state.custom.items.length = 0;
+  mock.seedItem({ kind: "layout", name: "Bare", scope: "personal", author: "person-ann", content: { root: { id: "main", children: [{ id: "ask", grow: 1 }] } } });
+  await signIn("ann-token");
+  await button("Open menu").waitFor({ state: "visible" });
+  await visible("What would you like to know, Ann?");
+});
+
+test("ui_custom_a_layout_with_the_evidence_panel_placed_draws_it_there", async () => {
+  mock.seedItem({ kind: "layout", name: "Evidence left", scope: "personal", author: "person-ann", content: { root: { id: "main", direction: "row", children: [{ id: "sidebar" }, { id: "evidence" }, { id: "thread", grow: 1 }] } } });
+  await signIn("ann-token");
+  await ask(Q.default);
+  mock.releaseAsk();
+  await visible("Medium confidence");
+  await button("Citation 2").click();
+  const panel = page.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  const p = await boxOf(panel);
+  const c = await boxOf(composer());
+  assert.ok(p.x < c.x, `the evidence panel is not left of the conversation: ${JSON.stringify([p, c])}`);
+});
+
+test("ui_custom_a_skipped_item_is_reported_and_the_app_still_renders", async () => {
+  mock.seedItem({ kind: "settings", name: "Broken", scope: "personal", author: "person-ann", content: { density: "huge" } });
+  mock.seedItem({ kind: "theme", name: "Pink", scope: "personal", author: "person-ann", content: { light: { accent: "#D6336C" } } });
+  await signIn("ann-token");
+  await visible("What would you like to know, Ann?");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === ACCENT, "the valid item to apply");
+  await page.getByRole("button", { name: "Account menu for Ann" }).click();
+  await page.getByRole("menuitem", { name: "Customise" }).click();
+  await visible("1 item is not applied");
+  await visible("Broken (settings, mine)");
+  await visible("/content/density: not one of the allowed values");
+  // Everything else is as it was.
+  assert.equal(await css(button("New question"), "backgroundColor"), ACCENT);
+});
+
+test("ui_custom_effective_that_fails_keeps_the_last_good_values_and_says_why", async () => {
+  mock.state.custom.effectiveFails = 2; // sign-in, and again when Customise opens
+  await signIn("ann-token");
+  await visible("What would you like to know, Ann?"); // the shell is not broken
+  await page.getByRole("button", { name: "Account menu for Ann" }).click();
+  await page.getByRole("menuitem", { name: "Customise" }).click();
+  await visible("Your customisations could not be read just now");
+  await visible("The app keeps working with the last good values");
+  await button("Try again").first().click();
+  await visible("Match my system");
+  await page.getByText("could not be read just now").first().waitFor({ state: "hidden" });
+  // A theme applied once stays when a later read fails.
+  mock.seedItem({ kind: "theme", name: "Pink", scope: "personal", author: "person-ann", content: { light: { accent: "#D6336C" } } });
+  await signIn("ann-token");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === ACCENT, "the theme");
+  mock.state.custom.effectiveFails = 1;
+  await page.getByRole("button", { name: "Account menu for Ann" }).click();
+  await page.getByRole("menuitem", { name: "Customise" }).click();
+  await visible("Your customisations could not be read just now");
+  assert.equal(await css(button("New question"), "backgroundColor"), ACCENT, "the last good theme was dropped");
+});
+
+// ---- The Customise screen
+
+const puts = () => customLog("PUT", /^\/v1\/custom\/items\/[^/]+$/);
+const openCustomise = async (who = "Ann") => {
+  await page.getByRole("button", { name: `Account menu for ${who}` }).click();
+  await page.getByRole("menuitem", { name: "Customise" }).click();
+  await visible("In effect now");
+};
+const editor = () => page.getByRole("group", { name: "Editor", exact: true });
+
+test("ui_customise_shows_what_is_in_effect_and_where_each_part_comes_from", async () => {
+  mock.seedItem({ kind: "settings", name: "Org default", scope: "org", author: "person-lea", content: { density: "compact", text_size: "large" } });
+  mock.seedItem({ kind: "settings", name: "Mandatory text", scope: "org", author: "person-lea", mandatory: true, content: { text_size: "small" } });
+  mock.seedItem({ kind: "settings", name: "Mine", scope: "personal", author: "person-ann", content: { reduce_motion: true } });
+  await signIn("ann-token");
+  await openCustomise();
+  const inEffect = page.getByRole("list", { name: "Settings in effect" });
+  await inEffect.waitFor({ state: "visible" });
+  const t = await inEffect.innerText();
+  assert.match(t, /Text size\s+Small\s+Organisation \(required\): Mandatory text/);
+  assert.match(t, /Density\s+Compact\s+Organisation default: Org default/);
+  assert.match(t, /Reduce motion[\s\S]*Mine: Mine/);
+  assert.match(t, /Colour mode\s+Match my system\s+Built-in/);
+  // The other kinds say the same.
+  await tab("Keys").click();
+  await page.getByRole("list", { name: "Keys in effect" }).waitFor({ state: "visible" });
+  await tab("Theme").click();
+  await page.getByRole("list", { name: "Theme tokens in effect" }).waitFor({ state: "visible" });
+});
+
+test("ui_customise_edit_previews_before_saving_and_reverts_to_the_last_saved", async () => {
+  await signIn("ann-token");
+  await openCustomise();
+  await tab("Theme").click();
+  await button("New theme").click();
+  await field(page, "Name").fill("Rose");
+  await field(page, "Light accent").fill("#D6336C");
+  // Previewed at once, saved nowhere.
+  await until(async () => (await css(button("New question"), "backgroundColor")) === ACCENT, "the preview");
+  assert.equal(puts().length, 0);
+  await button("Discard").click();
+  await until(async () => (await css(button("New question"), "backgroundColor")) !== ACCENT, "the preview to go");
+  // Saved: a PUT without If-Match.
+  await button("New theme").click();
+  await field(page, "Name").fill("Rose");
+  await field(page, "Light accent").fill("#D6336C");
+  await button("Save").click();
+  await until(() => puts().length === 1, "the first save");
+  assert.ok(!puts()[0].ifMatch, "a create sent If-Match");
+  assert.deepEqual(puts()[0].body, { kind: "theme", name: "Rose", scope: "personal", content: { light: { accent: "#D6336C" } } });
+  await visible("My theme: Rose");
+  // Edit it: the change previews, Revert puts the saved copy back, Save sends If-Match: 1.
+  await button("Edit Rose").click();
+  await field(page, "Light accent").fill("#00AA55");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(0, 170, 85)", "the edit preview");
+  await button("Revert to last saved").click();
+  await until(async () => (await css(button("New question"), "backgroundColor")) === ACCENT, "the saved copy");
+  assert.equal(await field(page, "Light accent").inputValue(), "#D6336C");
+  await field(page, "Light accent").fill("#00AA55");
+  await button("Save").click();
+  await until(() => puts().length === 2, "the second save");
+  assert.equal(puts()[1].ifMatch, "1");
+  await visible("Version 2");
+});
+
+test("ui_customise_a_refusal_names_its_path_and_invalid_json_blocks_saving", async () => {
+  await signIn("ann-token");
+  await openCustomise();
+  await tab("Theme").click();
+  await button("New theme").click();
+  await field(page, "Name").fill("Bad");
+  await field(page, "Light accent").fill("red");
+  await button("Save").click();
+  await visible("/content/light/accent");
+  assert.equal(await field(page, "Light accent").inputValue(), "red", "the form lost the person's text");
+  await closeEditorAndLayout();
+  // Layout: a duplicate id is refused at its path.
+  await field(page, "Name").fill("Dup");
+  const doc = { root: { id: "main", direction: "row", children: [{ id: "sidebar" }, { id: "sidebar" }] } };
+  await field(page, "Layout JSON").fill(JSON.stringify(doc));
+  await button("Save").click();
+  await visible("At /content/root/children/1/id");
+  // Not JSON: nothing is sent and Save is off.
+  const before = puts().length;
+  await field(page, "Layout JSON").fill("{ not json");
+  await visible("Nothing is previewed until it is valid.");
+  assert.equal(await button("Save").isDisabled(), true);
+  assert.equal(puts().length, before);
+});
+async function closeEditorAndLayout() {
+  await button("Close").click();
+  await tab("Layout").click();
+  await button("New layout").click();
+}
+
+test("ui_customise_a_layout_previews_only_when_asked_and_keeps_typing_focus", async () => {
+  await signIn("ann-token");
+  await openCustomise();
+  await tab("Layout").click();
+  await button("New layout").click();
+  await field(page, "Name").fill("Right");
+  await button("Insert an example").click();
+  const area = field(page, "Layout JSON");
+  await area.click();
+  await page.keyboard.type(" ");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Layout JSON");
+  await button("Preview this layout").click();
+  await button("Stop previewing").waitFor({ state: "visible" });
+  await area.click();
+  await page.keyboard.type(" ");
+  // A text edit turns the preview off again.
+  await button("Preview this layout").waitFor({ state: "visible" });
+});
+
+test("ui_customise_share_with_a_team_and_a_member_turns_it_on_and_off", async () => {
+  mock.seedItem({ kind: "theme", name: "Rose", scope: "personal", author: "person-ann", content: { light: { accent: "#D6336C" } } });
+  await signIn("ann-token");
+  await openCustomise();
+  await tab("Theme").click();
+  await button("Edit Rose").click();
+  await button("Share with Sales").click();
+  const shares = customLog("POST", /^\/v1\/custom\/items\/[^/]+\/share$/);
+  await until(() => shares.length === 1 || customLog("POST", /\/share$/).length === 1, "the share");
+  assert.deepEqual(customLog("POST", /\/share$/)[0].body, { team: "team-sales" });
+  // Dan is in the team: he sees it, off, labelled with who and which team, and turns it on.
+  const dan = await ctx.newPage();
+  dan.setDefaultTimeout(LONG);
+  await signIn("dan-token", "/", dan);
+  await dan.getByRole("button", { name: "Account menu for Dan" }).click();
+  await dan.getByRole("menuitem", { name: "Customise" }).click();
+  await tab("Theme", dan).click();
+  const use = dan.getByRole("switch", { name: "Use Rose from Sales" });
+  await use.waitFor({ state: "visible" });
+  assert.equal(await use.isChecked(), false);
+  await use.click();
+  await until(() => customLog("POST", /\/enable$/).length === 1, "enable");
+  await until(async () => (await css(button("New question", dan), "backgroundColor")) === ACCENT, "the team theme");
+  await use.click();
+  await until(() => customLog("POST", /\/disable$/).length === 1, "disable");
+  await until(async () => (await css(button("New question", dan), "backgroundColor")) !== ACCENT, "the team theme to go");
+});
+
+test("ui_customise_a_mandatory_item_is_shown_locked_and_wins", async () => {
+  mock.seedItem({ kind: "theme", name: "Brand", scope: "org", author: "person-lea", mandatory: true, content: { light: { accent: "#D6336C" } } });
+  mock.seedItem({ kind: "theme", name: "Mine", scope: "personal", author: "person-ann", content: { light: { accent: "#00AA55" } } });
+  await signIn("ann-token");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === ACCENT, "the mandatory accent");
+  await openCustomise();
+  await tab("Theme").click();
+  await visible("Required by your organisation");
+  const lock = page.getByRole("switch", { name: "Brand is required by your organisation" });
+  await lock.waitFor({ state: "visible" });
+  assert.equal(await lock.isDisabled(), true);
+  assert.equal(await button("Edit Brand").count(), 0, "a member can edit a mandatory item");
+  assert.equal(await button("New organisation theme").count(), 0, "a member sees organisation controls");
+});
+
+test("ui_customise_an_admin_sees_the_organisation_controls_and_the_mandatory_switch", async () => {
+  await signIn("lea-token");
+  await openCustomise("Lea");
+  await tab("Theme").click();
+  await button("New organisation theme").click();
+  await field(page, "Name").fill("Brand");
+  await field(page, "Light accent").fill("#D6336C");
+  const sw = page.getByRole("switch", { name: "Mandatory", exact: true });
+  await sw.waitFor({ state: "visible" });
+  await sw.click();
+  await button("Save").click();
+  await until(() => puts().length === 1, "the save");
+  assert.deepEqual(puts()[0].body, { kind: "theme", name: "Brand", scope: "org", mandatory: true, content: { light: { accent: "#D6336C" } } });
+  await visible("Required by your organisation");
+});

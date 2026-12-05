@@ -4,10 +4,13 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { customState, devState, handleCustom, seedItem } from "./mock-custom.mjs";
 
 const TOKENS = {
   "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }] },
   "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"], can: ["merge", "resolve_conflict", "manage_skill", "admin"], teams: [] },
+  // Dev access (spec 0097): an operator-listed person. `dev` is the mock's own flag, never sent.
+  "dan-token": { person: "person-dan", display_name: "Dan", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }], dev: true },
 };
 // Sensitivity labels each person is cleared for (the server decides this from roles).
 const CLEARED = { "person-ann": [], "person-lea": ["confidential"] };
@@ -198,6 +201,9 @@ function initialState() {
     // session, if any.
     auth: { oidc: false, name: "Fake ID", devTokens: true, refuse: null, person: "ann-token", session: false, popups: 0 },
     ...chatState(),
+    // Specs 0098, 0097 and 0100: customisation items, change requests and the canary.
+    custom: customState(),
+    dev: devState(),
   };
 }
 
@@ -670,7 +676,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     }
     const body = req.method === "GET" ? undefined : await readBody(req);
     const cookie = (req.headers.cookie || "").split(/;\s*/).includes(SESSION_COOKIE) && state.auth.session;
-    state.log.push({ method: req.method, path: url.pathname + url.search, body, auth, cookie: !!cookie, header: req.headers["x-requested-with"] ?? null });
+    state.log.push({ method: req.method, path: url.pathname + url.search, body, auth, cookie: !!cookie, header: req.headers["x-requested-with"] ?? null, ifMatch: req.headers["if-match"] ?? null });
     // A request with a cookie session needs the CSRF header when it changes state, as on the server.
     if (!auth && cookie && req.method !== "GET" && req.headers["x-requested-with"] !== "ko")
       return err(res, 403, "csrf", "cross-site request refused");
@@ -687,8 +693,18 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     const p = url.pathname;
     const m = req.method;
 
-    if (p === "/v1/me" && m === "GET")
-      return json(res, 200, { ...who, tenant: { slug: "northwind", name: "Northwind" } });
+    if (p === "/v1/me" && m === "GET") {
+      const { dev, ...rest } = who;
+      return json(res, 200, { ...rest, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: "Northwind" } });
+    }
+    if (p.startsWith("/v1/custom/") || p.startsWith("/v1/dev/")) {
+      const done = handleCustom({
+        p, m, url, body, who, headers: req.headers, state,
+        json: (status, b) => { json(res, status, b); return true; },
+        err: (status, code, message, details) => { err(res, status, code, message, details); return true; },
+      });
+      if (done) return;
+    }
 
     // --- Model providers (spec 0038) --------------------------------------------------
     if (p === "/v1/models/current" && m === "GET") {
@@ -1199,6 +1215,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       ],
     }); },
     addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
+    /** Customisation: an item the tests seed directly (it skips the server's checks, as a stored item can). */
+    seedItem: (it) => seedItem(state, it),
     /** Mock state the tests look at: corrections, ratings, memories, threads. */
     get state() { return state; },
     reset: () => { state = initialState(); newGates(); },

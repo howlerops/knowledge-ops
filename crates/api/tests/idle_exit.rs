@@ -235,6 +235,9 @@ async fn without_a_promised_wake_any_known_future_duty_keeps_it_up() {
     });
     assert!(stays(&r.monitor.check().await, "erasure_purge_deadline"));
     duty.set(WorkStatus::Idle);
+    // The quiet period starts when the last blocked look was.
+    assert!(stays(&r.monitor.check().await, "quiet_period_not_over"));
+    r.clock.advance(IDLE_AFTER as i64);
     assert_eq!(r.monitor.check().await, Verdict::Exit);
 }
 
@@ -336,6 +339,9 @@ async fn a_pending_purge_keeps_the_machine_up_until_it_is_done() {
     assert!(stays(&r.monitor.check().await, "erasure_purge_retry_due"));
     // Purged: nothing pending.
     duty.set(WorkStatus::Idle);
+    // The quiet period starts when the last blocked look was.
+    assert!(stays(&r.monitor.check().await, "quiet_period_not_over"));
+    r.clock.advance(IDLE_AFTER as i64);
     assert_eq!(r.monitor.check().await, Verdict::Exit);
 }
 
@@ -383,10 +389,12 @@ fn the_settings_are_read_and_checked() {
 
 // ------------------------------------------------------------- the router layer and /healthz
 
+type Chunks = tokio::sync::mpsc::Receiver<Result<String, std::io::Error>>;
+
 fn streaming_app(
     activity: Activity,
     monitor: Arc<IdleMonitor>,
-    rx: Arc<Mutex<Option<tokio::sync::mpsc::Receiver<Result<String, std::io::Error>>>>>,
+    rx: Arc<Mutex<Option<Chunks>>>,
 ) -> Router {
     let stream = move || {
         let rx = rx.clone();
@@ -457,7 +465,9 @@ async fn a_stream_the_client_left_keeps_it_up_for_the_detached_allowance() {
         &r.monitor.check().await,
         "detached_work_may_be_running"
     ));
-    r.clock.advance(DETACHED_ALLOWANCE.as_secs() as i64);
+    // 120 s in; the hold ends at 300 s. At 310 s the quiet period has just begun.
+    r.clock
+        .advance(DETACHED_ALLOWANCE.as_secs() as i64 - 2 * IDLE_AFTER as i64 + 10);
     assert!(stays(&r.monitor.check().await, "quiet_period_not_over"));
     r.clock.advance(IDLE_AFTER as i64);
     assert_eq!(r.monitor.check().await, Verdict::Exit);

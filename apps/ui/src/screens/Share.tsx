@@ -11,6 +11,7 @@ import { Icon } from "../ui/Icon";
 import { Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
+import { TC } from "../ui/motion";
 
 const ROLE_WORDS = { owner: "Owner", participant: "Participant", viewer: "Viewer" } as const;
 
@@ -148,7 +149,7 @@ export function ShareControl() {
       role="button"
       focusable
       accessibilityLabel={label()}
-      class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+      class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name={owner() ? "share" : "users"} tone="text" />
       <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{label()}</Text>

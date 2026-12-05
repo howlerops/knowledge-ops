@@ -43,6 +43,7 @@ import { Page } from "../ui/Page";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { AuditExport, Clearances, Erasures, SearchIndex } from "./Admin";
+import { TC } from "../ui/motion";
 
 /** The evaluation line, in secondary text; a result we have gets a quiet check mark in front. */
 function Evidence(props: { line: string; known: boolean }) {
@@ -184,7 +185,7 @@ function Form(props: { preset: ModelPreset }) {
           onChange={({ checked }) => agreement.set(checked)}
           accessibilityLabel="My organisation has an agreement with this provider"
           class={`flex-row items-start gap-3 rounded-(--radius-control) ${FOCUS}`}
-          indicatorClass="mt-0.5 h-5 w-5 items-center justify-center rounded border border-border bg-surface transition-colors duration-120 checked:border-accent checked:bg-accent"
+          indicatorClass={`mt-0.5 h-5 w-5 items-center justify-center rounded border border-border bg-surface ${TC()} checked:border-accent checked:bg-accent`}
           indicator={
             <If when={agreement()}>
               <Icon name="check" tone="on-accent" />
@@ -314,7 +315,7 @@ function PresetCard(props: { preset: ModelPreset }) {
   const inUse = () => view()?.settings?.preset === p().id;
   return (
     <View
-      class={`overflow-hidden rounded-(--radius-card) border bg-surface transition-colors duration-120 ${
+      class={`overflow-hidden rounded-(--radius-card) border bg-surface ${TC()} ${
         open() ? "border-accent" : "border-border"
       }`}
     >

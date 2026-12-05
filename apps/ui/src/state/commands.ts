@@ -136,7 +136,7 @@ export function installKeys(screen: () => Screen): void {
         }
         try {
           unbind.push(
-            keymap.bind(stroke, () => cmd.run(current()), typing(chord) ? { scope: "app", when: "notEditing" } : { scope: "app" }),
+            keymap.bind(stroke, () => cmd.run(current()), typing(chord) ? { scope: "app", when: "notEditing" } : { scope: "app", when: "always" }),
           );
           taken.set(stroke, cmd.id);
         } catch (e) {

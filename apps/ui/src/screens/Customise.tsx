@@ -46,6 +46,7 @@ import { Icon } from "../ui/Icon";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { Page } from "../ui/Page";
+import { TC, TT } from "../ui/motion";
 
 // ---------------------------------------------------------------------------------------
 // Small pieces
@@ -163,7 +164,7 @@ function Pills(props: { label: string; options: { id: string; label: string }[];
             pressed={props.value === o().id}
             onChange={() => props.onPick(o().id)}
             accessibilityLabel={`${props.label}: ${o().label}`}
-            class={`h-(--control-h-sm) flex-row items-center rounded-full border px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+            class={`h-(--control-h-sm) flex-row items-center rounded-full border px-3 ${TC()} hover:bg-surface-2 ${FOCUS} ${
               props.value === o().id ? "border-accent bg-accent-soft" : "border-border"
             }`}
           >
@@ -183,8 +184,8 @@ function SwitchControl(props: { checked: boolean; onChange: (on: boolean) => voi
       onChange={({ checked }) => props.onChange(checked)}
       accessibilityLabel={props.label}
       class={`rounded-full ${FOCUS} ${props.disabled ? "opacity-60" : ""}`}
-      trackClass="h-6 w-10 justify-center rounded-full border border-border bg-surface-2 transition-colors duration-120 checked:border-accent checked:bg-accent"
-      thumbClass="ml-0.5 h-5 w-5 rounded-full bg-text-2 transition-transform duration-120 checked:translate-x-4 checked:bg-on-accent"
+      trackClass={`h-6 w-10 justify-center rounded-full border border-border bg-surface-2 ${TC()} checked:border-accent checked:bg-accent`}
+      thumbClass={`ml-0.5 h-5 w-5 rounded-full bg-text-2 ${TT()} checked:translate-x-4 checked:bg-on-accent`}
     />
   );
 }
@@ -259,6 +260,8 @@ function Problems() {
 
 function valueText(key: keyof typeof DEFAULTS, v: unknown): string {
   const row = SETTING_ROWS.find((r) => r.key === key);
+  if (key === "sidebar_collapsed") return v === true ? "Collapsed to icons" : "Open";
+  if (key === "send_on_enter") return v === true ? "Enter sends" : "Enter starts a new line";
   if (typeof v === "boolean") return v ? "On" : "Off";
   if (key === "ui_scale_percent") return `${String(v)}%`;
   return row?.options?.find((o) => o.id === v)?.label ?? String(v);
@@ -278,7 +281,7 @@ function InEffect() {
         <View class="gap-3" role="list" accessibilityLabel="Settings in effect">
           <Each of={SETTING_ROWS} key={(r) => r.key}>
             {(r) => (
-              <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1" role="listitem">
+              <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1" role="group">
                 <Text class="w-36 text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{r().label}</Text>
                 <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{valueText(r().key, prefsValue(r().key))}</Text>
                 <SourceChip from={part()?.settings.from[r().key] ?? { source: "default" }} />
@@ -291,7 +294,7 @@ function InEffect() {
         <View class="gap-3" role="list" accessibilityLabel="Keys in effect">
           <Each of={COMMANDS} key={(c) => c.id}>
             {(c) => (
-              <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1" role="listitem">
+              <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1" role="group">
                 <Text class="w-48 text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{c().label}</Text>
                 <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">
                   {typeof keysInForce()[c().id] === "string" ? chordLabel(keysInForce()[c().id] as string) : "Not bound"}
@@ -338,7 +341,7 @@ function Tokens() {
       <View class="gap-3" role="list" accessibilityLabel="Theme tokens in effect">
         <Each of={rows()} key={(r) => r[0]}>
           {(r) => (
-            <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1" role="listitem">
+            <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1" role="group">
               <Text class="w-48 text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{r()[0].replace(".", " ")}</Text>
               <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{value(r()[0])}</Text>
               <SourceChip from={r()[1]} />
@@ -805,7 +808,7 @@ function KindTabs() {
             selected={kind() === k().id}
             role="tab"
             accessibilityLabel={k().title}
-            class={`h-(--control-h) flex-row items-center rounded-full border px-4 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+            class={`h-(--control-h) flex-row items-center rounded-full border px-4 ${TC()} hover:bg-surface-2 ${FOCUS} ${
               kind() === k().id ? "border-accent bg-accent-soft" : "border-border"
             }`}
           >

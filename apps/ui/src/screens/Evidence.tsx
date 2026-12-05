@@ -10,7 +10,8 @@ import { askErase, eraseAsk, eraseOutcome, eraseSource, erasing, keepSource, sho
 import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Meter } from "../ui/Parts";
 import { CorrectionForm, WrongButton } from "./Correction";
-import { LAYOUT, MOTION } from "../ui/tokens";
+import { LAYOUT } from "../ui/tokens";
+import { MOTION } from "../ui/motion";
 
 // The chip that opened the panel gets the keyboard focus back when it closes.
 const chips = new Map<string, ViewRef>();

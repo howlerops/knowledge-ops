@@ -197,6 +197,13 @@ export const layout = computed<LayoutDoc | null>(() => {
   return sanitiseLayout(draft ?? effective()?.layout.value ?? null);
 });
 
+/** The layout places the evidence panel itself, so Ask does not draw its own. */
+export const evidencePlaced = computed(() => {
+  const walk = (n: LayoutNode): boolean => (n.id === "evidence" && (n.children?.length ?? 0) === 0) || (n.children ?? []).some(walk);
+  const l = layout();
+  return l !== null && walk(l.root);
+});
+
 // ---------------------------------------------------------------------------------------
 // Theme: shipped theme.json under the customised tokens
 
@@ -287,9 +294,6 @@ export function applyTheme(t: Theme): boolean {
 
 // ---------------------------------------------------------------------------------------
 // Installing the effects (once, when the shell mounts)
-
-/** True when the app was opened on "/" itself: only then does the start screen apply. */
-export const openedAtRoot = signal(true);
 
 /** The effects that turn the values above into the running app. Call once from the shell. */
 export function installCustomisation(): void {

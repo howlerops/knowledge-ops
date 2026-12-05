@@ -1,4 +1,4 @@
-import { Clipboard, computed, createMotion, effect, resource, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, computed, createMotion, effect, keymap, resource, Scroll, signal, Text, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, Tooltip } from "nsh/base";
 import { api } from "../api";
@@ -48,12 +48,16 @@ import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Callout, Column, Empty, Meter, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
-import { LAYOUT, MOTION } from "../ui/tokens";
+import { chordLabel, chordOf } from "../state/commands";
+import { evidencePlaced, prefs } from "../state/custom";
+import { LAYOUT } from "../ui/tokens";
+import { MOTION } from "../ui/motion";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
 import { ShareControl } from "./Share";
 import { DeleteRow, headerMode, RenameRow, resetHeader, ThreadActionError, ThreadMenu } from "./ThreadMenu";
 import { relative } from "./Ledger";
+import { TC, PULSE } from "../ui/motion";
 
 /** Height of one line of 15-point UI text, so a status mark centres on its row. */
 const LINE_UI = 21;
@@ -82,7 +86,7 @@ function CitationChip(props: { turn: number; index: number }) {
       onBlur={() => highlight.set(null)}
       onMouseEnter={() => highlight.set({ turn: props.turn, index: props.index })}
       onMouseLeave={() => highlight.set(null)}
-      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full px-1.5 transition-colors duration-120 hover:bg-accent/20 ${FOCUS} ${
+      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS} ${
         hot() ? "bg-accent/20" : "bg-accent-soft"
       }`}
     >
@@ -104,7 +108,7 @@ function FileMarker(props: { turn: number; marker: string }) {
         rememberOpener(props.turn, null);
         showEvidence(props.turn, null);
       }}
-      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5 transition-colors duration-120 hover:bg-accent/20 ${FOCUS}`}
+      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS}`}
     >
       <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
         {props.marker}
@@ -142,7 +146,7 @@ function StepMark(props: { active: boolean }) {
   return (
     <View class="w-4 items-center justify-center" style={{ height: LINE_UI }}>
       <If when={props.active} else={<Icon name="check" tone="ok" />}>
-        <View class="h-2 w-2 rounded-full bg-accent animate-pulse" style={{ animationDuration: MOTION.pulse }} />
+        <View class={`h-2 w-2 rounded-full bg-accent ${PULSE()}`} style={{ animationDuration: MOTION.pulse }} />
       </If>
     </View>
   );
@@ -304,7 +308,7 @@ function SourceCard(props: { turn: number; citation: Citation }) {
   const editing = () => correctionFor(props.turn, c().index).open === "cards";
   return (
     <View
-      class={`rounded-(--radius-card) border bg-surface transition-colors duration-120 ${
+      class={`rounded-(--radius-card) border bg-surface ${TC()} ${
         hot() || editing() ? "border-accent bg-accent-soft" : "border-border"
       }`}
     >
@@ -314,7 +318,7 @@ function SourceCard(props: { turn: number; citation: Citation }) {
           showEvidence(props.turn, c().index);
         }}
         accessibilityLabel={`Source ${c().index}: ${c().statement}`}
-        class={`gap-2 rounded-(--radius-card) p-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+        class={`gap-2 rounded-(--radius-card) p-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
       >
         <View class="flex-row items-center justify-between">
           <View class="h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5">
@@ -778,7 +782,7 @@ function Suggestions() {
                 ask();
               }}
               accessibilityLabel={s()}
-              class={`h-8 flex-row items-center gap-2 rounded-full border border-border bg-surface px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+              class={`h-8 flex-row items-center gap-2 rounded-full border border-border bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
             >
               <Icon name="spark" tone="text-2" />
               <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text">{s()}</Text>
@@ -896,6 +900,13 @@ function LoadState() {
   );
 }
 
+/** The line under the empty composer: the keys that are really bound (a person may have changed them). */
+function composerHint(): string {
+  const send = prefs().send_on_enter ? "Enter to send · Shift+Enter for a new line" : `${keymap.label("mod+enter")} to send · Enter for a new line`;
+  const jump = chordOf("composer.focus");
+  return jump ? `${send} · ${chordLabel(jump)} to jump here` : send;
+}
+
 export function Ask() {
   const empty = () => activeThread() === null;
   return (
@@ -939,7 +950,7 @@ export function Ask() {
               />
               <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
               <If when={!hintSeen()}>
-                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Enter to send · Shift+Enter for a new line · / to jump here</Text>
+                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
               </If>
             </If>
             <If when={empty()}>
@@ -948,7 +959,9 @@ export function Ask() {
           </View>
         </If>
       </View>
-      <EvidencePanel />
+      <If when={!evidencePlaced()}>
+        <EvidencePanel />
+      </If>
     </View>
   );
 }

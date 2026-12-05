@@ -4,6 +4,7 @@ import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import type { Tone } from "./tokens";
 import { LAYOUT } from "./tokens";
+import { PULSE } from "./motion";
 
 /** Meter colour by probability: `ok` from 75%, `accent` from 40%, `warn` below. */
 export function meterClass(p: number): string {
@@ -85,9 +86,9 @@ export function Skeleton(props: { rows?: number; height?: number }) {
       <Each of={rows()}>
         {(i) => (
           <View class="gap-2 rounded-(--radius-card) border border-border bg-surface p-4">
-            <View class="h-3 rounded-full bg-surface-2 animate-pulse" style={{ width: `${70 - (i() % 3) * 15}%` }} />
-            <View class="h-3 w-full rounded-full bg-surface-2 animate-pulse" />
-            <View class="h-3 rounded-full bg-surface-2 animate-pulse" style={{ width: "45%" }} />
+            <View class={`h-3 rounded-full bg-surface-2 ${PULSE()}`} style={{ width: `${70 - (i() % 3) * 15}%` }} />
+            <View class={`h-3 w-full rounded-full bg-surface-2 ${PULSE()}`} />
+            <View class={`h-3 rounded-full bg-surface-2 ${PULSE()}`} style={{ width: "45%" }} />
           </View>
         )}
       </Each>

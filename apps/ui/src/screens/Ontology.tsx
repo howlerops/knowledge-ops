@@ -10,6 +10,7 @@ import { Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
 import { location, setBranch } from "../state/router";
+import { TC } from "../ui/motion";
 
 const transcript = signal("");
 const slug = signal("");
@@ -121,7 +122,7 @@ function ListRow(props: { label: string; meta?: string; active: boolean; onPress
       onPress={props.onPress}
       selected={props.active}
       accessibilityLabel={props.label}
-      class={`h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+      class={`h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 ${TC()} hover:bg-surface-2 ${FOCUS} ${
         props.active ? "bg-accent-soft" : ""
       }`}
     >

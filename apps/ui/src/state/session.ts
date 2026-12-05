@@ -13,6 +13,9 @@ import type { AuthConfig, Me } from "../api";
 import { resetAdminState } from "./admin";
 import { resetErase } from "./erase";
 import { resetErasures } from "./erasures";
+import { loadEffective, resetCustom } from "./custom";
+import { resetCustomise } from "./customise";
+import { resetDev } from "./dev";
 import { resetInterviewList } from "./interviews";
 import { resetVault } from "./vault";
 import { refreshMemory, resetMemory } from "./memory";
@@ -61,6 +64,8 @@ async function enter(): Promise<void> {
   void refreshConflicts();
   void refreshThreads();
   void refreshMemory();
+  // What the person customised (theme, settings, keys, layout). A failure keeps the shipped values.
+  void loadEffective();
 }
 
 /** Signs in with the dev token (offered only when the server enables dev tokens). */
@@ -149,6 +154,9 @@ function clear(): void {
   resetErase();
   resetErasures();
   resetVault();
+  resetCustom();
+  resetCustomise();
+  resetDev();
 }
 
 /** Ends the session on the server and forgets everything here. */

@@ -1,11 +1,13 @@
-import { effect, signal, View } from "nsh";
+import { effect, keymap, signal, View } from "nsh";
 import type { InputRef } from "nsh";
 import { Button as BaseButton, Input, Toggle } from "nsh/base";
 import { composition } from "../state/composing";
+import { prefs } from "../state/custom";
 import { focusRequest } from "../state/shell";
 import { FOCUS } from "./Button";
 import { Icon } from "./Icon";
 import { LAYOUT } from "./tokens";
+import { TC } from "./motion";
 
 /** Eight lines of 24-point text, then the box scrolls. */
 const LINE = 24;
@@ -43,6 +45,9 @@ export function Composer(props: {
     }
     setTimeout(() => input?.focus(), 0);
   });
+  // With "Enter sends" off (a setting), Enter breaks the line and Mod+Enter sends from the box.
+  const focused = signal(false);
+  keymap.bind("mod+enter", () => (focused() && !prefs().send_on_enter ? send() : undefined), { scope: "app", when: "always" });
   const canSend = () => props.value.trim() !== "" && !props.disabled;
   return (
     <View
@@ -57,7 +62,7 @@ export function Composer(props: {
             pressed={lock().on}
             onChange={({ pressed }) => lock().onToggle(pressed)}
             accessibilityLabel="Confidential"
-            class={`h-8 w-8 items-center justify-center rounded-full transition-colors duration-120 aria-pressed:bg-warn-soft hover:bg-surface-2 ${FOCUS}`}
+            class={`h-8 w-8 items-center justify-center rounded-full ${TC()} aria-pressed:bg-warn-soft hover:bg-surface-2 ${FOCUS}`}
           >
             <Icon name="lock" tone={lock().on ? "warn" : "text-2"} />
           </Toggle>
@@ -70,7 +75,9 @@ export function Composer(props: {
         accessibilityLabel={props.accessibilityLabel}
         placeholder={props.placeholder}
         value={props.value}
-        submitBehavior="submit"
+        submitBehavior={prefs().send_on_enter ? "submit" : "newline"}
+        onFocus={() => focused.set(true)}
+        onBlur={() => focused.set(false)}
         onChange={({ value }) => props.onChange(value)}
         onSubmit={send}
         onCompositionChange={ime.onCompositionChange}
@@ -85,7 +92,7 @@ export function Composer(props: {
             onPress={send}
             disabled={!canSend()}
             accessibilityLabel="Send"
-            class={`h-8 w-8 items-center justify-center rounded-full transition-colors duration-120 ${FOCUS} ${
+            class={`h-8 w-8 items-center justify-center rounded-full ${TC()} ${FOCUS} ${
               canSend() ? "bg-accent hover:opacity-90" : "bg-surface-2"
             }`}
           >

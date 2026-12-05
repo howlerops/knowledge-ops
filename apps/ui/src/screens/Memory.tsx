@@ -22,6 +22,7 @@ import { Page } from "../ui/Page";
 import { Card, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { relative } from "./Ledger";
+import { TC, TT } from "../ui/motion";
 
 // Row state is module-level so it survives a re-render of the list.
 const editing = signal<string | null>(null);
@@ -164,7 +165,7 @@ function AddMemory() {
         <BaseButton
           onPress={() => adding.set(true)}
           accessibilityLabel="Add a memory"
-          class={`h-12 flex-row items-center gap-3 rounded-(--radius-card) border border-dashed border-border px-4 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+          class={`h-12 flex-row items-center gap-3 rounded-(--radius-card) border border-dashed border-border px-4 ${TC()} hover:bg-surface-2 ${FOCUS}`}
         >
           <Icon name="plus" tone="text-2" size={20} />
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Add a memory</Text>
@@ -180,7 +181,7 @@ function AddMemory() {
                 onPress={() => addKind.set(k().id)}
                 selected={addKind() === k().id}
                 accessibilityLabel={`Kind: ${k().title}`}
-                class={`h-8 justify-center rounded-full border px-3 transition-colors duration-120 ${FOCUS} ${
+                class={`h-8 justify-center rounded-full border px-3 ${TC()} ${FOCUS} ${
                   addKind() === k().id ? "border-accent bg-accent-soft" : "border-border hover:bg-surface-2"
                 }`}
               >
@@ -221,8 +222,8 @@ function Switcher() {
           onChange={({ checked }) => void setEnabled(checked)}
           accessibilityLabel="Remember things about me"
           class={`rounded-full ${FOCUS}`}
-          trackClass="h-6 w-10 justify-center rounded-full border border-border bg-surface-2 transition-colors duration-120 checked:border-accent checked:bg-accent"
-          thumbClass="ml-0.5 h-5 w-5 rounded-full bg-text-2 transition-transform duration-120 checked:translate-x-4 checked:bg-on-accent"
+          trackClass={`h-6 w-10 justify-center rounded-full border border-border bg-surface-2 ${TC()} checked:border-accent checked:bg-accent`}
+          thumbClass={`ml-0.5 h-5 w-5 rounded-full bg-text-2 ${TT()} checked:translate-x-4 checked:bg-on-accent`}
         />
       </View>
       <View class="gap-2">

@@ -5,6 +5,7 @@ import { Button, FOCUS, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { ErrorLine } from "../ui/Text";
+import { TC } from "../ui/motion";
 
 // The owner's actions on the open thread (spec 0035): rename it in the header, delete it
 // after a confirm step. Both are owner-only on the server (403 `not_owner` for anyone else),
@@ -49,7 +50,7 @@ export function ThreadMenu(props: { title: string }) {
       role="button"
       focusable
       accessibilityLabel="Conversation menu"
-      class={`h-8 w-8 items-center justify-center rounded-(--radius-control) transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+      class={`h-8 w-8 items-center justify-center rounded-(--radius-control) ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name="dots" tone="text-2" />
     </View>

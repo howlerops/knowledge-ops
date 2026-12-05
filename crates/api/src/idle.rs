@@ -379,9 +379,8 @@ impl Activity {
         if st.hold_until.is_none_or(|h| h < until) {
             st.hold_until = Some(until);
         }
-        if now > st.last {
-            st.last = now;
-        }
+        // The hold's end counts as the last activity: the quiet period starts when it is over.
+        st.last = st.last.max(now).max(until);
     }
 
     /// The moment a [`hold_for`](Self::hold_for) ends, while one is running.
@@ -700,7 +699,8 @@ pub struct IdleMonitor {
 
 #[derive(Default)]
 struct MonitorState {
-    quiet_since: Option<DateTime<Utc>>,
+    /// The last look at which something kept the process up.
+    blocked_at: Option<DateTime<Utc>>,
     snapshot: Option<(DateTime<Utc>, Option<DateTime<Utc>>)>,
 }
 
@@ -771,14 +771,16 @@ impl IdleMonitor {
                 return Verdict::Stay(vec!["idle_exit_disabled"]);
             };
             if !reasons.is_empty() {
-                st.quiet_since = None;
+                st.blocked_at = Some(now);
                 Verdict::Stay(std::mem::take(&mut reasons))
             } else {
-                // Quiet is counted from the later of this look and the last request: a
-                // request shorter than the time between looks still restarts the clock.
-                let since = *st.quiet_since.get_or_insert(now);
-                let since = since.max(self.activity.last_activity());
-                st.quiet_since = Some(since);
+                // Quiet is counted from the later of the last request and the last look at which
+                // something kept the process up: a request shorter than the time between looks
+                // still restarts the clock, and a process that has been quiet since it started
+                // is quiet from its start.
+                let since = st.blocked_at.map_or(self.activity.last_activity(), |b| {
+                    b.max(self.activity.last_activity())
+                });
                 if now >= plus(since, exit_after) {
                     Verdict::Exit
                 } else {

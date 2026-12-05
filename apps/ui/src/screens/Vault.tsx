@@ -67,6 +67,7 @@ import { Page } from "../ui/Page";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { relative } from "./Ledger";
+import { TC } from "../ui/motion";
 
 /** Who can read a file, in a few words, for a list row. */
 export function whoSees(i: VaultItem): string {
@@ -91,7 +92,7 @@ function Choice(props: { label: string; on: boolean; onPress: () => void; access
       onPress={props.onPress}
       selected={props.on}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
-      class={`h-8 flex-row items-center rounded-full border px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+      class={`h-8 flex-row items-center rounded-full border px-3 ${TC()} hover:bg-surface-2 ${FOCUS} ${
         props.on ? "border-accent bg-accent-soft" : "border-border"
       }`}
     >
@@ -183,7 +184,7 @@ function Row(props: { item: VaultItem }) {
     <BaseButton
       onPress={() => go({ screen: "vault", branch: null, item: i().id })}
       accessibilityLabel={`Open ${i().name}`}
-      class={`flex-row items-center gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+      class={`flex-row items-center gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name="file" tone="text-2" size={20} />
       <View class="min-w-0 flex-1 gap-1">

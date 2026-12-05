@@ -27,7 +27,7 @@ import {
   title,
   tryBuild,
 } from "../state/dev";
-import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
+import { Button, IconButton, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Callout, Chip, Skeleton } from "../ui/Parts";
@@ -236,5 +236,3 @@ export function CanaryBanner() {
     </If>
   );
 }
-
-void FOCUS;
