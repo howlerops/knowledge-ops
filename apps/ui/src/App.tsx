@@ -333,7 +333,7 @@ function Place(props: { n: LayoutNode; me: Me; stacked: boolean; inRow: boolean 
   return <Body />;
 }
 
-function Box(props: { n: LayoutNode; me: Me; parentRow: boolean; stacked: boolean }) {
+function Box(props: { n: LayoutNode; me: Me; parentRow: boolean; stacked: boolean; fit?: boolean }) {
   const n = props.n;
   const grows = (): boolean => !(n.id === "sidebar" || n.id === "topbar" || n.id === "evidence") || n.grow !== undefined;
   const style = () => {
@@ -343,7 +343,7 @@ function Box(props: { n: LayoutNode; me: Me; parentRow: boolean; stacked: boolea
       out.flexGrow = n.grow;
       out.flexShrink = 1;
       out.flexBasis = 0;
-    } else if (n.size === undefined && grows() && (n.children !== undefined || !(n.id === "sidebar" || n.id === "topbar"))) {
+    } else if (!props.fit && n.size === undefined && grows() && (n.children !== undefined || !(n.id === "sidebar" || n.id === "topbar"))) {
       out.flexGrow = 1;
       out.flexShrink = 1;
       out.flexBasis = 0;
@@ -379,7 +379,7 @@ function LayoutShell(props: { me: Me; tree: LayoutNode }) {
         <TopBar me={props.me} />
       </If>
       <View class={`flex-1 ${!stacked() && tree.direction === "row" ? "flex-row" : ""}`}>
-        <Box n={tree} me={props.me} parentRow={false} stacked={stacked()} />
+        <Box n={tree} me={props.me} parentRow={false} stacked={stacked()} fit={!covers(tree, screen())} />
         <If when={!covers(tree, screen())}>
           <View class="min-h-0 min-w-0 flex-1">
             <Body />

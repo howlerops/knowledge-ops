@@ -2736,7 +2736,7 @@ test("ui_customise_and_dev_panel_screenshots", async () => {
   mock.seedItem({ kind: "theme", name: "Rose", scope: "personal", author: "person-dan", content: { light: { accent: "#D6336C" }, dark: { accent: "#F06595" } } });
   mock.seedItem({ kind: "theme", name: "Brand", scope: "org", author: "person-lea", mandatory: true, content: { light: { "accent-soft": "#FCE4EC" } } });
   mock.seedItem({ kind: "settings", name: "Team quiet", scope: "team:team-sales", author: "person-ann", content: { density: "compact" } });
-  mock.seedItem({ kind: "layout", name: "Wide", scope: "personal", author: "person-dan", content: { root: { id: "main", direction: "row", children: [{ id: "sidebar", size: 260 }, { id: "main", grow: 1 }] } } });
+  mock.seedItem({ kind: "layout", name: "Wide", scope: "personal", author: "person-dan", content: { root: { id: "main", direction: "row", children: [{ id: "sidebar", size: 260 }] } } });
   mock.state.dev.requests.push(devRequest({ canary_id: "can-1" }), devRequest({ id: "req-2", status: "queued", title: "Dark by default", pull_request_url: null, branch: null }));
   mock.state.dev.canaryBundles.push("can-1");
   const shot = (name, pg) => pg.screenshot({ path: path.join(shotDir, name) });
