@@ -122,7 +122,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0094 | In-memory store shares structure between commits | 42 | fix | claude-code-standard | landed | a9af9736ef0453a82fffd8be657c0e7ff0ce7e91702d2e79be3caf279a0ffcd5 |
 | 0095 | Large-tenant load rerun after 0093 and 0094 | 43 | spike | claude-code-standard | ready |  |
 | 0096 | nsh run-time reload and code loading (spike) | 44 | spike | claude-code-standard | ready |  |
-| 0097 | Dev access flag and change requests (server side) | 45 | code | claude-code-standard | ready |  |
+| 0097 | Dev access flag and change requests (server side) | 45 | code | claude-code-standard | landed | 35b5350d74285d14cf8b31066438703225895d15102a335b2c8ce43d5593180c |
 
 <!-- adlc:end -->
 
