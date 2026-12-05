@@ -226,6 +226,24 @@ pub struct Purged {
     pub commits: Vec<CommitId>,
 }
 
+/// Why a store refuses to purge history although it implements the operation (spec 0082).
+/// A fixed code: it never carries a path, a bucket name or any text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PurgeBlock {
+    /// The storage server does not enforce the conditional writes the purge's atomic switch
+    /// relies on, so running the purge would be an unguarded overwrite.
+    StorageCannotPurgeSafely,
+}
+
+impl PurgeBlock {
+    /// The code shown to admins.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PurgeBlock::StorageCannotPurgeSafely => "storage_cannot_purge_safely",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("graph not found for tenant")]

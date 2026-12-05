@@ -7,7 +7,7 @@ use ko_kernel::{
 };
 
 use crate::types::{
-    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Purge, Purged, Ref,
+    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged, Ref,
     StoreError,
 };
 
@@ -122,6 +122,14 @@ pub trait Store: Send + Sync {
     /// verifies commit hashes must skip these and say so. `Unsupported` by default.
     async fn redacted_commits(&self, _ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
         Err(StoreError::Unsupported)
+    }
+
+    /// Whether the store would refuse [`Store::purge_history`] because the storage under it
+    /// cannot do the purge safely (spec 0082), as opposed to a purge that merely failed.
+    /// `None` when it would run. Cheap and repeatable: it must not wait for a running purge
+    /// or write tenant knowledge. `None` by default.
+    async fn purge_blocked(&self, _ctx: &TenantCtx) -> Result<Option<PurgeBlock>, StoreError> {
+        Ok(None)
     }
 }
 

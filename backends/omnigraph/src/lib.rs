@@ -22,7 +22,7 @@ use ko_kernel::{
 };
 use ko_store::{
     BranchInfo, Change, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution,
-    Purge, Purged, Ref, SearchHit, Store, StoreError,
+    Purge, PurgeBlock, Purged, Ref, SearchHit, Store, StoreError,
 };
 use serde_json::{Value, json};
 
@@ -73,6 +73,10 @@ pub struct OmnigraphStore {
     root: String,
     max_open: usize,
     allow_unconditional_pointer: bool,
+    /// What the conditional-write probe found on this store's server (a property of the
+    /// server, so one answer serves every tenant). Only a finished probe is kept: a probe
+    /// that failed to run is tried again.
+    probed: std::sync::Mutex<Option<Option<PurgeBlock>>>,
     state: tokio::sync::Mutex<State>,
     /// Test hook: make the next purge fail after this step, leaving the disk as a crash would.
     failpoint: std::sync::Mutex<Option<PurgeStep>>,
@@ -127,6 +131,7 @@ impl OmnigraphStore {
             root,
             max_open: config.max_open_graphs.max(1),
             allow_unconditional_pointer: config.allow_unconditional_pointer,
+            probed: std::sync::Mutex::new(None),
             state: tokio::sync::Mutex::new(State::default()),
             failpoint: std::sync::Mutex::new(None),
         })
@@ -267,6 +272,21 @@ impl OmnigraphStore {
         Ok(())
     }
 
+    /// Whether the storage refuses the purge's pointer switch (spec 0082): the probe's answer,
+    /// kept once it has finished. Takes no tenant lock, so it never waits for a purge.
+    async fn purge_refusal(&self, tenant: TenantId) -> Result<Option<PurgeBlock>, StoreError> {
+        if self.allow_unconditional_pointer {
+            return Ok(None);
+        }
+        let known = *self.probed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = known {
+            return Ok(found);
+        }
+        let found = self.tenant_dir(tenant).require_conditional_writes().await?;
+        *self.probed.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+        Ok(found)
+    }
+
     /// The purge (spec 0067): rebuild, then switch. See `purge.rs`.
     async fn purge_impl(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
         let tenant = ctx.tenant();
@@ -305,8 +325,14 @@ impl OmnigraphStore {
     ) -> Result<Swapped, (StoreError, bool)> {
         let pre = |e: StoreError| (e, false);
         let tenant_dir = self.tenant_dir(tenant);
-        if !self.allow_unconditional_pointer {
-            tenant_dir.require_conditional_writes().await.map_err(pre)?;
+        if self.purge_refusal(tenant).await.map_err(pre)?.is_some() {
+            return Err(pre(StoreError::Backend(
+                "the object store does not enforce If-None-Match / If-Match, which the purge \
+                 pointer `graph.current` needs; refusing to purge (set \
+                 KO_S3_ALLOW_UNCONDITIONAL_POINTER=1 only when exactly one server process \
+                 uses this bucket)"
+                    .to_owned(),
+            )));
         }
         let seen = tenant_dir.pointer().await.map_err(pre)?;
         let old_name = seen.name.clone();
@@ -869,6 +895,10 @@ impl Store for OmnigraphStore {
 
     async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
         self.purge_impl(ctx, purge).await
+    }
+
+    async fn purge_blocked(&self, ctx: &TenantCtx) -> Result<Option<PurgeBlock>, StoreError> {
+        self.purge_refusal(ctx.tenant()).await
     }
 
     async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
