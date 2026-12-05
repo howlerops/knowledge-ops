@@ -91,7 +91,7 @@ class World:
 
     def token(self, who: int, kind: str) -> str:
         self.seq += 1
-        return f"W{kind}{self.run}x{who}x{self.seq}"
+        return f"W{kind}{self.run}x{who}x{self.seq}z"
 
     async def sign_in_all(self, n: int, concurrency: int = 16) -> float:
         """Creates/signs in n people. Returns seconds taken."""
