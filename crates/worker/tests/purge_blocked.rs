@@ -182,3 +182,43 @@ async fn listing_erasures_does_not_wait_for_a_purge() {
         PurgeState::Done
     );
 }
+
+#[tokio::test]
+async fn a_blocked_purge_job_touches_nothing() {
+    let e = env();
+    let store = Refusing::new(true);
+    let (rt, t) = tenant_over(&e, store.clone()).await;
+    let commit = erase_a_file(&t, &e).await;
+    // The settle job runs and queues the purge job, which runs too: it asks, and stops.
+    Worker::new(rt.clone()).run_until_idle(ts()).await;
+    assert!(e.queue.dead().await.is_empty());
+    assert_eq!(e.queue.pending().await, 0);
+    assert_eq!(store.purge_attempts(), 0);
+    assert!(store.probes() >= 1);
+
+    // Called directly: it asks first, does nothing, reports nothing done.
+    let probes = store.probes();
+    let report = t.rt.purge_erased(ts()).await.unwrap();
+    assert_eq!(store.probes(), probes + 1);
+    assert_eq!(store.purge_attempts(), 0);
+    assert!(report.erasures.is_empty());
+    assert!(report.records.is_empty());
+    assert!(report.nodes.is_empty());
+    assert_eq!(report.versions_rewritten, 0);
+
+    // The erasure is still pending, and the purge job queued nothing further.
+    let info = t.rt.purge_info(&[commit], ts()).await.unwrap().unwrap();
+    assert_eq!(info.state, PurgeState::Pending);
+    assert_eq!(info.purged_at, None);
+    assert_eq!(e.queue.pending().await, 0);
+
+    // A direct job through the worker is not a failure or a retry either.
+    e.queue
+        .enqueue(Job::PurgeErased { tenant: t.id() })
+        .await
+        .unwrap();
+    Worker::new(rt).run_until_idle(ts()).await;
+    assert!(e.queue.dead().await.is_empty());
+    assert_eq!(e.queue.pending().await, 0);
+    assert_eq!(store.purge_attempts(), 0);
+}

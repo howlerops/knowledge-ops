@@ -345,6 +345,17 @@ impl TenantRuntime {
         if plan.is_empty() {
             return Ok(PurgeReport::default());
         }
+        // Ask the store first (spec 0085): on storage it refuses to purge safely, nothing is
+        // forgotten and no purge is attempted. The job completes; the erasures stay pending
+        // and the tick keeps reporting `Blocked`.
+        if self.purge_block().await?.is_some() {
+            tracing::warn!(
+                tenant = %self.tenant.id,
+                reason = ko_store::PurgeBlock::StorageCannotPurgeSafely.as_str(),
+                "erasure purge is blocked: the storage cannot purge history safely"
+            );
+            return Ok(PurgeReport::default());
+        }
         if let Some(indexer) = &self.indexer {
             indexer.forget(&sys, &plan.index_nodes()).await?;
         }

@@ -219,3 +219,90 @@ async fn erasing_a_person_or_a_file_reports_the_purge_and_leaves_no_text() {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
 }
+
+#[tokio::test]
+async fn the_erase_response_and_the_listing_say_blocked_over_http() {
+    use common::refusing::Refusing;
+    use std::sync::atomic::Ordering;
+
+    let store = Refusing::new(true);
+    let w = World::with_options(WorldOptions {
+        vault: true,
+        store: Some(store.clone()),
+        ..WorldOptions::default()
+    });
+    let f = w.tenant("acme").await;
+    let (bea, bea_t) = w.member(&f, "Bea", None, &["member"]).await;
+    let (cy, _) = w.member(&f, "Cy", None, &["member"]).await;
+    w.tenant_claim(&f, bea, MEMO, claim("payment_terms", "net30", MEMO_CLAIM))
+        .await;
+    w.tenant_claim(&f, cy, MEMO, claim("payment_terms", "net30", MEMO_CLAIM))
+        .await;
+    run_queue(&w).await;
+    let sources = w.sources(&f).await;
+    let bea_source = sources.iter().find(|(_, a)| *a == Some(bea)).unwrap().0;
+    let cy_source = sources.iter().find(|(_, a)| *a == Some(cy)).unwrap().0;
+
+    // Cy's source was erased long ago (through the runtime, with an old clock), so its
+    // purge is overdue by the time the listing is asked.
+    let rt = w.rt.tenant(f.tenant).await.unwrap();
+    let long_ago = Utc::now() - Duration::days(40);
+    rt.erase_source(
+        &rt.ctx(ko_kernel::Actor::Person(f.admin)),
+        cy_source,
+        long_ago,
+    )
+    .await
+    .unwrap();
+
+    // Bea's erasure, over HTTP: the server runs its queue inline and the purge is refused.
+    let r = w.delete(&format!("/v1/sources/{bea_source}"), &bea_t).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let body = r.json();
+    assert_eq!(body["purge"]["state"], "pending", "{body}");
+    assert_eq!(body["purge"]["blocked"], "storage_cannot_purge_safely");
+    assert!(body["purge"].get("reason").is_none(), "{body}");
+    assert_eq!(body["purge"]["purged_at"], Value::Null);
+
+    let r = w.get("/v1/admin/erasures", &f.admin_token).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let list = r.json();
+    let rows = list["erasures"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let state_of = |source: ko_kernel::SourceId| {
+        rows.iter()
+            .find(|e| e["sources"][0] == source.to_string())
+            .map(|e| e["purge"].clone())
+            .unwrap()
+    };
+    let bea_purge = state_of(bea_source);
+    let cy_purge = state_of(cy_source);
+    assert_eq!(bea_purge["state"], "pending");
+    assert_eq!(cy_purge["state"], "overdue");
+    for p in [&bea_purge, &cy_purge] {
+        assert_eq!(p["blocked"], "storage_cannot_purge_safely", "{p}");
+    }
+    // Nothing about the storage leaks: no path, bucket or text.
+    let text = r.text();
+    for leak in ["ZQX-API", "Acme pays", "path", "bucket", "s3://", "/tmp"] {
+        assert!(!text.contains(leak), "{leak} in {text}");
+    }
+    assert_eq!(store.purge_attempts.load(Ordering::SeqCst), 0);
+
+    // The storage stops refusing: the next tick queues the purge and it runs.
+    store.blocked.store(false, Ordering::SeqCst);
+    assert_eq!(
+        rt.purge_tick(Utc::now() + Duration::hours(2))
+            .await
+            .unwrap(),
+        ko_worker::PurgeTick::Queued
+    );
+    run_queue(&w).await;
+    let r = w.get("/v1/admin/erasures", &f.admin_token).await;
+    let list = r.json();
+    for row in list["erasures"].as_array().unwrap() {
+        assert_eq!(row["purge"]["state"], "done", "{row}");
+        assert!(row["purge"].get("blocked").is_none(), "{row}");
+    }
+    assert!(!w.history_contains(&f, "ZQX-API-STATEMENT-5").await);
+}

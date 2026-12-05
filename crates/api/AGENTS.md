@@ -321,3 +321,10 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 `purge` in the erase responses and `GET /v1/admin/erasures` gains `blocked:
 "storage_cannot_purge_safely"` only while the store refuses to purge on its storage. The state
 stays `pending` (`overdue` after the period). Never a path, bucket name or text.
+
+## Testing a blocked purge over HTTP (spec 0085)
+
+`WorldOptions::store` (default `None`: in-memory) runs a world over a test-supplied store;
+`common::refusing::Refusing` is one that refuses the purge as unsafe while `blocked` is set.
+The HTTP clock is the real one, so an overdue erasure is made through the runtime with an old `now`.
+Test: `the_erase_response_and_the_listing_say_blocked_over_http` (`tests/erasures.rs`).

@@ -191,3 +191,10 @@ storage (`Store::purge_blocked`); `purge_tick` returns `PurgeTick::Blocked` afte
 one warn line per tick and queues nothing. Listing and `purge_info` never take a tenant lock.
 Known gap: `TenantRuntime::purge_erased` (`tenant.rs`) does not check `purge_block` itself; it
 relies on the store answering the refused purge with `Unsupported`.
+
+## The purge job asks first (spec 0085)
+
+`TenantRuntime::purge_erased` calls `purge_block()` after finding something to purge and before
+`Indexer::forget`: when the store refuses on this storage it logs one fixed line, returns an empty
+`PurgeReport` and the job completes (no forget, no `purge_history` call, no failure or retry). The
+erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_purge_job_touches_nothing`.
