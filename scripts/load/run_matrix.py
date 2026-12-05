@@ -212,8 +212,18 @@ async def session(plan: dict, out_path: str):
             requests the client dropped may remain) and when it was fully idle (`idle_s`), or None
             for a session without Postgres."""
             if not plan.get("pg"):
-                await asyncio.sleep(3)
-                return None
+                # No job table to ask: wait until the stub model has seen no new call for 8 s.
+                t = time.monotonic()
+                last, still = None, time.monotonic()
+                while time.monotonic() - t < limit:
+                    st = json.loads((await w.stub.request("GET", "/_stats")).body)
+                    n = sum(st.get("calls", {}).values())
+                    if n != last:
+                        last, still = n, time.monotonic()
+                    elif time.monotonic() - still > 8:
+                        return {"idle": True, "idle_s": round(time.monotonic() - t - 8, 1), "by": "no model call for 8 s"}
+                    await asyncio.sleep(1)
+                return {"idle": False, "by": "no model call for 8 s"}
             t = time.monotonic()
             out: dict = {"idle": False}
             while time.monotonic() - t < limit:
