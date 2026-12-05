@@ -1,7 +1,7 @@
 name: s3
 
 # Runs the object-storage tests of the persistent backend against a real S3 server that
-# enforces conditional writes (MinIO, started on the runner). The backend build is large:
+# enforces conditional writes (MinIO or another server, started on the runner). The backend build is large:
 # expect about half an hour.
 
 on:
@@ -24,11 +24,10 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"
-      # Not secrets: credentials of a MinIO that lives for this job only.
+      # Not secrets: credentials of an S3 server that lives for this job only.
       AWS_ACCESS_KEY_ID: ci-only-access
       AWS_SECRET_ACCESS_KEY: ci-only-secret-key
       AWS_REGION: us-east-1
-      AWS_ENDPOINT_URL: http://127.0.0.1:9000
       AWS_ALLOW_HTTP: "true"
       KO_TEST_S3_URI: s3://ko-ci/graphs
     steps:
@@ -52,34 +51,59 @@ jobs:
           sudo docker image prune -af >/dev/null
           df -h /
 
-      - name: Start MinIO and create the bucket
+      # The MinIO image is no longer on Docker Hub, so several servers are tried in turn. One
+      # is used only if it refuses both a conditional create over an existing key and a
+      # conditional update with a stale ETag: otherwise this job proves nothing about the swap.
+      - name: Start an S3 server that enforces conditional writes
         run: |
-          set -eu
-          docker run -d --name minio --network host \
-            -e MINIO_ROOT_USER="$AWS_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$AWS_SECRET_ACCESS_KEY" \
-            minio/minio:latest server /data --address 127.0.0.1:9000
-          for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 1
-          done
-          docker logs minio 2>&1 | head -5
-          aws --endpoint-url "$AWS_ENDPOINT_URL" s3 mb s3://ko-ci
-          # The server must refuse a conditional create over an existing key, or this job
-          # proves nothing about the pointer swap.
+          set -u
           echo a > /tmp/a
-          aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-object --bucket ko-ci --key probe --body /tmp/a --if-none-match '*'
-          if aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-object --bucket ko-ci --key probe --body /tmp/a --if-none-match '*'; then
-            echo "::error::this MinIO accepted a conditional create over an existing key"; exit 1
-          fi
+          enforces() {
+            aws --endpoint-url "$1" s3 mb s3://ko-ci >/dev/null 2>&1 || return 1
+            aws --endpoint-url "$1" s3api put-object --bucket ko-ci --key probe --body /tmp/a --if-none-match '*' >/dev/null || return 1
+            if aws --endpoint-url "$1" s3api put-object --bucket ko-ci --key probe --body /tmp/a --if-none-match '*' >/dev/null 2>&1; then
+              echo "accepted a conditional create over an existing key"; return 1
+            fi
+            if aws --endpoint-url "$1" s3api put-object --bucket ko-ci --key probe --body /tmp/a --if-match '"0000"' >/dev/null 2>&1; then
+              echo "accepted a conditional update with a stale ETag"; return 1
+            fi
+            aws --endpoint-url "$1" s3api delete-object --bucket ko-ci --key probe >/dev/null
+          }
+          wait_for() { for i in $(seq 1 40); do curl -s -o /dev/null "$1" && return 0; sleep 1; done; return 1; }
+          try() { # name endpoint health-url docker-args...
+            name=$1; endpoint=$2; health=$3; shift 3
+            echo "== trying $name"
+            docker rm -f s3 >/dev/null 2>&1 || true
+            docker run -d --name s3 --network host "$@" >/dev/null 2>&1 || { echo "could not start $name"; return 1; }
+            wait_for "$health" || { echo "$name did not come up"; docker logs s3 2>&1 | tail -5; return 1; }
+            enforces "$endpoint" || { echo "$name does not qualify"; return 1; }
+            echo "using $name at $endpoint"
+            echo "AWS_ENDPOINT_URL=$endpoint" >> "$GITHUB_ENV"
+            echo "S3_SERVER=$name" >> "$GITHUB_ENV"
+          }
+          creds="-e MINIO_ROOT_USER=$AWS_ACCESS_KEY_ID -e MINIO_ROOT_PASSWORD=$AWS_SECRET_ACCESS_KEY"
+          try "MinIO (quay.io)" http://127.0.0.1:9000 http://127.0.0.1:9000/minio/health/live \
+              $creds quay.io/minio/minio:latest server /data --address 127.0.0.1:9000 && exit 0
+          try "MinIO (Docker Hub)" http://127.0.0.1:9000 http://127.0.0.1:9000/minio/health/live \
+              $creds minio/minio:latest server /data --address 127.0.0.1:9000 && exit 0
+          try "LocalStack 4" http://127.0.0.1:4566 http://127.0.0.1:4566/_localstack/health \
+              -e SERVICES=s3 localstack/localstack:4.0 && exit 0
+          try "SeaweedFS" http://127.0.0.1:8333 http://127.0.0.1:8333 \
+              -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY chrislusf/seaweedfs:latest server -s3 -ip.bind=127.0.0.1 && exit 0
+          echo "::error::no S3 server that enforces conditional writes could be started on this runner"
+          exit 1
 
       - name: Rust toolchain
         run: |
           rustup show
           cargo --version
 
-      - name: Object-storage tests against MinIO
+      - name: Object-storage tests against the S3 server
         working-directory: backends/omnigraph
         run: cargo test --locked --test real_s3 -- --nocapture --test-threads=1
 
-      - name: MinIO log
+      - name: S3 server log
         if: always()
-        run: docker logs minio 2>&1 | tail -40 || true
+        run: |
+          echo "server: ${S3_SERVER:-none}"
+          docker logs s3 2>&1 | tail -40 || true
