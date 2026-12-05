@@ -1,0 +1,9 @@
+id = "0081"
+title = "The Helm chart installed on a real cluster (kind) in CI"
+spec = "docs/specs/0081-chart-on-a-real-cluster.md"
+wave = "35"
+kind = "tooling"
+depends_on = ["0068"]
+owns = [".github/workflows/images.yml"]
+crates = []
+harness = "claude-code-standard"

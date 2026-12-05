@@ -2,7 +2,8 @@ name: images
 
 # Builds both server images from the pinned base images, starts each one read-only as the
 # non-root user on a port other than the default, and waits for Docker to report it healthy.
-# The persistent image is also restarted on the same volume. With `run_eval`, the core eval
+# The persistent image is also restarted on the same volume and then installed with the Helm
+# chart on a kind cluster in the same job. With `run_eval`, the core eval
 # scenarios are run against the container (needs the KO_EVAL_API_KEY secret; costs money).
 #
 # The Omnigraph build is about 40 minutes cold. It needs more disk than a runner has free,
@@ -23,6 +24,7 @@ on:
       - Cargo.lock
       - Cargo.toml
       - .dockerignore
+      - deploy/helm/**
       - .github/workflows/images.yml
   push:
     branches: [main]
@@ -174,6 +176,74 @@ jobs:
           done
           docker logs ko
           exit 1
+
+      # The Helm chart on a real cluster (kind, on this runner): the image is loaded into the
+      # cluster, the chart is installed with its default security settings and NetworkPolicy,
+      # and the pod is deleted once to show that the volume brings the data back.
+      - name: Cluster install with the Helm chart
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          docker rm -f ko >/dev/null
+          kind version; helm version --short; kubectl version --client
+          kind create cluster --name ko --wait 180s
+          kind load docker-image "$IMAGE" --name ko
+          kubectl create secret generic knowledge-ops-secrets \
+            --from-literal=KO_DEV_TOKEN="$KO_DEV_TOKEN" \
+            --from-literal=OPENAI_API_KEY=placeholder-not-a-key \
+            --from-literal=KO_MASTER_KEY="$(head -c 32 /dev/urandom | base64 -w0)"
+          helm lint deploy/helm/knowledge-ops
+          helm install ko deploy/helm/knowledge-ops \
+            --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" \
+            --set image.pullPolicy=Never \
+            --set server.provider=openai --set server.model=not-called-in-this-job \
+            --set vault.enabled=true --set persistence.size=1Gi \
+            --set resources.requests.cpu=100m --set resources.requests.memory=256Mi \
+            --wait --timeout 10m
+          kubectl get statefulset,pod,svc,pvc,ingress,networkpolicy,pdb -o wide
+
+      - name: The pod serves, and a deleted pod comes back with its data
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          pod=$(kubectl get pod -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          forward() {
+            kubectl port-forward "pod/$pod" 18100:8080 >/tmp/pf.log 2>&1 &
+            echo $! > /tmp/pf.pid
+            for i in $(seq 1 30); do
+              curl -s -o /dev/null http://127.0.0.1:18100/healthz && return 0; sleep 1
+            done
+            cat /tmp/pf.log; return 1
+          }
+          forward
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18100/healthz)" = "200"
+          # No token: refused. With the token from the Secret: served.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18100/v1/ontology)" = "401"
+          auth="authorization: Bearer $KO_DEV_TOKEN"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$auth" http://127.0.0.1:18100/v1/ontology)" = "200"
+          # A write that needs no model call and lands on the volume: the workspace's model settings.
+          code=$(curl -s -o /tmp/put.json -w '%{http_code}' -X PUT -H "$auth" -H 'content-type: application/json' \
+            -d '{"preset":"openai","model":"kept-across-restart"}' http://127.0.0.1:18100/v1/settings/models)
+          cat /tmp/put.json; echo " ($code)"
+          case "$code" in 2*) ;; *) exit 1 ;; esac
+          # The container runs as the unprivileged user on a read-only root filesystem.
+          kubectl exec "$pod" -- ko-healthcheck
+          kubectl get pod "$pod" -o jsonpath='{.spec.containers[0].securityContext}'; echo
+          kill "$(cat /tmp/pf.pid)" || true
+          kubectl delete pod "$pod" --wait=true
+          sts=$(kubectl get statefulset -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          forward
+          curl -s -H "$auth" http://127.0.0.1:18100/v1/settings/models | tee /tmp/get.json; echo
+          grep -q 'kept-across-restart' /tmp/get.json
+          kill "$(cat /tmp/pf.pid)" || true
+
+      - name: Cluster state
+        if: ${{ always() && matrix.persistent }}
+        run: |
+          kubectl get pod -o wide || true
+          kubectl describe pod -l app.kubernetes.io/instance=ko | tail -40 || true
+          kubectl logs -l app.kubernetes.io/instance=ko --tail=60 || true
 
       - name: Logs
         if: always()
