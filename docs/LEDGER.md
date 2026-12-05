@@ -111,8 +111,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0083 | Sign-in over https, a first sign-in, and a rotated key, against Dex | 36 | tooling | claude-code-standard | landed | 8546b48 |
 | 0084 | The chart: bucket settings, an upgrade, and Postgres inside the cluster | 36 | tooling | claude-code-standard | landed | 8496812 |
 | 0085 | The blocked purge through the API, and checked before the job runs | 37 | code | claude-code-standard | landed | 4e68fde |
-| 0086 | What a read costs on object storage, and reducing it | 37 | code | claude-code-standard | ready |  |
-| 0087 | The purge on an S3 server that enforces conditional writes (MinIO in CI) | 38 | code | claude-code-standard | blocked |  |
+| 0086 | What a read costs on object storage, and reducing it | 37 | code | claude-code-standard | landed | c4ce845 |
+| 0087 | The purge on an S3 server that enforces conditional writes (MinIO in CI) | 38 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
