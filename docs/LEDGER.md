@@ -104,7 +104,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0076 | Tenant-supplied model URLs where a proxy is the only way out | 34 | code | claude-code-standard | landed | 943be0e |
 | 0077 | Erasing a person deletes the bot replies in Slack; erasure tested through the routes | 34 | code | claude-code-standard | landed | 943be0e |
 | 0078 | The persistent server on a real S3 API (Garage) | 35 | code | claude-code-standard | ready |  |
-| 0079 | Sign-in against a real identity provider (Dex) in a real browser | 35 | tooling | claude-code-standard | ready |  |
+| 0079 | Sign-in against a real identity provider (Dex) in a real browser | 35 | tooling | claude-code-standard | landed | cc04a11 |
 | 0080 | Tenant models through a real proxy, end to end | 35 | tooling | claude-code-standard | landed | 4b5ac67 |
 | 0081 | The Helm chart installed on a real cluster (kind) in CI | 35 | tooling | claude-code-standard | ready |  |
 
