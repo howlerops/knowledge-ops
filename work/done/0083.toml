@@ -1,0 +1,6 @@
+id = "0083"
+commit = "8546b48"
+landed_at = "2026-12-05T03:51:03Z"
+agent = "worker83"
+tests_passed = 1039
+notes = "scripts/real/oidc.sh against Dex over https with a private CA (SSL_CERT_FILE): first sign-in creates a member named from the name claim; SCIM deactivation revokes the session and refuses the next sign-in; an unknown signing key is fetched on demand (refused inside the 30 s refresh window, works on retry); a session survives a server restart only with Postgres. No product fault found. Not run: other providers, a real SCIM client, the server behind TLS."

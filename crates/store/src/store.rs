@@ -7,8 +7,8 @@ use ko_kernel::{
 };
 
 use crate::types::{
-    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged, Ref,
-    StoreError,
+    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged,
+    Ref, StoreError,
 };
 
 #[derive(Debug, Clone, PartialEq)]

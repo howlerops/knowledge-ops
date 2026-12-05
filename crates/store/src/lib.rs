@@ -15,5 +15,6 @@ pub use memory::MemoryStore;
 pub use store::{SearchHit, Store, get_record, records_of};
 pub use types::{
     BranchInfo, Change, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeConflict,
-    MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged, Ref, Replacement, StoreError, VersionPurge,
+    MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged, Ref, Replacement, StoreError,
+    VersionPurge,
 };

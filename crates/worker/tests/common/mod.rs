@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -694,5 +695,186 @@ impl Store for NoPurge {
         l: usize,
     ) -> Result<Vec<SearchHit>, StoreError> {
         self.0.search_text(c, at, q, t, l).await
+    }
+}
+
+/// A store whose storage can be told to refuse the purge as unsafe (spec 0082), counting how
+/// often it was asked and how often a purge was attempted. Over a `MemoryStore`.
+pub struct Refusing {
+    pub inner: MemoryStore,
+    pub blocked: std::sync::atomic::AtomicBool,
+    pub probes: std::sync::atomic::AtomicUsize,
+    pub purge_attempts: std::sync::atomic::AtomicUsize,
+    /// While true, `purge_history` announces itself on `entered` and then waits for a permit
+    /// on `release` (a purge that is running and takes its time).
+    pub hold: std::sync::atomic::AtomicBool,
+    pub entered: tokio::sync::Notify,
+    pub release: tokio::sync::Semaphore,
+}
+
+impl Refusing {
+    pub fn new(blocked: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemoryStore::new(),
+            blocked: std::sync::atomic::AtomicBool::new(blocked),
+            probes: std::sync::atomic::AtomicUsize::new(0),
+            purge_attempts: std::sync::atomic::AtomicUsize::new(0),
+            hold: std::sync::atomic::AtomicBool::new(false),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+        })
+    }
+    pub fn probes(&self) -> usize {
+        self.probes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn purge_attempts(&self) -> usize {
+        self.purge_attempts
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl Store for Refusing {
+    async fn create_graph(&self, c: &TenantCtx, m: CommitMeta) -> Result<Commit, StoreError> {
+        self.inner.create_graph(c, m).await
+    }
+    async fn graph_exists(&self, c: &TenantCtx) -> Result<bool, StoreError> {
+        self.inner.graph_exists(c).await
+    }
+    async fn branches(&self, c: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
+        self.inner.branches(c).await
+    }
+    async fn create_branch(
+        &self,
+        c: &TenantCtx,
+        n: &BranchName,
+        f: &Ref,
+    ) -> Result<BranchInfo, StoreError> {
+        self.inner.create_branch(c, n, f).await
+    }
+    async fn delete_branch(&self, c: &TenantCtx, n: &BranchName) -> Result<(), StoreError> {
+        self.inner.delete_branch(c, n).await
+    }
+    async fn resolve(&self, c: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
+        self.inner.resolve(c, at).await
+    }
+    async fn commit(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        h: Option<&CommitId>,
+        ch: ChangeSet,
+        m: CommitMeta,
+    ) -> Result<Commit, StoreError> {
+        self.inner.commit(c, b, h, ch, m).await
+    }
+    async fn merge(
+        &self,
+        c: &TenantCtx,
+        s: &BranchName,
+        t: &BranchName,
+        r: &[MergeResolution],
+        m: CommitMeta,
+    ) -> Result<MergeOutcome, StoreError> {
+        self.inner.merge(c, s, t, r, m).await
+    }
+    async fn get_commit(&self, c: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {
+        self.inner.get_commit(c, id).await
+    }
+    async fn log(&self, c: &TenantCtx, at: &Ref, l: usize) -> Result<Vec<Commit>, StoreError> {
+        self.inner.log(c, at, l).await
+    }
+    async fn commit_at(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        at: DateTime<Utc>,
+    ) -> Result<Option<CommitId>, StoreError> {
+        self.inner.commit_at(c, b, at).await
+    }
+    async fn diff(&self, c: &TenantCtx, f: &Ref, t: &Ref) -> Result<Diff, StoreError> {
+        self.inner.diff(c, f, t).await
+    }
+    async fn get_node(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+    ) -> Result<Option<Node>, StoreError> {
+        self.inner.get_node(c, at, id).await
+    }
+    async fn get_edge(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: EdgeId,
+    ) -> Result<Option<Edge>, StoreError> {
+        self.inner.get_edge(c, at, id).await
+    }
+    async fn nodes_by_type(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.inner.nodes_by_type(c, at, ty).await
+    }
+    async fn edges_from(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.inner.edges_from(c, at, n, ty).await
+    }
+    async fn edges_to(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.inner.edges_to(c, at, n, ty).await
+    }
+    async fn search_text(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        q: &str,
+        t: Option<&[TypeName]>,
+        l: usize,
+    ) -> Result<Vec<SearchHit>, StoreError> {
+        self.inner.search_text(c, at, q, t, l).await
+    }
+    async fn purge_history(
+        &self,
+        c: &TenantCtx,
+        p: &ko_store::Purge,
+    ) -> Result<ko_store::Purged, StoreError> {
+        self.purge_attempts.fetch_add(1, Ordering::SeqCst);
+        if self.hold.load(Ordering::SeqCst) {
+            self.entered.notify_one();
+            if let Ok(permit) = self.release.acquire().await {
+                permit.forget();
+            }
+        }
+        if self.blocked.load(Ordering::SeqCst) {
+            return Err(StoreError::Unsupported);
+        }
+        self.inner.purge_history(c, p).await
+    }
+    async fn redacted_commits(&self, c: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+        self.inner.redacted_commits(c).await
+    }
+    async fn purge_blocked(
+        &self,
+        _c: &TenantCtx,
+    ) -> Result<Option<ko_store::PurgeBlock>, StoreError> {
+        self.probes.fetch_add(1, Ordering::SeqCst);
+        Ok(self
+            .blocked
+            .load(Ordering::SeqCst)
+            .then_some(ko_store::PurgeBlock::StorageCannotPurgeSafely))
     }
 }
