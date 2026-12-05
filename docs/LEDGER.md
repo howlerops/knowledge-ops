@@ -125,6 +125,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0097 | Dev access flag and change requests (server side) | 45 | code | claude-code-standard | landed | 35b5350d74285d14cf8b31066438703225895d15102a335b2c8ce43d5593180c |
 | 0098 | Customisation as data: personal, team, organisation (server side) | 46 | code | claude-code-standard | landed | 61db76140e88c54d3abd095ce4c6b619f1cef7c63315e82ed8ca9e3a125e40fb |
 | 0099 | CI workflow that carries out a change request | 46 | tooling | claude-code-standard | landed | 65081c0f42a1119fa740ec06e10893da849bdd3c240a83e7a7ef943505cc6950 |
+| 0100 | Canary UI bundles, CI callback, erasing customisations | 47 | code | claude-code-standard | ready |  |
+| 0101 | UI: apply customisations, Customise screen, dev panel | 47 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
