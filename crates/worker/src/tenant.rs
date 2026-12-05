@@ -345,10 +345,39 @@ impl TenantRuntime {
         if plan.is_empty() {
             return Ok(PurgeReport::default());
         }
+        if self.purge_block().await?.is_some() {
+            tracing::warn!(
+                tenant = %self.tenant.id,
+                reason = ko_store::PurgeBlock::StorageCannotPurgeSafely.as_str(),
+                "erasure purge is blocked: the storage cannot purge history safely"
+            );
+            return Ok(PurgeReport {
+                pending_reason: Some(CANNOT_PURGE_REASON.to_owned()),
+                ..PurgeReport::default()
+            });
+        }
         if let Some(indexer) = &self.indexer {
             indexer.forget(&sys, &plan.index_nodes()).await?;
         }
-        let report = self.graph.apply_purge(&sys, plan, now).await?;
+        // A store that refuses on this storage leaves the erasures pending, visibly, and the
+        // job completes: a retry would be refused again (spec 0082).
+        let report = match self.graph.apply_purge(&sys, plan, now).await {
+            Ok(report) => report,
+            Err(e) => {
+                if self.purge_block().await?.is_some() {
+                    tracing::warn!(
+                        tenant = %self.tenant.id,
+                        reason = ko_store::PurgeBlock::StorageCannotPurgeSafely.as_str(),
+                        "erasure purge is blocked: the storage cannot purge history safely"
+                    );
+                    return Ok(PurgeReport {
+                        pending_reason: Some(crate::tenant::CANNOT_PURGE_REASON.to_owned()),
+                        ..PurgeReport::default()
+                    });
+                }
+                return Err(e.into());
+            }
+        };
         if report.pending_reason.is_some() {
             tracing::warn!(
                 tenant = %self.tenant.id,

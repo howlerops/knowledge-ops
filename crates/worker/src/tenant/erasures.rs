@@ -5,7 +5,7 @@
 use chrono::{DateTime, Duration, Utc};
 use ko_graph::{ErasureRecord, PurgeStatus};
 use ko_kernel::{CommitId, NodeId, SourceId};
-use ko_store::StoreError;
+use ko_store::{PurgeBlock, StoreError};
 
 use super::TenantRuntime;
 use crate::error::RuntimeError;
@@ -53,6 +53,9 @@ pub struct PurgeInfo {
     pub due_at: DateTime<Utc>,
     /// Set only while the store cannot purge at all.
     pub reason: Option<String>,
+    /// Set while the store implements the purge but refuses to run it because its storage
+    /// cannot do it safely (spec 0082). A fixed code, never a path or text.
+    pub blocked: Option<PurgeBlock>,
 }
 
 /// One erasure commit as listed for admins.
@@ -76,6 +79,9 @@ pub enum PurgeTick {
     Queued,
     /// An erasure is waiting but the store cannot purge: logged, nothing queued.
     Unsupported,
+    /// An erasure is waiting but the store refuses to purge on this storage (spec 0082):
+    /// logged once, nothing queued.
+    Blocked,
 }
 
 fn info_of(
@@ -83,6 +89,7 @@ fn info_of(
     days: u32,
     now: DateTime<Utc>,
     can_purge: bool,
+    blocked: Option<PurgeBlock>,
 ) -> Option<PurgeInfo> {
     let erased_at = records.iter().map(|r| r.erased_at).min()?;
     let pending: Vec<&&ErasureRecord> = records
@@ -103,6 +110,7 @@ fn info_of(
             purged_at,
             due_at: erased_at + Duration::days(i64::from(days)),
             reason: None,
+            blocked: None,
         });
     }
     let due_at = pending
@@ -120,6 +128,7 @@ fn info_of(
         purged_at: None,
         due_at,
         reason: (!can_purge).then(|| CANNOT_PURGE_REASON.to_owned()),
+        blocked,
     })
 }
 
@@ -140,6 +149,18 @@ impl TenantRuntime {
         }
     }
 
+    /// Why the store would refuse a purge on its storage right now, if it would (spec 0082).
+    /// Takes no tenant lock: a running or failing purge is not waited for.
+    pub async fn purge_block(&self) -> Result<Option<PurgeBlock>, RuntimeError> {
+        let sys = self.system_ctx();
+        let store = self.graph.system_store(&sys)?;
+        match store.purge_blocked(&sys).await {
+            Ok(block) => Ok(block),
+            Err(StoreError::Unsupported) => Ok(None),
+            Err(e) => Err(ko_graph::GraphError::from(e).into()),
+        }
+    }
+
     /// The purge state of the erasure commits `commits` taken together: `Done` only when every
     /// one is, else `Pending` or, past the deadline, `Overdue`. `None` when none of them is an
     /// erasure commit (an erasure that had nothing to do writes none).
@@ -156,12 +177,12 @@ impl TenantRuntime {
         if wanted.is_empty() {
             return Ok(None);
         }
-        let can_purge = if wanted.iter().any(|r| r.purge == PurgeStatus::Pending) {
-            self.store_can_purge().await?
+        let (can_purge, blocked) = if wanted.iter().any(|r| r.purge == PurgeStatus::Pending) {
+            (self.store_can_purge().await?, self.purge_block().await?)
         } else {
-            true
+            (true, None)
         };
-        Ok(info_of(&wanted, self.purge_days, now, can_purge))
+        Ok(info_of(&wanted, self.purge_days, now, can_purge, blocked))
     }
 
     /// Every erasure commit, newest first, with its purge state.
@@ -170,10 +191,10 @@ impl TenantRuntime {
         now: DateTime<Utc>,
     ) -> Result<Vec<ErasureEntry>, RuntimeError> {
         let records = self.graph.erasures(&self.system_ctx()).await?;
-        let can_purge = if records.iter().any(|r| r.purge == PurgeStatus::Pending) {
-            self.store_can_purge().await?
+        let (can_purge, blocked) = if records.iter().any(|r| r.purge == PurgeStatus::Pending) {
+            (self.store_can_purge().await?, self.purge_block().await?)
         } else {
-            true
+            (true, None)
         };
         let mut out: Vec<ErasureEntry> = records
             .iter()
@@ -183,7 +204,7 @@ impl TenantRuntime {
                     kind: r.origin.kind(),
                     sources: r.sources.clone(),
                     subject: r.origin.subject(),
-                    purge: info_of(&[r], self.purge_days, now, can_purge)?,
+                    purge: info_of(&[r], self.purge_days, now, can_purge, blocked)?,
                 })
             })
             .collect();
@@ -192,7 +213,8 @@ impl TenantRuntime {
     }
 
     /// The periodic check (spec 0068): when an erasure has been pending for more than an hour
-    /// and no purge job is waiting, queues one. A store that cannot purge is logged once per
+    /// and no purge job is waiting, queues one. A store that cannot purge, or refuses to on its
+    /// storage ([`PurgeTick::Blocked`]), is logged once per
     /// call at warn with the tenant id (no text) and nothing is queued, since a retry cannot
     /// help.
     pub async fn purge_tick(&self, now: DateTime<Utc>) -> Result<PurgeTick, RuntimeError> {
@@ -212,6 +234,16 @@ impl TenantRuntime {
                 "erasure purge is pending and the store cannot purge history"
             );
             return Ok(PurgeTick::Unsupported);
+        }
+        // A store that refuses on this storage is asked once per tick (the probe is kept) and
+        // logs one line; the purge job is not queued to fail again.
+        if self.purge_block().await?.is_some() {
+            tracing::warn!(
+                tenant = %self.tenant.id,
+                reason = PurgeBlock::StorageCannotPurgeSafely.as_str(),
+                "erasure purge is blocked: the storage cannot purge history safely"
+            );
+            return Ok(PurgeTick::Blocked);
         }
         let tenant = self.tenant.id;
         let waiting = self
