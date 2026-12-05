@@ -29,7 +29,9 @@ type ApiResult<T> = Result<T, ApiError>;
 
 /// The `purge` object of an erase response and of `GET /v1/admin/erasures`: where the removal of
 /// the erased text from stored history stands (ADR 0014). Times only, never text. `reason` is
-/// present only while the store cannot purge at all. `null` when no erasure commit was made
+/// present only while the store cannot purge at all. `blocked` (spec 0082) is present only
+/// while the store refuses to purge because its storage cannot do it safely:
+/// `"storage_cannot_purge_safely"`, never a path, bucket or text. `null` when no erasure commit was made
 /// (a source shredded long ago by a connector, which has no commit of its own).
 pub(crate) fn purge_json(info: Option<&PurgeInfo>) -> Value {
     let Some(info) = info else {
@@ -43,6 +45,9 @@ pub(crate) fn purge_json(info: Option<&PurgeInfo>) -> Value {
     });
     if let (Some(reason), Some(map)) = (&info.reason, out.as_object_mut()) {
         map.insert("reason".to_owned(), json!(reason));
+    }
+    if let (Some(blocked), Some(map)) = (info.blocked, out.as_object_mut()) {
+        map.insert("blocked".to_owned(), json!(blocked.as_str()));
     }
     out
 }
@@ -387,4 +392,33 @@ pub async fn reindex(
         StatusCode::ACCEPTED,
         Json(json!({ "job": job, "index": state.runtime.index().is_some() })),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use chrono::{Duration, TimeZone};
+    use ko_worker::PurgeState;
+
+    fn info(blocked: Option<ko_store::PurgeBlock>) -> PurgeInfo {
+        let at = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        PurgeInfo {
+            state: PurgeState::Pending,
+            erased_at: at,
+            purged_at: None,
+            due_at: at + Duration::days(30),
+            reason: None,
+            blocked,
+        }
+    }
+
+    #[test]
+    fn the_purge_object_names_a_blocked_purge_and_only_then() {
+        let blocked = purge_json(Some(&info(Some(ko_store::PurgeBlock::StorageCannotPurgeSafely))));
+        assert_eq!(blocked["blocked"], "storage_cannot_purge_safely");
+        assert_eq!(blocked["state"], "pending");
+        let plain = purge_json(Some(&info(None)));
+        assert!(plain.as_object().unwrap().get("blocked").is_none());
+    }
 }

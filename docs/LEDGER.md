@@ -109,7 +109,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0081 | The Helm chart installed on a real cluster (kind) in CI | 35 | tooling | claude-code-standard | landed | 4b5ac67 |
 | 0082 | A purge the storage server cannot do safely is visible to an admin | 36 | code | claude-code-standard | ready |  |
 | 0083 | Sign-in over https, a first sign-in, and a rotated key, against Dex | 36 | tooling | claude-code-standard | landed | 8546b48 |
-| 0084 | The chart: bucket settings, an upgrade, and Postgres inside the cluster | 36 | tooling | claude-code-standard | ready |  |
+| 0084 | The chart: bucket settings, an upgrade, and Postgres inside the cluster | 36 | tooling | claude-code-standard | landed | 8496812 |
 
 <!-- adlc:end -->
 

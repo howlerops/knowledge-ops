@@ -56,8 +56,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   and the chart is installed on a kind cluster in the same CI job (spec 0081): default pod
   security, NetworkPolicy, Ingress object and PodDisruptionBudget, vault on; the pod answers,
   refuses a request without the token, and a deleted pod comes back with a write made before.
-  That is one node on a CI runner: no ingress controller or certificate, no cloud volume
-  class, no upgrade between versions, no Postgres or sign-in inside the cluster. `dockerd`
+  The job then upgrades the release to a second image tag and moves the control plane to
+  a Postgres inside the cluster behind the chart's NetworkPolicy (spec 0084). That is one
+  node on a CI runner: no ingress controller or certificate, no cloud volume class, no
+  managed Postgres, no sign-in and no bucket inside the cluster. `dockerd`
   starts in the build container with `--iptables=false --bridge=none --storage-driver=vfs`;
   builds need `--network host` and base images that trust the build proxy.
 - **OIDC sign-in against other providers, and SCIM against any.** Sign-in now passes against

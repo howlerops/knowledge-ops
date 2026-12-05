@@ -10,6 +10,7 @@ use std::time::Duration as StdDuration;
 
 use chrono::Duration;
 use common::*;
+use ko_files::{Placement, Upload};
 use ko_kernel::*;
 use ko_store::PurgeBlock;
 use ko_worker::{Job, JobQueue, NewTenant, PurgeState, PurgeTick, Worker};
@@ -39,24 +40,41 @@ async fn tenant_over(e: &Env, store: Arc<Refusing>) -> (ko_worker::Runtime, T) {
     (rt, t)
 }
 
+/// Erases a file whose name is in the history, so the purge has something to rewrite. The
+/// erasure's settle job is queued but not run.
+async fn erase_a_file(t: &T, e: &Env) -> CommitId {
+    let ctx = t.admin_ctx();
+    let up =
+        t.rt.upload_file(
+            &ctx,
+            Upload {
+                name: "payroll-ZQX-BLOCKED.bin".to_owned(),
+                declared_mime: None,
+                bytes: vec![0, 1, 2, 3, 0, 255, 254],
+                placement: Placement::Company,
+                labels: LabelSet::empty(),
+                now: ts(),
+            },
+        )
+        .await
+        .unwrap()
+        .item;
+    let _ = e;
+    let erased = t.rt.erase_file(&ctx, up.id, ts()).await.unwrap();
+    erased.commits[0].clone()
+}
+
 #[tokio::test]
 async fn a_purge_the_store_refuses_as_unsafe_is_reported_blocked() {
     let e = env();
     let store = Refusing::new(true);
     let (rt, t) = tenant_over(&e, store.clone()).await;
-    let src = t.source("some text ZQX-BLOCKED", None).await;
-    t.rt.erase_source(&t.admin_ctx(), src, ts()).await.unwrap();
+    let commit = erase_a_file(&t, &e).await;
     Worker::new(rt.clone()).run_until_idle(ts()).await;
     // The refusal is not a failure: nothing is retried or dead-lettered.
     assert!(e.queue.dead().await.is_empty());
     assert_eq!(e.queue.pending().await, 0);
 
-    let commit =
-        t.rt.graph
-            .erasure_commit(&t.sys(), src)
-            .await
-            .unwrap()
-            .unwrap();
     let info = t.rt.purge_info(&[commit], ts()).await.unwrap().unwrap();
     assert_eq!(info.state, PurgeState::Pending);
     assert_eq!(info.blocked, Some(PurgeBlock::StorageCannotPurgeSafely));
@@ -106,29 +124,31 @@ async fn a_blocked_purge_is_tried_once_per_tick() {
     let e = env();
     let store = Refusing::new(true);
     let (_rt, t) = tenant_over(&e, store.clone()).await;
-    let src = t.source("some text ZQX-TICK", None).await;
-    // An erasure with no job behind it.
-    t.rt.graph
-        .erase_source(&t.admin_ctx(), src, ts())
-        .await
-        .unwrap();
+    erase_a_file(&t, &e).await;
+    // The settle job runs, and the purge job it queues is refused once, without failing.
+    let worker = Worker::new(_rt.clone());
+    worker.run_until_idle(ts()).await;
+    assert!(e.queue.dead().await.is_empty());
+    assert_eq!(e.queue.pending().await, 0);
+    let (probes0, attempts0) = (store.probes(), store.purge_attempts());
     let later = ts() + Duration::minutes(61);
     for tick in 1..=3 {
         assert_eq!(t.rt.purge_tick(later).await.unwrap(), PurgeTick::Blocked);
         // One probe per tick, no purge job queued, no purge attempted.
-        assert_eq!(store.probes(), tick);
-        assert_eq!(store.purge_attempts(), 0);
+        assert_eq!(store.probes(), probes0 + tick);
+        assert_eq!(store.purge_attempts(), attempts0);
         assert_eq!(e.queue.pending().await, 0);
     }
     // An erasure that is not yet an hour old costs no probe at all.
     assert_eq!(t.rt.purge_tick(ts()).await.unwrap(), PurgeTick::Nothing);
-    assert_eq!(store.probes(), 3);
+    assert_eq!(store.probes(), probes0 + 3);
 
     // The Tick job of the worker does the same: no failing job, nothing dead.
     e.queue.enqueue(Job::Tick { tenant: t.id() }).await.unwrap();
-    Worker::new(_rt.clone()).run_until_idle(later).await;
+    worker.run_until_idle(later).await;
     assert!(e.queue.dead().await.is_empty());
-    assert_eq!(store.purge_attempts(), 0);
+    assert_eq!(store.probes(), probes0 + 4);
+    assert_eq!(store.purge_attempts(), attempts0);
 }
 
 #[tokio::test]
@@ -137,8 +157,7 @@ async fn listing_erasures_does_not_wait_for_a_purge() {
     let store = Refusing::new(false);
     store.hold.store(true, Ordering::SeqCst);
     let (rt, t) = tenant_over(&e, store.clone()).await;
-    let src = t.source("some text ZQX-LISTING", None).await;
-    t.rt.erase_source(&t.admin_ctx(), src, ts()).await.unwrap();
+    erase_a_file(&t, &e).await;
 
     // The purge starts and stays inside the store.
     let worker = Worker::new(rt.clone());

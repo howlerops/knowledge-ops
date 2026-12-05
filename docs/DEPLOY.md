@@ -208,9 +208,12 @@ delete it deliberately if you want the data gone.
 just built (`.github/workflows/images.yml`, spec 0081): defaults for pod security, NetworkPolicy,
 Ingress and PodDisruptionBudget, vault on. The pod becomes ready through its probes, answers
 `/healthz`, refuses a request without the token, accepts a write, and after the pod is deleted the
-new pod has that write on the same volume. **Not verified:** a real ingress controller and
-certificate, a cloud volume class, more than one node, an upgrade between chart versions, and
-Postgres or sign-in inside the cluster.
+new pod has that write on the same volume. The same job then upgrades the release to a second
+image tag (the pod rolls, the write is still there) and moves the control plane to a Postgres
+running in the cluster, with the NetworkPolicy opened only for DNS and the cluster's own ranges
+on port 5432 (spec 0084). **Not verified:** a real ingress controller and certificate, a cloud
+volume class, more than one node, an upgrade between different chart versions, a managed
+Postgres, sign-in inside the cluster, and graphs on a bucket inside the cluster.
 
 ## 6. Environment variable reference
 
@@ -257,7 +260,7 @@ and the server says nothing is configured (HTTP 501) rather than guessing.
 
 | Variable | Default | Helm key | Meaning |
 |---|---|---|---|
-| `KO_DATABASE_URL` | unset | `postgres.enabled`, Secret key `postgres.urlKey` | Postgres connection URL. Moves the tenant registry, the usage meter, cookie sessions and the job queue into Postgres; migrations run at start. Unset: the backend's own registry (`tenants.json` on the omnigraph server, memory on `ko-server`), an in-memory meter and queue, memory sessions. A Secret value. Tested against a real Postgres 16: the suite run with `KO_TEST_DATABASE_URL` (204 tests), two server processes sharing one database (spec 0070), a session across a restart (spec 0083), and inside a kind cluster in CI (spec 0084, once that job is green). |
+| `KO_DATABASE_URL` | unset | `postgres.enabled`, Secret key `postgres.urlKey` | Postgres connection URL. Moves the tenant registry, the usage meter, cookie sessions and the job queue into Postgres; migrations run at start. Unset: the backend's own registry (`tenants.json` on the omnigraph server, memory on `ko-server`), an in-memory meter and queue, memory sessions. A Secret value. Tested against a real Postgres 16: the suite run with `KO_TEST_DATABASE_URL` (204 tests), two server processes sharing one database (spec 0070), a session across a restart (spec 0083), and inside a kind cluster in CI (spec 0084). |
 | `KO_VAULT_DIR` | unset | `vault.dir` | Directory for sealed blobs and secrets. Must be given together with `KO_MASTER_KEY`. Put it on a persistent volume (the chart's default is `/data/vault`). |
 | `KO_MASTER_KEY` | unset | `vault.enabled`, Secret key `vault.masterKeyKey` | Base64 of 32 random bytes (`openssl rand -base64 32`), the local key that wraps every per-source key and secret. A Secret value. Losing it makes stored secrets and sealed sources unreadable. A cloud KMS replaces it in production; that is not built. |
 | `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET` | unset | `oidc.*`, Secret key `oidc.clientSecretKey` | OpenID Connect sign-in. All three, plus `KO_PUBLIC_URL`, turn it on. The client secret is a Secret value. An issuer whose certificate comes from a private CA is trusted by setting `SSL_CERT_FILE` to that CA's PEM file for the server (run that way against Dex); plain http is accepted only for a loopback issuer. After the provider rotates its signing key the server fetches the new one on demand, at most once every 30 seconds: a sign-in inside that window is refused with a readable message and works on retry. |
