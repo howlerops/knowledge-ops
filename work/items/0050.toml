@@ -1,0 +1,9 @@
+id = "0050"
+title = "Engine follow-ups: public answers, paused interviews, index in ingest, conflicts after erasure"
+spec = "docs/specs/0050-engine-follow-ups.md"
+wave = "21"
+kind = "fix"
+depends_on = ["0041", "0047", "0049"]
+owns = ["crates/answer/**", "crates/interview/**", "crates/conflict/**", "crates/slack/**", "crates/worker/src/worker.rs", "crates/worker/src/tenant.rs", "crates/worker/src/runtime.rs", "crates/worker/tests/**", "crates/graph/**"]
+crates = ["ko-answer", "ko-interview", "ko-conflict", "ko-slack", "ko-worker"]
+harness = "claude-code-standard"

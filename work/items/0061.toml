@@ -1,0 +1,9 @@
+id = "0061"
+title = "A follow-up question keeps the subjects it refers to"
+spec = "docs/specs/0061-follow-ups-keep-their-subjects.md"
+wave = "28"
+kind = "fix"
+depends_on = ["0059"]
+owns = ["crates/answer/**", "crates/chat/**"]
+crates = ["ko-answer", "ko-chat"]
+harness = "claude-code-standard"

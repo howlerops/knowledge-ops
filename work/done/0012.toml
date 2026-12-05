@@ -1,0 +1,5 @@
+id = "0012"
+commit = "b86de0d"
+landed_at = "2026-12-02T15:15:18Z"
+agent = "sonnet"
+tests_passed = 16

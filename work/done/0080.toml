@@ -1,0 +1,6 @@
+id = "0080"
+commit = "4b5ac67"
+landed_at = "2026-12-05T01:59:17Z"
+agent = "lead"
+tests_passed = 1039
+notes = "scripts/real/egress.sh run against the build machine's real forward proxy: proxy mode connection test and a question worked by the tenant's model; private, metadata and localhost URLs refused by the server's own check; direct mode skipped the proxy; NO_PROXY host dialled directly and not otherwise. Not run: a chained proxy with a readable CONNECT log and a proxy that refuses private destinations."

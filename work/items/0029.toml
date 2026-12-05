@@ -1,0 +1,9 @@
+id = "0029"
+title = "Web UI (nsh, TSX): the M1 screens"
+spec = "docs/specs/0029-web-ui.md"
+wave = "10"
+kind = "code"
+depends_on = ["0018", "0003"]
+owns = ["apps/ui/**", "docs/adr/0008-ui-build-notes.md"]
+crates = []
+harness = "claude-code-standard"

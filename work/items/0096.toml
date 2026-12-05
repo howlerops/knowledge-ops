@@ -1,0 +1,9 @@
+id = "0096"
+title = "nsh run-time reload and code loading (spike)"
+spec = "docs/specs/0096-nsh-runtime-loading-spike.md"
+wave = "44"
+kind = "spike"
+depends_on = ["0003"]
+owns = ["docs/spikes/0096-nsh-runtime-loading.md"]
+crates = []
+harness = "claude-code-standard"

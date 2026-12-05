@@ -1,0 +1,17 @@
+id = "0015"
+title = "Interview agenda, autonomy, sessions"
+spec = "docs/specs/0015-interviews.md"
+wave = "4"
+kind = "code"
+depends_on = ["0006", "0008", "0009"]
+owns = [
+    "crates/interview/src/agenda.rs",
+    "crates/interview/src/autonomy.rs",
+    "crates/interview/src/session.rs",
+    "crates/interview/tests/agenda_*.rs",
+    "crates/interview/tests/autonomy_*.rs",
+    "crates/interview/tests/session_*.rs",
+    "crates/interview/AGENTS.md",
+]
+crates = ["ko-interview"]
+harness = "claude-code-standard"

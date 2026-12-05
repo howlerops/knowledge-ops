@@ -1,0 +1,940 @@
+//! Detection of contradictions and support between claims (runs as the system).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
+use ko_graph::Graph;
+use ko_index::EmbeddingIndex;
+use ko_kernel::{
+    BranchName, CONTRADICTS, Cause, Claim, ClaimId, CommitMeta, Conflict, ConflictId,
+    ConflictStatus, Edge, EdgeId, NodeId, OWNED_BY, PersonId, Question, QuestionId, QuestionStatus,
+    Record, SPAWNED_BY, SUPPORTS, TenantCtx, TypeName,
+};
+use ko_models::{ChatModel, ChatRequest, Embedder, ModelError, Purpose};
+use ko_store::{ChangeSet, Ref, Store, get_record, records_of};
+
+use crate::sweep::Retries;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::{ConflictError, DetectConfig, Detection, Relation, eligible, structurally_contradict};
+
+const JOB: &str = "conflict-detect";
+
+/// Appended to a candidate the structural rule matched. Scripted models in tests key on it.
+pub const STRUCTURAL_HINT: &str = " (filed: same subject and attribute, different value)";
+
+const SYSTEM_PROMPT: &str = "You compare a new statement with numbered existing statements \
+from a company knowledge base. For each candidate decide whether it contradicts the new \
+statement, supports it, or is unrelated.\n\
+\n\
+Two statements contradict only if they cannot both be true about the same thing at the same \
+time. Everything else is not a contradiction. In particular these do not contradict:\n\
+\n\
+1. Different attributes of one entity. Example: \"Acme has payment terms of net 30\" and \
+\"Acme pays an annual platform fee of 12,000 euros\" (terms and fee are different facts). \
+Example: \"Initech is based in Berlin\" and \"Initech has 40 employees\".\n\
+2. Different time periods. Example: \"Acme's current contract runs to 2027\" and \"Acme's \
+previous contract ran to 2024\". Example: \"In 2023 Globex paid net 60\" and \"Since 2025 \
+Globex pays net 30\".\n\
+3. A fact and an opinion about it. Example: \"Acme pays net 30\" and \"Priya thinks Acme \
+should be on net 45\". Example: \"The Berlin office has 12 desks\" and \"Tom feels the \
+Berlin office is too small\".\n\
+\n\
+Reported speech: when statements attribute different values for the same attribute of the \
+same thing to different people or documents, judge the underlying claims, not the act of \
+saying. The attribution tells you who to ask; it does not make both true. Example: \"Maria \
+from finance reports that Initech's contract specifies net 30\" and \"Tom says Initech's \
+payment terms are net 60\" contradict (net 30 versus net 60 for one customer). Example: \
+\"according to the price list Acme's fee is 9,000 euros\" and \"Lea says Acme's fee is \
+12,000 euros\" contradict. An explicit opinion or impression (\"thinks\", \"feels\") \
+against a fact still does not.\n\
+\n\
+Corrections: when the same person gives an earlier account and then corrects it, about the \
+same attribute (\"Acme pays net 30\", then \"no wait, Acme pays net 45\"), the later statement \
+replaces the earlier one. That is a supersession, not a disagreement between people: answer \
+unrelated and leave the replacement to the step that records corrections. Two different people \
+or documents that give different values for one attribute still contradict.\n\
+\n\
+Different customers or other different things never contradict each other, however alike \
+the wording: \"Alpha renews every March\" and \"Beta renews every June\" are two facts about \
+two customers. A candidate about another subject is related to the new statement only when it \
+is about the very same thing under another name or role.\n\
+\n\
+These do contradict: \"Acme pays net 30\" and \"Acme pays net 60\" (one customer, one \
+attribute, same period); \"Zed's headquarters is in Oslo\" and \"Zed's headquarters is in \
+Bergen\". A statement may be about the same thing as the new one even when it is phrased \
+around a different subject (a customer and its contract, a person and their statement about \
+the customer): judge the meaning, not the wording. A candidate that agrees with the new \
+statement supports it. A candidate marked \"(filed: same subject and attribute, different \
+value)\" was recorded that way by an automatic step, which can file things wrongly: treat the \
+mark as a hint to look closely, not as a verdict. When unsure, answer unrelated. Keep each explanation to one short \
+sentence. Reply with JSON only.";
+
+/// How many conflict checks may be in flight at once.
+pub const MAX_CONCURRENT_CHECKS: usize = 8;
+
+/// One new claim's model check, prepared before any call is made.
+pub(crate) struct Job {
+    pub claim: ClaimId,
+    pub candidates: Vec<ClaimId>,
+    pub request: ChatRequest,
+}
+
+/// One model call. A reply that lacks `results` after the retries, or was cut off, means
+/// "nothing found" for that claim only (`Ok(None)`): one unhelpful reply must not fail the
+/// whole detection (and with it the ingest job). Any other error is returned.
+pub(crate) async fn judge(
+    model: &dyn ChatModel,
+    request: ChatRequest,
+) -> Result<Option<ModelReply>, ConflictError> {
+    match model.chat(request).await {
+        Ok(r) => Ok(Some(r.parse()?)),
+        Err(ModelError::SchemaViolation(_)) => {
+            tracing::warn!(
+                purpose = "conflict_check",
+                error_kind = "schema_violation",
+                "model reply did not match the schema; treating it as no findings"
+            );
+            Ok(None)
+        }
+        Err(ModelError::Truncated { .. }) => {
+            tracing::warn!(
+                purpose = "conflict_check",
+                error_kind = "truncated",
+                "model reply was cut off; treating it as no findings"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ModelReply {
+    /// Absent means the model found nothing to report.
+    #[serde(default)]
+    pub(crate) results: Vec<ModelResult>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ModelResult {
+    pub(crate) index: i64,
+    pub(crate) relation: Relation,
+    #[allow(dead_code)]
+    #[serde(default)]
+    explanation: String,
+}
+
+fn schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "results": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": { "type": "integer" },
+                        "relation": {
+                            "type": "string",
+                            "enum": ["contradicts", "supports", "unrelated"]
+                        },
+                        "explanation": { "type": "string" }
+                    },
+                    "required": ["index", "relation", "explanation"]
+                }
+            }
+        },
+        "required": ["results"]
+    })
+}
+
+fn ordered(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+pub(crate) struct Run<'a> {
+    pub(crate) store: &'a dyn Store,
+    pub(crate) ctx: &'a TenantCtx,
+    pub(crate) at: Ref,
+    pub(crate) now: DateTime<Utc>,
+    pub(crate) claims: BTreeMap<ClaimId, Record<Claim>>,
+    pub(crate) conflicts: BTreeMap<ConflictId, Record<Conflict>>,
+    touched: BTreeSet<ConflictId>,
+    /// Questions made in this run, by the conflict they follow up; written at the end.
+    new_questions: BTreeMap<ConflictId, Record<Question>>,
+    /// Stored nodes and edges to delete at the end (merged-away conflicts and questions).
+    drop_nodes: Vec<NodeId>,
+    drop_edges: Vec<EdgeId>,
+    pub(crate) changes: ChangeSet,
+    contradicts: BTreeSet<(NodeId, NodeId)>,
+    supports: BTreeSet<(NodeId, NodeId)>,
+    pub(crate) out: Detection,
+}
+
+impl Run<'_> {
+    async fn edge_exists(
+        &self,
+        ty: &str,
+        from: NodeId,
+        to: NodeId,
+        either: bool,
+    ) -> Result<bool, ConflictError> {
+        let forward = self
+            .store
+            .edges_from(self.ctx, &self.at, from, Some(ty))
+            .await?
+            .iter()
+            .any(|e| e.to == to);
+        if forward || !either {
+            return Ok(forward);
+        }
+        Ok(self
+            .store
+            .edges_from(self.ctx, &self.at, to, Some(ty))
+            .await?
+            .iter()
+            .any(|e| e.to == from))
+    }
+
+    async fn subject_title(&self, subject: NodeId) -> Result<String, ConflictError> {
+        let Some(node) = self.store.get_node(self.ctx, &self.at, subject).await? else {
+            return Ok("unknown".to_owned());
+        };
+        for key in ["name", "title", "display_name"] {
+            if let Some(s) = node.props.get(key).and_then(|v| v.as_str()) {
+                return Ok(s.to_owned());
+            }
+        }
+        Ok(node.ty.as_str().to_owned())
+    }
+
+    async fn owner_of(&self, subject: NodeId) -> Result<Option<PersonId>, ConflictError> {
+        let mut owners: Vec<NodeId> = self
+            .store
+            .edges_from(self.ctx, &self.at, subject, Some(OWNED_BY))
+            .await?
+            .into_iter()
+            .map(|e| e.to)
+            .collect();
+        owners.sort();
+        for o in owners {
+            if let Some(n) = self.store.get_node(self.ctx, &self.at, o).await?
+                && n.ty.as_str() == "Person"
+            {
+                return Ok(Some(o.into()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn mark(&mut self, id: ConflictId) {
+        self.touched.insert(id);
+        if !self.out.conflicts.contains(&id) {
+            self.out.conflicts.push(id);
+        }
+    }
+
+    pub(crate) fn open_conflict_of(&self, claim: ClaimId) -> Option<ConflictId> {
+        self.conflicts
+            .values()
+            .find(|c| {
+                matches!(
+                    c.value.status,
+                    ConflictStatus::Open | ConflictStatus::InReview
+                ) && c.value.claims.contains(&claim)
+            })
+            .map(|c| c.value.id)
+    }
+
+    /// Adds `claim` to the conflict, widening its labels and scopes to cover the claim's.
+    fn join(&mut self, cid: ConflictId, claim: ClaimId) {
+        let Some(rec) = self.claims.get(&claim).cloned() else {
+            return;
+        };
+        if let Some(c) = self.conflicts.get_mut(&cid) {
+            if !c.value.claims.contains(&claim) {
+                c.value.claims.push(claim);
+            }
+            c.labels = c.labels.union(&rec.labels);
+            c.scopes.extend(rec.scopes.iter().copied());
+        }
+        self.mark(cid);
+    }
+
+    /// Merges the newer of two open conflicts into the older: claims, labels and scopes are
+    /// unioned, the newer conflict is removed and its follow-up question dropped.
+    async fn merge(&mut self, a: ConflictId, b: ConflictId) -> Result<(), ConflictError> {
+        let (Some(ra), Some(rb)) = (self.conflicts.get(&a), self.conflicts.get(&b)) else {
+            return Ok(());
+        };
+        let (keep, gone) = if (ra.value.opened_at, ra.value.id) <= (rb.value.opened_at, rb.value.id)
+        {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let Some(gone_rec) = self.conflicts.remove(&gone) else {
+            return Ok(());
+        };
+        if let Some(k) = self.conflicts.get_mut(&keep) {
+            for c in &gone_rec.value.claims {
+                if !k.value.claims.contains(c) {
+                    k.value.claims.push(*c);
+                }
+            }
+            k.labels = k.labels.union(&gone_rec.labels);
+            k.scopes.extend(gone_rec.scopes.iter().copied());
+            if gone_rec.value.status == ConflictStatus::InReview {
+                k.value.status = ConflictStatus::InReview;
+            }
+        }
+        self.mark(keep);
+        self.touched.remove(&gone);
+        self.out.conflicts.retain(|c| *c != gone);
+
+        if let Some(q) = self.new_questions.remove(&gone) {
+            self.out.questions.retain(|id| *id != q.value.id);
+            return Ok(());
+        }
+        // A stored conflict: remove it, its spawn edge and (if still pending) its question.
+        self.drop_nodes.push(gone.into());
+        let spawned = self
+            .store
+            .edges_to(self.ctx, &self.at, gone.into(), Some(SPAWNED_BY))
+            .await?;
+        for edge in spawned {
+            self.drop_edges.push(edge.id);
+            let question =
+                get_record::<Question>(self.store, self.ctx, &self.at, edge.from).await?;
+            if question.is_some_and(|q| {
+                matches!(q.value.status, QuestionStatus::Open | QuestionStatus::Asked)
+            }) {
+                self.drop_nodes.push(edge.from);
+            }
+        }
+        Ok(())
+    }
+
+    /// Two claims are about one matter when they share a subject, when their subjects are
+    /// linked in the graph, or when one's statement names the other's subject. Neighbours
+    /// found only by lexical or semantic similarity are not: "Alpha renews every March" and
+    /// "Beta renews every June" are alike in wording and about different customers.
+    async fn same_matter(&self, a: &Claim, b: &Claim) -> Result<bool, ConflictError> {
+        if a.subject == b.subject {
+            return Ok(true);
+        }
+        let (x, y): (NodeId, NodeId) = (a.subject, b.subject);
+        if self.edge_exists_any(x, y).await? {
+            return Ok(true);
+        }
+        for (subject, other) in [(x, b), (y, a)] {
+            if let Some(name) = subject_name(self, subject).await?
+                && other
+                    .statement
+                    .to_lowercase()
+                    .contains(&name.to_lowercase())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// An edge of any type between the two nodes, in either direction.
+    async fn edge_exists_any(&self, a: NodeId, b: NodeId) -> Result<bool, ConflictError> {
+        for (from, to) in [(a, b), (b, a)] {
+            if self
+                .store
+                .edges_from(self.ctx, &self.at, from, None)
+                .await?
+                .iter()
+                .any(|e| e.to == to)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Two open conflicts may merge only when they are about one subject and one attribute:
+    /// some side of one and some side of the other share a subject and a predicate, or sit
+    /// on different subjects that are about one matter (a customer and its contract).
+    async fn may_merge(&self, a: ConflictId, b: ConflictId) -> Result<bool, ConflictError> {
+        let (Some(ca), Some(cb)) = (self.conflicts.get(&a), self.conflicts.get(&b)) else {
+            return Ok(false);
+        };
+        let side = |c: &Record<Conflict>| -> Vec<Claim> {
+            c.value
+                .claims
+                .iter()
+                .filter_map(|id| self.claims.get(id).map(|r| r.value.clone()))
+                .collect()
+        };
+        for x in side(ca) {
+            for y in side(cb) {
+                let together = if x.subject == y.subject {
+                    x.predicate.trim().to_lowercase() == y.predicate.trim().to_lowercase()
+                } else {
+                    self.same_matter(&x, &y).await?
+                };
+                if together {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) async fn record_contradiction(
+        &mut self,
+        n: ClaimId,
+        e: ClaimId,
+    ) -> Result<(), ConflictError> {
+        let (nn, en): (NodeId, NodeId) = (n.into(), e.into());
+        if self.contradicts.contains(&ordered(nn, en))
+            || self.edge_exists(CONTRADICTS, nn, en, true).await?
+        {
+            return Ok(());
+        }
+        // A conflict's sides are about one subject: a verdict that pairs claims about
+        // unrelated things is a mistake of the judge (or of a hint) and is not recorded.
+        let (Some(nrec0), Some(erec0)) = (self.claims.get(&n), self.claims.get(&e)) else {
+            return Ok(());
+        };
+        let (nclaim, eclaim) = (nrec0.value.clone(), erec0.value.clone());
+        if !self.same_matter(&nclaim, &eclaim).await? {
+            tracing::warn!(
+                purpose = "conflict_check",
+                "contradiction between claims about unrelated subjects ignored"
+            );
+            return Ok(());
+        }
+        self.contradicts.insert(ordered(nn, en));
+        self.changes.put_edge(Edge::new(CONTRADICTS, nn, en));
+
+        let (Some(nrec), Some(erec)) = (self.claims.get(&n).cloned(), self.claims.get(&e).cloned())
+        else {
+            return Ok(());
+        };
+        match (self.open_conflict_of(e), self.open_conflict_of(n)) {
+            (Some(a), Some(b)) if a == b => {
+                self.mark(a);
+                return Ok(());
+            }
+            (Some(a), Some(b)) => {
+                if self.may_merge(a, b).await? {
+                    return self.merge(a, b).await;
+                }
+                return Ok(());
+            }
+            (Some(cid), None) => {
+                self.join(cid, n);
+                return Ok(());
+            }
+            (None, Some(cid)) => {
+                self.join(cid, e);
+                return Ok(());
+            }
+            (None, None) => {}
+        }
+
+        let subject = erec.value.subject;
+        let title = self.subject_title(subject).await?;
+        let owner = self.owner_of(subject).await?;
+        let cid = ConflictId::new();
+        let labels = erec.labels.union(&nrec.labels);
+        let mut scopes = erec.scopes.clone();
+        scopes.extend(nrec.scopes.iter().copied());
+        let conflict = Conflict {
+            id: cid,
+            claims: vec![e, n],
+            status: ConflictStatus::Open,
+            owner,
+            summary: format!(
+                "Claims about \"{title}\" disagree: \"{}\" vs \"{}\"",
+                erec.value.statement, nrec.value.statement
+            ),
+            resolution: None,
+            opened_at: self.now,
+        };
+        self.conflicts.insert(
+            cid,
+            Record {
+                value: conflict,
+                labels: labels.clone(),
+                scopes: scopes.clone(),
+            },
+        );
+        self.mark(cid);
+
+        let question = Question {
+            id: QuestionId::new(),
+            text: format!(
+                "Two statements about \"{title}\" disagree: (1) \"{}\" (2) \"{}\". Which is \
+                 correct, or are both true in different situations?",
+                erec.value.statement, nrec.value.statement
+            ),
+            status: QuestionStatus::Open,
+            priority: 1.0,
+            target: Some(subject),
+        };
+        self.out.questions.push(question.id);
+        self.new_questions.insert(
+            cid,
+            Record {
+                value: question,
+                labels,
+                scopes,
+            },
+        );
+        Ok(())
+    }
+
+    async fn record_support(&mut self, n: ClaimId, e: ClaimId) -> Result<(), ConflictError> {
+        let (nn, en): (NodeId, NodeId) = (n.into(), e.into());
+        if self.supports.contains(&(nn, en)) || self.edge_exists(SUPPORTS, nn, en, false).await? {
+            return Ok(());
+        }
+        // Support raises belief: claims about unrelated things never lend each other any.
+        let (Some(nrec), Some(erec)) = (self.claims.get(&n), self.claims.get(&e)) else {
+            return Ok(());
+        };
+        let (nclaim, eclaim) = (nrec.value.clone(), erec.value.clone());
+        if !self.same_matter(&nclaim, &eclaim).await? {
+            return Ok(());
+        }
+        self.supports.insert((nn, en));
+        self.changes.put_edge(Edge::new(SUPPORTS, nn, en));
+        self.out.supports.push((n, e));
+        Ok(())
+    }
+}
+
+/// The linked neighbours of `subject`: the other end of any edge, in either direction.
+async fn linked_nodes(run: &Run<'_>, subject: NodeId) -> Result<BTreeSet<NodeId>, ConflictError> {
+    let mut out = BTreeSet::new();
+    for e in run
+        .store
+        .edges_from(run.ctx, &run.at, subject, None)
+        .await?
+    {
+        out.insert(e.to);
+    }
+    for e in run.store.edges_to(run.ctx, &run.at, subject, None).await? {
+        out.insert(e.from);
+    }
+    out.remove(&subject);
+    Ok(out)
+}
+
+/// A subject's own name (never a type-name fallback), if it has one.
+async fn subject_name(run: &Run<'_>, subject: NodeId) -> Result<Option<String>, ConflictError> {
+    let Some(node) = run.store.get_node(run.ctx, &run.at, subject).await? else {
+        return Ok(None);
+    };
+    for key in ["name", "title", "display_name"] {
+        if let Some(s) = node.props.get(key).and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if s.chars().count() >= 3 {
+                return Ok(Some(s.to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The claims to put before the model for `n`, at most `config.neighbours`, deduplicated.
+/// Structurally matching claims come first; then the sources take turns so that no one
+/// source (say, a subject with many claims) crowds out the others: same subject, subjects
+/// linked to this one, statements naming this subject, lexical neighbours, and the nearest
+/// claims by meaning when an index is supplied. Everything is read as the system.
+async fn gather_candidates<'a>(
+    run: &Run<'_>,
+    n: &Claim,
+    others: &'a [Claim],
+    structural: Vec<ClaimId>,
+    config: &DetectConfig,
+    index: Option<&NearIndex>,
+) -> Result<Vec<&'a Claim>, ConflictError> {
+    let by_id: BTreeMap<ClaimId, &Claim> = others.iter().map(|c| (c.id, c)).collect();
+    let mut sources: Vec<Vec<ClaimId>> = Vec::new();
+
+    sources.push(structural);
+    sources.push(
+        others
+            .iter()
+            .filter(|c| c.subject == n.subject)
+            .map(|c| c.id)
+            .collect(),
+    );
+
+    let linked = linked_nodes(run, n.subject).await?;
+    sources.push(
+        others
+            .iter()
+            .filter(|c| linked.contains(&c.subject))
+            .map(|c| c.id)
+            .collect(),
+    );
+
+    if let Some(name) = subject_name(run, n.subject).await? {
+        let needle = name.to_lowercase();
+        sources.push(
+            others
+                .iter()
+                .filter(|c| c.statement.to_lowercase().contains(&needle))
+                .map(|c| c.id)
+                .collect(),
+        );
+    }
+
+    let limit = config.neighbours.saturating_mul(4).max(8);
+    let hits = run
+        .store
+        .search_text(
+            run.ctx,
+            &run.at,
+            &n.statement,
+            Some(&[TypeName::new("Claim")]),
+            limit,
+        )
+        .await?;
+    sources.push(hits.into_iter().map(|h| h.node.into()).collect());
+
+    if let Some((idx, embedder)) = index {
+        // Best effort: a failing index or embedder only loses this source of candidates.
+        let near = async {
+            let vectors = embedder
+                .embed(std::slice::from_ref(&n.statement))
+                .await
+                .map_err(|e| e.to_string())?;
+            let query = vectors.first().ok_or_else(|| "no vector".to_owned())?;
+            idx.nearest(run.ctx.tenant(), query, limit)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        .await;
+        match near {
+            Ok(hits) => sources.push(hits.into_iter().map(|(id, _)| id.into()).collect()),
+            Err(error) => tracing::warn!(
+                purpose = "conflict_check",
+                error,
+                "embedding lookup failed; continuing without nearest-by-meaning candidates"
+            ),
+        }
+    }
+
+    // Structural matches first; the rest take turns, all up to the cap.
+    let mut picked: Vec<&Claim> = Vec::new();
+    let mut seen: BTreeSet<ClaimId> = BTreeSet::new();
+    let mut take = |id: &ClaimId, picked: &mut Vec<&'a Claim>| {
+        if let Some(c) = by_id.get(id)
+            && seen.insert(*id)
+        {
+            picked.push(c);
+        }
+    };
+    let mut rest = sources.split_off(1);
+    for id in &sources[0] {
+        take(id, &mut picked);
+    }
+    let mut depth = 0;
+    while picked.len() < config.neighbours && rest.iter().any(|s| depth < s.len()) {
+        for s in &mut rest {
+            if picked.len() >= config.neighbours {
+                break;
+            }
+            if let Some(id) = s.get(depth) {
+                take(id, &mut picked);
+            }
+        }
+        depth += 1;
+    }
+    picked.truncate(config.neighbours);
+    Ok(picked)
+}
+
+/// An embedding index with the embedder that fills it.
+pub(crate) type NearIndex = (Arc<dyn EmbeddingIndex>, Arc<dyn Embedder>);
+
+/// What `detect` runs with, besides the tenant and the claims.
+pub(crate) struct Setup<'a> {
+    pub model: &'a dyn ChatModel,
+    pub config: &'a DetectConfig,
+    pub index: Option<&'a NearIndex>,
+    pub retries: &'a Retries,
+}
+
+/// The conflict-check request for `n` against `candidates` (numbered from 0).
+pub(crate) fn check_request(n: &Claim, candidates: &[&Claim]) -> ChatRequest {
+    let mut prompt = format!("New statement:\n{}\n\nCandidates:\n", n.statement);
+    for (idx, c) in candidates.iter().enumerate() {
+        let hint = if structurally_contradict(n, c) {
+            STRUCTURAL_HINT
+        } else {
+            ""
+        };
+        prompt.push_str(&format!("[{idx}] {}{hint}\n", c.statement));
+    }
+    prompt.push_str("\nJudge every candidate by its index (0-based).");
+    ChatRequest::new(Purpose::ConflictCheck, prompt)
+        .with_system(SYSTEM_PROMPT)
+        .with_schema(schema())
+        .with_max_tokens(4096)
+}
+
+/// One info line per conflict check, ids only (never statement text), so that a missing side
+/// can be traced from the server log: the claim, its candidates, the verdict per candidate
+/// and whether the reply was unusable.
+pub(crate) fn log_check(
+    claim: ClaimId,
+    conflict: Option<ConflictId>,
+    candidates: &[ClaimId],
+    reply: Option<&ModelReply>,
+) {
+    let verdicts: Vec<String> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let relation = reply.and_then(|r| {
+                r.results
+                    .iter()
+                    .rev()
+                    .find(|x| usize::try_from(x.index).is_ok_and(|x| x == i))
+                    .map(|x| x.relation)
+            });
+            let word = match relation {
+                Some(Relation::Contradicts) => "contradicts",
+                Some(Relation::Supports) => "supports",
+                Some(Relation::Unrelated) => "unrelated",
+                None => "unjudged",
+            };
+            format!("{id}={word}")
+        })
+        .collect();
+    tracing::info!(
+        purpose = "conflict_check",
+        phase = if conflict.is_some() { "sweep" } else { "pairwise" },
+        claim = %claim,
+        conflict = conflict.map(|c| c.to_string()).unwrap_or_default(),
+        candidates = candidates.len(),
+        verdicts = %verdicts.join(","),
+        unusable = reply.is_none(),
+        "conflict check"
+    );
+}
+
+impl<'a> Run<'a> {
+    /// The claims and conflicts at `at`, with nothing recorded yet.
+    pub(crate) async fn load(
+        store: &'a dyn Store,
+        ctx: &'a TenantCtx,
+        at: Ref,
+        now: DateTime<Utc>,
+    ) -> Result<Run<'a>, ConflictError> {
+        let claims: BTreeMap<ClaimId, Record<Claim>> = records_of::<Claim>(store, ctx, &at)
+            .await?
+            .into_iter()
+            .map(|r| (r.value.id, r))
+            .collect();
+        let conflicts: BTreeMap<ConflictId, Record<Conflict>> =
+            records_of::<Conflict>(store, ctx, &at)
+                .await?
+                .into_iter()
+                .map(|r| (r.value.id, r))
+                .collect();
+        Ok(Run {
+            store,
+            ctx,
+            at,
+            now,
+            claims,
+            conflicts,
+            touched: BTreeSet::new(),
+            new_questions: BTreeMap::new(),
+            drop_nodes: Vec::new(),
+            drop_edges: Vec::new(),
+            changes: ChangeSet::new(),
+            contradicts: BTreeSet::new(),
+            supports: BTreeSet::new(),
+            out: Detection {
+                conflicts: Vec::new(),
+                questions: Vec::new(),
+                supports: Vec::new(),
+                commit: None,
+            },
+        })
+    }
+
+    /// Writes everything recorded as one commit on `branch` (expected head `head`), or
+    /// nothing when no change was recorded.
+    pub(crate) async fn finish(
+        mut self,
+        branch: &BranchName,
+        head: &ko_kernel::CommitId,
+        job: &str,
+        message: String,
+    ) -> Result<Detection, ConflictError> {
+        for cid in std::mem::take(&mut self.touched) {
+            if let Some(rec) = self.conflicts.get(&cid) {
+                self.changes.put_record(rec)?;
+            }
+        }
+        for (cid, question) in std::mem::take(&mut self.new_questions) {
+            // The question may follow a conflict that was merged away: those are removed above.
+            let qid = question.value.id;
+            self.changes.put_record(&question)?;
+            self.changes
+                .put_edge(Edge::new(SPAWNED_BY, qid.into(), cid.into()));
+        }
+        for id in std::mem::take(&mut self.drop_edges) {
+            self.changes.delete_edge(id);
+        }
+        for id in std::mem::take(&mut self.drop_nodes) {
+            self.changes.delete_node(id);
+        }
+        if self.changes.is_empty() {
+            return Ok(self.out);
+        }
+        let meta = CommitMeta {
+            actor: self.ctx.actor().clone(),
+            cause: Cause::System {
+                job: job.to_owned(),
+            },
+            message,
+            derived_from: Vec::new(),
+            at: self.now,
+        };
+        let commit = self
+            .store
+            .commit(self.ctx, branch, Some(head), self.changes, meta)
+            .await?;
+        self.out.commit = Some(commit);
+        Ok(self.out)
+    }
+}
+
+pub(crate) async fn detect(
+    graph: &Graph,
+    setup: Setup<'_>,
+    ctx: &TenantCtx,
+    branch: &BranchName,
+    new_claims: &[ClaimId],
+    now: DateTime<Utc>,
+) -> Result<Detection, ConflictError> {
+    let Setup {
+        model,
+        config,
+        index,
+        retries,
+    } = setup;
+    let store = graph.system_store(ctx)?;
+    let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+    let at = Ref::Commit(head.clone());
+    let mut run = Run::load(&*store, ctx, at, now).await?;
+
+    // Distinct new claims, in call order. A new claim is compared with every other eligible
+    // claim except new claims that come after it (those compare against it in their turn).
+    let mut order: Vec<ClaimId> = Vec::new();
+    for id in new_claims {
+        if !order.contains(id) {
+            order.push(*id);
+        }
+    }
+
+    // Phase 1 (serial): candidates and prompts. They read only the stored head and the claim
+    // map, which the verdicts below never change, so they do not depend on earlier verdicts.
+    let mut jobs: Vec<Job> = Vec::new();
+    for (i, nid) in order.iter().enumerate() {
+        let Some(n) = run.claims.get(nid).map(|r| r.value.clone()) else {
+            continue;
+        };
+        if !eligible(&n) {
+            continue;
+        }
+        let later: &[ClaimId] = &order[i + 1..];
+        let others: Vec<Claim> = run
+            .claims
+            .values()
+            .map(|r| &r.value)
+            .filter(|c| c.id != n.id && eligible(c) && !later.contains(&c.id))
+            .cloned()
+            .collect();
+
+        let judged_by_model = config.use_model && config.neighbours > 0;
+        let structural: Vec<ClaimId> = others
+            .iter()
+            .filter(|e| structurally_contradict(&n, e))
+            .map(|e| e.id)
+            .collect();
+        if !judged_by_model {
+            // Offline or model-less: the structural rule is the verdict.
+            for id in structural {
+                run.record_contradiction(n.id, id).await?;
+            }
+            continue;
+        }
+
+        let candidates = gather_candidates(&run, &n, &others, structural, config, index).await?;
+        if candidates.is_empty() {
+            continue;
+        }
+        jobs.push(Job {
+            claim: n.id,
+            candidates: candidates.iter().map(|c| c.id).collect(),
+            request: check_request(&n, &candidates),
+        });
+    }
+
+    // Phase 2 (concurrent, bounded): the independent model calls. `buffered` yields the
+    // results in job order whatever order the calls finish in.
+    let calls: Vec<BoxFuture<'_, Result<Option<ModelReply>, ConflictError>>> = jobs
+        .iter()
+        .map(|job| judge(model, job.request.clone()).boxed())
+        .collect();
+    let verdicts: Vec<Result<Option<ModelReply>, ConflictError>> = futures::stream::iter(calls)
+        .buffered(MAX_CONCURRENT_CHECKS)
+        .collect()
+        .await;
+
+    // Phase 3 (serial, original claim order): apply the verdicts. The first hard error, in
+    // claim order, aborts before anything is written.
+    for (job, verdict) in jobs.iter().zip(verdicts) {
+        let reply = verdict?;
+        log_check(job.claim, None, &job.candidates, reply.as_ref());
+        // `None`: the reply was unusable for this claim alone. That is no finding, but it is
+        // not "no contradiction" either: the claim is marked unchecked and the next settle
+        // pass checks it again.
+        let Some(reply) = reply else {
+            retries.unusable_pairwise(ctx.tenant(), job.claim);
+            continue;
+        };
+        retries.usable_pairwise(ctx.tenant(), job.claim);
+        for r in reply.results {
+            let Some(e) = usize::try_from(r.index)
+                .ok()
+                .and_then(|i| job.candidates.get(i))
+            else {
+                continue;
+            };
+            match r.relation {
+                Relation::Contradicts => run.record_contradiction(job.claim, *e).await?,
+                Relation::Supports => run.record_support(job.claim, *e).await?,
+                Relation::Unrelated => {}
+            }
+        }
+    }
+
+    run.finish(
+        branch,
+        &head,
+        JOB,
+        format!("detect conflicts for {} new claim(s)", order.len()),
+    )
+    .await
+}

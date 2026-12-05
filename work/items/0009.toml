@@ -1,0 +1,9 @@
+id = "0009"
+title = "Tenant domain ontology"
+spec = "docs/specs/0009-ontology.md"
+wave = "2"
+kind = "code"
+depends_on = ["0001", "0004", "0006"]
+owns = ["crates/ontology/**"]
+crates = ["ko-ontology"]
+harness = "claude-code-standard"

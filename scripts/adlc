@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""ADLC command line: work items, claims, lane checks, generated ledger (spec 0024)."""
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from adlc_lib.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

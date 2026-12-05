@@ -1,0 +1,9 @@
+id = "0089"
+title = "Read cost on a bucket at realistic size (measurement)"
+spec = "docs/specs/0089-read-cost-at-size.md"
+wave = "40"
+kind = "spike"
+depends_on = ["0086"]
+owns = ["backends/omnigraph/tests/read_cost_at_size.rs", "scripts/real/s3_size*", "docs/spikes/0089-read-cost-at-size.md"]
+crates = []
+harness = "claude-code-standard"

@@ -1,0 +1,5 @@
+id = "0003"
+commit = "84583f6"
+landed_at = "2026-12-02T16:03:04Z"
+agent = "sonnet"
+notes = "Spike complete: docs/adr/0004 (proposed). Recommends nsh for M1 web under conditions; owner decision pending."

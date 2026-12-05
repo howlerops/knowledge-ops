@@ -1,0 +1,231 @@
+# ko-worker
+
+Background job runner.
+
+Read the root `AGENTS.md` first. The spec for this crate is in `docs/specs/` (see `docs/LEDGER.md`
+for which one). Invariants and commands specific to this crate are added below by the agent that
+implements it.
+
+## Commands
+
+    cargo test -p ko-worker
+    cargo clippy -p ko-worker --all-targets -- -D warnings
+
+## Invariants
+
+- `Runtime` owns the process-wide handles (store, registry, meter, authorizer, model source,
+  queue); `TenantRuntime` is rebuilt per call and holds one `Graph` shared by all its engines.
+  Never cache a `TenantRuntime` across a status change: `Runtime::tenant` is the active gate.
+- `ModelSet::chat` in a `TenantRuntime` is always wrapped in `MeteredChat` for that tenant, and
+  `Runtime::tenant` runs `ModelSet::validate(tenant.regulated)`. Build engines only from
+  `TenantRuntime.models`, never from the raw `ModelSource` set.
+- `provision` registers as `Provisioning`, bootstraps as the system actor, then sets `Active`;
+  a bootstrap failure leaves the tenant `Provisioning`.
+- Job handlers run with the tenant's system ctx and must be idempotent (queue retries them).
+  Usage is metered only after a handler's engine call succeeds, so a retry never double counts.
+- `MemoryQueue`: `QueuedJob.attempts` counts failures; the third failure dead-letters. A leased
+  job is neither in `pending()` nor returned by `next()` until `failed` requeues it.
+- `complete_interview` queues and meters nothing when the session has no reply sources.
+  `ask` meters `Questions` for every returned outcome, not for errors.
+- `propose_ontology` checks `ManageOntology` through the graph's authorizer before any read
+  or model call.
+- Tests share `tests/common/mod.rs` (MockChat handler keyed on `Purpose`, scripted extraction
+  queue, fixed token usage of 10 in / 5 out per call).
+
+## Connectors and skills (spec 0026)
+
+- `RuntimeParts` gained `connectors` (`ConnectorSource`: `NoConnectors`, `FixedConnectors`),
+  `actions` (`ActionRegistry`) and `allowed_actions`. `Runtime::with_regulated_actions` sets the
+  extra list regulated tenants need (default empty, so a regulated tenant runs no outbound
+  action). `Runtime::in_memory_with(models, connectors, actions)` for dev and tests.
+- `TenantRuntime` holds `sync`, `skills` and the tenant's `connectors`. `SkillSettings` is built
+  in `Runtime::tenant` from `Tenant.regulated` and those two sets. The skill engine gets its
+  own `AnswerEngine` over the metered models.
+- Jobs: `Sync` (one `sync_connector`, queues `Ingest` with `Cause::Connector`, requeues itself
+  until the report is `done`), `RunSkill` (`NotInAudience`/`Disabled` complete the job, other
+  errors retry), `Tick` (enqueues `RunSkill` from `SkillEngine::due` with
+  `TriggerEvent::Schedule { fired_at: now }`, and a `Sync` per connector).
+- A failed sync still queues `Ingest` for sources of connector commits made during the failed
+  run (read from the commits' `derived_from`), because a retry resumes after the committed
+  pages and would never report them again.
+- Graph events: after `Ingest` and `Settle` the worker walks `main` back to the head it saw
+  before the handler and calls `triggered_by` for each new commit; `resolve_conflict` does so
+  for its own commit. Skill-caused commits are skipped (also guaranteed by `ko-skills`).
+- `Runtime::last_sync(tenant, connector)` is an in-memory `SyncSummary` of the last `Sync`
+  job (counts, `done`, `failed`; never a cursor, secret or error text). It does not survive a
+  restart.
+- Tests: `tests/common` has `env_with(Setup)`, `PagedConnector`, `Recorder` (an `Action`) and
+  `Env::runtime(Setup)` for a second runtime over the same store (different action lists).
+
+## Chat (spec 0033)
+
+- `TenantRuntime.chat` is a `ChatEngine` over the metered models. `chat_ask` meters `Questions`
+  and queues `Remember { turn }`; `save_capture` queues `Ingest` (`Cause::Human`) for the
+  returned source; `correct` queues `Detect { claims }` for the returned claim only (not an
+  ingest of the correction's source: the claim is already structured).
+- Jobs: `Remember` (`ChatEngine::remember` as system; a turn or thread deleted meanwhile
+  completes the job), `Detect` (conflict detection for given claims, then settle).
+- `Settle` and `Detect` settle in the worker (`worker.rs::settle_commits`: beliefs, then packs)
+  and build stale packs ordered by `popular_subjects` (Node packs of the most asked subjects
+  first). `Ingest` still goes through `Pipeline::ingest`, which refreshes packs itself in
+  `stale_after` order: ko-interview is outside this crate's lane.
+- `Tick` also rebuilds the Node packs of the top 20 subjects whose packs are over 24 hours
+  old. `PackBuilder::build` is a no-op when the claims and watched nodes are unchanged, so
+  this only does work when something drifted.
+
+## Tenant-chosen model providers (spec 0038)
+
+- `TenantModels` is a `ModelSource`: no setting for the tenant -> the default source (so an
+  environment-configured server behaves as before); a setting -> `build_tenant_models` with the
+  tenant's `chat_api_key` from the `SecretStore`. The built set is cached per tenant and rebuilt
+  when the setting, the key or `Tenant.regulated` differs from the cached one. Build it with
+  `Runtime::in_memory_with_tenant_models` or put it in `RuntimeParts.models`; `Runtime::tenant_models()`
+  exposes it (via the `ModelSource::tenant_models` default method, so `RuntimeParts` is unchanged).
+- `save` validates (regulated mode, URL as written, key present when needed) before storing
+  anything; an omitted key keeps the stored one. `clear` removes the setting and the key.
+- `test_connection` makes one structured call with an unsaved candidate, stores nothing, and is
+  limited to one call per `TEST_INTERVAL` (5 s) per tenant (`with_clock` for tests; a refused
+  configuration does not use the slot). Provider failures become `ProviderErrorKind`, never a body.
+
+## Runtime wiring (spec 0041)
+
+- `RuntimeParts.vault`: every graph the runtime builds is `with_vault` (sealed sources, working
+  erasure); `Runtime::in_memory*` use `Vault::in_memory()`. `VaultSecrets` is a `SecretStore` over
+  `Vault::{put,get,delete,has}_secret`; errors carry the vault's fixed messages only.
+- `RuntimeParts.index = Some((index, embedder))`: `TenantRuntime::build` wraps the embedder in a
+  metering wrapper (estimated input tokens, 4 chars per token) and uses it for the `Indexer`,
+  `ConflictEngine::with_index`, and `models.embedder` (so questions and claims share one vector
+  space; it falls back to the tenant's own embedder if the index embedder fails). Every
+  `AnswerEngine` gets `with_index`. `index_since(before)` applies the commits of `main` after
+  `before`; it logs and swallows failures. Called after Ingest (even a failed one), Settle, Detect,
+  `resolve_conflict`, `correct` and erasure. `Job::Reindex` is the only index failure that fails a job.
+  The runtime passes the index to `Pipeline::with_index`, so conflict checks inside an ingest use
+  it too. Settle first closes conflicts left with fewer than two living sides (`close_withdrawn`).
+- `JobQueue::enqueue` is fallible (`QueueError`, `RuntimeError::Queue`); the API maps it to 503.
+  `JobQueue::unfinished()` (default: none) lists queued and leased jobs for repair. The Postgres
+  queue lists them too (spec 0070: `PgQueue::unfinished`, through `ko-api`'s `PgJobQueue`), so a
+  purge or an ingest another process already queued is seen; only a queue that cannot list falls
+  back to the default.
+- Erasure: `TenantRuntime::erase_source/erase_person` call the graph, index the retraction, then
+  queue `Settle` per erasure commit. The erasure commit on `main` is the ledger entry (actor and
+  source id in the message, never text).
+- Crash repair: a successful Ingest writes an `IngestMarker` node per source (internal label, no
+  string props so it is never indexed). `TenantRuntime::repair` queues `Ingest` (cause
+  `System { job: "repair" }`) for sources that are not shredded, have no claim, no marker and no
+  unfinished ingest job. It runs on a tenant's first `Runtime::tenant` after start and as
+  `Job::Repair`; a source it queued is not queued again by the same process.
+
+## Uploaded files (spec 0051/0052)
+
+- `TenantRuntime::files()` is the tenant's `ko_files::Files` (`RuntimeError::NoVault` when the runtime
+  has no vault). Everything below is a thin wrapper that adds queueing and settling around it.
+- `upload_file` stores the bytes (`Files::upload`), meters them and queues `Job::ExtractFile`, also
+  for a duplicate that was never extracted. `Job::ExtractFile` reads the text, and ingests it
+  when the item is the company's, a team's, or was uploaded straight into an interview; a personal
+  file is read but its text stays out of the graph's shared claims until it is shared.
+- `share_file` widens who sees an item (never narrows), settles beliefs and packs for the commit,
+  and queues ingest of its text when it just became the company's or a team's.
+- `relabel_file` replaces labels (adding is the uploader's; removing needs clearance) and settles.
+  Adding a label the uploader lacks clearance for hides the item from them too.
+- `erase_file` destroys bytes, text and the claims drawn only from the file, queues `Settle` per
+  commit and drops the retracted claims from the index. The commit message holds ids, never text.
+- `chat_ask_with_files(ctx, thread, message, attach, sink, now)` attaches `attach` to the thread and
+  the stored turn first (the asker must read each; otherwise a not-found error before any model
+  call), then asks with the thread's files the asker may read. The text is quoted material for the
+  answer, never evidence in the graph. `complete_interview` ingests the files attached to the
+  interview with the session.
+- Audit entries and metrics hold ids, sizes and counts only. `Metric::TranscriptionSeconds` meters
+  speech-to-text (spec 0052).
+- Interview work (spec 0062, ADR 0013): `Job::InterviewWork` carries ids only. State is derived from
+  the transcript plus the interview's `work` prop, so jobs are idempotent; `InterviewBoard` holds
+  the per-interview lock and the wake counter for `?wait`. Spec 0073: the job holds no
+  prompt text; the request calls `Sessions::store_reply` and the job `Sessions::next_message`
+  (prompt, model call and pinned write live in `ko-interview`). Test: `the_worker_request_is_unchanged_by_the_move_into_ko_interview`.
+
+## Purging erased history (spec 0066, ADR 0014)
+
+- `Job::PurgeErased { tenant }`: queued by the `Settle` handler when the settled commit is an
+  erasure commit (`ko_graph::erased_source_of(message)`), so it runs after the settle. Handler =
+  `TenantRuntime::purge_erased(now)`: `plan_purge`; `Indexer::forget` of the plan's redacted claims
+  and removed entities (a failure here retries with nothing written); `apply_purge`. A store that
+  cannot purge leaves the erasures pending: the job logs one fixed line (no text) and completes,
+  since a retry cannot help; `Graph::purge_state` shows `Pending`. Nothing re-queues it later
+  (a later erasure's job covers older pending ones).
+- Idempotent: nothing pending, nothing written. Erasure by `erase_file` has its own commit message
+  and is not purged by this job.
+
+## Purge follow-through (spec 0068)
+
+- The `Settle` handler queues `PurgeErased` for any erasure commit (`Graph::is_erasure_commit`).
+  `settle_erasures_since` settles erasures a sync made. `Tick` calls `TenantRuntime::purge_tick(now)`:
+  a pending erasure older than an hour and no unfinished `PurgeErased` queues one; a store answering
+  `Unsupported` is not retried and is logged at warn once per tick (tenant id, no text).
+- `Runtime::with_erasure_purge_days` (1..=365, default 30); `TenantRuntime::erasure_entries` and
+  `purge_info` feed the API (`pending`, `done`, `overdue`; `reason` when the store cannot purge).
+
+## Credential scope per source (spec 0071)
+
+- `ModelSource::limit_scope(&Tenant)` (default: empty, the platform's shared credential) names whose
+  rate limit the tenant's model set uses; `Runtime::tenant` passes it to `ResilientChat::with_limit_scope`.
+  `TenantModels` returns `tenant:<id>` for a tenant with its own provider settings, otherwise its
+  default source's scope. A source that hands a tenant its own key must override it; never a key or
+  anything derived from one. Test: `tests/model_scope.rs`.
+
+## Jobs stay with the process that holds the graph (spec 0075)
+
+- `Runtime::served_tenants()`: registered tenants whose graph the store can resolve (`main` found).
+  Any error leaves a tenant out. `Worker::run_once` leases with `JobQueue::next_for(&served)`, so a
+  job of another tenant is neither run nor failed nor counted. `next_for` defaults to `next`
+  (a queue only one process reads); `MemoryQueue` and `ko_api::SharedJobQueue` filter. A new
+  `JobQueue` for a shared backend must override `next_for` and `waiting_outside`.
+- `Worker::drain(now)` = run to idle, then warn once per (tenant, `Job::kind()`) for jobs left
+  to others (`Drain.left`). The server calls it on `KO_JOB_POLL_SECS` (`ko_api::spawn_drain`).
+- Status is not part of serving: a suspended tenant whose graph is here still has its jobs run
+  here and fail on the active gate (as before). A job for a tenant missing from the registry waits
+  forever (nobody serves it); before this spec it failed and dead-lettered. Tests: `tests/served.rs`.
+
+## Blocked purges (spec 0082)
+
+`PurgeInfo.blocked` carries `ko_store::PurgeBlock` while the store refuses to purge on its
+storage (`Store::purge_blocked`); `purge_tick` returns `PurgeTick::Blocked` after one probe and
+one warn line per tick and queues nothing. Listing and `purge_info` never take a tenant lock.
+Known gap: `TenantRuntime::purge_erased` (`tenant.rs`) does not check `purge_block` itself; it
+relies on the store answering the refused purge with `Unsupported`.
+
+## The purge job asks first (spec 0085)
+
+`TenantRuntime::purge_erased` calls `purge_block()` after finding something to purge and before
+`Indexer::forget`: when the store refuses on this storage it logs one fixed line, returns an empty
+`PurgeReport` and the job completes (no forget, no `purge_history` call, no failure or retry). The
+erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_purge_job_touches_nothing`.
+
+## Writes survive concurrent writers (spec 0093)
+
+- Lanes: `Worker::run_once` runs at most one job of a tenant at a time in a process (a
+  `tokio::sync::Mutex` per tenant in `Runtime`, `runtime.rs::Lanes`), however many drains run;
+  jobs of different tenants run in parallel. It leases with `next_for(tenants whose lane is
+  free)`, so a busy tenant's backlog never holds up another tenant, and a drain that finds
+  every served tenant busy returns at once: the drain that holds the lane looks again when its
+  job ends, so no job is stranded. A queue that ignores the tenant filter (the default
+  `next_for`) may hand out a job of a busy tenant; it then waits for the lane while leased.
+  Consequence: `run_until_idle` returns when no job is *ready for this drain*, not when other
+  drains have finished theirs. Wait for those drains (join the requests), not for the queue.
+- Head moved is not a job failure. `run_in_lane` runs the job again at once against the new
+  head (after a `yield_now`), inside the lane; the queue is never told, so `attempts` does not
+  move. Bound: `JobRetry::head_moved_retries` (default 100) consecutive losses of one job in
+  this process, then it is an ordinary failure. Reason: every loss means another commit
+  landed, so the system progressed; 100 losses in a row means the job is stuck for another
+  reason or moves the head itself, and the attempts rule then makes it visible. Detection is
+  `RuntimeError::is_head_moved` (structural, through every engine's error). Handlers must stay
+  idempotent: they are run again from the start.
+- Other errors go back to the queue (`failed`), after a wait that doubles (250 ms, 500 ms,
+  cap 8 s; `JobRetry`), taken from `JobRetry::sleeper` (tests inject one that records and
+  does not sleep). The job stays leased while it waits. No wait before the dead-letter.
+  `Runtime::with_job_retry` sets it; the default really sleeps.
+- A dead-lettered job is logged at error: tenant, job kind, id, failure count, no content
+  ("job dead-lettered"). The count is `queue.dead().len()`; there is no admin or metrics
+  surface for it yet.
+- Direct writes in a request (`TenantRuntime::save_capture`, `correct`) are run again up to
+  20 rounds (each after a yield, on top of the chat engine's 5 tries) while they fail only
+  because the head moved; then the head-moved error is returned (409), never success.
+- Tests: `tests/concurrency.rs` (a `Spy` store moves the head, rendezvous and overlap counts).

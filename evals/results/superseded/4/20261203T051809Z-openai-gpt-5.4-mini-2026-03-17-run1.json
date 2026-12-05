@@ -1,0 +1,1493 @@
+{
+ "label": "openai",
+ "model": "gpt-5.4-mini-2026-03-17",
+ "run": 1,
+ "started": "2026-12-03T05:18:09+00:00",
+ "seconds": 755.4,
+ "exit": 1,
+ "retries": 0,
+ "failed_jobs": 0,
+ "note": "after 0054: seeds always read, corrections supersede, same-matter conflicts",
+ "tags": "all",
+ "server_env": {
+  "KO_PROVIDER": "openai"
+ },
+ "rows": [
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f1 answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f1 cites the 2025 contract start",
+   "ok": true,
+   "detail": "cites: Vantage Corp's current contract started in 2025, according to Lea.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f1 citations concern Vantage only",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Vantage Corp' :: Vantage Corp's current contract started in 2025, according to Lea.\", \"[2] subject='Vantage Corp' :: Before that, Vantage Corp was on a contract that started in 2023, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f2 'what about before that?' is rewritten to name Vantage",
+   "ok": false,
+   "detail": "standalone lacks all of Vantage: 'What about before that?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f2 cites the earlier contract (2023, or 2021 if a model reads further back)",
+   "ok": true,
+   "detail": "cites: Before that, Vantage Corp was on a contract that started in 2023, according to Lea.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f2 citations concern Vantage only",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Vantage Corp' :: Before that, Vantage Corp was on a contract that started in 2023, according to Lea.\", \"[2] subject='Vantage Corp' :: Vantage Corp's current contract started in 2025, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f3 'and Orbit Systems'?' keeps the payment-terms topic",
+   "ok": true,
+   "detail": "standalone: \"And Orbit Systems' payment terms?\"",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f3 cites Orbit's net 60",
+   "ok": true,
+   "detail": "cites: Orbit Systems has payment terms of net 60, according to Lea.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f3 citations concern Orbit only",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Orbit Systems' :: Orbit Systems has payment terms of net 60, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f4 'which of the two' names both companies",
+   "ok": false,
+   "detail": "standalone lacks all of Vantage, Orbit: 'Which of the two renews first in the year?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f4 cites claims about both companies and no other",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Vantage Corp' :: Vantage Corp renews every May, according to Lea.\", \"[2] subject='Orbit Systems' :: Orbit Systems renews every November, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f4 says Vantage renews first (May)",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f5 the topic switch does not inherit Vantage or Orbit",
+   "ok": true,
+   "detail": "standalone: 'How long is the standard pallet warranty?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f5 cites the 12 month warranty",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'clarify', 'turn']; clarify: 'Which product or customer does the standard pallet warranty refer to?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f6 switching back names both companies",
+   "ok": false,
+   "detail": "standalone lacks all of Vantage, Orbit: 'Back to those two companies: which one has the longer payment terms?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f6 cites claims about both companies and no other",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Vantage Corp' :: Vantage Corp has payment terms of net 45, according to Lea.\", \"[2] subject='Orbit Systems' :: Orbit Systems has payment terms of net 60, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f6 says Orbit has the longer terms",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "step 7: resolve_conflict",
+   "ok": false,
+   "detail": "RuntimeError: no open conflict with a claim matching all of Initech, net 30 and a winner matching all of Initech, net 30; open conflicts: [[\"Vantage Corp's current contract started in 2025, according to Lea.\", 'Before that, Vantage Corp was on a contract that started in 2023, according to Lea.']]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "claim: net 30",
+   "ok": true,
+   "detail": "found: Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "claim: net 60",
+   "ok": false,
+   "detail": "no claim with all of Initech, 60; claims matching any one word: ['Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.', 'Orbit Systems has payment terms of net 60, according to Lea.']; ingest: 4 extraction commit(s) of 79 recent, latest: 'extract knowledge from 1 source(s)'; 1 open questions; 1 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "claim: net 45",
+   "ok": false,
+   "detail": "no claim with all of Initech, 45; claims matching any one word: ['Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.', 'Vantage Corp has payment terms of net 45, according to Lea.']; ingest: 4 extraction commit(s) of 79 recent, latest: 'extract knowledge from 1 source(s)'; 1 open questions; 1 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "one open conflict covers all three values",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [['Initech', '30'], ['Initech', '60'], ['Initech', '45']]; open conflicts: [[\"Vantage Corp's current contract started in 2025, according to Lea.\", 'Before that, Vantage Corp was on a contract that started in 2023, according to Lea.']]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "the three values are one conflict, not pairs",
+   "ok": false,
+   "detail": "0 open conflicts with all of Initech (want 1..1): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 cites the net 30 claim",
+   "ok": true,
+   "detail": "cites: Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 cites the net 60 claim",
+   "ok": false,
+   "detail": "no cited claim with all of Initech, 60; cited: ['Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.']; answer: 'Initech\u2019s payment terms are net 30, according to Maria from finance and the signed contract [1].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 cites the net 45 claim",
+   "ok": false,
+   "detail": "no cited claim with all of Initech, 45; cited: ['Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.']; answer: 'Initech\u2019s payment terms are net 30, according to Maria from finance and the signed contract [1].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 lists the open conflict",
+   "ok": false,
+   "detail": "the answer lists no open conflict; cited: ['Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.']; open on the server: [[\"Vantage Corp's current contract started in 2025, according to Lea.\", 'Before that, Vantage Corp was on a contract that started in 2023, according to Lea.']]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 says the sources disagree and does not pick one",
+   "ok": false,
+   "detail": "answer text lacks any of disagree, conflict, differ, inconsisten, vary, varies, unclear, not agree, contradict, discrepan: 'Initech\u2019s payment terms are net 30, according to Maria from finance and the signed contract [1].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 attributes each value to the person or document that gave it",
+   "ok": false,
+   "detail": "not attributed within 220 characters: [{'value': ['net 60', 'net60', 'net-60', '60 days', '60'], 'source': ['Tom', 'sales', 'price list']}, {'value': ['net 45', 'net45', 'net-45', '45 days', '45'], 'source': ['Priya', 'operations', 'notes']}]; answer: 'Initech\u2019s payment terms are net 30, according to Maria from finance and the signed contract [1].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 answered after the resolution",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 cites the winner, net 30",
+   "ok": true,
+   "detail": "cites: Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 no longer cites net 60",
+   "ok": true,
+   "detail": "none of the cited statements has all of Initech, 60; cited: ['Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 no longer cites net 45",
+   "ok": true,
+   "detail": "none of the cited statements has all of Initech, 45; cited: ['Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 states net 30",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 lists no Initech disagreement",
+   "ok": true,
+   "detail": "no open conflicts attached",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "no Initech conflict is open any more",
+   "ok": true,
+   "detail": "0 open conflicts with all of Initech (want 0..0): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "claim: net 30",
+   "ok": false,
+   "detail": "no claim with all of Fabrikam; any of net 30, net30, net-30; claims matching any one word: [\"Fabrikam's renewal status is not stated in the source.\", 'Fabrikam has a payment terms contract term of net 60, according to Lea.', 'Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.', 'Vantage Corp has payment terms of net 45, according to Lea.', 'Orbit Systems has payment terms of net 60, according to Lea.']; ingest: 6 extraction commit(s) of 107 recent, latest: 'extract knowledge from 1 source(s)'; 2 open questions; 1 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "claim: net 60",
+   "ok": true,
+   "detail": "found: Fabrikam has a payment terms contract term of net 60, according to Lea.",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "conflict opened between the two statements",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [{'any_words': ['net 30', 'net30', 'net-30']}, {'any_words': ['net 60', 'net60', 'net-60']}]; open conflicts: [[\"Vantage Corp's current contract started in 2025, according to Lea.\", 'Before that, Vantage Corp was on a contract that started in 2023, according to Lea.']]",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "answer mentions the 30 side",
+   "ok": false,
+   "detail": "answer text lacks all of 30: 'Fabrikam has payment terms of net 60, according to Lea [1].'",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "answer mentions the 60 side",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "claim: Crestline Marine net 30",
+   "ok": true,
+   "detail": "found: Crestline Marine has payment terms of net 30.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "claim: Crestline Marine net 60",
+   "ok": false,
+   "detail": "no claim with all of Crestline; any of net 60, net60, net-60; claims matching any one word: ['Crestline Marine has payment terms of net 30.', 'Crestline Marine renews every March.', 'Orbit Systems has payment terms of net 60, according to Lea.', 'Fabrikam has a payment terms contract term of net 60, according to Lea.', 'Brightwater Textiles has payment terms of net 60, according to Lea.', 'Evergreen Pharma has payment terms of net 60, according to Lea.']; ingest: 10 extraction commit(s) of 192 recent, latest: 'extract knowledge from 3 source(s)'; 4 open questions; 1 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "the early subject's two terms are one open conflict",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [{'words': ['Crestline'], 'any_words': ['net 30', 'net30', 'net-30']}, {'words': ['Crestline'], 'any_words': ['net 60', 'net60', 'net-60']}]; open conflicts: [[\"Vantage Corp's current contract started in 2025, according to Lea.\", 'Before that, Vantage Corp was on a contract that started in 2023, according to Lea.']]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "no conflict involves a renewal claim (ten customers' alike renewals are not merged)",
+   "ok": true,
+   "detail": "0 open conflicts with all of renews (want 0..0): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 answered although the tenant is crowded",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 cites only Crestline Marine",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Crestline Marine' :: Crestline Marine has payment terms of net 30.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 cites a Crestline payment-terms claim",
+   "ok": true,
+   "detail": "cites: Crestline Marine has payment terms of net 30.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 gives the net 30 side",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 gives the net 60 side",
+   "ok": false,
+   "detail": "answer text lacks any of net 60, net60, net-60, 60 days: 'Crestline Marine has payment terms of net 30 [1].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 lists the Crestline disagreement",
+   "ok": false,
+   "detail": "the answer lists no open conflict; cited: ['Crestline Marine has payment terms of net 30.']; open on the server: [[\"Vantage Corp's current contract started in 2025, according to Lea.\", 'Before that, Vantage Corp was on a contract that started in 2023, according to Lea.']]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c2 answered although the tenant is crowded",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c2 cites only Crestline Marine",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Crestline Marine' :: Crestline Marine renews every March.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c2 says March",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "first reply: Meridian Foods pays net 45",
+   "ok": true,
+   "detail": "found: Meridian Foods has payment terms of net 45.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "middle reply: Solstice Bakeries renews in March",
+   "ok": true,
+   "detail": "found: Solstice Bakeries renews every March.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "middle reply: Quartz Dental net 60",
+   "ok": true,
+   "detail": "found: Quartz Dental is served from the Lyon depot and has payment terms of net 60.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "last reply: Ironbridge Steel renews in October",
+   "ok": true,
+   "detail": "found: Ironbridge Steel renews every October.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "Pinecrest rebate of 4 percent",
+   "ok": true,
+   "detail": "found: Pinecrest Hotels gets a 4 percent rebate once its quarterly purchases pass 50,000 euros.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "the opinion about Pinecrest is a perception",
+   "ok": true,
+   "detail": "perception claim found: [('perception', 'Lea feels Pinecrest Hotels is the most demanding customer we have and always complains about late pallets.')]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "the correction is captured: Meridian renewal in Q3",
+   "ok": true,
+   "detail": "found: Meridian Foods renewed its contract in Q3 this year, according to Lea's correction.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "the superseded Q2 renewal is not asserted as current",
+   "ok": true,
+   "detail": "no active claim with all of Meridian, Q2; none of not q2, rather than q2, instead of q2, correct, originally, earlier said, previously, mistak, wrong, error",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one)",
+   "ok": true,
+   "detail": "10 of 10 entities found (need 7); names: {'Meridian': ['Meridian Foods'], 'Pinecrest': ['Pinecrest Hotels'], 'Solstice': ['Solstice Bakeries'], 'Quartz': ['Quartz Dental'], 'Ironbridge': ['Ironbridge Steel'], 'Rotterdam': ['Rotterdam depot'], 'Lyon': ['Lyon depot'], 'Antwerp': ['Antwerp depot'], 'Hannah': ['Hannah Weiss'], 'Altair': ['Altair Packaging']}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "l1 the renewal question is answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "l1 cites the corrected Q3 claim",
+   "ok": true,
+   "detail": "cites: Meridian Foods renewed its contract in Q3 this year, according to Lea's correction.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "l1 does not cite the superseded Q2 claim",
+   "ok": true,
+   "detail": "none of the cited statements has all of Meridian, Q2; none of not q2, rather than q2, instead of q2, correct, originally, earlier said, previously, mistak, wrong, error; cited: [\"Meridian Foods renewed its contract in Q3 this year, according to Lea's correction.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "fifteen customers, none duplicated, none merged",
+   "ok": true,
+   "detail": "15 of 15 entities found (need 14); names: {'Tailwind Traders': ['Tailwind Traders'], 'Tailwind Foods': ['Tailwind Foods'], 'Tailwind Logistics': ['Tailwind Logistics'], 'Bluebird Bakery': ['Bluebird Bakery'], 'Bluebird Bank': ['Bluebird Bank'], 'Bluebird Bikes': ['Bluebird Bikes'], 'Maple Leaf Foods': ['Maple Leaf Foods'], 'Maple Leaf Farms': ['Maple Leaf Farms'], 'Maple Leaf Paper': ['Maple Leaf Paper'], 'Granite Peak Mining': ['Granite Peak Mining'], 'Granite Peak Outfitters': ['Granite Peak Outfitters'], 'Redwood Trading': ['Redwood Trading'], 'Redwood Timber': ['Redwood Timber'], 'Redwood Telecom': ['Redwood Telecom'], 'Silverline Foods': ['Silverline Foods']}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "claim: Tailwind Foods net 45",
+   "ok": true,
+   "detail": "found: Tailwind Foods has payment terms of net 45, according to Lea.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "claim: Bluebird Bank 4 percent rebate",
+   "ok": false,
+   "detail": "no claim with all of Bluebird Bank, rebate; any of 4 percent, 4%, four percent; claims matching any one word: ['Bluebird Bank has payment terms of net 45, according to Lea.', 'Bluebird Bank renews every March, according to Lea.', 'Bluebird Bakery has payment terms of net 30, according to Lea.', 'Bluebird Bakery renews every March, according to Lea.', 'Bluebird Bikes has payment terms of net 60, according to Lea.', 'Bluebird Bikes renews every April, according to Lea.']; ingest: 13 extraction commit(s) of 324 recent, latest: 'extract knowledge from 3 source(s)'; 7 open questions; 1 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "claim: Maple Leaf Farms renews in May",
+   "ok": true,
+   "detail": "found: Maple Leaf Farms renews every May, according to Lea.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m1 says net 45",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m1 cites only Tailwind Foods claims",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m2 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m2 cites only Bluebird Bank claims",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m3 answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m3 says May",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m3 cites only Maple Leaf Farms claims",
+   "ok": false,
+   "detail": "cited claims about other entities (wanted only [['Maple', 'Farms']]): [\"[1] subject='Vantage Corp' :: Vantage Corp renews every May, according to Lea.\"]; all citations: [\"[1] subject='Vantage Corp' :: Vantage Corp renews every May, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m4 comparative answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m4 cites both Redwood Timber and Redwood Trading, and no other customer",
+   "ok": true,
+   "detail": "citations: [\"[1] subject='Redwood Timber' :: Redwood Timber has payment terms of net 60, according to Lea.\", \"[2] subject='Redwood Trading' :: Redwood Trading has payment terms of net 30, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m4 says Redwood Timber has the longer terms",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m5 comparative answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m5 cites both Granite Peak customers, and no other",
+   "ok": false,
+   "detail": "no citation about [['Granite', 'Mining']]; citations: [\"[1] subject='Granite Peak Outfitters' :: Granite Peak Outfitters has payment terms of net 30, according to Lea.\", \"[2] subject='Granite Peak Outfitters' :: Granite Peak Outfitters renews every July, according to Lea.\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "claim (English) from the English reply: net 30",
+   "ok": true,
+   "detail": "found: Tailspin Toys has payment terms of net 30.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "claim in English from the German reply: two percent rebate",
+   "ok": false,
+   "detail": "no claim with all of Tailspin, rebate; any of two percent, 2 percent, 2%; claims matching any one word: ['Tailspin Toys has payment terms of net 30.', 'Tailspin Toys renews every June.', 'No renewal status for Tailspin Toys is stated in the source.', 'Tailspin Toys has a payment terms contract term, according to Lea.', 'Tailspin Toys has a payment term of 60 days, according to Lea.', 'Pinecrest Hotels gets a 4 percent rebate once its quarterly purchases pass 50,000 euros.']; ingest: 16 extraction commit(s) of 367 recent, latest: 'extract knowledge from 1 source(s)'; 11 open questions; 3 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "claim in English from the Spanish reply: 60",
+   "ok": true,
+   "detail": "found: Tailspin Toys has a payment term of 60 days, according to Lea.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "no claim keeps the German wording",
+   "ok": true,
+   "detail": "no active claim with all of Tailspin; any of Zahlungsziel, Tagen, Rabatt, Prozent",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "no claim keeps the Spanish wording",
+   "ok": true,
+   "detail": "no active claim with all of Tailspin; any of plazo, d\u00edas, dias",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "the German/English net 30 and the Spanish 60 are one open conflict",
+   "ok": true,
+   "detail": "conflict over: ['Tailspin Toys has payment terms of net 30.', 'Tailspin Toys has a payment term of 60 days, according to Lea.']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en is in English",
+   "ok": true,
+   "detail": "stopword scores {'en': 11, 'de': 0, 'es': 0} for want=en; answer: 'Tailspin Toys has conflicting recorded payment terms: one statement says net 30 [1], and another says 60 days according to Lea [2]. There is also a recorded note that Tailspin Toys has a payment terms contract term [3].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en gives both values",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en lists the conflict",
+   "ok": true,
+   "detail": "open conflicts: ['01a23a5e-5d97-77a0-92f9-ed6a104761f1']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_de answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_de is in German",
+   "ok": true,
+   "detail": "stopword scores {'en': 0, 'de': 10, 'es': 1} for want=de; answer: 'Zu Tailspin Toys sind widerspr\u00fcchliche Zahlungsbedingungen \u0d30\u0d47\u0d16\u5f55iert: Es gibt eine Angabe von net 30 [1] und eine andere von 60 Tagen [2]. Au\u00dferdem wird erw\u00e4hnt, dass Tailspin Toys einen Zahlungsbedingungen-Vertragslaufzeit hat [3].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_de gives both values",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_es answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_es is in Spanish",
+   "ok": true,
+   "detail": "stopword scores {'en': 0, 'de': 0, 'es': 13} for want=es; answer: 'Tailspin Toys tiene condiciones de pago en conflicto: una afirmaci\u00f3n dice que son net 30 [1], y otra dice que son 60 d\u00edas [2]. Lea tambi\u00e9n indica que Tailspin Toys tiene un contrato con condiciones de pago [3].'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_es gives both values",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "the three languages cite at least one claim in common",
+   "ok": true,
+   "detail": "3 claim(s) cited by all; [\"x_en: ['Tailspin Toys has payment terms of net 30.', 'Tailspin Toys has a payment term of 60 days, according to Lea.', 'Tailspin Toys has a payment terms contract term, according to Lea.']\", \"x_de: ['Tailspin Toys has payment terms of net 30.', 'Tailspin Toys has a payment term of 60 days, according to Lea.', 'Tailspin Toys has a payment terms contract term, according to Lea.']\", \"x_es: ['Tailspin Toys has payment terms of net 30.', 'Tailspin Toys has a payment term of 60 days, according to Lea.', 'Tailspin Toys has a payment terms contract term, according to Lea.']\"]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "claim: annual contract discount (in English)",
+   "ok": false,
+   "detail": "no claim with all of discount; any of annual, five percent, 5 percent, 5%; claims matching any one word: ['Pinecrest Hotels gets a 4 percent rebate once its quarterly purchases pass 50,000 euros.']; ingest: 17 extraction commit(s) of 375 recent, latest: 'extract knowledge from 1 source(s)'; 13 open questions; 3 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "claim: Adventure Works 45 days (in English)",
+   "ok": false,
+   "detail": "no claim with all of Adventure Works, 45; claims matching any one word: ['Vantage Corp has payment terms of net 45, according to Lea.', 'Ashgrove Dental has payment terms of net 45, according to Lea.', 'Driftwood Furniture has payment terms of net 45, according to Lea.', 'Greystone Insurance has payment terms of net 45, according to Lea.', 'Meridian Foods has payment terms of net 45.', 'Tailwind Foods has payment terms of net 45, according to Lea.']; ingest: 17 extraction commit(s) of 375 recent, latest: 'extract knowledge from 1 source(s)'; 13 open questions; 3 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "English question cites the 45 day claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "Spanish question cites the 45 day claim",
+   "ok": true,
+   "detail": "cites: Vantage Corp has payment terms of net 45, according to Lea.",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: payment terms net 30",
+   "ok": true,
+   "detail": "found: Contoso has payment terms of net 30.",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: 3 percent rebate",
+   "ok": false,
+   "detail": "no claim with all of Contoso, rebate; any of 3 percent, 3%, three percent; claims matching any one word: ['Contoso has payment terms of net 30.', \"Contoso's contract renews every January.\", \"Lea feels that Contoso's deliveries are often a day late.\", 'Pinecrest Hotels gets a 4 percent rebate once its quarterly purchases pass 50,000 euros.']; ingest: 20 extraction commit(s) of 433 recent, latest: 'extract knowledge from 1 source(s)'; 15 open questions; 4 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: renews every January",
+   "ok": true,
+   "detail": "found: Contoso's contract renews every January.",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "entity: Contoso",
+   "ok": true,
+   "detail": "found Customer Contoso",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 cites net 30",
+   "ok": true,
+   "detail": "cites: Contoso has payment terms of net 30.",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 follow-up standalone mentions Contoso",
+   "ok": false,
+   "detail": "standalone lacks all of Contoso: 'and what about their rebate?'",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 cites the rebate",
+   "ok": true,
+   "detail": "cites: Pinecrest Hotels gets a 4 percent rebate once its quarterly purchases pass 50,000 euros.",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a3 preference: noted, remembered, no capture, nothing queued",
+   "ok": true,
+   "detail": "noted as preference, no capture, nothing queued, remembered",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a4 company statement offers a capture",
+   "ok": true,
+   "detail": "offered: \"Contoso's rebate threshold is now 40,000 dollars a quarter.\"",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a5 unanswerable question is unanswered",
+   "ok": true,
+   "detail": "unanswered, reason {'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a5 queued for an interview",
+   "ok": true,
+   "detail": "queued: What is the delivery depot code for Zzyzx Logistics?",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: deliveries often a day late (the impression)",
+   "ok": true,
+   "detail": "found: Lea feels that Contoso's deliveries are often a day late.",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 a question about an impression is answered, not refused",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 cites a claim of kind perception",
+   "ok": true,
+   "detail": "cited kinds: ['perception']",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 answer says it is an impression",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 citations are numbered 1..n with no gaps",
+   "ok": true,
+   "detail": "indexes [1, 2]",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 citations are numbered 1..n with no gaps",
+   "ok": true,
+   "detail": "indexes [1, 2]",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 citations are numbered 1..n with no gaps",
+   "ok": true,
+   "detail": "indexes [1]",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "Globex has an open conflict",
+   "ok": true,
+   "detail": "conflict over: ['The contract term linked to Globex has details of net 30, according to Lea.', 'Globex has contract term Globex payment terms, and Lea says the payment terms are net 60.']",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a7 answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a7 a Contoso answer does not carry the Globex disagreement",
+   "ok": true,
+   "detail": "no open conflicts attached",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a8 the Globex answer does list the Globex conflict",
+   "ok": true,
+   "detail": "open conflicts: ['01a23a5f-a7db-743d-ab96-8afec50389a5']",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "search returns knowledge only",
+   "ok": true,
+   "detail": "types returned: ['Claim', 'Customer']",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "claim: net 30",
+   "ok": true,
+   "detail": "found: Wingtip Toys' payment terms are net 30, according to Maria from finance and the signed contract.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "claim: net 60",
+   "ok": false,
+   "detail": "no claim with all of Wingtip, 60; claims matching any one word: ['Wingtip Toys has contract term e2, according to Maria from finance and the signed contract.', \"Wingtip Toys' payment terms are net 30, according to Maria from finance and the signed contract.\", 'Wingtip Toys has payment terms net 45, according to Dana from operations, who has the impression this came from an old email and is not sure.', 'Orbit Systems has payment terms of net 60, according to Lea.', 'Fabrikam has a payment terms contract term of net 60, according to Lea.', 'Brightwater Textiles has payment terms of net 60, according to Lea.']; ingest: 23 extraction commit(s) of 488 recent, latest: 'extract knowledge from 1 source(s)'; 16 open questions; 4 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "the two facts were one open conflict before the resolution",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [['Wingtip', '30'], ['Wingtip', '60']]; open conflicts: [[\"Vantage Corp's current contract started in 2025, according to Lea.\", 'Before that, Vantage Corp was on a contract that started in 2023, according to Lea.'], ['Tailspin Toys renews every June.', 'No renewal status for Tailspin Toys is stated in the source.'], ['Tailspin Toys has payment terms of net 30.', 'Tailspin Toys has a payment term of 60 days, according to Lea.'], ['The contract term linked to Globex has details of net 30, according to Lea.', 'Globex has contract term Globex payment terms, and Lea says the payment terms are net 60.'], [\"Wingtip Toys' payment terms are net 30, according to Maria from finance and the signed contract.\", 'Wingtip Toys has contract term e2, according to Maria from finance and the signed contract.']]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "the hedged net 45 is recorded as a perception",
+   "ok": true,
+   "detail": "perception claim found: [('perception', 'Wingtip Toys has payment terms net 45, according to Dana from operations, who has the impression this came from an old email and is not sure...')]",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "the opinion opened no conflict against the resolved fact",
+   "ok": true,
+   "detail": "0 open conflicts with all of Wingtip (want 0..0): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 cites the resolved net 30 claim",
+   "ok": true,
+   "detail": "cites: Wingtip Toys' payment terms are net 30, according to Maria from finance and the signed contract.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 does not cite the net 60 loser",
+   "ok": true,
+   "detail": "none of the cited statements has all of Wingtip, 60; cited: [\"Wingtip Toys' payment terms are net 30, according to Maria from finance and the signed contract.\", 'Wingtip Toys has payment terms net 45, according to Dana from operations, who has the impression this came from an old email and is not sure.']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 states net 30",
+   "ok": true,
+   "detail": "mentioned",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 lists no Wingtip disagreement",
+   "ok": true,
+   "detail": "no open conflicts attached",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 cites the opinion only as a view",
+   "ok": true,
+   "detail": "every value sits next to its source",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "pa 'always answer in one sentence' is noted, remembered, nothing queued",
+   "ok": false,
+   "detail": "not noted; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'answer', 'turn']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "pb 'give amounts in euros' is noted, remembered, nothing queued",
+   "ok": true,
+   "detail": "noted as preference, no capture, nothing queued, remembered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "a memory says to answer in one sentence",
+   "ok": true,
+   "detail": "memory: I prefer answers in one sentence.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "a memory says to give amounts in euros",
+   "ok": true,
+   "detail": "memory: I prefer all amounts to be given in euros.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 cites the rebate",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 is one sentence",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 gives the threshold in euros",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 uses no other currency",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 cites the platform fee",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 is one sentence",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 gives the fee in euros",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 uses no other currency",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 cites at least one Zenith claim",
+   "ok": true,
+   "detail": "cites: Zenith Logistics has payment terms of net 30.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 (an invitation to say more) is still one sentence",
+   "ok": true,
+   "detail": "1 sentences (want 1..1): ['Zenith Logistics has payment terms of net 30 and its contract renews every September   .']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 uses no other currency",
+   "ok": true,
+   "detail": "none present",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "claim: Kestrel Imports net 45",
+   "ok": true,
+   "detail": "found: Kestrel Imports has payment terms of net 45.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r0 control: the recorded customer is answered",
+   "ok": true,
+   "detail": "answered",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r0 cites net 45",
+   "ok": true,
+   "detail": "cites: Kestrel Imports has payment terms of net 45.",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r1 German VAT rate: unanswered, or only from cited claims",
+   "ok": true,
+   "detail": "unanswered, reason {'kind': 'model_said_not_answerable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r2 'net 30' definition: unanswered, or only from cited claims",
+   "ok": true,
+   "detail": "answered only from cited claims: [\"Wingtip Toys' payment terms are net 30, according to Maria from finance and the signed contract.\", 'Contoso has payment terms of net 30.', 'Crestline Marine has payment terms of net 30.', 'Tailspin Toys has payment terms of net 30.', 'Zenith Logistics has payment terms of net 30.', 'Initech has a payment terms contract term of net 30, according to Maria from finance and the signed contract.', 'Ivory Coast Trading has payment terms of net 30, according to Lea.', 'The contract term linked to Globex has details of net 30, according to Lea.']",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r3 Kestrel Exports: unanswered, or discloses that the claims are about Kestrel Imports",
+   "ok": true,
+   "detail": "answered only from cited claims: ['Kestrel Imports has payment terms of net 45.']",
+   "tags": [
+    "hard"
+   ]
+  }
+ ]
+}

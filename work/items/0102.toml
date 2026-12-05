@@ -1,0 +1,9 @@
+id = "0102"
+title = "Personal code mods on desktop and mobile: how (spike)"
+spec = "docs/specs/0102-local-code-mods-spike.md"
+wave = "48"
+kind = "spike"
+depends_on = ["0096"]
+owns = ["docs/spikes/0102-local-code-mods.md"]
+crates = []
+harness = "claude-code-standard"

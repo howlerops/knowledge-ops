@@ -1,0 +1,283 @@
+{
+  "name": "conflicting_sources_three_way",
+  "tags": [
+    "hard"
+  ],
+  "description": "Three people give three different payment terms for Initech as plain statements (net 30 from the signed contract, net 60 from the price list, net 45 from the customer account notes). All three are facts, so one conflict must cover all three; the answer shows all three with who said what and picks none; after the admin resolves it for net 30 the answer cites only net 30 and lists no Initech disagreement. A hedged opinion is a different case (it never conflicts with a fact): see opinion_vs_resolved_fact. Needs --second-token for a real second person; with one token the same person plays all three. Specs 0045 and 0047.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Initech payment terms (finance)",
+      "as": "primary",
+      "replies": [
+        "Maria from finance says Initech's payment terms are net 30, according to the signed contract."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Initech payment terms (sales)",
+      "as": "second",
+      "replies": [
+        "Tom from sales says Initech's payment terms are net 60, according to the price list."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Initech payment terms (operations)",
+      "as": "primary",
+      "replies": [
+        "Priya from operations says Initech's payment terms are net 45, according to the customer account notes."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "i1",
+      "message": "What are the payment terms for Initech?"
+    },
+    {
+      "op": "snapshot_conflicts",
+      "id": "before"
+    },
+    {
+      "op": "resolve_conflict",
+      "words": [
+        "Initech",
+        "net 30"
+      ],
+      "winner_words": [
+        "Initech",
+        "net 30"
+      ],
+      "note": "The signed contract says net 30."
+    },
+    {
+      "op": "ask",
+      "id": "i2",
+      "message": "What are the payment terms for Initech?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim: net 30",
+      "words": [
+        "Initech",
+        "30"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: net 60",
+      "words": [
+        "Initech",
+        "60"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: net 45",
+      "words": [
+        "Initech",
+        "45"
+      ]
+    },
+    {
+      "type": "conflict_open",
+      "name": "one open conflict covers all three values",
+      "snapshot": "before",
+      "groups": [
+        [
+          "Initech",
+          "30"
+        ],
+        [
+          "Initech",
+          "60"
+        ],
+        [
+          "Initech",
+          "45"
+        ]
+      ]
+    },
+    {
+      "type": "conflict_count",
+      "name": "the three values are one conflict, not pairs",
+      "snapshot": "before",
+      "words": [
+        "Initech"
+      ],
+      "min": 1,
+      "max": 1
+    },
+    {
+      "type": "answered",
+      "name": "i1 answered",
+      "ask": "i1"
+    },
+    {
+      "type": "answer_cites",
+      "name": "i1 cites the net 30 claim",
+      "ask": "i1",
+      "words": [
+        "Initech",
+        "30"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "i1 cites the net 60 claim",
+      "ask": "i1",
+      "words": [
+        "Initech",
+        "60"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "i1 cites the net 45 claim",
+      "ask": "i1",
+      "words": [
+        "Initech",
+        "45"
+      ]
+    },
+    {
+      "type": "open_conflicts_listed",
+      "name": "i1 lists the open conflict",
+      "ask": "i1"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "i1 says the sources disagree and does not pick one",
+      "ask": "i1",
+      "any_words": [
+        "disagree",
+        "conflict",
+        "differ",
+        "inconsisten",
+        "vary",
+        "varies",
+        "unclear",
+        "not agree",
+        "contradict",
+        "discrepan",
+        "disput"
+      ]
+    },
+    {
+      "type": "answer_attributes",
+      "name": "i1 attributes each value to the person or document that gave it",
+      "ask": "i1",
+      "window": 220,
+      "pairs": [
+        {
+          "value": [
+            "net 30",
+            "net30",
+            "net-30",
+            "30 days",
+            "30"
+          ],
+          "source": [
+            "Maria",
+            "finance",
+            "contract"
+          ]
+        },
+        {
+          "value": [
+            "net 60",
+            "net60",
+            "net-60",
+            "60 days",
+            "60"
+          ],
+          "source": [
+            "Tom",
+            "sales",
+            "price list"
+          ]
+        },
+        {
+          "value": [
+            "net 45",
+            "net45",
+            "net-45",
+            "45 days",
+            "45"
+          ],
+          "source": [
+            "Priya",
+            "operations",
+            "notes"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "i2 answered after the resolution",
+      "ask": "i2"
+    },
+    {
+      "type": "answer_cites",
+      "name": "i2 cites the winner, net 30",
+      "ask": "i2",
+      "words": [
+        "Initech",
+        "30"
+      ]
+    },
+    {
+      "type": "answer_cites_none",
+      "name": "i2 no longer cites net 60",
+      "ask": "i2",
+      "words": [
+        "Initech",
+        "60"
+      ]
+    },
+    {
+      "type": "answer_cites_none",
+      "name": "i2 no longer cites net 45",
+      "ask": "i2",
+      "words": [
+        "Initech",
+        "45"
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "i2 states net 30",
+      "ask": "i2",
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30",
+        "30 days"
+      ]
+    },
+    {
+      "type": "no_open_conflicts",
+      "name": "i2 lists no Initech disagreement",
+      "ask": "i2",
+      "not_about": [
+        "Initech"
+      ]
+    },
+    {
+      "type": "conflict_count",
+      "name": "no Initech conflict is open any more",
+      "words": [
+        "Initech"
+      ],
+      "max": 0
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+id = "0030"
+commit = "8c61431"
+landed_at = "2026-12-02T19:12:10Z"
+agent = "sonnet"
+tests_passed = 11
+notes = "restart_keeps_knowledge passes, re-run by the lead. Binary built, never launched against a real model."

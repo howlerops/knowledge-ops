@@ -1,0 +1,38 @@
+# Dex for the real sign-in test (scripts/real/oidc.sh, spec 0079). TEST ONLY.
+#
+# The same shape as config.yaml, with what a test on one machine needs:
+#  - the issuer is http://localhost:39100/dex, because the server accepts plain http only for a
+#    loopback host (crates/auth/src/oidc.rs, checked_url), and "dex" is not one;
+#  - the redirect URI is the test server's, http://localhost:39101/auth/callback;
+#  - a second user whose email domain is NOT in KO_OIDC_ALLOWED_DOMAINS.
+# Both passwords are "password". Never reachable from outside the machine; never reuse.
+
+issuer: http://localhost:39100/dex
+
+storage:
+  type: memory
+
+web:
+  http: 127.0.0.1:39100
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  - id: knowledge-ops
+    name: Knowledge Ops (real sign-in test)
+    secret: local-only-client-secret
+    redirectURIs:
+      - http://localhost:39101/auth/callback
+
+enablePasswordDB: true
+
+staticPasswords:
+  - email: test@example.com
+    hash: "$2b$10$D0tH8MV6jUnoDQ6AvEWip.vZKKMLA1GMhXQmbtzsXcVDyf0rG7xQC"
+    username: test
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
+  - email: outsider@other.example
+    hash: "$2b$10$D0tH8MV6jUnoDQ6AvEWip.vZKKMLA1GMhXQmbtzsXcVDyf0rG7xQC"
+    username: outsider
+    userID: "5d0f4b0e-7c52-4a0b-9d0e-39100000a079"

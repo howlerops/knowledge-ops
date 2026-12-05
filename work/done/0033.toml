@@ -1,0 +1,6 @@
+id = "0033"
+commit = "7082c43"
+landed_at = "2026-12-02T19:58:39Z"
+agent = "sonnet"
+tests_passed = 54
+notes = "Server: 366 workspace tests incl. m3_demo. UI: 42 browser checks against a mock API; not yet run against the real server."

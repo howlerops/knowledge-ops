@@ -1,0 +1,9 @@
+id = "0077"
+title = "Erasing a person deletes the bot replies in Slack; erasure tested through the routes"
+spec = "docs/specs/0077-slack-replies-and-erasure-through-the-routes.md"
+wave = "34"
+kind = "code"
+depends_on = ["0072"]
+owns = ["crates/slack/**", "crates/api/**"]
+crates = ["ko-slack", "ko-api"]
+harness = "claude-code-standard"

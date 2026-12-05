@@ -1,0 +1,9 @@
+id = "0008"
+title = "Authorized graph access"
+spec = "docs/specs/0008-graph.md"
+wave = "2"
+kind = "code"
+depends_on = ["0001", "0004", "0005"]
+owns = ["crates/graph/**"]
+crates = ["ko-graph"]
+harness = "claude-code-standard"

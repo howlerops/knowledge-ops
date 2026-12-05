@@ -1,0 +1,9 @@
+id = "0100"
+title = "Canary UI bundles, CI callback, erasing customisations"
+spec = "docs/specs/0100-canary-bundles-callback-and-erasure.md"
+wave = "47"
+kind = "code"
+depends_on = ["0097", "0098", "0099"]
+owns = ["crates/api/src/dev.rs", "crates/api/src/dev/**", "crates/api/src/ui.rs", "crates/api/src/admin.rs", "crates/api/src/custom.rs", "crates/api/src/custom/**", "crates/api/src/config.rs", "crates/api/src/lib.rs", "crates/api/src/routes.rs", "crates/api/tests/dev_canary.rs", "crates/api/tests/customisation_erase.rs", "crates/api/AGENTS.md", "crates/api/Cargo.toml", "Cargo.lock"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

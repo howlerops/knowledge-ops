@@ -1,0 +1,9 @@
+id = "0001"
+title = "Kernel types"
+spec = "docs/specs/0001-kernel.md"
+wave = "0"
+kind = "code"
+depends_on = []
+owns = ["crates/kernel/**"]
+crates = ["ko-kernel"]
+harness = "claude-code-standard"

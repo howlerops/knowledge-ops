@@ -1,0 +1,6 @@
+id = "0089"
+commit = "8b19511"
+landed_at = "2026-12-05T15:09:54Z"
+agent = "worker89"
+tests_passed = 1
+notes = "Measured on Garage and local disk at 500 to 100,000 items (debug build; request counts exact). Inside 2,000 items repeated reads cost 0 requests. One commit past 2,000 rows and every read costs 62 to 551 requests, growing with the number of commits (about one GET per commit; no compaction). Estimated ask retrieval at 5,000 items: about 19,000 requests. Recommendation: raise the image limit now, then build images incrementally, compact tables and index text search. Not measured: release timings, a real bucket's latency, concurrency."

@@ -1,0 +1,360 @@
+name: images
+
+# Builds both server images from the pinned base images, starts each one read-only as the
+# non-root user on a port other than the default, and waits for Docker to report it healthy.
+# The persistent image is also restarted on the same volume and then installed with the Helm
+# chart on a kind cluster in the same job. With `run_eval`, the core eval
+# scenarios are run against the container (needs the KO_EVAL_API_KEY secret; costs money).
+#
+# The Omnigraph build is about 40 minutes cold. It needs more disk than a runner has free,
+# so the first step removes preinstalled toolchains this job does not use.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_eval:
+        description: Run the core eval scenarios against each container (needs KO_EVAL_API_KEY)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - deploy/docker/**
+      - backends/omnigraph/**
+      - crates/**
+      - Cargo.lock
+      - Cargo.toml
+      - .dockerignore
+      - deploy/helm/**
+      - .github/workflows/images.yml
+  push:
+    branches: [main]
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: server
+            dockerfile: deploy/docker/Dockerfile.server
+            persistent: false
+          - name: server-omnigraph
+            dockerfile: deploy/docker/Dockerfile.server-omnigraph
+            persistent: true
+    env:
+      IMAGE: knowledge-ops/${{ matrix.name }}:ci
+      PORT: "18099"
+      # Not a secret: a throwaway token for a container that lives for this job only.
+      KO_DEV_TOKEN: ci-only-token-${{ github.run_id }}
+    steps:
+      # This repository uses SHA-256 object ids, which actions/checkout@v4 cannot fetch (it
+      # initialises a SHA-1 repository and takes a 64-character id for a branch name).
+      - name: Check out
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          tags: ${{ env.IMAGE }}
+          load: true
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+      - name: Image facts
+        run: |
+          docker image inspect "$IMAGE" --format 'size {{.Size}} bytes, user {{.Config.User}}'
+          test "$(docker image inspect "$IMAGE" --format '{{.Config.User}}')" = "10001:10001"
+          df -h /
+
+      - name: Start
+        env:
+          # Passed to the container by name, never written to a file or a command line.
+          OPENAI_API_KEY: ${{ secrets.KO_EVAL_API_KEY || 'placeholder-not-a-key' }}
+          EVAL_BASE_URL: ${{ vars.KO_EVAL_BASE_URL }}
+          # The server refuses to start without a model name; this one is only called with run_eval.
+          EVAL_MODEL: ${{ vars.KO_EVAL_MODEL || 'gpt-5.4-mini-2026-03-17' }}
+        run: |
+          set -eu
+          # Without a key the server still starts and answers /healthz; model calls would fail.
+          args="--network host --read-only --tmpfs /tmp \
+            -e KO_BIND=127.0.0.1:$PORT -e KO_DEV_TOKEN -e KO_DEV_TENANT=acme \
+            -e KO_DEV_ADMIN_EMAIL=admin@example.com -e KO_PROVIDER=openai -e OPENAI_API_KEY"
+          if [ -n "${EVAL_BASE_URL:-}" ]; then args="$args -e KO_OPENAI_BASE_URL=$EVAL_BASE_URL"; fi
+          if [ -n "${EVAL_MODEL:-}" ]; then args="$args -e KO_MODEL=$EVAL_MODEL"; fi
+          if [ "${{ matrix.persistent }}" = "true" ]; then
+            docker volume create ko-data >/dev/null
+            # A fresh named volume takes the ownership of /data in the image (uid 10001).
+            args="$args -v ko-data:/data"
+          fi
+          echo "RUN_ARGS=$(echo $args)" >> "$GITHUB_ENV"
+          docker run -d --name ko $args "$IMAGE"
+
+      - name: Wait for healthy
+        run: |
+          set -eu
+          for i in $(seq 1 60); do
+            s=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' ko)
+            echo "$s"
+            case "$s" in
+              "running healthy") exit 0 ;;
+              exited*|dead*) docker logs ko; exit 1 ;;
+            esac
+            sleep 3
+          done
+          docker logs ko
+          exit 1
+
+      - name: Answers on the port it was told to use
+        run: |
+          set -eu
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/healthz")" = "200"
+          # Not listening on the default port.
+          if curl -s -o /dev/null --max-time 3 http://127.0.0.1:8080/healthz; then
+            echo "something answered on 8080"; exit 1
+          fi
+          docker exec ko ko-healthcheck
+
+      - name: Core eval scenarios
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_eval }}
+        env:
+          HAVE_KEY: ${{ secrets.KO_EVAL_API_KEY != '' }}
+        run: |
+          set -eu
+          if [ "$HAVE_KEY" != "true" ]; then
+            echo "::error::run_eval was asked for but the KO_EVAL_API_KEY secret is not set"; exit 1
+          fi
+          python3 evals/run.py --url "http://127.0.0.1:$PORT" --token "$KO_DEV_TOKEN" \
+            --scenario-tags core --json eval-${{ matrix.name }}.json \
+            --note "image ${{ matrix.name }} built by CI run ${{ github.run_id }}"
+
+      - name: Restart keeps the data directory usable
+        if: ${{ matrix.persistent }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.KO_EVAL_API_KEY || 'placeholder-not-a-key' }}
+        run: |
+          set -eu
+          docker rm -f ko >/dev/null
+          docker run -d --name ko $RUN_ARGS "$IMAGE"
+          for i in $(seq 1 60); do
+            s=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' ko)
+            echo "$s"
+            case "$s" in
+              "running healthy") exit 0 ;;
+              exited*|dead*) docker logs ko; exit 1 ;;
+            esac
+            sleep 3
+          done
+          docker logs ko
+          exit 1
+
+      # The Helm chart on a real cluster (kind, on this runner): the image is loaded into the
+      # cluster, the chart is installed with its default security settings and NetworkPolicy,
+      # and the pod is deleted once to show that the volume brings the data back.
+      - name: Cluster install with the Helm chart
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          docker rm -f ko >/dev/null
+          kind version; helm version --short; kubectl version --client
+          kind create cluster --name ko --wait 180s
+          kind load docker-image "$IMAGE" --name ko
+          kubectl create secret generic knowledge-ops-secrets \
+            --from-literal=KO_DEV_TOKEN="$KO_DEV_TOKEN" \
+            --from-literal=OPENAI_API_KEY=placeholder-not-a-key \
+            --from-literal=KO_MASTER_KEY="$(head -c 32 /dev/urandom | base64 -w0)"
+          helm lint deploy/helm/knowledge-ops
+          helm install ko deploy/helm/knowledge-ops \
+            --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" \
+            --set image.pullPolicy=Never \
+            --set server.provider=openai --set server.model=not-called-in-this-job \
+            --set vault.enabled=true --set persistence.size=1Gi \
+            --set resources.requests.cpu=100m --set resources.requests.memory=256Mi \
+            --wait --timeout 10m
+          kubectl get statefulset,pod,svc,pvc,ingress,networkpolicy,pdb -o wide
+
+      - name: The pod serves, and a deleted pod comes back with its data
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          pod=$(kubectl get pod -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          forward() {
+            kubectl port-forward "pod/$pod" 18100:8080 >/tmp/pf.log 2>&1 &
+            echo $! > /tmp/pf.pid
+            for i in $(seq 1 30); do
+              curl -s -o /dev/null http://127.0.0.1:18100/healthz && return 0; sleep 1
+            done
+            cat /tmp/pf.log; return 1
+          }
+          forward
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18100/healthz)" = "200"
+          # No token: refused. With the token from the Secret: served.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18100/v1/ontology)" = "401"
+          auth="authorization: Bearer $KO_DEV_TOKEN"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$auth" http://127.0.0.1:18100/v1/ontology)" = "200"
+          # A write that needs no model call and lands on the volume: the workspace's model settings.
+          code=$(curl -s -o /tmp/put.json -w '%{http_code}' -X PUT -H "$auth" -H 'content-type: application/json' \
+            -d '{"preset":"openai","model":"kept-across-restart"}' http://127.0.0.1:18100/v1/settings/models)
+          cat /tmp/put.json; echo " ($code)"
+          case "$code" in 2*) ;; *) exit 1 ;; esac
+          # The container runs as the unprivileged user on a read-only root filesystem.
+          kubectl exec "$pod" -- ko-healthcheck
+          kubectl get pod "$pod" -o jsonpath='{.spec.containers[0].securityContext}'; echo
+          kill "$(cat /tmp/pf.pid)" || true
+          kubectl delete pod "$pod" --wait=true
+          sts=$(kubectl get statefulset -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          forward
+          curl -s -H "$auth" http://127.0.0.1:18100/v1/settings/models | tee /tmp/get.json; echo
+          grep -q 'kept-across-restart' /tmp/get.json
+          kill "$(cat /tmp/pf.pid)" || true
+
+      # An upgrade to a "new" image (the same image under a second tag) must roll the pod and
+      # keep the data; then the control plane moves to a Postgres in the cluster, reached
+      # through the chart's NetworkPolicy.
+      - name: Chart upgrade to a new image tag keeps the data
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          docker tag "$IMAGE" "${IMAGE%:*}:ci2"
+          kind load docker-image "${IMAGE%:*}:ci2" --name ko
+          helm upgrade ko deploy/helm/knowledge-ops --reuse-values --set image.tag=ci2 --wait --timeout 10m
+          sts=$(kubectl get statefulset -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          pod=$(kubectl get pod -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl get pod "$pod" -o jsonpath='{.spec.containers[0].image}'; echo
+          kubectl get pod "$pod" -o jsonpath='{.spec.containers[0].image}' | grep -q ':ci2$'
+          kubectl port-forward "pod/$pod" 18101:8080 >/tmp/pf2.log 2>&1 &
+          pf=$!
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18101/healthz && break; sleep 1; done
+          curl -s -H "authorization: Bearer $KO_DEV_TOKEN" http://127.0.0.1:18101/v1/settings/models | tee /tmp/get2.json; echo
+          grep -q 'kept-across-restart' /tmp/get2.json
+          kill $pf || true
+
+      - name: Control plane on Postgres inside the cluster
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          # A throwaway Postgres for this job only; the password is not a secret.
+          cat <<'YAML' | kubectl apply -f -
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata: { name: pg }
+          spec:
+            replicas: 1
+            selector: { matchLabels: { app: pg } }
+            template:
+              metadata: { labels: { app: pg } }
+              spec:
+                containers:
+                  - name: postgres
+                    image: postgres:16
+                    env:
+                      - { name: POSTGRES_DB, value: ko }
+                      - { name: POSTGRES_USER, value: ko }
+                      - { name: POSTGRES_PASSWORD, value: ci-only }
+                    ports: [{ containerPort: 5432 }]
+                    readinessProbe:
+                      exec: { command: ["pg_isready", "-U", "ko", "-d", "ko"] }
+                      periodSeconds: 3
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata: { name: pg }
+          spec:
+            selector: { app: pg }
+            ports: [{ port: 5432, targetPort: 5432 }]
+          YAML
+          kubectl rollout status deployment/pg --timeout=5m
+          kubectl patch secret knowledge-ops-secrets --type merge \
+            -p '{"stringData":{"KO_DATABASE_URL":"postgres://ko:ci-only@pg.default.svc.cluster.local:5432/ko"}}'
+          # The chart's NetworkPolicy allows DNS only by default: open the pod and service
+          # ranges of this cluster on the Postgres port, as an operator would for their database.
+          pods=$(kubectl get nodes -o jsonpath='{.items[0].spec.podCIDR}')
+          svc=$(kubectl get svc pg -o jsonpath='{.spec.clusterIP}')
+          helm upgrade ko deploy/helm/knowledge-ops --reuse-values --set postgres.enabled=true \
+            --set "networkPolicy.egress.cidrs={$pods,$svc/32}" --set "networkPolicy.egress.ports={5432}" \
+            --wait --timeout 10m
+          sts=$(kubectl get statefulset -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          pod=$(kubectl get pod -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl logs "$pod" | grep -i 'control plane on Postgres'
+          kubectl port-forward "pod/$pod" 18102:8080 >/tmp/pf3.log 2>&1 &
+          pf=$!
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18102/healthz && break; sleep 1; done
+          auth="authorization: Bearer $KO_DEV_TOKEN"
+          code=$(curl -s -o /tmp/put3.json -w '%{http_code}' -X PUT -H "$auth" -H 'content-type: application/json' \
+            -d '{"preset":"openai","model":"kept-in-postgres"}' http://127.0.0.1:18102/v1/settings/models)
+          cat /tmp/put3.json; echo " ($code)"
+          case "$code" in 2*) ;; *) exit 1 ;; esac
+          kill $pf || true
+          # The setting is now a row in Postgres, and a new pod reads it from there.
+          kubectl exec deploy/pg -- psql -U ko -d ko -At -c "select count(*) from information_schema.tables where table_schema='public'"
+          kubectl delete pod "$pod" --wait=true
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          kubectl port-forward "pod/$pod" 18103:8080 >/tmp/pf4.log 2>&1 &
+          pf=$!
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18103/healthz && break; sleep 1; done
+          curl -s -H "$auth" http://127.0.0.1:18103/v1/settings/models | tee /tmp/get4.json; echo
+          grep -q 'kept-in-postgres' /tmp/get4.json
+          kill $pf || true
+
+      - name: Chart renders with graphs on object storage
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          helm template ko deploy/helm/knowledge-ops --set objectStorage.enabled=true \
+            --set objectStorage.root=s3://bucket/graphs --set objectStorage.endpoint=https://s3.example.com \
+            --set objectStorage.region=auto > /tmp/render.yaml
+          grep -q 'KO_GRAPH_ROOT: "s3://bucket/graphs"' /tmp/render.yaml
+          grep -q 'name: AWS_SECRET_ACCESS_KEY' /tmp/render.yaml
+          # Enabled without a root must fail to render.
+          if helm template ko deploy/helm/knowledge-ops --set objectStorage.enabled=true >/dev/null 2>&1; then
+            echo "rendered without objectStorage.root"; exit 1
+          fi
+
+      - name: Cluster state
+        if: ${{ always() && matrix.persistent }}
+        run: |
+          kubectl get pod -o wide || true
+          kubectl describe pod -l app.kubernetes.io/instance=ko | tail -40 || true
+          kubectl logs -l app.kubernetes.io/instance=ko --tail=60 || true
+
+      - name: Logs
+        if: always()
+        run: docker logs ko 2>&1 | tail -100 || true
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('eval-*.json') != '' }}
+        with:
+          name: eval-${{ matrix.name }}
+          path: eval-*.json

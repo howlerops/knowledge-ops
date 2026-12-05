@@ -1,0 +1,6 @@
+id = "0087"
+commit = "34a170f"
+landed_at = "2026-12-05T07:20:37Z"
+agent = "worker87"
+tests_passed = 5
+notes = "tests/real_s3.rs runs with KO_TEST_S3_URI against a real S3 API; the s3 workflow runs it on LocalStack 4 (the MinIO images cannot be pulled), which enforces both conditions. Found the purge race fixed by 0088. Green in CI on 37b74b0: 5 of 5."

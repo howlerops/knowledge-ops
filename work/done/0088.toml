@@ -1,0 +1,6 @@
+id = "0088"
+commit = "37b74b0"
+landed_at = "2026-12-05T07:20:38Z"
+agent = "worker88"
+tests_passed = 41
+notes = "Each purge attempt on an object store builds under graph.omni.g<N>.<attempt id>; one guarded delete re-reads the pointer; abandoned builds are swept by marker age (default one hour). All 252 interleavings of two purgers pass on the simulated bucket; in CI on LocalStack four racing rounds each ended with one winner and one lost-race error. Still unsupported: several processes per bucket (a reader of the retired generation loses it; on a non-enforcing server a build can leak)."

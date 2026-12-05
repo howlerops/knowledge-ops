@@ -1,0 +1,6 @@
+id = "0049"
+commit = "f75b6a3"
+landed_at = "2026-12-03T03:31:25Z"
+agent = "slack-worker"
+tests_passed = 14
+notes = "Channel answers read through a hidden member person; channel context and interview pause are in memory (0050). One bot token for all tenants."

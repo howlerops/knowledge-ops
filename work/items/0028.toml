@@ -1,0 +1,9 @@
+id = "0028"
+title = "Verify the Herdr adapter against a real Herdr"
+spec = "docs/specs/0028-herdr-adapter-verification.md"
+wave = "A3"
+kind = "tooling"
+depends_on = ["0025"]
+owns = ["scripts/adlc_runner/**", "scripts/tests/fake_herdr", "scripts/tests/test_runner.py", "scripts/tests/runner_helpers.py", "scripts/tests/test_herdr_real.py", "adlc/host/**", "docs/adr/0007-herdr-adapter-findings.md"]
+crates = []
+harness = "claude-code-standard"

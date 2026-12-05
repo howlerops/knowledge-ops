@@ -1,0 +1,218 @@
+# apps/ui: the web UI (nsh, TSX)
+
+The M1 screens (spec 0029) in the chat-first design of spec 0031: sign in, ask (streamed, with
+evidence panel), interviews, open questions, conflicts, ontology (diff and merge), ledger. TSX on [nsh](https://github.com/longbridge/nsh), web
+target, talking to the HTTP API of `crates/api`.
+
+## Pinned toolchain
+
+- **nsh 0.8.0** (`longbridge/nsh` tag `v0.8.0`, commit `01948fb`). The version is pinned
+  here and in `docs/adr/0008-ui-build-notes.md`; `nsh.json` has no version field. Never
+  track `main`.
+- Node 22 and Playwright with Chromium (for the tests only). No npm dependencies.
+- `tsc` (any recent TypeScript) can check types against `.nsh/types`: `tsc -p .` in this
+  directory. `nsh check` itself could not be used where the proxy blocks its TypeScript
+  download (see the ADR).
+
+## Build (one command)
+
+From `apps/ui`:
+
+    nsh package App.tsx --target web
+
+The static site is written to `apps/ui/.nsh/out/KnowledgeOps/` (git-ignored; about 6.8 MB,
+`nsh.<hash>.wasm` about 5 MB raw). The API server serves it on its own origin (spec 0035):
+
+    KO_UI_DIR=apps/ui/.nsh/out/KnowledgeOps ANTHROPIC_API_KEY=... KO_DEV_TOKEN=dev-secret \
+        cargo run -p ko-api --bin ko-server
+
+`KO_UI_DIR` is also read by `ko-server-omnigraph`. The server sends `application/wasm`, the
+precompressed `.br`/`.gz` siblings, `immutable` caching for hashed files, `no-cache` for
+`index.html` (also the answer for any deep link without a file extension), and a strict
+content-security policy (`ko_api::UI_CSP`, reasons in ADR 0008). `/v1/*`, `/mcp` and `/healthz`
+are never the app. The app calls the API with relative URLs (`/v1/...`), so no network
+capability is declared.
+
+The released `nsh` CLI could not download its web component through a TLS-inspecting
+proxy, so the CLI and web runtime were built from source (ADR 0008 has the steps).
+
+## Test (one command)
+
+    node apps/ui/tests/run.mjs
+
+It starts a mock API (`tests/mock-api.mjs`, Node standard library only, 127.0.0.1, random
+port, also serves the built app) and runs the Playwright checks in `tests/ui.test.mjs`
+against `.nsh/out/KnowledgeOps` (override with `UI_OUT_DIR`). The screenshots in
+`docs/` are rewritten by the last test (deviceScaleFactor 2; the phone one is emulated by
+device name). The tests need the
+built app and Chromium, and are deliberately **not** part of `scripts/check.sh`: the
+toolchain is too heavy for the default check. To look at the app by hand:
+`node apps/ui/tests/mock-api.mjs "apps/ui/.nsh/out/KnowledgeOps"`, tokens `ann-token`
+(member) and `lea-token` (admin).
+
+## Test against the real server (one command)
+
+    node apps/ui/tests/run-real.mjs
+
+`tests/real.test.mjs` builds and starts `ko-server-scripted` (`crates/api/examples`: the
+in-memory runtime, the scripted model of `crates/api/tests/common`, a seeded tenant, the built
+app on one origin, loopback only, tokens `ada-token` admin, `ann-token` lead, `ben-token` and
+`cara-token` members) and drives it with Playwright: sign in, ask and follow up, reload on a
+deep link, memory, the capture offer and a second person citing it, "this is wrong" into the
+Conflicts screen, sharing with a hidden turn, the locked Ledger, rename and delete. It also
+fails on any console error or content-security violation. `mock-api.mjs` is kept to the same
+payload shapes (the 0035 report lists every difference that was found); change both together.
+Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more, and `real-attachment.png`). The Vault tests there upload, ask with an attachment, share then cite as another person, and erase.
+
+## Design tokens and components (spec 0031)
+
+- `theme.json`: colours, light and dark, as nsh theme tokens (`bg`, `surface`, `surface-2`,
+  `border`, `text`, `text-2`, `accent`, `accent-soft`, `on-accent`, `warn`, `warn-soft`,
+  `danger`, `danger-soft`, `ok`). Classes name them: `bg-surface`, `text-text-2`. Dark follows the
+  system appearance by itself.
+- `nsh.json` `"tailwind"`: type sizes (`text-meta` 13, `text-ui` 15, `text-prose` 16/1.65,
+  `text-h2` 20, `text-h1` 28, `tracking-heading`), radii (`rounded-control` 8, `rounded-card` 12,
+  `rounded-composer` 18, `rounded-bubble` 16) and shadows (`shadow-float`, `dark:shadow-float-dark`).
+- `src/ui/tokens.ts`: widths, breakpoints, durations.
+- Components: `ui/Button` (Button, IconButton, FOCUS ring), `ui/Field`, `ui/Composer`, `ui/Icon`
+  (line icons drawn from SVG path data on a Canvas, coloured by a token), `ui/Parts` (Meter, Chip,
+  Callout, Card, Skeleton, Empty, Column), `ui/Page`, `ui/Text`; `App.tsx` holds the shell
+  (sidebar, rail, overlay, account menu); `screens/Evidence.tsx` is the evidence panel;
+  `state/thread.ts` holds the open server thread, Recent, the stream, capture offers, corrections and ratings; `state/memory.ts` and `state/share.ts` hold personal memory and thread sharing; `screens/Memory.tsx`, `Share.tsx`, `Correction.tsx` are the spec 0033 surfaces.
+
+## Settings > Models (spec 0038)
+
+`screens/Models.tsx` and `state/models.ts`: the current model, provider examples as radio cards (each with
+our evaluation line, "Recommended" only on the preset the server marks `default`), the form in the open card
+(model, base URL where editable, write-only API key, agreement), Test connection, Save (enabled only after a
+passing test of the current values), "Save without testing", Reset to default. Every answer's footer names
+`answer.model`. The mock (`tests/mock-api.mjs`) implements `/v1/settings/models[/test]` and `/v1/models/current`
+(`mock.state.models`: `regulated`, `testPlan` of error kinds); the real suite drives the same page against
+`ko-server-scripted` (its fake provider, and the `regco-admin-token` regulated tenant). Screenshots:
+`settings-models*.png`, `answer-model-attribution.png`, `real-settings-*.png`.
+
+## Erasure, roles, audit, search index, interviews to resume, voice (spec 0048)
+
+- **Erase a source** (`state/erase.ts`, `SourceRow` in `screens/Evidence.tsx`): each citation in the
+  evidence panel lists its underlying sources (the ids the answer cites) with an "Erase" action.
+  It asks first and says what cannot be undone (the text and its key are destroyed, the statements
+  resting on it are withdrawn); then `DELETE /v1/sources/{id}`. Anyone sees the action; the server
+  refuses a source you did not write unless you are an admin, and the page says so in plain words.
+  There is no screen that lists every source, because the API has no such route.
+- **Settings** (`screens/Admin.tsx`, `state/admin.ts`, below the Models sections, admins only):
+  *Who can read what* edits each role's clearances (`GET /v1/roles`, `PUT /v1/roles/{role}/clearances`);
+  *Audit export* reads `GET /v1/audit` page by page (the cursor is in `X-Next-Cursor`) between two
+  optional dates, and offers **Copy export**; *Search* has **Rebuild search index**
+  (`POST /v1/admin/reindex`).
+- **Audit file download.** nsh has no "save a file" call, and `openUrl` refuses `blob:` and `data:`
+  addresses, so the page cannot hand over a file it built. What it can do: with a cookie session
+  (OpenID Connect) **Download as file** opens `/v1/audit?...` in the browser, which the server
+  sends as `Content-Disposition: attachment`. A dev-token session has no cookie, so it gets the
+  copy button only.
+- **Interviews** (`screens/Interview.tsx`, `state/interviews.ts`): "Your interviews" lists the
+  caller's scheduled and active interviews from `GET /v1/interviews`. **Start** begins a scheduled
+  one, **Resume** reopens an active one with the interviewer's last message (the API returns only that
+  message and the number of replies, not the whole transcript, and the page says so).
+- **Voice**: "Answer with a recording" opens the system file picker (`Picker.pickFiles`, audio
+  extensions, 25 MB) and sends the file as the body of `POST /v1/interviews/{id}/voice`. The page
+  shows what the server heard as your reply and the next question. **This app cannot record from a
+  microphone**: nsh has no capture API. If the server returns audio, "Play" decodes it with nsh's
+  `Sound` (short clips only: at most 5 seconds and 8 MB; a longer message says it cannot be played
+  and the text is shown). `media-src` is not in the content-security policy, so an `<audio>` element
+  (`AudioPlayer` on a `blob:` or `data:` address) would be blocked.
+- **Vault** (spec 0052; `screens/Vault.tsx`, `state/vault.ts`, `ui/Attach.tsx`): `/vault` lists the files the
+  caller may read (`GET /v1/files`: search, mine / shared with me, company / team, type) with each one's
+  reading state ("Reading...", "Ready", "No text found", "Could not be read: why"); a file still being
+  read is looked at again every two seconds. **Upload files** opens the system picker
+  (`Picker.pickFiles`, up to 10 files, 25 MB each) and sends each as multipart form data with `FormData`
+  and `fetch` (`api.uploadFile`; the browser sets the boundary, so no Content-Type is given). The person
+  chooses who can read it (only me, the company, one of their teams from `/v1/me`) and optional labels.
+  `/vault/<id>` is the item page: who can see it, share (company or a team) behind a confirmation,
+  labels, the extracted text (40 lines, then "Show all"), views with their authors and an "Add your
+  view" box that says views are not facts, where it is attached, the statements drawn from it, download
+  and erase (asked twice, like sources). An item the caller cannot read is "not found".
+  **Chat**: "Upload a file" / "From the Vault" above the composer; chips in the composer and on the turn;
+  `[A1]` in an answer is a chip, "Read from A1 · name" opens the evidence panel, which lists the files
+  read, and "An attachment you don't have access to" stands for one the reader may not see.
+  **Interviews**: the same control; the transcript says "Shared a file: name". **Conflicts**: "Add
+  evidence" under each side.
+- **What nsh cannot do for the Vault.** No drag and drop (nsh has no event for files dropped on the
+  window; the page says so and offers the button). **Download** is only offered to a cookie session
+  (`openUrl` on `/v1/files/{id}/content`, which the server sends as an attachment); nsh cannot save a
+  file it fetched itself, and a dev token is not a cookie. The picker reads the whole file into memory
+  (nsh), which is why the size is capped at the server's default of 25 MB.
+- Tests: the mock implements every new route (`mock.state.interviews`, `voice`, `erased`, `roles`,
+  `auditPageSize`); one mock test per element in `tests/ui.test.mjs`, and two against the real
+  server (`real_erase_a_source_...` erases a statement written in the browser and checks answers and
+  search; `real_interviews_lists_...` resumes an interview made through the API). The real server
+  has an in-memory vault for this.
+
+## Layout
+
+    App.tsx                  entry: mount(App)
+    src/api/                 the only place that calls fetch
+      types.ts               hand-written types for the API's JSON  <- update on API change
+      client.ts              typed calls, bearer token (memory only), ApiError  <- and this
+      sse.ts                 text/event-stream parser (no EventSource on nsh web)
+    src/state/               router (paths + browser history), session, IME guard
+    src/screens/             one file per screen; no screen calls fetch
+    src/ui/                  small styled controls (Button, Field, text helpers)
+    tests/                   mock API, Playwright checks, runner
+    docs/                    screenshots
+
+When the API changes, update `src/api/types.ts` and `src/api/client.ts` (routes in
+`crates/api/src/routes.rs` and `chat.rs`, shapes in `views.rs`), then `tests/mock-api.mjs`, then run both suites. Auth is spec 0040: see below.
+
+## Addresses
+
+`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/settings/models` (admins; account menu > Settings, spec 0038), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
+Navigation uses browser history. A reload loses the token, so it shows sign-in first, then
+opens the address that was loaded.
+
+## Sign-in (spec 0040)
+
+`state/session.ts`, `screens/SignIn.tsx`, `api/client.ts`. The card asks `GET /auth/config` and offers
+"Continue with <provider>" when OIDC is on and the dev-token field only when dev tokens are on. nsh's web
+target has no same-tab navigation, so the button opens the server's `/auth/login` in a new tab
+(`openUrl`) and this tab polls `/v1/me` until the session cookie works; a blocked pop-up is said plainly.
+After sign-in the app uses the HttpOnly cookie only (no token in memory), every request carries
+`X-Requested-With: ko`, a reload or new tab restores the session, a 401 on a cookie session returns to the
+card with "Your session ended", and Sign out calls `POST /auth/logout`. A refused sign-in arrives as
+`/?signin_error=<code>` and the card shows the words for the code (unknown codes are named, other text is
+never echoed); the address is cleaned afterwards. Mock: `mock.state.auth` (`oidc`, `devTokens`, `refuse`).
+Screenshots: `signin-oidc.png`, `signin-refused.png` (mock), `real-signin-refused.png` (real server).
+
+## Customise and the dev panel (spec 0101)
+
+Addresses: `/settings/customise` (everyone; account menu > Customise) and `/settings/models` (admins). Settings opens on
+models for admins as before.
+
+**Applying `GET /v1/custom/effective`** (`src/state/custom.ts`, read after sign-in and after every change; a failure keeps the
+last good values and Customise says why; a `skipped` item is listed with its path and reason and everything else applies).
+- Theme: colour tokens and the `theme` group (radii, fonts) go through `setTheme`, light and dark. nsh fixes scale
+  classes at build, so text and radius classes were converted to tokens (`text-(length:--fs-ui)`, `rounded-(--radius-card)`,
+  `h-(--control-h)`) that `setTheme` can change. A bad colour is dropped token by token.
+- Settings: `theme_mode` (`setColorScheme`), `density` and `text_size` and `ui_scale_percent` (size tokens), `sidebar_collapsed`,
+  `start_screen` (only when the app opens at `/`), `reduce_motion` (transitions, pulses and motion durations become empty or 0),
+  `send_on_enter`.
+- Keys: `src/state/commands.ts` is the registry of all 13 server ids (`nav.<screen>` x9, `thread.new`, `composer.focus`,
+  `sidebar.toggle`, `evidence.toggle`); each really acts. Chords bind through `keymap.bind` (`?` is `shift+/`); a plain chord
+  is off while typing, a modified one works in text fields; duplicates and unusable chords are reported in Customise.
+- Layout: the tree draws the shell (`LayoutShell` in `App.tsx`). Containers are groups, `main` is the open screen, a screen id
+  is that screen only when open, `thread` is the Ask conversation, `evidence` places the evidence panel. An open screen the
+  tree does not place is added after it, a top bar is added if neither sidebar nor top bar is placed, below 700 wide groups stack.
+
+**Customise screen** (`src/screens/Customise.tsx`, `src/state/customise.ts`): per kind, what is in effect with the source of each
+part; mine (forms for settings and keys, colour fields, a JSON editor for layout with the server's error at its path), live
+preview before saving (layout previews only on "Preview this layout", because the shell remounts), Revert to last saved,
+Save (`If-Match`), share with my teams, team items on/off, mandatory items locked, organisation items and the mandatory
+switch for tenant admins only.
+
+**Dev panel** (`src/screens/DevPanel.tsx`, `src/state/dev.ts`): only when `me.dev_access`. Files `{title, description, route}`
+and nothing else; nsh cannot capture a screenshot, so the panel says none is sent. Lists my requests with status and the pull
+request; "Try this build" / "Back to normal" call `POST`/`DELETE /v1/dev/canary` and reload; a banner shows the way back while `me.canary` is set.
+Coded against the text of spec 0100 (canary routes, `me.canary`, statuses `opened`, `check_failed`, `refused`); reconcile when it lands.
+
+Mock: `tests/mock-custom.mjs` ports the server's validators and implements `/v1/custom/*` and `/v1/dev/*` (token `dan-token` has
+dev access; knobs in `mock.state.dev` and `mock.state.custom`). Tests: `ui_custom_*`, `ui_customise_*`, `ui_dev_*`.
+Screenshots (2x): `customise-{light,dark,phone}.png`, `customise-theme-editor-*`, `customise-layout-editor-*`, `dev-panel-*`, `canary-banner.png`.

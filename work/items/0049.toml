@@ -1,0 +1,9 @@
+id = "0049"
+title = "Slack as a surface"
+spec = "docs/specs/0049-slack-surface.md"
+wave = "20"
+kind = "code"
+depends_on = ["0033", "0021"]
+owns = ["crates/slack/**"]
+crates = ["ko-slack"]
+harness = "claude-code-standard"

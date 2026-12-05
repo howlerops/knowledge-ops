@@ -1,0 +1,9 @@
+id = "0033"
+title = "Chat over the API, the learning loop wired, and the UI on real threads"
+spec = "docs/specs/0033-chat-wiring.md"
+wave = "13"
+kind = "code"
+depends_on = ["0026", "0030", "0031", "0032"]
+owns = ["crates/interview/src/agenda.rs", "crates/interview/tests/agenda_*.rs", "crates/worker/**", "crates/api/**", "apps/ui/**"]
+crates = ["ko-interview", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

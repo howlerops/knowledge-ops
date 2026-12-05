@@ -1,0 +1,6 @@
+id = "0062"
+commit = "3d6e6a1"
+landed_at = "2026-12-03T17:51:43Z"
+agent = "worker62"
+tests_passed = 928
+notes = "Real glm-5.4 long interview 12 of 12, longest request 20 s. Voice route still works inside the request. In-memory queue loses queued jobs on restart; retry requeues."

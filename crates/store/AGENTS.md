@@ -1,0 +1,87 @@
+# ko-store
+
+Graph storage, ledger (commits), branches and merge behind the Store trait.
+
+Read the root `AGENTS.md` first. The spec for this crate is in `docs/specs/` (see `docs/LEDGER.md`
+for which one). Invariants and commands specific to this crate are added below by the agent that
+implements it.
+
+## Commands
+
+    cargo test -p ko-store
+    cargo clippy -p ko-store --all-targets -- -D warnings
+
+## Invariants
+
+- Every `Store` method takes `&TenantCtx`; `MemoryStore` keys graphs by `ctx.tenant()` and keeps
+  commits per tenant, so ids never resolve across tenants. Only `create_graph`/`graph_exists`
+  work without an existing graph (others: `GraphNotFound`).
+- Commits are immutable snapshots; reads at `Ref::Commit` never change. `MemoryStore` stores each as
+  an `Arc<State>` (see "In-memory store" below); `snapshot::Snapshot` is the plain-map form used
+  by `merge.rs` and other backends.
+  Commit id = hex SHA-256 of canonical JSON (sorted keys) of `[tenant, parents, meta, changes]`.
+- A write is atomic: integrity (`DanglingEdge`), `EmptyCommit`, `HeadMoved` are all checked
+  before anything is stored. One mutex guards a tenant's graph, so concurrent commits with the
+  same `expected_head` have exactly one winner (`MemoryStore` has one mutex per tenant, see below).
+  Never hold a lock across an `.await`.
+- Merge (`merge.rs`) is pure over snapshots. Merge base = deepest common ancestor (ties by id).
+  Per item: one-sided or identical change wins; nodes merge props per key and labels/scopes as
+  sets; a different `ty`, edges changed differently, or delete-vs-modify are whole-item
+  conflicts. Add/add of the same node id merges field-wise against an empty base. A resolution
+  settles the whole item (including field conflicts); resolutions for non-conflicting items are
+  ignored; a `Custom` value of the wrong kind or id is `StoreError::Backend`.
+- A merge commit's `changes` are the diff from the target's old head to the merged state.
+- Lists are sorted by id; search ties break by node id. Nothing here is random or time-based.
+
+## Purging history (spec 0066, ADR 0014)
+
+- `Store::purge_history(ctx, &Purge) -> Purged` and `Store::redacted_commits(ctx)` have default
+  bodies returning `StoreError::Unsupported` (a unit variant), so a backend that cannot purge
+  compiles and the erasure stays visibly pending. The store does not authorize; `ko-graph` only
+  calls it with a system ctx.
+- `Purge { before, nodes: BTreeMap<NodeId, Replacement>, versions: Vec<VersionPurge> }` (use
+  `Purge::new(before)`). `Replacement::Props(map)` overwrites those props in every older stored
+  version of the node that has them (a prop a version lacks is not added); `Replacement::Remove`
+  turns every older version into a tombstone (same id, type, labels, scopes; no props). A
+  `VersionPurge { node, old, new }` rewrites only versions whose props equal `old` exactly, to
+  `new`, so a purge can hit the versions that hold text and leave the node's other versions
+  alone. Labels, scopes, type and every edge always stay.
+- "Older" = every commit of the tenant's graph, on any branch, that is not `before` and not a
+  descendant of it. A side-branch commit made later in time is rewritten if it does not descend
+  from `before`.
+- `MemoryStore`: rewrites the snapshots (it stores no separate `changes`; a commit's id is a hash
+  over its changes at write time and is never recomputed). Commit ids, parents, meta and order do
+  not change. `Purged.versions` counts (commit, node) pairs where the commit wrote that version
+  (`changed_nodes`) and its stored value changed; `Purged.commits` and `redacted_commits` list
+  only commits that wrote a rewritten version. Atomic under the one lock; idempotent (a second
+  run reports 0); other tenants never touched; unknown `before` is `CommitNotFound`.
+- Conformance kit: `purge_history_rewrites_old_versions`, `purge_history_remove_leaves_tombstones`.
+  A backend without purge fails them with a message starting `declared gap`; its known-gaps table
+  lists them (a backend must not pass them by doing nothing).
+
+## In-memory store (spec 0094)
+
+- `memory/state.rs` holds `State`: `im::OrdMap`s of `Arc<Node>`, `Arc<Edge>`, an `incident` map
+  (node to its edge ids) and an inverted token `index` (token to node ids). Cloning is O(1); an
+  edit copies only the path to the changed entry, so a commit costs O(changes), not O(graph), in
+  time and memory, and an unchanged node is the same allocation in every commit. `im` was chosen
+  over hand-rolled `Arc` copy-on-write because every map level shares structure, not only the top.
+- Locking: `RwLock<HashMap<TenantId, Arc<Mutex<Graph>>>>`. The map lock is held to find a tenant;
+  each tenant has its own mutex, so tenants never block each other. A read takes the tenant mutex
+  only to resolve the ref and clone an `Arc<State>`, then scans with no lock. A commit holds it for
+  the head check, the edit, the integrity check and the hash. `merge` and `purge_history` are
+  linear in the graph (merge builds `Snapshot`s for `three_way`) and hold the tenant mutex only.
+- Integrity is checked incrementally (edges the commit wrote, plus edges at nodes it deleted, via
+  `incident`), reporting the lowest edge id as a full scan did. A merge still runs the full check.
+- `search_text` reads the index (no node is tokenised per query). The index is updated by the
+  difference between a node's old and new token sets, derived from the stored node, so there is no
+  per-node token cache. Results and ranking are as before (overlap/len, ties by node id).
+- Purge visits only the nodes the purge names, in each non-kept commit, rewrites each distinct old
+  allocation once (shared by every commit that held it) and re-indexes through `put_node_arc`, so
+  erased tokens leave each rewritten commit's index. After purge the old allocations are dropped
+  unless a kept commit (`before` and descendants) or an in-flight reader's handle still holds them.
+- Tests: `memory/reference.rs` is the pre-0094 store kept verbatim (test-only); `memory/tests.rs`
+  runs a seeded differential against it (commits, refused commits, branches, merges with
+  resolutions, purges; every read at every commit), an erasure test (index and `Weak` handles),
+  sharing and locking tests. `tests/memory_scale.rs` includes `state.rs` by path (keep it free of
+  `crate::` paths) and counts shared versus copied entries at commit 100 and 2,000.

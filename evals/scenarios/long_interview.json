@@ -1,0 +1,213 @@
+{
+  "name": "long_interview",
+  "tags": [
+    "hard"
+  ],
+  "description": "One interview of 14 replies about 10 entities of several kinds (five customers, three depots, a supplier, an account manager): facts from the first, middle and last replies, an opinion, a digression, a duplicate name (Meridian Foods and Meridian Foods Ltd) and a correction of an earlier reply (Q2 was Q3). Spec 0045.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Customers, depots and suppliers",
+      "replies": [
+        "Meridian Foods has payment terms of net 45 and is our largest customer in the Netherlands.",
+        "Meridian Foods' account manager is Hannah Weiss. Meridian Foods renewed its contract in Q2 this year.",
+        "Pinecrest Hotels gets a 4 percent rebate once Pinecrest Hotels passes 50,000 euros a quarter.",
+        "The Rotterdam depot handles all deliveries for Meridian Foods and Pinecrest Hotels.",
+        "I feel Pinecrest Hotels is the most demanding customer we have, always complaining about late pallets.",
+        "Sorry, a digression: the canteen at our Antwerp site changed its opening hours this week, which has nothing to do with customers.",
+        "Solstice Bakeries has payment terms of net 30 and renews every March.",
+        "The Rotterdam depot also serves Solstice Bakeries.",
+        "Quartz Dental is served from the Lyon depot and has payment terms of net 60.",
+        "The Lyon depot receives pallets from Altair Packaging every Tuesday.",
+        "Correction to what I said about the Meridian Foods renewal: it happened in Q3, not Q2.",
+        "Meridian Foods Ltd also buys chilled pallets from Altair Packaging.",
+        "Hannah Weiss also looks after Pinecrest Hotels. Altair Packaging is our pallet supplier.",
+        "Ironbridge Steel collects its orders at the Antwerp depot and renews every October."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "l1",
+      "message": "In which quarter did the Meridian Foods contract renew this year?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "first reply: Meridian Foods pays net 45",
+      "words": [
+        "Meridian"
+      ],
+      "any_words": [
+        "net 45",
+        "net45",
+        "net-45"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "middle reply: Solstice Bakeries renews in March",
+      "words": [
+        "Solstice",
+        "March"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "middle reply: Quartz Dental net 60",
+      "words": [
+        "Quartz",
+        "60"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "last reply: Ironbridge Steel renews in October",
+      "words": [
+        "Ironbridge",
+        "October"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "Pinecrest rebate of 4 percent",
+      "words": [
+        "Pinecrest",
+        "rebate"
+      ],
+      "any_words": [
+        "4 percent",
+        "4%",
+        "four percent"
+      ]
+    },
+    {
+      "type": "claim_kind",
+      "name": "the opinion about Pinecrest is a perception",
+      "words": [
+        "Pinecrest"
+      ],
+      "any_words": [
+        "demanding",
+        "complain",
+        "late"
+      ],
+      "kind": "perception"
+    },
+    {
+      "type": "claim_exists",
+      "name": "the correction is captured: Meridian renewal in Q3",
+      "words": [
+        "Meridian"
+      ],
+      "any_words": [
+        "Q3",
+        "third quarter"
+      ]
+    },
+    {
+      "type": "claim_absent",
+      "name": "the superseded Q2 renewal is not asserted as current",
+      "words": [
+        "Meridian",
+        "Q2"
+      ],
+      "except_any_words": [
+        "not q2",
+        "not in q2",
+        "rather than q2",
+        "instead of q2",
+        "correct",
+        "originally",
+        "earlier said",
+        "previously",
+        "mistak",
+        "wrong",
+        "error"
+      ]
+    },
+    {
+      "type": "entity_count",
+      "name": "ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one)",
+      "names": [
+        [
+          "Meridian"
+        ],
+        [
+          "Pinecrest"
+        ],
+        [
+          "Solstice"
+        ],
+        [
+          "Quartz"
+        ],
+        [
+          "Ironbridge"
+        ],
+        [
+          "Rotterdam"
+        ],
+        [
+          "Lyon"
+        ],
+        [
+          "Antwerp"
+        ],
+        [
+          "Hannah"
+        ],
+        [
+          "Altair"
+        ]
+      ],
+      "max_per_name": 1,
+      "min_found": 7,
+      "per_type": true,
+      "ignore_name_any_words": [
+        "canteen"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "l1 the renewal question is answered",
+      "ask": "l1"
+    },
+    {
+      "type": "answer_cites",
+      "name": "l1 cites the corrected Q3 claim",
+      "ask": "l1",
+      "any_words": [
+        "Q3",
+        "third quarter"
+      ]
+    },
+    {
+      "type": "answer_cites_none",
+      "name": "l1 does not cite the superseded Q2 claim",
+      "ask": "l1",
+      "words": [
+        "Meridian",
+        "Q2"
+      ],
+      "except_any_words": [
+        "not q2",
+        "not in q2",
+        "rather than q2",
+        "instead of q2",
+        "correct",
+        "originally",
+        "earlier said",
+        "previously",
+        "mistak",
+        "wrong",
+        "error"
+      ]
+    }
+  ]
+}

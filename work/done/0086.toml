@@ -1,0 +1,6 @@
+id = "0086"
+commit = "c4ce845"
+landed_at = "2026-12-05T05:48:58Z"
+agent = "worker86"
+tests_passed = 27
+notes = "Cause: every read named a commit, which the engine does not cache, so tables were reopened over the network (442 requests a file listing on Garage). Now the branch head is read through the engine's warm path with a check, and each commit's items are kept in a bounded image: 6 requests and about 15 ms. Core evals 33 of 33 on the persistent server. Remaining: reads of old commits and tables past the cache limits are cold; ko-graph resolves a ref twice per view; opening a cold graph holds the store-wide lock."

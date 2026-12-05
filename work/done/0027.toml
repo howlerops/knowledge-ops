@@ -1,0 +1,6 @@
+id = "0027"
+commit = "0b31c35"
+landed_at = "2026-12-02T18:32:08Z"
+agent = "sonnet"
+tests_passed = 27
+notes = "Conformance 23/23 on MemoryStore and OmnigraphStore, re-run by the lead. Local disk only; object storage untested."

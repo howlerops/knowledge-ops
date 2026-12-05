@@ -1,0 +1,5 @@
+id = "0056"
+commit = "f5f24c5"
+landed_at = "2026-12-03T09:40:22Z"
+agent = "worker56"
+notes = "Clarify searches first (ADR 0012); definitions not answered from the model's own knowledge (5 of 5 real calls); a subject that extends an entity's name resolves to it; entity check no longer depends on type names. Not fixed: interview completion runs about 80 model calls in sequence inside the request (0057); a correction within one interview failed to supersede in 4 of 8 worker runs on the small model (0057)."

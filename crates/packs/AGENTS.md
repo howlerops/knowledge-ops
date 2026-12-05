@@ -1,0 +1,55 @@
+# ko-packs
+
+Pre-built summaries per scope and label set; invalidation.
+
+Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
+
+## Commands
+
+    cargo test -p ko-packs
+    cargo clippy -p ko-packs --all-targets -- -D warnings
+
+## Invariants
+
+- Leak safety lives in selection (`build::select`): a claim is cited or sent to the model only
+  if it is Active, has the key's scope in its scopes, labels a subset of the profile and
+  probability >= `min_probability`. Conflict summaries additionally need labels within the
+  profile and (empty scopes or the key's scope). A target node's name is sent only when the
+  node itself fits the profile and scope. Nothing else reaches the model.
+- Every builder entry point (`profiles`, `select_claims`, `build`, `stale_after`, `refresh`)
+  reads through `Graph::system_store`, so all need a system ctx (`Graph(NotSystem)`).
+  Readers use `best_pack(view, ..)`, which only sees what the view's principal may read
+  and also requires full clearance for `label_set`.
+- A pack is a node with `labels = profile`, `scopes = {scope}`; its id is UUID v5 of
+  (scope, target, profile), so rebuilding overwrites in place. Written on `main` with
+  `Cause::System { job: "packs" }`.
+- `stale_after` ignores Pack nodes (no rebuild loops), considers both the new and the previous
+  version of each changed claim/conflict, and returns Node (subject and object node), Type,
+  Tenant and already-existing Goal pack keys. `PackKey` has no `Ord`; sort with `sort_key`.
+- `build` skips the model when citations and open conflicts are unchanged and none of the
+  cited claims, listed conflicts or target node changed since `built_from` (store diff).
+
+## Selection at scale (spec 0054)
+
+- A claim in an open or in-review conflict is ranked (and tested against `min_probability`) by its
+  belief before the conflict penalty: the belief engine's contradiction weight (1.5 log-odds, repeated
+  as `CONTRADICTION_WEIGHT` in `build.rs`) is added back. Stored beliefs are not changed.
+- Before the remaining room is filled by rank, each (subject, predicate) keeps its strongest claim
+  (taken in rank order, at most `max_claims`). `max_claims` still caps the pack.
+
+## Concurrent summaries (spec 0057)
+
+- `refresh`/`refresh_many` plan every stale key first (reads at one head, skips unchanged packs),
+  run the summary calls concurrently (at most `MAX_CONCURRENT_SUMMARIES` = 8 in flight, results in
+  key order), then write the packs one at a time in key order. A model error skips only its pack.
+  `refresh_many` takes several commits and builds each stale pack once; ingest uses it.
+- `build` is plan, summarise, write for one key; the single-key path and the batch share them.
+- Futures are boxed and collected before `buffered` (see `ko-conflict`'s AGENTS.md for why).
+
+## Summary replies (spec 0060)
+
+- A summary is read from `{"summary": ".."}`, from the schema echoed back
+  (`{"type":"object","properties":{"summary":".."}}`, what gpt-5.4-mini often sent), or from a
+  bare string; empty text is none. A reply with none is asked for once more, then the pack is
+  skipped. The request schema has no `required` list on purpose: the model layer retried on the
+  echoed shape (8 or 9 schema_violation retries per run). The system prompt states the shape.

@@ -1,0 +1,153 @@
+# ko-graph
+
+Authorized access to tenant knowledge. Every engine above this layer reads and writes through it.
+
+Read the root `AGENTS.md` first. Spec: `docs/specs/0008-graph.md`.
+
+## Commands
+
+    cargo test -p ko-graph
+    cargo clippy -p ko-graph --all-targets -- -D warnings
+
+## Invariants
+
+- Tenant reads go through `View`; every node returned has passed `Authorizer::authorize_node`
+  (Read) at the view's pinned commit. Unreadable == missing. `out`/`inn` return nothing when
+  the anchor node is unreadable and drop edges whose far endpoint is unreadable.
+- `search` over-fetches from the store and filters before truncating to `limit`.
+- Writes: `Tx::put_node`/`put` require `Action::Write` (labels, scopes, type) at put time;
+  `delete_node` is authorized at commit against the stored node. `link`/`unlink` are not
+  authorized by themselves (endpoints must exist; the store enforces integrity).
+- `Tx::commit` on `main`: Agent/Skill actors and ontology (`OntologyType`/`OntologyRelation`)
+  puts or deletes are `BranchRequired` unless the principal is system. Empty tx is `EmptyCommit`.
+- `assert_claim` is sync: sources are preloaded at `tx()`; `about`/`asserted_by` edges to
+  nodes whose existence needs a store read are resolved at commit (missing subject/object
+  are skipped, a missing asserting person is `UnknownPerson`).
+- `Authorized<T>` is only produced by `Authorizer`; never fabricate one here.
+- `system_store` is the only raw store handle and requires `Actor::System`.
+- Person nodes carry no scopes (tenant-visible); personal data lives in the person's
+  PersonProfile/PersonPrivate scope nodes.
+- `tx_at` pins a write to an expected head (`HeadMoved` on commit if it moved). `tx_on_behalf`
+  (system ctx only) authorizes as system but records the given actor in `CommitMeta`; the
+  main-branch rules (agents/skills, ontology) are evaluated against that actor. Callers must
+  have verified the actor is entitled to the write.
+
+## Additions (spec 0032)
+
+- `ScopeKind::People(set)` resolves like any scope; the policy rule (members only, any action,
+  no role exception) lives in `ko-policy`. Changing the set means rewriting the Scope node.
+  `Tx::ensure_scope` finds a scope by kind, so two `People` scopes with equal members would be
+  one: create thread-like scopes with `tx.put(Record::new(Scope { id, .. }))` and a fresh id.
+- `Graph::tx_on_behalf_at(system, branch, actor, expected_head)` is `tx_on_behalf` pinned to the
+  commit a caller read, so a decision made from a read cannot be written over a newer head.
+
+## Sealed sources and erasure (spec 0039)
+
+- `Graph::with_vault(vault)`: with a vault, a Source written through `Tx::put`/`put_node`/`add_source`
+  with `Inline` content is held aside (never in the `ChangeSet`) and, at commit, after every check has
+  passed, sealed under key id `source:<source id>` and stored as `SourceContent::Sealed`. So the
+  plaintext is in no commit. A Source written as `Shredded` destroys its key at commit (this is how
+  connector deletions erase for real). Sealing under an erased source's id fails (`Vault(Shredded)`).
+- Reads open: `View` (`node`, `record`, `records`, `nodes_of_type`, `out`/`inn`, `search`) and
+  `Graph::open_source(system_ctx, at, id)` return `Inline` when the key exists and `Shredded { at }`
+  when it does not. Callers above the graph never see `Sealed`. Anything that reads Source nodes from
+  `system_store` directly sees `Sealed` and must go through `open_source` for the content. A sealed
+  source read on a graph without a vault is `GraphError::VaultMissing`, never ciphertext.
+- `erase_source(ctx, id, now)`: allowed for the source's own author (`Actor::Person`), or when policy
+  grants `Action::Erase` (admins; scopes do not apply, labels do), or system. Shreds the key first
+  (so a failed commit is retried, never left readable), then one commit on `main`: the source becomes
+  `Shredded { at: now }` and every non-retracted claim derived from it whose other sources are all
+  gone or shredded becomes `Retracted`. Nothing is deleted; DERIVED_FROM edges stay. Returns the
+  retracted claim ids for the caller to settle beliefs and packs. Idempotent (`already_erased`, no commit).
+- Old commits keep the ciphertext, and without the key it is unreadable: time travel to before an
+  erasure returns `Shredded`, not the text. Sources written before a vault was configured stay in the
+  clear in old commits; erasing them only tombstones the head.
+- `erase_person(ctx, person, now)`: checks every source authored by the person first, then erases each
+  (one commit per source). The Person node stays: the directory entry is not knowledge, so erasing a
+  person's knowledge does not remove the person from the directory.
+- Search never sees source text: the stored node holds only base64 ciphertext.
+
+## Erasure completeness (spec 0053)
+
+- `erase_source` also redacts, in the same commit, every claim that has no living source left
+  (including one already retracted for another reason, which is then not reported again as newly
+  retracted): `statement` becomes `ERASED_STATEMENT` (`[erased]`), the object becomes
+  `Value(null)`, and the node gets an `erased_at` prop (RFC 3339). The claim keeps its subject,
+  predicate, `derived_from` edges and belief. A claim node is "erased" when it has `erased_at` or the
+  fixed statement (so a later rewrite of the record that drops the prop stays erased).
+- Domain entities (any non-kernel type) are deleted in the same commit when the commit that created
+  them has a non-empty `derived_from` made only of erased sources, no living claim is about them and
+  no edge other than the `about` edges of erased or retracted claims points at them. Their outgoing
+  edges, those `about` edges, and any `Pack` targeting them go with them. An entity made by a commit
+  without `derived_from`, or touched by a living source's commit, is kept.
+- History: `View` hands out a Claim at any commit in its erased form when the claim is erased at the
+  head of `main` (one extra head lookup per claim read). `Graph::diff(system_ctx, from, to)` is the
+  ledger diff with the same redaction on both sides; use it instead of `system_store().diff` for
+  anything shown to a person. `Graph::erasure_commit(system_ctx, source)` finds the commit that erased
+  a source (by its message). `PersonErasure.already_erased_sources` lists the already-erased sources.
+- LIMIT, plainly: the old statement bytes still exist in the store's history. A raw store read
+  (`system_store`, a backup, a store snapshot or log of old commits) at a commit before the erasure
+  returns the original statement and object value; only the views and `Graph::diff` redact. They go
+  away only with a store-level compaction. Sealing claim statements under per-source keys, so that
+  shredding the key covers them, is the complete fix and is not done. Entity names and claim
+  predicates are not redacted; a deleted entity's old node is likewise still in old commits. Text
+  search at an old commit can still match words of the old statement (the node returned is redacted).
+
+## Purging erased text from history (spec 0066, ADR 0014)
+
+`purge.rs`. `Graph::purge_erased(system ctx, now) -> PurgeReport` = `plan_purge` (reads the
+erasure commits on `main` that have no record yet, and from each commit's diff what it redacted
+or removed) then `apply_purge`. Only the system ctx may call any of it (`NotSystem`). Nothing logs
+text; reports hold ids and counts.
+
+- Pending/done: one `ErasurePurge` node per erasure commit (id = v5 of the commit id, `internal`
+  label, ids/counts/`purged_at_ms` only, no string props so the index never embeds it), written
+  last in a commit of its own. No record = pending. `purge_state(ctx, source)` /
+  `purge_states(ctx)` give `ErasureState { source, commit, erased_at, purge: Pending | Done{at} }`.
+  A second `purge_erased` finds nothing pending and writes nothing.
+- Order in `apply_purge`: (1) probe `redacted_commits`; `Unsupported` -> nothing is written, the
+  report has `pending_reason`, the state stays pending. (2) read every version of the derived
+  types from all commits reachable from any branch head (via `get_commit` parents). (3) decide
+  affected versions by content (below). (4) "scrub": live nodes at the head of `main` whose props
+  equal an affected version (a pack not rebuilt yet, a conflict, a turn) are rewritten in one
+  commit; the purge boundary `before` is that commit (else the head), so the head is clean too.
+  (5) `Store::purge_history`. (6) the records. A crash is repaired by the next call.
+- Which versions are affected is decided by what a version's own fields refer to, never by
+  guessing at text. `DERIVED_TEXT` is the table (type, fields, `Purged`/`Reported`, how):
+  Claim (redacted claims: all older versions, statement/object), domain entities removed by the
+  erasure (all older versions -> tombstone), Source (older plain `inline` versions of the erased
+  source -> the shredded form; sealed versions are ciphertext and left), Pack (citations include an
+  erased claim, or target a removed entity), Conflict (claims include an erased claim; the summary
+  quotes both sides), Question (spawned_by edge, anywhere in history, to such a conflict; or target
+  an erased claim/removed entity), Answer (source erased), Turn (an answer, anywhere in
+  `outcome`/`steps`, with a citation of an erased claim: that answer's text and the cited statement),
+  ThreadSummary (thread has an affected turn below `through`), CaptureProposal (saved as an erased
+  source). Turn and ThreadSummary are matched by JSON shape (`citations[].claim`), because `ko-chat`
+  is above this crate; the worker test builds a real `ko_chat::Turn` to keep the two in step.
+- Reported, not purged (`DERIVED_TEXT` `Reported`, `PurgeReport.retained`): the person's own turn
+  message when it was captured as an erased source, a conflict's human resolution note, interviewer
+  messages, and types with no structural link (SkillRun, SlackConversation, Memory, Feedback,
+  Document, FileItem).
+- Per-version precision uses `VersionPurge { node, old, new }` (exact props), so other versions of
+  the same pack/conflict/turn are untouched. Claims and entities use whole-node replacements.
+- `PurgePlan::index_nodes()` (redacted claims, removed entities) is what the worker removes from the
+  retrieval index before `apply_purge`. `KO_ERASURE_PURGE_DAYS` (`purge_days_from`, default 30) and
+  `ErasureState::purge_due(days)` state the period; nothing here enforces it.
+
+## Erasure marks (spec 0068)
+
+- Every erase path writes one `ErasureMark` node (`mark.rs`) in the erasure's own commit: origin
+  (`Source`, `Person`, `File`, `Connector`), the sources erased, the nodes blanked. Ids only, label
+  `internal`, no scopes, no string prop. The purge reads marks (`Graph::erasures`,
+  `is_erasure_commit`); the message "erase source <id>;" is still written and still recognised, so
+  erasures made before marks existed purge too.
+- Paths: `erase_source` / `erase_source_for(origin)` (source, person, connector deletion) and
+  `Files::erase` (adds the file's mark in its own commit; `blanked` = item and document, whose
+  every older stored version is rewritten to the props that commit gave them).
+- `ErasureRecord` carries kind, sources, blanked, erased_at and the purge status; `purge_due(days)`
+  gives the deadline. `ErasureMark::text` marks a person's own words blanked by `ko-chat` and
+  `ko-slack` (spec 0069).
+- Text that stays after erase and purge: backups, interviewer messages, conflict
+  resolution notes, Slack turns kept before spec 0069 (no asker recorded), capture proposals,
+  titles/uris of connector items deleted at the source,
+  and types with no structural link (SkillRun, Feedback).

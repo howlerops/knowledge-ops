@@ -1,0 +1,9 @@
+id = "0053"
+title = "Erasure that leaves nothing readable"
+spec = "docs/specs/0053-erasure-completeness.md"
+wave = "22"
+kind = "fix"
+depends_on = ["0039", "0041", "0048"]
+owns = ["crates/graph/**", "crates/worker/src/tenant.rs", "crates/worker/tests/erasure.rs"]
+crates = ["ko-graph", "ko-worker"]
+harness = "claude-code-standard"

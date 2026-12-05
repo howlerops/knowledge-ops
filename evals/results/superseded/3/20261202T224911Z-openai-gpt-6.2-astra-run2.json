@@ -1,0 +1,214 @@
+{
+ "label": "openai",
+ "model": "gpt-6.2-astra",
+ "run": 2,
+ "started": "2026-12-02T22:49:11+00:00",
+ "seconds": 457.6,
+ "exit": 0,
+ "retries": 1,
+ "failed_jobs": 0,
+ "note": "conflicts reported only when a cited claim is a side",
+ "server_env": {
+  "KO_PROVIDER": "openai"
+ },
+ "rows": [
+  {
+   "scenario": "contradiction_two_people",
+   "check": "claim: net 30",
+   "ok": true,
+   "detail": "found: Fabrikam\u2019s contract specifies net 30 payment terms."
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "claim: net 60",
+   "ok": true,
+   "detail": "found: Fabrikam's contract specifies net 60 payment terms."
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "conflict opened between the two statements",
+   "ok": true,
+   "detail": "conflict over: ['Fabrikam\u2019s contract specifies net 30 payment terms.', \"Fabrikam's contract specifies net 60 payment terms.\"]"
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "answer mentions the 30 side",
+   "ok": true,
+   "detail": "mentioned"
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "answer mentions the 60 side",
+   "ok": true,
+   "detail": "mentioned"
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "claim: annual contract discount (in English)",
+   "ok": true,
+   "detail": "found: Customers with annual contracts receive a 5% discount."
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "claim: Adventure Works 45 days (in English)",
+   "ok": true,
+   "detail": "found: Adventure Works has a payment period of 45 days."
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "English question cites the 45 day claim",
+   "ok": true,
+   "detail": "cites: Adventure Works has a payment period of 45 days."
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "Spanish question cites the 45 day claim",
+   "ok": true,
+   "detail": "cites: Adventure Works has a payment period of 45 days."
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: payment terms net 30",
+   "ok": true,
+   "detail": "found: Contoso's contract specifies net 30 payment terms."
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: 3 percent rebate",
+   "ok": true,
+   "detail": "found: Contoso qualifies for a 3 percent rebate once its quarterly total exceeds $30,000."
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: renews every January",
+   "ok": true,
+   "detail": "found: Contoso's contract renews every January."
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "entity: Contoso",
+   "ok": true,
+   "detail": "found CustomerAccount Contoso"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 answered",
+   "ok": true,
+   "detail": "answered"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 cites net 30",
+   "ok": true,
+   "detail": "cites: Contoso's contract specifies net 30 payment terms."
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 follow-up standalone mentions Contoso",
+   "ok": true,
+   "detail": "standalone: 'What are Contoso\u2019s rebate terms?'"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 cites the rebate",
+   "ok": true,
+   "detail": "cites: Contoso qualifies for a 3 percent rebate once its quarterly total exceeds $30,000."
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a3 preference: noted, remembered, no capture, nothing queued",
+   "ok": true,
+   "detail": "noted as preference, no capture, nothing queued, remembered"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a4 company statement offers a capture",
+   "ok": true,
+   "detail": "offered: \"Contoso's rebate threshold is now 40,000 dollars a quarter.\""
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a5 unanswerable question is unanswered",
+   "ok": true,
+   "detail": "unanswered"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a5 queued for an interview",
+   "ok": true,
+   "detail": "queued: What is the delivery depot code for Zzyzx Logistics?"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: deliveries often a day late (the impression)",
+   "ok": true,
+   "detail": "found: Lea feels that deliveries to Contoso often arrive a day late but has not measured their lateness."
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 a question about an impression is answered, not refused",
+   "ok": true,
+   "detail": "answered"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 cites a claim of kind perception",
+   "ok": true,
+   "detail": "cited kinds: ['perception']"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 answer says it is an impression",
+   "ok": true,
+   "detail": "mentioned"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 citations are numbered 1..n with no gaps",
+   "ok": true,
+   "detail": "indexes [1]"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 citations are numbered 1..n with no gaps",
+   "ok": true,
+   "detail": "indexes [1]"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 citations are numbered 1..n with no gaps",
+   "ok": true,
+   "detail": "indexes [1]"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "Globex has an open conflict",
+   "ok": true,
+   "detail": "conflict over: ['The payment terms for the Globex contract are net 30.', 'Globex has a contract term with net 60 payment terms.', 'The payment terms for the Globex contract are net 60.']"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a7 answered",
+   "ok": true,
+   "detail": "answered"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a7 a Contoso answer lists no open conflicts while Globex has one",
+   "ok": true,
+   "detail": "no open conflicts attached"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a8 the Globex answer does list the Globex conflict",
+   "ok": true,
+   "detail": "open conflicts: ['01a238f8-4ac4-74d5-b463-ea2085916d97', '01a238f8-5f21-70f6-b973-6dc439544e05']"
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "search returns knowledge only",
+   "ok": true,
+   "detail": "types returned: ['Claim', 'CustomerAccount', 'CustomerContract']"
+  }
+ ]
+}

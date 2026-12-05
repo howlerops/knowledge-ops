@@ -1,0 +1,6 @@
+id = "0075"
+commit = "943be0e"
+landed_at = "2026-12-04T02:57:55Z"
+agent = "worker75"
+tests_passed = 1039
+notes = "A process leases only jobs of tenants whose graph its store resolves; others stay queued with no attempt counted and are logged. Background drain every KO_JOB_POLL_SECS; lease is KO_JOB_LEASE_SECS. The lead wired SharedJobQueue in config.rs. A job for a tenant missing from the registry now waits instead of dead-lettering. No admin view of waiting jobs. Tenant graphs are still per process: keep one replica."

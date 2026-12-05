@@ -1,0 +1,1233 @@
+// A mock of the knowledge-ops HTTP API plus a static file server, on 127.0.0.1, using only
+// Node's standard library. It implements the routes the screens use, with the JSON shapes
+// of crates/api (routes.rs, views.rs) and the SSE format of POST /v1/ask.
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { customState, devState, handleCustom, seedItem } from "./mock-custom.mjs";
+
+const TOKENS = {
+  "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }] },
+  "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"], can: ["merge", "resolve_conflict", "manage_skill", "admin"], teams: [] },
+  // Dev access (spec 0097): an operator-listed person. `dev` is the mock's own flag, never sent.
+  "dan-token": { person: "person-dan", display_name: "Dan", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }], dev: true },
+};
+// Sensitivity labels each person is cleared for (the server decides this from roles).
+const CLEARED = { "person-ann": [], "person-lea": ["confidential"] };
+
+// People a thread can be shared with (GET /v1/people?q=).
+const PEOPLE = [
+  { id: "person-ann", display_name: "Ann" },
+  { id: "person-lea", display_name: "Lea" },
+  { id: "person-ben", display_name: "Ben Okafor" },
+  { id: "person-mara", display_name: "Mara Lindqvist" },
+  { id: "person-sam", display_name: "Sam Ortega" },
+  { id: "person-priya", display_name: "Priya Nair" },
+  { id: "person-tomas", display_name: "Tomas Reyes" },
+];
+const nameOf = (id) => PEOPLE.find((p) => p.id === id)?.display_name ?? id;
+
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
+  ".json": "application/json", ".wasm": "application/wasm", ".css": "text/css", ".bin": "application/octet-stream",
+  ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ttf": "font/ttf" };
+
+const CONFLICT_ID = "conflict-1";
+const CLAIM_A = "claim-a";
+const CLAIM_B = "claim-b";
+
+// Questions the mock treats specially (the app sends them verbatim).
+export const Q = {
+  default: "What do we know about our Customers?",
+  payment: "What are Contoso's payment terms?",
+  overflow: "Summarise everything about Contoso.",
+  unanswered: "What is our policy on moon bases?",
+  clarify: "Tell me about the contract.",
+  // Only an impression is recorded: answered, with the views_only basis (spec 0037).
+  views: "How reliable are Contoso's deliveries?",
+  // Something is recorded about the subject but it does not answer this.
+  notAnswering: "Who founded Contoso?",
+  error: "break",
+  contoso: "What do we know about Contoso?",
+  followUp: "What about their rebate?",
+  // States a preference and asks nothing: noted, and a memory is made.
+  preference: "I run renewals, so keep answers short.",
+  // States a company fact and asks nothing: noted, and a capture offer follows.
+  statement: "Contoso's rebate threshold is now 50,000 dollars, up from 30,000.",
+};
+
+const ONTOLOGY = {
+  types: [
+    { name: "Customer", description: "A company that buys from Northwind.", props: [
+      { name: "name", kind: "text", required: true, description: "Legal name" },
+      { name: "segment", kind: "text", required: false, description: "Wholesale grocer, restaurant, ..." },
+      { name: "payment_terms", kind: "text", required: false, description: "Net days, as agreed" },
+    ] },
+    { name: "Contract", description: "A signed supply agreement with a customer.", props: [
+      { name: "signed_on", kind: "date", required: true, description: "" },
+      { name: "value", kind: "number", required: false, description: "Annual value in USD" },
+    ] },
+    { name: "Product", description: "Something Northwind sells or buys in.", props: [
+      { name: "sku", kind: "text", required: true, description: "" },
+      { name: "name", kind: "text", required: true, description: "" },
+    ] },
+    { name: "Person", description: "An employee or a contact at a customer or supplier.", props: [
+      { name: "name", kind: "text", required: true, description: "" },
+      { name: "role", kind: "text", required: false, description: "" },
+    ] },
+    { name: "Supplier", description: "A company Northwind buys products from.", props: [
+      { name: "name", kind: "text", required: true, description: "" },
+      { name: "lead_time_days", kind: "number", required: false, description: "Typical delivery lead time" },
+    ] },
+  ],
+  relations: [
+    { name: "signed_with", from: "Contract", to: "Customer", description: "The customer a contract was signed with." },
+    { name: "buys", from: "Customer", to: "Product", description: "Products a customer orders." },
+    { name: "supplies", from: "Supplier", to: "Product", description: "Products a supplier delivers to Northwind." },
+    { name: "manages", from: "Person", to: "Customer", description: "The account manager of a customer." },
+  ],
+};
+
+const ACTORS = [{ person: "person-ann" }, { agent: "ontologist" }, { connector: "salesforce" }, { skill: "summarise" }, "system"];
+const CAUSES = [{ interview: "iv-1" }, "human", { connector: "salesforce" }, "human", { interview: "iv-2" }];
+const MESSAGES = [
+  "Recorded 3 statements from the onboarding interview",
+  "Opened conflict: Contoso payment terms disagree",
+  "Synced 14 accounts from Salesforce",
+  "Regenerated the summary for Customer: Contoso",
+  "Proposed ontology change: add Renewal",
+  "Marked a statement about delivery lead time as outdated",
+  "Recorded 2 statements from a reply to an open question",
+  "Rebuilt the connections between Contract and Customer",
+];
+
+/** A 0.1 s silent mono WAV, as base64: a short clip the browser can decode. */
+export function tinyWavBase64() {
+  const rate = 8000, n = 800, data = Buffer.alloc(n * 2), h = Buffer.alloc(44);
+  h.write("RIFF", 0); h.writeUInt32LE(36 + data.length, 4); h.write("WAVEfmt ", 8); h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]).toString("base64");
+}
+
+function hex(i) {
+  let h = (i * 2654435761) >>> 0;
+  return h.toString(16).padStart(8, "0") + ((h ^ 0x9e3779b9) >>> 0).toString(16).padStart(8, "0");
+}
+
+function conflictOne() {
+  return {
+    id: CONFLICT_ID, status: "open", summary: "Contoso payment terms disagree", owner: null,
+    opened_at: "2026-12-01T10:00:00Z",
+    claims: [
+      { id: CLAIM_A, statement: "Contoso pays net 30.", kind: "fact", probability: 0.9 },
+      { id: CLAIM_B, statement: "Contoso pays net 60.", kind: "fact", probability: 0.4 },
+    ],
+  };
+}
+
+function conflictTwo() {
+  return {
+    id: "conflict-2", status: "open", summary: "Fabrikam delivery lead time disagrees", owner: null,
+    opened_at: "2026-12-01T14:30:00Z",
+    claims: [
+      { id: "claim-c", statement: "Fabrikam delivers within five working days.", kind: "fact", probability: 0.71 },
+      { id: "claim-d", statement: "Fabrikam usually needs two weeks, especially before holidays.", kind: "perception", probability: 0.52 },
+    ],
+  };
+}
+
+const IV1_LINES = ["That is useful. When a payment is late, what happens next on your side?", "Thank you. Is there anything about their terms that people often get wrong?"];
+
+function seedInterviews() {
+  const you = (text) => ({ speaker: "interviewee", text });
+  const bot = (text) => ({ speaker: "interviewer", text });
+  const fresh = (id, topic, status, transcript) => ({ id, topic, status, language: "en", transcript, finishRequested: false, work: { state: "done", pending: 0, error: null }, lines: null });
+  return {
+    "iv-act": fresh("iv-act", "Supplier onboarding", "active", [
+      bot("Tell me how a new supplier gets onboarded."), you("We collect a form and check references."),
+      bot("What do you check in the references?"), you("Credit and delivery history."),
+      bot("Who signs off a supplier before the first order?"),
+    ]),
+    "iv-sched": fresh("iv-sched", "Returns policy", "scheduled", []),
+  };
+}
+
+function initialState() {
+  return {
+    log: [], // every API request: { method, path, body, auth }
+    aborted: 0,
+    conflicts: [conflictOne()],
+    ontologyTypes: ONTOLOGY.types.map((t) => ({ ...t })),
+    branches: [{ name: "main", head: "c0" }, { name: "ontology/add-renewal", head: "c9" }],
+    interviewReplies: 0,
+    // Spec 0062: replies and completion are worked after the request. `hold` keeps the work from
+    // starting until the test calls finishInterviewWork(); `fail` makes the next work fail;
+    // `sync` answers at once with 200 (nothing slow was needed).
+    ivwork: { hold: false, fail: false, sync: false },
+    ivs: seedInterviews(),
+    corrections: [],
+    ratings: [],
+    // Spec 0048: interviews to resume, a voice provider, erasure, roles, audit and the index.
+    interviews: [
+      { id: "iv-act", topic: "Supplier onboarding", mode: "text", status: "active", language: "en", created_at: "2026-12-02T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: true, replies: 2, last_interviewer: "Who signs off a supplier before the first order?" },
+      { id: "iv-sched", topic: "Returns policy", mode: "text", status: "scheduled", language: "en", created_at: "2026-12-01T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: true, replies: 0, last_interviewer: null },
+      { id: "iv-done", topic: "Old pricing", mode: "text", status: "completed", language: "en", created_at: "2026-11-20T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: false, replies: 4, last_interviewer: "Thanks." },
+    ],
+    voice: { available: true, withAudio: true, uploads: [] },
+    // Spec 0052: the upload vault. `files` are items with their bytes; `noVault` answers 501.
+    files: seedFiles(),
+    fileSeq: 100,
+    tickets: new Map(),
+    noVault: false,
+    uploads: [],
+    interviewFiles: {},
+    attachAsks: [],
+    conflictFiles: {},
+    erased: [],
+    // Spec 0068: what became of erased text. Newest first; ids and times only.
+    purgeDays: 30,
+    erasures: [
+      { commit: "e3", kind: "connector", sources: ["src-conn"], subject: null, purge: { state: "overdue", erased_at: "2026-10-01T09:00:00Z", purged_at: null, due_at: "2026-10-31T09:00:00Z" } },
+      { commit: "e2", kind: "file", sources: ["src-file"], subject: "11112222-aaaa-bbbb-cccc-ddddeeee0001", purge: { state: "pending", erased_at: "2026-11-30T09:00:00Z", purged_at: null, due_at: "2026-12-30T09:00:00Z", reason: "this storage cannot remove it from history yet" } },
+      { commit: "e1", kind: "source", sources: ["src-old"], subject: null, purge: { state: "done", erased_at: "2026-11-02T09:00:00Z", purged_at: "2026-11-02T10:00:00Z", due_at: "2026-12-02T09:00:00Z" } },
+    ],
+    roles: [{ name: "admin", clearances: ["confidential"] }, { name: "lead", clearances: ["confidential"] }, { name: "member", clearances: [] }],
+    clearanceBodies: [],
+    auditPageSize: 1000,
+    reindexJobs: 0,
+    models: { settings: null, keySet: false, regulated: false, testPlan: [], testBodies: [], savedKeys: [] },
+    // Sign-in (spec 0040). `oidc` turns on the provider button; `refuse` is the reason the next
+    // provider sign-in is refused with (null: it succeeds as `person`); `session` is the cookie
+    // session, if any.
+    auth: { oidc: false, name: "Fake ID", devTokens: true, refuse: null, person: "ann-token", session: false, popups: 0 },
+    ...chatState(),
+    // Specs 0098, 0097 and 0100: customisation items, change requests and the canary.
+    custom: customState(),
+    dev: devState(),
+  };
+}
+
+/** The text of a seeded document: `lines` lines, so the item page has something to collapse. */
+const longText = (lines) => Array.from({ length: lines }, (_, i) => `Line ${i + 1}: returns are accepted within 30 days of delivery.`).join("\n");
+
+function seedFiles() {
+  const mk = (id, name, mime, uploader, placement, extra = {}) => ({
+    id, name, mime, uploader, placement, labels: [], size: 2048, uploaded_at: "2026-12-02T10:00:00Z",
+    extraction: { state: "done", chars: 400, parts: 1 }, text: "Returns are accepted within 30 days.", perceptions: [], knowledge: [],
+    bytes: Buffer.from("seed bytes"), ...extra,
+  });
+  return [
+    mk("f-policy", "Returns policy.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "person-lea", "company",
+      { text: longText(60), size: 48 * 1024, extraction: { state: "done", chars: 3000, parts: 1 }, uploaded_at: "2026-12-02T11:00:00Z",
+        knowledge: [{ id: "claim-r1", statement: "Returns are accepted within 30 days of delivery.", kind: "fact", probability: 0.9 }],
+        perceptions: [{ id: "view-1", author: "person-lea", text: "The 30 days start at delivery, not at invoice.", at: "2026-12-02T12:00:00Z" }] }),
+    mk("f-draft", "Draft pricing.csv", "text/csv", "person-ann", "personal", { text: "sku,price\nA1,10", uploaded_at: "2026-12-02T09:30:00Z" }),
+    mk("f-scan", "Scan 0042.pdf", "application/pdf", "person-ann", "personal",
+      { extraction: { state: "none", why: "the PDF has no text layer" }, text: null, uploaded_at: "2026-12-01T09:00:00Z" }),
+    mk("f-bad", "Broken export.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "person-ann", "personal",
+      { extraction: { state: "failed", why: "the file is damaged" }, text: null, uploaded_at: "2026-11-30T09:00:00Z" }),
+    mk("f-salary", "Salary bands.pdf", "application/pdf", "person-lea", "company", { labels: ["confidential"], text: "Band 4: 80k.", uploaded_at: "2026-11-29T09:00:00Z" }),
+    mk("f-sales", "Sales playbook.md", "text/markdown", "person-lea", "team:team-sales", { text: "Always confirm the rebate in writing.", uploaded_at: "2026-11-28T09:00:00Z" }),
+  ];
+}
+
+/** Splits a multipart body into its parts: `{ name, filename, type, data }`. */
+function parseMultipart(buf, contentType) {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentType ?? "");
+  if (!m) return null;
+  const boundary = Buffer.from(`--${m[1] ?? m[2]}`);
+  const parts = [];
+  let at = buf.indexOf(boundary);
+  while (at >= 0) {
+    const next = buf.indexOf(boundary, at + boundary.length);
+    if (next < 0) break;
+    const chunk = buf.subarray(at + boundary.length + 2, next - 2); // drop CRLF around the part
+    const split = chunk.indexOf("\r\n\r\n");
+    const head = chunk.subarray(0, split).toString("utf8");
+    const name = /name="([^"]*)"/.exec(head)?.[1];
+    const filename = /filename="([^"]*)"/.exec(head)?.[1];
+    const type = /content-type:\s*([^\r\n]+)/i.exec(head)?.[1];
+    parts.push({ name, filename, type, data: chunk.subarray(split + 4) });
+    at = next;
+  }
+  return parts;
+}
+
+const iso = (minutesAgo) => new Date(Date.now() - minutesAgo * 60000).toISOString();
+
+let turnSeq = 100;
+let threadSeq = 100;
+let memorySeq = 100;
+
+/** A turn as the server stores it: `steps` replays the stream, ending in the terminal event. */
+function storedTurn(index, asker, message, plan, minutesAgo, extra = {}) {
+  const steps = [];
+  if (plan.ack) steps.push({ event: "ack", data: { text: plan.ack } });
+  for (const [tool, detail] of plan.tools) steps.push({ event: "tool", data: { tool, detail } });
+  steps.push(plan.terminal);
+  // The shape of the server's stored turn (crates/api/src/chat.rs `turn_json`): the
+  // standalone question is always a string (the message itself when nothing was rewritten),
+  // and `capture` and `rating` are present, null until there is one.
+  return {
+    id: `turn-${turnSeq++}`, index, asker, at: iso(minutesAgo), message,
+    standalone_question: plan.standalone ?? message,
+    intent: plan.intent ?? "question",
+    noted: plan.terminal.event === "noted" ? message : null,
+    steps, capture: null, rating: null, ...extra,
+  };
+}
+
+function chatState() {
+  const answerPlan = (q, th) => planFor(q, th ?? { turns: [] });
+  const contoso = answerPlan(Q.contoso);
+  const payment = answerPlan(Q.payment);
+  const customers = answerPlan(Q.default);
+  const meridian = {
+    ack: "Let me look at what we have on the Meridian renewal.",
+    tools: [["search", "9 candidate nodes"], ["load_pack", "Customer: Meridian"], ["check_conflicts", "none open"], ["compose", "3 claims"]],
+    terminal: { event: "answer", data: {
+      text: "Meridian's renewal is due on 31 January [1]. The current price list gives them a 4% loyalty discount [2], and nothing in the record suggests that will change.",
+      citations: [
+        { index: 1, claim: "claim-m1", statement: "Meridian's supply agreement renews on 31 January.", probability: 0.93, kind: "fact", sources: ["s20", "s21"] },
+        { index: 2, claim: "claim-m2", statement: "Meridian receives a 4% loyalty discount on the standard price list.", probability: 0.81, kind: "fact", sources: ["s22"] },
+      ], confidence: 0.84, open_conflicts: [], packs_used: [] } },
+  };
+  const restricted = {
+    ack: "Let me check the pricing notes.",
+    tools: [["search", "4 candidate nodes"], ["load_pack", "Customer: Meridian"], ["compose", "1 claim"]],
+    terminal: { event: "answer", data: {
+      text: "Meridian was offered a 9% rebate in the negotiation [1].",
+      citations: [{ index: 1, claim: "claim-m3", statement: "Meridian was offered a 9% rebate in the last negotiation.", probability: 0.7, kind: "fact", sources: ["s23"] }],
+      confidence: 0.7, open_conflicts: [], packs_used: [] } },
+  };
+  const meridian2 = {
+    ack: "Let me check the delivery schedule.",
+    tools: [["search", "6 candidate nodes"], ["check_conflicts", "none open"], ["compose", "2 claims"]],
+    terminal: { event: "answer", data: {
+      text: "Meridian takes deliveries on Tuesdays and Fridays, and the dock closes at 15:00 [1].",
+      citations: [{ index: 1, claim: "claim-m4", statement: "Meridian's dock receives deliveries on Tuesdays and Fridays until 15:00.", probability: 0.88, kind: "fact", sources: ["s24"] }],
+      confidence: 0.88, open_conflicts: [], packs_used: [] } },
+  };
+  const captureTurn = answerPlan(Q.statement);
+  const stored = (idx, who, msg, plan, mins, extra) => storedTurn(idx, who, msg, plan, mins, extra);
+  // (the seed capture's `turn` is filled in below, once its turn exists)
+  const cap = { id: "cap-seed", turn: "", text: Q.statement, kind: "statement", claim: null, status: "offered" };
+  const threads = [
+    { id: "t-contoso", title: "Contoso renewal terms", owner: "person-ann", members: { "person-ben": "participant", "person-mara": "viewer" }, updated: iso(25),
+      turns: [
+        stored(0, "person-ann", Q.contoso, contoso, 190),
+        stored(1, "person-ann", Q.payment, payment, 120),
+        stored(2, "person-ann", Q.statement, captureTurn, 25, { capture: cap }),
+      ] },
+    { id: "t-meridian", title: "Meridian renewal pricing", owner: "person-ben", members: { "person-ann": "viewer" }, updated: iso(95),
+      turns: [
+        stored(0, "person-ben", "When does the Meridian renewal fall due, and what discount do they get?", meridian, 400),
+        stored(1, "person-ben", "What did we offer Meridian in the last negotiation?", restricted, 300, { clearedFor: ["person-ben"] }),
+        stored(2, "person-ben", "When can Meridian take deliveries?", meridian2, 95),
+      ] },
+    { id: "t-onboarding", title: "How we onboard new customers", owner: "person-ann", members: {}, updated: iso(60 * 26),
+      turns: [stored(0, "person-ann", Q.default, customers, 60 * 26)] },
+    { id: "t-frozen", title: "Frozen range suppliers", owner: "person-ann", members: {}, updated: iso(60 * 70),
+      turns: [stored(0, "person-ann", Q.overflow, answerPlan(Q.overflow), 60 * 70)] },
+  ];
+  cap.turn = threads[0].turns[2].id;
+  return {
+    threads,
+    proposals: { "cap-seed": { ...cap, thread: "t-contoso", turn: threads[0].turns[2].id } },
+    memories: [
+      { id: "mem-1", kind: "about_me", text: "Works in account management for the Pacific Northwest region.", from_thread: null, created_at: iso(60 * 24 * 12), updated_at: iso(60 * 24 * 12) },
+      { id: "mem-2", kind: "preference", text: "Wants short answers with the number first.", from_thread: "t-onboarding", created_at: iso(60 * 24 * 6), updated_at: iso(60 * 24 * 6) },
+      { id: "mem-3", kind: "preference", text: "Prefers amounts in US dollars.", from_thread: null, created_at: iso(60 * 24 * 5), updated_at: iso(60 * 24 * 5) },
+      { id: "mem-4", kind: "working_context", text: "Preparing the Contoso renewal for January.", from_thread: "t-contoso", created_at: iso(60 * 24 * 2), updated_at: iso(60 * 24 * 2) },
+      { id: "mem-5", kind: "working_context", text: "Reviewing the frozen range suppliers this quarter.", from_thread: null, created_at: iso(60 * 20), updated_at: iso(60 * 20) },
+    ],
+    memoryEnabled: true,
+  };
+}
+
+const CITES = [
+  { statement: "Northwind has 42 active customers in two segments: wholesale grocers and independent restaurants.", probability: 0.92, kind: "fact", sources: ["s1", "s2", "s3"] },
+  { statement: "Wholesale accounts generate about two thirds of annual revenue.", probability: 0.78, kind: "fact", sources: ["s4", "s5"] },
+  { statement: "New customers are onboarded with a credit check, a supply agreement and a first delivery within ten days.", probability: 0.55, kind: "fact", sources: ["s6"] },
+  { statement: "Account managers feel the credit check slows down small restaurants.", probability: 0.31, kind: "perception", sources: ["s7", "s8"] },
+  { statement: "Contoso has been a customer since 2019 and orders weekly.", probability: 0.88, kind: "fact", sources: ["s9"] },
+  { statement: "Contoso's main contact is the purchasing lead in Portland.", probability: 0.67, kind: "fact", sources: ["s10"] },
+];
+
+function answerFor(question) {
+  const cite = (i, claim) => ({ index: i + 1, claim: claim ?? `claim-${i + 1}`, ...CITES[i] });
+  if (question === Q.payment) {
+    return {
+      text: "Contoso pays net 30 [1], although one source says net 60 [2].\n\nThe signed supply agreement is the more reliable record, which is why the first figure carries more weight. Until someone confirms which one applies, treat net 30 as the working assumption.",
+      citations: [
+        { index: 1, claim: CLAIM_A, statement: "Contoso pays net 30.", probability: 0.9, kind: "fact", sources: ["s1"] },
+        { index: 2, claim: CLAIM_B, statement: "Contoso pays net 60.", probability: 0.4, kind: "fact", sources: ["s2"] },
+      ],
+      confidence: 0.72, open_conflicts: [CONFLICT_ID], packs_used: [],
+    };
+  }
+  if (question === Q.views) {
+    return {
+      text: "One account manager's impression is that Contoso's deliveries are often a day late; this has not been measured [1].",
+      citations: [
+        { index: 1, claim: "claim-v1", statement: "Contoso deliveries often feel a day late.", probability: 0.62, kind: "perception", sources: ["s40"] },
+      ],
+      confidence: 0.44, open_conflicts: [], packs_used: [], basis: "views_only",
+    };
+  }
+  if (question === Q.contoso) {
+    return {
+      text: "Contoso has been a customer since 2019 and orders weekly [1]. Their main contact is the purchasing lead in Portland [2].\n\nThey pay net 30 under the signed supply agreement [3], although one source says net 60. Until someone settles that, treat net 30 as the working assumption.",
+      citations: [
+        { index: 1, claim: "claim-5", ...CITES[4] },
+        { index: 2, claim: "claim-6", ...CITES[5] },
+        { index: 3, claim: CLAIM_A, statement: "Contoso pays net 30.", probability: 0.9, kind: "fact", sources: ["s1"] },
+      ],
+      confidence: 0.79, open_conflicts: [CONFLICT_ID], packs_used: [],
+    };
+  }
+  if (question === Q.followUp) {
+    return {
+      text: "Contoso earns a 3% volume rebate once its quarterly orders pass 30,000 dollars [1]. The rebate is credited against the next invoice rather than paid out [2].\n\nThe threshold was last reviewed at the 2025 renewal, so it is worth confirming with the account manager before you quote it [3].",
+      citations: [
+        { index: 1, claim: "claim-r1", statement: "Contoso earns a 3% volume rebate when quarterly orders exceed 30,000 dollars.", probability: 0.86, kind: "fact", sources: ["s30", "s31"] },
+        { index: 2, claim: "claim-r2", statement: "Rebates are credited against the next invoice, not paid out.", probability: 0.77, kind: "fact", sources: ["s32"] },
+        { index: 3, claim: "claim-r3", statement: "The rebate threshold was last reviewed at the 2025 renewal.", probability: 0.58, kind: "fact", sources: ["s33"] },
+      ],
+      confidence: 0.74, open_conflicts: [], packs_used: [],
+    };
+  }
+  if (question === Q.overflow) {
+    return {
+      text: "Contoso has been a customer since 2019 and orders weekly [5]. Their main contact is the purchasing lead in Portland [6].\n\nThey are part of the wholesale segment [1], which makes up most of the revenue [2]. Onboarding followed the usual three steps [3], though some feel that process is slow [4].",
+      citations: [0, 1, 2, 3, 4, 5].map((i) => cite(i)),
+      confidence: 0.81, open_conflicts: [], packs_used: [],
+    };
+  }
+  return {
+    text: "Northwind has 42 active customers, and most of them sit in two segments: wholesale grocers and independent restaurants [1]. Wholesale accounts are served by the regional teams in Seattle and Portland, and they bring in roughly two thirds of annual revenue [2].\n\nOnboarding a new customer follows the same three steps everywhere: a credit check, a signed supply agreement and a first delivery within ten days [3]. Some account managers feel the credit check slows down small restaurants, though that is a perception rather than something measured [4].\n\nIf you need the detail for one customer, ask about it by name and I will pull up their contract and delivery history.",
+    citations: [0, 1, 2, 3].map((i) => cite(i)),
+    confidence: 0.68, open_conflicts: [], packs_used: [],
+  };
+}
+
+/**
+ * What the server does for a message: the acknowledgement, the tool steps, the terminal event,
+ * and the side effects (a capture offer, a memory). `store: false` for a failed ask.
+ */
+function planFor(q, thread) {
+  const prior = (thread?.turns ?? []).some((t) => /Contoso/.test(t.message));
+  if (q === Q.error) return { ack: "Let me look through what's recorded about that.", tools: [["search", "searching for break"]], terminal: { event: "error", data: { error: "the model provider failed", code: "model_unavailable" } }, store: false, early: true };
+  if (q === Q.preference) return { ack: "Got it.", tools: [], intent: "preference", terminal: { event: "noted", data: { text: "Got it, I will keep that in mind.", kind: "preference" } }, memory: { kind: "about_me", text: "Runs renewals." } };
+  if (q === Q.statement) return { ack: "Thanks, that is useful to know.", tools: [], intent: "statement", terminal: { event: "noted", data: { text: "Thanks, I have noted that.", kind: "knowledge" } }, capture: Q.statement };
+  const ack = q === Q.payment ? "Let me check what we have recorded about Contoso's payment terms." : "Let me look through what's recorded about that.";
+  if (q === Q.unanswered) return { ack, tools: [["search", "12 candidate nodes"], ["check_conflicts", "none open"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new", reason: { kind: "no_candidates" } } } };
+  if (q === Q.notAnswering) return { ack, tools: [["search", "12 candidate nodes"], ["compose", "3 claims"]], terminal: { event: "unanswered", data: { text: "I could not find a reliable answer to that.", question: "q-new", reason: { kind: "model_said_not_answerable" } } } };
+  if (q === Q.clarify) return { ack, tools: [["search", "12 candidate nodes"]], terminal: { event: "clarify", data: { question: "Which contract do you mean: the Contoso renewal or the Fabrikam supply agreement?" } } };
+  const answer = answerFor(q);
+  const standalone = q === Q.followUp && prior ? "What is Contoso's rebate?" : null;
+  return {
+    ack: standalone ? "Let me look up Contoso's rebate." : ack,
+    standalone,
+    tools: [["search", "12 candidate nodes"], ["load_pack", "Customer: Contoso, Fabrikam and 40 more"], ["walk_graph", "3 hops from Customer"], ["check_conflicts", answer.open_conflicts.length ? "1 open" : "none open"], ["compose", `${answer.citations.length} claims`]],
+    terminal: { event: "answer", data: answer },
+  };
+}
+
+// --- Model providers (spec 0038): presets with our own evidence, the tenant's choice ------------
+// Shapes follow the spec's route table; the part A server is built in parallel, so every field
+// name here is an assumption listed in the 0038 UI report.
+const PRESETS = [
+  { id: "anthropic", name: "Anthropic", provider: "anthropic", base_url: null, base_url_editable: false,
+    suggested_model: "claude-fable-5-2", notes: "The product's default.", default: true, evaluation: null },
+  { id: "openai", name: "OpenAI", provider: "openai-compat", base_url: "https://api.openai.com", base_url_editable: false,
+    suggested_model: "gpt-6.2-astra", notes: null, default: false,
+    evaluation: { runs: 3, fully_green_runs: 3, checks_passed: 99, checks_total: 99, mean_seconds: 312, last_run: "2026-12-02" } },
+  { id: "zai", name: "Z.ai", provider: "openai-compat", base_url: "https://api.z.ai/api/coding/paas/v4", base_url_editable: false,
+    suggested_model: "glm-5.4", notes: null, default: false,
+    evaluation: { runs: 3, fully_green_runs: 2, checks_passed: 97, checks_total: 99, mean_seconds: 279, last_run: "2026-12-02" } },
+  { id: "self-hosted", name: "Self-hosted", provider: "openai-compat", base_url: null, base_url_editable: true,
+    suggested_model: "", notes: "Runs in your own infrastructure; counts as self-hosted for regulated mode.", default: false, evaluation: null },
+  { id: "custom", name: "Custom", provider: "openai-compat", base_url: null, base_url_editable: true,
+    suggested_model: "", notes: "Any other service that speaks the OpenAI interface.", default: false, evaluation: null },
+];
+const SERVER_DEFAULT = { provider: "anthropic", model: "claude-fable-5-2" };
+const evaluationFor = (model) => PRESETS.find((p) => p.suggested_model === model && model !== "")?.evaluation ?? null;
+// A test is a fake: it answers per `state.models.testPlan` (one entry per call, then success).
+export const TEST_ERRORS = ["unauthorized", "not_found", "rate_limited", "unreachable", "bad_response"];
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
+  let state = initialState();
+  // The ask stream pauses twice: after `ack` (until releaseTools) and before the terminal
+  // event (until releaseAsk). releaseAsk also releases the first pause. `eventDelayMs`
+  // spaces the events out (400 when the app is looked at by hand; 0 in the tests, which
+  // use the gates instead of the clock).
+  let toolsGate, answerGate, toolsOpen, answerOpen;
+  const newGates = () => {
+    toolsGate = new Promise((r) => { toolsOpen = r; });
+    answerGate = new Promise((r) => { answerOpen = r; });
+  };
+  newGates();
+
+  const json = (res, status, body) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  const err = (res, status, code, message, details) =>
+    json(res, status, details ? { error: message, code, details } : { error: message, code });
+
+  // The body as JSON; `req.rawBytes` is how many bytes arrived (a recording is not JSON).
+  const readBody = (req) => new Promise((resolve) => {
+    const chunks = []; req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks); req.rawBytes = raw.length; req.rawBuffer = raw;
+      const s = raw.toString("utf8");
+      try { resolve(s ? JSON.parse(s) : {}); } catch { resolve({}); }
+    });
+  });
+
+  const conflictEvidence = (c, who) => ({
+    ...chipsFor(state.conflictFiles[`${c.id}`] ?? [], who),
+    sides: Object.fromEntries(c.claims.map((k) => [k.id, chipsFor(state.conflictFiles[`${c.id}:${k.id}`] ?? [], who)])),
+  });
+
+  const sse = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+  const modelUsed = () => {
+    const s = state.models.settings;
+    return s ? { provider: PRESETS.find((x) => x.id === s.preset)?.provider ?? "openai-compat", model: s.model } : { ...SERVER_DEFAULT };
+  };
+  const TOKEN_TEAMS = { "person-ann": ["team-sales"], "person-lea": [] };
+  const hasPerson = (th, who) => th.owner === who || who in th.members;
+  const roleOf = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
+  const summary = (th, who) => ({
+    id: th.id, title: th.title, role: roleOf(th, who), owner: th.owner,
+    shared: Object.keys(th.members).length > 0, created_at: th.created ?? th.updated, updated_at: th.updated,
+  });
+  const detail = (th, who) => ({
+    ...summary(th, who),
+    people: [{ person: th.owner, display_name: nameOf(th.owner), role: "owner" },
+      ...Object.entries(th.members).map(([person, role]) => ({ person, display_name: nameOf(person), role }))],
+    turns: th.turns.map((t) => (t.clearedFor && !t.clearedFor.includes(who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : readerTurn(th, t, who))),
+    attachments: chipsFor(th.files ?? [], who),
+  });
+  const publicTurn = (t) => { const { clearedFor, fileIds, ...rest } = t; return rest; };
+  const canRead = (f, who) => !f.erased && f.labels.every((l) => (CLEARED[who] ?? []).includes(l)) &&
+    (f.uploader === who || f.placement === "company" || (f.placement.startsWith("team:") && (TOKEN_TEAMS[who] ?? []).includes(f.placement.slice(5))) ||
+      (f.placement.startsWith("thread:") && state.threads.some((t) => `thread:${t.id}` === f.placement && hasPerson(t, who))));
+  const chip = (f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, extraction: f.extraction });
+  const chipsFor = (ids, who) => {
+    const all = ids.map((id) => state.files.find((f) => f.id === id)).filter((f) => f && !f.erased);
+    return { items: all.filter((f) => canRead(f, who)).map(chip), hidden: all.filter((f) => !canRead(f, who)).length };
+  };
+  /** A turn as one reader sees it: the files they may not read are a count, and their names in the answer are null. */
+  const readerTurn = (th, t, who) => {
+    const out = publicTurn(t);
+    if (!t.fileIds?.length && !(th.files ?? []).length) return out;
+    const readable = new Set(chipsFor(th.files ?? [], who).items.map((c) => c.name));
+    const numbered = chipsFor(th.files ?? [], who).items.filter((c) => c.extraction.state === "done").map((c) => c.name);
+    out.steps = out.steps.map((st) => (st.event === "answer" && st.data.attachments_used
+      ? { ...st, data: { ...st.data, attachments_used: st.data.attachments_used.map((n) => (readable.has(n) ? n : null)) } } : st));
+    const used = out.steps.find((st) => st.event === "answer")?.data.attachments_used ?? [];
+    out.attachments = chipsFor(t.fileIds ?? [], who);
+    out.attachment_refs = used.map((n) => ({ marker: n !== null && t.asker === who && numbered.includes(n) ? `A${numbered.indexOf(n) + 1}` : null, name: n }));
+    return out;
+  };
+
+  /** Streams one ask. `thread` is null for the threadless POST /v1/ask. */
+  async function ask(req, res, question, who, thread, askedFiles = []) {
+    let closed = false;
+    res.on("close", () => { if (!res.writableEnded) { closed = true; state.aborted += 1; } });
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    const basePlan = planFor(question, thread);
+    // Answers carry the model that wrote them (spec 0038); seeded older turns do not.
+    const read = thread ? (thread.files ?? []).map((id) => state.files.find((f) => f.id === id)).filter((f) => f && !f.erased && f.extraction.state === "done") : [];
+    const withModel = basePlan.terminal.event === "answer"
+      ? { ...basePlan, terminal: { event: "answer", data: { ...basePlan.terminal.data, model: modelUsed() } } }
+      : basePlan;
+    // Attached files that were read: the answer cites them as [A1] and names them (spec 0052).
+    const plan = withModel.terminal.event === "answer" && read.length > 0
+      ? { ...withModel, terminal: { event: "answer", data: { ...withModel.terminal.data, text: `${withModel.terminal.data.text}\n\nThe attached file says: ${read[0].text.split("\n")[0]} [A1]`, attachments_used: read.map((f) => f.name) } } }
+      : withModel;
+    const step = async () => { if (eventDelayMs) await wait(eventDelayMs); };
+    const tool = async (name, detail) => { await step(); if (!closed) sse(res, "tool", { tool: name, detail }); };
+    sse(res, "ack", { text: plan.ack });
+    if (!plan.early) await toolsGate; // paused here until the test releases it
+    for (const [name, detail] of plan.tools) await tool(name, detail);
+    if (!plan.early) { await answerGate; await step(); }
+    if (plan.terminal.event === "answer") {
+      // The answer frame is written in two pieces, to exercise the client's parser.
+      const frame = `event: answer\ndata: ${JSON.stringify(plan.terminal.data)}\n\n`;
+      res.write(frame.slice(0, 40));
+      await wait(20);
+      if (!closed) res.write(frame.slice(40));
+    } else {
+      sse(res, plan.terminal.event, plan.terminal.data);
+    }
+    if (thread && plan.store !== false && !closed) {
+      let capture = null;
+      if (plan.capture) {
+        capture = { id: `cap-${turnSeq}`, turn: "", text: plan.capture, kind: "statement", claim: null, status: "offered" };
+      }
+      const turn = storedTurn(thread.turns.length, who, question, plan, 0, { ...(capture ? { capture } : {}), fileIds: askedFiles });
+      if (capture) capture.turn = turn.id;
+      turn.at = new Date().toISOString();
+      thread.turns.push(turn);
+      thread.updated = turn.at;
+      // The server names a thread after its first message, trimmed to 80 characters.
+      if (!thread.title) thread.title = question.trim().slice(0, 80);
+      if (capture) state.proposals[capture.id] = { ...capture, thread: thread.id, turn: turn.id };
+      if (plan.memory && state.memoryEnabled) {
+        state.memories.push({ id: `mem-${memorySeq++}`, kind: plan.memory.kind, text: plan.memory.text, from_thread: thread.id, created_at: turn.at, updated_at: turn.at });
+      }
+      sse(res, "turn", readerTurn(thread, turn, who));
+      if (capture) sse(res, "capture", capture);
+    }
+    return res.end();
+  }
+
+  const SESSION_COOKIE = "ko_session=mock-session";
+
+  /** `/auth/*` as the server answers it (crates/api/src/signin.rs): config, login, logout. */
+  async function authRoutes(req, res, url) {
+    const a = state.auth;
+    const body = req.method === "GET" ? undefined : await readBody(req);
+    state.log.push({ method: req.method, path: url.pathname + url.search, body, auth: "", header: req.headers["x-requested-with"] ?? null });
+    if (url.pathname === "/auth/config" && req.method === "GET")
+      return json(res, 200, { oidc: a.oidc, provider_name: a.oidc ? a.name : null, dev_tokens: a.devTokens });
+    if (url.pathname === "/auth/login" && req.method === "GET") {
+      const to = url.searchParams.get("return_to") ?? "/";
+      if (!/^\/(?![/\\])[^\s\\]*$/.test(to)) return err(res, 400, "bad_request", "return_to must be a path on this site");
+      a.popups += 1;
+      if (a.refuse) {
+        res.writeHead(302, { location: `/?signin_error=${a.refuse}` });
+        return res.end();
+      }
+      a.session = true;
+      res.writeHead(302, { location: to, "set-cookie": `${SESSION_COOKIE}; Path=/; HttpOnly; SameSite=Lax` });
+      return res.end();
+    }
+    if (url.pathname === "/auth/logout" && req.method === "POST") {
+      if (req.headers["x-requested-with"] !== "ko") return err(res, 403, "csrf", "cross-site request refused");
+      a.session = false;
+      res.writeHead(204, { "set-cookie": "ko_session=; Path=/; HttpOnly; Max-Age=0" });
+      return res.end();
+    }
+    return err(res, 404, "not_found", "not found");
+  }
+
+  // --- Interview work (spec 0062) --------------------------------------------------------
+  const ivWaiters = [];
+  const ivWake = () => { for (const w of ivWaiters.splice(0)) w(); };
+  const ivUnanswered = (iv) => iv.transcript.map((e, i) => (e.speaker === "interviewee" && iv.transcript[i + 1]?.speaker !== "interviewer" ? i : -1)).filter((i) => i >= 0);
+  const ivPending = (iv) => ivUnanswered(iv).length + (iv.finishRequested && iv.status !== "completed" ? 1 : 0);
+  const ivSettled = (iv) => iv.work.state === "done" || iv.work.state === "failed";
+  const ivBody = (iv) => {
+    const said = iv.transcript.filter((e) => e.speaker === "interviewer");
+    const last = said.at(-1);
+    return {
+      id: iv.id, topic: iv.topic, mode: "text", status: iv.status, language: iv.language, created_at: "2026-12-02T09:00:00Z",
+      replies: iv.transcript.filter((e) => e.speaker === "interviewee").length, transcript: iv.transcript,
+      interviewer: last?.text ?? null, done: !!iv.done, finishing: iv.finishRequested && iv.work.state !== "done", work: iv.work,
+    };
+  };
+  /** Does the work of one interview now: answers every reply in order, then finishes. */
+  const ivProcess = (iv) => {
+    if (state.ivwork.fail) {
+      iv.work = { state: "failed", pending: ivPending(iv), error: "The interviewer could not get an answer from the language model. Your replies are saved." };
+      return ivWake();
+    }
+    for (const at of ivUnanswered(iv).reverse()) {
+      const n = iv.transcript.slice(0, at + 1).filter((e) => e.speaker === "interviewee").length;
+      const lines = iv.lines ?? ["And what happens after that?"];
+      iv.transcript.splice(at + 1, 0, { speaker: "interviewer", text: iv.nextLine ?? lines[Math.min(n - 1, lines.length - 1)] });
+      iv.nextLine = undefined;
+      iv.done = iv.lines !== null && iv.lines !== undefined && n >= lines.length;
+    }
+    if (iv.finishRequested) { iv.status = "completed"; const row = state.interviews.find((x) => x.id === iv.id); if (row) { row.status = "completed"; row.resumable = false; } }
+    iv.work = { state: "done", pending: 0, error: null };
+    ivWake();
+  };
+  const ivQueued = (res, iv) => {
+    if (ivPending(iv) === 0) { iv.work = { state: "done", pending: 0, error: null }; return json(res, 200, ivBody(iv)); }
+    iv.work = { state: "queued", pending: ivPending(iv), error: null };
+    if (state.ivwork.sync) { ivProcess(iv); return json(res, 200, ivBody(iv)); }
+    if (!state.ivwork.hold) setTimeout(() => ivProcess(iv), 40);
+    else iv.work = { state: "running", pending: ivPending(iv), error: null };
+    const body = ivBody(iv);
+    body.interviewer = null;
+    return json(res, 202, body);
+  };
+
+  async function api(req, res, url) {
+    const auth = (req.headers.authorization || "").replace(/^Bearer /, "");
+    // A one-time download link (spec 0065): the browser opens it without any credential.
+    const ticketed = req.method === "GET" && !auth && url.searchParams.get("ticket") && /^\/v1\/files\/([^/]+)\/content$/.exec(url.pathname);
+    if (ticketed) {
+      state.log.push({ method: req.method, path: url.pathname + url.search, body: undefined, auth, cookie: false, header: null });
+      const t = state.tickets.get(url.searchParams.get("ticket"));
+      state.tickets.delete(url.searchParams.get("ticket"));
+      const f = state.files.find((x) => x.id === ticketed[1]);
+      if (!t || t.item !== ticketed[1] || !f || f.erased) return err(res, 401, "unauthorized", "missing or invalid bearer token");
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${f.name}"`, "x-content-type-options": "nosniff" });
+      return res.end(f.bytes);
+    }
+    const body = req.method === "GET" ? undefined : await readBody(req);
+    const cookie = (req.headers.cookie || "").split(/;\s*/).includes(SESSION_COOKIE) && state.auth.session;
+    state.log.push({ method: req.method, path: url.pathname + url.search, body, auth, cookie: !!cookie, header: req.headers["x-requested-with"] ?? null, ifMatch: req.headers["if-match"] ?? null });
+    // A request with a cookie session needs the CSRF header when it changes state, as on the server.
+    if (!auth && cookie && req.method !== "GET" && req.headers["x-requested-with"] !== "ko")
+      return err(res, 403, "csrf", "cross-site request refused");
+    const who = TOKENS[auth] ?? (cookie ? TOKENS[state.auth.person] : undefined);
+    if (!who) return err(res, 401, "unauthorized", "missing or invalid bearer token");
+    const reviewer = who.roles.includes("admin");
+    // A new erasure is pending, due `purgeDays` after now (a fixed instant: tests never wait).
+    const newErasure = (kind, sources, subject) => {
+      const erased_at = "2026-12-03T09:00:00Z";
+      const purge = { state: "pending", erased_at, purged_at: null, due_at: new Date(Date.parse(erased_at) + state.purgeDays * 86400000).toISOString() };
+      state.erasures.unshift({ commit: `e${state.erasures.length + 1}`, kind, sources, subject, purge });
+      return purge;
+    };
+    const p = url.pathname;
+    const m = req.method;
+
+    if (p === "/v1/me" && m === "GET") {
+      const { dev, ...rest } = who;
+      return json(res, 200, { ...rest, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: "Northwind" } });
+    }
+    if (p.startsWith("/v1/custom/") || p.startsWith("/v1/dev/")) {
+      const done = handleCustom({
+        p, m, url, body, who, headers: req.headers, state,
+        json: (status, b) => { json(res, status, b); return true; },
+        err: (status, code, message, details) => { err(res, status, code, message, details); return true; },
+      });
+      if (done) return;
+    }
+
+    // --- Model providers (spec 0038) --------------------------------------------------
+    if (p === "/v1/models/current" && m === "GET") {
+      const used = modelUsed();
+      return json(res, 200, { ...used, evaluation: evaluationFor(used.model) });
+    }
+    if (p.startsWith("/v1/settings/models")) {
+      if (!who.can.includes("admin")) return err(res, 403, "forbidden", "only admins can change model settings");
+      const ms = state.models;
+      if (p === "/v1/settings/models" && m === "GET")
+        return json(res, 200, { settings: ms.settings, key_set: ms.keySet, regulated: ms.regulated, source: ms.settings ? "tenant" : "server_default", presets: PRESETS });
+      if (p === "/v1/settings/models" && m === "PUT") {
+        const preset = PRESETS.find((x) => x.id === body.preset);
+        if (!preset) return err(res, 400, "unknown_preset", "unknown provider example");
+        if (!body.model || !String(body.model).trim()) return err(res, 400, "bad_request", "the model name must not be empty");
+        if (preset.base_url_editable && body.preset !== "self-hosted" && !/^https:\/\//.test(body.base_url ?? ""))
+          return err(res, 400, "bad_base_url", "the base URL must start with https://");
+        if (ms.regulated && body.preset !== "self-hosted" && body.covered_by_agreement !== true)
+          return err(res, 400, "not_permitted_in_regulated_mode", "Regulated workspaces may only use a self-hosted model or a provider covered by an agreement with your organisation.");
+        ms.settings = {
+          preset: body.preset, base_url: preset.base_url_editable ? body.base_url ?? null : preset.base_url,
+          model: String(body.model).trim(), covered_by_agreement: body.covered_by_agreement === true,
+          updated_at: new Date().toISOString(), updated_by: who.person,
+        };
+        if (typeof body.api_key === "string" && body.api_key !== "") { ms.keySet = true; ms.savedKeys.push(body.api_key); }
+        return json(res, 200, { settings: ms.settings, key_set: ms.keySet });
+      }
+      if (p === "/v1/settings/models" && m === "DELETE") {
+        ms.settings = null; ms.keySet = false;
+        res.writeHead(204); return res.end();
+      }
+      if (p === "/v1/settings/models/test" && m === "POST") {
+        ms.testBodies.push(body);
+        const next = ms.testPlan.shift() ?? "ok";
+        if (next === "http_429") return err(res, 429, "rate_limited", "one test every five seconds");
+        if (next === "ok") return json(res, 200, { ok: true, latency_ms: 820, model_reported: body.model, structured_output: true });
+        if (next === "plain") return json(res, 200, { ok: true, latency_ms: 640, model_reported: body.model, structured_output: false });
+        return json(res, 200, { ok: false, latency_ms: 300, model_reported: null, structured_output: false, error_kind: next });
+      }
+    }
+
+    if (p === "/v1/ask" && m === "POST") return ask(req, res, body.question, who.person, null);
+
+    // --- Threads (spec 0033 part A) ---------------------------------------------------
+    // A thread the caller is not in does not exist for them: 404, never 403.
+    const mine = () => state.threads.filter((t) => hasPerson(t, who.person));
+    const noThread = () => err(res, 404, "not_found", "not found");
+    if (p === "/v1/threads" && m === "GET")
+      return json(res, 200, { threads: mine().sort((a, b) => b.updated.localeCompare(a.updated)).map((t) => summary(t, who.person)) });
+    if (p === "/v1/threads" && m === "POST") {
+      const th = { id: `t-${threadSeq++}`, title: body.title ?? "", owner: who.person, members: {}, turns: [], updated: new Date().toISOString() };
+      th.created = th.updated;
+      state.threads.push(th);
+      return json(res, 201, summary(th, who.person));
+    }
+    let r;
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)$/)) && m === "GET") {
+      const th = mine().find((t) => t.id === r[1]);
+      return th ? json(res, 200, detail(th, who.person)) : noThread();
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)$/)) && (m === "PATCH" || m === "DELETE")) {
+      const th = mine().find((t) => t.id === r[1]);
+      if (!th) return noThread();
+      if (th.owner !== who.person) return err(res, 403, "not_owner", "only the owner can change who is in a thread");
+      if (m === "PATCH") {
+        if (!body.title || !String(body.title).trim()) return err(res, 400, "bad_request", "title must not be empty");
+        th.title = String(body.title).trim().slice(0, 80);
+        return json(res, 200, summary(th, who.person));
+      }
+      state.threads = state.threads.filter((t) => t !== th);
+      res.writeHead(204); return res.end();
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/ask$/)) && m === "POST") {
+      const th = mine().find((t) => t.id === r[1]);
+      if (!th) return noThread();
+      if (roleOf(th, who.person) === "viewer") return err(res, 403, "read_only", "you can read this conversation but not ask in it");
+      // Attached files: one the caller cannot read is a 404 before anything is asked.
+      const ids = Array.isArray(body.attachments) ? body.attachments : [];
+      const unreadable = ids.some((id) => { const f = state.files.find((x) => x.id === id); return !f || !canRead(f, who.person); });
+      if (unreadable) return noThread();
+      state.attachAsks.push({ thread: th.id, ids });
+      th.files = [...new Set([...(th.files ?? []), ...ids])];
+      return ask(req, res, body.message, who.person, th, ids);
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/people\/([^/]+)$/))) {
+      const th = mine().find((t) => t.id === r[1]);
+      if (!th) return noThread();
+      if (th.owner !== who.person) return err(res, 403, "not_owner", "only the owner can change who is in a thread");
+      if (m === "PUT") {
+        if (!PEOPLE.some((x) => x.id === r[2])) return err(res, 404, "unknown_person", "unknown person");
+        if (!["viewer", "participant"].includes(body.role)) return err(res, 400, "bad_request", "role must be viewer or participant");
+        th.members[r[2]] = body.role;
+        return json(res, 200, { person: r[2], role: body.role });
+      }
+      if (m === "DELETE") { delete th.members[r[2]]; res.writeHead(204); return res.end(); }
+    }
+    if (p === "/v1/people" && m === "GET") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      return json(res, 200, { people: PEOPLE.filter((x) => x.id !== who.person && x.display_name.toLowerCase().includes(q)) });
+    }
+
+    // --- Capture, correction, rating --------------------------------------------------
+    if ((r = p.match(/^\/v1\/captures\/([^/]+)\/(save|dismiss)$/)) && m === "POST") {
+      const cap = state.proposals[r[1]];
+      if (!cap) return err(res, 404, "not_found", "not found");
+      if (cap.status !== "offered") return err(res, 409, "already_decided", "this proposal was already decided");
+      cap.status = r[2] === "save" ? "saved" : "dismissed";
+      for (const th of state.threads) for (const t of th.turns) if (t.capture?.id === cap.id) t.capture.status = cap.status;
+      return r[2] === "save" ? json(res, 200, { id: cap.id, status: "saved", source: "src-new" }) : json(res, 200, { id: cap.id, status: "dismissed" });
+    }
+    if ((r = p.match(/^\/v1\/turns\/([^/]+)\/(corrections|rating)$/))) {
+      const found = state.threads.flatMap((th) => th.turns.map((t) => [th, t])).find(([th, t]) => t.id === r[1] && hasPerson(th, who.person));
+      if (!found) return err(res, 404, "not_found", "not found");
+      const [th, turn] = found;
+      if (roleOf(th, who.person) === "viewer") return err(res, 403, "read_only", "you can read this conversation but not change it");
+      if (r[2] === "corrections" && m === "POST") {
+        const cites = turn.steps.find((s) => s.event === "answer")?.data.citations ?? [];
+        const cited = cites.find((c) => c.claim === body.claim);
+        if (!cited) return err(res, 400, "not_cited", "that claim is not cited by this turn");
+        state.corrections.push({ turn: turn.id, claim: body.claim, correction: body.correction, confidential: body.confidential });
+        return json(res, 201, { source: "src-corr", claim: "claim-corr" });
+      }
+      if (r[2] === "rating" && m === "PUT") {
+        if (!["helpful", "not_helpful"].includes(body.rating)) return err(res, 400, "bad_request", "rating must be helpful or not_helpful");
+        turn.rating = body.rating;
+        state.ratings.push({ turn: turn.id, rating: body.rating, comment: body.comment ?? null });
+        return json(res, 200, { turn: turn.id, rating: body.rating });
+      }
+    }
+
+    // --- Personal memory --------------------------------------------------------------
+    if (p === "/v1/memory" && m === "GET") return json(res, 200, { memories: state.memories });
+    if (p === "/v1/memory" && m === "POST") {
+      if (!["about_me", "preference", "working_context"].includes(body.kind) || !body.text) return err(res, 400, "bad_request", "kind and text are required");
+      const now = new Date().toISOString();
+      const mem = { id: `mem-${memorySeq++}`, kind: body.kind, text: body.text, from_thread: null, created_at: now, updated_at: now };
+      state.memories.push(mem);
+      return json(res, 201, mem);
+    }
+    if (p === "/v1/memory/settings" && m === "GET") return json(res, 200, { enabled: state.memoryEnabled });
+    if (p === "/v1/memory/settings" && m === "PUT") { state.memoryEnabled = body.enabled === true; return json(res, 200, { enabled: state.memoryEnabled }); }
+    if ((r = p.match(/^\/v1\/memory\/([^/]+)$/))) {
+      const mem = state.memories.find((x) => x.id === r[1]);
+      if (!mem) return err(res, 404, "not_found", "not found");
+      if (m === "PATCH") { mem.text = body.text; mem.updated_at = new Date().toISOString(); return json(res, 200, mem); }
+      if (m === "DELETE") { state.memories = state.memories.filter((x) => x.id !== mem.id); res.writeHead(204); return res.end(); }
+    }
+
+
+    // --- The upload vault (spec 0052) -----------------------------------------------------
+    const noFile = () => err(res, 404, "not_found", "not found");
+    const vaultOff = () => err(res, 501, "no_vault", "this server keeps no uploaded files");
+    const fileOf = (id) => { const f = state.files.find((x) => x.id === id); return f && canRead(f, who.person) ? f : null; };
+    const placementKind = (pl) => (pl.startsWith("team:") ? "team" : pl.startsWith("interview:") ? "interview" : pl.startsWith("thread:") ? "thread" : pl);
+    const itemJson = (f) => ({
+      id: f.id, name: f.name, mime: f.mime, size: f.size, uploader: f.uploader, uploader_name: nameOf(f.uploader), mine: f.uploader === who.person,
+      placement: f.placement, placement_kind: placementKind(f.placement), labels: f.labels, extraction: f.extraction, uploaded_at: f.uploaded_at,
+    });
+    const visibility = (f) => {
+      const who1 = f.uploader === who.person ? "Only you" : `Only ${nameOf(f.uploader)}`;
+      const base = f.placement === "personal" ? who1 : f.placement === "company" ? "Everyone in the company"
+        : f.placement.startsWith("team:") ? "People in the Sales team, and admins" : "Everyone in the company (it was shared in an interview)";
+      return { kind: placementKind(f.placement), summary: f.labels.length ? `${base}, and only those cleared for: ${f.labels.join(", ")}` : base };
+    };
+    if (p.startsWith("/v1/files") || /^\/v1\/(interviews\/[^/]+\/attachments|conflicts\/[^/]+\/evidence)$/.test(p)) {
+      if (state.noVault) return vaultOff();
+    }
+    if (p === "/v1/files" && m === "GET") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase(), own = url.searchParams.get("owner"), kind = url.searchParams.get("placement"), type = url.searchParams.get("type");
+      const rows = state.files.filter((f) => canRead(f, who.person))
+        .filter((f) => !q || f.name.toLowerCase().includes(q))
+        .filter((f) => !own || (own === "mine" ? f.uploader === who.person : f.uploader !== who.person))
+        .filter((f) => !kind || placementKind(f.placement) === kind)
+        .filter((f) => !type || f.mime.startsWith(type))
+        .sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at));
+      const limit = Number(url.searchParams.get("limit") || 50);
+      const start = Number(url.searchParams.get("cursor") || 0);
+      const page = rows.slice(start, start + limit);
+      return json(res, 200, { items: page.map(itemJson), next_cursor: start + limit < rows.length ? String(start + limit) : null });
+    }
+    // A person may only put on a file labels they are cleared for (as the server does, spec 0065):
+    // admins and leads hold "confidential" and nothing else.
+    const notHeld = (labels) => labels.find((l) => !(l === "confidential" && who.roles.some((x) => x === "admin" || x === "lead")));
+    const LABEL_REFUSAL = "you are not cleared for that label, so you cannot put it on a file (the file would be hidden from you too); ask someone who is cleared, such as a lead or an admin";
+    if (p === "/v1/files" && m === "POST") {
+      const parts = parseMultipart(req.rawBuffer ?? Buffer.alloc(0), req.headers["content-type"]);
+      if (!parts) return err(res, 415, "unsupported_media_type", "send the file as multipart form data");
+      const file = parts.find((x) => x.name === "file");
+      if (!file) return err(res, 400, "bad_request", "the form has no `file` field with the file to upload");
+      const field = (n) => parts.find((x) => x.name === n)?.data.toString("utf8");
+      const asked = (field("labels") ?? "").split(",").map((l) => l.trim()).filter(Boolean);
+      if (notHeld(asked) !== undefined) return err(res, 403, "label_not_held", LABEL_REFUSAL);
+      state.uploads.push({ name: file.filename, type: file.type, bytes: file.data.length, placement: field("placement"), labels: field("labels") ?? null, auth: auth ?? "cookie", header: req.headers["x-requested-with"] ?? null });
+      if (/oversize/i.test(file.filename)) return err(res, 413, "file_too_large", "the file is larger than the limit of 25 MB", { limit: 25 * 1024 * 1024 });
+      if (/quota/i.test(file.filename)) return err(res, 429, "quota_exceeded", "this workspace has reached its storage limit for uploaded files; erase a file you no longer need or ask an admin to raise the limit");
+      const placement = field("placement") || "personal";
+      const dup = state.files.find((f) => !f.erased && f.uploader === who.person && f.placement === placement && Buffer.compare(f.bytes, file.data) === 0);
+      if (dup) return json(res, 200, { ...itemJson(dup), duplicate: true });
+      const name = file.filename || "untitled";
+      const pending = /pending/i.test(name);
+      const extraction = pending ? { state: "pending" } : /\.(png|jpg)$/i.test(name) ? { state: "none", why: "no text found in the image" }
+        : /broken/i.test(name) ? { state: "failed", why: "the file is damaged" } : { state: "done", chars: file.data.length, parts: 1 };
+      const f = { id: `f-${state.fileSeq++}`, name, mime: file.type || "application/octet-stream", uploader: who.person, placement, size: file.data.length,
+        labels: (field("labels") ?? "").split(",").map((l) => l.trim()).filter(Boolean), uploaded_at: new Date().toISOString(), extraction,
+        text: extraction.state === "done" ? file.data.toString("utf8") : null, perceptions: [], knowledge: [], bytes: file.data };
+      state.files.push(f);
+      return json(res, 201, { ...itemJson(f), duplicate: false });
+    }
+    if ((r = p.match(/^\/v1\/files\/([^/]+)(?:\/(text|content|download-link|perceptions|share|labels))?$/))) {
+      const f = fileOf(r[1]);
+      if (!f) return noFile();
+      const sub = r[2];
+      const manage = f.uploader === who.person || reviewer;
+      if (!sub && m === "GET") {
+        const attached = [];
+        for (const th of state.threads) if ((th.files ?? []).includes(f.id) && hasPerson(th, who.person)) attached.push({ kind: "thread", id: th.id, label: th.title });
+        for (const [iv, ids] of Object.entries(state.interviewFiles)) if (ids.includes(f.id)) attached.push({ kind: "interview", id: iv, label: state.interviews.find((x) => x.id === iv)?.topic ?? iv });
+        return json(res, 200, { ...itemJson(f), visibility: visibility(f),
+          perceptions: f.perceptions.map((v) => ({ id: v.id, author: v.author, author_name: nameOf(v.author), mine: v.author === who.person, text: v.text, at: v.at })),
+          attached_to: attached, knowledge: f.knowledge, can_share: manage && f.placement !== "company", can_relabel: manage, can_erase: manage });
+      }
+      if (sub === "text" && m === "GET") return json(res, 200, { id: f.id, extraction: f.extraction, text: f.text });
+      if (sub === "download-link" && m === "POST") {
+        const ticket = `t-${state.tickets.size + 1}-${f.id}`;
+        state.tickets.set(ticket, { item: f.id, person: who.person });
+        return json(res, 200, { url: `/v1/files/${f.id}/content?ticket=${ticket}`, expires_in_seconds: 60 });
+      }
+      if (sub === "content" && m === "GET") {
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${f.name}"`, "x-content-type-options": "nosniff" });
+        return res.end(f.bytes);
+      }
+      if (sub === "perceptions" && m === "POST") {
+        if (!body.text || !String(body.text).trim()) return err(res, 400, "bad_request", "your view must not be empty");
+        state.perceptionBodies = [...(state.perceptionBodies ?? []), body];
+        f.perceptions.push({ id: `view-${f.perceptions.length + 10}`, author: who.person, text: body.text, at: new Date().toISOString() });
+        return json(res, 201, { id: `view-${f.perceptions.length + 9}`, item: f.id });
+      }
+      if (sub === "share" && m === "POST") {
+        if (!manage) return err(res, 403, "forbidden", "not permitted");
+        const rank = (pl) => (pl === "company" ? 2 : pl.startsWith("team:") ? 1 : 0);
+        if (rank(body.placement) <= rank(f.placement)) return err(res, 409, "not_wider", "sharing can only widen who sees a file");
+        f.placement = body.placement;
+        state.shares = [...(state.shares ?? []), { id: f.id, to: body.placement }];
+        return json(res, 200, itemJson(f));
+      }
+      if (sub === "labels" && m === "PUT") {
+        if (!manage) return err(res, 403, "forbidden", "not permitted");
+        if (notHeld((body.labels ?? []).filter((l) => !f.labels.includes(l))) !== undefined) return err(res, 403, "label_not_held", LABEL_REFUSAL);
+        f.labels = body.labels ?? [];
+        return json(res, 200, itemJson(f));
+      }
+      if (!sub && m === "DELETE") {
+        if (!manage) return err(res, 403, "forbidden", "not permitted");
+        f.erased = true; f.bytes = Buffer.alloc(0); f.text = null;
+        const retracted = f.knowledge.map((k) => k.id);
+        f.knowledge = [];
+        state.erasedFiles = [...(state.erasedFiles ?? []), f.id];
+        const purge = newErasure("file", [`src-${f.id}`], f.id);
+        return json(res, 200, { id: f.id, erased: true, sources_erased: 1, retracted_claims: retracted, purge, purge_days: state.purgeDays });
+      }
+    }
+    if ((r = p.match(/^\/v1\/interviews\/([^/]+)\/attachments$/))) {
+      const row = state.interviews.find((x) => x.id === r[1] || (r[1] === "iv-1" && x.id === "iv-act"));
+      if (!row || row.interviewee !== who.person) return noFile();
+      const key = r[1];
+      if (m === "POST") {
+        const f = fileOf(body.item);
+        if (!f) return noFile();
+        state.interviewFiles[key] = [...new Set([...(state.interviewFiles[key] ?? []), f.id])];
+        return json(res, 201, chip(f));
+      }
+      if (m === "GET") return json(res, 200, chipsFor(state.interviewFiles[key] ?? [], who.person));
+    }
+    if ((r = p.match(/^\/v1\/conflicts\/([^/]+)\/evidence$/)) && m === "POST") {
+      const c = state.conflicts.find((x) => x.id === r[1]);
+      const f = fileOf(body.item);
+      if (!c || !f) return noFile();
+      const key = body.side ? `${c.id}:${body.side}` : c.id;
+      state.conflictFiles[key] = [...new Set([...(state.conflictFiles[key] ?? []), f.id])];
+      return json(res, 201, chip(f));
+    }
+
+    // --- Spec 0048 ----------------------------------------------------------------------
+    if (p === "/v1/interviews" && m === "GET") {
+      const rows = state.interviews.map((r) => (r.own && r.interviewee === who.person ? r : { ...r, own: false, resumable: false }));
+      return json(res, 200, { interviews: rows.filter((r) => r.own || reviewer) });
+    }
+    // Interviews (specs 0048 and 0062): start is immediate; reply and complete store and queue.
+    if ((r = p.match(/^\/v1\/interviews\/(iv-1|iv-act|iv-sched)$/)) && m === "GET") {
+      const iv = state.ivs[r[1]];
+      if (!iv || iv.interviewee !== undefined && iv.interviewee !== who.person) return err(res, 404, "not_found", "not found");
+      const wait = Math.min(Number(url.searchParams.get("wait") || 0), 1.5) * 1000;
+      if (wait > 0 && !ivSettled(iv)) await new Promise((done) => { const t = setTimeout(done, wait); ivWaiters.push(() => { clearTimeout(t); done(); }); });
+      return json(res, 200, ivBody(iv));
+    }
+    if ((r = p.match(/^\/v1\/interviews\/(iv-1|iv-act|iv-sched)\/(start|reply|voice|complete|retry)$/)) && m === "POST") {
+      const iv = state.ivs[r[1]];
+      const row = state.interviews.find((x) => x.id === r[1]);
+      if (!iv) return err(res, 404, "not_found", "not found");
+      if (r[2] === "start") {
+        iv.status = "active"; if (row) row.status = "active";
+        const text = r[1] === "iv-1"
+          ? "Thanks for making time. Let's start with the basics: how does Contoso usually pay its invoices, and who do you deal with there?"
+          : "Let's pick the returns policy apart: who decides when a return is refused?";
+        iv.transcript.push({ speaker: "interviewer", text });
+        return json(res, 200, { interviewer: text, done: false });
+      }
+      if (r[2] === "reply") {
+        if (iv.finishRequested || iv.status === "completed") return err(res, 409, "wrong_status", "the interview is not in a status that allows this");
+        iv.transcript.push({ speaker: "interviewee", text: body.text });
+        if (r[1] === "iv-1") state.interviewReplies += 1;
+        if (row) row.replies += 1;
+        return ivQueued(res, iv);
+      }
+      if (r[2] === "complete") {
+        iv.finishRequested = true;
+        return ivQueued(res, iv);
+      }
+      if (r[2] === "retry") return ivQueued(res, iv);
+      // voice: the recording is the body (still answered in the request).
+      const type = String(req.headers["content-type"] ?? "").split(";")[0];
+      state.voice.uploads.push({ id: row.id, type, bytes: req.rawBytes, query: url.search });
+      if (!type.startsWith("audio/")) return err(res, 415, "unsupported_audio", "this audio type is not supported");
+      if (!state.voice.available) return err(res, 501, "voice_unavailable", "this server has no speech-to-text provider configured");
+      // Spec 0065: the transcript is the stored reply and the answer is queued like a text reply.
+      row.replies += 1;
+      iv.transcript.push({ speaker: "interviewee", text: "They usually pay in 45 days." });
+      const heard = { text: "They usually pay in 45 days.", language: "en" };
+      iv.nextLine = "Thanks. Who approves the exceptions?";
+      const wait = Math.min(Number(url.searchParams.get("wait") || 0), 1.5) * 1000;
+      iv.work = { state: "queued", pending: ivPending(iv), error: null };
+      if (!state.ivwork.hold) setTimeout(() => ivProcess(iv), 40);
+      if (wait > 0 && !state.ivwork.hold) await new Promise((done) => { const t = setTimeout(done, wait); ivWaiters.push(() => { clearTimeout(t); done(); }); });
+      const settled = ivSettled(iv);
+      const out = ivBody(iv);
+      const spoken = settled && state.voice.withAudio;
+      return json(res, settled ? 200 : 202, {
+        ...out, conversation: out.transcript, transcript: heard, interviewer: settled ? out.interviewer : null,
+        audio: spoken ? tinyWavBase64() : null, audio_mime: spoken ? "audio/wav" : null,
+      });
+    }
+    if ((r = p.match(/^\/v1\/sources\/([^/]+)$/)) && m === "DELETE") {
+      // A member may erase what they wrote ("s1"); an admin any source.
+      if (!reviewer && r[1] !== "s1") return err(res, 404, "not_found", "not found");
+      const already = state.erased.includes(r[1]);
+      if (!already) state.erased.push(r[1]);
+      const purge = newErasure("source", [r[1]], null);
+      return json(res, 200, { source: r[1], already_erased: already, retracted_claims: already ? [] : ["claim-a"], purge, purge_days: state.purgeDays });
+    }
+    if (p === "/v1/admin/erasures" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      return json(res, 200, { purge_days: state.purgeDays, erasures: state.erasures });
+    }
+    if (p === "/v1/roles" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      return json(res, 200, { roles: state.roles });
+    }
+    if ((r = p.match(/^\/v1\/roles\/([^/]+)\/clearances$/)) && m === "PUT") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const role = state.roles.find((x) => x.name === decodeURIComponent(r[1]));
+      if (!role) return err(res, 404, "not_found", "not found");
+      state.clearanceBodies.push(body);
+      if ((body.clearances ?? []).includes("internal")) return err(res, 400, "bad_request", "the system label cannot be granted to a role");
+      role.clearances = body.clearances ?? [];
+      return json(res, 200, { role: role.name, clearances: role.clearances });
+    }
+    if (p === "/v1/audit" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const all = Array.from({ length: 5 }, (_, i) => ({
+        id: hex(100 + i), at: new Date(Date.UTC(2026, 11, 3 - i, 12)).toISOString(), actor: { person: "person-lea" }, cause: "human",
+        message: ["audit: audit_export", "role clearances: member", "erase source", "audit: reindex", "audit: slack_team"][i],
+      }));
+      const since = url.searchParams.get("since"), until = url.searchParams.get("until"), cursor = url.searchParams.get("cursor");
+      let rows = all.filter((e) => (!since || e.at >= since) && (!until || e.at < until));
+      if (cursor) rows = rows.slice(rows.findIndex((e) => e.id === cursor) + 1);
+      const size = Math.min(Number(url.searchParams.get("limit") || 100), state.auditPageSize);
+      const page = rows.slice(0, size);
+      const headers = { "content-type": "application/x-ndjson" };
+      if (rows.length > size) headers["x-next-cursor"] = page.at(-1).id;
+      res.writeHead(200, headers);
+      return res.end(page.map((e) => JSON.stringify(e) + "\n").join(""));
+    }
+    if (p === "/v1/admin/reindex" && m === "POST") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      state.reindexJobs += 1;
+      return json(res, 202, { job: state.reindexJobs, index: true });
+    }
+
+    if (p === "/v1/interviews" && m === "POST") {
+      state.ivs["iv-1"] = { id: "iv-1", topic: body.topic, status: "scheduled", language: body.language ?? "en", interviewee: who.person, transcript: [], finishRequested: false, work: { state: "done", pending: 0, error: null }, lines: IV1_LINES };
+      return json(res, 201, { id: "iv-1", status: "scheduled", topic: body.topic, mode: "text", language: body.language ?? "en" });
+    }
+
+    if (p === "/v1/questions" && m === "GET") {
+      const first = [
+        ["What are Fabrikam's payment terms?", "claim-a"],
+        ["Who owns the Meridian renewal?", null],
+        ["Which suppliers deliver the frozen range?", null],
+        ["How long does the credit check normally take?", null],
+        ["What happens when a delivery is refused at the dock?", null],
+      ];
+      const questions = Array.from({ length: 2000 }, (_, i) => ({
+        id: `q-${i}`,
+        text: i < first.length ? first[i][0] : `Question ${i}: what is the term for supplier ${i}?`,
+        status: "open", priority: 3, score: 2000 - i, asks: 1,
+        target: i < first.length ? first[i][1] : null,
+      }));
+      return json(res, 200, { questions });
+    }
+
+    if (p === "/v1/conflicts" && m === "GET" && url.searchParams.get("include") === "closed")
+      return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status !== "open").map((c) => ({ closed_reason: null, ...c })) });
+    if (p === "/v1/conflicts" && m === "GET")
+      return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status === "open").map((c) => ({ ...c, evidence: conflictEvidence(c, who.person) })) });
+    if ((r = p.match(/^\/v1\/conflicts\/([^/]+)\/resolve$/)) && m === "POST") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const c = state.conflicts.find((x) => x.id === r[1]);
+      if (!c) return err(res, 404, "not_found", "not found");
+      c.status = "resolved";
+      return json(res, 200, { id: c.id, status: "resolved", winner: body.winner ?? null, commit: "c-resolved" });
+    }
+
+    if (p === "/v1/ontology" && m === "GET")
+      return json(res, 200, { ontology: { types: state.ontologyTypes, relations: ONTOLOGY.relations } });
+    if (p === "/v1/ontology/proposals" && m === "POST") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const branch = `ontology/${body.slug}`;
+      if (!state.branches.some((b) => b.name === branch)) state.branches.push({ name: branch, head: "c10" });
+      return json(res, 201, { branch, commit: "c10", rationale: "Customers and their contracts.", ontology: {}, diff: "+ type Company: A company\n" });
+    }
+    if (p === "/v1/branches" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      return json(res, 200, { branches: state.branches });
+    }
+    if ((r = p.match(/^\/v1\/branches\/(.+)\/diff$/)) && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const name = decodeURIComponent(r[1]);
+      if (!state.branches.some((b) => b.name === name)) return err(res, 404, "not_found", "not found");
+      return json(res, 200, {
+        entries: [{ kind: "node", id: "n1", change: "added", type: "Renewal" }, { kind: "edge", id: "e1", change: "added", type: "renews" }],
+        ontology_diff: "+ type Renewal: A scheduled renewal of a contract\n    + prop due_date: date (required)\n    + prop owner: text\n+ relation renews: Renewal -> Contract\n~ type Contract\n    + prop auto_renews: boolean\n- type Legacy\n",
+      });
+    }
+    if ((r = p.match(/^\/v1\/branches\/(.+)\/merge$/)) && m === "POST") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const name = decodeURIComponent(r[1]);
+      state.ontologyTypes = [...state.ontologyTypes, { name: "Renewal", description: "A scheduled renewal of a contract.", props: [{ name: "due_date", kind: "date", required: true, description: "" }] }];
+      state.branches = state.branches.filter((b) => b.name !== name);
+      return json(res, 200, { outcome: "fast_forward", commit: "c-merged" });
+    }
+
+    if (p === "/v1/ledger" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      const n = Math.min(Number(url.searchParams.get("limit") || 50), 500);
+      const now = Date.now();
+      const minutes = [3, 11, 38, 95, 240, 600, 1500, 3100];
+      const commits = Array.from({ length: n }, (_, i) => ({
+        id: hex(i + 1), actor: ACTORS[i % ACTORS.length], cause: CAUSES[i % CAUSES.length],
+        message: MESSAGES[i % MESSAGES.length],
+        at: new Date(now - (minutes[i] ?? 3100 + i * 90) * 60000).toISOString(),
+      }));
+      return json(res, 200, { commits });
+    }
+    return err(res, 404, "not_found", "not found");
+  }
+
+  function serveStatic(req, res, url) {
+    if (!staticDir) return err(res, 404, "not_found", "no static dir");
+    let rel = decodeURIComponent(url.pathname);
+    if (rel.includes("..")) return err(res, 400, "bad_request", "bad path");
+    let file = path.join(staticDir, rel);
+    // Deep links: an extensionless path serves the app's index.html.
+    if (!path.extname(rel) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      if (!path.extname(rel)) file = path.join(staticDir, "index.html");
+    }
+    if (!fs.existsSync(file)) return err(res, 404, "not_found", "not found");
+    res.writeHead(200, { "content-type": TYPES[path.extname(file)] || "application/octet-stream" });
+    fs.createReadStream(file).pipe(res);
+  }
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    (url.pathname.startsWith("/v1/") ? api(req, res, url)
+      : url.pathname.startsWith("/auth/") ? authRoutes(req, res, url)
+      : Promise.resolve(serveStatic(req, res, url)))
+      .catch((e) => { try { err(res, 500, "internal", String(e)); } catch { /* closed */ } });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    get log() { return state.log; },
+    /** How many ask streams the client closed before the server finished them. */
+    get aborted() { return state.aborted; },
+    releaseTools: () => { toolsOpen(); },
+    releaseAsk: () => { toolsOpen(); answerOpen(); },
+    /** A file that is still being read finishes (spec 0052). */
+    finishReading: (id) => { const f = state.files.find((x) => x.id === id); if (f) { f.extraction = { state: "done", chars: 20, parts: 1 }; f.text = "Read at last."; } },
+    /** Interview work that was held (state.ivwork.hold) is worked now, and fails if state.ivwork.fail. */
+    finishInterviewWork: () => { state.ivwork.hold = false; for (const iv of Object.values(state.ivs)) if (iv.work.state !== "done") ivProcess(iv); },
+    /** A conflict that was closed because one side was erased (spec 0065). */
+    addWithdrawnConflict: () => { state.conflicts.push({
+      id: "conflict-w", status: "dismissed", closed_reason: "a side was withdrawn", owner: null,
+      summary: "These statements disagreed; one of them has since been withdrawn.", opened_at: "2026-11-30T09:00:00Z",
+      claims: [
+        { id: "claim-w1", statement: "[erased]", kind: "fact", probability: 0.55 },
+        { id: "claim-w2", statement: "Northwind ships on Fridays.", kind: "fact", probability: 0.5 },
+      ],
+    }); },
+    addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
+    /** Customisation: an item the tests seed directly (it skips the server's checks, as a stored item can). */
+    seedItem: (it) => seedItem(state, it),
+    /** Mock state the tests look at: corrections, ratings, memories, threads. */
+    get state() { return state; },
+    reset: () => { state = initialState(); newGates(); },
+    close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }),
+  };
+}
+
+// `node tests/mock-api.mjs <static-dir>` runs the server by hand for looking at the app.
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const m = await startMock({ staticDir: process.argv[2], eventDelayMs: 400 });
+  m.addSecondConflict();
+  console.log(`mock API and app on ${m.url}  (tokens: ann-token member, lea-token admin)`);
+  m.releaseAsk();
+}

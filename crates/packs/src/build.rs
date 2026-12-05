@@ -1,0 +1,677 @@
+//! Claim selection, summary generation and pack storage.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
+use ko_graph::{Graph, View};
+use ko_kernel::{
+    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, Conflict,
+    ConflictStatus, LabelSet, LogOdds, Node, NodeId, Pack, PackTarget, Record, Role, SERVES_GOAL,
+    TenantCtx, TypeName,
+};
+use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, Purpose};
+use ko_policy::Authorized;
+use ko_store::{Item, Ref, Store, get_record, records_of};
+use serde::Deserialize;
+
+use crate::PackError;
+use crate::key::{PackConfig, PackKey, target_key};
+
+const SYSTEM_PROMPT: &str = "You write short, factual summaries of what an organisation knows \
+about one subject. Use only the numbered claims you are given. Cite every statement with its \
+claim number in square brackets, like [1]. Mark perceptions as opinions rather than facts. \
+When claims or listed conflicts disagree, state the disagreement instead of choosing a side. \
+Do not add outside knowledge. Reply with a JSON object whose one field `summary` holds the \
+summary text, like {\"summary\": \"...\"}; the text goes in that field, not in a copy of the schema.";
+
+/// What a contradicting claim takes off a claim's log-odds at most (the belief engine's
+/// `contradict_weight`, whose default this mirrors). Added back when ranking a claim that sits
+/// in an open conflict. Packs sit beside the belief engine, so the constant is repeated here.
+const CONTRADICTION_WEIGHT: f64 = 1.5;
+
+#[derive(Deserialize)]
+struct SummaryReply {
+    summary: String,
+}
+
+/// Builds and refreshes packs.
+pub struct PackBuilder {
+    pub(crate) graph: Graph,
+    model: Arc<dyn ChatModel>,
+    pub(crate) config: PackConfig,
+}
+
+impl PackBuilder {
+    pub fn new(graph: Graph, model: Arc<dyn ChatModel>, config: PackConfig) -> Self {
+        Self {
+            graph,
+            model,
+            config,
+        }
+    }
+
+    /// Clearance profiles to build for: the empty set plus each distinct non-empty
+    /// `Role.clearances`, smallest first, capped at `max_profiles`.
+    pub async fn profiles(&self, ctx: &TenantCtx, at: &Ref) -> Result<Vec<LabelSet>, PackError> {
+        let store = self.graph.system_store(ctx)?;
+        self.profiles_in(&*store, ctx, at).await
+    }
+
+    pub(crate) async fn profiles_in(
+        &self,
+        store: &dyn Store,
+        ctx: &TenantCtx,
+        at: &Ref,
+    ) -> Result<Vec<LabelSet>, PackError> {
+        let mut sets: Vec<LabelSet> = records_of::<Role>(store, ctx, at)
+            .await?
+            .into_iter()
+            .map(|r| r.value.clearances)
+            .filter(|c| !c.is_empty())
+            .collect();
+        sets.sort_by_key(|s| (s.iter().count(), s.key()));
+        sets.dedup();
+        let mut out = vec![LabelSet::empty()];
+        out.extend(sets);
+        out.truncate(self.config.max_profiles);
+        Ok(out)
+    }
+
+    /// The claims a pack for `key` would cite, best first.
+    pub async fn select_claims(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        key: &PackKey,
+    ) -> Result<Vec<Record<Claim>>, PackError> {
+        let store = self.graph.system_store(ctx)?;
+        select(&*store, ctx, at, key, &self.config).await
+    }
+
+    /// Builds (or rebuilds) one pack and writes it to `main`. `ctx` must be a system ctx.
+    /// Returns `None` when there are no claims and no existing pack.
+    pub async fn build(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Pack>, PackError> {
+        match self.plan(ctx, key).await? {
+            Plan::Done(pack) => Ok(pack),
+            Plan::DeleteEmpty => {
+                self.delete_empty(ctx, key, now).await?;
+                Ok(None)
+            }
+            Plan::Summarise(pending) => {
+                let reply = summarise(&*self.model, pending.request.clone()).await?;
+                self.write(ctx, key, pending, reply, now).await.map(Some)
+            }
+        }
+    }
+
+    /// Everything `build` does before the model call: reads only, nothing is written.
+    async fn plan(&self, ctx: &TenantCtx, key: &PackKey) -> Result<Plan, PackError> {
+        let store = self.graph.system_store(ctx)?;
+        let head = store.resolve(ctx, &Ref::main()).await?;
+        let at = Ref::Commit(head.clone());
+        let pack_node = key.pack_id().into();
+        let existing = get_record::<Pack>(&*store, ctx, &at, pack_node).await?;
+        let selected = select(&*store, ctx, &at, key, &self.config).await?;
+
+        if selected.is_empty() {
+            return Ok(if existing.is_some() {
+                Plan::DeleteEmpty
+            } else {
+                Plan::Done(None)
+            });
+        }
+
+        let conflicts = open_conflicts(&*store, ctx, &at, key, &selected).await?;
+        let citations: Vec<_> = selected.iter().map(|c| c.value.id).collect();
+        let conflict_ids: Vec<_> = conflicts.iter().map(|c| c.value.id).collect();
+
+        if let Some(existing) = &existing
+            && existing.value.citations == citations
+            && existing.value.open_conflicts == conflict_ids
+        {
+            let mut watch: BTreeSet<NodeId> = citations.iter().map(|c| (*c).into()).collect();
+            watch.extend(conflict_ids.iter().map(|c| NodeId::from(*c)));
+            match &key.target {
+                PackTarget::Node(n) => {
+                    watch.insert(*n);
+                }
+                PackTarget::Goal(g) => {
+                    watch.insert((*g).into());
+                }
+                _ => {}
+            }
+            let diff = store
+                .diff(
+                    ctx,
+                    &Ref::Commit(existing.value.built_from.clone()),
+                    &Ref::Commit(head.clone()),
+                )
+                .await?;
+            let changed = diff
+                .entries
+                .iter()
+                .any(|e| matches!(e.item, Item::Node(n) if watch.contains(&n)));
+            if !changed {
+                return Ok(Plan::Done(Some(existing.value.clone())));
+            }
+        }
+
+        let target_desc = describe_target(&*store, ctx, &at, key).await?;
+        let prompt = render_prompt(&target_desc, &selected, &conflicts);
+        let request = ChatRequest::new(Purpose::Summary, prompt)
+            .with_system(SYSTEM_PROMPT)
+            .with_schema(serde_json::json!({
+                "type": "object",
+                "properties": { "summary": { "type": "string" } },
+                "additionalProperties": false
+            }))
+            .with_max_tokens(1024);
+        Ok(Plan::Summarise(Pending {
+            request,
+            citations,
+            conflict_ids,
+            head,
+        }))
+    }
+
+    async fn delete_empty(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        now: DateTime<Utc>,
+    ) -> Result<(), PackError> {
+        let mut tx = self.graph.tx(ctx, &BranchName::main()).await?;
+        tx.delete_node(key.pack_id().into());
+        tx.commit_at(packs_cause(), "delete empty pack", Vec::new(), now)
+            .await?;
+        Ok(())
+    }
+
+    /// Writes the pack for a finished summary.
+    async fn write(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        pending: Pending,
+        reply: SummaryReply,
+        now: DateTime<Utc>,
+    ) -> Result<Pack, PackError> {
+        let pack = Pack {
+            id: key.pack_id(),
+            scope: key.scope,
+            target: key.target.clone(),
+            label_set: key.profile.clone(),
+            summary: reply.summary,
+            citations: pending.citations,
+            open_conflicts: pending.conflict_ids,
+            built_at: now,
+            built_from: pending.head,
+        };
+        let record = Record::new(pack.clone())
+            .with_labels(key.profile.clone())
+            .with_scope(key.scope);
+        let mut tx = self.graph.tx(ctx, &BranchName::main()).await?;
+        tx.put(record)?;
+        tx.commit_at(packs_cause(), "build pack", Vec::new(), now)
+            .await?;
+        Ok(pack)
+    }
+
+    /// Like [`PackBuilder::build`], except that a pack whose summary the model could not
+    /// produce (an error or a reply without `summary`) is skipped: the failure is logged and
+    /// `Ok(None)` returned, so one pack cannot fail a whole refresh or ingest job. Every other
+    /// error is returned. The old pack, if any, is left as it was.
+    pub async fn build_or_skip(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Pack>, PackError> {
+        skip_model_error(key, self.build(ctx, key, now).await)
+    }
+
+    /// `stale_after` then `build_or_skip` for each key. Returns the packs written, in key
+    /// order; a pack that could not be summarised is logged and left out.
+    ///
+    /// The model calls for the stale keys run concurrently, at most [`MAX_CONCURRENT_SUMMARIES`]
+    /// at a time. What each summary is built from is read first, all at one head, and the
+    /// packs are then written one at a time in key order, so the result is the same as
+    /// building them one after the other.
+    pub async fn refresh(
+        &self,
+        ctx: &TenantCtx,
+        commit: &ko_store::Commit,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Pack>, PackError> {
+        self.refresh_many(ctx, std::slice::from_ref(commit), now)
+            .await
+    }
+
+    /// [`PackBuilder::refresh`] for several commits at once: the stale keys of all of them,
+    /// each once (in the order of the first commit that makes it stale), built against the
+    /// head as it is now. A pack that several commits made stale is summarised once, from the
+    /// latest state, instead of once per commit.
+    pub async fn refresh_many(
+        &self,
+        ctx: &TenantCtx,
+        commits: &[ko_store::Commit],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Pack>, PackError> {
+        let mut keys: Vec<PackKey> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for commit in commits {
+            for key in self.stale_after(ctx, commit).await? {
+                if seen.insert(key.sort_key()) {
+                    keys.push(key);
+                }
+            }
+        }
+        let mut plans = Vec::with_capacity(keys.len());
+        for key in &keys {
+            plans.push(self.plan(ctx, key).await?);
+        }
+        let model = &*self.model;
+        let calls: Vec<BoxFuture<'_, Option<Result<SummaryReply, PackError>>>> = plans
+            .iter()
+            .map(|plan| {
+                async move {
+                    match plan {
+                        Plan::Summarise(p) => Some(summarise(model, p.request.clone()).await),
+                        _ => None,
+                    }
+                }
+                .boxed()
+            })
+            .collect();
+        let replies: Vec<Option<Result<SummaryReply, PackError>>> = futures::stream::iter(calls)
+            .buffered(MAX_CONCURRENT_SUMMARIES)
+            .collect()
+            .await;
+
+        let mut out = Vec::new();
+        for ((key, plan), reply) in keys.iter().zip(plans).zip(replies) {
+            let built = match (plan, reply) {
+                (Plan::Done(pack), _) => Ok(pack),
+                (Plan::DeleteEmpty, _) => self.delete_empty(ctx, key, now).await.map(|()| None),
+                (Plan::Summarise(pending), Some(Ok(reply))) => {
+                    self.write(ctx, key, pending, reply, now).await.map(Some)
+                }
+                (Plan::Summarise(_), Some(Err(e))) => Err(e),
+                (Plan::Summarise(_), None) => Ok(None),
+            };
+            if let Some(pack) = skip_model_error(key, built)? {
+                out.push(pack);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// How many pack summaries may be in flight at once.
+pub const MAX_CONCURRENT_SUMMARIES: usize = 8;
+
+/// What a build decided before any model call.
+enum Plan {
+    /// Nothing to write: the existing pack stands, or there is none and none is needed.
+    Done(Option<Pack>),
+    /// No claims any more: the existing pack is deleted.
+    DeleteEmpty,
+    Summarise(Pending),
+}
+
+struct Pending {
+    request: ChatRequest,
+    citations: Vec<ClaimId>,
+    conflict_ids: Vec<ko_kernel::ConflictId>,
+    head: ko_kernel::CommitId,
+}
+
+/// The summary text of a reply. Besides `{"summary": "..."}`, the shapes small models send
+/// when they echo the schema: `{"type": "object", "properties": {"summary": "..."}}`, and a bare
+/// string. Empty text is no summary.
+fn summary_of(reply: &ChatResponse) -> Option<String> {
+    let parsed;
+    let value = match &reply.json {
+        Some(v) => v,
+        None => {
+            parsed = serde_json::from_str::<serde_json::Value>(&reply.text).ok()?;
+            &parsed
+        }
+    };
+    let text = match value {
+        serde_json::Value::String(s) => Some(s.as_str()),
+        serde_json::Value::Object(map) => map
+            .get("summary")
+            .or_else(|| map.get("properties").and_then(|p| p.get("summary")))
+            .and_then(serde_json::Value::as_str),
+        _ => None,
+    }?
+    .trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Asks for the summary; a reply with no summary in it is asked for once more. (The request has
+/// no `required` list on purpose: the model layer would retry a reply whose summary sits one
+/// level down, which `summary_of` reads as it is.)
+async fn summarise(
+    model: &dyn ChatModel,
+    mut request: ChatRequest,
+) -> Result<SummaryReply, PackError> {
+    for attempt in 0..2 {
+        let reply = model.chat(request.clone()).await?;
+        if let Some(summary) = summary_of(&reply) {
+            return Ok(SummaryReply { summary });
+        }
+        if attempt == 0 {
+            request.messages.push(ChatMessage {
+                role: ChatRole::User,
+                content: "Your previous reply had no summary text in it. Reply with a single JSON \
+                          object {\"summary\": \"...\"} holding the summary."
+                    .to_owned(),
+            });
+        }
+    }
+    Err(PackError::Model(ModelError::SchemaViolation(
+        "the reply holds no summary".to_owned(),
+    )))
+}
+
+/// A pack whose summary the model could not produce is skipped (logged, `Ok(None)`); every
+/// other error is returned.
+fn skip_model_error(
+    key: &PackKey,
+    built: Result<Option<Pack>, PackError>,
+) -> Result<Option<Pack>, PackError> {
+    match built {
+        Err(PackError::Model(e)) => {
+            // The kind only: never the provider's message or the prompt.
+            let error_kind = match &e {
+                ModelError::Http(_) => "http",
+                ModelError::Status { .. } => "status",
+                ModelError::InvalidResponse(_) => "invalid_response",
+                ModelError::SchemaViolation(_) => "schema_violation",
+                ModelError::NoFixture(_) => "no_fixture",
+                ModelError::NotPermitted(_) => "not_permitted",
+                ModelError::Truncated { .. } => "truncated",
+                ModelError::Scripted(_) => "scripted",
+            };
+            tracing::warn!(
+                purpose = "summary",
+                scope = %key.scope,
+                target = %target_key(&key.target),
+                error_kind,
+                "pack summary failed; the pack is skipped"
+            );
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
+fn packs_cause() -> Cause {
+    Cause::System {
+        job: "packs".to_owned(),
+    }
+}
+
+/// The best pack for `target` that the view's principal may read: among packs in scopes the
+/// principal can read whose profile they are fully cleared for, the one with the largest
+/// profile (ties: more citations, then pack id). Reads through the view only.
+pub async fn best_pack(
+    view: &View,
+    target: &PackTarget,
+) -> Result<Option<Authorized<Record<Pack>>>, PackError> {
+    let principal = view.principal();
+    let mut best: Option<Authorized<Record<Pack>>> = None;
+    for pack in view.records::<Pack>().await? {
+        if pack.value.target != *target {
+            continue;
+        }
+        let labels = &pack.value.label_set;
+        if !(principal.system || labels.is_subset(&principal.clearances)) {
+            continue;
+        }
+        let rank = |p: &Authorized<Record<Pack>>| {
+            (p.value.label_set.iter().count(), p.value.citations.len())
+        };
+        let better = match &best {
+            None => true,
+            Some(cur) => match rank(&pack).cmp(&rank(cur)) {
+                Ordering::Greater => true,
+                Ordering::Less => false,
+                // Ties: the smaller pack id wins, deterministically.
+                Ordering::Equal => pack.value.id < cur.value.id,
+            },
+        };
+        if better {
+            best = Some(pack);
+        }
+    }
+    Ok(best)
+}
+
+/// Claims for `key` at `at`: active, in scope, within the profile, above the threshold and
+/// matching the target; best first, cut to `max_claims`.
+pub(crate) async fn select(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    key: &PackKey,
+    config: &PackConfig,
+) -> Result<Vec<Record<Claim>>, PackError> {
+    match store.get_node(ctx, at, key.scope.into()).await? {
+        Some(n) if n.ty.as_str() == "Scope" => {}
+        _ => return Err(PackError::UnknownScope(key.scope)),
+    }
+    // Claims in an open conflict carry a lowered belief (each side was marked down by the
+    // other). They are ranked by the belief they had before that penalty, so a dispute does
+    // not push the subject out of its own pack.
+    let contested: BTreeSet<ClaimId> = records_of::<Conflict>(store, ctx, at)
+        .await?
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c.value.status,
+                ConflictStatus::Open | ConflictStatus::InReview
+            ) && c.labels.is_subset(&key.profile)
+                && (c.scopes.is_empty() || c.scopes.contains(&key.scope))
+        })
+        .flat_map(|c| c.value.claims.clone())
+        .collect();
+    let rank = |c: &Record<Claim>| {
+        let v = c.value.belief.value();
+        if contested.contains(&c.value.id) {
+            v + CONTRADICTION_WEIGHT
+        } else {
+            v
+        }
+    };
+    let mut candidates: Vec<Record<Claim>> = records_of::<Claim>(store, ctx, at)
+        .await?
+        .into_iter()
+        .filter(|c| {
+            c.value.status == ClaimStatus::Active
+                && c.scopes.contains(&key.scope)
+                && c.labels.is_subset(&key.profile)
+                && LogOdds::new(rank(c)).probability() >= config.min_probability
+        })
+        .collect();
+
+    let mut types: HashMap<NodeId, Option<TypeName>> = HashMap::new();
+    let mut serves: HashMap<NodeId, bool> = HashMap::new();
+    let mut matched = Vec::with_capacity(candidates.len());
+    for claim in candidates.drain(..) {
+        let subject = claim.value.subject;
+        let hit = match &key.target {
+            PackTarget::Tenant => true,
+            PackTarget::Node(n) => {
+                subject == *n || matches!(&claim.value.object, ClaimObject::Node(o) if o == n)
+            }
+            PackTarget::Type(t) => {
+                let ty = match types.get(&subject) {
+                    Some(ty) => ty.clone(),
+                    None => {
+                        let ty = store.get_node(ctx, at, subject).await?.map(|n| n.ty);
+                        types.insert(subject, ty.clone());
+                        ty
+                    }
+                };
+                ty.as_ref() == Some(t)
+            }
+            PackTarget::Goal(g) => {
+                let goal: NodeId = (*g).into();
+                if subject == goal {
+                    true
+                } else {
+                    match serves.get(&subject) {
+                        Some(v) => *v,
+                        None => {
+                            let edges = store
+                                .edges_from(ctx, at, subject, Some(SERVES_GOAL))
+                                .await?;
+                            let v = edges.iter().any(|e| e.to == goal);
+                            serves.insert(subject, v);
+                            v
+                        }
+                    }
+                }
+            }
+        };
+        if hit {
+            matched.push(claim);
+        }
+    }
+    matched.sort_by(|a, b| {
+        rank(b)
+            .total_cmp(&rank(a))
+            .then_with(|| b.value.asserted_at.cmp(&a.value.asserted_at))
+            .then_with(|| a.value.id.cmp(&b.value.id))
+    });
+    // Each subject keeps at least its strongest claim per predicate, however many stronger
+    // claims about other subjects there are; the rest of the room is filled by rank.
+    let mut seen: BTreeSet<(NodeId, String)> = BTreeSet::new();
+    let mut chosen: BTreeSet<ClaimId> = BTreeSet::new();
+    for c in &matched {
+        if chosen.len() >= config.max_claims {
+            break;
+        }
+        if seen.insert((c.value.subject, c.value.predicate.trim().to_lowercase())) {
+            chosen.insert(c.value.id);
+        }
+    }
+    for c in &matched {
+        if chosen.len() >= config.max_claims {
+            break;
+        }
+        chosen.insert(c.value.id);
+    }
+    matched.retain(|c| chosen.contains(&c.value.id));
+    Ok(matched)
+}
+
+/// Open or in-review conflicts that involve a selected claim and are visible at `profile`
+/// and `scope`; sorted by id.
+pub(crate) async fn open_conflicts(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    key: &PackKey,
+    selected: &[Record<Claim>],
+) -> Result<Vec<Record<Conflict>>, PackError> {
+    let ids: BTreeSet<_> = selected.iter().map(|c| c.value.id).collect();
+    let mut out: Vec<Record<Conflict>> = records_of::<Conflict>(store, ctx, at)
+        .await?
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c.value.status,
+                ConflictStatus::Open | ConflictStatus::InReview
+            ) && c.value.claims.iter().any(|id| ids.contains(id))
+                && c.labels.is_subset(&key.profile)
+                && (c.scopes.is_empty() || c.scopes.contains(&key.scope))
+        })
+        .collect();
+    out.sort_by_key(|c| c.value.id);
+    Ok(out)
+}
+
+fn display_name(node: &Node) -> Option<String> {
+    ["name", "title", "display_name"]
+        .iter()
+        .find_map(|k| node.props.get(*k).and_then(|v| v.as_str()))
+        .map(str::to_owned)
+}
+
+/// Human description of the target. A node's name is only used when the node itself is
+/// within the profile and scope, so it cannot leak through the target line.
+async fn describe_target(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    key: &PackKey,
+) -> Result<String, PackError> {
+    let node_id: Option<NodeId> = match &key.target {
+        PackTarget::Tenant => return Ok("the whole organisation".to_owned()),
+        PackTarget::Type(t) => return Ok(format!("everything of type {t}")),
+        PackTarget::Node(n) => Some(*n),
+        PackTarget::Goal(g) => Some(NodeId::from(*g)),
+    };
+    let Some(id) = node_id else {
+        return Ok(target_key(&key.target));
+    };
+    let Some(node) = store.get_node(ctx, at, id).await? else {
+        return Ok("an item".to_owned());
+    };
+    let visible = node.labels.is_subset(&key.profile)
+        && (node.scopes.is_empty() || node.scopes.contains(&key.scope));
+    Ok(match (visible, display_name(&node)) {
+        (true, Some(name)) => format!("{name} (type {})", node.ty),
+        _ => format!("an item of type {}", node.ty),
+    })
+}
+
+fn render_prompt(target: &str, claims: &[Record<Claim>], conflicts: &[Record<Conflict>]) -> String {
+    let mut p = format!("Summarise what is known about {target}.\n\nClaims:\n");
+    for (i, c) in claims.iter().enumerate() {
+        let kind = match c.value.kind {
+            ClaimKind::Fact => "fact",
+            ClaimKind::Perception => "perception",
+        };
+        let pct = (c.value.belief.probability() * 100.0).round();
+        p.push_str(&format!(
+            "[{}] ({kind}, {pct:.0}%) {}\n",
+            i + 1,
+            c.value.statement
+        ));
+    }
+    if !conflicts.is_empty() {
+        p.push_str("\nOpen conflicts:\n");
+        for c in conflicts {
+            let refs: Vec<String> = claims
+                .iter()
+                .enumerate()
+                .filter(|(_, cl)| c.value.claims.contains(&cl.value.id))
+                .map(|(i, _)| format!("[{}]", i + 1))
+                .collect();
+            p.push_str(&format!(
+                "- {} (claims {})\n",
+                c.value.summary,
+                refs.join(", ")
+            ));
+        }
+    }
+    p.push_str(
+        "\nCite claims as [n]. Mark perceptions as opinions. State disagreements instead of \
+         choosing a side. Reply as JSON with a single field \"summary\".",
+    );
+    p
+}

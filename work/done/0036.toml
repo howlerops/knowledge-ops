@@ -1,0 +1,6 @@
+id = "0036"
+commit = "e90c65b"
+landed_at = "2026-12-02T20:53:35Z"
+agent = "sonnet"
+tests_passed = 122
+notes = "Evals after landing: 22/22, 22/22, 20/22 on a small real model (evals/RESULTS.md)."

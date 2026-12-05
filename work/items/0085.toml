@@ -1,0 +1,9 @@
+id = "0085"
+title = "The blocked purge through the API, and checked before the job runs"
+spec = "docs/specs/0085-blocked-purge-through-the-api.md"
+wave = "37"
+kind = "code"
+depends_on = ["0082"]
+owns = ["crates/api/tests/**", "crates/api/src/admin.rs", "crates/api/AGENTS.md", "crates/worker/src/tenant.rs", "crates/worker/src/tenant/erasures.rs", "crates/worker/tests/**", "crates/worker/AGENTS.md"]
+crates = ["ko-api", "ko-worker"]
+harness = "claude-code-standard"

@@ -1,0 +1,320 @@
+# Values for the Knowledge Ops persistent server (ko-server-omnigraph).
+#
+# Read docs/DEPLOY.md first. Summary of what this chart runs and what it does not do:
+#   - ONE writer. The server is a StatefulSet with replicas: 1 on a ReadWriteOnce volume.
+#     Omnigraph allows one writer process per graph (docs/adr/0006-omnigraph-store-mapping.md,
+#     decision D6). Horizontal scaling of writers is not supported yet, so do not raise replicas.
+#   - No secret values here. Every secret is read from an existing Kubernetes Secret named in
+#     `secrets`. Create that Secret yourself (or with your secret manager).
+#   - Every optional feature (sign-in, vault, Postgres, search index, voice, Slack, quotas) is
+#     off until enabled below; each maps to the variables listed in docs/DEPLOY.md section 6.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Region this release serves. Plan: one release per region, each tenant pinned to one region
+# (docs/PLAN.md section 7). The label is informational: no code reads it yet.
+region: us-east-1
+
+image:
+  # Image you built and pushed (deploy/docker/Dockerfile.server-omnigraph). CI publishing is out
+  # of scope for this chart. Replace the placeholder registry path.
+  repository: registry.example.com/knowledge-ops/server-omnigraph
+  # Defaults to Chart.appVersion when empty. Pin a specific tag or digest in production.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+#  - name: registry-credentials
+
+# ---------------------------------------------------------------- server settings
+# Non-secret environment, written to a ConfigMap. See docs/DEPLOY.md for each variable.
+server:
+  # KO_BIND. The container port is fixed at 8080 (see the Service and probes).
+  bind: "0.0.0.0:8080"
+  # KO_DATA_DIR. Fixed to the volume mount; do not change it without changing the mount.
+  dataDir: /data
+  # KO_DEV_TENANT and KO_DEV_ADMIN_EMAIL: the bootstrap tenant and its admin. Only the bootstrap
+  # tenant exists in this build; more tenants come from the control plane (spec 0044).
+  devTenant: dev
+  devAdminEmail: admin@dev.example
+  # RUST_LOG filter (default info).
+  logLevel: info
+  # KO_PROVIDER: anthropic (default) or openai. Tenants can choose their own in Settings, but
+  # this is the environment default.
+  provider: anthropic
+  # KO_MODEL. Empty uses the server default for the provider (anthropic: claude-fable-5-2).
+  model: ""
+  # KO_OPENAI_BASE_URL, for provider openai only (any OpenAI-compatible endpoint).
+  openaiBaseUrl: ""
+  # KO_ALLOW_PRIVATE_MODEL_HOSTS: lets a tenant point a self-hosted provider at a private address.
+  # Link-local addresses (the cloud metadata address) are never allowed.
+  allowPrivateModelHosts: false
+  # KO_TENANT_MODEL_EGRESS ("direct" or "proxy"; empty is direct). Set "proxy" only when a proxy
+  # is the only way out. A tenant's own model URL then goes through httpsProxy (below), which
+  # looks the name up again, so that proxy must itself refuse private and link-local
+  # destinations. See docs/DEPLOY.md.
+  tenantModelEgress: ""
+  # HTTPS_PROXY and NO_PROXY for the server (no credentials here: this is a ConfigMap).
+  httpsProxy: ""
+  noProxy: ""
+  # KO_MODEL_MAX_CONCURRENCY (1 to 32): most chat calls in flight at once to one model. A 429
+  # from the provider halves it for a while. Empty uses the default (8).
+  modelMaxConcurrency: ""
+  # KO_MODEL_THINKING ("on" or "off"): the provider's thinking switch, only for an
+  # OpenAI-compatible server other than OpenAI's (Z.ai). Empty sends nothing.
+  modelThinking: ""
+  # KO_ERASURE_PURGE_DAYS (1 to 365): erased text is removed from stored history within this
+  # many days; keep backup retention at or below it. Empty uses the default (30).
+  erasurePurgeDays: ""
+  # KO_DEV_TENANT_NAME: display name of the bootstrap tenant. Empty: the slug, capitalised.
+  devTenantName: ""
+  # The settings below are numbers of seconds. Empty uses the server's default. Pass them with
+  # `--set-string` (or quote them in a values file): `--set server.tickSeconds=0` would be read
+  # as a number and `0` must reach the server.
+  #
+  # KO_SHUTDOWN_GRACE_SECONDS (0 to 600, default 25): how long a stop waits for requests and jobs
+  # in flight. terminationGracePeriodSeconds (below) must be at least this plus 10 or the chart
+  # does not render.
+  shutdownGraceSeconds: ""
+  # KO_EXIT_WHEN_IDLE_SECONDS and KO_WAKE_INTERVAL_SECONDS: idle exit, for a platform that stops
+  # a process that exited and starts it again from a cron (docs/DEPLOY-FLY.md). LEAVE EMPTY HERE:
+  # a StatefulSet restarts a pod that exits, so an idle exit only restarts it.
+  exitWhenIdleSeconds: ""
+  wakeIntervalSeconds: ""
+  # KO_TICK_SECS (0 or 30 to 86400, default 900): how often scheduled work runs (scheduled
+  # skills, connector syncs, purge retry, popular pack refresh). "0" turns it off. A tick with
+  # nothing due makes no model call.
+  tickSeconds: ""
+  # KO_JOB_POLL_SECS (1 to 3600, default 5): seconds between background drains of the job queue.
+  jobPollSeconds: ""
+  # KO_JOB_LEASE_SECS (30 to 86400, default 300): how long a leased job stays invisible to other
+  # processes on the Postgres queue. Must be longer than the longest job.
+  jobLeaseSeconds: ""
+
+# ---------------------------------------------------------------- secrets (references only)
+# Names of EXISTING Kubernetes Secrets and their keys. Values never appear in this chart.
+# Each key below becomes the environment variable of the same name.
+secrets:
+  # The Secret that holds the values. Create it before installing the chart.
+  name: knowledge-ops-secrets
+  # KO_DEV_TOKEN: bearer token of the dev admin. The server refuses to start with neither this
+  # nor sign-in (oidc.enabled). Set to "" to run without a dev token once sign-in works.
+  devToken: KO_DEV_TOKEN
+  # ANTHROPIC_API_KEY: read when server.provider is anthropic.
+  anthropicApiKey: ANTHROPIC_API_KEY
+  # OPENAI_API_KEY: optional, read when server.provider is openai (a placeholder is used if absent).
+  openaiApiKey: OPENAI_API_KEY
+
+# ---------------------------------------------------------------- dev access (spec 0097, 0100)
+# Operator staff who can file change requests from the live app, and the canary UI bundles they
+# can switch to. Everything is off while `access` is empty. Nothing here grants access to tenant
+# data. Values are not secrets except the two keys that name entries of secrets.name.
+dev:
+  access: ""          # KO_DEV_ACCESS: comma-separated list of people (docs/DEPLOY.md section 6)
+  repo: ""            # KO_DEV_REPO: owner/name; empty leaves requests queued (nothing dispatched)
+  workflow: ""        # KO_DEV_WORKFLOW (empty: dev-request.yml)
+  ref: ""             # KO_DEV_REF (empty: main)
+  githubApi: ""       # KO_DEV_GITHUB_API (empty: https://api.github.com)
+  # Key in secrets.name holding KO_DEV_DISPATCH_TOKEN, a token that can only dispatch that
+  # workflow. Read, and required, only when `repo` is set.
+  dispatchTokenKey: KO_DEV_DISPATCH_TOKEN
+  # Key in secrets.name holding KO_DEV_CALLBACK_SECRET (signs the CI result callback). Optional:
+  # set to "" to leave it out. Read only when `repo` is set.
+  callbackSecretKey: KO_DEV_CALLBACK_SECRET
+  # KO_UI_CANARY_DIR: one built UI per sub-directory. It must exist (a missing directory stops
+  # the server) and sit on the volume, e.g. /data/ui-canary: the root filesystem is read-only.
+  # The chart neither creates nor fills it.
+  canaryDir: ""
+
+# ---------------------------------------------------------------- sign-in
+oidc:
+  # When true, KO_OIDC_* and KO_PUBLIC_URL are set and the client secret is read from the Secret.
+  enabled: false
+  issuer: ""          # KO_OIDC_ISSUER, e.g. https://login.example.com/realms/ko
+  clientId: ""        # KO_OIDC_CLIENT_ID
+  name: "Sign in"     # KO_OIDC_NAME: label of the sign-in button
+  publicUrl: ""       # KO_PUBLIC_URL: https://ko.example.com (for the redirect URI); match ingress.host
+  allowedDomains: ""  # KO_OIDC_ALLOWED_DOMAINS: comma-separated email domains; empty allows any
+  clientSecretKey: KO_OIDC_CLIENT_SECRET   # key in secrets.name holding KO_OIDC_CLIENT_SECRET
+
+# ---------------------------------------------------------------- vault
+vault:
+  # When true, KO_VAULT_DIR is set and KO_MASTER_KEY is read from the Secret. Both are needed:
+  # without a vault the server cannot erase sources or store provider keys and the Slack mapping
+  # (docs/DEPLOY.md, "The vault rule"). The master key is local; a cloud KMS is not built.
+  enabled: false
+  # KO_VAULT_DIR: must be on the persistent volume.
+  dir: /data/vault
+  masterKeyKey: KO_MASTER_KEY   # key in secrets.name holding the base64 32-byte key
+
+# ---------------------------------------------------------------- control plane
+postgres:
+  # When true, KO_DATABASE_URL is read from the Secret: the tenant registry, meter, sessions and
+  # job queue move to Postgres. Tested against a real Postgres 16 (docs/DEPLOY.md section 6).
+  enabled: false
+  urlKey: KO_DATABASE_URL       # key in secrets.name holding the connection URL
+
+# ---------------------------------------------------------------- search index
+embeddings:
+  # When true, the semantic index is on. All of baseUrl, model and dimensions are required.
+  enabled: false
+  baseUrl: ""         # KO_EMBEDDINGS_BASE_URL (OpenAI-compatible)
+  model: ""           # KO_EMBEDDINGS_MODEL
+  dimensions: 0       # KO_EMBEDDINGS_DIMENSIONS: the vector size
+  selfHosted: false   # KO_EMBEDDINGS_SELF_HOSTED: required for a regulated workspace
+  apiKeyKey: KO_EMBEDDINGS_API_KEY   # optional key in secrets.name
+
+# ---------------------------------------------------------------- voice interviews
+speech:
+  stt:
+    # Speech-to-text. Without it POST /v1/interviews/{id}/voice answers 501.
+    enabled: false
+    baseUrl: ""       # KO_STT_BASE_URL
+    model: ""         # KO_STT_MODEL
+    selfHosted: false # KO_STT_SELF_HOSTED
+    apiKeyKey: KO_STT_API_KEY
+  tts:
+    # Text-to-speech, so the interviewer's reply also comes as audio. Optional.
+    enabled: false
+    baseUrl: ""       # KO_TTS_BASE_URL
+    model: ""         # KO_TTS_MODEL
+    voice: alloy      # KO_TTS_VOICE
+    selfHosted: false # KO_TTS_SELF_HOSTED
+    apiKeyKey: KO_TTS_API_KEY
+
+# ---------------------------------------------------------------- quotas
+# Per workspace and UTC day. Empty: unlimited. Over the limit a request is HTTP 429.
+quotas:
+  questionsPerDay: ""   # KO_QUOTA_QUESTIONS_PER_DAY
+  tokensPerDay: ""      # KO_QUOTA_TOKENS_PER_DAY
+
+# ---------------------------------------------------------------- Slack
+slack:
+  # When true, the Slack routes are mounted. Needs the vault (the mapping is kept in it).
+  enabled: false
+  apiBase: ""                          # KO_SLACK_API_BASE (empty: https://slack.com/api/)
+  signingSecretKey: KO_SLACK_SIGNING_SECRET   # keys in secrets.name
+  botTokenKey: KO_SLACK_BOT_TOKEN
+
+# ---------------------------------------------------------------- graphs on object storage
+objectStorage:
+  # When true, tenant graphs live in a bucket (KO_GRAPH_ROOT) instead of on the volume. The
+  # volume is still needed: the tenant registry, files and the vault stay under KO_DATA_DIR.
+  # Run against Garage only so far (docs/DEPLOY.md section 7); AWS S3 and R2 were not used.
+  enabled: false
+  root: ""            # KO_GRAPH_ROOT, e.g. s3://my-bucket/graphs
+  endpoint: ""        # AWS_ENDPOINT_URL; empty for AWS S3, the account endpoint for R2
+  region: ""          # AWS_REGION ("auto" for R2)
+  allowHttp: false    # AWS_ALLOW_HTTP=true, for a plain-http endpoint inside the cluster only
+  # KO_S3_ALLOW_UNCONDITIONAL_POINTER=1: lets the erasure purge run on a server that does not
+  # enforce conditional writes. Safe only with one server process per bucket (replicas: 1).
+  allowUnconditionalPointer: false
+  accessKeyIdKey: AWS_ACCESS_KEY_ID           # keys in secrets.name
+  secretAccessKeyKey: AWS_SECRET_ACCESS_KEY
+
+# ---------------------------------------------------------------- storage
+persistence:
+  # The graph volume (KO_DATA_DIR). One per replica; with replicas: 1 this is the only one.
+  size: 20Gi
+  # Empty uses the cluster default StorageClass. Choose one that supports ReadWriteOnce.
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+
+# ---------------------------------------------------------------- workload
+# Do not raise replicas above 1 (see the header). A second pod would be a second writer.
+replicas: 1
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    # Omnigraph caches per open graph handle (docs/adr/0003: 6 GiB index and 1 GiB metadata
+    # capacities per handle, not preallocated). Size the limit from measured use.
+    memory: 4Gi
+
+# The startup probe allows a slow first open of a large data directory.
+probes:
+  startup:
+    periodSeconds: 5
+    failureThreshold: 60
+  liveness:
+    periodSeconds: 20
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 10
+    failureThreshold: 3
+
+# Must be at least server.shutdownGraceSeconds (default 25) plus 10: the stop waits that long for
+# requests and jobs, then the server joins its timers and bounds the runtime's exit. The chart
+# fails to render otherwise.
+terminationGracePeriodSeconds: 45
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podAnnotations: {}
+podLabels: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Pod security: non-root, no privilege escalation, read-only root filesystem, all capabilities
+# dropped. Writes go only to the /data volume and a /tmp emptyDir.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  # The public host name. It must match KO_PUBLIC_URL when sign-in lands.
+  host: ko.example.com
+  # TLS: the Secret holds the certificate for `host`. Create it, or let cert-manager issue it
+  # (add its annotation under `annotations`). TLS is required: do not expose the API over plain HTTP.
+  tls:
+    secretName: ko-example-com-tls
+
+# NetworkPolicy. The policy limits egress to DNS plus the CIDRs listed below. NetworkPolicy
+# matches IP addresses, not host names: list the IP ranges of the model provider and of the
+# identity provider. Hostname-based egress needs a CNI with FQDN policies (for example Cilium).
+networkPolicy:
+  enabled: true
+  ingress:
+    # Namespace labels allowed to reach the API port. Empty allows any source. Set this to the
+    # labels of your ingress controller's namespace.
+    fromNamespaceLabels: {}
+    #  kubernetes.io/metadata.name: ingress-nginx
+  egress:
+    # Provider and IdP address ranges, e.g. ["203.0.113.0/24"]. Empty: DNS only, so model calls
+    # and sign-in fail. Use your provider's published ranges, or a proxy with a fixed address.
+    cidrs: []
+    ports:
+      - 443
+
+# PodDisruptionBudget. With one replica, maxUnavailable: 1 lets a node drain evict the pod (the
+# server is down until it restarts). minAvailable: 1 would block drains indefinitely.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1

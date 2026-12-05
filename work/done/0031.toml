@@ -1,0 +1,6 @@
+id = "0031"
+commit = "ee1273e"
+landed_at = "2026-12-02T19:07:12Z"
+agent = "sonnet"
+tests_passed = 28
+notes = "Screenshots reviewed by the lead (light, dark, phone). Runs against a mock API."

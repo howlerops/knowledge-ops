@@ -1,0 +1,9 @@
+id = "0018"
+title = "API server: HTTP, SSE steps, MCP, M1 demo test"
+spec = "docs/specs/0018-api.md"
+wave = "6"
+kind = "code"
+depends_on = ["0017"]
+owns = ["crates/api/**"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

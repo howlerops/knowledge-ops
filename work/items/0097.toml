@@ -1,0 +1,9 @@
+id = "0097"
+title = "Dev access flag and change requests (server side)"
+spec = "docs/specs/0097-dev-access-and-change-requests.md"
+wave = "45"
+kind = "code"
+depends_on = ["0035", "0093"]
+owns = ["crates/api/src/dev.rs", "crates/api/src/dev/**", "crates/api/tests/dev_access.rs", "crates/api/AGENTS.md", "crates/api/src/lib.rs", "crates/api/src/routes.rs", "crates/api/src/config.rs", "crates/api/src/state.rs", "crates/api/src/serve.rs", "crates/api/Cargo.toml", "Cargo.lock"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

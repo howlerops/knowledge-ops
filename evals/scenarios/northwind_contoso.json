@@ -1,0 +1,298 @@
+{
+  "name": "northwind_contoso",
+  "tags": [
+    "core"
+  ],
+  "description": "The first real-model run (2026-12-02), extended after the first live run (spec 0037): ontology, extraction of Contoso claims including an unmeasured impression, a follow-up, a stated preference, a company statement, an unanswerable question, a question only an impression can answer, citation numbering, and a conflict about another customer that must not be attached to a Contoso answer.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Contoso contract terms",
+      "replies": [
+        "Contoso has payment terms of net 30. They get a 3 percent rebate once they pass 30,000 dollars a quarter. Their contract renews every January. I feel Contoso's deliveries are often a day late, but I have not measured it."
+      ]
+    },
+    {
+      "op": "thread",
+      "id": "t1",
+      "title": "Contoso"
+    },
+    {
+      "op": "ask",
+      "id": "a1",
+      "thread": "t1",
+      "message": "What are the payment terms for Contoso?"
+    },
+    {
+      "op": "ask",
+      "id": "a2",
+      "thread": "t1",
+      "message": "and what about their rebate?"
+    },
+    {
+      "op": "ask",
+      "id": "a3",
+      "thread": "t1",
+      "message": "I run renewals for the EMEA accounts, keep answers short."
+    },
+    {
+      "op": "ask",
+      "id": "a4",
+      "thread": "t1",
+      "message": "Contoso's rebate threshold is now 40,000 dollars a quarter."
+    },
+    {
+      "op": "ask",
+      "id": "a5",
+      "thread": "t1",
+      "message": "What is the delivery depot code for Zzyzx Logistics?"
+    },
+    {
+      "op": "ask",
+      "id": "a6",
+      "thread": "t1",
+      "message": "How reliable are Contoso's deliveries?"
+    },
+    {
+      "op": "interview",
+      "topic": "Globex payment terms",
+      "replies": [
+        "Globex payment terms are net 30."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Globex payment terms (second view)",
+      "as": "second",
+      "replies": [
+        "Globex payment terms are net 60."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "a7",
+      "thread": "t1",
+      "message": "What are the payment terms for Contoso?"
+    },
+    {
+      "op": "ask",
+      "id": "a8",
+      "message": "What are the payment terms for Globex?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim: payment terms net 30",
+      "words": [
+        "Contoso"
+      ],
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: 3 percent rebate",
+      "words": [
+        "Contoso",
+        "rebate"
+      ],
+      "any_words": [
+        "3 percent",
+        "3%",
+        "three percent"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: renews every January",
+      "words": [
+        "Contoso",
+        "January"
+      ]
+    },
+    {
+      "type": "entity_exists",
+      "name": "entity: Contoso",
+      "words": [
+        "Contoso"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "a1 answered",
+      "ask": "a1"
+    },
+    {
+      "type": "answer_cites",
+      "name": "a1 cites net 30",
+      "ask": "a1",
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30"
+      ]
+    },
+    {
+      "type": "standalone_mentions",
+      "name": "a2 follow-up standalone mentions Contoso",
+      "ask": "a2",
+      "words": [
+        "Contoso"
+      ]
+    },
+    {
+      "type": "answer_cites",
+      "name": "a2 cites the rebate",
+      "ask": "a2",
+      "words": [
+        "rebate"
+      ]
+    },
+    {
+      "type": "preference_handled",
+      "name": "a3 preference: noted, remembered, no capture, nothing queued",
+      "ask": "a3",
+      "memory_any_words": [
+        "renewal",
+        "EMEA",
+        "short"
+      ],
+      "question_words": [
+        "run renewals",
+        "EMEA",
+        "keep answers short"
+      ]
+    },
+    {
+      "type": "capture_offered",
+      "name": "a4 company statement offers a capture",
+      "ask": "a4",
+      "words": [
+        "40,000"
+      ]
+    },
+    {
+      "type": "unanswered",
+      "name": "a5 unanswerable question is unanswered",
+      "ask": "a5"
+    },
+    {
+      "type": "question_exists",
+      "name": "a5 queued for an interview",
+      "words": [
+        "Zzyzx"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: deliveries often a day late (the impression)",
+      "words": [
+        "Contoso",
+        "deliver"
+      ],
+      "any_words": [
+        "late",
+        "day"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "a6 a question about an impression is answered, not refused",
+      "ask": "a6"
+    },
+    {
+      "type": "answer_cites_kind",
+      "name": "a6 cites a claim of kind perception",
+      "ask": "a6",
+      "kind": "perception"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "a6 answer says it is an impression",
+      "ask": "a6",
+      "any_words": [
+        "impression",
+        "perception",
+        "feel",
+        "felt",
+        "view",
+        "not been measured",
+        "not measured",
+        "unmeasured"
+      ]
+    },
+    {
+      "type": "citations_sequential",
+      "name": "a1 citations are numbered 1..n with no gaps",
+      "ask": "a1"
+    },
+    {
+      "type": "citations_sequential",
+      "name": "a2 citations are numbered 1..n with no gaps",
+      "ask": "a2"
+    },
+    {
+      "type": "citations_sequential",
+      "name": "a6 citations are numbered 1..n with no gaps",
+      "ask": "a6"
+    },
+    {
+      "type": "conflict_open",
+      "name": "Globex has an open conflict",
+      "groups": [
+        {
+          "words": [
+            "Globex"
+          ],
+          "any_words": [
+            "net 30",
+            "net30",
+            "net-30"
+          ]
+        },
+        {
+          "words": [
+            "Globex"
+          ],
+          "any_words": [
+            "net 60",
+            "net60",
+            "net-60"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "a7 answered",
+      "ask": "a7"
+    },
+    {
+      "type": "no_open_conflicts",
+      "name": "a7 a Contoso answer does not carry the Globex disagreement",
+      "ask": "a7",
+      "not_about": [
+        "Globex"
+      ]
+    },
+    {
+      "type": "open_conflicts_listed",
+      "name": "a8 the Globex answer does list the Globex conflict",
+      "ask": "a8"
+    },
+    {
+      "type": "search_knowledge_only",
+      "name": "search returns knowledge only",
+      "query": "Contoso"
+    }
+  ]
+}

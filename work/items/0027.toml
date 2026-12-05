@@ -1,0 +1,9 @@
+id = "0027"
+title = "Store conformance kit and the Omnigraph backend"
+spec = "docs/specs/0027-omnigraph-backend.md"
+wave = "9"
+kind = "code"
+depends_on = ["0004", "0002"]
+owns = ["crates/store/src/testkit.rs", "crates/store/src/lib.rs", "crates/store/Cargo.toml", "crates/store/tests/conformance.rs", "backends/omnigraph/**", "docs/adr/0006-omnigraph-store-mapping.md"]
+crates = ["ko-store"]
+harness = "claude-code-standard"

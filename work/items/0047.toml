@@ -1,0 +1,9 @@
+id = "0047"
+title = "What the hard evals found: long replies lost, disagreements mis-detected"
+spec = "docs/specs/0047-hard-eval-findings.md"
+wave = "20"
+kind = "fix"
+depends_on = ["0036", "0045"]
+owns = ["crates/models/**", "crates/conflict/**", "crates/interview/src/ingest.rs", "crates/interview/tests/ingest_*.rs", "evals/scenarios/**", "evals/run.py", "evals/README.md"]
+crates = ["ko-models", "ko-conflict", "ko-interview"]
+harness = "claude-code-standard"

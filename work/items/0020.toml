@@ -1,0 +1,9 @@
+id = "0020"
+title = "Connectors: trait, sync engine, GitHub"
+spec = "docs/specs/0020-connectors-core.md"
+wave = "7"
+kind = "code"
+depends_on = ["0006", "0008"]
+owns = ["crates/connectors/**"]
+crates = ["ko-connectors"]
+harness = "claude-code-standard"

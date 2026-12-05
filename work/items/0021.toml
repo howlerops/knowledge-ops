@@ -1,0 +1,9 @@
+id = "0021"
+title = "Skills and briefs"
+spec = "docs/specs/0021-skills.md"
+wave = "7"
+kind = "code"
+depends_on = ["0006", "0008", "0012", "0015", "0016"]
+owns = ["crates/skills/**"]
+crates = ["ko-skills"]
+harness = "claude-code-standard"

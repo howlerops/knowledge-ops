@@ -1,0 +1,58 @@
+{
+ "sessions": [
+  {
+   "label": "W8np",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": false,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2
+    }
+   ]
+  },
+  {
+   "label": "W64np",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": false,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 64,
+     "secs": 20,
+     "warm": 2
+    }
+   ]
+  },
+  {
+   "label": "W256np",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": false,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 256,
+     "secs": 20,
+     "warm": 2
+    }
+   ]
+  }
+ ]
+}

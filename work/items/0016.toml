@@ -1,0 +1,9 @@
+id = "0016"
+title = "Answering: router, ack, traversal"
+spec = "docs/specs/0016-answer.md"
+wave = "4"
+kind = "code"
+depends_on = ["0006", "0008", "0009", "0013"]
+owns = ["crates/answer/**"]
+crates = ["ko-answer"]
+harness = "claude-code-standard"

@@ -1,0 +1,27 @@
+//! Runtime composition (per-tenant engines over shared infrastructure) and the background
+//! worker that runs queued jobs.
+
+mod board;
+mod error;
+mod queue;
+mod runtime;
+mod secrets;
+mod tenant;
+mod tenant_models;
+mod worker;
+
+pub use error::RuntimeError;
+pub use queue::{Job, JobQueue, MAX_ATTEMPTS, MemoryQueue, QueueError, QueuedJob};
+pub use runtime::{
+    ChatRetry, ConnectorSource, FixedConnectors, FixedModels, IndexHandles, JobRetry, ModelSource,
+    NewTenant, NoConnectors, Runtime, RuntimeParts, SyncSummary,
+};
+pub use secrets::VaultSecrets;
+pub use tenant::{
+    CANNOT_PURGE_REASON, ErasureEntry, InterviewWork, PurgeInfo, PurgeState, PurgeTick,
+    TenantRuntime, WorkState,
+};
+pub use tenant_models::{
+    Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,
+};
+pub use worker::{Drain, Unserved, Worker};

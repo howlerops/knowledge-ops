@@ -1,0 +1,6 @@
+id = "0052"
+commit = "72ee516"
+landed_at = "2026-12-03T06:04:35Z"
+agent = "worker52"
+tests_passed = 32
+notes = "No drag and drop (nsh has none); download needs a cookie session; interview attach and conflict evidence are UI-tested against the mock only."

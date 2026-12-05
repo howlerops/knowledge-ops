@@ -1,0 +1,6 @@
+id = "0074"
+commit = "943be0e"
+landed_at = "2026-12-04T02:57:54Z"
+agent = "worker74"
+tests_passed = 18
+notes = "purge_history on an s3:// root: rebuild under a new generation prefix, conditional pointer write (create-if-absent or If-Match, with a nonce), delete the old prefix; recover on open. Tested on the engine's in-memory bucket behind its real S3 code path; not run against real S3 or R2 (listing consistency, delete batching, R2 If-Match unproven). Test builds link the engine with its dst feature. One writer per tenant still."

@@ -1,0 +1,6 @@
+id = "0005"
+commit = "6743f97"
+landed_at = "2026-12-02T15:03:26Z"
+agent = "sonnet"
+tests_passed = 19
+notes = "Landed together with 0006 and 0007."

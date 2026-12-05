@@ -1,0 +1,9 @@
+id = "0006"
+title = "Model providers"
+spec = "docs/specs/0006-models.md"
+wave = "1"
+kind = "code"
+depends_on = ["0001"]
+owns = ["crates/models/**"]
+crates = ["ko-models"]
+harness = "claude-code-standard"

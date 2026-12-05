@@ -1,0 +1,9 @@
+id = "0043"
+title = "Deployment artefacts"
+spec = "docs/specs/0043-deploy.md"
+wave = "19"
+kind = "tooling"
+depends_on = ["0030", "0035"]
+owns = ["deploy/**", "docs/DEPLOY.md", ".dockerignore"]
+crates = []
+harness = "claude-code-economy"

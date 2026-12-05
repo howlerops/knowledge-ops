@@ -1,0 +1,284 @@
+{
+  "name": "many_entities_precision",
+  "tags": [
+    "hard"
+  ],
+  "description": "Fifteen customers with similar names (Tailwind Traders, Tailwind Foods, Tailwind Logistics, Bluebird Bakery, Bluebird Bank, ...) and overlapping attributes, in one interview. A question about one customer must cite only that customer's claims; a comparison cites both. Spec 0045.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Fifteen customer contracts",
+      "replies": [
+        "Tailwind Traders has payment terms of net 30, a 2 percent rebate once Tailwind Traders passes 20,000 euros a quarter, and renews every January.",
+        "Tailwind Foods has payment terms of net 45, a 3 percent rebate once Tailwind Foods passes 20,000 euros a quarter, and renews every January.",
+        "Tailwind Logistics has payment terms of net 60, a 2 percent rebate once Tailwind Logistics passes 30,000 euros a quarter, and renews every February.",
+        "Bluebird Bakery has payment terms of net 30, a 4 percent rebate once Bluebird Bakery passes 10,000 euros a quarter, and renews every March.",
+        "Bluebird Bank has payment terms of net 45, a 4 percent rebate once Bluebird Bank passes 10,000 euros a quarter, and renews every March.",
+        "Bluebird Bikes has payment terms of net 60, a 3 percent rebate once Bluebird Bikes passes 15,000 euros a quarter, and renews every April.",
+        "Maple Leaf Foods has payment terms of net 30, a 2 percent rebate once Maple Leaf Foods passes 25,000 euros a quarter, and renews every May.",
+        "Maple Leaf Farms has payment terms of net 45, a 5 percent rebate once Maple Leaf Farms passes 25,000 euros a quarter, and renews every May.",
+        "Maple Leaf Paper has payment terms of net 60, a 2 percent rebate once Maple Leaf Paper passes 40,000 euros a quarter, and renews every June.",
+        "Granite Peak Mining has payment terms of net 45, a 6 percent rebate once Granite Peak Mining passes 50,000 euros a quarter, and renews every July.",
+        "Granite Peak Outfitters has payment terms of net 30, a 3 percent rebate once Granite Peak Outfitters passes 12,000 euros a quarter, and renews every July.",
+        "Redwood Trading has payment terms of net 30, a 2 percent rebate once Redwood Trading passes 20,000 euros a quarter, and renews every August.",
+        "Redwood Timber has payment terms of net 60, a 2 percent rebate once Redwood Timber passes 20,000 euros a quarter, and renews every August.",
+        "Redwood Telecom has payment terms of net 45, a 3 percent rebate once Redwood Telecom passes 35,000 euros a quarter, and renews every September.",
+        "Silverline Foods has payment terms of net 60, a 4 percent rebate once Silverline Foods passes 18,000 euros a quarter, and renews every October."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "m1",
+      "message": "What are the payment terms for Tailwind Foods?"
+    },
+    {
+      "op": "ask",
+      "id": "m2",
+      "message": "What rebate does Bluebird Bank get?"
+    },
+    {
+      "op": "ask",
+      "id": "m3",
+      "message": "When does Maple Leaf Farms renew?"
+    },
+    {
+      "op": "ask",
+      "id": "m4",
+      "message": "Which has the longer payment terms, Redwood Timber or Redwood Trading?"
+    },
+    {
+      "op": "ask",
+      "id": "m5",
+      "message": "Compare the rebate percentage of Granite Peak Mining and Granite Peak Outfitters."
+    }
+  ],
+  "checks": [
+    {
+      "type": "entity_count",
+      "name": "fifteen customers, none duplicated, none merged",
+      "names": [
+        [
+          "Tailwind",
+          "Traders"
+        ],
+        [
+          "Tailwind",
+          "Foods"
+        ],
+        [
+          "Tailwind",
+          "Logistics"
+        ],
+        [
+          "Bluebird",
+          "Bakery"
+        ],
+        [
+          "Bluebird",
+          "Bank"
+        ],
+        [
+          "Bluebird",
+          "Bikes"
+        ],
+        [
+          "Maple",
+          "Leaf",
+          "Foods"
+        ],
+        [
+          "Maple",
+          "Leaf",
+          "Farms"
+        ],
+        [
+          "Maple",
+          "Leaf",
+          "Paper"
+        ],
+        [
+          "Granite",
+          "Peak",
+          "Mining"
+        ],
+        [
+          "Granite",
+          "Peak",
+          "Outfitters"
+        ],
+        [
+          "Redwood",
+          "Trading"
+        ],
+        [
+          "Redwood",
+          "Timber"
+        ],
+        [
+          "Redwood",
+          "Telecom"
+        ],
+        [
+          "Silverline",
+          "Foods"
+        ]
+      ],
+      "max_per_name": 1,
+      "min_found": 14,
+      "per_type": true,
+      "exclude_type_any_words": [
+        "topic"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: Tailwind Foods net 45",
+      "words": [
+        "Tailwind Foods",
+        "45"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: Bluebird Bank 4 percent rebate",
+      "words": [
+        "Bluebird Bank",
+        "rebate"
+      ],
+      "any_words": [
+        "4 percent",
+        "4%",
+        "four percent"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: Maple Leaf Farms renews in May",
+      "words": [
+        "Maple Leaf Farms",
+        "May"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "m1 answered",
+      "ask": "m1"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "m1 says net 45",
+      "ask": "m1",
+      "any_words": [
+        "net 45",
+        "net45",
+        "net-45",
+        "45 days",
+        "45"
+      ]
+    },
+    {
+      "type": "citations_subjects",
+      "name": "m1 cites only Tailwind Foods claims",
+      "ask": "m1",
+      "entities": [
+        [
+          "Tailwind",
+          "Foods"
+        ]
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "m2 answered",
+      "ask": "m2"
+    },
+    {
+      "type": "citations_subjects",
+      "name": "m2 cites only Bluebird Bank claims",
+      "ask": "m2",
+      "entities": [
+        [
+          "Bluebird",
+          "Bank"
+        ]
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "m3 answered",
+      "ask": "m3"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "m3 says May",
+      "ask": "m3",
+      "words": [
+        "May"
+      ]
+    },
+    {
+      "type": "citations_subjects",
+      "name": "m3 cites only Maple Leaf Farms claims",
+      "ask": "m3",
+      "entities": [
+        [
+          "Maple",
+          "Farms"
+        ]
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "m4 comparative answered",
+      "ask": "m4"
+    },
+    {
+      "type": "citations_subjects",
+      "name": "m4 cites both Redwood Timber and Redwood Trading, and no other customer",
+      "ask": "m4",
+      "entities": [
+        [
+          "Redwood",
+          "Timber"
+        ],
+        [
+          "Redwood",
+          "Trading"
+        ]
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "m4 says Redwood Timber has the longer terms",
+      "ask": "m4",
+      "words": [
+        "Timber"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "m5 comparative answered",
+      "ask": "m5"
+    },
+    {
+      "type": "citations_subjects",
+      "name": "m5 cites both Granite Peak customers, and no other",
+      "ask": "m5",
+      "entities": [
+        [
+          "Granite",
+          "Mining"
+        ],
+        [
+          "Granite",
+          "Outfitters"
+        ]
+      ]
+    }
+  ]
+}

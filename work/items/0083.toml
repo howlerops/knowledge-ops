@@ -1,0 +1,9 @@
+id = "0083"
+title = "Sign-in over https, a first sign-in, and a rotated key, against Dex"
+spec = "docs/specs/0083-sign-in-over-https-and-first-sign-in.md"
+wave = "36"
+kind = "tooling"
+depends_on = ["0079"]
+owns = ["scripts/real/oidc*", "apps/ui/tests/oidc-real*", "deploy/dex/**"]
+crates = []
+harness = "claude-code-standard"

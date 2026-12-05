@@ -1,0 +1,9 @@
+id = "0055"
+title = "What the first runs after 0054 showed: lost second sides, unanswered named subjects"
+spec = "docs/specs/0055-second-eval-pass.md"
+wave = "23"
+kind = "fix"
+depends_on = ["0054"]
+owns = ["crates/answer/**", "crates/interview/src/ingest.rs", "crates/interview/tests/ingest_*.rs", "crates/conflict/src/detect.rs", "crates/conflict/tests/**", "crates/packs/**", "evals/scenarios/**", "evals/run.py", "evals/README.md"]
+crates = ["ko-answer", "ko-interview", "ko-conflict", "ko-packs"]
+harness = "claude-code-standard"

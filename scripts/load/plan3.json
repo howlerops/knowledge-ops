@@ -1,0 +1,175 @@
+{
+ "sessions": [
+  {
+   "label": "W0",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 1,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W1",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W2",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 64,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W3",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 256,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W4",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "latency": 1,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W5",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_feedback",
+     "clients": 8,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W6",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_interview",
+     "clients": 8,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W7",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_file",
+     "clients": 8,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  },
+  {
+   "label": "W8",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "mix",
+     "clients": 64,
+     "latency": 0,
+     "secs": 8,
+     "warm": 1
+    }
+   ]
+  }
+ ]
+}

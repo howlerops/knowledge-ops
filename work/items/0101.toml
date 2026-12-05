@@ -1,0 +1,9 @@
+id = "0101"
+title = "UI: apply customisations, Customise screen, dev panel"
+spec = "docs/specs/0101-ui-customise-and-dev-panel.md"
+wave = "47"
+kind = "code"
+depends_on = ["0096", "0097", "0098"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

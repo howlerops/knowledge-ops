@@ -1,0 +1,528 @@
+//! The job runner.
+
+use chrono::{DateTime, Utc};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ko_chat::ChatError;
+use ko_control::Metric;
+use ko_files::{FilesError, Placement};
+use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx, TenantId};
+use ko_packs::PackKey;
+use ko_skills::{SkillError, TriggerEvent};
+use ko_store::{Commit, Ref};
+
+use crate::error::RuntimeError;
+use crate::queue::{Job, MAX_ATTEMPTS, QueuedJob};
+use crate::runtime::{Runtime, SyncSummary, record};
+use crate::tenant::TenantRuntime;
+
+/// How many recent commits are inspected for graph events after a job.
+const EVENT_SCAN: usize = 500;
+/// Popular subjects whose packs a tick keeps fresh.
+const POPULAR_ON_TICK: usize = 20;
+/// Popularity ranks used to order a pack refresh.
+const POPULAR_FOR_REFRESH: usize = 500;
+/// A popular subject's Node pack older than this is rebuilt on a tick.
+const PACK_MAX_AGE_HOURS: i64 = 24;
+
+/// Jobs of one kind waiting for one tenant that this process does not serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unserved {
+    pub tenant: TenantId,
+    /// [`Job::kind`]: a fixed word, never content.
+    pub kind: &'static str,
+    pub count: usize,
+}
+
+/// What one [`Worker::drain`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drain {
+    /// Jobs run.
+    pub ran: usize,
+    /// Queued jobs this process left alone, by tenant and kind.
+    pub left: Vec<Unserved>,
+}
+
+/// Runs queued jobs against the runtime.
+pub struct Worker {
+    runtime: Runtime,
+}
+
+impl Worker {
+    pub fn new(runtime: Runtime) -> Self {
+        Self { runtime }
+    }
+
+    /// Runs one job of a tenant this process serves, if any is ready. Returns whether a job
+    /// was taken. A job of a tenant whose graph this process does not hold is not touched.
+    ///
+    /// One job of a tenant runs at a time in this process (its lane), whatever number of
+    /// drains are running; jobs of different tenants run in parallel. A job whose tenant is
+    /// busy is left queued for the drain that holds the lane: that drain looks again when its
+    /// job ends, so no job is stranded. A queue that cannot filter by tenant may hand out a
+    /// job of a busy tenant; the job then waits its turn in the lane.
+    ///
+    /// A job that fails only because another writer moved the head is run again at once
+    /// against the new head and is not a failure (see [`crate::JobRetry`]). Any other failure
+    /// goes back to the queue after a delay, and the third dead-letters it, logged at error
+    /// with the tenant and the job's kind.
+    pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
+        let queue = self.runtime.queue().clone();
+        let lanes = self.runtime.lanes();
+        let served = self.runtime.served_tenants().await;
+        let idle: Vec<TenantId> = served
+            .iter()
+            .copied()
+            .filter(|t| lanes.is_free(*t))
+            .collect();
+        if idle.is_empty() && !served.is_empty() {
+            // Every served tenant has a job running: that drain takes the next one.
+            return false;
+        }
+        let Some(QueuedJob { id, job, attempts }) = queue.next_for(&idle).await else {
+            return false;
+        };
+        let tenant = job.tenant();
+        let kind = job.kind();
+        let lane = lanes.enter(tenant).await;
+        let outcome = self.run_in_lane(&job, now).await;
+        drop(lane);
+        match outcome {
+            Ok(()) => queue.done(id).await,
+            Err(e) => {
+                tracing::warn!(job = id, attempts, error = %e, "job failed");
+                let failures = attempts + 1;
+                if failures >= MAX_ATTEMPTS {
+                    queue.failed(id, e.to_string()).await;
+                    tracing::error!(
+                        %tenant,
+                        kind,
+                        job = id,
+                        failures,
+                        "job dead-lettered: it failed for good and nothing will retry it"
+                    );
+                } else {
+                    // The job stays leased while it waits, so no drain takes it early.
+                    self.runtime.job_retry().wait(failures).await;
+                    queue.failed(id, e.to_string()).await;
+                }
+            }
+        }
+        true
+    }
+
+    /// Runs the job, again at once against the new head each time another writer moved it.
+    async fn run_in_lane(&self, job: &Job, now: DateTime<Utc>) -> Result<(), RuntimeError> {
+        let limit = self.runtime.job_retry().head_moved_retries;
+        let mut lost = 0u32;
+        loop {
+            match self.handle(job.clone(), now).await {
+                Err(e) if e.is_head_moved() && lost < limit => {
+                    lost += 1;
+                    tracing::debug!(tenant = %job.tenant(), kind = job.kind(), lost, "head moved: running the job again");
+                    // Give the writer that won the race the thread it needs.
+                    tokio::task::yield_now().await;
+                }
+                Err(e) if e.is_head_moved() => {
+                    tracing::warn!(
+                        tenant = %job.tenant(),
+                        kind = job.kind(),
+                        lost,
+                        "head moved again and again: counting it as a failure"
+                    );
+                    return Err(e);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Runs until the queue is empty (jobs may enqueue more). Returns jobs processed.
+    pub async fn run_until_idle(&self, now: DateTime<Utc>) -> usize {
+        let mut n = 0;
+        while self.run_once(now).await {
+            n += 1;
+        }
+        n
+    }
+
+    /// One background drain (spec 0075): runs queued work to idle, then reports what this
+    /// process had to leave queued because it does not serve the tenant. Each such
+    /// (tenant, kind) is logged once at warn with its count; no job content. Called on an
+    /// interval by the server, and directly (no clock) by tests.
+    pub async fn drain(&self, now: DateTime<Utc>) -> Drain {
+        let ran = self.run_until_idle(now).await;
+        let served = self.runtime.served_tenants().await;
+        let mut counts: BTreeMap<(TenantId, &'static str), usize> = BTreeMap::new();
+        for queued in self.runtime.queue().waiting_outside(&served).await {
+            *counts
+                .entry((queued.job.tenant(), queued.job.kind()))
+                .or_default() += 1;
+        }
+        let left = counts
+            .into_iter()
+            .map(|((tenant, kind), count)| Unserved {
+                tenant,
+                kind,
+                count,
+            })
+            .collect::<Vec<_>>();
+        for u in &left {
+            tracing::warn!(
+                tenant = %u.tenant,
+                kind = u.kind,
+                count = u.count,
+                "queued jobs for a tenant this process does not serve; they wait for a process that holds its graph"
+            );
+        }
+        Drain { ran, left }
+    }
+
+    async fn handle(&self, job: Job, now: DateTime<Utc>) -> Result<(), RuntimeError> {
+        let job_tenant = job.tenant();
+        let rt = self.runtime.tenant(job_tenant).await?;
+        let sys = rt.system_ctx();
+        match job {
+            Job::Ingest {
+                tenant,
+                sources,
+                cause,
+            } => run_ingest(&rt, &sys, tenant, &sources, cause, now).await?,
+            Job::InterviewWork {
+                tenant,
+                interview,
+                person,
+            } => {
+                rt.work_interview(tenant, interview, person, now).await?;
+            }
+            Job::Settle { commit, .. } => {
+                let store = rt.graph.system_store(&sys)?;
+                let commit = store.get_commit(&sys, &commit).await?;
+                let before = head(&rt, &sys).await?;
+                settle_commits(&rt, &sys, std::slice::from_ref(&commit), &[], now).await?;
+                rt.index_since(&before).await;
+                trigger_since(&rt, &sys, &before).await?;
+                // An erasure has settled: its old text can now be removed from history.
+                if rt.graph.is_erasure_commit(&sys, &commit).await? {
+                    self.runtime
+                        .queue()
+                        .enqueue(Job::PurgeErased { tenant: job_tenant })
+                        .await?;
+                }
+            }
+            Job::PurgeErased { .. } => {
+                rt.purge_erased(now).await?;
+            }
+            Job::Detect { claims, .. } => {
+                let before = head(&rt, &sys).await?;
+                let detection = rt
+                    .conflicts
+                    .detect(&sys, &BranchName::main(), &claims, now)
+                    .await?;
+                let commits: Vec<Commit> = detection.commit.into_iter().collect();
+                settle_commits(&rt, &sys, &commits, &claims, now).await?;
+                rt.index_since(&before).await;
+                trigger_since(&rt, &sys, &before).await?;
+            }
+            Job::Remember { turn, .. } => match rt.chat.remember(&sys, turn, now).await {
+                Ok(_) => {}
+                // The thread was deleted before the job ran: nothing to remember.
+                Err(ChatError::UnknownTurn(_) | ChatError::UnknownThread(_)) => {
+                    tracing::info!(%turn, "remember skipped: the turn is gone");
+                }
+                Err(e) => return Err(e.into()),
+            },
+            Job::FindGaps { .. } => {
+                rt.agenda.find_gaps(&sys, now).await?;
+            }
+            Job::Sync { tenant, connector } => {
+                let mut summary = SyncSummary {
+                    at: now,
+                    new_sources: 0,
+                    documents_created: 0,
+                    documents_updated: 0,
+                    unchanged: 0,
+                    shredded: 0,
+                    done: false,
+                    failed: true,
+                };
+                let report = match rt.sync_connector(&connector, now).await {
+                    Ok(report) => report,
+                    Err(e) => {
+                        self.runtime.record_sync(tenant, &connector, summary);
+                        return Err(e);
+                    }
+                };
+                summary = SyncSummary {
+                    at: now,
+                    new_sources: report.new_sources.len(),
+                    documents_created: report.documents_created,
+                    documents_updated: report.documents_updated,
+                    unchanged: report.unchanged,
+                    shredded: report.shredded,
+                    done: report.done,
+                    failed: false,
+                };
+                self.runtime.record_sync(tenant, &connector, summary);
+                if !report.done {
+                    self.runtime
+                        .queue()
+                        .enqueue(Job::Sync { tenant, connector })
+                        .await?;
+                }
+            }
+            Job::RunSkill {
+                skill,
+                audience,
+                trigger,
+                ..
+            } => match rt.skills.run(&sys, skill, audience, trigger, now).await {
+                Ok(_) => {}
+                Err(e @ (SkillError::NotInAudience(_) | SkillError::Disabled(_))) => {
+                    tracing::info!(%skill, error = %e, "skill run skipped");
+                }
+                Err(e) => return Err(e.into()),
+            },
+            Job::Tick { tenant } => {
+                let queue = self.runtime.queue();
+                for (skill, people) in rt.skills.due(&sys, now).await? {
+                    for audience in people {
+                        queue
+                            .enqueue(Job::RunSkill {
+                                tenant,
+                                skill,
+                                audience,
+                                trigger: TriggerEvent::Schedule { fired_at: now },
+                            })
+                            .await?;
+                    }
+                }
+                for connector in &rt.connectors {
+                    queue
+                        .enqueue(Job::Sync {
+                            tenant,
+                            connector: connector.name().to_owned(),
+                        })
+                        .await?;
+                }
+                // A purge that never ran (it failed for good, or was never queued) is queued
+                // again; a failure here must not stop the rest of the tick.
+                if let Err(e) = rt.purge_tick(now).await {
+                    tracing::warn!(%tenant, error = %e, "purge retry check failed");
+                }
+                refresh_popular(&rt, &sys, now).await?;
+            }
+            Job::Reindex { .. } => {
+                rt.reindex().await?;
+            }
+            Job::Repair { .. } => {
+                rt.repair().await?;
+            }
+            Job::ExtractFile { tenant, item } => {
+                let files = rt.files()?;
+                let before = head(&rt, &sys).await?;
+                let extracted = match files.extract(&sys, item).await {
+                    Ok(e) => e,
+                    // Erased before the job ran: nothing to read.
+                    Err(FilesError::UnknownItem(_)) => {
+                        tracing::info!(%tenant, "extract skipped: the file is gone");
+                        return Ok(());
+                    }
+                    // A failed transcription: the job is retried, and the file is marked
+                    // failed on the last attempt.
+                    Err(e) => return Err(e.into()),
+                };
+                rt.index_since(&before).await;
+                let item = extracted.item;
+                if extracted.written && item.placement.is_ingested() && !item.sources.is_empty() {
+                    let cause = match item.placement {
+                        Placement::Interview(id) => Cause::Interview(id),
+                        _ => Cause::Human,
+                    };
+                    self.runtime
+                        .queue()
+                        .enqueue(Job::Ingest {
+                            tenant,
+                            sources: item.sources,
+                            cause,
+                        })
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One ingest: extraction, conflict checks, packs, the index and the graph events of the
+/// commits it made. Idempotent. Shared by `Job::Ingest` and the completion of an interview,
+/// which runs it inside its own job so that "done" means the knowledge is in.
+pub(crate) async fn run_ingest(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    tenant: ko_kernel::TenantId,
+    sources: &[ko_kernel::SourceId],
+    cause: Cause,
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let before = head(rt, sys).await?;
+    let ingested = rt.pipeline.ingest(sys, sources, cause, now).await;
+    // Commits made before a failure are indexed too; a retry resumes after them.
+    rt.index_since(&before).await;
+    let report = ingested?;
+    tracing::info!(
+        %tenant,
+        entities = report.extracted.entities_created.len(),
+        claims = report.extracted.claims.len(),
+        questions = report.extracted.questions.len(),
+        skipped = report.extracted.skipped.len(),
+        conflicts = report.conflicts.len(),
+        "ingest finished"
+    );
+    // Reasons only: they describe what the model proposed, never source text.
+    for reason in &report.extracted.skipped {
+        tracing::warn!(%tenant, %reason, "extraction item skipped");
+    }
+    record(
+        &**rt.meter(),
+        tenant,
+        Metric::SourcesIngested,
+        sources.len() as u64,
+        now,
+    )
+    .await;
+    if let Err(e) = rt.mark_ingested(sources, now).await {
+        // Only repair relies on the marker; the ingest itself is done.
+        tracing::warn!(%tenant, error = %e, "could not mark sources ingested");
+    }
+    trigger_since(rt, sys, &before).await
+}
+
+async fn head(rt: &TenantRuntime, sys: &TenantCtx) -> Result<ko_kernel::CommitId, RuntimeError> {
+    let store = rt.graph.system_store(sys)?;
+    Ok(store.resolve(sys, &Ref::main()).await?)
+}
+
+/// Queues graph-event skills for every commit on `main` made after `before`, oldest first.
+async fn trigger_since(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    before: &ko_kernel::CommitId,
+) -> Result<(), RuntimeError> {
+    let store = rt.graph.system_store(sys)?;
+    let mut fresh: Vec<Commit> = Vec::new();
+    for commit in store.log(sys, &Ref::main(), EVENT_SCAN).await? {
+        if &commit.id == before {
+            break;
+        }
+        fresh.push(commit);
+    }
+    for commit in fresh.iter().rev() {
+        if !matches!(commit.meta.cause, Cause::Skill(_)) {
+            rt.enqueue_triggered(commit).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Beliefs, then packs, after `commits` (the tail of the ingest chain). Stale packs are
+/// built in the order of how often their subject is asked about, most asked first.
+async fn settle_commits(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    commits: &[Commit],
+    claims: &[ClaimId],
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let main = BranchName::main();
+    let mut to_score: BTreeSet<ClaimId> = claims.iter().copied().collect();
+    for c in commits {
+        to_score.extend(rt.beliefs.affected_by(sys, c).await?);
+    }
+    let mut all: Vec<Commit> = commits.to_vec();
+    // Claims retracted by an erasure or correction: a conflict left without two living sides
+    // is closed (as withdrawn, not resolved), its question dropped, and its remaining claims
+    // are scored again like any claim a conflict commit touches.
+    let withdrawn = rt.conflicts.close_withdrawn(sys, &main, now).await?;
+    // The sweep (spec 0063) may have written commits of its own in the same pass: their
+    // claims are scored and their packs refreshed like the withdrawal's.
+    let mut settled: Vec<Commit> = withdrawn.sweep.commits.clone();
+    if let Some(commit) = withdrawn.commit
+        && !settled.iter().any(|c| c.id == commit.id)
+    {
+        settled.push(commit);
+    }
+    for commit in settled {
+        to_score.extend(rt.beliefs.affected_by(sys, &commit).await?);
+        all.push(commit);
+    }
+    if !to_score.is_empty() {
+        let ids: Vec<ClaimId> = to_score.into_iter().collect();
+        if let Some(commit) = rt.beliefs.recompute(sys, &main, &ids, now).await?.commit {
+            all.push(commit);
+        }
+    }
+    let rank = popularity_rank(rt, sys).await?;
+    for commit in &all {
+        let mut keys = rt.packs.stale_after(sys, commit).await?;
+        // Stable: ties and unranked keys keep `stale_after`'s deterministic order.
+        keys.sort_by_key(|k| pack_rank(&rank, &k.target));
+        // A pack the model cannot summarise is skipped (and logged); the rest still build.
+        for key in keys {
+            rt.packs.build_or_skip(sys, &key, now).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Subject -> position in the most-asked-first list.
+async fn popularity_rank(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+) -> Result<BTreeMap<NodeId, usize>, RuntimeError> {
+    Ok(rt
+        .chat
+        .popular_subjects(sys, POPULAR_FOR_REFRESH)
+        .await?
+        .into_iter()
+        .enumerate()
+        .map(|(i, (subject, _))| (subject, i))
+        .collect())
+}
+
+fn pack_rank(rank: &BTreeMap<NodeId, usize>, target: &PackTarget) -> usize {
+    match target {
+        PackTarget::Node(n) => rank.get(n).copied().unwrap_or(usize::MAX),
+        _ => usize::MAX,
+    }
+}
+
+/// Rebuilds the Node packs of the most asked-about subjects whose packs are over a day old.
+async fn refresh_popular(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let popular = rt.chat.popular_subjects(sys, POPULAR_ON_TICK).await?;
+    if popular.is_empty() {
+        return Ok(());
+    }
+    let cutoff = now - chrono::Duration::hours(PACK_MAX_AGE_HOURS);
+    let view = rt.graph.view(sys, &Ref::main()).await?;
+    let packs = view.records::<Pack>().await?;
+    for (subject, _) in popular {
+        let stale: Vec<PackKey> = packs
+            .iter()
+            .filter(|p| p.value.target == PackTarget::Node(subject) && p.value.built_at < cutoff)
+            .map(|p| PackKey {
+                scope: p.value.scope,
+                target: p.value.target.clone(),
+                profile: p.value.label_set.clone(),
+            })
+            .collect();
+        for key in stale {
+            rt.packs.build_or_skip(sys, &key, now).await?;
+        }
+    }
+    Ok(())
+}

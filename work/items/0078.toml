@@ -1,0 +1,9 @@
+id = "0078"
+title = "The persistent server on a real S3 API (Garage)"
+spec = "docs/specs/0078-omnigraph-on-a-real-s3-api.md"
+wave = "35"
+kind = "code"
+depends_on = ["0074"]
+owns = ["backends/omnigraph/**", "scripts/real/s3*"]
+crates = []
+harness = "claude-code-standard"

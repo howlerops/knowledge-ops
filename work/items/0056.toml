@@ -1,0 +1,9 @@
+id = "0056"
+title = "What the runs after 0055 showed: needless clarifying, own-knowledge definitions, slow interviews"
+spec = "docs/specs/0056-third-eval-pass.md"
+wave = "24"
+kind = "fix"
+depends_on = ["0055"]
+owns = ["crates/answer/**", "crates/interview/src/ingest.rs", "crates/interview/tests/ingest_*.rs", "evals/scenarios/**", "evals/run.py", "evals/README.md"]
+crates = ["ko-answer", "ko-interview"]
+harness = "claude-code-standard"

@@ -1,0 +1,203 @@
+{
+ "sessions": [
+  {
+   "label": "A2",
+   "server": "/var/tmp/ko-load.bin/ko-server-rel",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 60,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 1,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "latency": 1,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_chat",
+     "clients": 64,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_feedback",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_interview",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "mix",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "mix",
+     "clients": 64,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "mix",
+     "clients": 256,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "latency": 1,
+     "secs": 40,
+     "warm": 5
+    }
+   ]
+  },
+  {
+   "label": "D2",
+   "server": "/tmp/claude-0/-home-user-knowledge-ops/70d0a72b-51db-5108-9036-3b03faf4057c/scratchpad/smoke/ko-omni-86",
+   "kind": "omni",
+   "pg": true,
+   "build": "debug",
+   "seed": 150,
+   "people": 32,
+   "max_rss_mb": 6000,
+   "levels": [
+    {
+     "workload": "search",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 64,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 64,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 64,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "latency": 1,
+     "secs": 40,
+     "warm": 5
+    },
+    {
+     "workload": "write_file",
+     "clients": 1,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_file",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_chat",
+     "clients": 1,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_chat",
+     "clients": 64,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_feedback",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "write_interview",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "mix",
+     "clients": 8,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "mix",
+     "clients": 64,
+     "latency": 0,
+     "secs": 20,
+     "warm": 5
+    }
+   ]
+  }
+ ]
+}

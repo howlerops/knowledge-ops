@@ -1,0 +1,6 @@
+id = "0092"
+commit = "f73947d6ec7829b9729d73b4f13d69afb3692e1930411ed118c214787015ba9c"
+landed_at = "2026-12-05T16:22:12Z"
+agent = "worker92"
+tests_passed = 52
+notes = "Warm reads 0 requests at 100,000 items; search 59 ms. Open: compaction keeps old table copies until a purge; cold open and commits still grow with history; budget x 64 open graphs worst case."

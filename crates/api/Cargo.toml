@@ -1,0 +1,67 @@
+[package]
+name = "ko-api"
+description = "HTTP, WebSocket and MCP surface; authn and tenant resolution."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ko-server"
+path = "src/main.rs"
+
+[dependencies]
+ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-policy = { workspace = true }
+ko-models = { workspace = true }
+ko-control = { workspace = true }
+ko-graph = { workspace = true }
+ko-ontology = { workspace = true }
+ko-conflict = { workspace = true }
+ko-interview = { workspace = true }
+ko-answer = { workspace = true }
+ko-chat = { workspace = true }
+ko-worker = { workspace = true }
+ko-skills = { workspace = true }
+ko-connectors = { workspace = true }
+ko-auth = { workspace = true }
+ko-vault = { workspace = true }
+ko-files = { workspace = true }
+ko-index = { workspace = true }
+ko-voice = { workspace = true }
+ko-slack = { workspace = true }
+ko-control-pg = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["net", "signal", "fs"] }
+axum = { version = "0.8", features = ["multipart"] }
+hmac = "0.12"
+subtle = "2"
+base64 = "0.22"
+url = "2"
+# The dispatch to CI (spec 0097): same version and features as ko-models and ko-slack.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+tokio-stream = "0.1"
+futures = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+# The fake OpenID Connect provider, for the sign-in tests and the scripted server.
+ko-auth = { workspace = true, features = ["testkit"] }
+reqwest = { version = "0.12", default-features = false }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+# Paused time, so a request that waits is tested without waiting.
+tokio = { workspace = true, features = ["test-util"] }
+# Spec 0070: the two-process test makes its own schema in the test database.
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }

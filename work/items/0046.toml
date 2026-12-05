@@ -1,0 +1,9 @@
+id = "0046"
+title = "ADLC fixes found in use"
+spec = "docs/specs/0046-adlc-fixes.md"
+wave = "19"
+kind = "tooling"
+depends_on = ["0024", "0028"]
+owns = ["scripts/adlc", "scripts/adlc_lib/**", "scripts/adlc_runner/**", "scripts/tests/**", "docs/ADLC.md"]
+crates = []
+harness = "claude-code-economy"

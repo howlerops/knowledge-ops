@@ -1,0 +1,9 @@
+id = "0037"
+title = "What the first live run showed (real UI, real server, flagship model)"
+spec = "docs/specs/0037-live-run-polish.md"
+wave = "17"
+kind = "fix"
+depends_on = ["0035", "0036"]
+owns = ["crates/answer/**", "crates/chat/**", "crates/packs/**", "crates/api/**", "apps/ui/**", "evals/**"]
+crates = ["ko-answer", "ko-chat", "ko-packs", "ko-api"]
+harness = "claude-code-standard"

@@ -1,0 +1,797 @@
+//! The `/v1` JSON API. Every handler authenticates, builds the caller's context and
+//! delegates to `ko-worker`'s runtime.
+
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+
+use async_trait::async_trait;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use chrono::{DateTime, Utc};
+use futures::Stream;
+use ko_answer::{Step, StepSink};
+use ko_graph::View;
+use ko_kernel::{
+    BranchName, ClaimId, ConflictId, EdgeId, InterviewId, InterviewMode, Node, NodeId, Person,
+    ScopeId, ScopeKind,
+};
+use ko_policy::{Action, Resource, ScopeResolver};
+use ko_store::{Choice, Item, ItemValue, MergeOutcome, MergeResolution, Ref};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::auth::{ApiJson, ApiQuery, Authed};
+use crate::error::ApiError;
+use crate::quota::{self, Use};
+use crate::views::{self, node_json, parse_id};
+use crate::{ApiExtras, ApiState};
+
+type ApiResult<T> = Result<T, ApiError>;
+
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+const DEFAULT_LIMIT: usize = 20;
+const MAX_LIMIT: usize = 200;
+/// How often a merge into `main` is tried when other writers keep moving the head (spec 0093).
+const MERGE_TRIES: usize = 10;
+
+/// With `worker_inline`, runs queued jobs to idle before the caller responds.
+///
+/// Every request that writes calls this, so many drains run at once; the worker keeps one job
+/// of a tenant running at a time (spec 0093), so they do not race each other. A drain that
+/// finds the tenant's lane busy leaves its job to the drain that holds the lane and returns:
+/// the job is not lost, it runs before that drain returns. A write acknowledged here is stored
+/// (the request's own commit) and its follow-up work is queued, never dropped.
+pub(crate) async fn settle(state: &ApiState) {
+    if state.worker_inline {
+        ko_worker::Worker::new(state.runtime.clone())
+            .run_until_idle(Utc::now())
+            .await;
+    }
+}
+
+/// With `worker_inline`, starts a background run of the queue and returns at once: the
+/// interview routes answer 202 while the job is worked (spec 0062).
+pub(crate) fn spawn_worker(state: &ApiState) {
+    if state.worker_inline {
+        let runtime = state.runtime.clone();
+        tokio::spawn(async move {
+            ko_worker::Worker::new(runtime)
+                .run_until_idle(Utc::now())
+                .await;
+        });
+    }
+}
+
+fn now() -> DateTime<Utc> {
+    Utc::now()
+}
+
+fn non_empty(text: &str, what: &str) -> ApiResult<()> {
+    if text.trim().is_empty() {
+        return Err(ApiError::bad_request(format!("{what} must not be empty")));
+    }
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(ApiError::bad_request(format!("{what} is too long")));
+    }
+    Ok(())
+}
+
+pub async fn healthz() -> Json<Value> {
+    Json(json!({ "status": "ok" }))
+}
+
+// ---------------------------------------------------------------- me
+
+pub async fn me(
+    auth: Authed,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let dev_access = crate::dev::has_access(&extras.dev, &auth).await?;
+    // The canary the UI is being served from for this person right now, if any (spec 0100).
+    let canary = crate::dev::active_for(&extras.dev, &auth, &headers, dev_access)
+        .await
+        .map(|c| c.id);
+    let ctx = auth.ctx();
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let principal = view.principal();
+    let name = view
+        .record::<Person>(auth.identity.person.into())
+        .await?
+        .map(|p| p.value.display_name.clone());
+    // What the person may do, so the UI does not have to guess from role names.
+    let authz = auth.rt.graph.authorizer();
+    let can: Vec<&str> = [
+        ("merge", Action::Merge, "Branch"),
+        ("resolve_conflict", Action::ResolveConflict, "Conflict"),
+        ("manage_skill", Action::ManageSkill, "Skill"),
+        ("admin", Action::Admin, "Connector"),
+    ]
+    .into_iter()
+    .filter(|(_, action, ty)| {
+        authz
+            .authorize(principal, *action, &Resource::of_type(ty), ())
+            .is_ok()
+    })
+    .map(|(name, _, _)| name)
+    .collect();
+    let mut teams = Vec::new();
+    for id in &principal.teams {
+        if let Some(t) = view.record::<ko_kernel::Team>((*id).into()).await? {
+            teams.push(json!({ "id": id, "name": t.value.name }));
+        }
+    }
+    Ok(Json(json!({
+        "person": auth.identity.person,
+        "display_name": name,
+        "teams": teams,
+        "roles": principal.roles,
+        "can": can,
+        "dev_access": dev_access,
+        "canary": canary,
+        "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },
+    })))
+}
+
+// ---------------------------------------------------------------- interviews
+
+#[derive(Deserialize)]
+pub struct NewInterview {
+    topic: String,
+    #[serde(default = "default_mode")]
+    mode: InterviewMode,
+    #[serde(default = "default_language")]
+    language: String,
+}
+
+fn default_mode() -> InterviewMode {
+    InterviewMode::Text
+}
+
+pub(crate) fn default_language() -> String {
+    "en".to_owned()
+}
+
+pub async fn create_interview(
+    auth: Authed,
+    ApiJson(body): ApiJson<NewInterview>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    non_empty(&body.topic, "topic")?;
+    let record = auth
+        .rt
+        .sessions
+        .self_start(&auth.ctx(), &body.topic, body.mode, &body.language, now())
+        .await?;
+    let iv = &record.value;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": iv.id, "status": iv.status, "topic": iv.topic,
+            "mode": iv.mode, "language": iv.language,
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct StartBody {
+    #[serde(default)]
+    consent: bool,
+}
+
+pub async fn start_interview(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<StartBody>,
+) -> ApiResult<Json<Value>> {
+    let id: InterviewId = parse_id(&id)?;
+    quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
+    let turn = auth
+        .rt
+        .sessions
+        .start(&auth.ctx(), id, body.consent, now())
+        .await?;
+    Ok(Json(
+        json!({ "interviewer": turn.interviewer, "done": turn.done }),
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum InterviewAction {
+    Decline,
+    Approve,
+    Reject,
+}
+
+pub async fn decline_interview(
+    state: State<ApiState>,
+    auth: Authed,
+    id: Path<String>,
+) -> ApiResult<Json<Value>> {
+    interview_action(state, auth, id, InterviewAction::Decline).await
+}
+
+pub async fn approve_interview(
+    state: State<ApiState>,
+    auth: Authed,
+    id: Path<String>,
+) -> ApiResult<Json<Value>> {
+    interview_action(state, auth, id, InterviewAction::Approve).await
+}
+
+pub async fn reject_interview(
+    state: State<ApiState>,
+    auth: Authed,
+    id: Path<String>,
+) -> ApiResult<Json<Value>> {
+    interview_action(state, auth, id, InterviewAction::Reject).await
+}
+
+async fn interview_action(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(id): Path<String>,
+    action: InterviewAction,
+) -> ApiResult<Json<Value>> {
+    let id: InterviewId = parse_id(&id)?;
+    let ctx = auth.ctx();
+    let result = match action {
+        InterviewAction::Decline => {
+            auth.rt.sessions.decline(&ctx, id, now()).await?;
+            "declined"
+        }
+        InterviewAction::Approve => {
+            auth.rt.sessions.approve(&ctx, id, now()).await?;
+            "approved"
+        }
+        InterviewAction::Reject => {
+            auth.rt.sessions.reject(&ctx, id, now()).await?;
+            "rejected"
+        }
+    };
+    settle(&state).await;
+    Ok(Json(json!({ "id": id, "result": result })))
+}
+
+// ---------------------------------------------------------------- agenda
+
+pub async fn questions(auth: Authed) -> ApiResult<Json<Value>> {
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    let ranked = auth.rt.agenda.ranked(&view).await?;
+    let mut items: Vec<Value> = Vec::new();
+    for (q, score) in &ranked {
+        // How many times people hit this gap (the answer engine counts repeats).
+        let asks = match view.node(q.value.id.into()).await? {
+            Some(n) => n.get().props.get("asks").and_then(Value::as_u64),
+            None => None,
+        };
+        items.push(json!({
+            "id": q.value.id, "text": q.value.text, "status": q.value.status,
+            "priority": q.value.priority, "score": score, "target": q.value.target,
+            "asks": asks.unwrap_or(1),
+        }));
+    }
+    Ok(Json(json!({ "questions": items })))
+}
+
+// ---------------------------------------------------------------- ask (SSE)
+
+#[derive(Deserialize)]
+pub struct AskBody {
+    question: String,
+}
+
+pub(crate) struct ChannelSink(pub(crate) mpsc::Sender<Result<Event, Infallible>>);
+
+pub(crate) fn event<T: serde::Serialize>(name: &str, payload: &T) -> Event {
+    let e = Event::default().event(name);
+    match e.clone().json_data(payload) {
+        Ok(e) => e,
+        Err(_) => e.data("{}"),
+    }
+}
+
+/// The SSE event name and JSON payload of a step.
+pub(crate) fn step_parts(step: &Step) -> (&'static str, Value) {
+    match step {
+        Step::Ack { text } => ("ack", json!({ "text": text })),
+        Step::Tool { tool, detail } => ("tool", json!({ "tool": tool, "detail": detail })),
+        Step::Clarify { question } => ("clarify", json!({ "question": question })),
+        Step::Answer(a) => ("answer", json!(a)),
+        Step::Unanswered {
+            text,
+            question,
+            reason,
+        } => (
+            "unanswered",
+            json!({ "text": text, "question": question, "reason": reason }),
+        ),
+        Step::Noted { text, kind } => ("noted", json!({ "text": text, "kind": kind.as_str() })),
+    }
+}
+
+fn step_event(step: &Step) -> Event {
+    let (name, data) = step_parts(step);
+    event(name, &data)
+}
+
+#[async_trait]
+impl StepSink for ChannelSink {
+    async fn emit(&self, step: Step) {
+        // A closed receiver means the client left; the engine finishes regardless.
+        let _ = self.0.send(Ok(step_event(&step))).await;
+    }
+}
+
+pub async fn ask(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    ApiJson(body): ApiJson<AskBody>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    non_empty(&body.question, "question")?;
+    quota::enforce(&state, &extras, &auth, Use::Question).await?;
+    let (tx, rx) = mpsc::channel(64);
+    let ctx = auth.ctx();
+    tokio::spawn(async move {
+        let sink = ChannelSink(tx.clone());
+        if let Err(e) = auth.rt.ask(&ctx, &body.question, &sink, now()).await {
+            let api: ApiError = e.into();
+            let _ = tx.send(Ok(event("error", &api.body()))).await;
+        }
+    });
+    Ok(Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default()))
+}
+
+// ---------------------------------------------------------------- conflicts
+
+#[derive(Deserialize)]
+pub struct ConflictParams {
+    /// `closed` lists the conflicts that are no longer open instead of the open ones.
+    #[serde(default)]
+    include: Option<String>,
+}
+
+pub async fn list_conflicts(
+    auth: Authed,
+    ApiQuery(p): ApiQuery<ConflictParams>,
+) -> ApiResult<Json<Value>> {
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    let mut items = if p.include.as_deref() == Some("closed") {
+        views::closed_conflicts(&auth.rt, &view).await?
+    } else {
+        views::conflicts(&auth.rt, &view).await?
+    };
+    // Files attached as evidence, as the caller may read them.
+    for item in &mut items {
+        let conflict: Option<ConflictId> = item["id"].as_str().and_then(|s| s.parse().ok());
+        let sides: Vec<ClaimId> = item["claims"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c["id"].as_str().and_then(|s| s.parse().ok()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(conflict) = conflict {
+            item["evidence"] = crate::files::conflict_evidence_json(&auth, conflict, &sides).await;
+        }
+    }
+    Ok(Json(json!({ "conflicts": items })))
+}
+
+#[derive(Deserialize)]
+pub struct ResolveBody {
+    #[serde(default)]
+    winner: Option<ClaimId>,
+    #[serde(default)]
+    note: String,
+}
+
+pub async fn resolve_conflict(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<ResolveBody>,
+) -> ApiResult<Json<Value>> {
+    let id: ConflictId = parse_id(&id)?;
+    if body.note.len() > MAX_TEXT_BYTES {
+        return Err(ApiError::bad_request("note is too long"));
+    }
+    let commit = auth
+        .rt
+        .resolve_conflict(&auth.ctx(), id, body.winner, &body.note, now())
+        .await?;
+    settle(&state).await;
+    Ok(Json(json!({
+        "id": id, "status": "resolved", "winner": body.winner, "commit": commit.id.as_str(),
+    })))
+}
+
+// ---------------------------------------------------------------- search and nodes
+
+#[derive(Deserialize)]
+pub struct SearchParams {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+pub async fn search(auth: Authed, ApiQuery(p): ApiQuery<SearchParams>) -> ApiResult<Json<Value>> {
+    non_empty(&p.q, "q")?;
+    let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    let nodes = views::search(&auth.rt, &view, &p.q, limit).await?;
+    Ok(Json(json!({ "nodes": nodes })))
+}
+
+pub async fn get_node(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let id: NodeId = parse_id(&id)?;
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    views::node_with_edges(&view, id)
+        .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+// ---------------------------------------------------------------- ontology
+
+pub async fn get_ontology(auth: Authed) -> ApiResult<Json<Value>> {
+    let sys = auth.rt.system_ctx();
+    let store = auth.rt.graph.system_store(&sys)?;
+    let ontology = ko_ontology::load(&*store, &sys, &Ref::main()).await?;
+    Ok(Json(json!({ "ontology": ontology })))
+}
+
+#[derive(Deserialize)]
+pub struct ProposalBody {
+    transcript: String,
+    slug: String,
+}
+
+pub async fn propose_ontology(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    ApiJson(body): ApiJson<ProposalBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    non_empty(&body.transcript, "transcript")?;
+    quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
+    let proposal = auth
+        .rt
+        .propose_ontology(&auth.ctx(), &body.transcript, &body.slug, now())
+        .await?;
+    settle(&state).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "branch": proposal.branch.as_str(),
+            "commit": proposal.commit.id.as_str(),
+            "rationale": proposal.rationale,
+            "ontology": proposal.ontology,
+            "diff": proposal.diff.render(),
+        })),
+    ))
+}
+
+// ---------------------------------------------------------------- branches and ledger
+
+/// Branch, diff, merge and ledger views expose cross-person metadata, so they need the
+/// merge permission (leads and admins).
+async fn require_reviewer(auth: &Authed) -> ApiResult<View> {
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    auth.rt.graph.authorizer().authorize(
+        view.principal(),
+        Action::Merge,
+        &Resource::of_type("Branch"),
+        (),
+    )?;
+    Ok(view)
+}
+
+pub async fn list_branches(auth: Authed) -> ApiResult<Json<Value>> {
+    require_reviewer(&auth).await?;
+    let sys = auth.rt.system_ctx();
+    let store = auth.rt.graph.system_store(&sys)?;
+    let branches: Vec<Value> = store
+        .branches(&sys)
+        .await?
+        .iter()
+        .map(|b| json!({ "name": b.name.as_str(), "head": b.head.as_str() }))
+        .collect();
+    Ok(Json(json!({ "branches": branches })))
+}
+
+/// Resolves scope ids through the caller's view.
+struct ViewScopes<'a>(&'a View);
+
+impl ScopeResolver for ViewScopes<'_> {
+    fn kind(&self, scope: ScopeId) -> Option<ScopeKind> {
+        self.0.scope_kind(scope)
+    }
+}
+
+fn branch_name(raw: &str) -> ApiResult<BranchName> {
+    BranchName::new(raw).map_err(|_| ApiError::bad_request("invalid branch name"))
+}
+
+fn changed_props(before: &Node, after: &Node) -> Vec<String> {
+    let keys: BTreeSet<&String> = before.props.keys().chain(after.props.keys()).collect();
+    keys.into_iter()
+        .filter(|k| before.props.get(*k) != after.props.get(*k))
+        .cloned()
+        .collect()
+}
+
+async fn diff_json(auth: &Authed, name: &str) -> ApiResult<Json<Value>> {
+    let view = require_reviewer(auth).await?;
+    let branch = branch_name(name)?;
+    let sys = auth.rt.system_ctx();
+    let store = auth.rt.graph.system_store(&sys)?;
+    let target = Ref::Branch(branch);
+    // The graph's diff shows an erased claim without its statement or value.
+    let diff = auth.rt.graph.diff(&sys, &Ref::main(), &target).await?;
+    let authz = auth.rt.graph.authorizer();
+    let scopes = ViewScopes(&view);
+    let readable = |n: &Node| {
+        authz
+            .authorize_node(view.principal(), Action::Read, &scopes, n.clone())
+            .is_ok()
+    };
+
+    // Nodes first, so edges can be limited to readable endpoints.
+    let mut visible: BTreeSet<NodeId> = BTreeSet::new();
+    let mut entries = Vec::new();
+    for e in &diff.entries {
+        let Item::Node(id) = e.item else { continue };
+        let (before, after) = (node_of(&e.before), node_of(&e.after));
+        if !before.is_none_or(&readable) || !after.is_none_or(&readable) {
+            continue;
+        }
+        visible.insert(id);
+        let change = match (before, after) {
+            (None, Some(_)) => "added",
+            (Some(_), None) => "removed",
+            _ => "changed",
+        };
+        let ty = after.or(before).map(|n| n.ty.as_str().to_owned());
+        let props = match (before, after) {
+            (Some(b), Some(a)) => Some(changed_props(b, a)),
+            _ => None,
+        };
+        entries.push(json!({
+            "kind": "node", "id": id, "change": change, "type": ty, "changed_props": props,
+            "before": before.map(node_json), "after": after.map(node_json),
+        }));
+    }
+    for e in &diff.entries {
+        let Item::Edge(id) = e.item else { continue };
+        let edge = match e.after.as_ref().or(e.before.as_ref()) {
+            Some(ItemValue::Edge(edge)) => edge,
+            _ => continue,
+        };
+        let mut ends_ok = true;
+        for end in [edge.from, edge.to] {
+            ends_ok &= visible.contains(&end) || view.node(end).await?.is_some();
+        }
+        if !ends_ok {
+            continue;
+        }
+        let change = match (&e.before, &e.after) {
+            (None, Some(_)) => "added",
+            (Some(_), None) => "removed",
+            _ => "changed",
+        };
+        entries.push(json!({
+            "kind": "edge", "id": id, "change": change,
+            "type": edge.ty.as_str(), "from": edge.from, "to": edge.to,
+        }));
+    }
+
+    let current = ko_ontology::load(&*store, &sys, &Ref::main()).await;
+    let proposed = ko_ontology::load(&*store, &sys, &target).await;
+    let ontology_diff = match (current, proposed) {
+        (Ok(c), Ok(p)) => Some(c.diff(&p).render()),
+        _ => None,
+    };
+    Ok(Json(
+        json!({ "entries": entries, "ontology_diff": ontology_diff }),
+    ))
+}
+
+fn node_of(v: &Option<ItemValue>) -> Option<&Node> {
+    match v {
+        Some(ItemValue::Node(n)) => Some(n),
+        _ => None,
+    }
+}
+
+pub async fn branch_get(auth: Authed, Path(rest): Path<String>) -> ApiResult<Json<Value>> {
+    match rest.strip_suffix("/diff") {
+        Some(name) => diff_json(&auth, name).await,
+        None => Err(ApiError::not_found()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireItem {
+    Node(NodeId),
+    Edge(EdgeId),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireChoice {
+    Ours,
+    Theirs,
+}
+
+#[derive(Deserialize)]
+struct WireResolution {
+    item: WireItem,
+    choice: WireChoice,
+}
+
+#[derive(Deserialize)]
+pub struct MergeBody {
+    #[serde(default)]
+    resolutions: Vec<WireResolution>,
+}
+
+pub async fn branch_post(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(rest): Path<String>,
+    ApiJson(body): ApiJson<MergeBody>,
+) -> ApiResult<Json<Value>> {
+    let Some(name) = rest.strip_suffix("/merge") else {
+        return Err(ApiError::not_found());
+    };
+    let source = branch_name(name)?;
+    if source.is_main() {
+        return Err(ApiError::bad_request("cannot merge main into itself"));
+    }
+    let resolutions: Vec<MergeResolution> = body
+        .resolutions
+        .iter()
+        .map(|r| MergeResolution {
+            item: match r.item {
+                WireItem::Node(n) => Item::Node(n),
+                WireItem::Edge(e) => Item::Edge(e),
+            },
+            choice: match r.choice {
+                WireChoice::Ours => Choice::Ours,
+                WireChoice::Theirs => Choice::Theirs,
+            },
+        })
+        .collect();
+    let message = format!("merge {}", source.as_str());
+    // One atomic commit that reads both branches again on each try: when it fails because
+    // another writer moved `main`, nothing was stored and it is safe to run it again. After
+    // the last try the caller gets the `409 head_moved` error, never a success.
+    let mut tries = 1;
+    let outcome = loop {
+        match auth
+            .rt
+            .graph
+            .merge(
+                &auth.ctx(),
+                &source,
+                &BranchName::main(),
+                &resolutions,
+                &message,
+            )
+            .await
+        {
+            Err(ko_graph::GraphError::Store(ko_store::StoreError::HeadMoved { .. }))
+                if tries < MERGE_TRIES =>
+            {
+                tries += 1;
+                tokio::task::yield_now().await;
+            }
+            other => break other?,
+        }
+    };
+    let result = match outcome {
+        MergeOutcome::UpToDate => json!({ "outcome": "up_to_date" }),
+        MergeOutcome::FastForward(c) => json!({ "outcome": "fast_forward", "commit": c.as_str() }),
+        MergeOutcome::Merged(c) => json!({ "outcome": "merged", "commit": c.id.as_str() }),
+        MergeOutcome::Conflicts(conflicts) => {
+            let list: Vec<Value> = conflicts
+                .iter()
+                .map(|c| {
+                    let item = match c.item {
+                        Item::Node(n) => json!({ "node": n }),
+                        Item::Edge(e) => json!({ "edge": e }),
+                    };
+                    json!({ "item": item, "fields": c.fields })
+                })
+                .collect();
+            return Err(ApiError::conflict(
+                "merge_conflicts",
+                "the branch conflicts with main; supply resolutions",
+            )
+            .with_details(json!({ "conflicts": list })));
+        }
+    };
+    settle(&state).await;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+pub struct LedgerParams {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+pub async fn ledger(auth: Authed, ApiQuery(p): ApiQuery<LedgerParams>) -> ApiResult<Json<Value>> {
+    require_reviewer(&auth).await?;
+    let limit = p.limit.unwrap_or(50).clamp(1, 500);
+    let sys = auth.rt.system_ctx();
+    let store = auth.rt.graph.system_store(&sys)?;
+    let commits: Vec<Value> = store
+        .log(&sys, &Ref::main(), limit)
+        .await?
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id.as_str(), "actor": c.meta.actor, "cause": c.meta.cause,
+                "message": c.meta.message, "at": c.meta.at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "commits": commits })))
+}
+
+#[cfg(test)]
+mod tests {
+    use ko_answer::{NotedKind, Step};
+
+    use super::step_parts;
+
+    #[test]
+    fn unanswered_event_carries_its_reason() {
+        use ko_answer::UnansweredReason;
+        let (name, data) = step_parts(&Step::Unanswered {
+            text: "no".into(),
+            question: None,
+            reason: Some(UnansweredReason::LowConfidence {
+                confidence: 0.2,
+                min_confidence: 0.4,
+            }),
+        });
+        assert_eq!(name, "unanswered");
+        assert_eq!(data["reason"]["kind"], "low_confidence");
+        assert_eq!(data["reason"]["min_confidence"], 0.4);
+        let (_, data) = step_parts(&Step::Unanswered {
+            text: "no".into(),
+            question: None,
+            reason: None,
+        });
+        assert!(data["reason"].is_null());
+    }
+
+    #[test]
+    fn noted_event_carries_its_kind() {
+        let (name, data) = step_parts(&Step::Noted {
+            text: "ok".into(),
+            kind: NotedKind::Preference,
+        });
+        assert_eq!(name, "noted");
+        assert_eq!(data["kind"], "preference");
+        let (_, data) = step_parts(&Step::Noted {
+            text: "ok".into(),
+            kind: NotedKind::Knowledge,
+        });
+        assert_eq!(data["kind"], "knowledge");
+    }
+}

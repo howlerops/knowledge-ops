@@ -1,0 +1,9 @@
+id = "0082"
+title = "A purge the storage server cannot do safely is visible to an admin"
+spec = "docs/specs/0082-a-purge-the-storage-refuses-is-visible.md"
+wave = "36"
+kind = "code"
+depends_on = ["0078"]
+owns = ["backends/omnigraph/**", "crates/worker/src/tenant/erasures.rs", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/api/src/admin.rs", "crates/api/tests/erasure*", "crates/api/AGENTS.md", "crates/store/**", "scripts/real/s3*"]
+crates = ["ko-store", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

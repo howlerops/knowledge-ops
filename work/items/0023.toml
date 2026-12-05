@@ -1,0 +1,20 @@
+id = "0023"
+title = "Interview knowledge to company scope; read-only ask for skills"
+spec = "docs/specs/0023-interview-scope-and-readonly-ask.md"
+wave = "6b"
+kind = "fix"
+depends_on = ["0015", "0016", "0018", "0021"]
+owns = [
+    "crates/interview/src/session.rs",
+    "crates/interview/tests/session_*.rs",
+    "crates/interview/tests/common/mod.rs",
+    "crates/interview/AGENTS.md",
+    "crates/answer/src/**",
+    "crates/answer/tests/**",
+    "crates/answer/AGENTS.md",
+    "crates/skills/src/engine.rs",
+    "crates/skills/tests/**",
+    "crates/skills/AGENTS.md",
+]
+crates = ["ko-interview", "ko-answer", "ko-skills", "ko-api"]
+harness = "claude-code-standard"

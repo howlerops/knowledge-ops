@@ -1,0 +1,6 @@
+id = "0097"
+commit = "35b5350d74285d14cf8b31066438703225895d15102a335b2c8ce43d5593180c"
+landed_at = "2026-12-05T16:43:43Z"
+agent = "worker97"
+tests_passed = 193
+notes = "Dispatch runs inside the POST. Follow-ups: Postgres store in control-pg; DEPLOY docs, chart and compose variables; flag keyed on the person's email in a listed tenant."

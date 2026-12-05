@@ -1,0 +1,609 @@
+//! Process-wide composition: store, registry, meter, models, queue and policies.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ko_connectors::Connector;
+use ko_control::{
+    MemoryMeter, MemoryRegistry, Meter, Metric, Tenant, TenantRegistry, TenantStatus, UsageEvent,
+    tenant_ctx,
+};
+use ko_graph::Graph;
+use ko_index::EmbeddingIndex;
+use ko_kernel::{Actor, Person, Region, SourceId, TenantCtx, TenantId};
+use ko_models::{Embedder, ModelSet, RetryPolicy, Sleeper};
+use ko_policy::{Authorizer, PolicySet};
+use ko_skills::{ActionRegistry, SkillSettings};
+use ko_store::{MemoryStore, Store};
+use ko_vault::Vault;
+
+use crate::board::InterviewBoard;
+use crate::error::RuntimeError;
+use crate::queue::{JobQueue, MemoryQueue};
+use crate::tenant::{Extras, TenantRuntime};
+
+/// Where a tenant's models come from.
+#[async_trait]
+pub trait ModelSource: Send + Sync {
+    async fn models_for(&self, tenant: &Tenant) -> Result<ModelSet, RuntimeError>;
+
+    /// The per-tenant provider settings behind this source, when it has them (`TenantModels`).
+    fn tenant_models(&self) -> Option<&crate::TenantModels> {
+        None
+    }
+
+    /// Whose provider credential the set `models_for` returns for this tenant uses, as the
+    /// opaque name of the rate limit that credential owns (`ResilientChat::with_limit_scope`).
+    /// Empty (the default) is the platform's shared credential: every such tenant takes turns on
+    /// one limiter. A source that gives a tenant a credential of its own (its key, not the
+    /// platform's) must return a scope no other tenant has, for example `tenant:<id>`. Never a
+    /// key or anything derived from one. Existing implementors keep the default.
+    async fn limit_scope(&self, tenant: &Tenant) -> Result<String, RuntimeError> {
+        let _ = tenant;
+        Ok(String::new())
+    }
+}
+
+/// The same model set for every tenant (dev, tests).
+pub struct FixedModels(pub ModelSet);
+
+#[async_trait]
+impl ModelSource for FixedModels {
+    async fn models_for(&self, _tenant: &Tenant) -> Result<ModelSet, RuntimeError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Connectors configured for a tenant. Built by the host; secrets never pass through jobs.
+#[async_trait]
+pub trait ConnectorSource: Send + Sync {
+    async fn connectors_for(
+        &self,
+        tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError>;
+}
+
+/// No connectors for any tenant (the default).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoConnectors;
+
+#[async_trait]
+impl ConnectorSource for NoConnectors {
+    async fn connectors_for(
+        &self,
+        _tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A fixed connector list per tenant (dev, tests). Tenants not in the map have none.
+#[derive(Clone, Default)]
+pub struct FixedConnectors(pub BTreeMap<TenantId, Vec<Arc<dyn Connector>>>);
+
+#[async_trait]
+impl ConnectorSource for FixedConnectors {
+    async fn connectors_for(
+        &self,
+        tenant: &Tenant,
+    ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError> {
+        Ok(self.0.get(&tenant.id).cloned().unwrap_or_default())
+    }
+}
+
+/// The embedding index and the embedder that fills and queries it.
+pub type IndexHandles = (Arc<dyn EmbeddingIndex>, Arc<dyn Embedder>);
+
+/// Everything a `Runtime` is made of.
+pub struct RuntimeParts {
+    pub store: Arc<dyn Store>,
+    pub registry: Arc<dyn TenantRegistry>,
+    pub meter: Arc<dyn Meter>,
+    pub models: Arc<dyn ModelSource>,
+    pub queue: Arc<dyn JobQueue>,
+    pub policies: PolicySet,
+    pub connectors: Arc<dyn ConnectorSource>,
+    /// Outbound actions the host has implemented.
+    pub actions: ActionRegistry,
+    /// Tenant-approved outbound action names. Default empty: no outbound actions.
+    pub allowed_actions: BTreeSet<String>,
+    /// When present, every graph the runtime builds seals new sources in it (so erasure
+    /// works). `None`: sources are stored as given.
+    pub vault: Option<Arc<Vault>>,
+    /// When present, claims are embedded after every commit that changes them, and answers and
+    /// conflict detection also retrieve by meaning. The embedder embeds both the stored claims
+    /// and the questions, so it must be the one the index was filled with.
+    pub index: Option<IndexHandles>,
+}
+
+/// How a tenant's chat calls are retried (see `ko_models::ResilientChat`).
+///
+/// The default is the library's: three attempts, 500 ms base delay, 8 s cap, real sleeping
+/// and an unseeded jitter. Tests inject a sleeper and a seed.
+#[derive(Clone, Default)]
+pub struct ChatRetry {
+    pub policy: RetryPolicy,
+    /// Replaces the function that waits between attempts.
+    pub sleeper: Option<Sleeper>,
+    /// Fixes the jitter source.
+    pub seed: Option<u64>,
+}
+
+/// How the worker treats a job that fails (spec 0093).
+///
+/// Two rules. A failure that is only a lost race for the branch head (`HeadMoved`) is not a
+/// failure of the job: the worker runs the job again at once, against the new head, and the
+/// queue never hears of it, so it does not count toward [`crate::MAX_ATTEMPTS`]. The one bound
+/// is `head_moved_retries` consecutive losses of the same job in this process; each loss means
+/// another commit landed, so the system as a whole progressed, and a job that loses that many
+/// times in a row is stuck for another reason (or moves the head itself), so it then falls
+/// under the ordinary rule. Every other failure goes back to the queue (three failures
+/// dead-letter the job), after a wait that doubles with each failure.
+///
+/// The default waits 250 ms, then 500 ms, with real sleeping. Tests inject a sleeper.
+#[derive(Clone)]
+pub struct JobRetry {
+    /// The wait after the first failure; it doubles after each further one.
+    pub base_delay: std::time::Duration,
+    /// The longest wait.
+    pub max_delay: std::time::Duration,
+    /// Consecutive head-moved reruns of one job before the ordinary rule applies.
+    pub head_moved_retries: u32,
+    /// Replaces the function that waits between attempts.
+    pub sleeper: Option<Sleeper>,
+}
+
+impl Default for JobRetry {
+    fn default() -> Self {
+        Self {
+            base_delay: std::time::Duration::from_millis(250),
+            max_delay: std::time::Duration::from_secs(8),
+            head_moved_retries: 100,
+            sleeper: None,
+        }
+    }
+}
+
+impl JobRetry {
+    /// The wait after the `failures`-th failure of a job (1 for the first).
+    pub fn delay(&self, failures: u32) -> std::time::Duration {
+        let doublings = failures.saturating_sub(1).min(16);
+        self.base_delay
+            .saturating_mul(1u32 << doublings)
+            .min(self.max_delay)
+    }
+
+    pub(crate) async fn wait(&self, failures: u32) {
+        let delay = self.delay(failures);
+        if delay.is_zero() {
+            return;
+        }
+        match &self.sleeper {
+            Some(sleep) => sleep(delay).await,
+            None => tokio::time::sleep(delay).await,
+        }
+    }
+}
+
+/// One lane per tenant: at most one job of a tenant runs at a time in this process, however
+/// many drains are running. Lanes of different tenants are independent.
+#[derive(Clone, Default)]
+pub(crate) struct Lanes {
+    lanes: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl Lanes {
+    fn lane(&self, tenant: TenantId) -> Arc<tokio::sync::Mutex<()>> {
+        self.lanes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tenant)
+            .or_default()
+            .clone()
+    }
+
+    /// Whether no job of the tenant is running right now.
+    pub(crate) fn is_free(&self, tenant: TenantId) -> bool {
+        self.lane(tenant).try_lock().is_ok()
+    }
+
+    /// Waits for the tenant's lane (first come, first served) and holds it until dropped.
+    pub(crate) async fn enter(&self, tenant: TenantId) -> tokio::sync::OwnedMutexGuard<()> {
+        self.lane(tenant).lock_owned().await
+    }
+}
+
+/// What the last sync job of a connector did (kept in memory by the runtime; no cursor,
+/// secret or error text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncSummary {
+    pub at: DateTime<Utc>,
+    pub new_sources: usize,
+    pub documents_created: usize,
+    pub documents_updated: usize,
+    pub unchanged: usize,
+    pub shredded: usize,
+    /// The connector has nothing more for now.
+    pub done: bool,
+    /// The run ended with a connector error.
+    pub failed: bool,
+}
+
+/// A request to create a tenant.
+#[derive(Debug, Clone)]
+pub struct NewTenant {
+    pub slug: String,
+    pub name: String,
+    pub region: Region,
+    pub domains: Vec<String>,
+    pub regulated: bool,
+    pub admin: Person,
+}
+
+/// Shared handles; cheap to clone.
+#[derive(Clone)]
+pub struct Runtime {
+    store: Arc<dyn Store>,
+    registry: Arc<dyn TenantRegistry>,
+    meter: Arc<dyn Meter>,
+    authorizer: Arc<Authorizer>,
+    models: Arc<dyn ModelSource>,
+    queue: Arc<dyn JobQueue>,
+    connectors: Arc<dyn ConnectorSource>,
+    actions: ActionRegistry,
+    allowed_actions: BTreeSet<String>,
+    regulated_actions: BTreeSet<String>,
+    chat_retry: ChatRetry,
+    syncs: Arc<Mutex<BTreeMap<(TenantId, String), SyncSummary>>>,
+    vault: Option<Arc<Vault>>,
+    index: Option<IndexParts>,
+    /// Tenants whose crash repair ran in this process.
+    repaired_tenants: Arc<Mutex<BTreeSet<TenantId>>>,
+    /// Sources repair has queued in this process (so a repair run twice queues them once).
+    repaired_sources: Arc<Mutex<BTreeSet<SourceId>>>,
+    /// Interview work in progress in this process (spec 0062).
+    interviews: InterviewBoard,
+    /// Days within which an erasure's purge must have run (`KO_ERASURE_PURGE_DAYS`).
+    purge_days: u32,
+    /// The tenant lanes jobs run in (spec 0093).
+    lanes: Lanes,
+    job_retry: JobRetry,
+}
+
+/// The embedding index and the embedder that fills and queries it.
+#[derive(Clone)]
+pub(crate) struct IndexParts {
+    pub index: Arc<dyn EmbeddingIndex>,
+    pub embedder: Arc<dyn Embedder>,
+}
+
+impl Runtime {
+    pub fn new(parts: RuntimeParts) -> Self {
+        Self {
+            store: parts.store,
+            registry: parts.registry,
+            meter: parts.meter,
+            authorizer: Arc::new(Authorizer::new(parts.policies)),
+            models: parts.models,
+            queue: parts.queue,
+            connectors: parts.connectors,
+            actions: parts.actions,
+            allowed_actions: parts.allowed_actions,
+            regulated_actions: BTreeSet::new(),
+            chat_retry: ChatRetry::default(),
+            syncs: Arc::default(),
+            vault: parts.vault,
+            index: parts
+                .index
+                .map(|(index, embedder)| IndexParts { index, embedder }),
+            repaired_tenants: Arc::default(),
+            repaired_sources: Arc::default(),
+            interviews: InterviewBoard::default(),
+            purge_days: ko_graph::DEFAULT_PURGE_DAYS,
+            lanes: Lanes::default(),
+            job_retry: JobRetry::default(),
+        }
+    }
+
+    /// How failed jobs are retried (see [`JobRetry`]).
+    pub fn with_job_retry(mut self, retry: JobRetry) -> Self {
+        self.job_retry = retry;
+        self
+    }
+
+    pub(crate) fn job_retry(&self) -> &JobRetry {
+        &self.job_retry
+    }
+
+    pub(crate) fn lanes(&self) -> &Lanes {
+        &self.lanes
+    }
+
+    /// The number of days within which an erasure's purge must have run and every backup taken
+    /// before it must have expired (1 to 365; anything else is clamped). Default
+    /// [`ko_graph::DEFAULT_PURGE_DAYS`]. After this, a purge still pending is overdue.
+    pub fn with_erasure_purge_days(mut self, days: u32) -> Self {
+        self.purge_days = days.clamp(1, 365);
+        self
+    }
+
+    /// See [`Runtime::with_erasure_purge_days`].
+    pub fn erasure_purge_days(&self) -> u32 {
+        self.purge_days
+    }
+
+    /// A counter that changes whenever a job working an interview ends (spec 0062): a client
+    /// that waits for interview work looks again each time it changes.
+    pub fn interview_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.interviews.subscribe()
+    }
+
+    /// The vault that seals sources and holds secrets, when the runtime has one.
+    pub fn vault(&self) -> Option<&Arc<Vault>> {
+        self.vault.as_ref()
+    }
+
+    /// The embedding index (and its embedder), when the runtime has one.
+    pub fn index(&self) -> Option<IndexHandles> {
+        self.index
+            .as_ref()
+            .map(|i| (i.index.clone(), i.embedder.clone()))
+    }
+
+    /// The summary of the connector's last sync job for the tenant, if one ran.
+    pub fn last_sync(&self, tenant: TenantId, connector: &str) -> Option<SyncSummary> {
+        self.syncs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(tenant, connector.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn record_sync(&self, tenant: TenantId, connector: &str, summary: SyncSummary) {
+        self.syncs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((tenant, connector.to_owned()), summary);
+    }
+
+    /// Actions that regulated tenants may use in addition to being in `allowed_actions`.
+    /// Default empty: a regulated tenant runs no outbound actions.
+    pub fn with_regulated_actions(mut self, actions: BTreeSet<String>) -> Self {
+        self.regulated_actions = actions;
+        self
+    }
+
+    /// How every tenant's chat calls are retried. Default: [`ChatRetry::default`].
+    pub fn with_chat_retry(mut self, retry: ChatRetry) -> Self {
+        self.chat_retry = retry;
+        self
+    }
+
+    /// All-in-memory runtime for dev and tests.
+    pub fn in_memory(models: ModelSet) -> Self {
+        Self::in_memory_with(models, Arc::new(NoConnectors), ActionRegistry::new())
+    }
+
+    /// Like [`Runtime::in_memory`] with connectors and outbound actions.
+    pub fn in_memory_with(
+        models: ModelSet,
+        connectors: Arc<dyn ConnectorSource>,
+        actions: ActionRegistry,
+    ) -> Self {
+        Self::new(RuntimeParts {
+            store: Arc::new(MemoryStore::new()),
+            registry: Arc::new(MemoryRegistry::new()),
+            meter: Arc::new(MemoryMeter::new()),
+            models: Arc::new(FixedModels(models)),
+            queue: Arc::new(MemoryQueue::new()),
+            policies: PolicySet::default_policies(),
+            connectors,
+            actions,
+            allowed_actions: BTreeSet::new(),
+            vault: Some(Arc::new(Vault::in_memory())),
+            index: None,
+        })
+    }
+
+    /// All-in-memory runtime whose tenants may choose their own model provider (spec 0038):
+    /// tenants without a setting use `default` (the environment-configured set), the rest use
+    /// the provider their admin saved, with keys in a `MemorySecrets`. `policy` is the
+    /// operator's rule for private model hosts. The same registry serves both.
+    pub fn in_memory_with_tenant_models(
+        default: ModelSet,
+        connectors: Arc<dyn ConnectorSource>,
+        actions: ActionRegistry,
+        policy: ko_control::HostPolicy,
+    ) -> Self {
+        let registry = Arc::new(MemoryRegistry::new());
+        let vault = Arc::new(Vault::in_memory());
+        let models = crate::TenantModels::new(
+            Arc::new(FixedModels(default)),
+            registry.clone(),
+            Arc::new(crate::VaultSecrets::new(vault.clone())),
+        )
+        .with_host_policy(policy);
+        Self::new(RuntimeParts {
+            store: Arc::new(MemoryStore::new()),
+            registry,
+            meter: Arc::new(MemoryMeter::new()),
+            models: Arc::new(models),
+            queue: Arc::new(MemoryQueue::new()),
+            policies: PolicySet::default_policies(),
+            connectors,
+            actions,
+            allowed_actions: BTreeSet::new(),
+            vault: Some(vault),
+            index: None,
+        })
+    }
+
+    /// Registers the tenant, bootstraps its graph with the admin, marks it Active.
+    ///
+    /// If bootstrap fails the tenant stays `Provisioning` and the error is returned.
+    pub async fn provision(
+        &self,
+        new: NewTenant,
+        now: DateTime<Utc>,
+    ) -> Result<Tenant, RuntimeError> {
+        let mut tenant = Tenant {
+            id: TenantId::new(),
+            slug: new.slug,
+            name: new.name,
+            region: new.region,
+            domains: new.domains,
+            regulated: new.regulated,
+            status: TenantStatus::Provisioning,
+            created_at: now,
+        };
+        self.registry.create(tenant.clone()).await?;
+        // Domains are stored lowercase by the registry; return what it holds.
+        let ctx = TenantCtx::new(tenant.id, tenant.region.clone(), Actor::System);
+        self.graph().bootstrap(&ctx, new.admin).await?;
+        self.registry
+            .set_status(tenant.id, TenantStatus::Active)
+            .await?;
+        tenant.domains = tenant.domains.iter().map(|d| d.to_lowercase()).collect();
+        tenant.status = TenantStatus::Active;
+        Ok(tenant)
+    }
+
+    /// Builds the tenant's engines. Fails with `UnknownTenant` for a missing id and with the
+    /// control error for a tenant that is not active.
+    pub async fn tenant(&self, id: TenantId) -> Result<TenantRuntime, RuntimeError> {
+        let tenant = self
+            .registry
+            .get(id)
+            .await?
+            .ok_or(RuntimeError::UnknownTenant(id))?;
+        // Also the active-status gate.
+        tenant_ctx(&tenant, Actor::System)?;
+        let models = self.models.models_for(&tenant).await?;
+        models.validate(tenant.regulated)?;
+        // A tenant's own provider settings mean its own credential, so its own rate limit; every
+        // other tenant calls with the platform's credential and shares one limiter.
+        let limit_scope = self.models.limit_scope(&tenant).await?;
+        let connectors = self.connectors.connectors_for(&tenant).await?;
+        let settings = SkillSettings {
+            allowed_actions: self.allowed_actions.clone(),
+            regulated: tenant.regulated,
+            regulated_actions: self.regulated_actions.clone(),
+        };
+        let rt = TenantRuntime::build(
+            tenant,
+            self.graph(),
+            models,
+            self.meter.clone(),
+            self.queue.clone(),
+            Extras {
+                connectors,
+                actions: self.actions.clone(),
+                settings,
+                retry: self.chat_retry.clone(),
+                limit_scope,
+                index: self.index.clone(),
+                repaired: self.repaired_sources.clone(),
+                board: self.interviews.clone(),
+                vault: self.vault.clone(),
+                purge_days: self.purge_days,
+            },
+        );
+        // Crash repair, once per tenant after start. A failure is logged and tried again on
+        // the tenant's next use; it never keeps the tenant from working.
+        let first = self
+            .repaired_tenants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id);
+        if first && let Err(e) = rt.repair().await {
+            tracing::warn!(tenant = %id, error = %e, "crash repair failed");
+            self.repaired_tenants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+        }
+        Ok(rt)
+    }
+
+    /// The tenant-settable model providers, when the runtime was built over `TenantModels`.
+    pub fn tenant_models(&self) -> Option<&crate::TenantModels> {
+        self.models.tenant_models()
+    }
+
+    /// The tenants this process can serve: registered tenants whose graph its store holds (for
+    /// the in-memory store the graphs of this process, for a persistent one every tenant whose
+    /// data directory it has opened). A tenant whose graph cannot be reached, for any reason,
+    /// is left out: its jobs wait for a process that holds it (spec 0075). Registry or store
+    /// trouble yields fewer tenants, never a job run against a graph that is not there.
+    pub async fn served_tenants(&self) -> Vec<TenantId> {
+        let tenants = match self.registry.list().await {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot list tenants to find the ones this process serves");
+                return Vec::new();
+            }
+        };
+        let mut served = Vec::new();
+        for tenant in tenants {
+            // Any status: a suspended tenant's job still runs here and fails on the active
+            // gate in `Runtime::tenant`, as before; whether the graph is here is what counts.
+            let ctx = TenantCtx::new(tenant.id, tenant.region.clone(), Actor::System);
+            if self
+                .store
+                .resolve(&ctx, &ko_store::Ref::main())
+                .await
+                .is_ok()
+            {
+                served.push(tenant.id);
+            }
+        }
+        served
+    }
+
+    pub fn registry(&self) -> &Arc<dyn TenantRegistry> {
+        &self.registry
+    }
+
+    pub fn meter(&self) -> &Arc<dyn Meter> {
+        &self.meter
+    }
+
+    pub fn queue(&self) -> &Arc<dyn JobQueue> {
+        &self.queue
+    }
+
+    pub fn store(&self) -> &Arc<dyn Store> {
+        &self.store
+    }
+
+    pub fn authorizer(&self) -> &Arc<Authorizer> {
+        &self.authorizer
+    }
+
+    fn graph(&self) -> Graph {
+        let graph = Graph::new(self.store.clone(), self.authorizer.clone());
+        match &self.vault {
+            Some(vault) => graph.with_vault((**vault).clone()),
+            None => graph,
+        }
+    }
+}
+
+pub(crate) async fn record(
+    meter: &dyn Meter,
+    tenant: TenantId,
+    metric: Metric,
+    quantity: u64,
+    at: DateTime<Utc>,
+) {
+    meter
+        .record(UsageEvent {
+            tenant,
+            metric,
+            quantity,
+            at,
+        })
+        .await;
+}

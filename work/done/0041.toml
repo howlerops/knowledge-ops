@@ -1,0 +1,6 @@
+id = "0041"
+commit = "f911caa"
+landed_at = "2026-12-03T03:31:16Z"
+agent = "sonnet"
+tests_passed = 10
+notes = "Erasure settle does not close a conflict that lost a side; ingest's own conflict check does not use the index (both in 0050). No API test for the 503 yet (0048)."

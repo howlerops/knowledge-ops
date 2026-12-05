@@ -1,0 +1,9 @@
+id = "0072"
+title = "Erasing a person reaches the rest of what they wrote"
+spec = "docs/specs/0072-person-erasure-remainder.md"
+wave = "33"
+kind = "code"
+depends_on = ["0069"]
+owns = ["crates/chat/**", "crates/answer/**", "crates/skills/**", "crates/conflict/**", "crates/interview/**", "crates/api/**"]
+crates = ["ko-chat", "ko-answer", "ko-skills", "ko-conflict", "ko-interview", "ko-api"]
+harness = "claude-code-standard"

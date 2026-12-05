@@ -1,0 +1,9 @@
+id = "0030"
+title = "A server that survives restart (Omnigraph store, file registry)"
+spec = "docs/specs/0030-persistent-server.md"
+wave = "10"
+kind = "code"
+depends_on = ["0018", "0026", "0027"]
+owns = ["crates/store/src/**", "crates/store/Cargo.toml", "crates/control/**", "crates/api/src/lib.rs", "crates/api/src/main.rs", "crates/api/src/serve.rs", "crates/api/AGENTS.md", "backends/omnigraph/**", "docs/adr/0006-omnigraph-store-mapping.md"]
+crates = ["ko-store", "ko-control", "ko-api"]
+harness = "claude-code-standard"

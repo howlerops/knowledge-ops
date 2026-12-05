@@ -1,0 +1,9 @@
+id = "0060"
+title = "Extraction that loses nothing"
+spec = "docs/specs/0060-extraction-that-loses-nothing.md"
+wave = "28"
+kind = "fix"
+depends_on = ["0059"]
+owns = ["crates/interview/**", "crates/ontology/**", "crates/packs/**"]
+crates = ["ko-interview", "ko-ontology", "ko-packs"]
+harness = "claude-code-standard"

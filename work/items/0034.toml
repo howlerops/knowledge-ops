@@ -1,0 +1,9 @@
+id = "0034"
+title = "Hardening from the first real-model run, and an eval harness"
+spec = "docs/specs/0034-real-model-hardening.md"
+wave = "14"
+kind = "fix"
+depends_on = ["0033"]
+owns = ["crates/ontology/**", "crates/interview/src/ingest.rs", "crates/interview/tests/ingest_*.rs", "crates/answer/**", "crates/chat/**", "crates/packs/**", "crates/api/**", "crates/worker/**", "evals/**", "scripts/check.sh"]
+crates = ["ko-ontology", "ko-interview", "ko-answer", "ko-chat", "ko-packs", "ko-api", "ko-worker"]
+harness = "claude-code-standard"

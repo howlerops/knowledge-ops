@@ -1,0 +1,9 @@
+id = "0090"
+title = "Spike: a store backend on slate-orm (SlateDB on object storage)"
+spec = "docs/specs/0090-spike-a-store-backend-on-slate-orm.md"
+wave = "40"
+kind = "spike"
+depends_on = ["0086"]
+owns = ["backends/slate/**", "docs/spikes/0090-slate-backend.md"]
+crates = []
+harness = "claude-code-standard"

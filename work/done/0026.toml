@@ -1,0 +1,6 @@
+id = "0026"
+commit = "5677d84"
+landed_at = "2026-12-02T17:53:10Z"
+agent = "sonnet"
+tests_passed = 46
+notes = "m1_demo and m2_demo pass."

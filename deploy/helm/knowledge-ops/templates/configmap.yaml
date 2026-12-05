@@ -1,0 +1,141 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "knowledge-ops.fullname" . }}-config
+  labels:
+    {{- include "knowledge-ops.labels" . | nindent 4 }}
+data:
+  KO_BIND: {{ .Values.server.bind | quote }}
+  KO_DATA_DIR: {{ .Values.server.dataDir | quote }}
+  KO_DEV_TENANT: {{ .Values.server.devTenant | quote }}
+  KO_DEV_ADMIN_EMAIL: {{ .Values.server.devAdminEmail | quote }}
+  KO_PROVIDER: {{ .Values.server.provider | quote }}
+  {{- with .Values.server.model }}
+  KO_MODEL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.openaiBaseUrl }}
+  KO_OPENAI_BASE_URL: {{ . | quote }}
+  {{- end }}
+  RUST_LOG: {{ .Values.server.logLevel | quote }}
+  {{- if .Values.server.allowPrivateModelHosts }}
+  KO_ALLOW_PRIVATE_MODEL_HOSTS: "1"
+  {{- end }}
+  {{- with .Values.server.tenantModelEgress }}
+  KO_TENANT_MODEL_EGRESS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.httpsProxy }}
+  HTTPS_PROXY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.noProxy }}
+  NO_PROXY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.modelMaxConcurrency }}
+  KO_MODEL_MAX_CONCURRENCY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.modelThinking }}
+  KO_MODEL_THINKING: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.erasurePurgeDays }}
+  KO_ERASURE_PURGE_DAYS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.devTenantName }}
+  KO_DEV_TENANT_NAME: {{ . | quote }}
+  {{- end }}
+  {{- /* Seconds settings: "0" is a value, so test for an empty string, not for falsehood. */}}
+  {{- if ne (toString .Values.server.shutdownGraceSeconds) "" }}
+  KO_SHUTDOWN_GRACE_SECONDS: {{ .Values.server.shutdownGraceSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.exitWhenIdleSeconds) "" }}
+  KO_EXIT_WHEN_IDLE_SECONDS: {{ .Values.server.exitWhenIdleSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.wakeIntervalSeconds) "" }}
+  KO_WAKE_INTERVAL_SECONDS: {{ .Values.server.wakeIntervalSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.tickSeconds) "" }}
+  KO_TICK_SECS: {{ .Values.server.tickSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.jobPollSeconds) "" }}
+  KO_JOB_POLL_SECS: {{ .Values.server.jobPollSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.jobLeaseSeconds) "" }}
+  KO_JOB_LEASE_SECS: {{ .Values.server.jobLeaseSeconds | toString | quote }}
+  {{- end }}
+  {{- with .Values.dev.access }}
+  KO_DEV_ACCESS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.repo }}
+  KO_DEV_REPO: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.workflow }}
+  KO_DEV_WORKFLOW: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.ref }}
+  KO_DEV_REF: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.githubApi }}
+  KO_DEV_GITHUB_API: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.canaryDir }}
+  KO_UI_CANARY_DIR: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.objectStorage.enabled }}
+  KO_GRAPH_ROOT: {{ required "objectStorage.root is required when objectStorage.enabled" .Values.objectStorage.root | quote }}
+  {{- with .Values.objectStorage.endpoint }}
+  AWS_ENDPOINT_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.objectStorage.region }}
+  AWS_REGION: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.objectStorage.allowHttp }}
+  AWS_ALLOW_HTTP: "true"
+  {{- end }}
+  {{- if .Values.objectStorage.allowUnconditionalPointer }}
+  KO_S3_ALLOW_UNCONDITIONAL_POINTER: "1"
+  {{- end }}
+  {{- end }}
+  {{- if .Values.oidc.enabled }}
+  KO_PUBLIC_URL: {{ .Values.oidc.publicUrl | quote }}
+  KO_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
+  KO_OIDC_CLIENT_ID: {{ .Values.oidc.clientId | quote }}
+  KO_OIDC_NAME: {{ .Values.oidc.name | quote }}
+  {{- with .Values.oidc.allowedDomains }}
+  KO_OIDC_ALLOWED_DOMAINS: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- if .Values.vault.enabled }}
+  KO_VAULT_DIR: {{ .Values.vault.dir | quote }}
+  {{- end }}
+  {{- if .Values.embeddings.enabled }}
+  KO_EMBEDDINGS_BASE_URL: {{ .Values.embeddings.baseUrl | quote }}
+  KO_EMBEDDINGS_MODEL: {{ .Values.embeddings.model | quote }}
+  KO_EMBEDDINGS_DIMENSIONS: {{ .Values.embeddings.dimensions | quote }}
+  {{- if .Values.embeddings.selfHosted }}
+  KO_EMBEDDINGS_SELF_HOSTED: "1"
+  {{- end }}
+  {{- end }}
+  {{- if .Values.speech.stt.enabled }}
+  KO_STT_BASE_URL: {{ .Values.speech.stt.baseUrl | quote }}
+  KO_STT_MODEL: {{ .Values.speech.stt.model | quote }}
+  {{- if .Values.speech.stt.selfHosted }}
+  KO_STT_SELF_HOSTED: "1"
+  {{- end }}
+  {{- end }}
+  {{- if .Values.speech.tts.enabled }}
+  KO_TTS_BASE_URL: {{ .Values.speech.tts.baseUrl | quote }}
+  KO_TTS_MODEL: {{ .Values.speech.tts.model | quote }}
+  KO_TTS_VOICE: {{ .Values.speech.tts.voice | quote }}
+  {{- if .Values.speech.tts.selfHosted }}
+  KO_TTS_SELF_HOSTED: "1"
+  {{- end }}
+  {{- end }}
+  {{- with .Values.quotas.questionsPerDay }}
+  KO_QUOTA_QUESTIONS_PER_DAY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.quotas.tokensPerDay }}
+  KO_QUOTA_TOKENS_PER_DAY: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.slack.enabled }}
+  {{- with .Values.slack.apiBase }}
+  KO_SLACK_API_BASE: {{ . | quote }}
+  {{- end }}
+  {{- end }}

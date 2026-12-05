@@ -1,0 +1,17 @@
+id = "0007"
+title = "Belief scoring (pure)"
+spec = "docs/specs/0007-belief-scoring.md"
+wave = "1"
+kind = "code"
+depends_on = ["0001"]
+owns = [
+    "crates/belief/Cargo.toml",
+    "crates/belief/AGENTS.md",
+    "crates/belief/src/lib.rs",
+    "crates/belief/src/score.rs",
+    "crates/belief/src/reliability.rs",
+    "crates/belief/src/config.rs",
+    "crates/belief/tests/score*.rs",
+]
+crates = ["ko-belief"]
+harness = "claude-code-economy"

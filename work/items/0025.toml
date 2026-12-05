@@ -1,0 +1,9 @@
+id = "0025"
+title = "ADLC host side: runner loop and provisioning (scaffold)"
+spec = "docs/specs/0025-adlc-host-runner.md"
+wave = "A2"
+kind = "tooling"
+depends_on = ["0024"]
+owns = ["scripts/adlc-runner", "scripts/adlc_runner/**", "scripts/tests/test_runner.py", "scripts/tests/fake_herdr", "scripts/tests/runner_*.py", "adlc/host/**"]
+crates = []
+harness = "claude-code-standard"

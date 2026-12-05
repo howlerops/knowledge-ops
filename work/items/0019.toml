@@ -1,0 +1,20 @@
+id = "0019"
+title = "Hardening: commit attribution, pinned writes, entity labels"
+spec = "docs/specs/0019-hardening-attribution-pinning-labels.md"
+wave = "4b"
+kind = "fix"
+depends_on = ["0008", "0012", "0014", "0015"]
+owns = [
+    "crates/graph/src/**",
+    "crates/graph/tests/**",
+    "crates/graph/AGENTS.md",
+    "crates/interview/src/session.rs",
+    "crates/interview/src/ingest.rs",
+    "crates/interview/tests/session_*.rs",
+    "crates/interview/tests/ingest_*.rs",
+    "crates/interview/tests/common/mod.rs",
+    "crates/conflict/src/resolve.rs",
+    "crates/conflict/tests/resolve.rs",
+]
+crates = ["ko-graph", "ko-interview", "ko-conflict"]
+harness = "claude-code-standard"

@@ -1,0 +1,6 @@
+id = "0037"
+commit = "fcd5468"
+landed_at = "2026-12-02T21:44:10Z"
+agent = "sonnet"
+tests_passed = 443
+notes = "Verified by the lead: check.sh, UI suites 45 and 12. Flagship rerun recorded in evals/MODELS.md."

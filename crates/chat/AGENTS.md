@@ -1,0 +1,75 @@
+# ko-chat
+
+Conversation threads with context, personal memory, and capture of knowledge from chat.
+
+Read the root `AGENTS.md` first. Spec: `docs/specs/0032-chat-threads-memory.md`. Open crate,
+same layer as `skills` and `connectors`.
+
+## Commands
+
+    cargo test -p ko-chat
+    cargo clippy -p ko-chat --all-targets -- -D warnings
+
+## Invariants
+
+- Node types owned here (implemented with `KernelType`, so `Record<T>` and `View::record`
+  work): `Thread`, `Turn`, `ThreadSummary`, `Memory`, `CaptureProposal`, `Feedback`,
+  `ChatSettings`, `TopicStats`.
+- Access is enforced by the graph, never by filtering in this crate. A thread has its own
+  `ScopeKind::People(owner + participants + viewers)` scope (one per thread, never shared by
+  two threads with equal members), and the Scope node is itself in that scope. Sharing
+  rewrites the Scope node and the Thread in one commit. A reader outside the set gets
+  `UnknownThread`; the role check (`NotOwner`, `ReadOnly`) only runs after a successful read.
+- Every write is `Graph::tx_on_behalf_at(system, main, Actor::Person(p), head_of_the_read)`,
+  after the person's own view proved entitlement; retried on `HeadMoved` (`engine::retry`).
+- A Turn carries the thread scope plus the union of the labels and the restrictive scopes
+  (PersonPrivate, PersonProfile, People) of everything it shows or was shaped by: cited
+  claims, reported conflicts, packs, focus nodes, and the history turns and summary used as
+  context. `thread()` returns turns the reader cannot read as `Hidden`. Anything new that
+  feeds a turn must be added to `basis` in `ask.rs::store_turn`.
+- The summary is a separate `ThreadSummary` node (a Thread node carrying the union labels
+  would hide the whole thread), read through the asker's view: readable means every covered
+  turn is readable. It is stored with the union of the covered turns' labels and scopes.
+- Memories: `PersonPrivate` scope, only the owner's are ever read, passed to the answer
+  engine only for their owner's own question, never stored on a Turn or in a summary.
+- Capture: `ask` only offers (proposal in the asker's private scope). `save_capture` and
+  `correct` write Sources scoped like interview replies (Tenant plus team scopes). A correction
+  quotes the disputed statement, so its Source carries that claim's labels, and stays inside
+  that claim's scopes when it is restricted to people.
+- `TopicStats` nodes are `internal`, id derived from the subject, hold subject and count only.
+- Tests script `MockChat` by purpose and scan `MockChat::requests()` for leaks; the system's own
+  summarisation request legitimately covers the whole thread.
+
+- (0034) Turn labels (`ask.rs::store_turn`): the union of the labels of the history turns and
+  summary used as context, the cited claims, the reported conflicts, and the claims and
+  conflicts present in the pack summaries loaded (`Pack.citations`, `Pack.open_conflicts`). A
+  pack's own labels are a clearance profile, not content, so they are not used; packs and focus
+  entities contribute restrictive scopes only. Memory extraction output passes `rejection_kind`
+  (credentials, sensitive categories) before it is stored; only the kind is logged.
+
+## Memory curator (spec 0059)
+
+- The curator is not called on a turn whose intent is `Question` or `Other`: such a turn
+  adds, rewords and removes nothing. A message that mixes a fact about the person with a
+  question and is routed as a question is therefore not remembered.
+- A removal needs a `because` that occurs word for word in the message; others are dropped.
+
+- (0061) `prepare` sets `AskContext.last_subjects` to the focus of the newest visible turn that was
+  answered; the answer crate appends those subjects to a referring follow-up whose rewrite names
+  nobody (see `crates/answer/AGENTS.md`).
+
+- (0069) `ChatEngine::erase_person_text(ctx, person, now)` (needs `Action::Erase`): every turn the
+  person asked, in threads of any owner, gets message, rewritten question, `noted`, step text, answer
+  text and cited statements set to `[erased]`; a thread they own gets title `[erased]` (a `slack:` key
+  title is not words and stays); the summary of a thread with a blanked turn is blanked; their memories
+  are blanked in the marked commit and deleted in the next (the purge only reaches nodes that still
+  exist after the marked commit). One `ErasureMark::text`. Not touched: `CaptureProposal.text`,
+  `Feedback.comment`, other people's turns (also when they quote the person).
+
+## Erasing a person's records (spec 0072)
+
+- `ChatEngine::erase_person_records(ctx, person, now)` (`Action::Erase` or system) blanks
+  `CaptureProposal.text` for proposals whose `person` is the erased person and `Feedback.comment`
+  for their feedback, in one commit with `ErasureMark::text`. Ids, thread, turn, kind, status,
+  rating stay. Idempotent. The API calls it after `erase_person_text`. (The "not touched" list
+  above no longer applies to proposals and feedback.)

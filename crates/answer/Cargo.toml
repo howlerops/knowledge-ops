@@ -1,0 +1,32 @@
+[package]
+name = "ko-answer"
+description = "Router, acknowledgement, traversal and cited answer assembly."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-policy = { workspace = true }
+ko-models = { workspace = true }
+ko-index = { workspace = true }
+ko-graph = { workspace = true }
+ko-ontology = { workspace = true }
+ko-packs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+ko-belief = { workspace = true }

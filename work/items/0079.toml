@@ -1,0 +1,9 @@
+id = "0079"
+title = "Sign-in against a real identity provider (Dex) in a real browser"
+spec = "docs/specs/0079-sign-in-against-a-real-identity-provider.md"
+wave = "35"
+kind = "tooling"
+depends_on = ["0070"]
+owns = ["scripts/real/oidc*", "apps/ui/tests/oidc-real*", "deploy/dex/**"]
+crates = []
+harness = "claude-code-standard"
