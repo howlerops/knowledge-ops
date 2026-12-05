@@ -1,0 +1,5 @@
+id = "0101"
+agent = "worker101"
+claimed_at = "2026-12-05T17:13:04Z"
+expires_at = "2026-12-05T21:13:04Z"
+base = "7a6cbf03e48d920912c280c176935770946b6bc0867f363ecbc9fcbc334cd6e0"
