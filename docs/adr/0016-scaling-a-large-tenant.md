@@ -1,0 +1,121 @@
+# ADR 0016: Scaling a large tenant
+
+- **Status:** proposed (the three decisions at the end are the owner's)
+- **Date:** 2026-12-05
+
+## Context
+
+The owner's target: one tenant with thousands of employees reading and writing in parallel,
+and hundreds of thousands of records. Four measurements were made against it:
+
+| spike | what it measured |
+|---|---|
+| `docs/spikes/0089-read-cost-at-size.md` | reads of the persistent store on a bucket, 500 to 100,000 items, before any fix |
+| `docs/spikes/0090-slate-backend.md` | a second store backend on slate-orm (SlateDB) |
+| `docs/spikes/0092-after.md` | the same reads after the image cache and compaction (spec 0092) |
+| `docs/spikes/0091-large-tenant-load.md`, `0095-large-tenant-load-rerun.md` | the whole server under HTTP load, before and after the write and memory fixes (0093, 0094) |
+
+All ran on one shared 4-core machine against a loopback bucket and a stub model. Request
+counts and failure counts carry over; throughputs do not.
+
+## What the measurements say
+
+**Reads are no longer the problem at the store.** On the persistent store a warm read makes
+0 bucket requests at every size up to 100,000 items (before: 76 to 1,119 per read past 2,000
+items). The cost is memory: 256 MiB budget per open tenant graph by default.
+
+**Reads at the API cost more as the tenant grows.** 610 to 1,290 search/open/list requests
+per second on four cores at 1,000 to 5,000 records; CPU per search doubles from 1,000 to
+5,000 records. Cause found with stack samples: every read view and every write transaction
+loads the scope table by scanning and copying nodes (`load_scopes`), and each ingest scans
+all claims several times. This is in the layers above the store, so the persistent server
+has it too, to a degree not measured.
+
+**Writes are safe but slow.** After 0093, no acknowledged chat save was lost at 1 to 256
+writers (before: 165 of 251 at 8 writers). But the server acknowledges 25 to 50 saves per
+second while it stores 2 to 6, so a 20 s burst leaves a backlog that takes 1 to 4 minutes
+to clear. One saved fact is about 10 model calls and several commits; a tenant has one
+writer; on a bucket a commit costs 215 to 731 requests whatever its size.
+
+**Still broken under concurrency** (found by 0095, not yet fixed):
+- interview replies are lost with 4 or more concurrent interviewers (1,829 of 2,110);
+- an upload answers 500 after storing the file when the audit commit loses 5 races (55 of 1,141);
+- a job running inside a request the client dropped is stranded for 300 s (Postgres queue)
+  or for good (in-memory queue);
+- 1.4 to 10 percent of asks at 8 or more writers return `head_moved` for the client to retry.
+
+**The in-memory store is a development store.** About 1 MB per record: 8,000 records in
+6 GB. 10,000 and 100,000 records were not reached on it.
+
+**Not measured at all:** the persistent server under the HTTP load harness; any size past
+5,020 records at the API; several replicas; AWS S3 or R2 (Garage ignores conditional writes,
+which the single-writer guarantee depends on); a real model's latency.
+
+## Decision 1: fix the single process first (recommended: yes, next wave)
+
+None of these changes the architecture, and all are needed whatever is decided below.
+
+1. **Correctness under concurrency.** Interview work retries a lost race instead of
+   swallowing it; `is_head_moved` looks through ingest's wrapped errors; the audit commit
+   retries in the same way as jobs do; the ask retries `head_moved` itself.
+2. **Jobs leave the request.** Background work runs in the worker task, not in the handler
+   that wrote, so a dropped connection strands nothing. Leases get a heartbeat.
+3. **Interactive work is not queued behind background work, nor the reverse.** Separate
+   lanes in the model limiter for asks and for jobs.
+4. **Group commit.** One writer per tenant and a flat cost per commit mean throughput comes
+   from putting more into each commit: the worker takes the queued ingest jobs of a tenant
+   together and writes them in one transaction, and the steps of one fact (claim, belief,
+   pack, conflict) stop being separate commits.
+5. **Typed reads stop scanning.** Scope table cached per commit; by-type index in the
+   in-memory store; shared results instead of deep copies.
+6. **Honest acknowledgement.** A save answers "accepted" and the client can see when it is
+   stored; the admin view shows backlog age and dead letters.
+
+Then rerun the load harness against the **persistent** server on a bucket at 10,000 and
+100,000 records. That run decides 2 and 3.
+
+## Decision 2: read replicas (recommended: design now, build after the rerun)
+
+Shape: any number of API processes serve reads of a tenant; exactly one holds its write
+lease (the queue already routes a tenant's jobs to the process that holds its graph, spec
+0075). A replica reads at a pinned commit from its own image cache and learns of a new head
+from Postgres rather than by polling the bucket. Writes arriving at a replica are queued for
+the writer.
+
+Costs: the image memory is paid per replica per large tenant; the write lease must be fenced
+by conditional writes on the bucket, which is verified on local files and LocalStack only.
+**A real S3 or R2 test is a precondition**, and it needs credentials from the owner.
+
+Why not build now: reads already use all cores of one process and the measured limit is CPU
+per request, which Decision 1 item 5 reduces. Replicas multiply whatever is left.
+
+## Decision 3: split or move the graph store (recommended: neither, with a stated trigger)
+
+| option | finding |
+|---|---|
+| Keep one Omnigraph graph per tenant | warm reads solved; writes bounded by one writer and a flat commit cost; cold open still about one request per commit |
+| slate-orm / SlateDB as the graph store | rejected by 0090: listing a type costs O(versions), erasure needs orchestration we would own, fencing unproven. Suitable for the control plane only |
+| Postgres as the graph store for large tenants | not measured. Removes the commit cost and the single-writer limit; loses bucket-only deployment, and erasure in history and branches would be rebuilt |
+| Split one tenant into several graphs (by team or scope) | multiplies writers; every cross-scope read, the ledger and erasure become multi-graph. Largest change of all |
+
+Recommendation: stay on one graph per tenant. Revisit only if, after Decision 1, the
+persistent server at 100,000 records cannot store the agreed peak write rate within the
+agreed delay. If it cannot, the next option to measure is Postgres as the graph store,
+before any split.
+
+## What the owner is asked to decide
+
+1. Approve Decision 1 as the next wave of work.
+2. Confirm or change the sizing target the rerun is judged against. Proposed: 5,000 people,
+   500,000 records, a peak of 50 saves per second, each stored within 60 s of its
+   acknowledgement, search and open under 300 ms at the 95th percentile.
+3. Provide an AWS S3 or R2 bucket for the fencing test, or accept that replicas wait for it.
+
+## Consequences
+
+- Until Decision 1 lands, a tenant with more than a few concurrent writers sees minutes of
+  delay between "saved" and searchable, and concurrent interviews lose replies.
+- The in-memory server stays a development and test server; its limit (about 8,000 records
+  in 6 GB) is documented, not lifted.
+- Storage on the bucket grows with every compaction until a purge (0092); a cleanup rule
+  that respects erasure is still unspecified.

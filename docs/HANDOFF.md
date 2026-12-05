@@ -137,6 +137,27 @@ shape of the real one (`evals/results/superseded/README.md`).
   replies are deleted in Slack on erasure, and a refusal is reported and retried); the title and address of a connector document deleted
   at its source; claims from connector chunks replaced by an update; and a merge made between an erasure and
   its purge. A rewritten commit keeps its id but the id no longer verifies as a hash.
+- **Large tenants (ADR 0016, proposed).** Measured on one shared machine with a stub model
+  (spikes 0089, 0092-after, 0091, 0095). Persistent store: warm reads make 0 bucket requests
+  up to 100,000 items; a commit costs 215 to 731 requests; one writer per tenant. Whole
+  server, in-memory store, up to 5,020 records: no acknowledged chat save lost at 1 to 256
+  writers, but saves are stored 2 to 6 per second while 25 to 50 are acknowledged, so
+  bursts leave minutes of backlog. Not fixed: interview replies are lost with 4 or more
+  concurrent interviewers; an upload can answer 500 after storing the file; a job inside a
+  dropped request is stranded for 300 s (lost on the in-memory queue); read cost per
+  request grows with the records; dead letters are only logged. The in-memory server holds
+  about 8,000 records in 6 GB. Never measured: the persistent server under HTTP load,
+  10,000 or more records at the API, replicas, AWS S3 or R2.
+- **Dev access, customisation, Fly (ADR 0015; specs 0097 to 0104).** Built and tested
+  offline: the dev flag and change requests, the CI workflow and its scripts, the signed
+  result callback and the canary cookie, customisation items with scopes, the Customise
+  screen, graceful shutdown and exit when idle, the scheduled tick. Never run: the
+  `dev-request` workflow on GitHub (it needs the owner's agent command and key, and to be
+  on the default branch); a canary bundle built by CI (the workflow neither signs the
+  callback nor uploads a bundle yet); anything on Fly (`deploy/fly/` is unverified, and
+  lacks the newer variables); the UI's real-server suite for these screens. Change requests
+  are kept in memory and are lost on restart. Shared code mods and local code mods
+  (spike 0102) are designed, not built.
 - **Pause** is a flag, not a kernel status.
 - **A label the uploader is not cleared for is refused at upload** (the policy has no
   exception for authorship).
