@@ -121,3 +121,27 @@ same knowledge (personal memory, confidential claims, private threads). So:
   to everyone.
 - If spike 0096 finds that nsh cannot isolate a mod on some target, code mods are personal
   only on that target until it can, and sharing there is limited to data (layouts, themes).
+
+## Addendum 2026-12-05: what nsh 0.8 allows (spike 0096)
+
+Full findings: `docs/spikes/0096-nsh-runtime-loading.md`. Run on the web target; desktop
+and mobile from the embedded VM run headless, source and docs (no desktop or mobile host
+could be run).
+
+- **Layer 1 works on every target.** A running app re-themes from fetched JSON
+  (`setTheme`) and re-renders a JSON layout. Customisable styles must use token classes
+  (`rounded-(--radius-card)`), not Tailwind scale classes, which are fixed at build time.
+- **Shared mods on the web must run in an isolated frame or worker** whose own response
+  carries a sandboxing content-security policy (`sandbox allow-scripts; default-src 'none';
+  connect-src 'none'`), drawing through a relay and a mediated message API with declared
+  capabilities. Shown working. Not safe for shared mods: nsh's default `WebView html=`
+  (its sandbox allows popups, which carried the session cookie out), a plain or `blob:`
+  worker, and the in-realm module loader (full access to the session).
+- **Desktop and mobile cannot isolate or load a code mod from TSX today** (no worker, no
+  second VM from TSX, run-time import of a file is refused). So there, code mods are not
+  available and sharing is data only (layouts, themes, keys), as decision 4's fallback says.
+  Lifting this needs nsh upstream changes or native host code.
+- **Canary:** a second UI build served at the same paths and selected by a cookie works
+  and needs no router change; a path prefix does not (the app's router and the sign-in
+  redirect escape it). Each canary is built with its own app `id` so storage is separate.
+- Dev hot reload on the web is state-preserving, 170 to 290 ms from save to screen on our UI.
