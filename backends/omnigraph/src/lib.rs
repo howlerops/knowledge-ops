@@ -325,14 +325,13 @@ impl OmnigraphStore {
     ) -> Result<Swapped, (StoreError, bool)> {
         let pre = |e: StoreError| (e, false);
         let tenant_dir = self.tenant_dir(tenant);
+        // A server that ignores If-None-Match / If-Match would make the pointer switch an
+        // unguarded overwrite (set KO_S3_ALLOW_UNCONDITIONAL_POINTER=1 only when exactly one
+        // server process uses the bucket). The refusal is `Unsupported`, which the graph layer
+        // records as a purge that stays pending rather than a failure to retry; callers that
+        // want the reason ask `purge_blocked`.
         if self.purge_refusal(tenant).await.map_err(pre)?.is_some() {
-            return Err(pre(StoreError::Backend(
-                "the object store does not enforce If-None-Match / If-Match, which the purge \
-                 pointer `graph.current` needs; refusing to purge (set \
-                 KO_S3_ALLOW_UNCONDITIONAL_POINTER=1 only when exactly one server process \
-                 uses this bucket)"
-                    .to_owned(),
-            )));
+            return Err(pre(StoreError::Unsupported));
         }
         let seen = tenant_dir.pointer().await.map_err(pre)?;
         let old_name = seen.name.clone();
