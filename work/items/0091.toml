@@ -1,0 +1,9 @@
+id = "0091"
+title = "One large tenant under parallel load (measurement)"
+spec = "docs/specs/0091-one-large-tenant-under-parallel-load.md"
+wave = "40"
+kind = "spike"
+depends_on = ["0075"]
+owns = ["scripts/load/**", "docs/spikes/0091-large-tenant-load.md"]
+crates = []
+harness = "claude-code-standard"

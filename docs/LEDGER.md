@@ -115,6 +115,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0087 | The purge on an S3 server that enforces conditional writes (MinIO in CI) | 38 | code | claude-code-standard | landed | 34a170f |
 | 0088 | Two purgers must not collide, and a loser must not delete the winner | 39 | fix | claude-code-standard | landed | 37b74b0 |
 | 0089 | Read cost on a bucket at realistic size (measurement) | 40 | spike | claude-code-standard | ready |  |
+| 0090 | Spike: a store backend on slate-orm (SlateDB on object storage) | 40 | spike | claude-code-standard | ready |  |
+| 0091 | One large tenant under parallel load (measurement) | 40 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
