@@ -1,0 +1,6 @@
+id = "0094"
+commit = "a9af9736ef0453a82fffd8be657c0e7ff0ce7e91702d2e79be3caf279a0ffcd5"
+landed_at = "2026-12-05T15:29:26Z"
+agent = "worker94"
+tests_passed = 35
+notes = "im persistent maps; per-tenant mutex; inverted index; differential test against the old store. Merge and purge remain linear."

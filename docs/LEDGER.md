@@ -119,7 +119,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0091 | One large tenant under parallel load (measurement) | 40 | spike | claude-code-standard | landed | 5f1dd3372d1532d9ff796aa515df94cb13bceb85db107c145ee826495cfe963b |
 | 0092 | Reads that do not grow with the workspace (persistent backend) | 41 | code | claude-code-standard | ready |  |
 | 0093 | Acknowledged writes survive concurrent writers | 42 | fix | claude-code-standard | ready |  |
-| 0094 | In-memory store shares structure between commits | 42 | fix | claude-code-standard | ready |  |
+| 0094 | In-memory store shares structure between commits | 42 | fix | claude-code-standard | landed | a9af9736ef0453a82fffd8be657c0e7ff0ce7e91702d2e79be3caf279a0ffcd5 |
 
 <!-- adlc:end -->
 
