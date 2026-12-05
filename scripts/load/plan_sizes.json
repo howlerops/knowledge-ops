@@ -1,7 +1,7 @@
 {
  "sessions": [
   {
-   "label": "S4",
+   "label": "S5",
    "server": "/var/tmp/ko-load95/ko-server",
    "kind": "mem",
    "pg": true,
