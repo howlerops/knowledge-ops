@@ -1,0 +1,6 @@
+id = "0098"
+commit = "61db76140e88c54d3abd095ce4c6b619f1cef7c63315e82ed8ca9e3a125e40fb"
+landed_at = "2026-12-05T17:11:05Z"
+agent = "worker98"
+tests_passed = 204
+notes = "Follow-ups: erase_person does not yet call erase_person_customisation; restart on the persistent server not verified; panel and command ids to confirm with the UI."
