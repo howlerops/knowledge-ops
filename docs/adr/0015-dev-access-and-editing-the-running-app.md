@@ -154,3 +154,25 @@ as code from those targets (sharing stays data there, and isolated mods on the w
 nsh 0.8 cannot do this from TSX today (spike 0096), so it needs engineering first: spike
 0102 finds the way (native host code that runs a mod in a second VM or the app's VM, or an
 upstream nsh change) and what the person is told before they load one.
+
+## Addendum 2026-12-05: local code mods on desktop and mobile (spike 0102)
+
+Full findings: `docs/spikes/0102-local-code-mods.md`. Herdr's app (read at commit `a5b0c75`)
+can load a local file as code because it is a native app that owns its JavaScript engine;
+our UI runs inside nsh, which refuses a run-time import and has no flag that lifts it.
+
+- **Recommended route:** a Rust native module in our app that owns one QuickJS VM per mod.
+  A mod is plain JS in the app home; it returns a declarative tree that our TSX renders,
+  and reaches the product through host functions the app relays. No nsh fork and no host
+  app of our own. The engine half was proven standalone (load, render, keep last good on
+  error, time, memory and stack limits, a confined loader); it was not built inside nsh.
+- **Cost:** the app must be packaged with Cargo-built runners per target instead of nsh's
+  prebuilt runtime.
+- **Reload:** poll file stamps (Herdr does the same), validate, then swap; a broken edit
+  keeps the last good version and writes an error file. Proven in the headless VM.
+- **Not run:** any desktop or mobile host. Store rules were written from memory and must
+  be confirmed before a store build carries a loader.
+
+Open decisions (owner): whether the iOS store build carries the loader; whether a tenant
+admin may turn local mods off (policy and audit only: a client flag, not a guarantee);
+whether a local mod gets everything the person can do, or only what it declares.
