@@ -6,12 +6,14 @@
 //! A Postgres implementation needs one table, `dev_change_requests`: `id text primary key`,
 //! `tenant_id uuid`, `person_id uuid`, `title text`, `description text`, `route text null`,
 //! `screenshot bytea null` (at most 2 MiB), `status text` (`queued`, `dispatched`, `failed`,
-//! `cancelled`), `reason text null`, `branch`, `pull_request_url`, `canary_id` (text, null),
+//! `cancelled`, `opened`, `check_failed`, `refused`), `reason text null`, `branch`,
+//! `pull_request_url`, `canary_id` (text, null, unique where not null),
 //! `created_at` and `updated_at` (timestamptz), and an index on `(person_id, created_at desc)`.
 //! `insert` must count and insert in one transaction (serialise per person, for example with
 //! `pg_advisory_xact_lock(hashtext(person_id))`) so two processes cannot both pass the limit;
 //! `transition` is one `UPDATE ... WHERE id = $1 AND tenant_id = $2 AND person_id = $3 AND
-//! status = ANY($4) RETURNING *`. Every read and write names tenant and person, so another
+//! status = ANY($4) RETURNING *`; `report` (what CI says, spec 0100) is the same keyed by `id`
+//! alone, in one transaction that reads the row `FOR UPDATE`, compares and writes. Every read and write names tenant and person, so another
 //! person's request is `NotFound`. The table is not tenant data: it belongs in the operator
 //! control plane (`ko-control-pg`), not in a tenant schema.
 
@@ -28,6 +30,13 @@ pub enum RequestStatus {
     Dispatched,
     Failed,
     Cancelled,
+    /// CI opened a draft pull request and its check passed or was not run (spec 0100).
+    Opened,
+    /// CI opened a draft pull request and `scripts/check.sh` failed on it.
+    #[serde(rename = "check_failed")]
+    CheckFailed,
+    /// CI refused the change (nothing to change, or the safety checks stopped the patch).
+    Refused,
 }
 
 /// The PNG a person attached. `Debug` shows its size only.
@@ -79,6 +88,30 @@ pub enum RequestsError {
     WrongState(RequestStatus),
     #[error("the change request store is unavailable")]
     Unavailable,
+    /// A canary id is already held by another request (spec 0100).
+    #[error("that canary id belongs to another change request")]
+    CanaryTaken,
+}
+
+/// What CI reported for a request (spec 0100), already validated. `status` is one of
+/// `Opened`, `CheckFailed`, `Refused` or `Failed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultReport {
+    pub status: RequestStatus,
+    /// Fixed text that is safe to show.
+    pub reason: Option<String>,
+    pub branch: Option<String>,
+    pub pull_request_url: Option<String>,
+    pub canary_id: Option<String>,
+}
+
+/// What [`ChangeRequests::report`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reported {
+    /// The record changed.
+    Applied(ChangeRequest),
+    /// The record already said exactly this (a replay): nothing changed.
+    Unchanged(ChangeRequest),
 }
 
 #[async_trait]
@@ -116,6 +149,37 @@ pub trait ChangeRequests: Send + Sync {
         reason: Option<String>,
         at: DateTime<Utc>,
     ) -> Result<ChangeRequest, RequestsError>;
+
+    /// Records what CI reported for request `id` (any person's: the caller is CI, trusted by its
+    /// signature, and the id is 128 random bits). A `queued` or `dispatched` request takes the
+    /// report; a request that already holds exactly this report is `Unchanged` (replay); one
+    /// that reported `opened` or `check_failed` without a canary id may be given one by an
+    /// otherwise identical report; anything else is `WrongState`. A canary id held by another
+    /// request is `CanaryTaken`. The default refuses, so a store that has not implemented it
+    /// cannot be written to by CI.
+    async fn report(
+        &self,
+        _id: &str,
+        _report: ResultReport,
+        _at: DateTime<Utc>,
+    ) -> Result<Reported, RequestsError> {
+        Err(RequestsError::Unavailable)
+    }
+
+    /// The person's own request that holds `canary_id`, if any (spec 0100). The default scans
+    /// the person's requests.
+    async fn with_canary(
+        &self,
+        tenant: TenantId,
+        person: PersonId,
+        canary_id: &str,
+    ) -> Result<Option<ChangeRequest>, RequestsError> {
+        Ok(self
+            .list(tenant, person, usize::MAX)
+            .await?
+            .into_iter()
+            .find(|r| r.canary_id.as_deref() == Some(canary_id)))
+    }
 }
 
 /// In-process store, in insertion order.
@@ -214,5 +278,54 @@ impl ChangeRequests for MemoryRequests {
         row.reason = reason;
         row.updated_at = at;
         Ok(row.clone())
+    }
+
+    async fn report(
+        &self,
+        id: &str,
+        report: ResultReport,
+        at: DateTime<Utc>,
+    ) -> Result<Reported, RequestsError> {
+        let mut rows = self.rows();
+        let index = rows
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or(RequestsError::NotFound)?;
+        if let Some(canary) = &report.canary_id
+            && rows
+                .iter()
+                .any(|r| r.id != id && r.canary_id.as_ref() == Some(canary))
+        {
+            return Err(RequestsError::CanaryTaken);
+        }
+        let Some(row) = rows.get_mut(index) else {
+            return Err(RequestsError::NotFound);
+        };
+        let same = |row: &ChangeRequest| {
+            row.status == report.status
+                && row.reason == report.reason
+                && row.branch == report.branch
+                && row.pull_request_url == report.pull_request_url
+        };
+        let fresh = matches!(row.status, RequestStatus::Queued | RequestStatus::Dispatched);
+        let late_canary = matches!(
+            row.status,
+            RequestStatus::Opened | RequestStatus::CheckFailed
+        ) && same(row)
+            && row.canary_id.is_none()
+            && report.canary_id.is_some();
+        if !fresh && !late_canary {
+            if same(row) && row.canary_id == report.canary_id {
+                return Ok(Reported::Unchanged(row.clone()));
+            }
+            return Err(RequestsError::WrongState(row.status));
+        }
+        row.status = report.status;
+        row.reason = report.reason;
+        row.branch = report.branch;
+        row.pull_request_url = report.pull_request_url;
+        row.canary_id = report.canary_id;
+        row.updated_at = at;
+        Ok(Reported::Applied(row.clone()))
     }
 }
