@@ -69,5 +69,39 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
   for a purge. The probe result is kept for the life of the store (a failed probe is not).
 - `purge_history` then returns `StoreError::Unsupported`, which `ko-graph` records as a purge
   that stays pending (no failing job). The typed reason is `purge_blocked`, not an error variant.
-- Reads on S3 cost seconds each (the engine loads the `Item` table many times per query): a
-  slow listing is not caused by a purge. See `scripts/real/s3.sh` timings.
+- A slow listing is not caused by a purge: see the next section for what a read costs.
+
+## What a read costs on object storage (spec 0086)
+
+- Cause: every read went through `ReadTarget::Snapshot(<graph commit>)`, which the engine
+  deliberately serves without its handle cache ("snapshot-id reads are deliberately NOT cached",
+  `Omnigraph::resolve_target_after_schema_validation`), so each query opened every table it
+  touched cold (HEAD and GET of the table manifest, then the data files: about 90 ms each on
+  Garage). A `View` pins a commit, so each of the ~20 store calls of `GET /v1/files` paid that,
+  plus a branch listing and a `ping` query per head lookup and one index-branch query per
+  commit record: 442 S3 requests, 5 s. On local disk the same reads are milliseconds.
+- What is cached now (all in `src/graph.rs`, per `Graph` handle, so per tenant and per purge
+  generation; a purge builds a new handle with empty caches, and tenants never share one):
+  - `heads` (branch -> last seen graph commit): a hint only. `query_at(og, ...)` reads the branch
+    when `og` is the head the handle last saw (writes by this handle update the hint), so the
+    engine's warm table handles are used, and checks the head the engine reports for that same
+    pinned snapshot against `og`; on a mismatch or error it discards the answer and reads the
+    snapshot cold. A write is therefore visible to the next read, and an older commit still
+    reads as it was.
+  - `images` (graph commit -> every `Item` row): one scan (`items_scan`) per commit serves
+    `get_node`, `get_edge`, `live_nodes`, `nodes_of_type`, `edges_at`, `load_snapshot` and
+    `raw_items` from memory. A commit never changes, so entries need no invalidation; at most
+    2000 rows / 4 MiB per image, 16 images / 16 MiB per handle; a bigger table sets `too_big`
+    and those reads go to the engine as before (point queries, still on the branch when hinted).
+  - `recs`/`og_to_ours` (as before) are now filled by one index scan (`index_scan`, at most
+    5000 records / 16 MiB) on the first miss instead of one index-branch query per commit.
+- `head()` asks the engine's `resolve_snapshot` (one freshness probe) instead of
+  `branch_list` + a `ping` query; `branch_list` is read only after a failure, to tell a missing
+  branch from an error.
+- What stays: each store call that resolves a branch head or reads a branch makes the engine's
+  freshness probe (two HEADs of the next `__manifest` version). That is the engine's cross-process
+  check and costs about 6 requests (8 ms on Garage) for `GET /v1/files`. A cold handle, the first
+  read after a commit and reads of tables over the limits above still pay table opens.
+- `tests/read_cost.rs` counts the requests the engine makes on its simulated bucket:
+  repeated reads touch no table data, never grow, and a write, an older commit, tenants and a
+  purge are all checked for stale reads.

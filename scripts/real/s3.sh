@@ -9,6 +9,8 @@
 # Needs: docker (images dxflrs/garage:v1.0.1), curl, jq, python3, openssl, and a built
 # backends/omnigraph/target/debug/ko-server-omnigraph (cargo build --bin ko-server-omnigraph).
 # Ports 39001..39010 and containers named w78-* are used; override with S3_BASE_PORT / W78_*.
+# Spec 0086: every plain read is timed and its S3 requests are counted from Garage's request log;
+# the script fails when a plain read of the small workspace takes more than READ_LIMIT_SECS (1).
 # The model is only used by the file's text extraction and one question (Z.ai through the
 # machine's proxy); set KO_SKIP_MODEL=1 to skip the question.
 set -uo pipefail
@@ -70,7 +72,7 @@ api_bind_addr = "127.0.0.1:$S3_PORT"
 api_bind_addr = "127.0.0.1:$ADMIN_PORT"
 admin_token = "$(openssl rand -hex 16)"
 TOML
-docker run -d --name "$CONTAINER" --network host \
+docker run -d --name "$CONTAINER" --network host -e RUST_LOG=garage_api=info \
   -v "$WORK/garage.toml:/etc/garage.toml:ro" -v "$WORK/meta:/meta" -v "$WORK/data:/data" \
   "$IMAGE" /garage -c /etc/garage.toml server >/dev/null || fail "cannot start Garage"
 g() { docker exec "$CONTAINER" /garage -c /etc/garage.toml "$@" 2>>"$WORK/garage-cli.log"; }
@@ -97,6 +99,13 @@ PROBE_FAILED=0
 python3 -I "$SCAN" probe || PROBE_FAILED=1
 [ "$PROBE_FAILED" = 0 ] || note "FINDING: this server does not enforce the conditional writes of the pointer (see above); continuing to see what else works"
 
+# Garage logs one line per request ("<peer> GET /<bucket>/<key>"); count those after a mark.
+s3_mark() { docker logs "$CONTAINER" 2>&1 | wc -l; }
+s3_since() { # mark -> "N requests (GET a, HEAD b, ...)" since that mark
+  docker logs "$CONTAINER" 2>&1 | tail -n +"$(($1 + 1))" | sed 's/\x1b\[[0-9;]*m//g' \
+    | grep -oE "[0-9.]+:[0-9]+ (GET|HEAD|PUT|POST|DELETE) /$BUCKET/" | awk '{print $2}' | sort | uniq -c \
+    | awk '{t += $1; s = s (s ? ", " : "") $2 " " $1} END {printf "%d requests (%s)\n", t, (s ? s : "none")}'
+}
 # ---- the server -----------------------------------------------------------------------------
 [ -f "$WORK/master.key" ] || openssl rand -base64 32 > "$WORK/master.key"
 start_server() {
@@ -113,7 +122,12 @@ start_server() {
   SERVER_PID=$!
   for _ in $(seq 1 120); do
     kill -0 "$SERVER_PID" 2>/dev/null || { tail -20 "$WORK/server.log"; fail "the server exited"; }
-    curl -s -o /dev/null -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$SERVER_PORT/v1/files" && return 0
+    M0="$(s3_mark)"
+    FIRST="$(curl -s -o /dev/null -w '%{time_total}' -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$SERVER_PORT/v1/files")" && {
+      # The first read of a process opens the tenant's graph over the network (a cold read).
+      note "first GET /v1/files after the start: ${FIRST}s, $(s3_since "$M0")"
+      return 0
+    }
     sleep 1
   done
   tail -20 "$WORK/server.log"; fail "the server did not answer"
@@ -172,15 +186,19 @@ note "search for the marker: $(printf '%s' "$SEARCH" | jq -c '[.results // .hits
 # Erasing makes the source unreadable at once; the purge then rewrites the old versions that
 # still hold its text. Phase A runs with the default guard; phase B (only when the probe showed
 # the server ignores conditional writes) restarts with the explicit opt-in.
+READ_LIMIT_SECS="${READ_LIMIT_SECS:-1}"
 no_pending() { api GET /v1/admin/erasures | jq -e '[.erasures[] | select(.purge.state != "done")] | length == 0' >/dev/null; }
-say "baseline read latency before any erasure (spec 0082: the listing was slow while a purge failed)"
+say "baseline read latency before any erasure (spec 0082, 0086)"
+note "BEFORE spec 0086 (Garage v1.0.1 on this machine, one file in the workspace): GET /v1/files 4.9 to 5.5 s and 442 S3 requests (GET 189, HEAD 253: node tables opened cold for every read); GET /v1/admin/erasures 3.2 s and 294 requests"
 BASE_SECS=0
-for what in "GET /v1/admin/erasures" "GET /v1/files" "GET /v1/files"; do
+for what in "GET /v1/admin/erasures" "GET /v1/files" "GET /v1/files" "GET /v1/admin/erasures"; do
+  M0="$(s3_mark)"
   T0="$(date +%s.%N)"; api ${what%% *} "${what#* }" >/dev/null; T1="$(date +%s.%N)"
   BASE_SECS="$(python3 -c "print(round($T1 - $T0, 3))")"
-  note "timing: $what ${BASE_SECS}s"
+  note "timing: $what ${BASE_SECS}s, $(s3_since "$M0")"
+  python3 -c "import sys; sys.exit(0 if $BASE_SECS <= $READ_LIMIT_SECS else 1)" || fail "a plain read took ${BASE_SECS}s (limit ${READ_LIMIT_SECS}s): $what"
 done
-note "every read costs about ${BASE_SECS}s on this server before any purge: the engine loads its tables over S3 many times per query (see the notes of spec 0082)"
+note "every plain read is within ${READ_LIMIT_SECS}s (spec 0086)"
 if [ "$PROBE_FAILED" != 0 ]; then
   say "erase the file with the default guard on: a server that ignores If-None-Match/If-Match must refuse the purge"
   ER0="$(api DELETE "/v1/files/$FILE_ID")"

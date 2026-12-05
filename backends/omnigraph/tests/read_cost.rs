@@ -114,7 +114,10 @@ async fn round(store: &OmnigraphStore, ctx: &TenantCtx, at: &Ref, a: &Node) {
             .len(),
         3
     );
-    assert_eq!(store.edges_from(ctx, at, a.id, None).await.unwrap().len(), 1);
+    assert_eq!(
+        store.edges_from(ctx, at, a.id, None).await.unwrap().len(),
+        1
+    );
     assert_eq!(store.edges_to(ctx, at, a.id, None).await.unwrap().len(), 0);
     let head = store.resolve(ctx, at).await.unwrap();
     store.get_commit(ctx, &head).await.unwrap();
@@ -153,17 +156,6 @@ async fn repeated_reads_cost_the_same_and_do_not_grow() {
     let (store, ctx, a) = seeded(&b).await;
     let at = Ref::main();
     let mut costs = Vec::new();
-    if std::env::var("KO_COST_DETAIL").is_ok() {
-        round(&store, &ctx, &at, &a).await;
-        let m = mark();
-        store.get_node(&ctx, &at, a.id).await.unwrap();
-        eprintln!("get_node {:?}", since(m));
-        for (m, k) in REQUESTS.lock().unwrap()[m..].iter() { eprintln!("   {m} {k}"); }
-        let m = mark();
-        store.resolve(&ctx, &at).await.unwrap();
-        eprintln!("resolve {:?}", since(m));
-        for (m, k) in REQUESTS.lock().unwrap()[m..].iter() { eprintln!("   {m} {k}"); }
-    }
     for _ in 0..8 {
         let m = mark();
         round(&store, &ctx, &at, &a).await;
@@ -178,4 +170,205 @@ async fn repeated_reads_cost_the_same_and_do_not_grow() {
         last <= first_warm,
         "request count grows with the number of reads: {costs:?}"
     );
+    // Once a commit has been read, reading it again touches no table data: all that is left
+    // is the freshness probe of the branch head (a HEAD of the next manifest version).
+    for (i, c) in costs.iter().enumerate().skip(1) {
+        assert_eq!(
+            c.2.get("get").copied().unwrap_or(0),
+            0,
+            "round {i} read table data again: {costs:?}"
+        );
+    }
+    // The cold first round is far cheaper than it was when every read opened its tables
+    // (75 requests for this round on the engine at the pinned revision).
+    assert!(costs[0].0 < 40, "first round cost {} requests", costs[0].0);
+}
+
+/// Reads at a pinned commit (what a `View` does) cost the same as reads at a branch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_at_a_commit_do_not_reopen_tables() {
+    let _one = SERIAL.lock().await;
+    let b = bucket("commit");
+    let (store, ctx, a) = seeded(&b).await;
+    let head = store.resolve(&ctx, &Ref::main()).await.unwrap();
+    let at = Ref::Commit(head);
+    round(&store, &ctx, &at, &a).await;
+    let m = mark();
+    for _ in 0..10 {
+        round(&store, &ctx, &at, &a).await;
+    }
+    let n = since(m);
+    assert_eq!(n.get("get").copied().unwrap_or(0), 0, "{n:?}");
+}
+
+/// A write by this process is visible to the next read at the branch; a commit pinned before
+/// it still reads the old state (the cache is by commit, so neither goes stale).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_is_visible_to_the_next_read_and_the_old_commit_is_unchanged() {
+    let _one = SERIAL.lock().await;
+    let b = bucket("fresh");
+    let (store, ctx, a) = seeded(&b).await;
+    let before = store.resolve(&ctx, &Ref::main()).await.unwrap();
+    round(&store, &ctx, &Ref::main(), &a).await;
+    round(&store, &ctx, &Ref::Commit(before.clone()), &a).await;
+    let doc = TypeName::new("Doc");
+    for i in 0..3 {
+        let extra = node("Doc", &format!("extra{i}"));
+        store
+            .commit(
+                &ctx,
+                &BranchName::main(),
+                None,
+                cs(|s| {
+                    s.put_node(extra.clone());
+                }),
+                meta(10 + i),
+            )
+            .await
+            .unwrap();
+        // The very next read sees it, at the branch and at the new head.
+        let got = store.get_node(&ctx, &Ref::main(), extra.id).await.unwrap();
+        assert_eq!(got.map(|n| n.id), Some(extra.id));
+        let n = store.nodes_by_type(&ctx, &Ref::main(), &doc).await.unwrap();
+        assert_eq!(n.len(), 4 + i as usize);
+        let now = store.resolve(&ctx, &Ref::main()).await.unwrap();
+        assert_ne!(now, before);
+        let n = store
+            .nodes_by_type(&ctx, &Ref::Commit(now), &doc)
+            .await
+            .unwrap();
+        assert_eq!(n.len(), 4 + i as usize);
+        // The old commit reads as it did.
+        let old = Ref::Commit(before.clone());
+        assert_eq!(
+            store.nodes_by_type(&ctx, &old, &doc).await.unwrap().len(),
+            3
+        );
+        assert!(
+            store
+                .get_node(&ctx, &old, extra.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    // A delete is visible at once too.
+    let gone = node("Doc", "gone");
+    for change in [true, false] {
+        store
+            .commit(
+                &ctx,
+                &BranchName::main(),
+                None,
+                cs(|s| {
+                    if change {
+                        s.put_node(gone.clone());
+                    } else {
+                        s.delete_node(gone.id);
+                    }
+                }),
+                meta(30 + i64::from(change)),
+            )
+            .await
+            .unwrap();
+        let there = store.get_node(&ctx, &Ref::main(), gone.id).await.unwrap();
+        assert_eq!(there.is_some(), change);
+    }
+}
+
+/// Tenants never share a cache entry: the same reads on two tenants of one store see only
+/// their own data, however warm the other is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenants_do_not_share_reads() {
+    let _one = SERIAL.lock().await;
+    let b = bucket("tenants");
+    let (store, ctx, a) = seeded(&b).await;
+    round(&store, &ctx, &Ref::main(), &a).await;
+    let other = ctx_of(TenantId::new());
+    store.create_graph(&other, meta(0)).await.unwrap();
+    assert!(
+        store
+            .get_node(&other, &Ref::main(), a.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .nodes_by_type(&other, &Ref::main(), &TypeName::new("Doc"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    round(&store, &ctx, &Ref::main(), &a).await;
+}
+
+/// A purge replaces the generation: a read of a commit that was warm before the purge shows
+/// the rewritten text after it, never the cached original.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purge_invalidates_what_was_cached() {
+    use ko_store::{Purge, Replacement};
+    let _one = SERIAL.lock().await;
+    let b = bucket("purge");
+    let store = OmnigraphStore::open(OmnigraphConfig::new(b.root.clone()))
+        .await
+        .unwrap();
+    let ctx = ctx_of(TenantId::new());
+    store.create_graph(&ctx, meta(0)).await.unwrap();
+    let secret = node("Claim", "zebrafish");
+    let c1 = store
+        .commit(
+            &ctx,
+            &BranchName::main(),
+            None,
+            cs(|s| {
+                s.put_node(secret.clone());
+            }),
+            meta(1),
+        )
+        .await
+        .unwrap();
+    let mut redacted = secret.clone();
+    redacted.props.insert("t".to_owned(), json!("[erased]"));
+    let c2 = store
+        .commit(
+            &ctx,
+            &BranchName::main(),
+            None,
+            cs(|s| {
+                s.put_node(redacted.clone());
+            }),
+            meta(2),
+        )
+        .await
+        .unwrap();
+    let text = |n: Option<Node>| n.map(|n| n.props["t"].to_string());
+    let old = Ref::Commit(c1.id.clone());
+    for _ in 0..3 {
+        assert_eq!(
+            text(store.get_node(&ctx, &old, secret.id).await.unwrap()),
+            Some("\"zebrafish\"".to_owned())
+        );
+    }
+    let mut purge = Purge::new(c2.id.clone());
+    purge.nodes.insert(
+        secret.id,
+        Replacement::Props([("t".to_owned(), json!("[erased]"))].into_iter().collect()),
+    );
+    let done = store.purge_history(&ctx, &purge).await.unwrap();
+    assert!(done.versions >= 1, "{done:?}");
+    for _ in 0..2 {
+        assert_eq!(
+            text(store.get_node(&ctx, &old, secret.id).await.unwrap()),
+            Some("\"[erased]\"".to_owned())
+        );
+        let all = store
+            .nodes_by_type(&ctx, &Ref::main(), &TypeName::new("Claim"))
+            .await
+            .unwrap();
+        assert!(
+            all.iter()
+                .all(|n| !n.props["t"].to_string().contains("zebrafish"))
+        );
+    }
 }
