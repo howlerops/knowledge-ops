@@ -238,6 +238,110 @@ jobs:
           grep -q 'kept-across-restart' /tmp/get.json
           kill "$(cat /tmp/pf.pid)" || true
 
+      # An upgrade to a "new" image (the same image under a second tag) must roll the pod and
+      # keep the data; then the control plane moves to a Postgres in the cluster, reached
+      # through the chart's NetworkPolicy.
+      - name: Chart upgrade to a new image tag keeps the data
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          docker tag "$IMAGE" "${IMAGE%:*}:ci2"
+          kind load docker-image "${IMAGE%:*}:ci2" --name ko
+          helm upgrade ko deploy/helm/knowledge-ops --reuse-values --set image.tag=ci2 --wait --timeout 10m
+          sts=$(kubectl get statefulset -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          pod=$(kubectl get pod -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl get pod "$pod" -o jsonpath='{.spec.containers[0].image}'; echo
+          kubectl get pod "$pod" -o jsonpath='{.spec.containers[0].image}' | grep -q ':ci2$'
+          kubectl port-forward "pod/$pod" 18101:8080 >/tmp/pf2.log 2>&1 &
+          pf=$!
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18101/healthz && break; sleep 1; done
+          curl -s -H "authorization: Bearer $KO_DEV_TOKEN" http://127.0.0.1:18101/v1/settings/models | tee /tmp/get2.json; echo
+          grep -q 'kept-across-restart' /tmp/get2.json
+          kill $pf || true
+
+      - name: Control plane on Postgres inside the cluster
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          # A throwaway Postgres for this job only; the password is not a secret.
+          cat <<'YAML' | kubectl apply -f -
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata: { name: pg }
+          spec:
+            replicas: 1
+            selector: { matchLabels: { app: pg } }
+            template:
+              metadata: { labels: { app: pg } }
+              spec:
+                containers:
+                  - name: postgres
+                    image: postgres:16
+                    env:
+                      - { name: POSTGRES_DB, value: ko }
+                      - { name: POSTGRES_USER, value: ko }
+                      - { name: POSTGRES_PASSWORD, value: ci-only }
+                    ports: [{ containerPort: 5432 }]
+                    readinessProbe:
+                      exec: { command: ["pg_isready", "-U", "ko", "-d", "ko"] }
+                      periodSeconds: 3
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata: { name: pg }
+          spec:
+            selector: { app: pg }
+            ports: [{ port: 5432, targetPort: 5432 }]
+          YAML
+          kubectl rollout status deployment/pg --timeout=5m
+          kubectl patch secret knowledge-ops-secrets --type merge \
+            -p '{"stringData":{"KO_DATABASE_URL":"postgres://ko:ci-only@pg.default.svc.cluster.local:5432/ko"}}'
+          # The chart's NetworkPolicy allows DNS only by default: open the pod and service
+          # ranges of this cluster on the Postgres port, as an operator would for their database.
+          pods=$(kubectl get nodes -o jsonpath='{.items[0].spec.podCIDR}')
+          svc=$(kubectl get svc pg -o jsonpath='{.spec.clusterIP}')
+          helm upgrade ko deploy/helm/knowledge-ops --reuse-values --set postgres.enabled=true \
+            --set "networkPolicy.egress.cidrs={$pods,$svc/32}" --set "networkPolicy.egress.ports={5432}" \
+            --wait --timeout 10m
+          sts=$(kubectl get statefulset -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          pod=$(kubectl get pod -l app.kubernetes.io/instance=ko -o jsonpath='{.items[0].metadata.name}')
+          kubectl logs "$pod" | grep -i 'control plane on Postgres'
+          kubectl port-forward "pod/$pod" 18102:8080 >/tmp/pf3.log 2>&1 &
+          pf=$!
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18102/healthz && break; sleep 1; done
+          auth="authorization: Bearer $KO_DEV_TOKEN"
+          code=$(curl -s -o /tmp/put3.json -w '%{http_code}' -X PUT -H "$auth" -H 'content-type: application/json' \
+            -d '{"preset":"openai","model":"kept-in-postgres"}' http://127.0.0.1:18102/v1/settings/models)
+          cat /tmp/put3.json; echo " ($code)"
+          case "$code" in 2*) ;; *) exit 1 ;; esac
+          kill $pf || true
+          # The setting is now a row in Postgres, and a new pod reads it from there.
+          kubectl exec deploy/pg -- psql -U ko -d ko -At -c "select count(*) from information_schema.tables where table_schema='public'"
+          kubectl delete pod "$pod" --wait=true
+          kubectl rollout status "statefulset/$sts" --timeout=5m
+          kubectl port-forward "pod/$pod" 18103:8080 >/tmp/pf4.log 2>&1 &
+          pf=$!
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18103/healthz && break; sleep 1; done
+          curl -s -H "$auth" http://127.0.0.1:18103/v1/settings/models | tee /tmp/get4.json; echo
+          grep -q 'kept-in-postgres' /tmp/get4.json
+          kill $pf || true
+
+      - name: Chart renders with graphs on object storage
+        if: ${{ matrix.persistent }}
+        run: |
+          set -eu
+          helm template ko deploy/helm/knowledge-ops --set objectStorage.enabled=true \
+            --set objectStorage.root=s3://bucket/graphs --set objectStorage.endpoint=https://s3.example.com \
+            --set objectStorage.region=auto > /tmp/render.yaml
+          grep -q 'KO_GRAPH_ROOT: "s3://bucket/graphs"' /tmp/render.yaml
+          grep -q 'name: AWS_SECRET_ACCESS_KEY' /tmp/render.yaml
+          # Enabled without a root must fail to render.
+          if helm template ko deploy/helm/knowledge-ops --set objectStorage.enabled=true >/dev/null 2>&1; then
+            echo "rendered without objectStorage.root"; exit 1
+          fi
+
       - name: Cluster state
         if: ${{ always() && matrix.persistent }}
         run: |

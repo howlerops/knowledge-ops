@@ -117,6 +117,18 @@ spec:
                   key: {{ .Values.speech.tts.apiKeyKey }}
                   optional: true
             {{- end }}
+            {{- if .Values.objectStorage.enabled }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.name }}
+                  key: {{ .Values.objectStorage.accessKeyIdKey }}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.name }}
+                  key: {{ .Values.objectStorage.secretAccessKeyKey }}
+            {{- end }}
             {{- if .Values.slack.enabled }}
             - name: KO_SLACK_SIGNING_SECRET
               valueFrom:

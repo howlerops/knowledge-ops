@@ -1,0 +1,9 @@
+id = "0084"
+title = "The chart: bucket settings, an upgrade, and Postgres inside the cluster"
+spec = "docs/specs/0084-cluster-upgrade-postgres-and-bucket-settings.md"
+wave = "36"
+kind = "tooling"
+depends_on = ["0078", "0081"]
+owns = ["deploy/helm/**", "deploy/compose.yaml", ".github/workflows/images.yml", "docs/DEPLOY.md"]
+crates = []
+harness = "claude-code-standard"

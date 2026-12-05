@@ -38,6 +38,21 @@ data:
   {{- with .Values.server.erasurePurgeDays }}
   KO_ERASURE_PURGE_DAYS: {{ . | quote }}
   {{- end }}
+  {{- if .Values.objectStorage.enabled }}
+  KO_GRAPH_ROOT: {{ required "objectStorage.root is required when objectStorage.enabled" .Values.objectStorage.root | quote }}
+  {{- with .Values.objectStorage.endpoint }}
+  AWS_ENDPOINT_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.objectStorage.region }}
+  AWS_REGION: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.objectStorage.allowHttp }}
+  AWS_ALLOW_HTTP: "true"
+  {{- end }}
+  {{- if .Values.objectStorage.allowUnconditionalPointer }}
+  KO_S3_ALLOW_UNCONDITIONAL_POINTER: "1"
+  {{- end }}
+  {{- end }}
   {{- if .Values.oidc.enabled }}
   KO_PUBLIC_URL: {{ .Values.oidc.publicUrl | quote }}
   KO_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}

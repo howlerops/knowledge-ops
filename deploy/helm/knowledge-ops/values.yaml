@@ -152,6 +152,22 @@ slack:
   signingSecretKey: KO_SLACK_SIGNING_SECRET   # keys in secrets.name
   botTokenKey: KO_SLACK_BOT_TOKEN
 
+# ---------------------------------------------------------------- graphs on object storage
+objectStorage:
+  # When true, tenant graphs live in a bucket (KO_GRAPH_ROOT) instead of on the volume. The
+  # volume is still needed: the tenant registry, files and the vault stay under KO_DATA_DIR.
+  # Run against Garage only so far (docs/DEPLOY.md section 7); AWS S3 and R2 were not used.
+  enabled: false
+  root: ""            # KO_GRAPH_ROOT, e.g. s3://my-bucket/graphs
+  endpoint: ""        # AWS_ENDPOINT_URL; empty for AWS S3, the account endpoint for R2
+  region: ""          # AWS_REGION ("auto" for R2)
+  allowHttp: false    # AWS_ALLOW_HTTP=true, for a plain-http endpoint inside the cluster only
+  # KO_S3_ALLOW_UNCONDITIONAL_POINTER=1: lets the erasure purge run on a server that does not
+  # enforce conditional writes. Safe only with one server process per bucket (replicas: 1).
+  allowUnconditionalPointer: false
+  accessKeyIdKey: AWS_ACCESS_KEY_ID           # keys in secrets.name
+  secretAccessKeyKey: AWS_SECRET_ACCESS_KEY
+
 # ---------------------------------------------------------------- storage
 persistence:
   # The graph volume (KO_DATA_DIR). One per replica; with replicas: 1 this is the only one.

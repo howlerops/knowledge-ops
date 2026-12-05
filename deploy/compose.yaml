@@ -88,6 +88,16 @@ services:
       KO_MODEL_MAX_CONCURRENCY: ${KO_MODEL_MAX_CONCURRENCY:-}
       KO_MODEL_THINKING: ${KO_MODEL_THINKING:-}
       KO_ERASURE_PURGE_DAYS: ${KO_ERASURE_PURGE_DAYS:-}
+      # Graphs in a bucket instead of the volume (s3://bucket/prefix). Empty: /data/graphs.
+      # Run against Garage only so far; see docs/DEPLOY.md section 7 before using it. Set all of
+      # them together; for AWS S3 the endpoint is https://s3.<region>.amazonaws.com.
+      KO_GRAPH_ROOT: ${KO_GRAPH_ROOT:-}
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_ALLOW_HTTP: ${AWS_ALLOW_HTTP:-}
+      KO_S3_ALLOW_UNCONDITIONAL_POINTER: ${KO_S3_ALLOW_UNCONDITIONAL_POINTER:-}
     volumes:
       # Exactly one server per volume: Omnigraph supports one writer process per graph.
       - ko-data:/data

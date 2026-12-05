@@ -225,8 +225,8 @@ the value key in `values.yaml`.
 |---|---|---|---|---|---|
 | `KO_BIND` | both | `127.0.0.1:8080` | no | `server.bind` | Address to listen on. Containers set `0.0.0.0:8080`. |
 | `KO_DATA_DIR` | omnigraph only | none | **yes** | `server.dataDir` | Data directory. Graphs go in `$KO_DATA_DIR/graphs`, the tenant registry in `$KO_DATA_DIR/tenants.json`. The directory is created if missing. The image sets `/data`. |
-| `KO_GRAPH_ROOT` | omnigraph only | `$KO_DATA_DIR/graphs` | no | not set | Where tenant graphs live: a path, or `s3://bucket/prefix` (spec 0078; credentials and endpoint from the `AWS_*` variables). Any other scheme is a start-up error. Run against Garage only, see section 7. |
-| `KO_S3_ALLOW_UNCONDITIONAL_POINTER` | omnigraph only | unset | no | not set | `1` lets the erasure purge run on an S3 server that does not enforce conditional writes. Only with exactly one server process per bucket. |
+| `KO_GRAPH_ROOT` | omnigraph only | `$KO_DATA_DIR/graphs` | no | `objectStorage.root` (with `objectStorage.enabled`; endpoint, region and the two key names beside it) | Where tenant graphs live: a path, or `s3://bucket/prefix` (spec 0078; credentials and endpoint from the `AWS_*` variables). Any other scheme is a start-up error. Run against Garage only, see section 7. |
+| `KO_S3_ALLOW_UNCONDITIONAL_POINTER` | omnigraph only | unset | no | `objectStorage.allowUnconditionalPointer` | `1` lets the erasure purge run on an S3 server that does not enforce conditional writes. Only with exactly one server process per bucket. |
 | `KO_DEV_TENANT` | both | `dev` | no | `server.devTenant` | Slug of the bootstrap tenant. |
 | `KO_DEV_TENANT_NAME` | both | the slug, capitalised | no | not set | Display name of the bootstrap tenant (`serve.rs`). |
 | `KO_DEV_ADMIN_EMAIL` | both | `admin@dev.example` | no | `server.devAdminEmail` | Email of the bootstrap admin. |
@@ -354,7 +354,7 @@ hidden behind a passing test.
   object afterwards. **Garage does not enforce `If-None-Match`/`If-Match`.** The purge checks this
   first and refuses to run on such a server (erased text then stays in old versions and the
   erasure stays `pending`) unless `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1`, which is safe only with
-  one server process per bucket. Neither variable is in the chart yet. Azure and GCS are refused.
+  one server process per bucket. The chart's `objectStorage` values and the compose file pass these through (rendered only: CI installs the chart with graphs on the volume). Azure and GCS are refused.
 - **One writer, one volume, one pod.** No horizontal scaling of writers; no failover. Losing the
   volume loses the data unless backups exist.
 - **No backups.** Nothing snapshots `/data` or Postgres. An operator must add volume snapshots or

@@ -107,6 +107,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0079 | Sign-in against a real identity provider (Dex) in a real browser | 35 | tooling | claude-code-standard | landed | cc04a11 |
 | 0080 | Tenant models through a real proxy, end to end | 35 | tooling | claude-code-standard | landed | 4b5ac67 |
 | 0081 | The Helm chart installed on a real cluster (kind) in CI | 35 | tooling | claude-code-standard | landed | 4b5ac67 |
+| 0082 | A purge the storage server cannot do safely is visible to an admin | 36 | code | claude-code-standard | ready |  |
+| 0083 | Sign-in over https, a first sign-in, and a rotated key, against Dex | 36 | tooling | claude-code-standard | ready |  |
+| 0084 | The chart: bucket settings, an upgrade, and Postgres inside the cluster | 36 | tooling | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
