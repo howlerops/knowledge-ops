@@ -442,6 +442,57 @@ person's agent reads to write items.
   same commit as the change: an `AuditEntry` node (item, kind, scope, version, content_sha256)
   and the commit message `audit: <action> item= version= sha256= scope=`, which `GET /v1/audit`
   shows. Never the name or content. Personal edits write no ledger entry.
-- **Erasure.** `erase_person_customisation(rt, &ctx, person)` (exported) deletes the person's
-  personal items and choices and clears the author of team and org items they wrote. The admin
-  erase route (`admin.rs`) does not call it yet, and the purge must include its commit.
+- **Erasure.** `erase_person_customisation(rt, &ctx, person)` (exported; needs `Action::Erase`)
+  deletes the person's personal items and choices and clears the author of team and org items
+  they wrote, in one commit with an `ErasureMark` (spec 0100, below). The admin erase route calls
+  it.
+
+## Canary bundles, the CI callback, erasing customisations (spec 0100)
+
+Source: `src/dev/callback.rs`, `src/dev/canary.rs`, `src/ui.rs`, `src/custom.rs` (erase), `admin.rs`.
+
+- **Configuration** (`config::dev_from`): `KO_DEV_CALLBACK_SECRET` (at least 32 characters, not
+  trimmed; needs `KO_DEV_REPO`, else a start error naming the variable) and `KO_UI_CANARY_DIR`
+  (must exist, else a start error). Both are held in `DevSettings` (`callback`, `canary_dir`).
+  The secret is a `ko_auth::Secret`: never logged, in no error, response, ledger entry or `Debug`.
+  Add both to `docs/DEPLOY.md`, the chart and the compose file with the other variables.
+- **Callback** `POST /v1/dev/requests/{id}/result`: body is `scripts/dev/write_result.py`'s
+  `result.json`, exactly its seven keys (others are 400). Header
+  `X-KO-Signature: t=<unix seconds>,v1=<lowercase hex>`, `v1 = HMAC-SHA256(secret, "<t>" + "." +
+  raw body)` (CI: `printf '%s.%s' "$t" "$body" | openssl dgst -sha256 -hmac "$KO_DEV_CALLBACK_SECRET"`).
+  Order: secret unset is a 404 like an unknown path; body read (at most 16 KiB, else 413); the
+  signature is checked (`Mac::verify_slice`, constant time) and the timestamp must be from 600 s
+  ago to 60 s ahead of `DevSettings.clock`; every failure is the same 401 `invalid_signature`; only
+  then the id, JSON and fields. The body's `request_id` must equal the path id (so a signed body
+  cannot be replayed on another request). `opened` with `check: failed`, or `check_failed`, is
+  `check_failed`; `refused` and `failed` take a `reason` code from `write_result.py` and store
+  fixed text. `branch` must be `dev/<id>`; `pull_request_url` must be
+  `https://github.com/<KO_DEV_REPO>/pull/<n>` (stored rebuilt from the configured spelling). A
+  `canary_id` (`^[a-z0-9]{8,40}$`) only on `opened`/`check_failed`, and one request owns it.
+  Applied: 200 `{id, status, changed: true}` and a ledger entry `dev_request.<status>` (actor
+  system, `by` null). The identical body again: 200 `changed: false`, nothing written. Another
+  result for a reported request: 409 `already_reported`; a canary id added to an otherwise
+  identical report is allowed once. `ChangeRequests::report` and `::with_canary` are new trait
+  methods (defaults: refuse / scan); a Postgres store must implement `report` in one transaction.
+  Known gap: the ledger entry is written after the record changes; if it fails the call is a 500
+  and the retry is a replay, so that one entry is not rewritten.
+- **Canary** (`POST|DELETE /v1/dev/canary`, `DevAuthed`: a 404 for anyone else): POST
+  `{canary_id}` needs the shape (422), one of the caller's own requests holding it and a bundle on
+  disk (both the same 404); sets `ko_canary` (HttpOnly, SameSite=Lax, Path=/, 8 h, Secure when the
+  URI is https or `X-Forwarded-Proto` says so, so the proxy must send it) and writes
+  `dev_canary.selected`. The cookie is not signed, so `ui::respond` re-checks on every request that
+  carries it, and serves the normal UI silently unless all hold: not an API path, a valid session
+  or bearer, dev access now, the id is one of that person's own requests', and the bundle is a real
+  directory (not a symlink) directly under the canary directory with a regular `index.html`.
+  Files are resolved with `regular_file` (real path inside the bundle; also for `.br`/`.gz`
+  siblings). Bundle responses get `Cache-Control: no-store` and `X-KO-Canary`. `GET /v1/me` has
+  `canary` (the id in force, else null).
+- **Erasure.** `custom::erase_person` writes one commit: deletes the personal items and
+  choices, rewrites team/org items without the author, and an `ErasureMark::text` naming those
+  items as blanked. The purge removes every older version of the deleted nodes (non-kernel type,
+  so they become tombstones) and gives older versions of a kept item the unattributed props, so
+  an old version of a kept item shows its current content, not what it held then. `ErasedCustomisation.commit`
+  goes into the purge set in `admin::erase_person`, which also reports `custom_items`,
+  `custom_unattributed`, `custom_choices`. A copy shared from a personal item keeps the shared
+  name and content (that is what sharing was). Tests: `tests/customisation_erase.rs`,
+  `tests/dev_canary.rs`.
