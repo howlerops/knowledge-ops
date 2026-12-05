@@ -1,0 +1,9 @@
+id = "0104"
+title = "Schedule the tick; server follow-ups from 0097 to 0103"
+spec = "docs/specs/0104-scheduled-tick-and-serve-follow-ups.md"
+wave = "49"
+kind = "fix"
+depends_on = ["0103"]
+owns = ["crates/api/src/serve.rs", "crates/api/src/idle.rs", "crates/api/src/config.rs", "crates/api/src/main.rs", "crates/api/src/lib.rs", "crates/api/tests/tick.rs", "crates/api/tests/idle_exit.rs", "crates/api/AGENTS.md", "backends/omnigraph/src/bin/**", "backends/omnigraph/Cargo.lock", "docs/DEPLOY.md", "docs/DEPLOY-FLY.md", "deploy/helm/knowledge-ops/**", "deploy/compose.yaml"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

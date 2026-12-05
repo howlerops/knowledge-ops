@@ -2417,7 +2417,7 @@ const openCustomise = async (who = "Ann") => {
   await page.getByRole("menuitem", { name: "Customise" }).click();
   await visible("In effect now");
 };
-const editor = () => page.getByRole("group", { name: "Editor", exact: true });
+const editor = (pg = page) => pg.getByRole("group", { name: "Editor", exact: true });
 
 test("ui_customise_shows_what_is_in_effect_and_where_each_part_comes_from", async () => {
   mock.seedItem({ kind: "settings", name: "Org default", scope: "org", author: "person-lea", content: { density: "compact", text_size: "large" } });
@@ -2581,4 +2581,198 @@ test("ui_customise_an_admin_sees_the_organisation_controls_and_the_mandatory_swi
   await until(() => puts().length === 1, "the save");
   assert.deepEqual(puts()[0].body, { kind: "theme", name: "Brand", scope: "org", mandatory: true, content: { light: { accent: "#D6336C" } } });
   await visible("Required by your organisation");
+});
+
+// ---- The dev panel (specs 0097 and 0100)
+
+const devLog = (method, p) => mock.log.filter((r) => r.method === method && (typeof p === "string" ? r.path === p : p.test(r.path)));
+const devRequest = (over = {}) => ({
+  id: "req-1", person: "person-dan", status: "opened", title: "Wider sidebar", description: "Make the sidebar wider.", route: "/ask", has_screenshot: false,
+  reason: null, branch: "dev/wider-sidebar", pull_request_url: "https://github.com/acme/app/pull/12", canary_id: null,
+  created_at: "2026-12-04T09:00:00Z", updated_at: "2026-12-04T09:30:00Z", ...over,
+});
+const openDev = async (pg = page) => {
+  await button("Dev panel", pg).click();
+  await pg.getByRole("region", { name: "Dev panel" }).waitFor({ state: "visible" });
+};
+const backIn = async (token) => {
+  await field(page, "Dev token").fill(token);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await button("New question").waitFor({ state: "visible" });
+};
+
+test("ui_dev_the_button_is_absent_without_dev_access_and_nothing_is_asked_of_the_server", async () => {
+  await signIn("ann-token");
+  await openCustomise();
+  assert.equal(await button("Dev panel").count(), 0);
+  await page.waitForTimeout(300);
+  assert.equal(mock.log.filter((r) => r.path.startsWith("/v1/dev")).length, 0, "a person without dev access asked for dev routes");
+  // The key chord of nothing: the panel is not on the page at all.
+  assert.equal(await page.getByRole("region", { name: "Dev panel" }).count(), 0);
+});
+
+test("ui_dev_filing_a_request_sends_exactly_the_declared_fields_and_says_no_screenshot", async () => {
+  await signIn("dan-token", "/vault");
+  await visible("Upload files");
+  await openDev();
+  await visible("No screenshot is attached");
+  assert.equal(await page.getByRole("switch", { name: "Attach a screenshot (not available)" }).isDisabled(), true);
+  await visible("This page: /vault");
+  await button("Send request").click();
+  await visible("Give the change a title");
+  assert.equal(devLog("POST", "/v1/dev/requests").length, 0);
+  await field(page, "Title").fill("Bigger buttons");
+  await field(page, "What should change").fill("The buttons on Vault are too small.");
+  await button("Send request").click();
+  await until(() => devLog("POST", "/v1/dev/requests").length === 1, "the request");
+  const sent = devLog("POST", "/v1/dev/requests")[0].body;
+  assert.deepEqual(sent, { title: "Bigger buttons", description: "The buttons on Vault are too small.", route: "/vault" });
+  assert.ok(!("screenshot_png_base64" in sent));
+  await visible("This server has no CI to hand it to yet");
+  await page.getByRole("group", { name: "Request: Bigger buttons" }).waitFor({ state: "visible" });
+});
+
+test("ui_dev_my_requests_show_status_and_the_pull_request_and_a_live_one_can_be_cancelled", async () => {
+  mock.state.dev.requests.push(devRequest(), devRequest({ id: "req-2", status: "queued", title: "Dark by default", pull_request_url: null, branch: null }));
+  await signIn("dan-token");
+  await openDev();
+  const done = page.getByRole("group", { name: "Request: Wider sidebar" });
+  await done.waitFor({ state: "visible" });
+  assert.match(await done.innerText(), /Pull request open/);
+  assert.equal(await done.getByRole("button", { name: "Open the pull request for Wider sidebar" }).count(), 1);
+  const live = page.getByRole("group", { name: "Request: Dark by default" });
+  assert.match(await live.innerText(), /Waiting to start/);
+  await live.getByRole("button", { name: "Cancel request: Dark by default" }).click();
+  await until(() => devLog("POST", "/v1/dev/requests/req-2/cancel").length === 1, "the cancel");
+  await until(async () => /Cancelled/.test(await live.innerText()), "the status");
+});
+
+test("ui_dev_try_this_build_switches_to_the_canary_shows_the_banner_and_goes_back", async () => {
+  mock.state.dev.requests.push(devRequest({ canary_id: "can-1" }));
+  mock.state.dev.canaryBundles.push("can-1");
+  await signIn("dan-token");
+  assert.equal(await page.getByRole("group", { name: "Test build in use" }).count(), 0);
+  await openDev();
+  await page.getByRole("button", { name: "Try this build: Wider sidebar" }).click();
+  await until(() => devLog("POST", "/v1/dev/canary").length === 1, "the switch");
+  assert.deepEqual(devLog("POST", "/v1/dev/canary")[0].body, { canary_id: "can-1" });
+  // The page reloaded: sign in again and the banner is the way back.
+  await field(page, "Dev token").waitFor({ state: "visible" });
+  await backIn("dan-token");
+  const banner = page.getByRole("group", { name: "Test build in use" });
+  await banner.waitFor({ state: "visible" });
+  assert.match(await banner.innerText(), /can-1/);
+  // The banner is there on every screen.
+  await nav("Vault");
+  await banner.waitFor({ state: "visible" });
+  await banner.getByRole("button", { name: "Back to normal" }).click();
+  await until(() => devLog("DELETE", "/v1/dev/canary").length === 1, "the way back");
+  await field(page, "Dev token").waitFor({ state: "visible" });
+  await backIn("dan-token");
+  assert.equal(await page.getByRole("group", { name: "Test build in use" }).count(), 0);
+});
+
+test("ui_dev_a_rate_limit_and_a_failed_hand_over_are_said_plainly", async () => {
+  mock.state.dev.rateLimited = true;
+  await signIn("dan-token");
+  await openDev();
+  await field(page, "Title").fill("A");
+  await field(page, "What should change").fill("B");
+  await button("Send request").click();
+  await visible("You have filed too many requests this hour");
+  mock.state.dev.rateLimited = false;
+  mock.state.dev.dispatch = "failed";
+  await button("Send request").click();
+  await visible("handing it to CI failed");
+  assert.equal(devLog("POST", "/v1/dev/requests").length, 2);
+});
+
+// ---- Phone width and the keyboard (spec 0101 part d)
+
+const noSideScroll = (pg) => pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1 && document.body.scrollWidth <= window.innerWidth + 1);
+
+test("ui_customise_and_dev_panel_fit_a_phone_and_work_from_the_keyboard", async () => {
+  mock.seedItem({ kind: "theme", name: "Rose", scope: "personal", author: "person-dan", content: { light: { accent: "#D6336C" } } });
+  mock.state.dev.requests.push(devRequest());
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const pg = await phone.newPage();
+  pg.setDefaultTimeout(LONG);
+  try {
+    await signIn("dan-token", "/settings/customise", pg);
+    await pg.getByText("In effect now").first().waitFor({ state: "visible" });
+    assert.equal(await noSideScroll(pg), true, "Customise scrolls sideways");
+    await tab("Theme", pg).click();
+    await button("Edit Rose", pg).click();
+    await editor(pg).waitFor({ state: "visible" });
+    for (const b of ["Save", "Close"]) {
+      const r = await button(b, pg).boundingBox();
+      assert.ok(r.x >= 0 && r.x + r.width <= 390, `${b} is off screen: ${JSON.stringify(r)}`);
+      assert.ok(r.height >= 28, `${b} is too small to press`);
+    }
+    // Everything has a name: no unlabelled control.
+    const unnamed = await pg.evaluate(() => [...document.querySelectorAll("input,textarea,button,[role=switch],[role=tab]")].filter((e) => !(e.getAttribute("aria-label") || e.textContent?.trim() || e.getAttribute("title"))).length);
+    assert.equal(unnamed, 0);
+    // The dev panel from the top bar.
+    await button("Dev panel", pg).click();
+    await pg.getByRole("region", { name: "Dev panel" }).waitFor({ state: "visible" });
+    await until(async () => (await pg.getByRole("region", { name: "Dev panel" }).boundingBox()).x < 5, "the panel to finish sliding in");
+    const reg = await pg.getByRole("region", { name: "Dev panel" }).boundingBox();
+    assert.ok(reg.x >= 0 && reg.x + reg.width <= 390 + 1, `the panel is wider than the screen: ${JSON.stringify(reg)}`);
+    assert.equal(await noSideScroll(pg), true, "the dev panel scrolls sideways");
+  } finally {
+    await phone.close();
+  }
+  // The keyboard alone: Tab reaches the kind tabs, Space presses the focused one.
+  await signIn("ann-token", "/settings/customise");
+  await visible("In effect now");
+  await tab("Settings").focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Keys");
+  await page.keyboard.press("Enter");
+  await page.getByRole("list", { name: "Keys in effect" }).waitFor({ state: "visible" });
+});
+
+test("ui_customise_and_dev_panel_screenshots", async () => {
+  mock.seedItem({ kind: "theme", name: "Rose", scope: "personal", author: "person-dan", content: { light: { accent: "#D6336C" }, dark: { accent: "#F06595" } } });
+  mock.seedItem({ kind: "theme", name: "Brand", scope: "org", author: "person-lea", mandatory: true, content: { light: { "accent-soft": "#FCE4EC" } } });
+  mock.seedItem({ kind: "settings", name: "Team quiet", scope: "team:team-sales", author: "person-ann", content: { density: "compact" } });
+  mock.seedItem({ kind: "layout", name: "Wide", scope: "personal", author: "person-dan", content: { root: { id: "main", direction: "row", children: [{ id: "sidebar", size: 260 }, { id: "main", grow: 1 }] } } });
+  mock.state.dev.requests.push(devRequest({ canary_id: "can-1" }), devRequest({ id: "req-2", status: "queued", title: "Dark by default", pull_request_url: null, branch: null }));
+  mock.state.dev.canaryBundles.push("can-1");
+  const shot = (name, pg) => pg.screenshot({ path: path.join(shotDir, name) });
+  const modes = [
+    ["light", { viewport: { width: 1440, height: 900 }, colorScheme: "light" }],
+    ["dark", { viewport: { width: 1440, height: 900 }, colorScheme: "dark" }],
+    ["phone", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "light" }],
+  ];
+  for (const [name, opts] of modes) {
+    const c = await browser.newContext({ ...opts, deviceScaleFactor: 2 });
+    const pg = await c.newPage();
+    pg.setDefaultTimeout(LONG);
+    try {
+      await signIn("dan-token", "/settings/customise", pg);
+      await pg.getByText("In effect now").first().waitFor({ state: "visible" });
+      await shot(`customise-${name}.png`, pg);
+      await tab("Theme", pg).click();
+      await button("Edit Rose", pg).click();
+      await editor(pg).waitFor({ state: "visible" });
+      await shot(`customise-theme-editor-${name}.png`, pg);
+      await tab("Layout", pg).click();
+      await button("Edit Wide", pg).click();
+      await field(pg, "Layout JSON").waitFor({ state: "visible" });
+      await shot(`customise-layout-editor-${name}.png`, pg);
+      await openDev(pg);
+      await pg.getByRole("group", { name: "Request: Wider sidebar" }).waitFor({ state: "visible" });
+      await until(async () => (await pg.getByRole("region", { name: "Dev panel" }).boundingBox()).x + 1 >= 0 && (await pg.getByRole("region", { name: "Dev panel" }).boundingBox()).x + (await pg.getByRole("region", { name: "Dev panel" }).boundingBox()).width <= (opts.viewport.width + 1) , "the panel to settle");
+      await pg.waitForTimeout(300);
+      await shot(`dev-panel-${name}.png`, pg);
+    } finally {
+      await c.close();
+    }
+  }
+  // The banner of a canary build, on the same pages.
+  mock.state.dev.canary = "can-1";
+  await signIn("dan-token", "/ask");
+  await page.getByRole("group", { name: "Test build in use" }).waitFor({ state: "visible" });
+  await shot("canary-banner.png", page);
 });
