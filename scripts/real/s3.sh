@@ -174,10 +174,13 @@ note "search for the marker: $(printf '%s' "$SEARCH" | jq -c '[.results // .hits
 # the server ignores conditional writes) restarts with the explicit opt-in.
 no_pending() { api GET /v1/admin/erasures | jq -e '[.erasures[] | select(.purge.state != "done")] | length == 0' >/dev/null; }
 say "baseline read latency before any erasure (spec 0082: the listing was slow while a purge failed)"
+BASE_SECS=0
 for what in "GET /v1/admin/erasures" "GET /v1/files" "GET /v1/files"; do
   T0="$(date +%s.%N)"; api ${what%% *} "${what#* }" >/dev/null; T1="$(date +%s.%N)"
-  note "timing: $what $(python3 -c "print(round($T1 - $T0, 3))")s"
+  BASE_SECS="$(python3 -c "print(round($T1 - $T0, 3))")"
+  note "timing: $what ${BASE_SECS}s"
 done
+note "every read costs about ${BASE_SECS}s on this server before any purge: the engine loads its tables over S3 many times per query (see the notes of spec 0082)"
 if [ "$PROBE_FAILED" != 0 ]; then
   say "erase the file with the default guard on: a server that ignores If-None-Match/If-Match must refuse the purge"
   ER0="$(api DELETE "/v1/files/$FILE_ID")"
@@ -194,7 +197,8 @@ if [ "$PROBE_FAILED" != 0 ]; then
   printf '%s' "$LIST0" | jq -e '[.erasures[] | select(.purge.blocked == "storage_cannot_purge_safely" and .purge.state != "done")] | length >= 1' >/dev/null || fail "GET /v1/admin/erasures does not show blocked: $(printf '%s' "$LIST0" | head -c 400)"
   printf '%s' "$LIST0" | grep -qE "$BUCKET|$PREFIX/|s3://" && fail "the erasure listing names the bucket or a path"
   note "GET /v1/admin/erasures shows blocked, answered in ${LIST_SECS}s: $(printf '%s' "$LIST0" | jq -c '[.erasures[] | .purge | {state, blocked}]')"
-  python3 -c "import sys; sys.exit(0 if $LIST_SECS < 5 else 1)" || fail "the erasure listing took ${LIST_SECS}s while the purge is refused"
+  # The listing must cost what any other read costs here, not more because a purge was refused.
+  python3 -c "import sys; sys.exit(0 if $LIST_SECS < 2 * $BASE_SECS + 1 else 1)" || fail "the erasure listing took ${LIST_SECS}s against ${BASE_SECS}s for a plain read while the purge is refused"
   # Where the time goes (spec 0082): the same listing again, and a plain read for comparison.
   for what in "GET /v1/admin/erasures" "GET /v1/files" "GET /v1/admin/erasures"; do
     T0="$(date +%s.%N)"; api ${what%% *} "${what#* }" >/dev/null; T1="$(date +%s.%N)"

@@ -60,3 +60,14 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
   (`OmnigraphConfig::allow_unconditional_pointer`; probe in `TenantDir::require_conditional_writes`); and Garage answers
   `NoSuchKey` inside a DeleteObjects for an absent key, which the engine's `delete_prefix` surfaces as an error (handled in
   `TenantDir::remove`).
+
+## Purge refused on unsafe storage (spec 0082)
+
+- `Store::purge_blocked` answers `Some(PurgeBlock::StorageCannotPurgeSafely)` when the object
+  store does not enforce `If-None-Match`/`If-Match` (Garage v1.0.1) and
+  `allow_unconditional_pointer` is off. It takes no tenant lock and no gate, so it never waits
+  for a purge. The probe result is kept for the life of the store (a failed probe is not).
+- `purge_history` then returns `StoreError::Unsupported`, which `ko-graph` records as a purge
+  that stays pending (no failing job). The typed reason is `purge_blocked`, not an error variant.
+- Reads on S3 cost seconds each (the engine loads the `Item` table many times per query): a
+  slow listing is not caused by a purge. See `scripts/real/s3.sh` timings.

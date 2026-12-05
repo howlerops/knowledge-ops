@@ -608,3 +608,16 @@ async fn the_pointer_switch_is_conditional_or_documented() {
         "first purge creates the pointer, the second swaps it conditionally"
     );
 }
+
+/// Spec 0082: a server that enforces the conditions is not blocked, and the answer is kept
+/// (the probe object is written once, not per call). The refusing case needs a server that
+/// ignores `If-None-Match`/`If-Match`, which `scripts/real/s3.sh` runs against Garage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_enforces_conditions_does_not_block_the_purge() {
+    let b = bucket("blocked");
+    let ctx = ctx_of(TenantId::new());
+    let store = open(&b).await;
+    let _h = build(&store, &ctx, &ids(), &eids()).await;
+    assert_eq!(store.purge_blocked(&ctx).await.unwrap(), None);
+    assert_eq!(store.purge_blocked(&ctx).await.unwrap(), None);
+}

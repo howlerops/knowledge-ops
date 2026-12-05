@@ -415,7 +415,9 @@ mod tests {
 
     #[test]
     fn the_purge_object_names_a_blocked_purge_and_only_then() {
-        let blocked = purge_json(Some(&info(Some(ko_store::PurgeBlock::StorageCannotPurgeSafely))));
+        let blocked = purge_json(Some(&info(Some(
+            ko_store::PurgeBlock::StorageCannotPurgeSafely,
+        ))));
         assert_eq!(blocked["blocked"], "storage_cannot_purge_safely");
         assert_eq!(blocked["state"], "pending");
         let plain = purge_json(Some(&info(None)));

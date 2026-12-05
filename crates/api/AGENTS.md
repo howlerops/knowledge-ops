@@ -315,3 +315,9 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   captures, ratings, interviews, skills, conflict resolve) and scans every version after the purge.
   Not made that way: a skill's outbound action arguments and outcome (no action is registered in the
   test world), voice interviews. The interviewee's replies are sealed sources (vault), not graph text.
+
+## Blocked purge in the erasure JSON (spec 0082)
+
+`purge` in the erase responses and `GET /v1/admin/erasures` gains `blocked:
+"storage_cannot_purge_safely"` only while the store refuses to purge on its storage. The state
+stays `pending` (`overdue` after the period). Never a path, bucket name or text.

@@ -183,3 +183,11 @@ implements it.
 - Status is not part of serving: a suspended tenant whose graph is here still has its jobs run
   here and fail on the active gate (as before). A job for a tenant missing from the registry waits
   forever (nobody serves it); before this spec it failed and dead-lettered. Tests: `tests/served.rs`.
+
+## Blocked purges (spec 0082)
+
+`PurgeInfo.blocked` carries `ko_store::PurgeBlock` while the store refuses to purge on its
+storage (`Store::purge_blocked`); `purge_tick` returns `PurgeTick::Blocked` after one probe and
+one warn line per tick and queues nothing. Listing and `purge_info` never take a tenant lock.
+Known gap: `TenantRuntime::purge_erased` (`tenant.rs`) does not check `purge_block` itself; it
+relies on the store answering the refused purge with `Unsupported`.
