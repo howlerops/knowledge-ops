@@ -3,7 +3,25 @@
     "theme": {
       "radius": "8px",
       "font-sans": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif",
-      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace"
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace",
+      "radius-control": "8px",
+      "radius-card": "12px",
+      "radius-bubble": "16px",
+      "radius-composer": "18px",
+      "fs-meta": "13px",
+      "lh-meta": "18px",
+      "fs-ui": "15px",
+      "lh-ui": "21px",
+      "fs-compose": "16px",
+      "lh-compose": "24px",
+      "fs-prose": "16px",
+      "lh-prose": "26px",
+      "fs-h2": "20px",
+      "lh-h2": "26px",
+      "fs-h1": "28px",
+      "lh-h1": "34px",
+      "control-h": "36px",
+      "control-h-sm": "32px"
     },
     "light": {
       "bg": "#FAFAFB",

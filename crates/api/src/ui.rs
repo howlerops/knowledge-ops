@@ -6,15 +6,21 @@
 //! UI directory, and a path that names no file (a deep link such as `/t/<id>`) gets
 //! `index.html`. `/v1/*`, `/mcp` and `/healthz` never fall through to the UI: an unknown path
 //! under them is the API's JSON 404.
+//!
+//! A person with dev access whose session is switched to a canary bundle (spec 0100, see
+//! `dev/canary.rs`) gets the files of that bundle instead, with `Cache-Control: no-store` and
+//! `X-KO-Canary: <id>`. The API's own paths are decided first and are never served from a bundle.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use crate::dev::{ActiveCanary, active_canary};
 use crate::error::ApiError;
+use crate::{ApiExtras, ApiState};
 
 /// The content-security policy of every UI response.
 ///
@@ -195,7 +201,7 @@ fn secure(mut response: Response) -> Response {
     response
 }
 
-async fn regular_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
+pub(crate) async fn regular_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
     // Resolve symlinks and refuse anything that leaves the UI directory.
     let real = tokio::fs::canonicalize(candidate).await.ok()?;
     if !real.starts_with(root) {
@@ -205,14 +211,17 @@ async fn regular_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
     meta.is_file().then_some(real)
 }
 
-async fn file_response(file: &Path, headers: &HeaderMap) -> Option<Response> {
-    // A precompressed sibling wins when the client takes that coding.
+async fn file_response(root: &Path, file: &Path, headers: &HeaderMap) -> Option<Response> {
+    // A precompressed sibling wins when the client takes that coding. It is held to the same
+    // rule as any file: its real path must stay inside the directory.
     for (coding, ext) in [("br", "br"), ("gzip", "gz")] {
         if accepts(headers, coding) {
             let mut name = file.as_os_str().to_owned();
             name.push(format!(".{ext}"));
             let sibling = PathBuf::from(name);
-            if let Ok(bytes) = tokio::fs::read(&sibling).await {
+            if let Some(real) = regular_file(root, &sibling).await
+                && let Ok(bytes) = tokio::fs::read(&real).await
+            {
                 return Some(build(file, bytes, Some(coding)));
             }
         }
@@ -246,13 +255,20 @@ fn c_static(coding: &str) -> &'static str {
     if coding == "br" { "br" } else { "gzip" }
 }
 
-/// The router fallback: a file, `index.html` for a deep link, or the API's 404.
+/// The router fallback: a file, `index.html` for a deep link, or the API's 404. For a person
+/// switched to a canary they may use now, the same from that bundle.
 pub(crate) async fn respond(
     files: Arc<UiFiles>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
+    state: ApiState,
+    extras: Arc<ApiExtras>,
+    request: axum::extract::Request,
 ) -> Response {
+    let (mut parts, _body) = request.into_parts();
+    let (method, uri, headers) = (
+        parts.method.clone(),
+        parts.uri.clone(),
+        parts.headers.clone(),
+    );
     let path = uri.path();
     if is_api_path(path) {
         return ApiError::not_found().into_response();
@@ -268,6 +284,27 @@ pub(crate) async fn respond(
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return r;
     }
+    // A canary only for a request that carries the cookie, and only when every check passes.
+    let canary = active_canary(&state, &extras, &mut parts).await;
+    let root = canary.as_ref().map_or(&files.root, |c| &c.root);
+    let response = serve(root, path, &headers).await;
+    match canary {
+        Some(c) => mark_canary(response, &c),
+        None => response,
+    }
+}
+
+/// A bundle's response is never cached and says which bundle it came from.
+fn mark_canary(mut response: Response, canary: &ActiveCanary) -> Response {
+    let h = response.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(id) = HeaderValue::from_str(&canary.id) {
+        h.insert("x-ko-canary", id);
+    }
+    response
+}
+
+async fn serve(root: &Path, path: &str, headers: &HeaderMap) -> Response {
     let Some(rel) = relative_path(path) else {
         return secure(not_found_page());
     };
@@ -275,10 +312,10 @@ pub(crate) async fn respond(
     let wanted = if rel.as_os_str().is_empty() {
         None
     } else {
-        regular_file(&files.root, &files.root.join(&rel)).await
+        regular_file(root, &root.join(&rel)).await
     };
     if let Some(file) = wanted
-        && let Some(response) = file_response(&file, &headers).await
+        && let Some(response) = file_response(root, &file, headers).await
     {
         return secure(response);
     }
@@ -292,7 +329,7 @@ pub(crate) async fn respond(
     if looks_like_file {
         return secure(not_found_page());
     }
-    match file_response(&files.root.join("index.html"), &headers).await {
+    match file_response(root, &root.join("index.html"), headers).await {
         Some(mut response) => {
             // The shell of the app: never cached, so a new build is picked up at once.
             response

@@ -10,6 +10,10 @@ export interface Me {
   can: string[];
   /** The teams the person is in (spec 0052): a file can be shared with one of them. Absent on an older server. */
   teams?: { id: string; name: string }[];
+  /** Operator-granted dev access (spec 0097): shows the dev panel. Absent on an older server. */
+  dev_access?: boolean;
+  /** The canary build this session is switched to (spec 0100), or null. Absent on an older server. */
+  canary?: string | null;
 }
 
 /** `GET /auth/config`: what the sign-in card offers. */
@@ -621,4 +625,141 @@ export interface FileErased {
   retracted_claims: string[];
   purge?: Purge | null;
   purge_days?: number;
+}
+
+// ---------------------------------------------------------------------------------------
+// Customisation as data (spec 0098) and dev access (specs 0097, 0100)
+
+export type CustomKind = "settings" | "keys" | "theme" | "layout";
+
+/** Where a merged part came from, highest first (`order` in `/v1/custom/effective`). */
+export type CustomSource = "org_mandatory" | "personal" | "team" | "org" | "default";
+
+/** `personal`, `org` or `team:<team id>`. */
+export type CustomScope = string;
+
+/** One row of `GET /v1/custom/items` (no content). */
+export interface CustomItemRow {
+  id: string;
+  kind: CustomKind;
+  name: string;
+  scope: CustomScope;
+  /** A person id, or null once the author was erased. */
+  author: string | null;
+  version: number;
+  content_sha256: string;
+  mandatory: boolean;
+  updated_at: string;
+  /** Team copies only. */
+  shared_from?: { item: string; version: number };
+  /** Team items only: whether the caller turned it on. */
+  enabled?: boolean;
+}
+
+/** `GET /v1/custom/items/{id}`. */
+export interface CustomItem extends CustomItemRow {
+  content: Record<string, unknown>;
+}
+
+export interface CustomFrom {
+  source: CustomSource;
+  item?: string;
+  name?: string;
+  scope?: string;
+  version?: number;
+}
+
+export interface SettingsDoc {
+  theme_mode?: "system" | "light" | "dark";
+  density?: "compact" | "comfortable";
+  text_size?: "small" | "medium" | "large";
+  ui_scale_percent?: number;
+  sidebar_collapsed?: boolean;
+  reduce_motion?: boolean;
+  send_on_enter?: boolean;
+  start_screen?: string;
+}
+
+/** Command id to chord, or null for "unbound". */
+export type KeysDoc = Record<string, string | null>;
+
+export interface ThemeDoc {
+  theme?: Record<string, string>;
+  light?: Record<string, string>;
+  dark?: Record<string, string>;
+}
+
+export interface LayoutNode {
+  id: string;
+  size?: number;
+  grow?: number;
+  direction?: "row" | "column";
+  children?: LayoutNode[];
+}
+export interface LayoutDoc {
+  root: LayoutNode;
+}
+
+/** An item the server left out of `effective` because it no longer validates. */
+export interface SkippedItem {
+  id: string;
+  kind: CustomKind;
+  name: string;
+  scope: CustomScope;
+  version: number;
+  reason: string;
+  /** JSON pointer, `/content/...`. */
+  path: string;
+}
+
+export interface EffectivePart<V, F> {
+  rule: string;
+  value: V;
+  from: F;
+}
+
+/** `GET /v1/custom/effective`. */
+export interface Effective {
+  settings: EffectivePart<SettingsDoc, Record<string, CustomFrom>>;
+  keys: EffectivePart<KeysDoc, Record<string, CustomFrom>>;
+  theme: EffectivePart<ThemeDoc, Record<string, CustomFrom>>;
+  layout: EffectivePart<LayoutDoc | null, CustomFrom>;
+  order: string[];
+  skipped: SkippedItem[];
+}
+
+/** Status of a change request: 0097 has the first four, 0100 adds the rest. */
+export type DevStatus = "queued" | "dispatched" | "failed" | "cancelled" | "opened" | "check_failed" | "refused";
+
+/** One request in `GET /v1/dev/requests` (the screenshot itself is never returned). */
+export interface DevRequest {
+  id: string;
+  status: DevStatus;
+  title: string;
+  description: string;
+  route: string | null;
+  has_screenshot: boolean;
+  reason: string | null;
+  branch: string | null;
+  pull_request_url: string | null;
+  canary_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `POST /v1/dev/requests`: what was filed and how dispatch went. */
+export interface DevFiled {
+  id: string;
+  status: DevStatus;
+  dispatch: "dispatched" | "failed" | "not_configured";
+  reason?: string;
+  message?: string;
+}
+
+/** The fields a change request carries (and no others). */
+export interface DevRequestInput {
+  title: string;
+  description: string;
+  route?: string;
+  screenshot_png_base64?: string;
 }

@@ -267,6 +267,44 @@ class Client:
             for tk in toks:
                 self.w.acked.append({"kind": "bulk", "who": who, "tok": tk, "conf": False, "t": time.time()})
 
+    async def write_interview_long(self, replies: int = 30):
+        """Seed path 2 (spec 0095): one interview with many replies, one `complete`: the worker
+        ingests all the replies as sources in ONE ingest job (the chat path makes one job per
+        saved fact). Everything goes through the public interview routes."""
+        t0 = time.monotonic()
+        k, s, e, r = await timed("iv_create", self.p.req("POST", "/v1/interviews", {"topic": f"Long {self.w.token(self.idx, 'l')}", "language": "en"}))
+        self.rec(k, s, e)
+        if e:
+            return self.rec("write_interview_long", time.monotonic() - t0, e)
+        iid = r.json()["id"]
+        k, s, e, r = await timed("iv_start", self.p.req("POST", f"/v1/interviews/{iid}/start", {"consent": True}))
+        self.rec(k, s, e)
+        if e:
+            return self.rec("write_interview_long", time.monotonic() - t0, e)
+        toks = []
+        for _ in range(replies):
+            tok = self.w.token(self.idx, "l")
+            text = f"Marker {tok} is how the {self.w.rng.choice(ITEMS)} team labels the {self.w.rng.choice(SITES)} stock."
+            k, s, e, r = await timed("iv_reply", self.p.req("POST", f"/v1/interviews/{iid}/reply?wait=25",
+                                                            {"text": text, "language": "en", "confidential": False}, timeout=90))
+            self.rec(k, s, e)
+            if e:
+                break
+            toks.append(tok)
+        k, s, e, r = await timed("iv_complete", self.p.req("POST", f"/v1/interviews/{iid}/complete?wait=25", {}, timeout=90))
+        self.rec(k, s, e)
+        if not e and r.status == 202:
+            for _ in range(20):
+                k2, s2, e2, r2 = await timed("iv_poll", self.p.req("GET", f"/v1/interviews/{iid}?wait=25", timeout=90))
+                self.rec(k2, s2, e2)
+                if e2 or r2.status == 200:
+                    break
+        self.rec("write_interview_long", time.monotonic() - t0, e)
+        if not e:
+            who = self.idx % len(self.w.people)
+            for tk in toks:
+                self.w.acked.append({"kind": "interview", "who": who, "tok": tk, "id": iid, "conf": False, "t": time.time()})
+
     async def write_feedback(self):
         await self.ensure_thread()
         if not self.turn:
@@ -330,6 +368,7 @@ WORKLOADS = {
     "write_chat": [("write_chat", 1)],
     "write_file": [("write_file", 1)],
     "write_bulk": [("write_bulk", 1)],
+    "write_interview_long": [("write_interview_long", 1)],
     "write_feedback": [("write_feedback", 1)],
     "write_interview": [("write_interview", 1)],
     # 90 percent reads, 10 percent writes
@@ -523,6 +562,36 @@ async def seed(w: World, n: int, concurrency: int = 48, label: str = "", progres
             "errors": {f"{k}:{e}": v for (k, e), v in stats.errs.items()}}
 
 
+async def seed_interviews(w: World, n: int, concurrency: int = 4, replies: int = 30, progress=None, step: int = 1000) -> dict:
+    """Seed path 2: records are written as replies of long interviews (see write_interview_long),
+    `concurrency` people at a time (a person has at most one open interview)."""
+    started = time.monotonic()
+    stats = Stats()
+    stats.recording = True
+    base = len(w.acked)
+    target = base + n
+    cs = [Client(w, i, stats) for i in range(min(concurrency, len(w.people)))]
+    last_report = [base]
+
+    async def worker(c: Client):
+        while len(w.acked) < target:
+            try:
+                await c.write_interview_long(replies)
+            except Exception as ex:  # noqa: BLE001
+                stats.errs[("seed", "exception:" + type(ex).__name__)] += 1
+                await asyncio.sleep(0.2)
+            if progress and len(w.acked) - last_report[0] >= step:
+                last_report[0] = len(w.acked)
+                progress(len(w.acked) - base, time.monotonic() - started,
+                         {f"{k}:{e}": v for (k, e), v in stats.errs.items()})
+
+    await asyncio.gather(*(worker(c) for c in cs))
+    got = len(w.acked) - base
+    return {"seeded": got, "secs": round(time.monotonic() - started, 1),
+            "per_s": round(got / (time.monotonic() - started), 1),
+            "errors": {f"{k}:{e}": v for (k, e), v in stats.errs.items()}}
+
+
 async def ensure_ontology(w: World) -> str:
     """The tenant has no domain types at first and extraction skips entities of unknown types:
     propose one (the stub model returns a `Company` type) and merge it, as the evals do."""
@@ -631,6 +700,8 @@ async def verify(w: World, concurrency: int = 32, cap: int = 100000) -> dict:
                 r = await w.people[a["who"]].req("GET", f"/v1/search?q={a['tok']}&limit=5")
             if not (r.status == 200 and a["tok"] in r.text()):
                 missing.append(("interview", a["tok"]))
+            else:
+                a["verified"] = True
 
     async def check_fb(a):
         async with sem:

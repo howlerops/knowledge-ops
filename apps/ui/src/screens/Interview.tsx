@@ -407,7 +407,7 @@ function Working() {
     <If when={working() && !completed()}>
       <View class="flex-row items-center gap-2" accessibilityLabel="Working">
         <View class="h-2 w-2 rounded-full bg-accent animate-pulse" />
-        <Text class="text-ui text-text-2">{label()}</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{label()}</Text>
       </View>
     </If>
   );
@@ -420,9 +420,9 @@ function Failed() {
       <Card>
         <View class="flex-row items-center gap-2">
           <Icon name="alert" tone="warn" size={20} />
-          <Text class="text-ui font-semibold text-text">The interviewer could not continue</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">The interviewer could not continue</Text>
         </View>
-        <Text class="text-prose text-text">{work()?.error ?? "The work could not be finished. Your replies are saved."}</Text>
+        <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">{work()?.error ?? "The work could not be finished. Your replies are saved."}</Text>
         <View class="flex-row">
           <Button label="Try again" onPress={() => void retry()} busy={busy()} />
         </View>
@@ -441,9 +441,9 @@ function Bubble(props: { message: Message }) {
         <View class="gap-2" style={row.style}>
           <View class="flex-row items-center gap-1">
             <Icon name="bot" tone="text-2" />
-            <Text class="text-meta font-medium text-text-2">Interviewer</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Interviewer</Text>
           </View>
-          <Text class="text-prose text-text">
+          <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">
             {m().text}
           </Text>
           <If when={m().audio}>
@@ -457,8 +457,8 @@ function Bubble(props: { message: Message }) {
       }
     >
       <View class="items-end gap-1" style={row.style}>
-        <View class="rounded-bubble bg-surface-2 px-4 py-3" style={{ maxWidth: "80%" }}>
-          <Text class="text-compose text-text">
+        <View class="rounded-(--radius-bubble) bg-surface-2 px-4 py-3" style={{ maxWidth: "80%" }}>
+          <Text class="text-(length:--fs-compose) leading-(--lh-compose) text-text">
             {m().text}
           </Text>
         </View>
@@ -474,7 +474,7 @@ function Bubble(props: { message: Message }) {
           <If when={m().saved}>
             <View class="flex-row items-center gap-1" accessibilityLabel="Saved">
               <Icon name="check" tone="ok" />
-              <Text class="text-meta text-text-2">Saved</Text>
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Saved</Text>
             </View>
           </If>
         </View>
@@ -492,10 +492,10 @@ function ResumeRow(props: { row: InterviewRow }) {
   return (
     <View class="flex-row items-center gap-3 border-t border-border pt-3" role="group" accessibilityLabel={`Interview: ${r().topic}`}>
       <View class="flex-1 gap-1">
-        <Text class="text-ui font-medium text-text" style={{ numberOfLines: 1 }}>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text" style={{ numberOfLines: 1 }}>
           {r().topic}
         </Text>
-        <Text class="text-meta text-text-2">{detail()}</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{detail()}</Text>
       </View>
       <Button
         label={r().status === "scheduled" ? "Start" : "Resume"}
@@ -514,7 +514,7 @@ function YourInterviews() {
   return (
     <If when={resumable().length > 0 || interviewListError() !== null}>
       <Card>
-        <Text class="text-ui font-semibold text-text" role="header">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
           Your interviews
         </Text>
         <ErrorLine message={interviewListError()} />
@@ -558,7 +558,7 @@ function Conversation() {
     <View class="flex-1">
       <View class="h-14 flex-row items-center gap-3 border-b border-border bg-surface px-4">
         <View class="flex-1 flex-row items-center gap-2">
-          <Text class="text-ui font-semibold text-text" style={{ numberOfLines: 1 }} role="header">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" style={{ numberOfLines: 1 }} role="header">
             {topic()}
           </Text>
         </View>
@@ -570,7 +570,7 @@ function Conversation() {
         <Scroll class="flex-1">
           <Column class="gap-6 pt-8">
             <If when={resumedNote()}>
-              {(n) => <Text class="text-ui text-text-2">{n()}</Text>}
+              {(n) => <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{n()}</Text>}
             </If>
             <Each of={messages()} key={(m) => m.id}>
               {(m) => <Bubble message={m()} />}
@@ -578,15 +578,15 @@ function Conversation() {
             <Working />
             <Failed />
             <If when={finished() && !completed() && !finishing() && !working()}>
-              <Text class="text-ui text-text-2">The interviewer has no more questions. You can finish now.</Text>
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">The interviewer has no more questions. You can finish now.</Text>
             </If>
             <If when={completed()}>
               <Card>
                 <View class="flex-row items-center gap-2">
                   <Icon name="check" tone="ok" size={20} />
-                  <Text class="text-ui font-semibold text-text">Interview finished</Text>
+                  <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Interview finished</Text>
                 </View>
-                <Text class="text-prose text-text">
+                <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">
                   Thanks. What you said is being added to what the company knows.
                 </Text>
                 <View class="flex-row">
@@ -627,7 +627,7 @@ function Conversation() {
             <If when={confidential()}>
               <View class="flex-row items-center gap-1">
                 <Icon name="lock" tone="warn" />
-                <Text class="text-meta text-warn">Only people cleared for confidential knowledge will see this reply</Text>
+                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-warn">Only people cleared for confidential knowledge will see this reply</Text>
               </View>
             </If>
           </View>

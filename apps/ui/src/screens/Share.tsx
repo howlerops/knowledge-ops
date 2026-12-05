@@ -17,7 +17,7 @@ const ROLE_WORDS = { owner: "Owner", participant: "Participant", viewer: "Viewer
 function Avatar(props: { name: string }) {
   return (
     <View class="h-8 w-8 items-center justify-center rounded-full bg-accent-soft">
-      <Text class="text-ui font-semibold text-accent">{(props.name.charAt(0) || "?").toUpperCase()}</Text>
+      <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-accent">{(props.name.charAt(0) || "?").toUpperCase()}</Text>
     </View>
   );
 }
@@ -30,12 +30,12 @@ function Member(props: { person: ThreadPerson; mayRemove: boolean }) {
     <View class="min-h-10 flex-row items-center gap-3 py-1" accessibilityLabel={`${name()}, ${ROLE_WORDS[p().role]}`} role="group">
       <Avatar name={name()} />
       <View class="flex-1">
-        <Text class="text-ui text-text" style={{ numberOfLines: 1 }}>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
           {you() ? `${name()} (you)` : name()}
         </Text>
       </View>
       <View class={`h-6 items-center justify-center self-center rounded-full px-2 ${p().role === "owner" ? "bg-accent-soft" : "bg-surface-2"}`}>
-        <Text class={`text-meta ${p().role === "owner" ? "text-accent" : "text-text-2"}`}>{ROLE_WORDS[p().role]}</Text>
+        <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${p().role === "owner" ? "text-accent" : "text-text-2"}`}>{ROLE_WORDS[p().role]}</Text>
       </View>
       <If when={props.mayRemove && p().role !== "owner"}>
         <IconButton
@@ -65,7 +65,7 @@ function Result(props: { person: string; name: string }) {
   return (
     <View class="min-h-12 flex-row items-center gap-3 py-1">
       <Avatar name={props.name} />
-      <Text class="flex-1 text-ui text-text" style={{ numberOfLines: 1 }}>
+      <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
         {props.name}
       </Text>
       {small("viewer", "Viewer")}
@@ -85,10 +85,10 @@ function PanelContent() {
   return (
     <View class="gap-4 p-4">
       <View class="gap-1">
-        <Text class="text-ui font-semibold text-text" role="header">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
           Share this conversation
         </Text>
-        <Text class="text-meta text-text-2">
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
           {owner()
             ? "Viewers can read it. Participants can read it and ask in it. Answers that rely on knowledge someone isn't cleared for stay hidden from them."
             : "Only the person who started this conversation can change who is in it."}
@@ -96,7 +96,7 @@ function PanelContent() {
       </View>
       <If when={owner()}>
         <View class="gap-2">
-          <View class="h-9 flex-row items-center gap-2 rounded-control border border-border bg-surface px-3 focus-within:border-accent">
+          <View class="h-9 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 focus-within:border-accent">
             <Icon name="search" tone="text-2" />
             <Input
               ref={input}
@@ -105,7 +105,7 @@ function PanelContent() {
               value={query()}
               onChange={({ value }) => search(value)}
               onCompositionChange={ime.onCompositionChange}
-              class="min-w-0 flex-1 bg-transparent text-ui text-text placeholder:text-text-2"
+              class="min-w-0 flex-1 bg-transparent text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2"
             />
           </View>
           <View style={{ maxHeight: 220 }}>
@@ -118,7 +118,7 @@ function PanelContent() {
                   {(r) => <Result person={r().id} name={r().display_name} />}
                 </Each>
                 <If when={!searching() && found().length === 0}>
-                  <Text class="py-2 text-meta text-text-2">
+                  <Text class="py-2 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
                     {query().trim() === "" ? "No one else to add." : `No one matches "${query().trim()}".`}
                   </Text>
                 </If>
@@ -128,7 +128,7 @@ function PanelContent() {
         </View>
       </If>
       <View class="gap-1 border-t border-border pt-3">
-        <Text class="text-meta font-medium text-text-2">In this conversation</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">In this conversation</Text>
         <Each of={people()} key={(p) => p.person}>
           {(p) => <Member person={p()} mayRemove={owner()} />}
         </Each>
@@ -148,10 +148,10 @@ export function ShareControl() {
       role="button"
       focusable
       accessibilityLabel={label()}
-      class={`h-8 flex-row items-center gap-2 rounded-control border border-border bg-surface px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+      class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name={owner() ? "share" : "users"} tone="text" />
-      <Text class="text-ui font-medium text-text">{label()}</Text>
+      <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{label()}</Text>
     </View>
   );
   return (
@@ -168,7 +168,7 @@ export function ShareControl() {
           align="end"
           offset={8}
           trigger={trigger}
-          popupClass="w-[400px] rounded-card border border-border bg-surface shadow-float dark:shadow-float-dark"
+          popupClass="w-[400px] rounded-(--radius-card) border border-border bg-surface shadow-float dark:shadow-float-dark"
         >
           <PanelContent />
         </Popover>
@@ -177,10 +177,10 @@ export function ShareControl() {
         <BaseButton
           onPress={openShare}
           accessibilityLabel={label()}
-          class={`h-8 flex-row items-center gap-2 rounded-control border border-border bg-surface px-3 hover:bg-surface-2 ${FOCUS}`}
+          class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 hover:bg-surface-2 ${FOCUS}`}
         >
           <Icon name={owner() ? "share" : "users"} tone="text" />
-          <Text class="text-ui font-medium text-text">{label()}</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{label()}</Text>
         </BaseButton>
         <Sheet
           open={sharing()}

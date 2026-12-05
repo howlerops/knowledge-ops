@@ -189,14 +189,21 @@ pub async fn erase_person(
         .await?;
     let interviews =
         ko_interview::erase_person_interviews(&auth.rt.graph, &ctx, person, now).await?;
+    // Their customisation (spec 0100): personal items and choices are deleted, items others
+    // use lose the author; one commit with an erasure mark, so the purge reaches old versions.
+    let custom = crate::custom::erase_person(&auth.rt, &ctx, person)
+        .await
+        .map_err(ApiError::from)?;
     let mut commits = erasure.commits.clone();
+    commits.extend(custom.commit.iter().cloned());
     commits.extend(slack.commit.iter().cloned());
     commits.extend(chat.commits.iter().cloned());
     commits.extend(records.commit.iter().cloned());
     commits.extend(runs.commit.iter().cloned());
     commits.extend(notes.commit.iter().cloned());
     commits.extend(interviews.commit.iter().cloned());
-    if slack.commit.is_some()
+    if custom.commit.is_some()
+        || slack.commit.is_some()
         || !chat.commits.is_empty()
         || records.commit.is_some()
         || runs.commit.is_some()
@@ -227,6 +234,9 @@ pub async fn erase_person(
             "skill_runs": runs.runs.len(),
             "resolution_notes": notes.conflicts.len(),
             "interview_turns": interviews.turns,
+            "custom_items": custom.personal_items,
+            "custom_unattributed": custom.unattributed,
+            "custom_choices": custom.choices,
         }),
     )
     .await?;
@@ -249,6 +259,9 @@ pub async fn erase_person(
         "skill_runs": runs.runs.len(),
         "resolution_notes": notes.conflicts.len(),
         "interview_turns": interviews.turns,
+        "custom_items": custom.personal_items,
+        "custom_unattributed": custom.unattributed,
+        "custom_choices": custom.choices,
     })))
 }
 

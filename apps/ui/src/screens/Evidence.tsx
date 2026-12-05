@@ -45,9 +45,9 @@ const conflictOf = (c: Citation) => openConflicts().find((k) => k.claims.some((x
 function SourceRow(props: { id: string }) {
   const outcome = () => eraseOutcome()[props.id];
   return (
-    <View class="gap-2 rounded-control bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`Source ${shortId(props.id)}`}>
+    <View class="gap-2 rounded-(--radius-control) bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`Source ${shortId(props.id)}`}>
       <View class="flex-row items-center gap-2">
-        <Text class="flex-1 font-mono text-meta text-text-2" style={{ numberOfLines: 1 }}>
+        <Text class="flex-1 font-mono text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
           {`Source ${shortId(props.id)}`}
         </Text>
         <If when={eraseAsk() !== props.id && outcome()?.ok !== true}>
@@ -62,7 +62,7 @@ function SourceRow(props: { id: string }) {
       </View>
       <If when={eraseAsk() === props.id}>
         <View class="gap-2" role="group" accessibilityLabel="Confirm erase">
-          <Text class="text-meta text-text">
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text">
             Erase this source for good? Its text and its encryption key are destroyed, and the statements that rest on it
             are withdrawn from answers. This cannot be undone and no one can get it back.
           </Text>
@@ -82,7 +82,7 @@ function SourceRow(props: { id: string }) {
       <If when={outcome()}>
         {(o) => (
           <View role={o().ok ? undefined : "alert"}>
-            <Text class={`text-meta ${o().ok ? "text-text-2" : "text-danger"}`}>{o().text}</Text>
+            <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${o().ok ? "text-text-2" : "text-danger"}`}>{o().text}</Text>
           </View>
         )}
       </If>
@@ -107,17 +107,17 @@ function Block(props: { turn: number; citation: Citation }) {
     >
       <View class="flex-row items-center gap-2">
         <View class="h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5">
-          <Text class="text-meta font-medium text-accent" style={{ fontVariant: ["tabular-nums"] }}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-accent" style={{ fontVariant: ["tabular-nums"] }}>
             {String(c().index)}
           </Text>
         </View>
         <View class="h-5 justify-center rounded-full bg-surface-2 px-2">
-          <Text class="text-meta text-text-2">{kindOf(c())}</Text>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{kindOf(c())}</Text>
         </View>
       </View>
-      <Text class="text-ui text-text">{c().statement}</Text>
+      <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{c().statement}</Text>
       <Meter value={c().probability} />
-      <Text class="text-meta text-text-2">
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
         {`${c().sources.length} underlying ${c().sources.length === 1 ? "source" : "sources"}`}
       </Text>
       <View class="gap-2">
@@ -128,16 +128,16 @@ function Block(props: { turn: number; citation: Citation }) {
       <If when={conflictOf(c())}>
         {(k) => (
           <View class="flex-row flex-wrap items-center gap-2">
-            <Text class="text-meta text-warn">Part of an open disagreement</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-warn">Part of an open disagreement</Text>
             <BaseButton
               onPress={() => {
                 closePanel();
                 go({ screen: "conflicts", branch: null });
               }}
               accessibilityLabel={`See the disagreement: ${k().summary}`}
-              class={`rounded-control px-1 ${FOCUS}`}
+              class={`rounded-(--radius-control) px-1 ${FOCUS}`}
             >
-              <Text class="text-meta font-medium text-accent">See it</Text>
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-accent">See it</Text>
             </BaseButton>
           </View>
         )}
@@ -156,14 +156,14 @@ function FilesBlock() {
   return (
     <If when={used().length > 0}>
       <View class="gap-2 border-b border-border px-4 py-4" role="group" accessibilityLabel="Attached files used">
-        <Text class="text-meta font-medium text-text-2">Attached files the answer read</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Attached files the answer read</Text>
         <Each of={used()} key={(u, i) => `${i}:${u.name ?? "hidden"}`}>
           {(u, i) => (
-            <View class="flex-row items-center gap-2 rounded-control bg-surface-2 px-3 py-2">
+            <View class="flex-row items-center gap-2 rounded-(--radius-control) bg-surface-2 px-3 py-2">
               <View class="h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5">
-                <Text class="text-meta font-medium text-accent">{u().marker ?? `A${i() + 1}`}</Text>
+                <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-accent">{u().marker ?? `A${i() + 1}`}</Text>
               </View>
-              <Text class="flex-1 text-ui text-text">
+              <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">
                 {`${u().marker ?? `A${i() + 1}`} · ${u().name ?? "An attachment you don't have access to"}`}
               </Text>
             </View>
@@ -188,11 +188,11 @@ function PanelBody(props: { sheet: boolean }) {
       accessibilityLabel="Evidence"
     >
       <View class="h-14 flex-row items-center gap-2 border-b border-border pl-4 pr-2">
-        <Text class="text-ui font-semibold text-text" role="header">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
           Evidence
         </Text>
         <View class="h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5">
-          <Text class="text-meta text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
             {String(citations().length)}
           </Text>
         </View>

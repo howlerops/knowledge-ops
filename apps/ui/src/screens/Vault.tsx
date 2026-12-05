@@ -95,7 +95,7 @@ function Choice(props: { label: string; on: boolean; onPress: () => void; access
         props.on ? "border-accent bg-accent-soft" : "border-border"
       }`}
     >
-      <Text class={`text-ui ${props.on ? "font-medium text-accent" : "text-text-2"}`}>{props.label}</Text>
+      <Text class={`text-(length:--fs-ui) leading-(--lh-ui) ${props.on ? "font-medium text-accent" : "text-text-2"}`}>{props.label}</Text>
     </BaseButton>
   );
 }
@@ -112,16 +112,16 @@ function UploadCard() {
   return (
     <Card>
       <View class="gap-1">
-        <Text class="text-ui font-semibold text-text" role="header">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
           Add files
         </Text>
-        <Text class="text-meta text-text-2">
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
           Pick files from this device. Their text is read so answers can use them; the file stays as it was. This app
           cannot take files dropped onto the window, so use the button.
         </Text>
       </View>
       <View class="gap-2">
-        <Text class="text-meta font-medium text-text-2">Who can read what you add</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Who can read what you add</Text>
         <View class="flex-row flex-wrap gap-2">
           <Each of={placements()} key={(p) => p.id}>
             {(p) => <Choice label={p().label} on={uploadPlacement() === p().id} onPress={() => uploadPlacement.set(p().id)} accessibilityLabel={`Add for: ${p().label}`} />}
@@ -142,7 +142,7 @@ function UploadCard() {
           <View class="gap-1 border-t border-border pt-3" role="group" accessibilityLabel={`Upload ${u().name}`}>
             <View class="flex-row items-center gap-2">
               <Icon name={u().phase === "failed" ? "alert" : u().phase === "done" ? "check" : "retry"} tone={u().phase === "failed" ? "danger" : u().phase === "done" ? "ok" : "text-2"} />
-              <Text class="flex-1 text-ui text-text" style={{ numberOfLines: 1 }}>
+              <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
                 {u().name}
               </Text>
               <If when={u().phase !== "sending"}>
@@ -150,14 +150,14 @@ function UploadCard() {
               </If>
             </View>
             <If when={u().phase === "sending"}>
-              <Text class="text-meta text-text-2">Sending…</Text>
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Sending…</Text>
             </If>
             <If when={u().phase === "done" ? u().item : null}>
               {(it) => {
                 // The row follows the list, so "Reading…" turns into "Ready" by itself.
                 const now = () => (items() ?? []).find((x) => x.id === it().id) ?? it();
                 return (
-                  <Text class="text-meta text-text-2">
+                  <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
                     {u().duplicate
                       ? "Already added here: the same file was kept as it was."
                       : readingLine(now().extraction).text === "Ready"
@@ -183,14 +183,14 @@ function Row(props: { item: VaultItem }) {
     <BaseButton
       onPress={() => go({ screen: "vault", branch: null, item: i().id })}
       accessibilityLabel={`Open ${i().name}`}
-      class={`flex-row items-center gap-3 rounded-card border border-border bg-surface px-4 py-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+      class={`flex-row items-center gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name="file" tone="text-2" size={20} />
       <View class="min-w-0 flex-1 gap-1">
-        <Text class="text-ui font-medium text-text" style={{ numberOfLines: 1 }}>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text" style={{ numberOfLines: 1 }}>
           {i().name}
         </Text>
-        <Text class="text-meta text-text-2" style={{ numberOfLines: 1 }}>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
           {`${kindLabel(i().mime, i().name)} · ${formatSize(i().size)} · ${i().mine ? "You" : (i().uploader_name ?? "Someone")} · ${whoSees(i())} · ${dateOf(i().uploaded_at)}`}
         </Text>
       </View>
@@ -235,7 +235,7 @@ function List() {
       <View class="gap-6">
         <If when={!noVault()} else={
           <Empty icon="folder" title="No file vault here">
-            <Text class="text-center text-ui text-text-2">
+            <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
               This workspace has not been set up to keep files. Ask your administrator to turn it on.
             </Text>
           </Empty>
@@ -256,7 +256,7 @@ function List() {
               when={filtered()}
               else={
                 <Empty icon="folder" title="No files yet">
-                  <Text class="text-center text-ui text-text-2">
+                  <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
                     Add a document, a spreadsheet, a PDF or a recording above. Only you can read it until you share it.
                   </Text>
                 </Empty>
@@ -264,7 +264,7 @@ function List() {
             >
               <Empty icon="search" title="No file matches">
                 <View class="items-center gap-2">
-                  <Text class="text-center text-ui text-text-2">Try a different name, or take a filter off.</Text>
+                  <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Try a different name, or take a filter off.</Text>
                   <Button label="Clear filters" variant="secondary" small onPress={clearFilters} />
                 </View>
               </Empty>
@@ -286,7 +286,7 @@ function List() {
 function Section(props: { title: string; children: import("nsh").JSX.Element }) {
   return (
     <View class="gap-2">
-      <Text class="text-ui font-semibold text-text" role="header">
+      <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
         {props.title}
       </Text>
       {props.children}
@@ -303,7 +303,7 @@ function Notice() {
             <View class="pt-0.5">
               <Icon name="check" tone="ok" />
             </View>
-            <Text class="flex-1 text-ui text-text">{t()}</Text>
+            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{t()}</Text>
           </View>
         )}
       </If>
@@ -317,7 +317,7 @@ function ShareBlock() {
   return (
     <If when={d().can_share && shareChoices(d()).length > 0}>
       <View class="gap-2">
-        <Text class="text-meta font-medium text-text-2">Share it with more people</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Share it with more people</Text>
         <View class="flex-row flex-wrap gap-2">
           <Each of={shareChoices(d())} key={(c) => c.id}>
             {(c) => (
@@ -335,8 +335,8 @@ function ShareBlock() {
           {(to) => {
             const choice = () => shareChoices(d()).find((c) => c.id === to());
             return (
-              <View class="gap-2 rounded-control border border-warn/40 bg-warn-soft p-3" role="group" accessibilityLabel="Confirm sharing">
-                <Text class="text-ui text-text">
+              <View class="gap-2 rounded-(--radius-control) border border-warn/40 bg-warn-soft p-3" role="group" accessibilityLabel="Confirm sharing">
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
                   {`Share this file with ${choice()?.label ?? "them"}? They will be able to read the file and its text, and answers may quote it. Sharing can only widen who sees it: you cannot take it back to fewer people afterwards, though you can erase the file.`}
                 </Text>
                 <View class="flex-row flex-wrap items-center gap-2">
@@ -362,13 +362,13 @@ function LabelsBlock() {
   const d = () => detail()!;
   return (
     <Section title="Sensitivity labels">
-      <If when={d().labels.length > 0} else={<Text class="text-ui text-text-2">No labels. Anyone who can read the file can read it.</Text>}>
+      <If when={d().labels.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">No labels. Anyone who can read the file can read it.</Text>}>
         <View class="flex-row flex-wrap items-center gap-2">
           <Each of={d().labels} key={(l) => l}>
             {(l) => <Chip label={l()} icon="lock" tone="warn" />}
           </Each>
         </View>
-        <Text class="text-meta text-text-2">Only people cleared for every label see the file, its text and what is drawn from it.</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Only people cleared for every label see the file, its text and what is drawn from it.</Text>
       </If>
       <If when={d().can_relabel}>
         <If
@@ -380,7 +380,7 @@ function LabelsBlock() {
             <Button label="Save labels" small busy={busyAction() === "labels"} onPress={() => void saveLabels()} />
             <TextButton label="Cancel" onPress={() => labelDraft.set(null)} />
           </View>
-          <Text class="text-meta text-text-2">You can only add a label you are cleared for yourself; someone who is, such as a lead or an admin, can add the others.</Text>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">You can only add a label you are cleared for yourself; someone who is, such as a lead or an admin, can add the others.</Text>
         </If>
       </If>
     </Section>
@@ -396,11 +396,11 @@ function TextBlock() {
     <Section title="Text read from the file">
       <If
         when={d().extraction.state === "done"}
-        else={<Text class="text-ui text-text-2">{readingLine(d().extraction).text}.</Text>}
+        else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{readingLine(d().extraction).text}.</Text>}
       >
-        <If when={text() !== null} else={<Text class="text-ui text-text-2">{textLoading() ? "Loading the text…" : "The text is not loaded."}</Text>}>
-          <View class="gap-2 rounded-control bg-surface-2 p-3" role="group" accessibilityLabel="Extracted text">
-            <Text class="font-mono text-meta text-text">{shown().join("\n")}</Text>
+        <If when={text() !== null} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{textLoading() ? "Loading the text…" : "The text is not loaded."}</Text>}>
+          <View class="gap-2 rounded-(--radius-control) bg-surface-2 p-3" role="group" accessibilityLabel="Extracted text">
+            <Text class="font-mono text-(length:--fs-meta) leading-(--lh-meta) text-text">{shown().join("\n")}</Text>
           </View>
           <If when={long()}>
             <TextButton
@@ -419,15 +419,15 @@ function ViewsBlock() {
   const d = () => detail()!;
   return (
     <Section title="What people think of it">
-      <Text class="text-meta text-text-2">
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
         A view is one person's impression of the file. It is kept with their name and is never treated as a fact.
       </Text>
-      <If when={d().perceptions.length > 0} else={<Text class="text-ui text-text-2">Nobody has added a view yet.</Text>}>
+      <If when={d().perceptions.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Nobody has added a view yet.</Text>}>
         <Each of={d().perceptions} key={(p) => p.id}>
           {(p) => (
-            <View class="gap-1 rounded-control bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`View by ${p().mine ? "you" : (p().author_name ?? "someone")}`}>
-              <Text class="text-ui text-text">{p().text}</Text>
-              <Text class="text-meta text-text-2">{`${p().mine ? "You" : (p().author_name ?? "Someone")} · ${dateOf(p().at)}`}</Text>
+            <View class="gap-1 rounded-(--radius-control) bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`View by ${p().mine ? "you" : (p().author_name ?? "someone")}`}>
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{p().text}</Text>
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${p().mine ? "You" : (p().author_name ?? "Someone")} · ${dateOf(p().at)}`}</Text>
             </View>
           )}
         </Each>
@@ -452,7 +452,7 @@ function ErasedPage(props: { id: string }) {
       <Card>
         <View class="flex-row items-start gap-2">
           <Icon name="check" tone="ok" size={20} />
-          <Text class="flex-1 text-ui text-text">{done()?.text ?? "Erased."}</Text>
+          <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{done()?.text ?? "Erased."}</Text>
         </View>
         <View class="flex-row">
           <Button label="Back to the Vault" variant="secondary" onPress={() => go({ screen: "vault", branch: null, item: null })} />
@@ -478,14 +478,14 @@ function ItemBody() {
         </View>
         <Notice />
         <Section title="Who can see it">
-          <Text class="text-ui text-text">{d().visibility.summary}</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{d().visibility.summary}</Text>
           <ShareBlock />
         </Section>
         <LabelsBlock />
         <TextBlock />
         <ViewsBlock />
         <Section title="Where it is attached">
-          <If when={d().attached_to.length > 0} else={<Text class="text-ui text-text-2">Not attached to a conversation, an interview or a conflict you can see.</Text>}>
+          <If when={d().attached_to.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Not attached to a conversation, an interview or a conflict you can see.</Text>}>
             <Each of={d().attached_to} key={(a) => `${a.kind}:${a.id}`}>
               {(a) => (
                 <BaseButton
@@ -495,21 +495,21 @@ function ItemBody() {
                     else go({ screen: "interview", branch: null });
                   }}
                   accessibilityLabel={`Attached to ${a().kind}: ${a().label ?? "untitled"}`}
-                  class={`h-9 flex-row items-center gap-2 self-start rounded-control px-2 hover:bg-surface-2 ${FOCUS}`}
+                  class={`h-9 flex-row items-center gap-2 self-start rounded-(--radius-control) px-2 hover:bg-surface-2 ${FOCUS}`}
                 >
                   <Icon name={a().kind === "thread" ? "chat" : a().kind === "conflict" ? "scale" : "person"} tone="text-2" />
-                  <Text class="text-ui text-accent">{`${a().kind === "thread" ? "Conversation" : a().kind === "conflict" ? "Conflict" : "Interview"}: ${a().label || "untitled"}`}</Text>
+                  <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-accent">{`${a().kind === "thread" ? "Conversation" : a().kind === "conflict" ? "Conflict" : "Interview"}: ${a().label || "untitled"}`}</Text>
                 </BaseButton>
               )}
             </Each>
           </If>
         </Section>
         <Section title="What the company learned from it">
-          <If when={d().knowledge.length > 0} else={<Text class="text-ui text-text-2">No statements have been drawn from this file yet.</Text>}>
+          <If when={d().knowledge.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">No statements have been drawn from this file yet.</Text>}>
             <Each of={d().knowledge} key={(k) => k.id}>
               {(k) => (
-                <View class="rounded-control bg-surface-2 px-3 py-2">
-                  <Text class="text-ui text-text">{k().statement}</Text>
+                <View class="rounded-(--radius-control) bg-surface-2 px-3 py-2">
+                  <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{k().statement}</Text>
                 </View>
               )}
             </Each>
@@ -519,7 +519,7 @@ function ItemBody() {
           <View class="flex-row flex-wrap items-center gap-2">
             <If
               when={canDownload()}
-              else={<Text class="text-meta text-text-2">Download is not available here: the page does not know its own address.</Text>}
+              else={<Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Download is not available here: the page does not know its own address.</Text>}
             >
               <Button label="Download the original" variant="secondary" icon="share" onPress={() => void download(d().id)} />
             </If>
@@ -528,8 +528,8 @@ function ItemBody() {
             </If>
           </View>
           <If when={eraseAsk()}>
-            <View class="gap-2 rounded-control border border-danger/40 bg-danger-soft p-3" role="group" accessibilityLabel="Confirm erase">
-              <Text class="text-ui text-text">
+            <View class="gap-2 rounded-(--radius-control) border border-danger/40 bg-danger-soft p-3" role="group" accessibilityLabel="Confirm erase">
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
                 Erase this file for good? The file and the text read from it are destroyed, and the statements that rest on it
                 alone are withdrawn from answers. This cannot be undone and no one can get it back.
               </Text>
@@ -571,7 +571,7 @@ function ItemState(props: { id: string }) {
       </If>
       <If when={detailStatus() === "missing"}>
         <Callout tone="neutral" icon="help" title="This file was not found">
-          <Text class="text-ui text-text-2">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
             It may have been erased, or you may not be allowed to read it. Files you cannot read look the same as files that do not exist.
           </Text>
         </Callout>

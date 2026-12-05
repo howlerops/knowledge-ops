@@ -171,7 +171,7 @@ async def session(plan: dict, out_path: str):
         off = 0
         total_seeded = 0
 
-        async def grow(to: int, conc: int):
+        async def grow(to: int, conc: int, mode: str = "chat"):
             """Seeds up to `to` records through the public chat + save path, reporting memory
             and rate every `step` records, then waits for the queue and reads back."""
             nonlocal total_seeded, off
@@ -185,14 +185,18 @@ async def session(plan: dict, out_path: str):
                       "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1),
                       "loadavg": os.getloadavg()[0], "errors": errs, "queue": pg_jobs(), "cpu_s": cpu_s()})
 
-            s = await loadgen.seed(w, n, concurrency=conc, progress=progress, step=step)
+            if mode == "interview":
+                s = await loadgen.seed_interviews(w, n, concurrency=conc, progress=progress, step=step)
+                n = s["seeded"]
+            else:
+                s = await loadgen.seed(w, n, concurrency=conc, progress=progress, step=step)
             total_seeded += n
             t_q = time.monotonic()
             idle = await wait_idle(420)
             vis = await loadgen.wait_visible(w, timeout=60)
             lc, off = log_counts(logp, off)
             v = await loadgen.verify(w)
-            emit({"event": "seed", "target": to, "concurrency": conc, **s, "queue_drain_s": round(time.monotonic() - t_q, 1),
+            emit({"event": "seed", "target": to, "mode": mode, "concurrency": conc, **s, "queue_drain_s": round(time.monotonic() - t_q, 1),
                   "queue_idle": idle, "jobs": pg_jobs(), "visible": vis, "verify": v, "log": lc,
                   "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1),
                   "loadavg": os.getloadavg()[0]})
@@ -247,7 +251,7 @@ async def session(plan: dict, out_path: str):
                 emit({"event": "stopped_low_disk", "free_gb": round(free_gb(), 1)})
                 break
             if lv["workload"] == "seed":  # grow the workspace to lv["to"] records
-                await grow(lv["to"], lv.get("concurrency", 8))
+                await grow(lv["to"], lv.get("concurrency", 8), lv.get("mode", "chat"))
                 await loadgen.collect_ids(w)
                 continue
             await w.stub.request("POST", "/_config", {"latency": lv.get("latency", 0)})

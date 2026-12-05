@@ -72,15 +72,15 @@ function MemoryRow(props: { memory: MemoryItem; last: boolean }) {
         else={
           <View class="min-h-8 flex-row items-center gap-3">
             <View class="flex-1 gap-1">
-              <Text class="text-ui text-text">{m().text}</Text>
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{m().text}</Text>
               <If when={m().from_thread}>
                 {(t) => (
                   <BaseButton
                     onPress={() => go({ screen: "ask", branch: null, thread: t() })}
                     accessibilityLabel={`Open the conversation this came from: ${m().text}`}
-                    class={`flex-row items-center gap-1 self-start rounded-control ${FOCUS}`}
+                    class={`flex-row items-center gap-1 self-start rounded-(--radius-control) ${FOCUS}`}
                   >
-                    <Text class="text-meta text-text-2">{`From a conversation · ${relative(m().created_at)}`}</Text>
+                    <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`From a conversation · ${relative(m().created_at)}`}</Text>
                   </BaseButton>
                 )}
               </If>
@@ -102,7 +102,7 @@ function MemoryRow(props: { memory: MemoryItem; last: boolean }) {
               }
             >
               <View class="flex-row items-center gap-1">
-                <Text class="pr-1 text-meta text-text-2">Delete this?</Text>
+                <Text class="pr-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Delete this?</Text>
                 <Button
                   label="Delete"
                   variant="secondary"
@@ -141,12 +141,12 @@ function Section(props: { kind: (typeof KINDS)[number] }) {
     <If when={items().length > 0}>
       <View class="gap-2" role="group" accessibilityLabel={props.kind.title}>
         <View class="flex-row items-baseline gap-2 px-1">
-          <Text class="text-ui font-semibold text-text" role="header">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
             {props.kind.title}
           </Text>
-          <Text class="text-meta text-text-2">{props.kind.hint}</Text>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.kind.hint}</Text>
         </View>
-        <View class="rounded-card border border-border bg-surface">
+        <View class="rounded-(--radius-card) border border-border bg-surface">
           <Each of={items()} key={(m) => m.id}>
             {(m, i) => <MemoryRow memory={m()} last={i() === items().length - 1} />}
           </Each>
@@ -164,15 +164,15 @@ function AddMemory() {
         <BaseButton
           onPress={() => adding.set(true)}
           accessibilityLabel="Add a memory"
-          class={`h-12 flex-row items-center gap-3 rounded-card border border-dashed border-border px-4 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+          class={`h-12 flex-row items-center gap-3 rounded-(--radius-card) border border-dashed border-border px-4 transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
         >
           <Icon name="plus" tone="text-2" size={20} />
-          <Text class="text-ui text-text-2">Add a memory</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Add a memory</Text>
         </BaseButton>
       }
     >
-      <View class="gap-3 rounded-card border border-border bg-surface p-4" role="group" accessibilityLabel="Add a memory">
-        <Text class="text-ui font-semibold text-text">Add a memory</Text>
+      <View class="gap-3 rounded-(--radius-card) border border-border bg-surface p-4" role="group" accessibilityLabel="Add a memory">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Add a memory</Text>
         <View class="flex-row flex-wrap gap-2">
           <Each of={KINDS} key={(k) => k.id}>
             {(k) => (
@@ -184,7 +184,7 @@ function AddMemory() {
                   addKind() === k().id ? "border-accent bg-accent-soft" : "border-border hover:bg-surface-2"
                 }`}
               >
-                <Text class={`text-ui ${addKind() === k().id ? "font-medium text-accent" : "text-text-2"}`}>{k().title}</Text>
+                <Text class={`text-(length:--fs-ui) leading-(--lh-ui) ${addKind() === k().id ? "font-medium text-accent" : "text-text-2"}`}>{k().title}</Text>
               </BaseButton>
             )}
           </Each>
@@ -212,8 +212,8 @@ function Switcher() {
     <Card>
       <View class="flex-row items-start gap-4">
         <View class="flex-1 gap-1">
-          <Text class="text-ui font-semibold text-text">Remember things about me</Text>
-          <Text class="text-ui text-text-2">{on() ? "On" : memoryEnabled() === null ? "" : "Off"}</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Remember things about me</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{on() ? "On" : memoryEnabled() === null ? "" : "Off"}</Text>
         </View>
         <Switch
           checked={on()}
@@ -226,7 +226,7 @@ function Switcher() {
         />
       </View>
       <View class="gap-2">
-        <Text class="text-ui text-text">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
           When this is on, the assistant keeps short notes about you, such as your role and how you like answers, from
           what you tell it in chat. It uses them when it answers you.
         </Text>
@@ -234,11 +234,11 @@ function Switcher() {
           <View class="pt-0.5">
             <Icon name="lock" tone="text-2" />
           </View>
-          <Text class="flex-1 text-ui text-text-2">
+          <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
             Only you can see these notes. Admins can't, and neither can the people you share a conversation with.
           </Text>
         </View>
-        <Text class="text-ui text-text-2">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
           When it is off, nothing new is remembered and nothing is used to answer you. What is already here stays until
           you delete it.
         </Text>
@@ -261,7 +261,7 @@ export function Memory() {
       </If>
       <If when={none()}>
         <Empty icon="bookmark" title="Nothing remembered yet">
-          <Text class="text-center text-ui text-text-2">
+          <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
             Tell the assistant how you work or how you like answers, or add a note yourself below.
           </Text>
         </Empty>

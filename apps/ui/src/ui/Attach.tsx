@@ -33,10 +33,10 @@ export function FileChipView(props: { file: FileChip; onRemove?: () => void }) {
       accessibilityLabel={`Attached file ${f().name}`}
     >
       <Icon name="file" tone="text-2" />
-      <Text class="max-w-[220px] text-meta text-text" style={{ numberOfLines: 1 }}>
+      <Text class="max-w-[220px] text-(length:--fs-meta) leading-(--lh-meta) text-text" style={{ numberOfLines: 1 }}>
         {f().name}
       </Text>
-      <Text class="text-meta text-text-2">{`${kindLabel(f().mime, f().name)} · ${formatSize(f().size)}${f().extraction.state === "done" ? "" : ` · ${readingShort(f().extraction)}`}`}</Text>
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${kindLabel(f().mime, f().name)} · ${formatSize(f().size)}${f().extraction.state === "done" ? "" : ` · ${readingShort(f().extraction)}`}`}</Text>
       <If when={props.onRemove}>
         {(remove) => <IconButton icon="close" label={`Remove ${f().name}`} onPress={remove()} />}
       </If>
@@ -117,11 +117,11 @@ export function AttachBar(props: {
         />
       </View>
       <ErrorLine message={problem()} />
-      <If when={props.note}>{(n) => <Text class="text-meta text-text-2">{n()}</Text>}</If>
+      <If when={props.note}>{(n) => <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{n()}</Text>}</If>
       <If when={pickerOpen() === props.kind}>
-        <View class="gap-2 rounded-card border border-border bg-surface p-3" role="group" accessibilityLabel="Pick a file from the Vault">
+        <View class="gap-2 rounded-(--radius-card) border border-border bg-surface p-3" role="group" accessibilityLabel="Pick a file from the Vault">
           <View class="flex-row items-center gap-2">
-            <Text class="flex-1 text-ui font-semibold text-text">Pick a file from the Vault</Text>
+            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Pick a file from the Vault</Text>
             <IconButton icon="close" label="Close the file list" onPress={closePicker} />
           </View>
           <Field
@@ -134,10 +134,10 @@ export function AttachBar(props: {
           />
           <ErrorLine message={pickerError()} />
           <If when={pickerItems() === null}>
-            <Text class="text-meta text-text-2">Loading…</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Loading…</Text>
           </If>
           <If when={pickerItems() !== null && pickerItems()!.length === 0 && pickerError() === null}>
-            <Text class="text-ui text-text-2">No file found. Use "Upload a file" to add one.</Text>
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">No file found. Use "Upload a file" to add one.</Text>
           </If>
           <Each of={pickerItems() ?? []} key={(i) => i.id}>
             {(i) => (
@@ -147,10 +147,10 @@ export function AttachBar(props: {
                   void attach(chipOf(i()));
                 }}
                 accessibilityLabel={`Attach ${i().name}`}
-                class={`flex-row items-center gap-2 rounded-control px-2 py-2 hover:bg-surface-2 ${FOCUS}`}
+                class={`flex-row items-center gap-2 rounded-(--radius-control) px-2 py-2 hover:bg-surface-2 ${FOCUS}`}
               >
                 <Icon name="file" tone="text-2" />
-                <Text class="flex-1 text-ui text-text" style={{ numberOfLines: 1 }}>
+                <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
                   {i().name}
                 </Text>
                 <Chip label={readingShort(i().extraction)} />

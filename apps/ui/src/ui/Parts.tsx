@@ -22,7 +22,7 @@ export function Meter(props: { value: number; label?: string }) {
       >
         <View class={`h-1 rounded-full ${meterClass(props.value)}`} style={{ width: `${Math.round(props.value * 100)}%` }} />
       </View>
-      <Text class="text-meta text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
         {percent(props.value)}
       </Text>
     </View>
@@ -39,7 +39,7 @@ export function Chip(props: { label: string; icon?: IconName; tone?: "neutral" |
   return (
     <View class={`h-6 flex-row items-center gap-1 self-start rounded-full px-2 ${box()}`}>
       <If when={props.icon}>{(n) => <Icon name={n()} tone={iconTone()} />}</If>
-      <Text class={`text-meta ${text()} ${props.mono ? "font-mono" : ""}`}>{props.label}</Text>
+      <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${text()} ${props.mono ? "font-mono" : ""}`}>{props.label}</Text>
     </View>
   );
 }
@@ -60,12 +60,12 @@ export function Callout(props: {
   const title = () => (props.tone === "warn" ? "text-warn" : props.tone === "danger" ? "text-danger" : "text-text");
   const tone = (): Tone => (props.tone === "neutral" ? "text-2" : props.tone);
   return (
-    <View class={`flex-row items-start gap-3 rounded-card border p-4 ${box()}`} role="group" accessibilityLabel={props.title}>
+    <View class={`flex-row items-start gap-3 rounded-(--radius-card) border p-4 ${box()}`} role="group" accessibilityLabel={props.title}>
       <View class="pt-0.5">
         <Icon name={props.icon} tone={tone()} size={20} />
       </View>
       <View class="flex-1 gap-1">
-        <Text class={`text-ui font-semibold ${title()}`}>{props.title}</Text>
+        <Text class={`text-(length:--fs-ui) leading-(--lh-ui) font-semibold ${title()}`}>{props.title}</Text>
         {props.children}
       </View>
     </View>
@@ -74,7 +74,7 @@ export function Callout(props: {
 
 /** A card with the one padding every card uses. */
 export function Card(props: { children: JSX.Element; class?: string }) {
-  return <View class={`gap-4 rounded-card border border-border bg-surface p-4 ${props.class ?? ""}`}>{props.children}</View>;
+  return <View class={`gap-4 rounded-(--radius-card) border border-border bg-surface p-4 ${props.class ?? ""}`}>{props.children}</View>;
 }
 
 /** Placeholder rows for loading states (never a spinner). */
@@ -84,7 +84,7 @@ export function Skeleton(props: { rows?: number; height?: number }) {
     <View class="gap-3" accessibilityLabel="Loading" accessibilityState={{ busy: true }}>
       <Each of={rows()}>
         {(i) => (
-          <View class="gap-2 rounded-card border border-border bg-surface p-4">
+          <View class="gap-2 rounded-(--radius-card) border border-border bg-surface p-4">
             <View class="h-3 rounded-full bg-surface-2 animate-pulse" style={{ width: `${70 - (i() % 3) * 15}%` }} />
             <View class="h-3 w-full rounded-full bg-surface-2 animate-pulse" />
             <View class="h-3 rounded-full bg-surface-2 animate-pulse" style={{ width: "45%" }} />
@@ -98,11 +98,11 @@ export function Skeleton(props: { rows?: number; height?: number }) {
 /** A designed empty state: an icon, a line, and what to do about it. */
 export function Empty(props: { icon: IconName; title: string; children?: JSX.Element }) {
   return (
-    <View class="items-center gap-2 rounded-card border border-dashed border-border px-6 py-12">
+    <View class="items-center gap-2 rounded-(--radius-card) border border-dashed border-border px-6 py-12">
       <View class="mb-2 h-10 w-10 items-center justify-center rounded-full bg-surface-2">
         <Icon name={props.icon} tone="text-2" size={20} />
       </View>
-      <Text class="text-ui font-semibold text-text">{props.title}</Text>
+      <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{props.title}</Text>
       <View class="max-w-[420px] items-center">{props.children}</View>
     </View>
   );

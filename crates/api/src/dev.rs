@@ -14,6 +14,8 @@
 //! - Title, description and route are untrusted text. See [`GithubWorkflowDispatcher`].
 
 mod access;
+mod callback;
+mod canary;
 mod dispatch;
 mod store;
 
@@ -36,13 +38,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub use access::{DevAccess, DevAccessError};
+pub use callback::{
+    CallbackConfig, CallbackConfigError, MAX_AGE_SECONDS as CALLBACK_MAX_AGE_SECONDS,
+    MAX_SKEW_SECONDS as CALLBACK_MAX_SKEW_SECONDS, MIN_SECRET_BYTES as CALLBACK_MIN_SECRET_BYTES,
+    SIGNATURE_HEADER as CALLBACK_SIGNATURE_HEADER,
+};
+pub(crate) use canary::{Active as ActiveCanary, active as active_canary, active_for};
+pub use canary::{COOKIE as CANARY_COOKIE, CanaryDir, CanaryDirError};
 pub use dispatch::{
     ChangeDispatcher, DispatchConfigError, DispatchError, DispatchRequest,
     GithubWorkflowDispatcher, NoDispatcher,
 };
 pub use store::{
-    ChangeRequest, ChangeRequests, MemoryRequests, RateWindow, RequestStatus, RequestsError,
-    Screenshot,
+    ChangeRequest, ChangeRequests, MemoryRequests, RateWindow, Reported, RequestStatus,
+    RequestsError, ResultReport, Screenshot,
 };
 
 use crate::audit;
@@ -76,8 +85,14 @@ pub struct DevSettings {
     pub access: DevAccess,
     pub requests: Arc<dyn ChangeRequests>,
     pub dispatcher: Arc<dyn ChangeDispatcher>,
-    /// Read for the hourly limit and the times on records (tests move it).
+    /// Read for the hourly limit, the times on records and the age of a CI callback (tests move
+    /// it).
     pub clock: Arc<dyn Clock>,
+    /// The secret CI signs its result with, and the repository its pull requests are on
+    /// (`KO_DEV_CALLBACK_SECRET`, spec 0100). `None`: the callback route is a 404.
+    pub callback: Option<CallbackConfig>,
+    /// The directory of canary UI bundles (`KO_UI_CANARY_DIR`, spec 0100). `None`: no canary.
+    pub canary_dir: Option<CanaryDir>,
 }
 
 impl Default for DevSettings {
@@ -91,6 +106,8 @@ impl std::fmt::Debug for DevSettings {
         f.debug_struct("DevSettings")
             .field("access", &self.access)
             .field("dispatching", &self.dispatcher.configured())
+            .field("callback", &self.callback.is_some())
+            .field("canary", &self.canary_dir.is_some())
             .finish()
     }
 }
@@ -102,6 +119,8 @@ impl DevSettings {
             requests: Arc::new(MemoryRequests::new()),
             dispatcher: Arc::new(NoDispatcher),
             clock: Arc::new(SystemClock),
+            callback: None,
+            canary_dir: None,
         }
     }
 
@@ -117,6 +136,16 @@ impl DevSettings {
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    pub fn with_callback(mut self, callback: CallbackConfig) -> Self {
+        self.callback = Some(callback);
+        self
+    }
+
+    pub fn with_canary_dir(mut self, dir: CanaryDir) -> Self {
+        self.canary_dir = Some(dir);
         self
     }
 }
@@ -178,6 +207,17 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(
             "/v1/dev/requests/{id}/cancel",
             post(cancel).fallback(not_found),
+        )
+        // Signed by CI, not by a person (spec 0100).
+        .route(
+            "/v1/dev/requests/{id}/result",
+            post(callback::result).fallback(not_found),
+        )
+        .route(
+            "/v1/dev/canary",
+            post(canary::select)
+                .delete(canary::clear)
+                .fallback(not_found),
         )
 }
 
@@ -271,12 +311,66 @@ fn store_error(e: RequestsError, now: chrono::DateTime<chrono::Utc>) -> ApiError
             tracing::error!("change request store unavailable");
             ApiError::internal()
         }
+        RequestsError::CanaryTaken => ApiError::conflict(
+            "canary_taken",
+            "that canary id belongs to another change request",
+        ),
     }
 }
 
 /// One audit entry for a state change: who (the caller), the request id and the status.
 async fn ledger(auth: &Authed, event: &str, id: &str, status: RequestStatus) -> ApiResult<()> {
     audit::record(auth, event, json!({ "request_id": id, "status": status })).await
+}
+
+/// One audit entry for something that happened to a request without a person doing it (CI
+/// reported a result): the actor is the system and `by` is null. Ids and states only.
+async fn ledger_system(rt: &ko_worker::TenantRuntime, event: &str, detail: Value) -> ApiResult<()> {
+    use std::collections::BTreeSet;
+
+    use ko_graph::GraphError;
+    use ko_kernel::{BranchName, Cause, Label, LabelSet, Node, NodeId, TypeName};
+    use ko_store::StoreError;
+
+    let internal = |what: &str, e: &dyn std::fmt::Display| {
+        tracing::error!(error = %e, "{what}");
+        ApiError::internal()
+    };
+    let sys = rt.system_ctx();
+    let label = Label::new("internal").map_err(|e| internal("audit label", &e))?;
+    let mut props = std::collections::BTreeMap::new();
+    props.insert("action".to_owned(), json!(event));
+    props.insert("by".to_owned(), Value::Null);
+    props.insert("detail".to_owned(), detail);
+    let message = format!("audit: {event}");
+    for _ in 0..5 {
+        let mut tx = rt.graph.tx(&sys, &BranchName::main()).await?;
+        tx.put_node(Node {
+            id: NodeId::new(),
+            ty: TypeName::new(audit::AUDIT_TYPE),
+            props: props.clone(),
+            labels: LabelSet::from_labels([label.clone()]),
+            scopes: BTreeSet::new(),
+        })?;
+        match tx
+            .commit_at(
+                Cause::System {
+                    job: "dev_result".to_owned(),
+                },
+                &message,
+                Vec::new(),
+                chrono::Utc::now(),
+            )
+            .await
+        {
+            Err(GraphError::Store(StoreError::HeadMoved { .. })) => continue,
+            other => {
+                other?;
+                return Ok(());
+            }
+        }
+    }
+    Err(internal("audit commit", &"head kept moving"))
 }
 
 /// `POST /v1/dev/requests`.

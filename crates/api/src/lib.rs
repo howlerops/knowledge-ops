@@ -14,6 +14,7 @@ mod directory;
 mod download;
 mod error;
 mod files;
+mod idle;
 mod interviews;
 mod mcp;
 mod model_settings;
@@ -33,7 +34,7 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{delete, get, post, put};
 use ko_worker::Runtime;
 
@@ -49,12 +50,22 @@ pub use custom::{
     erase_person as erase_person_customisation,
 };
 pub use dev::{
-    ChangeDispatcher, ChangeRequest, ChangeRequests, DevAccess, DevAccessError, DevSettings,
-    DispatchConfigError, DispatchError, DispatchRequest, GithubWorkflowDispatcher, MemoryRequests,
-    NoDispatcher, RateWindow, RequestStatus, RequestsError, Screenshot,
+    CALLBACK_MAX_AGE_SECONDS, CALLBACK_MAX_SKEW_SECONDS, CALLBACK_MIN_SECRET_BYTES,
+    CALLBACK_SIGNATURE_HEADER, CANARY_COOKIE, CallbackConfig, CallbackConfigError, CanaryDir,
+    CanaryDirError, ChangeDispatcher, ChangeRequest, ChangeRequests, DevAccess, DevAccessError,
+    DevSettings, DispatchConfigError, DispatchError, DispatchRequest, GithubWorkflowDispatcher,
+    MemoryRequests, NoDispatcher, RateWindow, Reported, RequestStatus, RequestsError, ResultReport,
+    Screenshot,
 };
 pub use download::{MemoryTickets, PgTicketStore, TicketStore};
 pub use error::ApiError;
+pub use idle::{
+    Activity, BackgroundDuty, Clock, DEFAULT_SHUTDOWN_GRACE, DETACHED_ALLOWANCE, Duty, ErasureDuty,
+    Gate, IdleMonitor, IdlePolicy, JobsDuty, PendingPurge, RequestGuard, ServeOutcome,
+    SettingError, Shutdown, SlackRetryDuty, StopReason, SystemClock, Verdict, WorkStatus,
+    background_work, instrument, purge_status, run_idle_loop, serve_until, shutdown_grace_from,
+    wait_for_signal,
+};
 pub use mcp::PROTOCOL_VERSION;
 pub use quota::Quotas;
 pub use serve::{
@@ -62,6 +73,7 @@ pub use serve::{
     drain_on, job_lease_from, job_poll_from, models_from, models_from_env, serve, serve_with,
     serve_with_ui, spawn_drain, ui_dir_from_env,
 };
+pub use serve::{PURGE_CHECK_INTERVAL, ServeSettings, serve_with_settings};
 pub use shared_queue::SharedJobQueue;
 pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};
 pub use slack::ApiSlackDirectory;
@@ -162,7 +174,13 @@ pub fn router_with_ui_and(
     let files = ui::UiFiles::open(ui_dir.as_ref())?;
     Ok(with_extras(
         api_routes()
-            .fallback(move |method, uri, headers| ui::respond(files.clone(), method, uri, headers))
+            .fallback(
+                move |State(state): State<ApiState>,
+                      Extension(extras): Extension<Arc<ApiExtras>>,
+                      request: axum::extract::Request| {
+                    ui::respond(files.clone(), state, extras, request)
+                },
+            )
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
             .with_state(state),
         extras,

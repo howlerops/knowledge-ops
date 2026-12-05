@@ -24,9 +24,10 @@ use axum::Json;
 use axum::extract::Path;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, SecondsFormat, Utc};
-use ko_graph::GraphError;
+use ko_graph::{ErasureMark, GraphError};
 use ko_kernel::{
-    Actor, BranchName, Cause, Label, LabelSet, Node, NodeId, PersonId, TeamId, TenantCtx, TypeName,
+    Actor, BranchName, Cause, CommitId, Label, LabelSet, Node, NodeId, PersonId, TeamId, TenantCtx,
+    TypeName,
 };
 use ko_policy::{Action, Resource};
 use ko_store::{Ref, StoreError};
@@ -398,8 +399,20 @@ async fn write<T>(
     rt: &TenantRuntime,
     ctx: &TenantCtx,
     message: &str,
-    mut decide: impl FnMut(&Snapshot) -> CResult<Plan<T>>,
+    decide: impl FnMut(&Snapshot) -> CResult<Plan<T>>,
 ) -> CResult<T> {
+    write_with_commit(rt, ctx, message, decide)
+        .await
+        .map(|(out, _)| out)
+}
+
+/// [`write`], also returning the commit it made (`None` when the plan changed nothing).
+async fn write_with_commit<T>(
+    rt: &TenantRuntime,
+    ctx: &TenantCtx,
+    message: &str,
+    mut decide: impl FnMut(&Snapshot) -> CResult<Plan<T>>,
+) -> CResult<(T, Option<CommitId>)> {
     let sys = guard(rt, ctx)?;
     let Actor::Person(by) = ctx.actor().clone() else {
         return Err(CustomError::Forbidden);
@@ -409,7 +422,7 @@ async fn write<T>(
         let snap = snapshot(&view).await?;
         let plan = decide(&snap)?;
         if plan.put.is_empty() && plan.delete.is_empty() && plan.audit.is_empty() {
-            return Ok(plan.out);
+            return Ok((plan.out, None));
         }
         let message = if plan.audit.is_empty() {
             message.to_owned()
@@ -440,7 +453,7 @@ async fn write<T>(
         {
             Err(GraphError::Store(StoreError::HeadMoved { .. })) => continue,
             Err(e) => return Err(e.into()),
-            Ok(_) => return Ok(plan.out),
+            Ok(commit) => return Ok((plan.out, Some(commit.id))),
         }
     }
     Err(CustomError::Busy)
@@ -1135,7 +1148,7 @@ pub async fn effective(auth: Authed) -> ApiResult<Json<Value>> {
 // ------------------------------------------------------------------ erasure
 
 /// What erasing a person took out of customisation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ErasedCustomisation {
     /// Personal items deleted.
     pub personal_items: usize,
@@ -1143,21 +1156,43 @@ pub struct ErasedCustomisation {
     pub unattributed: usize,
     /// The person's choices about team items, deleted.
     pub choices: usize,
+    /// The erasure commit, carrying an `ErasureMark` (`None` when there was nothing to erase).
+    /// The host's erase path puts it in the set the purge rewrites.
+    pub commit: Option<CommitId>,
 }
 
 /// Erases a person's customisation: their personal items and their choices are deleted, and
 /// items of theirs that others use (team copies, organisation items) stay but lose the author.
-/// The caller's `ctx` is the erasing admin's. History keeps earlier versions of what was deleted
-/// until the erasure purge rewrites them, so the host's erase path must include the commits of
-/// this one in its purge.
+/// The caller's `ctx` is the erasing admin's and needs `Action::Erase`.
+///
+/// Everything is one commit with an `ErasureMark` (spec 0100), like the other erase parts. The
+/// deleted nodes are what the purge removes from every older stored version (each becomes a
+/// tombstone with no props, so the name and content are gone at every old commit); the kept
+/// items are named as blanked, so every older version takes the props of the unattributed one
+/// and no old version names the author. A kept item's older versions therefore show its
+/// current content, not what it held then. The caller queues `Job::PurgeErased` and includes
+/// [`ErasedCustomisation::commit`] in the erasure it reports.
 pub async fn erase_person(
     rt: &TenantRuntime,
     ctx: &TenantCtx,
     person: PersonId,
 ) -> Result<ErasedCustomisation, CustomError> {
-    write(rt, ctx, "customisation: erase person", |snap| {
+    guard(rt, ctx)?;
+    let caller = rt.graph.view(ctx, &Ref::main()).await?;
+    rt.graph
+        .authorizer()
+        .authorize(
+            caller.principal(),
+            Action::Erase,
+            &Resource::of_type("Source"),
+            (),
+        )
+        .map_err(|_| CustomError::Forbidden)?;
+    let now = Utc::now();
+    let (mut counts, commit) = write_with_commit(rt, ctx, "erase person's customisation", |snap| {
         let mut counts = ErasedCustomisation::default();
         let mut plan = Plan::new(ErasedCustomisation::default());
+        let mut blanked: Vec<NodeId> = Vec::new();
         for item in snap.items.values().filter(|i| i.author == Some(person)) {
             if item.scope == Scope::Personal {
                 counts.personal_items += 1;
@@ -1166,6 +1201,7 @@ pub async fn erase_person(
                 counts.unattributed += 1;
                 let mut kept = item.clone();
                 kept.author = None;
+                blanked.push(NodeId::from_uuid(item.id));
                 plan.put.push(kept.to_node()?);
             }
         }
@@ -1175,10 +1211,16 @@ pub async fn erase_person(
                 plan.delete.push(enable_id(*p, *item));
             }
         }
+        if !plan.put.is_empty() || !plan.delete.is_empty() {
+            plan.put
+                .push(ErasureMark::text(person, blanked, now.timestamp_millis()).to_node()?);
+        }
         plan.out = counts;
         Ok(plan)
     })
-    .await
+    .await?;
+    counts.commit = commit;
+    Ok(counts)
 }
 
 pub(crate) fn routes() -> axum::Router<crate::ApiState> {

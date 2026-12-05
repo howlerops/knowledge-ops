@@ -225,7 +225,7 @@ impl ChangeDispatcher for GithubWorkflowDispatcher {
     }
 }
 
-fn name_part(s: &str) -> bool {
+pub(super) fn name_part(s: &str) -> bool {
     !s.is_empty()
         && s != "."
         && s != ".."

@@ -63,7 +63,7 @@ function Row(props: { commit: LedgerCommit }) {
   return (
     <View class="items-center px-4">
       <View class="w-full gap-2 border-b border-border py-3" style={{ maxWidth: LAYOUT.column }}>
-        <Text class="text-ui text-text">{c().message}</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{c().message}</Text>
         <View class="flex-row flex-wrap items-center gap-2">
           <Chip label={actorLabel(c().actor)} icon={icon()} />
           <Chip label={causeLabel(c().cause)} />
@@ -71,15 +71,15 @@ function Row(props: { commit: LedgerCommit }) {
             focusable
             accessibilityLabel={absolute(c().at)}
             tooltip={
-              <Tooltip placement="top" class="rounded-control bg-text px-2 py-1">
-                <Text class="text-meta text-bg">{absolute(c().at)}</Text>
+              <Tooltip placement="top" class="rounded-(--radius-control) bg-text px-2 py-1">
+                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-bg">{absolute(c().at)}</Text>
               </Tooltip>
             }
           >
-            <Text class="text-meta text-text-2">{relative(c().at)}</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{relative(c().at)}</Text>
           </View>
           <View class="flex-1" />
-          <Text class="font-mono text-meta text-text-2">{c().id.slice(0, 8)}</Text>
+          <Text class="font-mono text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{c().id.slice(0, 8)}</Text>
         </View>
       </View>
     </View>
@@ -111,7 +111,7 @@ export function Ledger() {
         </If>
         <If when={forbidden()}>
           <Empty icon="lock" title="The ledger is for leads and owners">
-            <Text class="text-center text-ui text-text-2">
+            <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
               Only people who can merge changes can read it. Ask a lead if you need to see how something came to be recorded.
             </Text>
           </Empty>
@@ -119,7 +119,7 @@ export function Ledger() {
         <ErrorLine message={commits.error() ? describeError(commits.error()) : null} />
         <If when={commits.state() === "ready" && rows().length === 0 && !forbidden()}>
           <Empty icon="book" title="Nothing recorded yet">
-            <Text class="text-center text-ui text-text-2">Changes appear here as soon as the first one is made.</Text>
+            <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Changes appear here as soon as the first one is made.</Text>
           </Empty>
         </If>
       </Column>

@@ -23,7 +23,9 @@
 //! - `KO_DEV_ACCESS` (`tenant-slug:email,...`), `KO_DEV_REPO` (`owner/name`), `KO_DEV_WORKFLOW`
 //!   (default `dev-request.yml`), `KO_DEV_REF` (default `main`), `KO_DEV_GITHUB_API` (default
 //!   `https://api.github.com`) and `KO_DEV_DISPATCH_TOKEN`: dev access and change requests (spec
-//!   0097); see [`dev_from`]. All unset: no one has dev access.
+//!   0097); see [`dev_from`]. All unset: no one has dev access. `KO_DEV_CALLBACK_SECRET` (at
+//!   least 32 characters; needs `KO_DEV_REPO`) turns on the CI result callback and
+//!   `KO_UI_CANARY_DIR` the canary UI bundles (spec 0100).
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
 //! - `KO_TENANT_MODEL_EGRESS` (`direct`, the default, or `proxy`): how a tenant's own model URL
 //!   leaves the deployment. `proxy` sends it through `HTTPS_PROXY` (honouring `NO_PROXY`), which
@@ -348,10 +350,23 @@ pub fn dev_from(get: &dyn Fn(&str) -> Option<String>) -> Result<crate::DevSettin
         Some(raw) => crate::DevAccess::parse(&raw).map_err(|e| err(e.to_string()))?,
         None => crate::DevAccess::none(),
     };
-    let settings = crate::DevSettings::new(access);
+    let mut settings = crate::DevSettings::new(access);
+    if let Some(dir) = get("KO_UI_CANARY_DIR") {
+        let dir = crate::CanaryDir::open(std::path::Path::new(dir.trim()))
+            .map_err(|e| err(e.to_string()))?;
+        settings = settings.with_canary_dir(dir);
+    }
     let Some(repo) = get("KO_DEV_REPO") else {
+        if get("KO_DEV_CALLBACK_SECRET").is_some() {
+            return Err(err(crate::CallbackConfigError::Repo.to_string()));
+        }
         return Ok(settings);
     };
+    if let Some(secret) = get("KO_DEV_CALLBACK_SECRET") {
+        let callback = crate::CallbackConfig::new(Secret::new(secret), repo.trim())
+            .map_err(|e| err(e.to_string()))?;
+        settings = settings.with_callback(callback);
+    }
     let token = get("KO_DEV_DISPATCH_TOKEN")
         .map(Secret::new)
         .ok_or_else(|| err(crate::DispatchConfigError::Token.to_string()))?;

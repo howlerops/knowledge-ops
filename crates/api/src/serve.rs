@@ -14,6 +14,11 @@ use ko_worker::{NewTenant, Runtime, RuntimeError};
 
 use crate::auth::{DevTokens, Identity};
 use crate::error::ApiError;
+use crate::idle::{
+    Activity, BackgroundDuty, Clock, Duty, ErasureDuty, Gate, IdleMonitor, IdlePolicy, JobsDuty,
+    ServeOutcome, Shutdown, SlackRetryDuty, StopReason, SystemClock, instrument, run_idle_loop,
+    serve_until, shutdown_grace_from, wait_for_signal,
+};
 use crate::{ApiExtras, ApiState, router_with, router_with_ui_and};
 
 /// The directory of the built web UI from `KO_UI_DIR`, when set and not blank.
@@ -21,7 +26,8 @@ pub fn ui_dir_from_env() -> Option<std::path::PathBuf> {
     env_var("KO_UI_DIR").map(std::path::PathBuf::from)
 }
 
-/// Serves `router(state)` on `addr` until ctrl-c; logs the bound address only. When
+/// Serves `router(state)` on `addr` until SIGTERM, SIGINT or (when configured) idle exit; logs the
+/// bound address only. When
 /// `KO_UI_DIR` is set the built web UI is served from that directory on the same origin
 /// (see [`serve_with_ui`]).
 pub async fn serve(state: ApiState, addr: SocketAddr) -> std::io::Result<()> {
@@ -38,75 +44,331 @@ pub async fn serve_with_ui(
     serve_with(state, ApiExtras::default(), addr, ui_dir).await
 }
 
+/// What a stop and an idle exit need, read once at start (see [`ServeSettings::from_env`]).
+#[derive(Clone)]
+pub struct ServeSettings {
+    /// `KO_SHUTDOWN_GRACE_SECONDS` (default 25).
+    pub grace: Duration,
+    /// `KO_EXIT_WHEN_IDLE_SECONDS` and `KO_WAKE_INTERVAL_SECONDS`.
+    pub idle: IdlePolicy,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl ServeSettings {
+    /// Reads the three variables above from the process environment.
+    pub fn from_env() -> std::io::Result<Self> {
+        Self::from_lookup(&env_var)
+    }
+
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> std::io::Result<Self> {
+        Ok(Self {
+            grace: shutdown_grace_from(get).map_err(std::io::Error::other)?,
+            idle: IdlePolicy::from_env(get).map_err(std::io::Error::other)?,
+            clock: Arc::new(SystemClock),
+        })
+    }
+}
+
 /// [`serve_with_ui`] with quotas and Slack (see [`ApiExtras`]), and the UI directory read from
 /// `KO_UI_DIR` when `ui_dir` is `None` is the caller's choice: pass [`ui_dir_from_env`].
+///
+/// Stops on SIGTERM or SIGINT: no new connections, requests in flight and the running job finish
+/// within `KO_SHUTDOWN_GRACE_SECONDS`, then it returns `Ok`. With `KO_EXIT_WHEN_IDLE_SECONDS` set
+/// it also stops by itself when nothing needs it (see [`crate::idle`] and `docs/DEPLOY-FLY.md`).
 pub async fn serve_with(
     state: ApiState,
     extras: ApiExtras,
     addr: SocketAddr,
     ui_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
-    let app_runtime = (state.worker_inline).then(|| state.runtime.clone());
+    let settings = ServeSettings::from_env()?;
+    let shutdown = Shutdown::new();
+    let signals = {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move { shutdown.trigger(wait_for_signal().await) })
+    };
+    let result = serve_with_settings(state, extras, addr, ui_dir, settings, shutdown).await;
+    signals.abort();
+    result.map(|_| ())
+}
+
+/// How often a server process checks for erasures whose purge did not run (and queues it again).
+pub const PURGE_CHECK_INTERVAL: Duration = Duration::from_secs(1800);
+
+/// [`serve_with`] with the settings and the stop switch given, so a host or a test can stop it
+/// without a signal. Returns how it stopped.
+pub async fn serve_with_settings(
+    state: ApiState,
+    extras: ApiExtras,
+    addr: SocketAddr,
+    ui_dir: Option<std::path::PathBuf>,
+    settings: ServeSettings,
+    shutdown: Shutdown,
+) -> std::io::Result<ServeOutcome> {
+    let runtime = state.runtime.clone();
+    let inline = state.worker_inline;
     let slack = extras.slack.clone();
     let app = match &ui_dir {
         Some(dir) => router_with_ui_and(state, dir, extras).map_err(std::io::Error::other)?,
         None => router_with(state, extras),
     };
+
+    // What the idle monitor asks before it lets the process exit.
+    let activity = Activity::new(settings.clock.clone());
+    let purge_gate = Gate::new("purge_check_first_pass");
+    let slack_duty = slack
+        .as_ref()
+        .map(|_| SlackRetryDuty::new(SLACK_RETRY_INTERVAL));
+    let mut duties: Vec<Arc<dyn Duty>> = vec![
+        Arc::new(JobsDuty::new(runtime.queue().clone())),
+        ErasureDuty::new(runtime.clone(), activity.clone()),
+        purge_gate.clone(),
+        Arc::new(BackgroundDuty),
+    ];
+    if let Some(duty) = &slack_duty {
+        duties.push(duty.clone());
+    }
+    let monitor = Arc::new(IdleMonitor::new(
+        settings.idle,
+        settings.clock.clone(),
+        activity.clone(),
+        duties,
+    ));
+    let app = instrument(app, activity, monitor.clone());
+
+    // The timers stop after the requests and jobs have finished, not with the signal.
+    let tasks_stop = Shutdown::new();
+    let mut tasks = Vec::new();
     // Queued work is drained on an interval, so it does not wait for the next request (spec 0075).
-    let drain = state_drain(&app_runtime);
-    // Replies Slack refused to delete after an erasure are tried again on a timer (spec 0077).
-    let slack_retry = slack.map(|surface| spawn_slack_retry(surface, SLACK_RETRY_INTERVAL));
+    if inline {
+        tasks.push(spawn_stoppable_drain(
+            runtime.clone(),
+            drain_interval(),
+            tasks_stop.clone(),
+        ));
+    }
+    // Erasures whose purge did not run are queued again, at every start and on a timer.
+    tasks.push(spawn_purge_checks(
+        runtime.clone(),
+        purge_gate,
+        PURGE_CHECK_INTERVAL,
+        tasks_stop.clone(),
+    ));
+    // Replies Slack refused to delete after an erasure are tried again on a timer (spec 0077),
+    // and once at every start: some may have fallen due while the Machine slept.
+    if let (Some(surface), Some(duty)) = (slack.clone(), slack_duty) {
+        tasks.push(spawn_slack_duty(
+            surface,
+            duty,
+            SLACK_RETRY_INTERVAL,
+            tasks_stop.clone(),
+        ));
+    }
+    if settings.idle.exit_after.is_some() {
+        let every = settings
+            .idle
+            .exit_after
+            .map_or(Duration::from_secs(5), |d| {
+                (d / 4).clamp(Duration::from_secs(1), Duration::from_secs(10))
+            });
+        tasks.push(tokio::spawn(run_idle_loop(
+            monitor.clone(),
+            shutdown.clone(),
+            every,
+        )));
+        tracing::info!(
+            exit_after_seconds = settings.idle.exit_after.map(|d| d.as_secs()),
+            wake_interval_seconds = settings.idle.wake_interval.map(|d| d.as_secs()),
+            "idle exit is on"
+        );
+    }
+
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
     // The peer address is what the sign-in rate limit keys on.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-        tracing::info!("shutting down");
-    })
-    .await?;
-    if let Some(handle) = drain {
-        handle.abort();
+    let outcome = serve_until(listener, app, shutdown.clone(), settings.grace).await;
+    let stopped_at = shutdown.state().map(|(_, at)| at);
+    let remaining =
+        |grace: Duration| stopped_at.map_or(grace, |at| grace.saturating_sub(at.elapsed()));
+    match &outcome {
+        Ok(o) if o.grace_exceeded => tracing::warn!(
+            reason = o.reason.as_str(),
+            grace_seconds = settings.grace.as_secs(),
+            "shutdown: requests were still in flight when the grace period ended"
+        ),
+        Ok(o) => tracing::info!(reason = o.reason.as_str(), "shutting down"),
+        Err(_) => {}
     }
-    if let Some(handle) = slack_retry {
-        handle.abort();
+    // Requests are done. Let queued and running jobs finish inside what is left of the grace
+    // period: a job cut off here stays queued only on a durable queue (see `docs/DEPLOY-FLY.md`).
+    if inline {
+        finish_jobs(&runtime, remaining(settings.grace)).await;
     }
-    Ok(())
+    if let Some(surface) = slack {
+        let _ = tokio::time::timeout(remaining(settings.grace), surface.drain()).await;
+    }
+    tasks_stop.trigger(StopReason::Requested);
+    for mut task in tasks {
+        if tokio::time::timeout(Duration::from_secs(2), &mut task)
+            .await
+            .is_err()
+        {
+            task.abort();
+        }
+    }
+    outcome
 }
 
-/// How often refused Slack reply deletions are retried.
-pub const SLACK_RETRY_INTERVAL: Duration = Duration::from_secs(300);
+/// Runs queued jobs until nothing waiting is left for a tenant this process serves, or `limit`
+/// ends. Jobs of other tenants wait for their own process and are not waited for.
+async fn finish_jobs(runtime: &Runtime, limit: Duration) {
+    let worker = ko_worker::Worker::new(runtime.clone());
+    let finished = tokio::time::timeout(limit, async {
+        loop {
+            worker.run_until_idle(Utc::now()).await;
+            let served = runtime.served_tenants().await;
+            let waiting = runtime
+                .queue()
+                .unfinished()
+                .await
+                .into_iter()
+                .filter(|q| served.contains(&q.job.tenant()))
+                .count();
+            if waiting == 0 {
+                return;
+            }
+            // Another drain holds a job's lane: wait for it to finish.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    if finished.is_err() {
+        tracing::warn!(
+            "shutdown: jobs were still running when the grace period ended; a durable queue \
+             offers them again when their lease ends, a memory queue loses them"
+        );
+    }
+}
 
-/// Retries, on every `interval`, the deletion of bot replies that Slack refused after an
-/// erasure. Replies that have failed for good are left to the admin route. Abort to stop.
-pub fn spawn_slack_retry(
-    surface: ko_slack::SlackSurface,
+fn drain_interval() -> Duration {
+    match job_poll_from(&env_var) {
+        Ok(i) => i,
+        Err(message) => {
+            tracing::warn!("{message}; using {} seconds", DEFAULT_JOB_POLL.as_secs());
+            DEFAULT_JOB_POLL
+        }
+    }
+}
+
+/// The background drain, once at start and then every `interval`, until `stop`. A drain that is
+/// running when the stop comes finishes first.
+fn spawn_stoppable_drain(
+    runtime: Runtime,
     interval: Duration,
+    stop: Shutdown,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let worker = ko_worker::Worker::new(runtime);
         let mut timer = tokio::time::interval(interval);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        timer.tick().await; // the first tick is immediate; nothing can be pending at start-up
         loop {
-            timer.tick().await;
-            for (tenant, replies) in surface.retry_pending_deletions(Utc::now()).await {
-                if replies.deleted + replies.pending + replies.failed > 0 {
-                    tracing::info!(
-                        tenant = %tenant,
-                        deleted = replies.deleted,
-                        pending = replies.pending,
-                        failed = replies.failed,
-                        "slack reply deletions retried"
-                    );
-                }
+            // The first tick is immediate: work queued before a start (a durable queue) does
+            // not wait one interval.
+            tokio::select! {
+                _ = timer.tick() => { worker.drain(Utc::now()).await; }
+                _ = stop.triggered() => return,
             }
         }
     })
 }
+
+/// One look at every tenant this process holds: an erasure pending past the retry age with no
+/// purge job waiting is queued again. Returns false when any tenant could not be read.
+async fn purge_pass(runtime: &Runtime, now: DateTime<Utc>) -> bool {
+    let mut complete = true;
+    for id in runtime.served_tenants().await {
+        match runtime.registry().get(id).await {
+            Ok(Some(t)) if t.status == ko_control::TenantStatus::Active => {}
+            Ok(_) => continue,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
+        }
+        match runtime.tenant(id).await {
+            Ok(tenant) => {
+                if let Err(e) = tenant.purge_tick(now).await {
+                    tracing::warn!(tenant = %id, error = %e, "purge retry check failed");
+                    complete = false;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(tenant = %id, error = %e, "purge retry check could not open the tenant");
+                complete = false;
+            }
+        }
+    }
+    complete
+}
+
+fn spawn_purge_checks(
+    runtime: Runtime,
+    gate: Arc<Gate>,
+    interval: Duration,
+    stop: Shutdown,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(interval);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = timer.tick() => {
+                    let complete = purge_pass(&runtime, Utc::now()).await;
+                    gate.set_open(complete);
+                }
+                _ = stop.triggered() => return,
+            }
+        }
+    })
+}
+
+fn spawn_slack_duty(
+    surface: ko_slack::SlackSurface,
+    duty: Arc<SlackRetryDuty>,
+    interval: Duration,
+    stop: Shutdown,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(interval);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = timer.tick() => {
+                    let now = Utc::now();
+                    let mut pending = false;
+                    for (tenant, replies) in surface.retry_pending_deletions(now).await {
+                        pending |= replies.pending > 0;
+                        if replies.deleted + replies.pending + replies.failed > 0 {
+                            tracing::info!(
+                                tenant = %tenant,
+                                deleted = replies.deleted,
+                                pending = replies.pending,
+                                failed = replies.failed,
+                                "slack reply deletions retried"
+                            );
+                        }
+                    }
+                    duty.record_pass(now, pending);
+                }
+                _ = stop.triggered() => return,
+            }
+        }
+    })
+}
+
+/// How often refused Slack reply deletions are retried.
+pub const SLACK_RETRY_INTERVAL: Duration = Duration::from_secs(300);
 
 /// How often a server process polls the job queue (`KO_JOB_POLL_SECS`), unless configured.
 pub const DEFAULT_JOB_POLL: Duration = Duration::from_secs(5);
@@ -175,18 +437,6 @@ pub fn spawn_drain(runtime: Runtime, interval: Duration) -> tokio::task::JoinHan
         }
     });
     tokio::spawn(drain_on(runtime, rx))
-}
-
-fn state_drain(runtime: &Option<Runtime>) -> Option<tokio::task::JoinHandle<()>> {
-    let runtime = runtime.clone()?;
-    let interval = match job_poll_from(&env_var) {
-        Ok(i) => i,
-        Err(message) => {
-            tracing::warn!("{message}; using {} seconds", DEFAULT_JOB_POLL.as_secs());
-            DEFAULT_JOB_POLL
-        }
-    };
-    Some(spawn_drain(runtime, interval))
 }
 
 /// Stand-in credential for providers whose real key is injected outside the process.

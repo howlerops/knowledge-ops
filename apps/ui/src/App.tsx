@@ -61,19 +61,19 @@ function NavRow(props: { id: (typeof SCREENS)[number]["id"]; label: string; icon
       selected={active()}
       accessibilityLabel={props.label}
       accessibilityDescription={locked() ? "Restricted: only leads and owners can use this" : undefined}
-      class={`h-9 flex-row items-center rounded-control transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+      class={`h-(--control-h) flex-row items-center rounded-(--radius-control) transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
         props.rail ? "w-9 justify-center self-center" : "gap-3 px-3"
       } ${active() ? "bg-accent-soft" : ""}`}
     >
       <Icon name={props.icon} tone={active() ? "accent" : "text-2"} size={20} />
       <If when={!props.rail}>
-        <Text class={`flex-1 text-ui ${active() ? "font-medium text-accent" : "text-text"}`}>{props.label}</Text>
+        <Text class={`flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${active() ? "font-medium text-accent" : "text-text"}`}>{props.label}</Text>
         <If when={locked()}>
           <Icon name="lock" tone="text-2" />
         </If>
         <If when={count() > 0}>
           <View class="h-5 min-w-5 items-center justify-center rounded-full bg-warn-soft px-1.5">
-            <Text class="text-meta font-medium text-warn" style={{ fontVariant: ["tabular-nums"] }}>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-warn" style={{ fontVariant: ["tabular-nums"] }}>
               {String(count())}
             </Text>
           </View>
@@ -86,7 +86,7 @@ function NavRow(props: { id: (typeof SCREENS)[number]["id"]; label: string; icon
 function Recent() {
   return (
     <View class="flex-1 gap-1">
-      <Text class="px-3 pb-1 pt-3 text-meta font-medium text-text-2">Recent</Text>
+      <Text class="px-3 pb-1 pt-3 text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Recent</Text>
       <Scroll class="flex-1">
         <View class="gap-1 pb-2">
           <Each of={threads()} key={(t) => t.id}>
@@ -99,11 +99,11 @@ function Recent() {
                 accessibilityLabel={`Recent: ${t().title || "New conversation"}`}
                 accessibilityDescription={t().shared || t().role !== "owner" ? "Shared conversation" : undefined}
                 selected={screen() === "ask" && activeId() === t().id}
-                class={`h-8 flex-row items-center gap-2 rounded-control px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+                class={`h-(--control-h-sm) flex-row items-center gap-2 rounded-(--radius-control) px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
                   screen() === "ask" && activeId() === t().id ? "bg-surface-2" : ""
                 }`}
               >
-                <Text class="flex-1 text-ui text-text" style={{ numberOfLines: 1 }}>
+                <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
                   {t().title || "New conversation"}
                 </Text>
                 <If when={t().shared || t().role !== "owner"}>
@@ -113,7 +113,7 @@ function Recent() {
             )}
           </Each>
           <If when={threads().length === 0}>
-            <Text class="px-3 text-meta text-text-2">Your conversations will be listed here.</Text>
+            <Text class="px-3 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Your conversations will be listed here.</Text>
           </If>
         </View>
       </Scroll>
@@ -127,23 +127,23 @@ function Account(props: { me: Me; rail: boolean }) {
   return (
     <Menu
       offset={8}
-      popupClass="w-56 rounded-card border border-border bg-surface p-1 shadow-float dark:shadow-float-dark"
+      popupClass="w-56 rounded-(--radius-card) border border-border bg-surface p-1 shadow-float dark:shadow-float-dark"
       trigger={
         <View
-          class={`h-12 flex-row items-center gap-3 rounded-control hover:bg-surface-2 ${props.rail ? "justify-center" : "px-2"}`}
+          class={`h-12 flex-row items-center gap-3 rounded-(--radius-control) hover:bg-surface-2 ${props.rail ? "justify-center" : "px-2"}`}
           accessibilityLabel={`Account menu for ${name()}`}
           role="button"
           focusable
         >
           <View class="h-8 w-8 items-center justify-center rounded-full bg-accent-soft">
-            <Text class="text-ui font-semibold text-accent">{name().charAt(0).toUpperCase()}</Text>
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-accent">{name().charAt(0).toUpperCase()}</Text>
           </View>
           <If when={!props.rail}>
             <View class="flex-1">
-              <Text class="text-ui font-medium text-text" style={{ numberOfLines: 1 }}>
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text" style={{ numberOfLines: 1 }}>
                 {name()}
               </Text>
-              <Text class="text-meta text-text-2" style={{ numberOfLines: 1 }}>
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
                 {roles()}
               </Text>
             </View>
@@ -158,18 +158,18 @@ function Account(props: { me: Me; rail: boolean }) {
             go({ screen: "settings", branch: null });
             drawerOpen.set(false);
           }}
-          class="h-9 flex-row items-center gap-2 rounded-control px-3 hover:bg-surface-2 focus:bg-surface-2"
+          class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
         >
           <Icon name="gear" tone="text-2" />
-          <Text class="text-ui text-text">Settings</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">Settings</Text>
         </MenuItem>
       </If>
       <MenuItem
         onSelect={signOut}
-        class="h-9 flex-row items-center gap-2 rounded-control px-3 hover:bg-surface-2 focus:bg-surface-2"
+        class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
       >
         <Icon name="logout" tone="text-2" />
-        <Text class="text-ui text-text">Sign out</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">Sign out</Text>
       </MenuItem>
     </Menu>
   );
@@ -183,7 +183,7 @@ function SidebarBody(props: { me: Me; rail: boolean; overlay?: boolean }) {
     >
       <View class={`h-14 flex-row items-center ${props.rail ? "justify-center" : "gap-2 pl-2"}`}>
         <If when={!props.rail}>
-          <Text class="flex-1 text-h2 font-semibold tracking-heading text-text" style={{ numberOfLines: 1 }}>
+          <Text class="flex-1 text-(length:--fs-h2) leading-(--lh-h2) font-semibold tracking-heading text-text" style={{ numberOfLines: 1 }}>
             {props.me.tenant.name}
           </Text>
         </If>
@@ -204,7 +204,7 @@ function SidebarBody(props: { me: Me; rail: boolean; overlay?: boolean }) {
           <BaseButton
             onPress={startNewQuestion}
             accessibilityLabel="New question"
-            class={`h-9 w-9 items-center justify-center self-center rounded-control bg-accent hover:opacity-90 ${FOCUS}`}
+            class={`h-9 w-9 items-center justify-center self-center rounded-(--radius-control) bg-accent hover:opacity-90 ${FOCUS}`}
           >
             <Icon name="plus" tone="on-accent" size={20} />
           </BaseButton>
@@ -213,10 +213,10 @@ function SidebarBody(props: { me: Me; rail: boolean; overlay?: boolean }) {
         <BaseButton
           onPress={startNewQuestion}
           accessibilityLabel="New question"
-          class={`h-9 flex-row items-center justify-center gap-2 rounded-control bg-accent hover:opacity-90 ${FOCUS}`}
+          class={`h-(--control-h) flex-row items-center justify-center gap-2 rounded-(--radius-control) bg-accent hover:opacity-90 ${FOCUS}`}
         >
           <Icon name="plus" tone="on-accent" />
-          <Text class="text-ui font-medium text-on-accent">New question</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-on-accent">New question</Text>
         </BaseButton>
       </If>
       <View class="gap-1" role="navigation" accessibilityLabel="Main">
@@ -238,7 +238,7 @@ function TopBar(props: { me: Me }) {
   return (
     <View class="h-12 flex-row items-center gap-1 border-b border-border bg-surface px-2">
       <IconButton icon="menu" label="Open menu" onPress={() => drawerOpen.set(true)} />
-      <Text class="flex-1 px-1 text-ui font-semibold text-text" style={{ numberOfLines: 1 }}>
+      <Text class="flex-1 px-1 text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" style={{ numberOfLines: 1 }}>
         {props.me.tenant.name}
       </Text>
       <IconButton icon="plus" label="New question" onPress={startNewQuestion} />

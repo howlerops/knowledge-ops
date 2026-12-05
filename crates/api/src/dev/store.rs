@@ -307,7 +307,10 @@ impl ChangeRequests for MemoryRequests {
                 && row.branch == report.branch
                 && row.pull_request_url == report.pull_request_url
         };
-        let fresh = matches!(row.status, RequestStatus::Queued | RequestStatus::Dispatched);
+        let fresh = matches!(
+            row.status,
+            RequestStatus::Queued | RequestStatus::Dispatched
+        );
         let late_canary = matches!(
             row.status,
             RequestStatus::Opened | RequestStatus::CheckFailed

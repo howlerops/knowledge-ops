@@ -49,7 +49,7 @@ export function ThreadMenu(props: { title: string }) {
       role="button"
       focusable
       accessibilityLabel="Conversation menu"
-      class={`h-8 w-8 items-center justify-center rounded-control transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
+      class={`h-8 w-8 items-center justify-center rounded-(--radius-control) transition-colors duration-120 hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name="dots" tone="text-2" />
     </View>
@@ -59,24 +59,24 @@ export function ThreadMenu(props: { title: string }) {
       align="end"
       offset={8}
       trigger={trigger}
-      popupClass="w-56 rounded-card border border-border bg-surface p-1 shadow-float dark:shadow-float-dark"
+      popupClass="w-56 rounded-(--radius-card) border border-border bg-surface p-1 shadow-float dark:shadow-float-dark"
     >
       <MenuItem
         onSelect={() => startRename(props.title)}
-        class="h-9 flex-row items-center gap-2 rounded-control px-3 hover:bg-surface-2 focus:bg-surface-2"
+        class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
       >
         <Icon name="pen" tone="text-2" />
-        <Text class="text-ui text-text">Rename</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">Rename</Text>
       </MenuItem>
       <MenuItem
         onSelect={() => {
           threadAction.set({ error: null });
           headerMode.set("delete");
         }}
-        class="h-9 flex-row items-center gap-2 rounded-control px-3 hover:bg-surface-2 focus:bg-surface-2"
+        class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
       >
         <Icon name="trash" tone="danger" />
-        <Text class="text-ui text-danger">Delete conversation</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-danger">Delete conversation</Text>
       </MenuItem>
     </Menu>
   );
@@ -105,7 +105,7 @@ export function RenameRow() {
 export function DeleteRow() {
   return (
     <View class="flex-1 flex-row items-center gap-2">
-      <Text class="flex-1 text-ui text-text" style={{ numberOfLines: 2 }}>
+      <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 2 }}>
         Delete this conversation? It is removed for everyone it is shared with.
       </Text>
       <Button

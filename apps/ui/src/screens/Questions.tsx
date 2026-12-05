@@ -30,7 +30,7 @@ export function Questions() {
         </If>
         <If when={items.state() === "ready" && rows().length === 0}>
           <Empty icon="help" title="Nothing waiting to be asked">
-            <Text class="text-center text-ui text-text-2">
+            <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
               Questions the assistant could not answer show up here, so someone can.
             </Text>
           </Empty>
@@ -44,7 +44,7 @@ export function Questions() {
               style={{ maxWidth: 760 }}
             >
               <View class="flex-1 gap-2">
-                <Text class="text-ui text-text">{q().text}</Text>
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{q().text}</Text>
                 <If when={fromDisagreement(q())}>
                   <Chip label="From a disagreement" icon="scale" tone="warn" />
                 </If>

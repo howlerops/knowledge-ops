@@ -38,12 +38,12 @@ export function Button(props: {
       disabled={props.disabled || props.busy}
       busy={props.busy}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
-      class={`flex-row items-center justify-center gap-2 rounded-control px-4 transition-colors duration-120 ${FOCUS} ${
-        props.small ? "h-8" : "h-9"
+      class={`flex-row items-center justify-center gap-2 rounded-(--radius-control) px-4 transition-colors duration-120 ${FOCUS} ${
+        props.small ? "h-(--control-h-sm)" : "h-(--control-h)"
       } ${v().box} ${props.disabled || props.busy ? "opacity-50" : ""}`}
     >
       <If when={props.icon}>{(n) => <Icon name={n()} tone={v().tone} />}</If>
-      <Text class={`text-ui font-medium ${v().text}`}>{props.label}</Text>
+      <Text class={`text-(length:--fs-ui) leading-(--lh-ui) font-medium ${v().text}`}>{props.label}</Text>
     </BaseButton>
   );
 }
@@ -63,7 +63,7 @@ export function IconButton(props: {
       disabled={props.disabled}
       selected={props.selected}
       accessibilityLabel={props.label}
-      class={`h-8 w-8 items-center justify-center rounded-control transition-colors duration-120 hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
+      class={`h-(--control-h-sm) w-(--control-h-sm) items-center justify-center rounded-(--radius-control) transition-colors duration-120 hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
         props.disabled ? "opacity-50" : ""
       } ${props.selected ? "bg-accent-soft" : ""}`}
     >
@@ -89,12 +89,12 @@ export function TextButton(props: {
       onPress={props.onPress}
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
-      class={`h-8 flex-row items-center gap-1 self-start rounded-control px-2 transition-colors duration-120 hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
+      class={`h-(--control-h-sm) flex-row items-center gap-1 self-start rounded-(--radius-control) px-2 transition-colors duration-120 hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
         props.disabled ? "opacity-50" : ""
       }`}
     >
       <If when={props.icon}>{(n) => <Icon name={n()} tone={accent() ? "accent" : "text-2"} />}</If>
-      <Text class={`${props.meta ? "text-meta" : "text-ui"} font-medium ${accent() ? "text-accent" : "text-text-2"}`}>{props.label}</Text>
+      <Text class={`${props.meta ? "text-(length:--fs-meta) leading-(--lh-meta)" : "text-(length:--fs-ui) leading-(--lh-ui)"} font-medium ${accent() ? "text-accent" : "text-text-2"}`}>{props.label}</Text>
     </BaseButton>
   );
 }
@@ -111,12 +111,12 @@ export function LockToggle(props: {
       pressed={props.on}
       onChange={({ pressed }) => props.onChange(pressed)}
       accessibilityLabel={props.accessibilityLabel}
-      class={`h-8 flex-row items-center gap-2 rounded-full border px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
+      class={`h-(--control-h-sm) flex-row items-center gap-2 rounded-full border px-3 transition-colors duration-120 hover:bg-surface-2 ${FOCUS} ${
         props.on ? "border-warn/50 bg-warn-soft" : "border-border"
       }`}
     >
       <Icon name="lock" tone={props.on ? "warn" : "text-2"} />
-      <Text class={`text-ui ${props.on ? "font-medium text-warn" : "text-text-2"}`}>{props.label ?? "Confidential"}</Text>
+      <Text class={`text-(length:--fs-ui) leading-(--lh-ui) ${props.on ? "font-medium text-warn" : "text-text-2"}`}>{props.label ?? "Confidential"}</Text>
     </Toggle>
   );
 }

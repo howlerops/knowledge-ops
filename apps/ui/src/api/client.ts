@@ -23,6 +23,13 @@ import type {
   AuditPage,
   Conflict,
   CurrentModel,
+  CustomItem,
+  CustomItemRow,
+  CustomKind,
+  DevFiled,
+  DevRequest,
+  DevRequestInput,
+  Effective,
   ErrorBody,
   Erased,
   HistoryTurn,
@@ -113,12 +120,18 @@ async function failure(res: Response): Promise<ApiError> {
   );
 }
 
-async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+async function send(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+  extra?: Record<string, string>,
+): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      headers: headers(body !== undefined),
+      headers: { ...headers(body !== undefined), ...extra },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
@@ -464,6 +477,50 @@ export const api = {
   },
   testModel: (input: ModelTestInput) => json<ModelTestResult>("POST", "/v1/settings/models/test", input),
   currentModel: () => json<CurrentModel>("GET", "/v1/models/current"),
+
+  // Customisation as data (spec 0098)
+  /** What applies to the caller, merged, with the source of every part and what was skipped. */
+  customEffective: () => json<Effective>("GET", "/v1/custom/effective"),
+  /** What the caller can see, without content. `scope`: personal, org, team or team:<id>. */
+  async customItems(scope?: string, kind?: CustomKind): Promise<CustomItemRow[]> {
+    const q = new URLSearchParams();
+    if (scope) q.set("scope", scope);
+    if (kind) q.set("kind", kind);
+    const qs = q.toString();
+    return (await json<{ items: CustomItemRow[] }>("GET", `/v1/custom/items${qs ? `?${qs}` : ""}`)).items;
+  },
+  customItem: (id: string) => json<CustomItem>("GET", `/v1/custom/items/${encodeURIComponent(id)}`),
+  /** Creates (no `ifMatch`) or replaces (`ifMatch`: the version being replaced) a personal or organisation item. */
+  async putCustomItem(
+    id: string,
+    body: { kind: CustomKind; name: string; scope: "personal" | "org"; content: unknown; mandatory?: boolean },
+    ifMatch?: number,
+  ): Promise<CustomItem> {
+    const res = await send("PUT", `/v1/custom/items/${encodeURIComponent(id)}`, body, undefined, ifMatch === undefined ? undefined : { "If-Match": String(ifMatch) });
+    return (await res.json()) as CustomItem;
+  },
+  async deleteCustomItem(id: string): Promise<void> {
+    await send("DELETE", `/v1/custom/items/${encodeURIComponent(id)}`);
+  },
+  shareCustomItem: (id: string, team: string) =>
+    json<CustomItem>("POST", `/v1/custom/items/${encodeURIComponent(id)}/share`, { team }),
+  enableCustomItem: (id: string) => json<{ id: string; enabled: boolean }>("POST", `/v1/custom/items/${encodeURIComponent(id)}/enable`, {}),
+  disableCustomItem: (id: string) => json<{ id: string; enabled: boolean }>("POST", `/v1/custom/items/${encodeURIComponent(id)}/disable`, {}),
+
+  // Dev access (specs 0097, 0100): every route is a 404 for a person without the flag
+  async devRequests(): Promise<DevRequest[]> {
+    return (await json<{ requests: DevRequest[] }>("GET", "/v1/dev/requests")).requests;
+  },
+  fileDevRequest: (input: DevRequestInput) => json<DevFiled>("POST", "/v1/dev/requests", input),
+  cancelDevRequest: (id: string) => json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/cancel`, {}),
+  /** Switches this person's session to a canary build (cookie), spec 0100. */
+  async setCanary(canaryId: string): Promise<void> {
+    await send("POST", "/v1/dev/canary", { canary_id: canaryId });
+  },
+  /** Back to the normal build. */
+  async clearCanary(): Promise<void> {
+    await send("DELETE", "/v1/dev/canary");
+  },
 
   async ledger(limit: number): Promise<LedgerCommit[]> {
     return (await json<{ commits: LedgerCommit[] }>("GET", `/v1/ledger?limit=${limit}`)).commits;

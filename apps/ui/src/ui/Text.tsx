@@ -3,7 +3,7 @@ import type { JSX } from "nsh";
 import { Icon } from "./Icon";
 
 export function Muted(props: { children: JSX.Element }) {
-  return <Text class="text-ui text-text-2">{props.children}</Text>;
+  return <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{props.children}</Text>;
 }
 
 /** An error that stays on screen until the next attempt. */
@@ -15,7 +15,7 @@ export function ErrorLine(props: { message: string | null }) {
           <View class="pt-0.5">
             <Icon name="alert" tone="danger" />
           </View>
-          <Text class="flex-1 text-ui text-danger">{m()}</Text>
+          <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-danger">{m()}</Text>
         </View>
       )}
     </If>

@@ -8,12 +8,12 @@ export function PageHeader(props: { title: string; description: string; actions?
     <View class="flex-row items-start gap-4">
       <View class="flex-1 gap-2">
         <If when={props.eyebrow}>
-          <Text class="text-meta font-medium text-text-2">{props.eyebrow ?? ""}</Text>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">{props.eyebrow ?? ""}</Text>
         </If>
-        <Text class="text-h1 font-semibold tracking-heading text-text" role="header">
+        <Text class="text-(length:--fs-h1) leading-(--lh-h1) font-semibold tracking-heading text-text" role="header">
           {props.title}
         </Text>
-        <Text class="text-ui text-text-2">{props.description}</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{props.description}</Text>
       </View>
       {props.actions}
     </View>

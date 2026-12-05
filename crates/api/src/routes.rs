@@ -91,8 +91,13 @@ pub async fn healthz() -> Json<Value> {
 pub async fn me(
     auth: Authed,
     axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Json<Value>> {
     let dev_access = crate::dev::has_access(&extras.dev, &auth).await?;
+    // The canary the UI is being served from for this person right now, if any (spec 0100).
+    let canary = crate::dev::active_for(&extras.dev, &auth, &headers, dev_access)
+        .await
+        .map(|c| c.id);
     let ctx = auth.ctx();
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     let principal = view.principal();
@@ -129,6 +134,7 @@ pub async fn me(
         "roles": principal.roles,
         "can": can,
         "dev_access": dev_access,
+        "canary": canary,
         "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },
     })))
 }

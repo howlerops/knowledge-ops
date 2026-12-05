@@ -37,10 +37,10 @@ import { ErrorLine } from "../ui/Text";
 function SectionTitle(props: { title: string; description: string }) {
   return (
     <View class="gap-1 px-1">
-      <Text class="text-ui font-semibold text-text" role="header">
+      <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
         {props.title}
       </Text>
-      <Text class="text-meta text-text-2">{props.description}</Text>
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.description}</Text>
     </View>
   );
 }
@@ -53,7 +53,7 @@ function Notice(props: { text: string | null }) {
           <View class="pt-0.5">
             <Icon name="check" tone="ok" />
           </View>
-          <Text class="flex-1 text-ui text-text">{t()}</Text>
+          <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{t()}</Text>
         </View>
       )}
     </If>
@@ -67,10 +67,10 @@ function RoleCard(props: { role: RoleClearances }) {
   return (
     <Card>
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-ui font-semibold text-text">{r().name}</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{r().name}</Text>
         <If
           when={r().clearances.length > 0}
-          else={<Text class="text-meta text-text-2">Cleared for no sensitive labels</Text>}
+          else={<Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Cleared for no sensitive labels</Text>}
         >
           <Each of={r().clearances} key={(c) => c}>
             {(c) => <Chip label={c()} icon="lock" tone="warn" />}
@@ -142,16 +142,16 @@ export function AuditExport() {
         <If when={auditResult()}>
           {(r) => (
             <View class="gap-2" role="group" accessibilityLabel="Audit export">
-              <Text class="text-ui text-text">
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
                 {`${r().lines.length} ${r().lines.length === 1 ? "entry" : "entries"} exported${r().truncated ? " (stopped at 50,000; narrow the dates for the rest)" : ""}.`}
               </Text>
-              <Text class="text-meta text-text-2">
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
                 This app cannot save a file by itself, so copy the export and paste it where you keep it.
                 {canDownload() ? " Or download it as a file." : ""}
               </Text>
               <View class="flex-row items-center gap-2">
                 <Button label="Copy export" variant="secondary" small icon="copy" onPress={() => void copyAudit()} />
-                <Text class="text-meta text-text-2">{copyNotice() ?? ""}</Text>
+                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{copyNotice() ?? ""}</Text>
               </View>
             </View>
           )}
@@ -194,27 +194,27 @@ export function Erasures() {
       <If when={erasureList()}>
         {(l) => (
           <Card>
-            <Text class="text-meta text-text-2">{retentionSentence(l().purge_days)}</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{retentionSentence(l().purge_days)}</Text>
             <If when={l().erasures.length === 0}>
-              <Text class="text-ui text-text-2">Nothing has been erased.</Text>
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Nothing has been erased.</Text>
             </If>
             <If when={l().erasures.length > 0}>
               <View class="gap-2" role="table" accessibilityLabel="Erasures">
                 <View class="flex-row gap-3" role="row">
-                  <Text class="flex-1 text-meta font-semibold text-text-2" role="columnheader">
+                  <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) font-semibold text-text-2" role="columnheader">
                     Erased
                   </Text>
-                  <Text class="flex-[2] text-meta font-semibold text-text-2" role="columnheader">
+                  <Text class="flex-[2] text-(length:--fs-meta) leading-(--lh-meta) font-semibold text-text-2" role="columnheader">
                     Stored history
                   </Text>
                 </View>
                 <Each of={l().erasures} key={(r) => r.commit}>
                   {(r) => (
                     <View class="flex-row gap-3" role="row">
-                      <Text class="flex-1 text-ui text-text" role="cell">
+                      <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" role="cell">
                         {whatOf(r())}
                       </Text>
-                      <Text class="flex-[2] text-ui text-text" role="cell">
+                      <Text class="flex-[2] text-(length:--fs-ui) leading-(--lh-ui) text-text" role="cell">
                         {purgeSentence(r().purge)}
                       </Text>
                     </View>

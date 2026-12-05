@@ -46,7 +46,7 @@ export function Composer(props: {
   const canSend = () => props.value.trim() !== "" && !props.disabled;
   return (
     <View
-      class={`w-full flex-row items-end gap-2 rounded-composer border bg-surface p-2 shadow-float dark:shadow-float-dark ${
+      class={`w-full flex-row items-end gap-2 rounded-(--radius-composer) border bg-surface p-2 shadow-float dark:shadow-float-dark ${
         props.lock?.on ? "border-warn" : "border-border focus-within:border-accent"
       }`}
       style={{ maxWidth: LAYOUT.column }}
@@ -75,7 +75,7 @@ export function Composer(props: {
         onSubmit={send}
         onCompositionChange={ime.onCompositionChange}
         onContentSizeChange={({ size }) => height.set(Math.min(LINE * MAX_LINES, Math.max(LINE, Math.ceil(size.height))))}
-        class="min-w-0 flex-1 bg-transparent px-2 py-1 text-compose text-text placeholder:text-text-2"
+        class="min-w-0 flex-1 bg-transparent px-2 py-1 text-(length:--fs-compose) leading-(--lh-compose) text-text placeholder:text-text-2"
         style={{ height: height() + 8 }}
       />
       <If

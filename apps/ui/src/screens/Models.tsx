@@ -53,7 +53,7 @@ function Evidence(props: { line: string; known: boolean }) {
           <Icon name="check" tone="ok" />
         </View>
       </If>
-      <Text class="flex-1 text-meta text-text-2">{props.line}</Text>
+      <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.line}</Text>
     </View>
   );
 }
@@ -71,28 +71,28 @@ function CurrentModel() {
   return (
     <Card>
       <View class="gap-1">
-        <Text class="text-meta font-medium text-text-2">Current model</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Current model</Text>
       </View>
       <If when={current()} else={<Skeleton rows={1} />}>
         {(c) => (
           <View class="gap-3">
             <View class="flex-row flex-wrap items-center gap-3">
-              <Text class="text-h2 font-semibold tracking-heading text-text" accessibilityLabel={`Current model ${c().model}`}>
+              <Text class="text-(length:--fs-h2) leading-(--lh-h2) font-semibold tracking-heading text-text" accessibilityLabel={`Current model ${c().model}`}>
                 {c().model}
               </Text>
               <Chip label={providerLabel(c().provider, c().model)} />
             </View>
-            <Text class="text-ui text-text-2">{where()}</Text>
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{where()}</Text>
             <Evidence line={evaluationLine(c().evaluation)} known={c().evaluation !== null} />
           </View>
         )}
       </If>
       <If when={view()?.regulated === true}>
-        <View class="flex-row items-start gap-2 rounded-control bg-surface-2 p-3" role="group" accessibilityLabel="Regulated workspace">
+        <View class="flex-row items-start gap-2 rounded-(--radius-control) bg-surface-2 p-3" role="group" accessibilityLabel="Regulated workspace">
           <View class="pt-0.5">
             <Icon name="lock" tone="text-2" />
           </View>
-          <Text class="flex-1 text-ui text-text">
+          <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">
             This workspace is regulated. Only self-hosted models, or providers your organisation has an agreement with,
             can be used.
           </Text>
@@ -122,8 +122,8 @@ function Form(props: { preset: ModelPreset }) {
           <If when={p().base_url}>
             {(u) => (
               <View class="gap-1">
-                <Text class="text-meta font-medium text-text-2">Connects to</Text>
-                <Text class="text-ui text-text" style={{ numberOfLines: 1 }}>
+                <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Connects to</Text>
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
                   {u()}
                 </Text>
               </View>
@@ -150,7 +150,7 @@ function Form(props: { preset: ModelPreset }) {
               onChange={(v) => apiKey.set(v)}
               placeholder={isSelfHosted() ? "Only if your server asks for one" : "Paste the key from your provider"}
             />
-            <Text class="text-meta text-text-2">
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
               {keySavedHere()
                 ? "The new key replaces the saved one when you save. It is never shown again."
                 : "Stored for your workspace only. It is never shown again, not even to admins."}
@@ -169,10 +169,10 @@ function Form(props: { preset: ModelPreset }) {
         }
       >
         <View class="gap-2">
-          <Text class="text-meta font-medium text-text-2">API key</Text>
-          <View class="h-9 flex-row items-center gap-2 rounded-control border border-border bg-surface-2 px-3">
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">API key</Text>
+          <View class="h-9 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface-2 px-3">
             <Icon name="check" tone="ok" />
-            <Text class="flex-1 text-ui text-text">A key is saved</Text>
+            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">A key is saved</Text>
             <TextButton label="Replace" accessibilityLabel="Replace the saved key" onPress={() => replacing.set(true)} />
           </View>
         </View>
@@ -183,7 +183,7 @@ function Form(props: { preset: ModelPreset }) {
           checked={agreement()}
           onChange={({ checked }) => agreement.set(checked)}
           accessibilityLabel="My organisation has an agreement with this provider"
-          class={`flex-row items-start gap-3 rounded-control ${FOCUS}`}
+          class={`flex-row items-start gap-3 rounded-(--radius-control) ${FOCUS}`}
           indicatorClass="mt-0.5 h-5 w-5 items-center justify-center rounded border border-border bg-surface transition-colors duration-120 checked:border-accent checked:bg-accent"
           indicator={
             <If when={agreement()}>
@@ -192,8 +192,8 @@ function Form(props: { preset: ModelPreset }) {
           }
         >
           <View class="flex-1 gap-1">
-            <Text class="text-ui text-text">My organisation has an agreement with this provider</Text>
-            <Text class="text-meta text-text-2">
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">My organisation has an agreement with this provider</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
               Regulated workspaces may only use a provider that is covered by an agreement, or a model you host yourself.
             </Text>
           </View>
@@ -204,7 +204,7 @@ function Form(props: { preset: ModelPreset }) {
           <View class="pt-0.5">
             <Icon name="lock" tone="text-2" />
           </View>
-          <Text class="flex-1 text-meta text-text-2">
+          <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
             A model you host yourself needs no agreement. It counts as self-hosted in a regulated workspace.
           </Text>
         </View>
@@ -229,7 +229,7 @@ function Form(props: { preset: ModelPreset }) {
         </View>
       </View>
       <If when={blocked() !== null && !result()}>
-        <Text class="text-meta text-text-2">{blocked() ?? ""}</Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{blocked() ?? ""}</Text>
       </If>
 
       <TestRow />
@@ -241,7 +241,7 @@ function Form(props: { preset: ModelPreset }) {
             else={<ErrorLine message={e().message} />}
           >
             <Callout tone="danger" icon="lock" title="Not permitted in a regulated workspace">
-              <Text class="text-ui text-text">{e().message}</Text>
+              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{e().message}</Text>
             </Callout>
           </If>
         )}
@@ -252,7 +252,7 @@ function Form(props: { preset: ModelPreset }) {
             <View class="pt-0.5">
               <Icon name="check" tone="ok" />
             </View>
-            <Text class="flex-1 text-ui text-text">{n()}</Text>
+            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{n()}</Text>
           </View>
         )}
       </If>
@@ -276,7 +276,7 @@ function TestRow() {
                     <View class="pt-0.5">
                       <Icon name="alert" tone="danger" />
                     </View>
-                    <Text class="flex-1 text-ui text-danger">{testErrorSentence(r().error_kind)}</Text>
+                    <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-danger">{testErrorSentence(r().error_kind)}</Text>
                   </View>
                 }
               >
@@ -285,13 +285,13 @@ function TestRow() {
                     <Icon name={r().structured_output ? "check" : "alert"} tone={r().structured_output ? "ok" : "warn"} />
                   </View>
                   <View class="flex-1 gap-1">
-                    <Text class={`text-ui ${r().structured_output ? "text-text" : "text-warn"}`}>
+                    <Text class={`text-(length:--fs-ui) leading-(--lh-ui) ${r().structured_output ? "text-text" : "text-warn"}`}>
                       {r().structured_output
                         ? `Responded in ${r().latency_ms} ms with structured output`
                         : `Responded in ${r().latency_ms} ms, but not with structured output. Answers need it, so this model is unlikely to work.`}
                     </Text>
                     <If when={r().model_reported && r().model_reported !== model().trim()}>
-                      <Text class="text-meta text-text-2">{`The provider reports the model as ${r().model_reported ?? ""}.`}</Text>
+                      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`The provider reports the model as ${r().model_reported ?? ""}.`}</Text>
                     </If>
                   </View>
                 </View>
@@ -314,7 +314,7 @@ function PresetCard(props: { preset: ModelPreset }) {
   const inUse = () => view()?.settings?.preset === p().id;
   return (
     <View
-      class={`overflow-hidden rounded-card border bg-surface transition-colors duration-120 ${
+      class={`overflow-hidden rounded-(--radius-card) border bg-surface transition-colors duration-120 ${
         open() ? "border-accent" : "border-border"
       }`}
     >
@@ -333,7 +333,7 @@ function PresetCard(props: { preset: ModelPreset }) {
         </View>
         <View class="flex-1 gap-1">
           <View class="flex-row flex-wrap items-center gap-2">
-            <Text class="text-ui font-semibold text-text">{presetName(p())}</Text>
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{presetName(p())}</Text>
             <If when={p().default}>
               <Chip label="Recommended" tone="accent" />
             </If>
@@ -342,11 +342,11 @@ function PresetCard(props: { preset: ModelPreset }) {
             </If>
           </View>
           <If when={p().suggested_model !== ""}>
-            <Text class="text-meta font-mono text-text">{p().suggested_model}</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-mono text-text">{p().suggested_model}</Text>
           </If>
           <Evidence line={evaluationLine(p().evaluation)} known={p().evaluation !== null} />
           <If when={p().notes}>
-            <Text class="text-meta text-text-2">{p().notes ?? ""}</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{p().notes ?? ""}</Text>
           </If>
         </View>
       </Radio>
@@ -361,10 +361,10 @@ function Presets() {
   return (
     <View class="gap-3">
       <View class="gap-1 px-1">
-        <Text class="text-ui font-semibold text-text" role="header">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
           Provider examples
         </Text>
-        <Text class="text-meta text-text-2">
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
           Pick one to set it up. The results are from runs of our own checks; they say what happened, not what you will get.
         </Text>
       </View>
@@ -385,7 +385,7 @@ function Reset() {
           when={resetAsk()}
           else={<TextButton label="Reset to default" onPress={() => resetAsk.set(true)} />}
         >
-          <Text class="pr-1 text-meta text-text-2">Use the server's default model and delete the saved key?</Text>
+          <Text class="pr-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Use the server's default model and delete the saved key?</Text>
           <Button
             label="Reset"
             variant="secondary"
@@ -413,7 +413,7 @@ export function Models() {
         when={can("admin") && status() !== "forbidden"}
         else={
           <Empty icon="lock" title="This page isn't available">
-            <Text class="text-center text-ui text-text-2">Only workspace admins can choose which model answers.</Text>
+            <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Only workspace admins can choose which model answers.</Text>
             <View class="mt-4">
               <Button label="Back to Ask" variant="secondary" onPress={() => go({ screen: "ask", branch: null })} />
             </View>
@@ -431,7 +431,7 @@ export function Models() {
               <View class="pt-0.5">
                 <Icon name="check" tone="ok" />
               </View>
-              <Text class="flex-1 text-ui text-text">{notice() ?? ""}</Text>
+              <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{notice() ?? ""}</Text>
             </View>
           </If>
           <Presets />

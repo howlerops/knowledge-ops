@@ -17,6 +17,10 @@
 //!   without a dev token), `KO_EMBEDDINGS_*` (semantic index), `KO_STT_*` and `KO_TTS_*` (voice),
 //!   `KO_QUOTA_QUESTIONS_PER_DAY`, `KO_QUOTA_TOKENS_PER_DAY`, `KO_SLACK_SIGNING_SECRET`,
 //!   `KO_SLACK_BOT_TOKEN`: see the `config` module of `ko-api` and `docs/DEPLOY.md`
+//! - `KO_SHUTDOWN_GRACE_SECONDS` (default 25): how long SIGTERM or ctrl-c waits for requests and
+//!   jobs in flight before exiting 0. `KO_EXIT_WHEN_IDLE_SECONDS` and `KO_WAKE_INTERVAL_SECONDS`
+//!   (idle exit) are refused here: this server keeps everything in memory, so exiting loses it.
+//!   Use `ko-server-omnigraph` (see `docs/DEPLOY-FLY.md`).
 //! - `KO_PROVIDER` `anthropic` (default) or `openai`
 //! - anthropic: `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-fable-5-2`)
 //! - openai (any OpenAI-compatible endpoint): `KO_MODEL` (required), `KO_OPENAI_BASE_URL`
@@ -48,6 +52,14 @@ async fn run() -> Result<(), String> {
         return Err(
             "neither KO_DEV_TOKEN nor KO_OIDC_ISSUER is set: choose a bearer token for the dev \
              admin or configure sign-in"
+                .to_owned(),
+        );
+    }
+    // An in-memory server that exits when idle forgets everything it knows.
+    if var("KO_EXIT_WHEN_IDLE_SECONDS").is_some() {
+        return Err(
+            "KO_EXIT_WHEN_IDLE_SECONDS is set, but ko-server keeps all knowledge in memory and \
+             would lose it at exit; run ko-server-omnigraph to scale to zero"
                 .to_owned(),
         );
     }
@@ -106,7 +118,12 @@ async fn run() -> Result<(), String> {
     }
     // The embedding index lives in memory: refill it for every tenant after a start.
     let indexing = runtime.clone();
-    tokio::spawn(async move { reindex_all(&indexing).await });
+    // Held from here, not from when the task first runs, so no look can fall in between.
+    let busy = ko_api::background_work();
+    tokio::spawn(async move {
+        let _busy = busy;
+        reindex_all(&indexing).await
+    });
     serve_with(
         ApiState {
             runtime,
@@ -121,15 +138,27 @@ async fn run() -> Result<(), String> {
     .map_err(|e| format!("server error on {bind}: {e}"))
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    match run().await {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("ko-server: cannot start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = runtime.block_on(run());
+    // A stop must not hang on a blocking task that never ends: the grace period already passed.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("ko-server: {message}");

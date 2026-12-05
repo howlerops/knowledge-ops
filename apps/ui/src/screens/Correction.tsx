@@ -24,7 +24,7 @@ export function WrongButton(props: { turn: number; index: number; where: "cards"
         else={
           <View class="h-8 flex-row items-center gap-1 px-2" accessibilityLabel={`Source ${props.index}: disagreement opened`}>
             <Icon name="check" tone="ok" />
-            <Text class="text-meta text-text-2">Disagreement opened</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Disagreement opened</Text>
           </View>
         }
       >
@@ -48,14 +48,14 @@ export function CorrectionForm(props: { turn: number; index: number; where: "car
     <>
       <If when={c().open === props.where}>
         <View
-          class="gap-3 rounded-card border border-border bg-surface-2 p-3"
+          class="gap-3 rounded-(--radius-card) border border-border bg-surface-2 p-3"
           role="group"
           accessibilityLabel={`Correct source ${props.index}`}
         >
-          <Text class="text-meta text-text-2" style={{ numberOfLines: 2 }}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 2 }}>
             {`Source ${props.index}: ${props.statement}`}
           </Text>
-          <Text class="text-ui font-medium text-text">What is right instead?</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">What is right instead?</Text>
           <Field
             label={`What is right instead of source ${props.index}`}
             hideLabel
@@ -92,9 +92,9 @@ export function CorrectionForm(props: { turn: number; index: number; where: "car
           </View>
           <View class="flex-1 gap-0.5">
             <If when={props.where === "cards"}>
-              <Text class="text-meta font-medium text-text-2">{`Source ${props.index}`}</Text>
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">{`Source ${props.index}`}</Text>
             </If>
-            <Text class="text-ui text-text">{THANKS}</Text>
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{THANKS}</Text>
           </View>
         </View>
       </If>

@@ -68,7 +68,7 @@ function SideEvidence(props: { conflict: Conflict; claim: ConflictClaim }) {
             {(f) => <FileChipView file={f()} />}
           </Each>
           <If when={(files()?.hidden ?? 0) > 0}>
-            <Text class="text-meta text-text-2">{hiddenFilesLine(files()?.hidden ?? 0)}</Text>
+            <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{hiddenFilesLine(files()?.hidden ?? 0)}</Text>
           </If>
         </View>
       </If>
@@ -92,9 +92,9 @@ function Statement(props: { conflict: Conflict; claim: ConflictClaim; picked: Ch
   const selected = () => props.picked !== undefined && props.picked.winner === k().id;
   return (
     <View
-      class={`flex-1 gap-3 rounded-control border p-4 ${selected() ? "border-accent bg-accent-soft" : "border-border bg-surface-2"}`}
+      class={`flex-1 gap-3 rounded-(--radius-control) border p-4 ${selected() ? "border-accent bg-accent-soft" : "border-border bg-surface-2"}`}
     >
-      <Text class="text-ui text-text">{k().statement}</Text>
+      <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{k().statement}</Text>
       <Meter value={k().probability} />
       <SideEvidence conflict={c()} claim={k()} />
       <View class="flex-1" />
@@ -116,12 +116,12 @@ function ConflictCard(props: { conflict: Conflict }) {
   const c = () => props.conflict;
   const picked = () => choice()[c().id];
   return (
-    <View class="gap-4 rounded-card border border-border bg-surface p-4">
+    <View class="gap-4 rounded-(--radius-card) border border-border bg-surface p-4">
       <View class="flex-row items-start gap-3">
         <View class="pt-0.5">
           <Icon name="scale" tone="warn" size={20} />
         </View>
-        <Text class="flex-1 text-prose font-semibold text-text">{c().summary}</Text>
+        <Text class="flex-1 text-(length:--fs-prose) leading-(--lh-prose) font-semibold text-text">{c().summary}</Text>
       </View>
       <View style={{ flexDirection: windowSize().width >= LAYOUT.stackBelow ? "row" : "column", gap: 12 }}>
         <Each of={c().claims} key={(k) => k.id}>
@@ -143,7 +143,7 @@ function ConflictCard(props: { conflict: Conflict }) {
       <If when={picked()}>
         {(p) => (
           <View class="gap-3 border-t border-border pt-4">
-            <Text class="text-ui text-text">
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
               {p().winner === null ? "Both statements can be true." : "You chose one statement as right."}
             </Text>
             <Field
@@ -177,18 +177,18 @@ export function closedLine(c: Conflict): string {
 function ClosedCard(props: { conflict: Conflict }) {
   const c = () => props.conflict;
   return (
-    <View class="gap-2 rounded-card border border-border bg-surface px-4 py-3" role="group" accessibilityLabel={`Closed: ${c().summary}`}>
+    <View class="gap-2 rounded-(--radius-card) border border-border bg-surface px-4 py-3" role="group" accessibilityLabel={`Closed: ${c().summary}`}>
       <View class="flex-row items-start gap-3">
         <View class="pt-0.5">
           <Icon name="check" tone="ok" size={20} />
         </View>
         <View class="flex-1 gap-1">
-          <Text class="text-ui font-medium text-text">{c().summary}</Text>
-          <Text class="text-meta text-text-2">{closedLine(c())}</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{c().summary}</Text>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{closedLine(c())}</Text>
         </View>
       </View>
       <Each of={c().claims} key={(k) => k.id}>
-        {(k) => <Text class="pl-8 text-meta text-text-2">{k().statement}</Text>}
+        {(k) => <Text class="pl-8 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{k().statement}</Text>}
       </Each>
     </View>
   );
@@ -210,13 +210,13 @@ export function Conflicts() {
         <ErrorLine message={conflictsError()} />
         <Each of={resolved()} key={(r) => r.id}>
           {(r) => (
-            <View class="flex-row items-start gap-3 rounded-card border border-border bg-surface px-4 py-3">
+            <View class="flex-row items-start gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-3">
               <View class="pt-0.5">
                 <Icon name="check" tone="ok" size={20} />
               </View>
               <View class="flex-1 gap-1">
-                <Text class="text-ui font-medium text-text">{`Resolved: ${r().summary}`}</Text>
-                <Text class="text-meta text-text-2">{`${r().outcome}. Recorded as ${r().commit}.`}</Text>
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{`Resolved: ${r().summary}`}</Text>
+                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${r().outcome}. Recorded as ${r().commit}.`}</Text>
               </View>
             </View>
           )}
@@ -229,17 +229,17 @@ export function Conflicts() {
         </Each>
         <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && resolved().length === 0 && closedList().length === 0}>
           <Empty icon="check" title="No open conflicts">
-            <Text class="text-center text-ui text-text-2">
+            <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
               When two statements disagree they will show up here for a lead to decide.
             </Text>
           </Empty>
         </If>
         <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && (resolved().length > 0 || closedList().length > 0)}>
-          <Text class="text-ui text-text-2">No open conflicts.</Text>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">No open conflicts.</Text>
         </If>
         <If when={closedList().length > 0}>
           <View class="gap-3">
-            <Text class="text-ui font-semibold text-text">Closed</Text>
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Closed</Text>
             <Each of={closedList()} key={(k) => k.id}>
               {(k) => <ClosedCard conflict={k()} />}
             </Each>
