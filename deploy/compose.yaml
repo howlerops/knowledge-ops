@@ -38,6 +38,7 @@ services:
       KO_DEV_TENANT: ${KO_DEV_TENANT:-dev}
       KO_DEV_ADMIN_EMAIL: ${KO_DEV_ADMIN_EMAIL:-admin@dev.example}
       KO_DEV_TOKEN: ${KO_DEV_TOKEN:?set KO_DEV_TOKEN in deploy/.env}
+      KO_DEV_TENANT_NAME: ${KO_DEV_TENANT_NAME:-}
       KO_PROVIDER: ${KO_PROVIDER:-anthropic}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in deploy/.env (anthropic provider)}
       KO_MODEL: ${KO_MODEL:-}
@@ -98,6 +99,32 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_ALLOW_HTTP: ${AWS_ALLOW_HTTP:-}
       KO_S3_ALLOW_UNCONDITIONAL_POINTER: ${KO_S3_ALLOW_UNCONDITIONAL_POINTER:-}
+
+      # Stop and scheduled work (docs/DEPLOY.md section 6; empty: the server's default).
+      # KO_SHUTDOWN_GRACE_SECONDS: how long a stop waits for requests and jobs (default 25; the
+      # compose stop_grace_period below must exceed it). Idle exit stays unset here: nothing
+      # restarts a stopped container on a wake. KO_TICK_SECS: scheduled skills, connector syncs,
+      # purge retry and pack refresh (default 900; 0 is off).
+      KO_SHUTDOWN_GRACE_SECONDS: ${KO_SHUTDOWN_GRACE_SECONDS:-}
+      KO_EXIT_WHEN_IDLE_SECONDS: ${KO_EXIT_WHEN_IDLE_SECONDS:-}
+      KO_WAKE_INTERVAL_SECONDS: ${KO_WAKE_INTERVAL_SECONDS:-}
+      KO_TICK_SECS: ${KO_TICK_SECS:-}
+      KO_JOB_POLL_SECS: ${KO_JOB_POLL_SECS:-}
+      KO_JOB_LEASE_SECS: ${KO_JOB_LEASE_SECS:-}
+
+      # Dev access and change requests (specs 0097, 0100). Off while KO_DEV_ACCESS is empty.
+      # KO_DEV_DISPATCH_TOKEN and KO_DEV_CALLBACK_SECRET are secrets: set them in deploy/.env.
+      KO_DEV_ACCESS: ${KO_DEV_ACCESS:-}
+      KO_DEV_REPO: ${KO_DEV_REPO:-}
+      KO_DEV_WORKFLOW: ${KO_DEV_WORKFLOW:-}
+      KO_DEV_REF: ${KO_DEV_REF:-}
+      KO_DEV_GITHUB_API: ${KO_DEV_GITHUB_API:-}
+      KO_DEV_DISPATCH_TOKEN: ${KO_DEV_DISPATCH_TOKEN:-}
+      KO_DEV_CALLBACK_SECRET: ${KO_DEV_CALLBACK_SECRET:-}
+      # One built UI per sub-directory, under /data (the root filesystem is read-only). Must exist.
+      KO_UI_CANARY_DIR: ${KO_UI_CANARY_DIR:-}
+    # Longer than KO_SHUTDOWN_GRACE_SECONDS (25 by default) plus the server's own exit.
+    stop_grace_period: 45s
     volumes:
       # Exactly one server per volume: Omnigraph supports one writer process per graph.
       - ko-data:/data

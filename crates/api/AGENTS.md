@@ -61,14 +61,17 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 ## Serving and dev bootstrap (spec 0030)
 
 - `src/serve.rs`: `serve(state, addr)` binds, logs the bound address only and runs until
-  ctrl-c. `dev_bootstrap(runtime, cfg, now)` provisions the dev tenant and admin, or on a
+  SIGTERM, SIGINT or (when configured) idle exit; see "Shutdown, idle exit and the tick" below. `dev_bootstrap(runtime, cfg, now)` provisions the dev tenant and admin, or on a
   restart reuses the tenant (found by slug) and the admin (found by email, case-insensitive,
   added with the admin role if missing), and returns `DevTokens` for the token. A tenant that
   exists but is not `Active` (a crash between registry create and bootstrap) is an error, not
   repaired. `DevBootstrap` hides the token in `Debug`. The tenant's display name is `KO_DEV_TENANT_NAME` if
   set, else the slug with its first letter capitalised (spec 0037; `DevBootstrap` is unchanged).
 - `ko-server` (`main.rs`) is these two plus the in-memory runtime. The persistent server is
-  `ko-server-omnigraph` in `backends/omnigraph` (it needs `KO_DATA_DIR`).
+  `ko-server-omnigraph` in `backends/omnigraph` (it needs `KO_DATA_DIR`). Both hold
+  `background_work()` across the start-up `reindex_all` and end with
+  `Runtime::shutdown_timeout(5 s)`, so a stuck blocking task cannot keep the process past the
+  platform's kill time.
 - `dev_bootstrap_is_idempotent` is a unit test in `serve.rs` (restart = new `Runtime` over the
   same store and registry).
 
@@ -290,8 +293,8 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
 ## Jobs and several processes (spec 0075)
 
 - `SharedJobQueue` = `PgJobQueue` plus `next_for` / `waiting_outside` (tenant-filtered leasing).
-  `assemble` (config.rs, spec 0076's file) must build the Postgres queue with it, and with
-  `PgQueue::with_lease(pool, job_lease_from(get)?)`; see the 0075 report for the exact line.
+  `assemble` (config.rs) builds the Postgres queue with it and with
+  `PgQueue::with_lease(pool, job_lease_from(get)?)`, so `KO_JOB_LEASE_SECS` reaches the lease.
 - `serve_with` spawns `spawn_drain(runtime, job_poll_from(env))` when `worker_inline` is true.
   `drain_on(runtime, ticks)` is the same loop driven by explicit ticks (tests, no clock).
 - Tests: `tests/drain.rs`; `tests/two_processes.rs::holding` (two runtimes, one Postgres, one
@@ -496,3 +499,30 @@ Source: `src/dev/callback.rs`, `src/dev/canary.rs`, `src/ui.rs`, `src/custom.rs`
   `custom_unattributed`, `custom_choices`. A copy shared from a personal item keeps the shared
   name and content (that is what sharing was). Tests: `tests/customisation_erase.rs`,
   `tests/dev_canary.rs`.
+
+## Shutdown, idle exit and the tick (specs 0103, 0104)
+
+- `serve_with` reads `ServeSettings::from_env`: `KO_SHUTDOWN_GRACE_SECONDS` (25), the idle policy
+  (`KO_EXIT_WHEN_IDLE_SECONDS`, `KO_WAKE_INTERVAL_SECONDS`) and `KO_TICK_SECS` (900; 0 off).
+  SIGTERM and SIGINT stop accepting, wait for requests in flight and jobs within the grace period
+  and return `Ok`; the idle monitor (`idle.rs`) triggers the same stop. `ko-server` refuses
+  `KO_EXIT_WHEN_IDLE_SECONDS` (memory graphs would be lost). Every time comes from a `Clock`;
+  tests move it by hand (`tests/idle_exit.rs`, `tests/tick.rs`).
+- Duties the monitor asks (`Duty::status` -> `Idle`, `Busy(reason)`, `DueAt`): jobs queued or
+  leased, erasures pending, the purge check's first pass, background work, Slack retry, and
+  the tick. A duty due before the next wake keeps the process up; one due later waits for the
+  wake. Anything unreadable is `Busy`: when in doubt it stays up. `/healthz` shows
+  `next_due_at` (a timestamp only), reused for 30 s.
+- The tick (`serve.rs`): `TickScheduler::pass` queues one `Job::Tick` per tenant in
+  `Runtime::served_tenants` that is active, has no tick queued or leased
+  (`JobQueue::unfinished`) and whose last tick from this process is over an interval old. First
+  pass at start, then every min(interval, 60 s). It stops with the shutdown signal, not after the
+  jobs finish. `Job::Tick` itself (ko-worker) queues due `RunSkill`s, one `Sync` per connector
+  per tick, the purge retry and the popular pack refresh; nothing due means no model call.
+- `TickDuty` reports the earliest scheduled work: a connector sync at the next tick (a tenant with
+  connectors), the first due scheduled skill within the look-ahead (the wake interval, else seven
+  days) no earlier than the next tick. The timer alone is not a duty. Skill time comes from
+  `SkillEngine::due`, sampled every 55 minutes and halved to a minute (the worker has no "next
+  due" question; a never-run skill is due only inside the hour after a cron time, so the answer
+  is not monotone). A tenant with no enabled scheduled skill costs one graph read.
+  With connectors, a `KO_TICK_SECS` below the wake interval keeps the process up.

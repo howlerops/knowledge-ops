@@ -31,6 +31,10 @@ spec:
     spec:
       serviceAccountName: {{ include "knowledge-ops.serviceAccountName" . }}
       automountServiceAccountToken: false
+      {{- $grace := include "knowledge-ops.shutdownGrace" . | int }}
+      {{- if lt (int .Values.terminationGracePeriodSeconds) (add $grace 10) }}
+      {{- fail (printf "terminationGracePeriodSeconds (%d) must be at least server.shutdownGraceSeconds (%d) plus 10, or the pod is killed in the middle of a stop" (int .Values.terminationGracePeriodSeconds) $grace) }}
+      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -128,6 +132,20 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.name }}
                   key: {{ .Values.objectStorage.secretAccessKeyKey }}
+            {{- end }}
+            {{- if .Values.dev.repo }}
+            - name: KO_DEV_DISPATCH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.name }}
+                  key: {{ required "dev.dispatchTokenKey is required when dev.repo is set" .Values.dev.dispatchTokenKey }}
+            {{- with .Values.dev.callbackSecretKey }}
+            - name: KO_DEV_CALLBACK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secrets.name }}
+                  key: {{ . }}
+            {{- end }}
             {{- end }}
             {{- if .Values.slack.enabled }}
             - name: KO_SLACK_SIGNING_SECRET

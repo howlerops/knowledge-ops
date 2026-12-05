@@ -21,6 +21,9 @@
 //!   jobs in flight before exiting 0. `KO_EXIT_WHEN_IDLE_SECONDS` and `KO_WAKE_INTERVAL_SECONDS`
 //!   (idle exit) are refused here: this server keeps everything in memory, so exiting loses it.
 //!   Use `ko-server-omnigraph` (see `docs/DEPLOY-FLY.md`).
+//! - `KO_TICK_SECS` (default 900; 0 turns it off): how often a scheduled tick is queued for each
+//!   tenant (scheduled skills, connector syncs, purge retry, popular pack refresh). A tick with
+//!   nothing due makes no model call.
 //! - `KO_PROVIDER` `anthropic` (default) or `openai`
 //! - anthropic: `ANTHROPIC_API_KEY` (required) and `KO_MODEL` (default `claude-fable-5-2`)
 //! - openai (any OpenAI-compatible endpoint): `KO_MODEL` (required), `KO_OPENAI_BASE_URL`

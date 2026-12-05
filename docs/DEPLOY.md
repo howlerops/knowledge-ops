@@ -316,8 +316,9 @@ promise, and what to configure:
   admins list every erasure with `GET /v1/admin/erasures` or in the web UI under Admin, Erasures.
   `state` is `pending`, `done` or `overdue` (pending past the period). Ids and times only, never
   text.
-- **A purge that did not run is queued again** by the periodic tick (an erasure pending for more
-  than an hour with no purge job waiting). A store that cannot purge at all is not retried: the
+- **A purge that did not run is queued again** by the scheduled tick (`KO_TICK_SECS`, every 15
+  minutes by default) and by a purge check every 30 minutes (an erasure pending for more than an
+  hour with no purge job waiting). A store that cannot purge at all is not retried: the
   erasure stays `pending`, then `overdue`, with a `reason`, and the server logs a warning with the
   tenant id once per tick. That is a gap to fix (use a backend that supports the purge), never a
   silent success.
@@ -337,6 +338,28 @@ Notes for operators:
   leaves an entry in the audit ledger; admins export it from Settings or with
   `GET /v1/audit?since=&until=&cursor=` (JSON lines, newest first, the next page's cursor in the
   `X-Next-Cursor` header). Entries hold ids and counts, never content.
+
+### Added by specs 0097, 0100, 0103 and 0104 (read by both servers)
+
+Every row has a key in the Helm chart (`values.yaml`) and an entry in `deploy/compose.yaml`.
+Secrets are read from the Secret named in `secrets.name` (a key name in the chart, `deploy/.env`
+in compose); the chart and the compose file never hold a value.
+
+| Variable | Default | Helm key | Meaning |
+|---|---|---|---|
+| `KO_SHUTDOWN_GRACE_SECONDS` | `25` (0 to 600) | `server.shutdownGraceSeconds` | How long a stop (SIGTERM, SIGINT) waits for requests in flight and running jobs, then exits 0. The chart refuses to render unless `terminationGracePeriodSeconds` is at least this plus 10 (default 45 against 25), so Kubernetes does not kill the pod mid-stop. |
+| `KO_EXIT_WHEN_IDLE_SECONDS` | unset = never (1 to 86400) | `server.exitWhenIdleSeconds` | Exit 0 after this long with no request, job or due duty. **Leave unset on Kubernetes**: the StatefulSet restarts a pod that exits, so it would only restart. It is for a platform that stops an exited Machine (`docs/DEPLOY-FLY.md`). `ko-server` (memory graphs) refuses it. |
+| `KO_WAKE_INTERVAL_SECONDS` | unset (1 to 604800) | `server.wakeIntervalSeconds` | The period of an outside cron that calls `/healthz` to start a stopped process. Work due sooner keeps the process up; work due later waits for the wake. |
+| `KO_TICK_SECS` | `900` (0, or 30 to 86400) | `server.tickSeconds` | Seconds between the scheduled ticks queued for each tenant the process serves: scheduled skills, connector syncs (every tick), the purge retry, the popular pack refresh. `0` is off. A tick with nothing due makes no model call. With connectors, set it at least as high as `KO_WAKE_INTERVAL_SECONDS` if the process should sleep between wakes. Set with `--set-string`, so `0` is not read as unset. |
+| `KO_JOB_POLL_SECS` | `5` (1 to 3600) | `server.jobPollSeconds` | Seconds between background drains of the job queue. |
+| `KO_JOB_LEASE_SECS` | `300` (30 to 86400) | `server.jobLeaseSeconds` | How long a leased job stays invisible to other processes on the Postgres queue. Longer than the longest job. Read by `ko_api::assemble`. |
+| `KO_DEV_TENANT_NAME` | the slug, capitalised | `server.devTenantName` | Display name of the bootstrap tenant. |
+| `KO_DEV_ACCESS` | unset (nobody) | `dev.access` | Comma-separated list of operator staff who may file change requests from the live app (spec 0097; the entry format is in `crates/api/src/dev/access.rs`). Grants nothing over tenant data. |
+| `KO_DEV_REPO` | unset (requests stay queued) | `dev.repo` | `owner/name` of the repository whose workflow receives a change request. Setting it needs the dispatch token. |
+| `KO_DEV_WORKFLOW` / `KO_DEV_REF` / `KO_DEV_GITHUB_API` | `dev-request.yml` / `main` / `https://api.github.com` | `dev.workflow`, `dev.ref`, `dev.githubApi` | The workflow file, the ref and the API base for the dispatch. |
+| `KO_DEV_DISPATCH_TOKEN` | none | `secrets` key `dev.dispatchTokenKey` (Secret) | **Secret.** A token that can only dispatch that workflow. Required when `KO_DEV_REPO` is set (the chart then reads it from the Secret). |
+| `KO_DEV_CALLBACK_SECRET` | none | `secrets` key `dev.callbackSecretKey` (Secret) | **Secret.** Signs the CI callback that reports a change request's result. Needs `KO_DEV_REPO`. Empty key name: not set. |
+| `KO_UI_CANARY_DIR` | unset | `dev.canaryDir` | Directory with one built UI per sub-directory, which a person with dev access can switch their own session to (spec 0100). Must exist at start (a missing directory is a start-up error), and on the volume (`/data/...`) because the root filesystem is read-only. The chart does not create it or fill it. |
 
 ## 7. Not production-ready
 

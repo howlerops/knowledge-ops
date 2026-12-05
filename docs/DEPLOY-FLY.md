@@ -28,13 +28,16 @@ Read `docs/DEPLOY.md` first (images, environment variables, what is not producti
 ## 2. How the server stops
 
 `ko-server` and `ko-server-omnigraph` both call `ko_api::serve_with`, so both get everything below
-(checked: `backends/omnigraph/src/bin/ko-server-omnigraph.rs` has no start path of its own).
+(checked: `backends/omnigraph/src/bin/ko-server-omnigraph.rs` has no start path of its own; since
+spec 0104 it also holds `ko_api::background_work()` across its start-up reindex and bounds the
+runtime's shutdown with `shutdown_timeout(5 s)`, as `ko-server` does).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `KO_SHUTDOWN_GRACE_SECONDS` | `25` (0 to 600) | How long a stop waits for requests in flight and running jobs. |
 | `KO_EXIT_WHEN_IDLE_SECONDS` | unset = never (1 to 86400) | Exit 0 after everything below has been quiet this long. |
 | `KO_WAKE_INTERVAL_SECONDS` | unset (1 to 604800) | The period of the scheduled wake (section 5). Unset: no wake is promised. |
+| `KO_TICK_SECS` | `900` (0, or 30 to 86400) | How often scheduled work runs while the server is up (section 4, "Scheduled tick"). `0` turns it off. |
 
 **SIGTERM and SIGINT** (before: ctrl-c only) stop the server in this order:
 
@@ -116,15 +119,52 @@ Every timer and background task in the code, read from it (`serve.rs`, `crates/w
 | **Search index refill** (`reindex_all` at start; in `ko-server`'s `main.rs` and in the omnigraph binary) | Rebuilds the in-memory semantic index. | **Yes in `ko-server`.** **No in `ko-server-omnigraph`**: its binary does not register the work (section 12). Cut off, it is simply redone at the next start. | Every start. |
 | **Crash repair** (`TenantRuntime::repair`, once per tenant after a start) | Queues ingest for sources committed but never ingested. | Yes, as queued jobs. | Every start: the purge check opens each tenant, which runs it. |
 | **Spawned ask and Slack tasks** | See section 3. | Held 5 minutes after a cut stream or a Slack request. | A request. |
-| **Connector syncs** | `Job::Tick` queues a sync per connector. | n/a | **Nothing schedules `Job::Tick`** (grep the server and both binaries: only tests enqueue it). Syncs run only when an admin calls `POST /v1/connectors/{name}/sync`. |
-| **Scheduled skills** (`SkillEngine::due`) | Also driven by `Job::Tick`. | n/a | Same: **they never run on a timer**, scheduled interview invitations included. |
-| **Popular pack refresh** (24 h) | Also inside `Job::Tick`. | n/a | Same. |
+| **Scheduled tick** (spec 0104; `KO_TICK_SECS`, 900 s; once at start) | Queues one `Job::Tick` per tenant this process serves, unless one is already queued or leased. The tick queues `RunSkill` for each scheduled skill that is due, one `Sync` per connector, the purge retry, and rebuilds the Node packs of the 20 most asked subjects when over 24 h old. | **Yes until its first pass has finished, then only for scheduled work**: a tenant with a connector has a sync due at its next tick, and a scheduled skill keeps it up from when it falls due (a skill due before the next wake keeps it up until it has run). The timer alone does not: with no connector and no due skill it exits and the wake starts the tick again. The queued tick and what it queues are jobs, so they block as jobs. | **The scheduled wake**: every start queues a tick at once, so work that fell due while the Machine slept runs at the next wake. |
+| **Scheduled interviews** | Run through a scheduled skill (skills are the only scheduled work the tick starts for people). | As skills. | As skills. |
 | **Postgres lease expiry** | A job leased by a dead process is offered again after `KO_JOB_LEASE_SECS`. | Yes: a leased job counts. | The next start after the lease ends, or the Machine staying up. |
 
-**Finding for the lead:** `docs/DEPLOY.md` says a purge "is queued again by the periodic tick", but
-nothing in the server enqueued `Job::Tick`, so before this spec nothing ever queued a purge again.
-This spec adds only the purge part (the purge check above), not the connector, skill and pack
-parts of the tick: starting live connector syncs on a timer is a decision for its own spec.
+**Scheduled tick (spec 0104).** Spec 0103 found that nothing enqueued `Job::Tick`, so connector
+syncs, scheduled skills and the popular pack refresh never ran on a timer, although
+`docs/DEPLOY.md` said a periodic tick existed. The server now queues it. What it does, from
+`crates/worker/src/worker.rs`:
+
+- one `RunSkill` per person for every scheduled skill `SkillEngine::due` reports (UTC cron, minute
+  resolution; a skill that never ran fires for a cron time in the last hour);
+- one `Sync` per connector, **every tick**: there is no per-connector interval, so the tick
+  interval is the sync cadence;
+- the purge retry check (an erasure pending over an hour with no purge job waiting);
+- the Node packs of the 20 most asked subjects, rebuilt when over 24 hours old (a no-op when
+  nothing changed).
+
+The default is 900 seconds (`KO_TICK_SECS`; 0 is off, 30 to 86400 otherwise): a scheduled skill
+runs within a quarter hour of its cron time, a connector is pulled four times an hour, and the
+hour of the purge retry and the 24 hours of the pack refresh are both comfortably inside it.
+
+- **A tick with nothing due makes no model call.** It reads the graph (skills, erasures, popular
+  subjects, packs), asks each connector for new pages, and queues nothing else. Model calls come
+  only from what it queues: a skill run, and the ingest of sources a sync found.
+- **No pile-up.** A tick is queued for a tenant only when the queue lists none queued or leased
+  for it (`JobQueue::unfinished`, which the memory and Postgres queues implement), and at most one
+  per interval from this process. A slow tick, a stopped worker or a restart over Postgres does
+  not stack them. A queue that cannot list would rely on the interval alone.
+- **Several processes.** The tenants are those this process serves (`Runtime::served_tenants`: the
+  graph is here), so a process never queues a tick for a tenant it cannot run, and each leases
+  only its own tenants' jobs. If two processes served one tenant they could both queue a tick at
+  once; a tick is idempotent, so that costs one extra pass, not a pile.
+- **Suspended tenants** get no tick; a tenant created while the server is up gets one within a
+  minute.
+- **What the monitor sees (`next_due_at`).** The earliest scheduled work the tick would do: the
+  next tick for a tenant with a connector, and the first scheduled skill that falls due within the
+  look-ahead (the wake interval, or seven days with none), no earlier than the next tick. The tick
+  timer by itself is not reported. The skill's time is found by asking `SkillEngine::due` at
+  sampled times and narrowing to a minute, because the worker offers no "next due" question;
+  a tenant with no scheduled skill costs one graph read, and the answer is reused for a minute.
+- **With a connector, set `KO_TICK_SECS` to at least `KO_WAKE_INTERVAL_SECONDS`** if the Machine
+  should sleep between wakes: a sync is due at every tick, so a tick interval shorter than the wake
+  keeps the Machine up for good. `ko_api::assemble` configures no connectors today (`NoConnectors`),
+  so this applies only to a host that supplies them.
+- A scheduled skill whose run keeps failing is due again at every tick and keeps the Machine up
+  (when in doubt it stays up); watch the dead-letter log line.
 
 ## 5. `/healthz` and the scheduled wake
 
@@ -133,7 +173,9 @@ parts of the tick: starting live connector syncs on a timer is a decision for it
     {"status":"ok","next_due_at":"2026-12-05T14:03:00Z"}
 
 `next_due_at` is the earliest time work is due, now (a time that is not later than the request)
-when something is queued or running, and `null` when nothing is. No tenant, id or count. It is
+when something is queued or running, and `null` when nothing is. Since spec 0104 it also shows the
+earliest scheduled work the tick would do (a scheduled skill, a connector sync), as the time it
+falls due, when that is within the wake interval. No tenant, id or count. It is
 reused for 30 seconds, so it cannot be used to make the server read every graph. A health check or
 the scheduled wake calling it is not activity. (Only responses through `serve_with` carry the new
 body; `ko_api::router` alone still answers `{"status":"ok"}`.)
@@ -337,19 +379,11 @@ bucket also makes every cold start slower (section 8), and the registry and file
   platform, billing, a host that is full when a stopped Machine with a volume starts, the cron wake.
 - The bucket variant on Fly's object storage or any real S3 or R2 (Garage only).
 - A purge retried across a stop; a job cut off by SIGTERM mid-run.
-- Tick-driven duties (connector sync, scheduled skills and interviews, pack refresh): they do not
-  run on a timer in any server; this spec does not add that.
+- Tick-driven duties (connector sync, scheduled skills and interviews, pack refresh) now run from
+  the scheduled tick (section 4). Not exercised: a real connector, or a tick on a Fly Machine.
 - The in-flight tasks listed in section 3, which the server cannot see.
-- What the ko-server-omnigraph binary needs from outside this lane:
-  1. **`reindex_all` is not registered as background work**, so idle exit may cut the index
-     refill short. In `backends/omnigraph/src/bin/ko-server-omnigraph.rs` hold
-     `ko_api::background_work()` across the spawned `reindex_all`, as `crates/api/src/main.rs`
-     now does.
-  2. **`#[tokio::main]`'s runtime waits for blocking tasks at exit.** `ko-server` now uses
-     `Runtime::shutdown_timeout(5 s)` after `serve_with` returns; the omnigraph binary should do
-     the same, or an engine blocking task could keep the process past Fly's `kill_timeout`.
-  3. `deploy/docker/**` (read-only for this spec): optionally `STOPSIGNAL SIGTERM` (the default)
-     and, for Fly, the root-then-drop entrypoint that `deploy/fly/entrypoint.sh` provides, if the
-     base image is to run on Fly without the extra layer.
-  4. `ko_api::assemble` should pass `KO_JOB_LEASE_SECS` to the Postgres queue (named in spec 0075);
-     it matters here because it bounds how long a job cut off by a stop waits to be offered again.
+- What the ko-server-omnigraph binary needed from outside spec 0103's lane is done by spec 0104:
+  it holds `background_work()` across the reindex, bounds the runtime's shutdown, and
+  `ko_api::assemble` passes `KO_JOB_LEASE_SECS` to the Postgres queue. Still open: `deploy/docker/**`
+  (`STOPSIGNAL SIGTERM` is the default; for Fly, the root-then-drop entrypoint that
+  `deploy/fly/entrypoint.sh` provides).

@@ -73,6 +73,10 @@ pub use serve::{
     drain_on, job_lease_from, job_poll_from, models_from, models_from_env, serve, serve_with,
     serve_with_ui, spawn_drain, ui_dir_from_env,
 };
+pub use serve::{
+    DEFAULT_SCHEDULE_HORIZON, DEFAULT_TICK, TickDuty, TickScheduler, spawn_ticks,
+    tick_interval_from,
+};
 pub use serve::{PURGE_CHECK_INTERVAL, ServeSettings, serve_with_settings};
 pub use shared_queue::SharedJobQueue;
 pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};

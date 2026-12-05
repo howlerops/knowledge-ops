@@ -47,3 +47,15 @@ knowledge-ops/region: {{ .Values.region | quote }}
 {{- $tag := default .Chart.AppVersion .Values.image.tag }}
 {{- printf "%s:%s" .Values.image.repository $tag }}
 {{- end }}
+
+{{/*
+KO_SHUTDOWN_GRACE_SECONDS as a number: the setting, or the server's default (25). Zero is a real
+value, so test for an empty string, not for falsehood.
+*/}}
+{{- define "knowledge-ops.shutdownGrace" -}}
+{{- if eq (toString .Values.server.shutdownGraceSeconds) "" -}}
+25
+{{- else -}}
+{{- int .Values.server.shutdownGraceSeconds -}}
+{{- end -}}
+{{- end }}

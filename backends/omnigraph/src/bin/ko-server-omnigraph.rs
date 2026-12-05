@@ -14,6 +14,9 @@
 //! - `KO_S3_ALLOW_UNCONDITIONAL_POINTER` (`1`) let purges run on an object store that ignores
 //!   `If-None-Match`/`If-Match` (Garage v1.0.1). Without it such a purge is refused. Only with
 //!   one server process per bucket.
+//! - `KO_SHUTDOWN_GRACE_SECONDS` (default 25), `KO_EXIT_WHEN_IDLE_SECONDS`, `KO_WAKE_INTERVAL_SECONDS`
+//!   (stop and idle exit), `KO_TICK_SECS` (default 900, 0 = off: how often scheduled work runs),
+//!   `KO_JOB_POLL_SECS`, `KO_JOB_LEASE_SECS`: see `docs/DEPLOY-FLY.md` and `docs/DEPLOY.md`
 //! - `KO_BIND` (default `127.0.0.1:8080`)
 //! - `KO_DEV_TENANT` slug (default `dev`), `KO_DEV_TENANT_NAME`, `KO_DEV_ADMIN_EMAIL`
 //!   (default `admin@dev.example`)
@@ -132,7 +135,13 @@ async fn run() -> Result<(), String> {
     }
     // The embedding index lives in memory: refill it for every tenant after a start.
     let indexing = runtime.clone();
-    tokio::spawn(async move { reindex_all(&indexing).await });
+    // Held from here, not from when the task first runs, so no idle look can fall in between
+    // (an idle exit during the refill would lose it).
+    let busy = ko_api::background_work();
+    tokio::spawn(async move {
+        let _busy = busy;
+        reindex_all(&indexing).await
+    });
     serve_with(
         ApiState {
             runtime,
@@ -147,15 +156,28 @@ async fn run() -> Result<(), String> {
     .map_err(|e| format!("server error on {bind}: {e}"))
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    match run().await {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("ko-server-omnigraph: cannot start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = runtime.block_on(run());
+    // A stop must not hang on a blocking task that never ends (the engine's storage calls run
+    // on blocking threads): the grace period already passed.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("ko-server-omnigraph: {message}");

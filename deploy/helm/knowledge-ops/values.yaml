@@ -67,6 +67,30 @@ server:
   # KO_ERASURE_PURGE_DAYS (1 to 365): erased text is removed from stored history within this
   # many days; keep backup retention at or below it. Empty uses the default (30).
   erasurePurgeDays: ""
+  # KO_DEV_TENANT_NAME: display name of the bootstrap tenant. Empty: the slug, capitalised.
+  devTenantName: ""
+  # The settings below are numbers of seconds. Empty uses the server's default. Pass them with
+  # `--set-string` (or quote them in a values file): `--set server.tickSeconds=0` would be read
+  # as a number and `0` must reach the server.
+  #
+  # KO_SHUTDOWN_GRACE_SECONDS (0 to 600, default 25): how long a stop waits for requests and jobs
+  # in flight. terminationGracePeriodSeconds (below) must be at least this plus 10 or the chart
+  # does not render.
+  shutdownGraceSeconds: ""
+  # KO_EXIT_WHEN_IDLE_SECONDS and KO_WAKE_INTERVAL_SECONDS: idle exit, for a platform that stops
+  # a process that exited and starts it again from a cron (docs/DEPLOY-FLY.md). LEAVE EMPTY HERE:
+  # a StatefulSet restarts a pod that exits, so an idle exit only restarts it.
+  exitWhenIdleSeconds: ""
+  wakeIntervalSeconds: ""
+  # KO_TICK_SECS (0 or 30 to 86400, default 900): how often scheduled work runs (scheduled
+  # skills, connector syncs, purge retry, popular pack refresh). "0" turns it off. A tick with
+  # nothing due makes no model call.
+  tickSeconds: ""
+  # KO_JOB_POLL_SECS (1 to 3600, default 5): seconds between background drains of the job queue.
+  jobPollSeconds: ""
+  # KO_JOB_LEASE_SECS (30 to 86400, default 300): how long a leased job stays invisible to other
+  # processes on the Postgres queue. Must be longer than the longest job.
+  jobLeaseSeconds: ""
 
 # ---------------------------------------------------------------- secrets (references only)
 # Names of EXISTING Kubernetes Secrets and their keys. Values never appear in this chart.
@@ -81,6 +105,27 @@ secrets:
   anthropicApiKey: ANTHROPIC_API_KEY
   # OPENAI_API_KEY: optional, read when server.provider is openai (a placeholder is used if absent).
   openaiApiKey: OPENAI_API_KEY
+
+# ---------------------------------------------------------------- dev access (spec 0097, 0100)
+# Operator staff who can file change requests from the live app, and the canary UI bundles they
+# can switch to. Everything is off while `access` is empty. Nothing here grants access to tenant
+# data. Values are not secrets except the two keys that name entries of secrets.name.
+dev:
+  access: ""          # KO_DEV_ACCESS: comma-separated list of people (docs/DEPLOY.md section 6)
+  repo: ""            # KO_DEV_REPO: owner/name; empty leaves requests queued (nothing dispatched)
+  workflow: ""        # KO_DEV_WORKFLOW (empty: dev-request.yml)
+  ref: ""             # KO_DEV_REF (empty: main)
+  githubApi: ""       # KO_DEV_GITHUB_API (empty: https://api.github.com)
+  # Key in secrets.name holding KO_DEV_DISPATCH_TOKEN, a token that can only dispatch that
+  # workflow. Read, and required, only when `repo` is set.
+  dispatchTokenKey: KO_DEV_DISPATCH_TOKEN
+  # Key in secrets.name holding KO_DEV_CALLBACK_SECRET (signs the CI result callback). Optional:
+  # set to "" to leave it out. Read only when `repo` is set.
+  callbackSecretKey: KO_DEV_CALLBACK_SECRET
+  # KO_UI_CANARY_DIR: one built UI per sub-directory. It must exist (a missing directory stops
+  # the server) and sit on the volume, e.g. /data/ui-canary: the root filesystem is read-only.
+  # The chart neither creates nor fills it.
+  canaryDir: ""
 
 # ---------------------------------------------------------------- sign-in
 oidc:
@@ -202,7 +247,10 @@ probes:
     periodSeconds: 10
     failureThreshold: 3
 
-terminationGracePeriodSeconds: 30
+# Must be at least server.shutdownGraceSeconds (default 25) plus 10: the stop waits that long for
+# requests and jobs, then the server joins its timers and bounds the runtime's exit. The chart
+# fails to render otherwise.
+terminationGracePeriodSeconds: 45
 
 nodeSelector: {}
 tolerations: []

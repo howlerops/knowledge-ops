@@ -1,7 +1,7 @@
 {
  "sessions": [
   {
-   "label": "S3",
+   "label": "S4",
    "server": "/var/tmp/ko-load95/ko-server",
    "kind": "mem",
    "pg": true,
@@ -14,7 +14,7 @@
     {
      "workload": "seed",
      "to": 3000,
-     "concurrency": 4,
+     "concurrency": 1,
      "mode": "interview"
     },
     {
@@ -116,7 +116,7 @@
     {
      "workload": "seed",
      "to": 5000,
-     "concurrency": 4,
+     "concurrency": 1,
      "mode": "interview"
     },
     {
@@ -224,7 +224,7 @@
     {
      "workload": "seed",
      "to": 100000,
-     "concurrency": 4,
+     "concurrency": 1,
      "mode": "interview"
     }
    ]

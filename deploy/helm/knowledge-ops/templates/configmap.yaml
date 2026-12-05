@@ -38,6 +38,46 @@ data:
   {{- with .Values.server.erasurePurgeDays }}
   KO_ERASURE_PURGE_DAYS: {{ . | quote }}
   {{- end }}
+  {{- with .Values.server.devTenantName }}
+  KO_DEV_TENANT_NAME: {{ . | quote }}
+  {{- end }}
+  {{- /* Seconds settings: "0" is a value, so test for an empty string, not for falsehood. */}}
+  {{- if ne (toString .Values.server.shutdownGraceSeconds) "" }}
+  KO_SHUTDOWN_GRACE_SECONDS: {{ .Values.server.shutdownGraceSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.exitWhenIdleSeconds) "" }}
+  KO_EXIT_WHEN_IDLE_SECONDS: {{ .Values.server.exitWhenIdleSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.wakeIntervalSeconds) "" }}
+  KO_WAKE_INTERVAL_SECONDS: {{ .Values.server.wakeIntervalSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.tickSeconds) "" }}
+  KO_TICK_SECS: {{ .Values.server.tickSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.jobPollSeconds) "" }}
+  KO_JOB_POLL_SECS: {{ .Values.server.jobPollSeconds | toString | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.server.jobLeaseSeconds) "" }}
+  KO_JOB_LEASE_SECS: {{ .Values.server.jobLeaseSeconds | toString | quote }}
+  {{- end }}
+  {{- with .Values.dev.access }}
+  KO_DEV_ACCESS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.repo }}
+  KO_DEV_REPO: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.workflow }}
+  KO_DEV_WORKFLOW: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.ref }}
+  KO_DEV_REF: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.githubApi }}
+  KO_DEV_GITHUB_API: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.dev.canaryDir }}
+  KO_UI_CANARY_DIR: {{ . | quote }}
+  {{- end }}
   {{- if .Values.objectStorage.enabled }}
   KO_GRAPH_ROOT: {{ required "objectStorage.root is required when objectStorage.enabled" .Values.objectStorage.root | quote }}
   {{- with .Values.objectStorage.endpoint }}

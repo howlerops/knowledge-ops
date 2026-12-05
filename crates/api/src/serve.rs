@@ -1,23 +1,24 @@
 //! Reusable serving and dev bootstrap, shared by `ko-server` and other host binaries
 //! (for example the Omnigraph-backed server in `backends/omnigraph`).
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ko_graph::{GraphError, ROLE_ADMIN};
-use ko_kernel::{Person, PersonId, Region};
+use ko_kernel::{Person, PersonId, Region, TenantId};
 use ko_models::{AnthropicChat, ModelSet, OpenAiCompatChat};
 use ko_store::{Ref, StoreError};
-use ko_worker::{NewTenant, Runtime, RuntimeError};
+use ko_worker::{Job, NewTenant, Runtime, RuntimeError, TenantRuntime};
 
 use crate::auth::{DevTokens, Identity};
 use crate::error::ApiError;
 use crate::idle::{
     Activity, BackgroundDuty, Clock, Duty, ErasureDuty, Gate, IdleMonitor, IdlePolicy, JobsDuty,
-    ServeOutcome, Shutdown, SlackRetryDuty, StopReason, SystemClock, instrument, run_idle_loop,
-    serve_until, shutdown_grace_from, wait_for_signal,
+    ServeOutcome, Shutdown, SlackRetryDuty, StopReason, SystemClock, WorkStatus, instrument,
+    run_idle_loop, serve_until, shutdown_grace_from, wait_for_signal,
 };
 use crate::{ApiExtras, ApiState, router_with, router_with_ui_and};
 
@@ -51,11 +52,14 @@ pub struct ServeSettings {
     pub grace: Duration,
     /// `KO_EXIT_WHEN_IDLE_SECONDS` and `KO_WAKE_INTERVAL_SECONDS`.
     pub idle: IdlePolicy,
+    /// `KO_TICK_SECS` (default 900; 0 turns it off): how often a `Job::Tick` is queued for each
+    /// tenant this process serves. `None`: off.
+    pub tick: Option<Duration>,
     pub clock: Arc<dyn Clock>,
 }
 
 impl ServeSettings {
-    /// Reads the three variables above from the process environment.
+    /// Reads the four variables above from the process environment.
     pub fn from_env() -> std::io::Result<Self> {
         Self::from_lookup(&env_var)
     }
@@ -64,6 +68,7 @@ impl ServeSettings {
         Ok(Self {
             grace: shutdown_grace_from(get).map_err(std::io::Error::other)?,
             idle: IdlePolicy::from_env(get).map_err(std::io::Error::other)?,
+            tick: tick_interval_from(get).map_err(std::io::Error::other)?,
             clock: Arc::new(SystemClock),
         })
     }
@@ -119,6 +124,9 @@ pub async fn serve_with_settings(
     let slack_duty = slack
         .as_ref()
         .map(|_| SlackRetryDuty::new(SLACK_RETRY_INTERVAL));
+    let scheduler = settings
+        .tick
+        .map(|interval| TickScheduler::new(runtime.clone(), interval, settings.clock.clone()));
     let mut duties: Vec<Arc<dyn Duty>> = vec![
         Arc::new(JobsDuty::new(runtime.queue().clone())),
         ErasureDuty::new(runtime.clone(), activity.clone()),
@@ -127,6 +135,18 @@ pub async fn serve_with_settings(
     ];
     if let Some(duty) = &slack_duty {
         duties.push(duty.clone());
+    }
+    if let Some(scheduler) = &scheduler {
+        let horizon = settings
+            .idle
+            .wake_interval
+            .unwrap_or(DEFAULT_SCHEDULE_HORIZON);
+        duties.push(TickDuty::new(
+            runtime.clone(),
+            scheduler.clone(),
+            activity.clone(),
+            horizon,
+        ));
     }
     let monitor = Arc::new(IdleMonitor::new(
         settings.idle,
@@ -146,6 +166,17 @@ pub async fn serve_with_settings(
             drain_interval(),
             tasks_stop.clone(),
         ));
+    }
+    // Scheduled work (connector syncs, scheduled skills, popular packs) runs from `Job::Tick`.
+    // It stops queueing as soon as the stop begins, not after the jobs have finished.
+    if let Some(scheduler) = scheduler {
+        tasks.push(spawn_ticks(scheduler, shutdown.clone()));
+        tracing::info!(
+            tick_seconds = settings.tick.map(|d| d.as_secs()),
+            "scheduled tick is on"
+        );
+    } else {
+        tracing::info!("scheduled tick is off (KO_TICK_SECS=0)");
     }
     // Erasures whose purge did not run are queued again, at every start and on a timer.
     tasks.push(spawn_purge_checks(
@@ -218,6 +249,360 @@ pub async fn serve_with_settings(
         }
     }
     outcome
+}
+
+// ------------------------------------------------------------------------------------ tick
+
+/// How often a tick is queued for each served tenant (`KO_TICK_SECS`) unless configured.
+///
+/// What `Job::Tick` (ko-worker `worker.rs`) does per tenant, and what each duty assumes:
+///
+/// - queues `RunSkill` for every scheduled skill `SkillEngine::due` reports (cron, minute
+///   resolution; a skill never run before fires for a cron time in the last hour);
+/// - queues one `Sync` per connector, every time: there is no per-connector interval, so the
+///   tick interval IS the sync cadence;
+/// - the purge retry check (`purge_tick`: an erasure pending over an hour is queued again);
+/// - rebuilds Node packs of the 20 most asked subjects when over 24 hours old.
+///
+/// Fifteen minutes keeps a scheduled skill within a quarter hour of its cron time, is well
+/// inside the hour the purge retry waits and the 24 hours of the pack refresh, and makes a
+/// connector pull four times an hour, which is the usual polling rate for a tracker or a wiki.
+/// A tick with nothing due reads the graph a few times and makes no model call: the model
+/// is used only by the jobs a tick queues (a skill run, and the ingest of new connector
+/// sources), and a pack rebuild is a no-op when nothing changed.
+pub const DEFAULT_TICK: Duration = Duration::from_secs(900);
+
+/// How far ahead the tick duty looks for a due scheduled skill when no wake interval is set.
+pub const DEFAULT_SCHEDULE_HORIZON: Duration = Duration::from_secs(7 * 86_400);
+
+/// `KO_TICK_SECS`: seconds between the ticks queued for each served tenant, 30 to 86400
+/// (default 900). `0` turns scheduled work off (`None`).
+pub fn tick_interval_from(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Duration>, String> {
+    let raw = get("KO_TICK_SECS")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    match raw {
+        None => Ok(Some(DEFAULT_TICK)),
+        Some(v) => match v.parse::<u64>() {
+            Ok(0) => Ok(None),
+            Ok(n) if (30..=86_400).contains(&n) => Ok(Some(Duration::from_secs(n))),
+            _ => Err(
+                "KO_TICK_SECS must be 0 (off) or a whole number of seconds from 30 to 86400"
+                    .to_owned(),
+            ),
+        },
+    }
+}
+
+#[derive(Default)]
+struct TickState {
+    /// When this process last queued a tick for the tenant.
+    last: BTreeMap<TenantId, DateTime<Utc>>,
+    /// A pass has looked at every served tenant without a failure.
+    first_pass_done: bool,
+}
+
+/// Queues `Job::Tick` for every tenant this process serves, at most one unfinished (queued or
+/// leased) per tenant and at most one per interval, from an injectable clock.
+///
+/// Pile-up: a tick is queued only when the queue lists no unfinished tick for the tenant
+/// (`JobQueue::unfinished`, which both the memory queue and the Postgres queue implement), so a
+/// slow tick, a stopped worker, or a restart over a durable queue never stacks them. A queue
+/// that cannot list would see none and rely on the interval alone.
+///
+/// Several processes: the tenants come from `Runtime::served_tenants`, those whose graph this
+/// process holds, so a tick is never queued for a tenant another process serves, and each
+/// process leases only its own tenants' ticks (`next_for`). If two processes did serve the same
+/// tenant, both could pass the check at once and queue two ticks; a tick is idempotent, so the
+/// cost is one extra pass over the tenant, not a pile.
+pub struct TickScheduler {
+    runtime: Runtime,
+    interval: Duration,
+    clock: Arc<dyn Clock>,
+    state: Mutex<TickState>,
+}
+
+impl TickScheduler {
+    pub fn new(runtime: Runtime, interval: Duration, clock: Arc<dyn Clock>) -> Arc<Self> {
+        Arc::new(Self {
+            runtime,
+            interval,
+            clock,
+            state: Mutex::new(TickState::default()),
+        })
+    }
+
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, TickState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The first moment this process would queue the tenant's next tick (`now` if it never has).
+    pub fn next_tick_at(&self, tenant: TenantId, now: DateTime<Utc>) -> DateTime<Utc> {
+        let step = chrono::Duration::from_std(self.interval).unwrap_or(chrono::Duration::MAX);
+        self.state()
+            .last
+            .get(&tenant)
+            .and_then(|last| last.checked_add_signed(step))
+            .map_or(now, |at| at.max(now))
+    }
+
+    /// Whether a pass has looked at every served tenant without a failure.
+    pub fn first_pass_done(&self) -> bool {
+        self.state().first_pass_done
+    }
+
+    /// One pass: queues a tick for each served, active tenant that has none unfinished and
+    /// whose interval has passed. Returns how many it queued. A tenant that cannot be read or
+    /// a queue that refuses is logged and tried again at the next pass.
+    pub async fn pass(&self) -> usize {
+        let now = self.clock.now();
+        let step = chrono::Duration::from_std(self.interval).unwrap_or(chrono::Duration::MAX);
+        let queue = self.runtime.queue().clone();
+        let unfinished = queue.unfinished().await;
+        let mut queued = 0;
+        let mut complete = true;
+        for id in self.runtime.served_tenants().await {
+            match self.runtime.registry().get(id).await {
+                Ok(Some(t)) if t.status == ko_control::TenantStatus::Active => {}
+                // Suspended and the like: a tick would fail on the active gate.
+                Ok(_) => continue,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            }
+            if unfinished
+                .iter()
+                .any(|q| matches!(q.job, Job::Tick { tenant } if tenant == id))
+            {
+                continue;
+            }
+            let waiting = self
+                .state()
+                .last
+                .get(&id)
+                .is_some_and(|last| last.checked_add_signed(step).is_some_and(|at| at > now));
+            if waiting {
+                continue;
+            }
+            match queue.enqueue(Job::Tick { tenant: id }).await {
+                Ok(_) => {
+                    self.state().last.insert(id, now);
+                    queued += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(tenant = %id, error = %e, "cannot queue the scheduled tick");
+                    complete = false;
+                }
+            }
+        }
+        self.state().first_pass_done = complete;
+        queued
+    }
+}
+
+/// How often the scheduler looks at the tenants (a tenant created while the server is up gets
+/// its first tick within this time).
+const TICK_LOOK: Duration = Duration::from_secs(60);
+
+/// Runs [`TickScheduler::pass`] at once and then on a timer, until `stop`.
+pub fn spawn_ticks(scheduler: Arc<TickScheduler>, stop: Shutdown) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(scheduler.interval().min(TICK_LOOK));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = timer.tick() => { scheduler.pass().await; }
+                _ = stop.triggered() => return,
+            }
+        }
+    })
+}
+
+/// How long [`TickDuty`] reuses its answer when nothing has happened in between.
+const TICK_TTL: Duration = Duration::from_secs(60);
+
+/// The scheduled work the tick would do, as the idle monitor sees it.
+///
+/// - Until the scheduler's first pass has finished: busy.
+/// - Per served tenant, the earliest of: a connector sync at the tenant's next tick (the tick
+///   syncs every connector, so a tenant with connectors always has one coming), and the first
+///   scheduled skill due within the look-ahead, no earlier than the next tick (the tick is what
+///   queues it). The timer alone is not a duty: with no connector and no due skill the process
+///   may exit and the scheduled wake starts the tick again.
+/// - Anything that cannot be read: busy.
+///
+/// So with connectors, a process whose tick interval is shorter than `KO_WAKE_INTERVAL_SECONDS`
+/// never goes idle (a sync is always due before the wake); set `KO_TICK_SECS` to at least the
+/// wake interval to let it sleep between wakes. The look-ahead is the wake interval, or seven
+/// days when none is set. The skill's time is found with `SkillEngine::due`, the only question
+/// the worker answers, by sampling and halving to a minute (see `first_due_skill`): one read for
+/// a tenant with no scheduled skill, a few dozen for one that has, and the answer is reused for
+/// a minute unless a request has arrived.
+pub struct TickDuty {
+    runtime: Runtime,
+    scheduler: Arc<TickScheduler>,
+    activity: Activity,
+    horizon: Duration,
+    cache: Mutex<Option<(DateTime<Utc>, u64, WorkStatus)>>,
+}
+
+impl TickDuty {
+    pub fn new(
+        runtime: Runtime,
+        scheduler: Arc<TickScheduler>,
+        activity: Activity,
+        horizon: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            runtime,
+            scheduler,
+            activity,
+            horizon,
+            cache: Mutex::new(None),
+        })
+    }
+
+    async fn read(&self, now: DateTime<Utc>) -> WorkStatus {
+        let end = chrono::Duration::from_std(self.horizon)
+            .ok()
+            .and_then(|h| now.checked_add_signed(h))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC);
+        let mut earliest: Option<(DateTime<Utc>, &'static str)> = None;
+        let mut note = |at: DateTime<Utc>, what: &'static str| {
+            if earliest.is_none_or(|(e, _)| at < e) {
+                earliest = Some((at, what));
+            }
+        };
+        for id in self.runtime.served_tenants().await {
+            match self.runtime.registry().get(id).await {
+                Ok(Some(t)) if t.status == ko_control::TenantStatus::Active => {}
+                Ok(_) => continue,
+                Err(_) => return WorkStatus::Busy("tick_unreadable"),
+            }
+            let Ok(tenant) = self.runtime.tenant(id).await else {
+                return WorkStatus::Busy("tick_unreadable");
+            };
+            let next_tick = self.scheduler.next_tick_at(id, now);
+            if !tenant.connectors.is_empty() {
+                note(next_tick, "connector_sync_due");
+            }
+            match first_due_skill(&tenant, now, end).await {
+                Ok(Some(at)) => note(at.max(next_tick), "scheduled_skill_due"),
+                Ok(None) => {}
+                Err(()) => return WorkStatus::Busy("tick_unreadable"),
+            }
+        }
+        match earliest {
+            Some((at, what)) if at <= now => WorkStatus::Busy(what),
+            Some((at, what)) => WorkStatus::DueAt { at, what },
+            None => WorkStatus::Idle,
+        }
+    }
+}
+
+/// The first moment in `[now, end]` at which a scheduled skill is due, to the minute; `now` if
+/// one is due already; `None` if none is by `end` (or the tenant has no enabled scheduled skill,
+/// which is looked up first so the common case costs one read).
+///
+/// The worker only answers "what is due at `t`" (`SkillEngine::due`). For a skill that has run
+/// that is monotone in `t`; for one that never ran it is true only for a cron time in the
+/// hour before `t`. So the look-ahead is sampled every 55 minutes (a window never fits between
+/// two samples) and the first true sample is narrowed by halving to a minute. A skill whose
+/// audience is empty is never due and so never reported.
+async fn first_due_skill(
+    tenant: &TenantRuntime,
+    now: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, ()> {
+    let sys = tenant.system_ctx();
+    let unreadable = |e: &dyn std::fmt::Display| {
+        tracing::warn!(error = %e, "cannot read the scheduled skills");
+    };
+    let view = tenant
+        .graph
+        .view(&sys, &Ref::main())
+        .await
+        .map_err(|e| unreadable(&e))?;
+    let skills = tenant
+        .skills
+        .list(&view)
+        .await
+        .map_err(|e| unreadable(&e))?;
+    let scheduled = skills.iter().any(|s| {
+        let def = &s.get().value;
+        def.enabled
+            && def
+                .triggers
+                .iter()
+                .any(|t| matches!(t, ko_kernel::Trigger::Schedule { .. }))
+    });
+    if !scheduled {
+        return Ok(None);
+    }
+    if due_skills_at(tenant, &sys, now).await? {
+        return Ok(Some(now));
+    }
+    let step = chrono::Duration::minutes(55);
+    let mut lo = now;
+    while lo < end {
+        let hi = (lo + step).min(end);
+        if due_skills_at(tenant, &sys, hi).await? {
+            let (mut lo, mut hi) = (lo, hi);
+            while hi - lo > chrono::Duration::seconds(60) {
+                let mid = lo + (hi - lo) / 2;
+                if due_skills_at(tenant, &sys, mid).await? {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return Ok(Some(hi));
+        }
+        lo = hi;
+    }
+    Ok(None)
+}
+
+async fn due_skills_at(
+    tenant: &TenantRuntime,
+    sys: &ko_kernel::TenantCtx,
+    at: DateTime<Utc>,
+) -> Result<bool, ()> {
+    tenant
+        .skills
+        .due(sys, at)
+        .await
+        .map(|d| !d.is_empty())
+        .map_err(|e| {
+            tracing::warn!(error = %e, "cannot read the scheduled skills");
+        })
+}
+
+#[async_trait::async_trait]
+impl Duty for TickDuty {
+    async fn status(&self, now: DateTime<Utc>) -> WorkStatus {
+        if !self.scheduler.first_pass_done() {
+            return WorkStatus::Busy("tick_first_pass");
+        }
+        let epoch = self.activity.epoch();
+        if let Some((at, seen, status)) = *self.cache.lock().unwrap_or_else(|e| e.into_inner())
+            && seen == epoch
+            && now >= at
+            && now < at + chrono::Duration::from_std(TICK_TTL).unwrap_or_default()
+        {
+            return status;
+        }
+        let status = self.read(now).await;
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, epoch, status));
+        status
+    }
 }
 
 /// Runs queued jobs until nothing waiting is left for a tenant this process serves, or `limit`

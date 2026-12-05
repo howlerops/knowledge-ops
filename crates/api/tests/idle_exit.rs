@@ -5,6 +5,8 @@
 //! so no real signal is sent to the test process.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,8 +19,8 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use ko_api::{
     Activity, Clock, DETACHED_ALLOWANCE, Duty, Gate, IdleMonitor, IdlePolicy, JobsDuty,
-    PendingPurge, ServeSettings, Shutdown, SlackRetryDuty, StopReason, Verdict, WorkStatus,
-    instrument, purge_status, serve_until, shutdown_grace_from,
+    PendingPurge, ServeSettings, Shutdown, SlackRetryDuty, StopReason, TickDuty, TickScheduler,
+    Verdict, WorkStatus, instrument, purge_status, serve_until, shutdown_grace_from,
 };
 use ko_kernel::TenantId;
 use ko_worker::{Job, JobQueue, MemoryQueue};
@@ -694,4 +696,118 @@ async fn the_gate_and_the_jobs_duty_are_idle_when_there_is_nothing_to_do() {
     let now = Utc::now();
     assert_eq!(gate.status(now).await, WorkStatus::Idle);
     assert_eq!(JobsDuty::new(queue).status(now).await, WorkStatus::Idle);
+}
+
+// ------------------------------------------------------------------- scheduled work (0104)
+
+/// A scheduled skill that is due at 20:00, twelve hours after the fake clock's start (08:00),
+/// for a tenant with one member. Returns the world.
+async fn world_with_an_evening_skill() -> common::World {
+    use common::{World, WorldOptions};
+    let w = World::with_options(WorldOptions {
+        manual_worker: true,
+        ..WorldOptions::default()
+    });
+    let acme = w.tenant("acme").await;
+    w.member(&acme, "Ann", None, &["member"]).await;
+    let (_, lena) = w.member(&acme, "Lena", None, &["lead"]).await;
+    let rt = w.rt.tenant(acme.tenant).await.unwrap();
+    let view = rt
+        .graph
+        .view(&rt.system_ctx(), &ko_store::Ref::main())
+        .await
+        .unwrap();
+    let role = view
+        .records::<ko_kernel::Role>()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.get().value.name == "member")
+        .unwrap()
+        .get()
+        .value
+        .id;
+    let r = w
+        .put(
+            &format!("/v1/skills/{}", ko_kernel::SkillId::new()),
+            &lena,
+            serde_json::json!({
+                "name": "Evening digest",
+                "instructions": "Summarise the open disagreements.",
+                "tools": ["list_conflicts"],
+                "triggers": [{ "schedule": { "cron": "0 20 * * *" } }],
+                "delivery": ["app"],
+                "audience_roles": [role],
+            }),
+        )
+        .await;
+    assert_eq!(r.status, axum::http::StatusCode::OK, "{}", r.text());
+    w
+}
+
+async fn tick_rig(w: &common::World, wake: Option<u64>) -> Rig {
+    let clock = FakeClock::new();
+    let activity = Activity::new(clock.clone());
+    let scheduler = TickScheduler::new(w.rt.clone(), Duration::from_secs(900), clock.clone());
+    let duty = TickDuty::new(
+        w.rt.clone(),
+        scheduler.clone(),
+        activity.clone(),
+        wake.map_or(ko_api::DEFAULT_SCHEDULE_HORIZON, Duration::from_secs),
+    );
+    let monitor = Arc::new(IdleMonitor::new(
+        IdlePolicy {
+            exit_after: Some(Duration::from_secs(IDLE_AFTER)),
+            wake_interval: wake.map(Duration::from_secs),
+        },
+        clock.clone(),
+        activity.clone(),
+        vec![duty as Arc<dyn Duty>],
+    ));
+    // The scheduler's first look has happened, as it does at start.
+    scheduler.pass().await;
+    Rig {
+        clock,
+        activity,
+        monitor,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_due_scheduled_skill_blocks_exit_when_no_wake_would_come_in_time() {
+    let w = world_with_an_evening_skill().await;
+
+    // The next wake is in an hour; the skill is due in twelve: the wake is in time, the process
+    // exits after the quiet period, and nothing is due before then.
+    let r = tick_rig(&w, Some(WAKE)).await;
+    r.clock.advance(IDLE_AFTER as i64 + 1);
+    assert_eq!(r.monitor.next_due().await, None);
+    assert_eq!(r.monitor.check().await, Verdict::Exit);
+
+    // The next wake is a day away: nothing would start the process by 20:00, so it stays, for
+    // as long as it is quiet, and /healthz-style next_due says when.
+    let r = tick_rig(&w, Some(24 * WAKE)).await;
+    r.clock.advance(IDLE_AFTER as i64 + 1);
+    assert!(stays(&r.monitor.check().await, "scheduled_skill_due"));
+    r.clock.advance(5 * WAKE as i64);
+    assert!(stays(&r.monitor.check().await, "scheduled_skill_due"));
+    let due = r.monitor.next_due().await.unwrap();
+    let evening = DateTime::from_timestamp(1_800_000_000 + 12 * 3600, 0).unwrap();
+    assert!(due >= evening && due <= evening + chrono::Duration::seconds(60));
+
+    // No wake promised: any known future work keeps it up.
+    let r = tick_rig(&w, None).await;
+    r.clock.advance(IDLE_AFTER as i64 + 1);
+    assert!(stays(&r.monitor.check().await, "scheduled_skill_due"));
+
+    // The scheduled tick's own timer is never a reason: a tenant with nothing scheduled exits.
+    let empty = common::World::with_options(common::WorldOptions {
+        manual_worker: true,
+        ..common::WorldOptions::default()
+    });
+    empty.tenant("birch").await;
+    let r = tick_rig(&empty, Some(24 * WAKE)).await;
+    r.clock.advance(IDLE_AFTER as i64 + 1);
+    assert_eq!(r.monitor.check().await, Verdict::Exit);
+    let _ = &r.activity;
 }
