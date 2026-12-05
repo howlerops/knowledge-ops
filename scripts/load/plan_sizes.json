@@ -1,0 +1,321 @@
+{
+ "sessions": [
+  {
+   "label": "S",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 1000,
+   "seed_concurrency": 16,
+   "people": 128,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "search",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "seed",
+     "to": 10000,
+     "concurrency": 16
+    },
+    {
+     "workload": "search",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "seed",
+     "to": 100000,
+     "concurrency": 16
+    },
+    {
+     "workload": "search",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "list_files",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 256,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 1024,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "mix",
+     "clients": 256,
+     "secs": 60,
+     "warm": 5
+    }
+   ]
+  }
+ ]
+}

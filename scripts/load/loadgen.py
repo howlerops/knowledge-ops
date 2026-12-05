@@ -325,8 +325,8 @@ async def client_loop(c: Client, workload: str, until: float, rng: random.Random
                 await fn(confidential=(rng.random() < 0.05))
             else:
                 await fn()
-        except Exception:  # noqa: BLE001
-            c.stats.errs[("client", "exception")] += 1
+        except Exception as ex:  # noqa: BLE001
+            c.stats.errs[("client", "exception:" + type(ex).__name__)] += 1
             await asyncio.sleep(0.05)
 
 
@@ -339,6 +339,21 @@ def proc_cpu_ticks(pid: int) -> int:
         return int(f[11]) + int(f[12])
     except OSError:
         return 0
+
+
+def thread_ticks(pid: int) -> dict:
+    """CPU ticks (user+system) per thread of the process, by thread id."""
+    out = {}
+    try:
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            try:
+                f = open(f"/proc/{pid}/task/{tid}/stat").read().rsplit(")", 1)[1].split()
+                out[tid] = int(f[11]) + int(f[12])
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return out
 
 
 def proc_rss_mb(pid: int) -> float:
@@ -366,6 +381,8 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
     gen0 = time.process_time()
     rss_max, qmax, lagmax, lags, cpu_samples = 0.0, 0, 0.0, [], []
     last_cpu = cpu0
+    th0 = thread_ticks(w.pid) if w.pid else {}
+    t_start = time.monotonic()
     sub = 0
     while not stop.is_set():
         t = time.monotonic()
@@ -385,6 +402,15 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
             if q and q.isdigit():
                 qmax = max(qmax, int(q))
     elapsed = time.monotonic() - t_prev
+    if w.pid:
+        # CPU per thread over the level: how many threads did real work (more than one core?)
+        th1 = thread_ticks(w.pid)
+        span = time.monotonic() - t_start
+        per = sorted(((th1[t] - th0.get(t, 0)) / tick / span * 100.0 for t in th1), reverse=True)
+        out["threads_total"] = len(th1)
+        out["threads_over_10pct"] = sum(1 for x in per if x > 10)
+        out["threads_over_50pct"] = sum(1 for x in per if x > 50)
+        out["top_threads_pct"] = [round(x) for x in per[:8]]
     out["server_cpu_avg_pct"] = round(sum(cpu_samples) / len(cpu_samples), 1) if cpu_samples else None
     out["server_cpu_max_pct"] = round(max(cpu_samples), 1) if cpu_samples else None
     out["server_rss_max_mb"] = round(rss_max, 1)
@@ -443,7 +469,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
 # ----------------------------------------------------------------------------- seeding / verification
 
 
-async def seed(w: World, n: int, concurrency: int = 48, label: str = "") -> dict:
+async def seed(w: World, n: int, concurrency: int = 48, label: str = "", progress=None, step: int = 1000) -> dict:
     """Writes n knowledge records through chat + save (5 percent confidential), spread over people."""
     started = time.monotonic()
     stats = Stats()
@@ -465,8 +491,8 @@ async def seed(w: World, n: int, concurrency: int = 48, label: str = "") -> dict
             except Exception:  # noqa: BLE001
                 stats.errs[("seed", "exception")] += 1
             done += 1
-            if done % 2000 == 0:
-                print(f"  seeded {done}/{n} in {time.monotonic() - started:.0f}s", flush=True)
+            if progress and done % step == 0:
+                progress(done, time.monotonic() - started, {f"{k}:{e}": v for (k, e), v in stats.errs.items()})
 
     await asyncio.gather(*(worker(c) for c in cs))
     return {"seeded": n, "secs": round(time.monotonic() - started, 1),

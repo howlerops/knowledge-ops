@@ -29,7 +29,11 @@ for r in rows:
             for e, n in v["errors"].items():
                 errs[f"{k}:{e}"] = n
     v = r.get("verify")
-    lost = f"{v['missing']} / {v['acked_chat'] + v['acked_files'] + v['acked_interviews'] + v['feedback_turns']}" if v else "-"
+    vf = r.get("verify_final")
+    lost = "-"
+    if v:
+        acked = v['acked_chat'] + v['acked_files'] + v['acked_interviews'] + v['feedback_turns']
+        lost = f"{v['missing']} / {acked}"
     dead = r["log"].get("job_dead_lettered", 0) + (r.get("log_after") or {}).get("job_dead_lettered", 0)
     print(f"| {r['session']} | {r['build']} | {r['server_kind']}{'+pg' if r['pg'] else ''} | {r['workload']} | {r['clients']} | {r['model_latency_s']} | "
           f"{per_s} | {p50} | {p95} | {p99} | {json.dumps(errs) if errs else '-'} | {r.get('server_cpu_avg_pct')} ({r.get('server_cpu_max_pct')}) | "

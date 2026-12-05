@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs a plan of sessions against ko-server / ko-server-omnigraph (spec 0091).
 
-A session = one server process (fresh data directory, fresh database `ko_w91` when Postgres is
+A session = one server process (fresh data directory, fresh database `ko_w95` when Postgres is
 used), the stub model + OIDC provider, N people signed in, a workspace seeded with S records,
 then a list of levels (workload, clients, model latency, seconds). After every level that wrote,
 every acknowledged write is read back. Results are appended to a JSON-lines file.
@@ -12,7 +12,9 @@ plan.json: {"sessions": [{"label": "...", "server": "/path/binary", "kind": "mem
   "pg": true|false, "seed": 1000, "people": 64, "env": {"KO_MODEL_MAX_CONCURRENCY": "32"},
   "levels": [{"workload": "search", "clients": 8, "latency": 0, "secs": 25}, ...]}]}
 
-Ports 39400-39499 only. Data under /var/tmp/ko-load.*, removed after each session.
+Spec 0095: ports 39500-39599, database ko_w95 on Postgres 55432, data under
+/var/tmp/ko-load95/run.<label> (removed after each session), server and stub logs kept under
+/var/tmp/ko-load95/logs/. Override with KO_LOAD_* environment variables.
 Kills only the processes it started, by pid. Never prints tokens or keys.
 """
 
@@ -35,8 +37,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import loadgen  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-API_PORT, STUB_PORT, PG_PORT = 39411, 39410, 39450
-PG_URL = f"postgres://ko@127.0.0.1:{PG_PORT}/ko_w91"
+API_PORT = int(os.environ.get("KO_LOAD_API_PORT", 39511))
+STUB_PORT = int(os.environ.get("KO_LOAD_STUB_PORT", 39510))
+PG_PORT = int(os.environ.get("KO_LOAD_PG_PORT", 55432))
+PG_DB = os.environ.get("KO_LOAD_PG_DB", "ko_w95")
+PG_URL = f"postgres://ko@127.0.0.1:{PG_PORT}/{PG_DB}"
+ROOT = os.environ.get("KO_LOAD_ROOT", "/var/tmp/ko-load95")
+LOGS = f"{ROOT}/logs"
+MIN_FREE_GB = 6.5
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -51,8 +59,8 @@ def sh(*a, check=True):
 
 def reset_db():
     base = f"postgres://ko@127.0.0.1:{PG_PORT}/postgres"
-    sh("psql", base, "-c", "DROP DATABASE IF EXISTS ko_w91 WITH (FORCE)")
-    sh("psql", base, "-c", "CREATE DATABASE ko_w91")
+    sh("psql", base, "-c", f"DROP DATABASE IF EXISTS {PG_DB} WITH (FORCE)")
+    sh("psql", base, "-c", f"CREATE DATABASE {PG_DB}")
 
 
 def log_counts(path: str, offset: int):
@@ -67,7 +75,9 @@ def log_counts(path: str, offset: int):
     c: dict = {}
     for line in text.splitlines():
         line = ANSI.sub("", line)
-        if "job failed" in line:
+        if "job dead-lettered" in line:
+            c["job_dead_lettered_logged"] = c.get("job_dead_lettered_logged", 0) + 1
+        elif "job failed" in line:
             m = re.search(r"attempts=(\d+)", line)
             kind = "head_moved" if "head moved" in line else "other"
             c[f"job_failed_{kind}"] = c.get(f"job_failed_{kind}", 0) + 1
@@ -86,6 +96,11 @@ async def watchdog(srv, limit_mb: float, emit, main_task):
     while srv.poll() is None:
         await asyncio.sleep(1)
         rss = loadgen.proc_rss_mb(srv.pid)
+        if free_gb() < MIN_FREE_GB:
+            emit({"event": "disk_limit_exceeded", "free_gb": round(free_gb(), 1)})
+            srv.kill()
+            main_task.cancel()
+            return
         if rss > limit_mb:
             emit({"event": "rss_limit_exceeded", "rss_mb": round(rss), "limit_mb": limit_mb})
             srv.kill()
@@ -95,7 +110,8 @@ async def watchdog(srv, limit_mb: float, emit, main_task):
 
 async def session(plan: dict, out_path: str):
     label = plan["label"]
-    data = f"/var/tmp/ko-load.{label}"
+    data = f"{ROOT}/run.{label}"
+    os.makedirs(LOGS, exist_ok=True)
     shutil.rmtree(data, ignore_errors=True)
     os.makedirs(data)
     token = "load-" + secrets.token_hex(12)
@@ -115,12 +131,11 @@ async def session(plan: dict, out_path: str):
         reset_db()
         env["KO_DATABASE_URL"] = PG_URL
     env.update(plan.get("env", {}))
-    binary = f"{data}/server"
-    shutil.copy(plan["server"], binary)
+    binary = plan["server"]  # already a private copy under ROOT, so a rebuild changes nothing
     stub = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "stub.py"), "--port", str(STUB_PORT)],
-                            stdout=open(f"{data}/stub.log", "w"), stderr=subprocess.STDOUT)
+                            stdout=open(f"{LOGS}/{label}.stub.log", "w"), stderr=subprocess.STDOUT)
     await asyncio.sleep(1.5)
-    logp = f"{data}/server.log"
+    logp = f"{LOGS}/{label}.server.log"
     srv = subprocess.Popen([binary], env=env, stdout=open(logp, "w"), stderr=subprocess.STDOUT, cwd=data)
     res = open(out_path, "a")
 
@@ -132,7 +147,7 @@ async def session(plan: dict, out_path: str):
         print(json.dumps(rec)[:400], flush=True)
 
     try:
-        wd = asyncio.create_task(watchdog(srv, plan.get("max_rss_mb", 6500), emit, asyncio.current_task()))
+        wd = asyncio.create_task(watchdog(srv, plan.get("max_rss_mb", 6144), emit, asyncio.current_task()))
         w = loadgen.World("127.0.0.1", API_PORT, STUB_PORT, max(l["clients"] for l in plan["levels"]), token,
                           PG_URL if plan.get("pg") else None, srv.pid)
         for _ in range(120):
@@ -146,7 +161,7 @@ async def session(plan: dict, out_path: str):
         else:
             emit({"event": "server_did_not_start"})
             return
-        emit({"event": "start", "cpus": os.cpu_count(), "free_gb": round(free_gb(), 1),
+        emit({"event": "start", "server_binary_sha": sh("sha256sum", binary).stdout.split()[0][:16], "cpus": os.cpu_count(), "free_gb": round(free_gb(), 1),
               "loadavg": os.getloadavg()[0], "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1)})
         await w.stub.request("POST", "/_config", {"latency": 0})
         emit({"event": "ontology", "r": await loadgen.ensure_ontology(w)})
@@ -154,17 +169,77 @@ async def session(plan: dict, out_path: str):
         emit({"event": "sign_in", "people": len(w.people), "secs": round(secs, 1),
               "per_person_ms": round(secs / len(w.people) * 1000, 1)})
         off = 0
-        s = await loadgen.seed(w, plan["seed"], concurrency=plan.get("seed_concurrency", 2))
-        vis = await loadgen.wait_visible(w, timeout=60)
-        lc, off = log_counts(logp, off)
-        v = await loadgen.verify(w)
-        emit({"event": "seed", **s, "visible": vis, "verify": v, "log": lc,
-              "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1)})
+        total_seeded = 0
+
+        async def grow(to: int, conc: int):
+            """Seeds up to `to` records through the public chat + save path, reporting memory
+            and rate every `step` records, then waits for the queue and reads back."""
+            nonlocal total_seeded, off
+            n = to - total_seeded
+            if n <= 0:
+                return
+            step = max(250, min(5000, n // 10))
+
+            def progress(done, secs, errs):
+                emit({"event": "seed_progress", "records": total_seeded + done, "secs": round(secs, 1),
+                      "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1),
+                      "loadavg": os.getloadavg()[0], "errors": errs, "queue": pg_jobs(), "cpu_s": cpu_s()})
+
+            s = await loadgen.seed(w, n, concurrency=conc, progress=progress, step=step)
+            total_seeded += n
+            t_q = time.monotonic()
+            idle = await wait_idle(420)
+            vis = await loadgen.wait_visible(w, timeout=60)
+            lc, off = log_counts(logp, off)
+            v = await loadgen.verify(w)
+            emit({"event": "seed", "target": to, "concurrency": conc, **s, "queue_drain_s": round(time.monotonic() - t_q, 1),
+                  "queue_idle": idle, "jobs": pg_jobs(), "visible": vis, "verify": v, "log": lc,
+                  "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1),
+                  "loadavg": os.getloadavg()[0]})
+
+        def pg_jobs():
+            if not plan.get("pg"):
+                return None
+            out = loadgen.psql_scalar(PG_URL, "select string_agg(state || '=' || n, ',') from (select state, count(*) n from jobs group by 1 order by 1) t")
+            return out
+
+        def cpu_s():
+            return round(loadgen.proc_cpu_ticks(srv.pid) / os.sysconf("SC_CLK_TCK"), 1)
+
+        async def wait_idle(limit: float):
+            """Waits until nothing is queued or leased (Postgres sessions only). Returns when the
+            queue first had nothing queued (`queued0_s`: the work itself is done; only leases of
+            requests the client dropped may remain) and when it was fully idle (`idle_s`), or None
+            for a session without Postgres."""
+            if not plan.get("pg"):
+                await asyncio.sleep(3)
+                return None
+            t = time.monotonic()
+            out: dict = {"idle": False}
+            while time.monotonic() - t < limit:
+                q = loadgen.psql_scalar(PG_URL, "select coalesce(sum((state='queued')::int),0) || ',' || coalesce(sum((state='leased')::int),0) from jobs")
+                if q and "," in q:
+                    queued, leased = (int(x) for x in q.split(","))
+                    if queued == 0 and "queued0_s" not in out:
+                        out["queued0_s"] = round(time.monotonic() - t, 1)
+                        out["leased_at_queued0"] = leased
+                    if queued == 0 and leased == 0:
+                        out["idle"] = True
+                        out["idle_s"] = round(time.monotonic() - t, 1)
+                        return out
+                await asyncio.sleep(1)
+            return out
+
+        await grow(plan["seed"], plan.get("seed_concurrency", 8))
         await loadgen.collect_ids(w)
         for lv in plan["levels"]:
-            if free_gb() < 9:
+            if free_gb() < MIN_FREE_GB:
                 emit({"event": "stopped_low_disk", "free_gb": round(free_gb(), 1)})
                 break
+            if lv["workload"] == "seed":  # grow the workspace to lv["to"] records
+                await grow(lv["to"], lv.get("concurrency", 8))
+                await loadgen.collect_ids(w)
+                continue
             await w.stub.request("POST", "/_config", {"latency": lv.get("latency", 0)})
             before = len(w.acked)
             rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5))
@@ -172,9 +247,12 @@ async def session(plan: dict, out_path: str):
             lc, off = log_counts(logp, off)
             rec["log"] = lc
             rec["event"] = "level"
-            rec["seed"] = plan["seed"]
+            rec["seed"] = total_seeded
+            rec["jobs_after_load"] = pg_jobs()
             if len(w.acked) > before:
-                await asyncio.sleep(1)
+                t_q = time.monotonic()
+                rec["queue_wait"] = await wait_idle(lv.get("drain", 600))
+                rec["jobs_after_wait"] = pg_jobs()
                 rec["visible"] = await loadgen.wait_visible(w, timeout=30)
                 rec["verify"] = await loadgen.verify(w)
                 lc2, off = log_counts(logp, off)
