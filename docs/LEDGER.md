@@ -117,6 +117,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0089 | Read cost on a bucket at realistic size (measurement) | 40 | spike | claude-code-standard | landed | 8b19511 |
 | 0090 | Spike: a store backend on slate-orm (SlateDB on object storage) | 40 | spike | claude-code-standard | landed | e8aa18e |
 | 0091 | One large tenant under parallel load (measurement) | 40 | spike | claude-code-standard | ready |  |
+| 0092 | Reads that do not grow with the workspace (persistent backend) | 41 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
