@@ -1,0 +1,6 @@
+id = "0104"
+commit = "8be87fdfc0e25494afb9ce236059546c0494c066602afbca49f4cc7fa5458959"
+landed_at = "2026-12-05T18:05:05Z"
+agent = "worker104"
+tests_passed = 263
+notes = "KO_TICK_SECS default 900; one tick per tenant at a time. Chart template logic not rendered locally (CI renders it). Wanted from the worker crate: SkillEngine::next_due. Code was committed in a WIP checkpoint."

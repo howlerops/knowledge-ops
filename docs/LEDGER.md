@@ -129,7 +129,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0101 | UI: apply customisations, Customise screen, dev panel | 47 | code | claude-code-standard | landed | 27b03460d9add21b56d4a25bfabd0f79fc65964c4a6cf53e2f92f50ad58e981a |
 | 0102 | Personal code mods on desktop and mobile: how (spike) | 48 | spike | claude-code-standard | landed | 7c669c31949fe5cfd713cba104f875ec279dfae7547e56e2ce60d41e10eee9e7 |
 | 0103 | Deploy to Fly with scale to zero | 48 | code | claude-code-standard | landed | 6f6b8372e508be3160d95fead3fb8ea8e29c45f7270e0f5dd3abef5d91710012 |
-| 0104 | Schedule the tick; server follow-ups from 0097 to 0103 | 49 | fix | claude-code-standard | ready |  |
+| 0104 | Schedule the tick; server follow-ups from 0097 to 0103 | 49 | fix | claude-code-standard | landed | 8be87fdfc0e25494afb9ce236059546c0494c066602afbca49f4cc7fa5458959 |
 
 <!-- adlc:end -->
 
