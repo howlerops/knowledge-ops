@@ -69,7 +69,8 @@ async fn run() -> Result<(), String> {
     tokio::fs::create_dir_all(&data_dir)
         .await
         .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
-    let graphs = graph_root(&data_dir, var("KO_GRAPH_ROOT").as_deref()).map_err(|e| e.to_string())?;
+    let graphs =
+        graph_root(&data_dir, var("KO_GRAPH_ROOT").as_deref()).map_err(|e| e.to_string())?;
     let store = OmnigraphStore::open(OmnigraphConfig::new(graphs.clone()))
         .await
         .map_err(|e| format!("cannot open the graph store: {e}"))?;

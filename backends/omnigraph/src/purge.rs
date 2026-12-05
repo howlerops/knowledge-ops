@@ -430,6 +430,21 @@ fn name_of(generation: u64) -> String {
     }
 }
 
+/// Whether `message` is the failure of deleting the bare prefix key `uri` itself because the
+/// store said the key does not exist (`NoSuchKey`): the last step of the engine's
+/// `delete_prefix`, after every listed object was deleted.
+fn marker_delete_missed(message: &str, uri: &str) -> bool {
+    let key = uri
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'));
+    match key {
+        Some((_, key)) => {
+            message.contains("NoSuchKey") && message.contains(&format!("for key {key}:"))
+        }
+        None => false,
+    }
+}
+
 impl TenantDir {
     /// The live graph directory name and the pointer's version.
     pub(crate) async fn pointer(&self) -> Result<Pointer, StoreError> {
@@ -468,10 +483,27 @@ impl TenantDir {
     pub(crate) async fn remove(&self, name: &str) -> Result<(), StoreError> {
         match self {
             Self::Local(dir) => remove_dir(&dir.join(name)).await,
-            Self::Object { adapter, prefix } => adapter
-                .delete_prefix(&format!("{prefix}/{name}"))
-                .await
-                .map_err(be),
+            Self::Object { adapter, prefix } => {
+                let uri = format!("{prefix}/{name}");
+                match adapter.delete_prefix(&uri).await {
+                    Ok(()) => Ok(()),
+                    Err(e) if marker_delete_missed(&e.to_string(), &uri) => {
+                        // Garage (v1.0.1) answers NoSuchKey to a delete of an absent key
+                        // where AWS S3 and R2 answer 204. The engine's `delete_prefix` ends
+                        // with a delete of the bare prefix key, so on Garage it fails after
+                        // everything under the prefix is already gone (and always on a
+                        // prefix that never existed). The failure names that very key; the
+                        // prefix is then required to hold no direct file before it counts
+                        // as removed. Any other failure is still an error.
+                        if adapter.list_dir(&uri).await.map_err(be)?.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(be(e))
+                        }
+                    }
+                    Err(e) => Err(be(e)),
+                }
+            }
         }
     }
 
@@ -552,6 +584,23 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn only_the_missing_bare_prefix_key_counts_as_removed() {
+        let uri = "s3://b/graphs/t/graph.omni.g1";
+        let msg = "storage delete_prefix failed for 's3://b/graphs/t/graph.omni.g1': Generic S3 \
+                   error: DeleteObjects request failed for key graphs/t/graph.omni.g1: Key not \
+                   found (code: NoSuchKey)";
+        assert!(marker_delete_missed(msg, uri));
+        // another key, another error, or a local path: still failures
+        assert!(!marker_delete_missed(&msg.replace("g1:", "g1/x:"), uri));
+        assert!(!marker_delete_missed(
+            &msg.replace("NoSuchKey", "AccessDenied"),
+            uri
+        ));
+        assert!(!marker_delete_missed(msg, "/tmp/graph.omni.g1"));
+    }
+
     use omnigraph_storage::simulated_bucket::{Provider, SimulatedBucket};
 
     /// A tenant prefix on a fresh simulated bucket, with the engine's own storage client.

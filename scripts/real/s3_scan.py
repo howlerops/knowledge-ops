@@ -9,7 +9,8 @@ S3_ACCESS_KEY, S3_SECRET_KEY. Exit 0 always on success of the scan; prints one l
 needle with the number of objects containing it. With --expect-absent exits 1 if any is found,
 with --expect-present exits 1 if any is missing.
 """
-import argparse, datetime, hashlib, hmac, os, sys, urllib.parse, urllib.request
+import argparse, base64, datetime, hashlib, hmac, os, sys, urllib.parse, urllib.request
+import urllib.error
 import xml.etree.ElementTree as ET
 
 EP = os.environ["S3_ENDPOINT"].rstrip("/")
@@ -24,7 +25,8 @@ def _sign(key, msg):
     return hmac.new(key, msg.encode(), hashlib.sha256).digest()
 
 
-def request(path, query):
+def request(path, query, method="GET", body=b"", extra=None, status=False):
+    extra = extra or {}
     now = datetime.datetime.now(datetime.timezone.utc)
     amz, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
     canon_q = "&".join(
@@ -32,22 +34,31 @@ def request(path, query):
         for k, v in sorted(query.items())
     )
     canon_path = urllib.parse.quote(path, safe="/")
-    payload = hashlib.sha256(b"").hexdigest()
-    headers = f"host:{HOST}\nx-amz-content-sha256:{payload}\nx-amz-date:{amz}\n"
-    signed = "host;x-amz-content-sha256;x-amz-date"
-    canon = f"GET\n{canon_path}\n{canon_q}\n{headers}\n{signed}\n{payload}"
+    payload = hashlib.sha256(body).hexdigest()
+    hdrs = {"host": HOST, "x-amz-content-sha256": payload, "x-amz-date": amz}
+    hdrs.update({k.lower(): v for k, v in extra.items()})
+    names = sorted(hdrs)
+    headers = "".join(f"{n}:{hdrs[n]}\n" for n in names)
+    signed = ";".join(names)
+    canon = f"{method}\n{canon_path}\n{canon_q}\n{headers}\n{signed}\n{payload}"
     scope = f"{day}/{REGION}/s3/aws4_request"
     to_sign = f"AWS4-HMAC-SHA256\n{amz}\n{scope}\n{hashlib.sha256(canon.encode()).hexdigest()}"
     k = _sign(_sign(_sign(_sign(("AWS4" + SK).encode(), day), REGION), "s3"), "aws4_request")
     sig = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
     auth = f"AWS4-HMAC-SHA256 Credential={AK}/{scope}, SignedHeaders={signed}, Signature={sig}"
     url = f"{EP}{canon_path}" + (f"?{canon_q}" if canon_q else "")
-    req = urllib.request.Request(url, headers={
-        "x-amz-date": amz, "x-amz-content-sha256": payload, "Authorization": auth})
+    send = {n: v for n, v in hdrs.items() if n != "host"}
+    send["Authorization"] = auth
+    req = urllib.request.Request(url, data=body or None, method=method, headers=send)
     # The endpoint is local: never go through the process proxy.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=60) as r:
-        return r.read()
+    try:
+        with opener.open(req, timeout=60) as r:
+            return (r.status, dict(r.headers), r.read()) if status else r.read()
+    except urllib.error.HTTPError as e:
+        if not status:
+            raise
+        return e.code, dict(e.headers), e.read()
 
 
 def list_objects(prefix):
@@ -66,19 +77,62 @@ def list_objects(prefix):
             return out
 
 
+def probe():
+    """What the engine's conditional pointer write and delete_prefix need from the server."""
+    key = f"/{BUCKET}/probe/pointer"
+    ok = True
+
+    def check(label, got, want):
+        nonlocal ok
+        good = got in want
+        ok = ok and good
+        print(f"  {'ok  ' if good else 'FAIL'} {label}: HTTP {got} (want {'/'.join(map(str, want))})")
+
+    st, h, _ = request(key, {}, "PUT", b"one\n", {"If-None-Match": "*"}, True)
+    check("PUT If-None-Match:* on a new key", st, (200,))
+    etag = next((v for k, v in h.items() if k.lower() == "etag"), '"none"')
+    st, _, _ = request(key, {}, "PUT", b"two\n", {"If-None-Match": "*"}, True)
+    check("PUT If-None-Match:* on an existing key", st, (412,))
+    st, _, _ = request(key, {}, "PUT", b"three\n", {"If-Match": '"deadbeef"'}, True)
+    check("PUT If-Match with a stale ETag", st, (412,))
+    st, h, _ = request(key, {}, "PUT", b"four\n", {"If-Match": etag}, True)
+    check("PUT If-Match with the current ETag", st, (200,))
+    st, _, b = request(key, {}, "GET", b"", None, True)
+    check("GET after the conditional update", st if b == b"four\n" else -1, (200,))
+    st, _, _ = request(f"/{BUCKET}/probe/absent", {}, "DELETE", b"", None, True)
+    print(f"  info DELETE of an absent key: HTTP {st} (AWS S3 answers 204)")
+    xml = b'<Delete><Object><Key>probe/absent</Key></Object></Delete>'
+    md5 = base64.b64encode(hashlib.md5(xml).digest()).decode()
+    st, _, b = request(f"/{BUCKET}", {"delete": ""}, "POST", xml, {"Content-MD5": md5}, True)
+    text = b.decode(errors="replace")
+    print(f"  info DeleteObjects with an absent key: HTTP {st}, {'<Error>' if '<Error>' in text else 'no <Error>'} "
+          f"{'NoSuchKey' if 'NoSuchKey' in text else ''} (AWS S3 reports it under <Deleted>)")
+    request(key, {}, "DELETE", b"", None, True)
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["list", "scan"])
+    ap.add_argument("cmd", choices=["list", "scan", "probe", "cat", "count"])
     ap.add_argument("--prefix", default="")
+    ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--expect-absent", action="store_true")
     ap.add_argument("--expect-present", action="store_true")
     ap.add_argument("needles", nargs="*")
     a = ap.parse_args()
+    if a.cmd == "probe":
+        return probe()
+    if a.cmd == "cat":
+        sys.stdout.write(request(f"/{BUCKET}/{a.prefix}", {}).decode())
+        return 0
     objs = list_objects(a.prefix)
+    if a.cmd == "count":
+        print(len(objs))
+        return 0
     total = sum(s for _, s in objs)
     print(f"bucket {BUCKET} prefix '{a.prefix}': {len(objs)} objects, {total} bytes")
     if a.cmd == "list":
-        for k, s in objs:
+        for k, s in (objs[: a.limit] if a.limit else objs):
             print(f"  {s:>10}  {k}")
         return 0
     needles = [n.encode() for n in a.needles]

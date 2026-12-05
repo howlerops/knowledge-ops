@@ -73,7 +73,7 @@ TOML
 docker run -d --name "$CONTAINER" --network host \
   -v "$WORK/garage.toml:/etc/garage.toml:ro" -v "$WORK/meta:/meta" -v "$WORK/data:/data" \
   "$IMAGE" /garage -c /etc/garage.toml server >/dev/null || fail "cannot start Garage"
-g() { docker exec "$CONTAINER" /garage -c /etc/garage.toml "$@"; }
+g() { docker exec "$CONTAINER" /garage -c /etc/garage.toml "$@" 2>>"$WORK/garage-cli.log"; }
 for _ in $(seq 1 60); do g status >/dev/null 2>&1 && break; sleep 1; done
 g status >/dev/null 2>&1 || { docker logs "$CONTAINER" 2>&1 | tail -20; fail "Garage did not come up"; }
 NODE="$(g node id 2>/dev/null | head -1 | cut -d@ -f1)"
@@ -91,6 +91,11 @@ note "$(docker run --rm --entrypoint /garage "$IMAGE" --version 2>/dev/null | he
 
 export S3_ENDPOINT="http://127.0.0.1:$S3_PORT" S3_REGION="$REGION" S3_BUCKET="$BUCKET" \
        S3_ACCESS_KEY="$AK" S3_SECRET_KEY="$SK"
+
+say "what the engine needs from the server (conditional writes, deletes), probed directly"
+PROBE_FAILED=0
+python3 -I "$SCAN" probe || PROBE_FAILED=1
+[ "$PROBE_FAILED" = 0 ] || note "FINDING: this server does not enforce the conditional writes of the pointer (see above); continuing to see what else works"
 
 # ---- the server -----------------------------------------------------------------------------
 [ -f "$WORK/master.key" ] || openssl rand -base64 32 > "$WORK/master.key"
@@ -141,7 +146,7 @@ printf '%s' "$TXT" | grep -q "$MARKER" || { echo "$TXT" | head -c 400; fail "fil
 note "file text read back through the API"
 
 say "objects in the bucket now, and a search for the marker (it must be found, or the later search proves nothing)"
-python3 -I "$SCAN" list --prefix "$PREFIX/" | head -15
+python3 -I "$SCAN" list --prefix "$PREFIX/" --limit 12
 python3 -I "$SCAN" scan --prefix "$PREFIX/" --expect-present "$MARKER" || fail "marker not found in the bucket after the write: the scan cannot prove anything"
 
 if [ -z "${KO_SKIP_MODEL:-}" ]; then
@@ -173,7 +178,7 @@ LST="$(api GET /v1/admin/erasures)"
 note "erasures: $(printf '%s' "$LST" | jq -c '[.erasures[] | {kind, state: .purge.state}]')"
 
 say "objects in the bucket after the purge, searched for the erased text"
-python3 -I "$SCAN" list --prefix "$PREFIX/" | head -30
+python3 -I "$SCAN" list --prefix "$PREFIX/" --limit 6
 python3 -I "$SCAN" scan --prefix "$PREFIX/" --expect-absent "$MARKER" "net 45" "$BODY_MARKER" || fail "erased text is still in the bucket"
 python3 -I "$SCAN" scan --prefix "" --expect-absent "$MARKER" || fail "erased text is somewhere in the bucket"
 
@@ -183,4 +188,33 @@ start_server
 api GET /v1/admin/erasures | jq -e '.erasures | length >= 1' >/dev/null || fail "erasure list lost after the purge and restart"
 note "ok"
 
+say "second purge: the pointer is replaced with If-Match, the old generation deleted"
+TENANT_DIR="$(python3 -I "$SCAN" list --prefix "$PREFIX/" | awk '/graph.current/ {print $2}' | sed 's|/graph.current||')"
+[ -n "$TENANT_DIR" ] || fail "no graph.current in the bucket"
+P1="$(python3 -I "$SCAN" cat --prefix "$TENANT_DIR/graph.current" | head -1)"
+note "pointer after the first purge: $P1"
+[ "$(python3 -I "$SCAN" count --prefix "$TENANT_DIR/graph.omni/")" = "0" ] || fail "the first generation (graph.omni) is still in the bucket"
+MARKER2="ZQX-S3B-$(openssl rand -hex 6)"
+printf 'The notice period for %s is 30 days.\n' "$MARKER2" > "$WORK/note2.txt"
+UP2="$(api POST /v1/files -F placement=company -F "file=@$WORK/note2.txt;filename=$MARKER2.txt;type=text/plain")"
+FILE2="$(printf '%s' "$UP2" | jq -r '.id // empty')"
+[ -n "$FILE2" ] || { echo "$UP2"; fail "second upload failed"; }
+python3 -I "$SCAN" scan --prefix "$PREFIX/" --expect-present "$MARKER2" || fail "second marker not in the bucket before its erasure"
+ER2="$(api DELETE "/v1/files/$FILE2")"
+[ "$(printf '%s' "$ER2" | jq -r '.purge.state')" = "done" ] || fail "second purge is not done: $(printf '%s' "$ER2" | head -c 300)"
+P2="$(python3 -I "$SCAN" cat --prefix "$TENANT_DIR/graph.current" | head -1)"
+note "pointer after the second purge: $P2"
+[ "$P1" != "$P2" ] || fail "the pointer did not move"
+[ "$(python3 -I "$SCAN" count --prefix "$TENANT_DIR/$P1/")" = "0" ] || fail "the replaced generation $P1 is still in the bucket"
+python3 -I "$SCAN" scan --prefix "" --expect-absent "$MARKER2" "$MARKER" || fail "erased text is somewhere in the bucket after the second purge"
+stop_server
+start_server
+api GET /v1/admin/erasures | jq -e '.erasures | length >= 2' >/dev/null || fail "erasure list lost after the second purge and restart"
+note "ok after a restart"
+
+if [ "$PROBE_FAILED" != 0 ]; then
+  say "RESULT: the storage steps passed, but the server does NOT enforce conditional writes (see the probe): the pointer's compare-and-swap is not protected on it"
+  FAILED=1
+  exit 1
+fi
 say "RESULT: every step passed"
