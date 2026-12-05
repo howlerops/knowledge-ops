@@ -468,7 +468,35 @@ async fn fresh_store(root: &str, s3: bool) -> OmnigraphStore {
     let mut config = OmnigraphConfig::new(root.to_owned());
     // Garage ignores conditional writes; this only matters for a purge, which this test never runs.
     config.allow_unconditional_pointer = s3;
+    // Spec 0092 knobs, for runs that compare settings: KO_READ_COST_COMPACT_EVERY (0 = never) and
+    // KO_READ_COST_BUDGET_MB. Unset, the defaults of the store are measured.
+    if let Some(n) = std::env::var("KO_READ_COST_COMPACT_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        config.compact_every_commits = n;
+    }
+    if let Some(mb) = std::env::var("KO_READ_COST_BUDGET_MB")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        config.cache_budget_bytes = mb << 20;
+    }
     OmnigraphStore::open(config).await.unwrap()
+}
+
+/// What the handle says it holds (spec 0092): images, estimated MiB, whether the table fit.
+async fn held(store: &OmnigraphStore, ctx: &TenantCtx) -> String {
+    match store.cache_stats(ctx).await {
+        Ok(s) => format!(
+            "held_images={} est_mb={:.0} budget_mb={:.0} too_big={}",
+            s.images,
+            s.bytes as f64 / 1048576.0,
+            s.budget as f64 / 1048576.0,
+            s.too_big
+        ),
+        Err(e) => format!("held=unknown({e})"),
+    }
 }
 
 // ---- the measurement ---------------------------------------------------------------------------
@@ -660,9 +688,10 @@ async fn measure_size(size: usize) {
         })
         .await;
         println!(
-            "RSS size={size} backend={backend} after=\"{name} @head x4 on one fresh handle\" rss_mb={:.0} delta_mb={:.0}",
+            "RSS size={size} backend={backend} after=\"{name} @head x4 on one fresh handle\" rss_mb={:.0} delta_mb={:.0} {}",
             rss_mb(),
-            rss_mb() - rss0
+            rss_mb() - rss0,
+            held(&store, &ctx).await
         );
         // 50 commits back, on the same (warm at head) handle.
         m.once(
@@ -677,9 +706,10 @@ async fn measure_size(size: usize) {
         })
         .await;
         println!(
-            "RSS size={size} backend={backend} after=\"{name} also @{BACK} back\" rss_mb={:.0} delta_mb={:.0}",
+            "RSS size={size} backend={backend} after=\"{name} also @{BACK} back\" rss_mb={:.0} delta_mb={:.0} {}",
             rss_mb(),
-            rss_mb() - rss0
+            rss_mb() - rss0,
+            held(&store, &ctx).await
         );
         // Back at the head: is it still served from memory?
         m.repeat(

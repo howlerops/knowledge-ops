@@ -214,7 +214,10 @@ async fn same(
             for limit in [0, 1, 3, 50] {
                 let a = hot.search_text(ctx, at, q, types, limit).await.unwrap();
                 let b = mem.search_text(ctx, at, q, types, limit).await.unwrap();
-                assert_eq!(a, b, "{what}: search {q:?} {types:?} limit {limit} at {at:?}");
+                assert_eq!(
+                    a, b,
+                    "{what}: search {q:?} {types:?} limit {limit} at {at:?}"
+                );
             }
         }
     }
@@ -338,7 +341,10 @@ async fn a_budget_that_holds_nothing_still_answers() {
         "no budget",
     )
     .await;
-    assert!(stats.too_big && stats.images == 0 && stats.bytes == 0, "{stats:?}");
+    assert!(
+        stats.too_big && stats.images == 0 && stats.bytes == 0,
+        "{stats:?}"
+    );
 }
 
 /// The image fits but its text index does not: search scans the nodes and still ranks the same.

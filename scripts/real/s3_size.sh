@@ -10,13 +10,16 @@
 # $OUT/size-<size>-<backend>.log, then removes the container and its data. The size is skipped when
 # free space on / is under MIN_FREE_GB (8), and the run is stopped after SIZE_SECS (default 2400,
 # of which KO_READ_COST_LOAD_SECS, default 600, is for loading).
+# GARAGE_CONTAINER=name picks the container name (default w89-garage; spec 0092 used w92-garage), S3_BASE_PORT the
+# first of four ports (default 39060). KO_READ_COST_COMPACT_EVERY and KO_READ_COST_BUDGET_MB pass through to the
+# store's settings (spec 0092; unset measures the defaults).
 # TAG=-c20 adds a suffix to the log names (use with KO_READ_COST_COMMIT_ITEMS=20 for small bulk commits).
 # Needs docker (image dxflrs/garage:v1.0.1, no other image), openssl; credentials are never printed.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 IMAGE="${GARAGE_IMAGE:-dxflrs/garage:v1.0.1}"
-CONTAINER="w89-garage"
+CONTAINER="${GARAGE_CONTAINER:-w89-garage}"
 BASE="${S3_BASE_PORT:-39060}"
 S3_PORT=$((BASE + 1)); RPC_PORT=$((BASE + 2)); ADMIN_PORT=$((BASE + 3))
 BUCKET="ko-size"

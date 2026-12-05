@@ -143,8 +143,7 @@ impl TextIndex {
                     self.bytes += POSTING_BYTES;
                 }
             } else {
-                self.post
-                    .insert(Arc::from(w.as_str()), Arc::new(vec![id]));
+                self.post.insert(Arc::from(w.as_str()), Arc::new(vec![id]));
                 self.bytes += POSTING_BYTES + w.len() + TOKEN_OVERHEAD;
             }
         }
@@ -452,7 +451,8 @@ impl Image {
 
 /// Orders `(shared tokens, node)` pairs best first, ties by node id, and keeps `limit`.
 fn ranked(mut hits: Vec<(u32, NodeId)>, query_len: usize, limit: usize) -> Vec<SearchHit> {
-    let order = |a: &(u32, NodeId), b: &(u32, NodeId)| (Reverse(a.0), a.1).cmp(&(Reverse(b.0), b.1));
+    let order =
+        |a: &(u32, NodeId), b: &(u32, NodeId)| (Reverse(a.0), a.1).cmp(&(Reverse(b.0), b.1));
     if limit > 0 && hits.len() > limit {
         hits.select_nth_unstable_by(limit - 1, order);
         hits.truncate(limit);

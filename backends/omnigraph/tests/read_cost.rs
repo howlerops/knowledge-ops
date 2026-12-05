@@ -382,12 +382,7 @@ const HANDFUL: usize = 8;
 
 /// One commit of `n` items: a Doc, claims and `contains` edges from the Doc to the first claims.
 /// Returns (doc, a claim of it).
-async fn put_items(
-    store: &OmnigraphStore,
-    ctx: &TenantCtx,
-    n: usize,
-    at: i64,
-) -> (Node, Node) {
+async fn put_items(store: &OmnigraphStore, ctx: &TenantCtx, n: usize, at: i64) -> (Node, Node) {
     let claims = (n.saturating_sub(1)) * 3 / 5;
     let edges = n - 1 - claims;
     let doc = node("Doc", &format!("doc {at} payment"));
@@ -412,7 +407,10 @@ async fn put_items(
         )
         .await
         .unwrap();
-    (doc, cl.first().cloned().unwrap_or_else(|| node("Claim", "x")))
+    (
+        doc,
+        cl.first().cloned().unwrap_or_else(|| node("Claim", "x")),
+    )
 }
 
 /// What the four kinds of read cost right now: (requests, of which table data) each, and that
@@ -428,24 +426,46 @@ async fn read_costs(
     let mut out = Vec::new();
     let m = mark();
     assert!(store.get_node(ctx, at, claim.id).await.unwrap().is_some());
-    out.push(("get_node", total(m), since(m).get("get").copied().unwrap_or(0)));
+    out.push((
+        "get_node",
+        total(m),
+        since(m).get("get").copied().unwrap_or(0),
+    ));
     let m = mark();
     let n = store
         .nodes_by_type(ctx, at, &TypeName::new("Doc"))
         .await
         .unwrap();
     assert_eq!(n.len(), docs);
-    out.push(("nodes_by_type", total(m), since(m).get("get").copied().unwrap_or(0)));
+    out.push((
+        "nodes_by_type",
+        total(m),
+        since(m).get("get").copied().unwrap_or(0),
+    ));
     let m = mark();
-    assert!(!store.edges_from(ctx, at, doc.id, None).await.unwrap().is_empty());
-    out.push(("edges_from", total(m), since(m).get("get").copied().unwrap_or(0)));
+    assert!(
+        !store
+            .edges_from(ctx, at, doc.id, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    out.push((
+        "edges_from",
+        total(m),
+        since(m).get("get").copied().unwrap_or(0),
+    ));
     let m = mark();
     let hits = store
         .search_text(ctx, at, "payment terms", None, 32)
         .await
         .unwrap();
     assert_eq!(hits.len(), 32);
-    out.push(("search_text", total(m), since(m).get("get").copied().unwrap_or(0)));
+    out.push((
+        "search_text",
+        total(m),
+        since(m).get("get").copied().unwrap_or(0),
+    ));
     out
 }
 

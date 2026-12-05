@@ -17,9 +17,9 @@ use omnigraph_compiler::query::ast::Literal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use ko_store::snapshot::Snapshot;
 use ko_kernel::TypeName;
 use ko_store::SearchHit;
+use ko_store::snapshot::Snapshot;
 
 use crate::image::{Image, ItemRow, query_tokens, search_nodes};
 
@@ -388,12 +388,7 @@ impl Graph {
         Omnigraph::exists(uri).await.map_err(be)
     }
 
-    fn wrap(
-        uri: &str,
-        db: Omnigraph,
-        write: Arc<tokio::sync::Mutex<()>>,
-        limits: Limits,
-    ) -> Self {
+    fn wrap(uri: &str, db: Omnigraph, write: Arc<tokio::sync::Mutex<()>>, limits: Limits) -> Self {
         let queries = QUERIES
             .replace("__SCAN_LIMIT__", &(limits.scan_rows() + 1).to_string())
             .replace("__INDEX_LIMIT__", &(limits.index_rows() + 1).to_string());

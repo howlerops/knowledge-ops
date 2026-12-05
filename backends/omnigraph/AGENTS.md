@@ -90,9 +90,9 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
     reads as it was.
   - `images` (graph commit -> every `Item` row): one scan (`items_scan`) per commit serves
     `get_node`, `get_edge`, `live_nodes`, `nodes_of_type`, `edges_at`, `load_snapshot` and
-    `raw_items` from memory. A commit never changes, so entries need no invalidation; at most
-    2000 rows / 4 MiB per image, 16 images / 16 MiB per handle; a bigger table sets `too_big`
-    and those reads go to the engine as before (point queries, still on the branch when hinted).
+    `raw_items` from memory. A commit never changes, so entries need no invalidation. (Spec 0092
+    replaced the 2000-row / 16 MiB limits by a byte budget and derives the image of a commit this
+    handle wrote from its parent's: see the next section.)
   - `recs`/`og_to_ours` (as before) are now filled by one index scan (`index_scan`, at most
     5000 records / 16 MiB) on the first miss instead of one index-branch query per commit.
 - `head()` asks the engine's `resolve_snapshot` (one freshness probe) instead of
@@ -105,6 +105,64 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
 - `tests/read_cost.rs` counts the requests the engine makes on its simulated bucket:
   repeated reads touch no table data, never grow, and a write, an older commit, tenants and a
   purge are all checked for stale reads.
+
+## Reads that do not grow with the workspace (spec 0092)
+
+Spec 0089 measured the 0086 design at size: one row past 2,000 items every read cost about one
+request per commit ever made, `search_text` rebuilt a snapshot per call, and the first read after
+every write scanned the table. What replaced it (all per `Graph` handle, so per tenant and per purge
+generation; `src/image.rs` and `src/graph.rs`). Numbers: `docs/spikes/0092-after.md`.
+
+- **Images, by Omnigraph commit id, no row limit.** An `Image` holds every `Item` row of one commit
+  (tombstones included, exactly as stored) and three id-ordered maps over the live rows: nodes by
+  type, edges by source, edges by target. `get_node`, `get_edge`, `live_nodes`, `nodes_by_type`,
+  `edges_from/to`, `load_snapshot`, `search_text` and `raw_items` are answered from it. A commit never
+  changes, so nothing is ever invalidated; a purge builds a new `Graph` with empty caches.
+- **A write does not cause a scan.** `Graph::write` remembers the rows it replaced and the engine's
+  parent of the commit it made (`receipt.commit.parent_commit_id`, so the chain is the engine's own
+  lineage, not an assumption). The first read of that commit derives its image from the nearest held
+  ancestor (`Graph::derive`: apply the merged edits on a copy; the inner maps are shared, `Arc::make_mut`
+  copies only what changed). Edits are remembered for at most 4,096 commits and a budget/8 of bytes;
+  a handle that only wrote (a bulk load) has no ancestor, so its first read scans once, and so does
+  the first read of a commit made by another process.
+- **Budget** `OmnigraphConfig::cache_budget_bytes` (default 256 MiB per open tenant graph, so at most
+  that times `max_open_graphs`). An estimate that runs high on purpose (`ItemRow::cost`: 320 bytes of
+  overhead per row plus its strings, text index postings and tokens counted too; images that share rows
+  are each charged in full). At most 16 images; past the budget the least recently used go first and a
+  branch head's image last. A single image over the budget is not held, `too_big` is set for the handle
+  and every read goes to the engine as before 0086 (a point query on the branch's warm path). Scans are
+  limited to `budget/1024` rows (at least 1,000). Not counted: the commit records (`recs`, about 1 KiB per
+  commit, loaded by one scan limited to budget/4 bytes and 100,000 records, then added to one by one), and
+  the engine's own caches.
+- **`search_text`** keeps the ranking of `MemoryStore` (share of the query's distinct tokens a node
+  contains, best first, ties by node id): `Image::search_indexed` counts postings of an inverted index
+  (token -> sorted live node ids) built on the first search of an image (`spawn_blocking`) and carried
+  forward, edit by edit, into the images derived from it. If the index does not fit the budget the image's
+  nodes are scanned (`search_scan`); if there is no image, the engine's snapshot is (as before).
+  `tests/image_cache.rs` compares every answer with `MemoryStore` over random histories.
+- **Freshness is unchanged:** a read at a branch still asks the engine for the head (two HEAD
+  requests; `Graph::head`), so a commit made by another process is noticed and, being unknown, is
+  scanned. A read pinned to a commit id (what a `View` does) asks nothing: 0 requests.
+- **Compaction** (`OmnigraphStore::compact`, and every `compact_every_commits` = 100 commits on `main`,
+  0 = never; `Graph::compact_main`): the engine's `optimize` merges the fragments of `Item` and `Ledger`
+  (300 fragments after 300 commits become 1). It publishes one more graph commit on `main`, which we tag
+  with the actor `ko:<id of the commit it follows>`, so `head()` still maps to our id and the log is
+  unchanged; then the record of that commit in `ko/index` is moved to the compacted snapshot (`og`,
+  `compacted: true`), so reads pinned to the head commit use the compacted tables. Nothing is deleted
+  (`cleanup` would destroy the history snapshots and the purge need), so the bucket holds one more copy
+  of the table per run until a purge, which deletes the whole generation; the table is rewritten whole
+  each time. Old snapshots read exactly as before. `optimize` works on `main` only: other branches and
+  `ko/index` keep one fragment per commit, which is why a cold open (the first read of a handle, or of a
+  tenant evicted from the handle cache) still costs about one request per commit (the index scan).
+  It runs inside the commit that crosses the line, under the writer lock; a failure is logged and the
+  next commit retries. The engine tags nothing itself: if `optimize` finds the head moved (another
+  process writing) the compaction is reported as an error after the fact.
+  `tests/compaction.rs`: tags, `ko/index`, old commits, log, branches, merge, and a purge afterwards that
+  leaves the text in no object.
+- **What is still slow:** a cold handle (scan of the table: requests grow with the fragments of `main`,
+  fewer after compaction; the index scan grows with the commits); reads at an old commit of a handle that
+  did not derive it (a scan of that snapshot: its fragments); the purge at size (`raw_items` of a big tenant
+  falls back to point queries per commit, as before). `docs/spikes/0092-after.md` has the numbers.
 
 ## The purge on a server that enforces conditional writes (spec 0087)
 
