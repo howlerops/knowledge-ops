@@ -127,6 +127,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0099 | CI workflow that carries out a change request | 46 | tooling | claude-code-standard | landed | 65081c0f42a1119fa740ec06e10893da849bdd3c240a83e7a7ef943505cc6950 |
 | 0100 | Canary UI bundles, CI callback, erasing customisations | 47 | code | claude-code-standard | ready |  |
 | 0101 | UI: apply customisations, Customise screen, dev panel | 47 | code | claude-code-standard | ready |  |
+| 0102 | Personal code mods on desktop and mobile: how (spike) | 48 | spike | claude-code-standard | ready |  |
+| 0103 | Deploy to Fly with scale to zero | 48 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

@@ -145,3 +145,12 @@ could be run).
   and needs no router change; a path prefix does not (the app's router and the sign-in
   redirect escape it). Each canary is built with its own app `id` so storage is separate.
 - Dev hot reload on the web is state-preserving, 170 to 290 ms from save to screen on our UI.
+
+## Decision 5 (owner, 2026-12-05): personal code mods on desktop and mobile
+
+Allowed. On a person's own desktop or mobile build, code mods load from their local app
+home, as in Herdr: trusted code with that person's own access, not sandboxed, never shared
+as code from those targets (sharing stays data there, and isolated mods on the web).
+nsh 0.8 cannot do this from TSX today (spike 0096), so it needs engineering first: spike
+0102 finds the way (native host code that runs a mod in a second VM or the app's VM, or an
+upstream nsh change) and what the person is told before they load one.

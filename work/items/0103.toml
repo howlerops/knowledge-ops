@@ -1,0 +1,9 @@
+id = "0103"
+title = "Deploy to Fly with scale to zero"
+spec = "docs/specs/0103-fly-scale-to-zero.md"
+wave = "48"
+kind = "code"
+depends_on = ["0078", "0084", "0092", "0093"]
+owns = ["deploy/fly/**", "docs/DEPLOY-FLY.md", "scripts/real/idle_exit.sh", "crates/api/src/serve.rs", "crates/api/src/idle.rs", "crates/api/tests/idle_exit.rs", "crates/api/src/lib.rs", "crates/api/src/main.rs"]
+crates = ["ko-api"]
+harness = "claude-code-standard"
