@@ -7,6 +7,7 @@
 
 mod commit_id;
 mod graph;
+mod image;
 mod purge;
 mod root;
 
@@ -27,9 +28,9 @@ use ko_store::{
 use serde_json::{Value, json};
 
 use commit_id::commit_id;
-use graph::{Graph, Rec, be, edge_key, node_key, og_branch, our_branch};
+use graph::{Graph, Limits, Rec, be, edge_key, node_key, og_branch, our_branch};
 use ko_store::merge::{Merge, three_way};
-use ko_store::snapshot::{Snapshot, changes_from_diff};
+use ko_store::snapshot::changes_from_diff;
 
 /// Configuration of an [`OmnigraphStore`].
 #[derive(Debug, Clone)]
@@ -50,6 +51,21 @@ pub struct OmnigraphConfig {
     /// than this far off, is old. Default one hour. Keep it far above the clock skew between
     /// server processes; `Duration::ZERO` (tests only) makes every other build abandoned.
     pub abandoned_after: std::time::Duration,
+    /// What one open tenant graph may hold in memory, in estimated bytes (default 256 MiB): the
+    /// rows of the commits it has read, with the maps and the text index that serve reads and
+    /// `search_text` without asking the storage (spec 0092). Past it the least recently used
+    /// commit images are dropped (a branch head's last), and a read of a dropped commit scans
+    /// the table again. A tenant whose table alone is over it keeps nothing: each read is an
+    /// engine query, as before spec 0086. The estimate runs high on purpose (see
+    /// `docs/spikes/0092-after.md`). The total is this times `max_open_graphs` at most.
+    pub cache_budget_bytes: usize,
+    /// Compact the tables of `main` (the engine's `optimize`) once a commit on `main` is this
+    /// many commits past the last compaction (default 100; 0 never). It runs inside the commit
+    /// that crosses the line, under the tenant's writer lock, and a failure is logged, not
+    /// returned. Compaction rewrites the tables into a few large files and keeps every old file,
+    /// so the bucket holds one more copy of the table per run until the tenant is purged (a
+    /// purge builds a fresh graph and deletes the old one whole).
+    pub compact_every_commits: usize,
 }
 
 /// Where a test hook is called during a purge (spec 0088). Not part of the supported API.
@@ -88,6 +104,8 @@ impl OmnigraphConfig {
             max_open_graphs: 64,
             allow_unconditional_pointer: false,
             abandoned_after: std::time::Duration::from_secs(3600),
+            cache_budget_bytes: 256 << 20,
+            compact_every_commits: 100,
         }
     }
 }
@@ -109,6 +127,8 @@ pub struct OmnigraphStore {
     max_open: usize,
     allow_unconditional_pointer: bool,
     abandoned_after: std::time::Duration,
+    limits: Limits,
+    compact_every: usize,
     /// What the conditional-write probe found on this store's server (a property of the
     /// server, so one answer serves every tenant). Only a finished probe is kept: a probe
     /// that failed to run is tried again.
@@ -173,6 +193,10 @@ impl OmnigraphStore {
             max_open: config.max_open_graphs.max(1),
             allow_unconditional_pointer: config.allow_unconditional_pointer,
             abandoned_after: config.abandoned_after,
+            limits: Limits {
+                budget_bytes: config.cache_budget_bytes,
+            },
+            compact_every: config.compact_every_commits,
             probed: std::sync::Mutex::new(None),
             state: tokio::sync::Mutex::new(State::default()),
             failpoint: std::sync::Mutex::new(None),
@@ -263,7 +287,7 @@ impl OmnigraphStore {
             return Ok(None);
         }
         let lock = Self::lock_for(&mut st, tenant);
-        let g = Arc::new(Graph::open(&uri, lock).await?);
+        let g = Arc::new(Graph::open(&uri, lock, self.limits).await?);
         if !g.is_created().await? {
             return Ok(None);
         }
@@ -467,7 +491,7 @@ impl OmnigraphStore {
         let fresh = async {
             tenant_dir.make_durable(&new_name).await?;
             // The new graph must open before anything points at it.
-            let fresh = Graph::open(&new_uri, Arc::clone(&g.g.write)).await?;
+            let fresh = Graph::open(&new_uri, Arc::clone(&g.g.write), self.limits).await?;
             if !fresh.is_created().await? {
                 return Err(StoreError::Backend(
                     "rebuilt graph is incomplete".to_owned(),
@@ -569,9 +593,32 @@ impl OmnigraphStore {
             depth,
             og,
             redacted: false,
+            compacted: false,
         })
         .await?;
         Ok(commit)
+    }
+
+    /// Compacts `main` when `commit_depth` commits on it lie past the last compaction. A
+    /// failure is only logged: the commit it follows is already durable and correct, and the
+    /// next commit tries again.
+    async fn compact_if_due(&self, g: &Graph, branch: &BranchName, commit_depth: usize) {
+        if !branch.is_main() || !g.compaction_due(commit_depth, self.compact_every) {
+            return;
+        }
+        if let Err(e) = g.compact_main().await {
+            tracing::warn!(error = %e, "compaction of main failed; reads keep working");
+        }
+    }
+
+    /// Compacts the tables of `main` now (spec 0092), whatever the schedule says: the engine's
+    /// `optimize` followed by moving the head commit's record to the compacted snapshot. Holds
+    /// the tenant's writer lock for the whole run. Returns whether a compaction was published.
+    /// Call it from a maintenance tick; commits already do it every
+    /// [`OmnigraphConfig::compact_every_commits`].
+    pub async fn compact(&self, ctx: &TenantCtx) -> Result<bool, StoreError> {
+        let g = self.writer(ctx).await?;
+        g.compact_main().await
     }
 
     /// Every commit reachable from `id` through any parent, `id` included.
@@ -687,22 +734,6 @@ async fn check_integrity(g: &Graph, og: &str, changes: &[Change]) -> Result<(), 
     }
 }
 
-fn tokens(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-fn collect_strings(v: &Value, out: &mut BTreeSet<String>) {
-    match v {
-        Value::String(s) => out.extend(tokens(s)),
-        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
-        Value::Object(m) => m.values().for_each(|x| collect_strings(x, out)),
-        _ => {}
-    }
-}
-
 #[async_trait::async_trait]
 impl Store for OmnigraphStore {
     async fn create_graph(&self, ctx: &TenantCtx, meta: CommitMeta) -> Result<Commit, StoreError> {
@@ -718,14 +749,14 @@ impl Store for OmnigraphStore {
         let uri = self.uri(tenant).await?;
         let lock = Self::lock_for(&mut st, tenant);
         let g = if Graph::exists(&uri).await? {
-            let g = Graph::open(&uri, lock).await?;
+            let g = Graph::open(&uri, lock, self.limits).await?;
             if g.is_created().await? {
                 return Err(StoreError::GraphExists);
             }
             g
         } else {
             self.ensure_dir(tenant).await?;
-            Graph::create(&uri, lock).await?
+            Graph::create(&uri, lock, self.limits).await?
         };
         g.create_index_branch().await?;
         let g = Arc::new(g);
@@ -808,7 +839,10 @@ impl Store for OmnigraphStore {
         }
         check_integrity(&g, &og, &changes.changes).await?;
         let depth = g.rec(&head).await?.depth + 1;
-        Self::write_commit(&g, ctx, branch, vec![head], meta, &changes.changes, depth).await
+        let commit =
+            Self::write_commit(&g, ctx, branch, vec![head], meta, &changes.changes, depth).await?;
+        self.compact_if_due(&g, branch, depth).await;
+        Ok(commit)
     }
 
     async fn merge(
@@ -874,6 +908,7 @@ impl Store for OmnigraphStore {
         let commit =
             Self::write_commit(&g, ctx, target, vec![t_head, s_head], meta, &changes, depth)
                 .await?;
+        self.compact_if_due(&g, target, depth).await;
         Ok(MergeOutcome::Merged(commit))
     }
 
@@ -997,32 +1032,7 @@ impl Store for OmnigraphStore {
     ) -> Result<Vec<SearchHit>, StoreError> {
         let g = self.reader(ctx).await?;
         let (_, og) = Self::locate(&g, at).await?;
-        let q = tokens(query);
-        if q.is_empty() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let snap: Snapshot = g.load_snapshot(&og).await?;
-        let mut hits = Vec::new();
-        for n in snap.nodes.values() {
-            if types.is_some_and(|ts| !ts.contains(&n.ty)) {
-                continue;
-            }
-            let mut words = BTreeSet::new();
-            n.props
-                .values()
-                .for_each(|v| collect_strings(v, &mut words));
-            let overlap = q.intersection(&words).count();
-            if overlap > 0 {
-                hits.push(SearchHit {
-                    node: n.id,
-                    score: overlap as f32 / q.len() as f32,
-                });
-            }
-        }
-        // `hits` is in id order; the sort is stable, so ties stay by id.
-        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-        hits.truncate(limit);
-        Ok(hits)
+        g.search(&og, query, types, limit).await
     }
 
     async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {

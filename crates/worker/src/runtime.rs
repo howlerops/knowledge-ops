@@ -131,6 +131,90 @@ pub struct ChatRetry {
     pub seed: Option<u64>,
 }
 
+/// How the worker treats a job that fails (spec 0093).
+///
+/// Two rules. A failure that is only a lost race for the branch head (`HeadMoved`) is not a
+/// failure of the job: the worker runs the job again at once, against the new head, and the
+/// queue never hears of it, so it does not count toward [`crate::MAX_ATTEMPTS`]. The one bound
+/// is `head_moved_retries` consecutive losses of the same job in this process; each loss means
+/// another commit landed, so the system as a whole progressed, and a job that loses that many
+/// times in a row is stuck for another reason (or moves the head itself), so it then falls
+/// under the ordinary rule. Every other failure goes back to the queue (three failures
+/// dead-letter the job), after a wait that doubles with each failure.
+///
+/// The default waits 250 ms, then 500 ms, with real sleeping. Tests inject a sleeper.
+#[derive(Clone)]
+pub struct JobRetry {
+    /// The wait after the first failure; it doubles after each further one.
+    pub base_delay: std::time::Duration,
+    /// The longest wait.
+    pub max_delay: std::time::Duration,
+    /// Consecutive head-moved reruns of one job before the ordinary rule applies.
+    pub head_moved_retries: u32,
+    /// Replaces the function that waits between attempts.
+    pub sleeper: Option<Sleeper>,
+}
+
+impl Default for JobRetry {
+    fn default() -> Self {
+        Self {
+            base_delay: std::time::Duration::from_millis(250),
+            max_delay: std::time::Duration::from_secs(8),
+            head_moved_retries: 100,
+            sleeper: None,
+        }
+    }
+}
+
+impl JobRetry {
+    /// The wait after the `failures`-th failure of a job (1 for the first).
+    pub fn delay(&self, failures: u32) -> std::time::Duration {
+        let doublings = failures.saturating_sub(1).min(16);
+        self.base_delay
+            .saturating_mul(1u32 << doublings)
+            .min(self.max_delay)
+    }
+
+    pub(crate) async fn wait(&self, failures: u32) {
+        let delay = self.delay(failures);
+        if delay.is_zero() {
+            return;
+        }
+        match &self.sleeper {
+            Some(sleep) => sleep(delay).await,
+            None => tokio::time::sleep(delay).await,
+        }
+    }
+}
+
+/// One lane per tenant: at most one job of a tenant runs at a time in this process, however
+/// many drains are running. Lanes of different tenants are independent.
+#[derive(Clone, Default)]
+pub(crate) struct Lanes {
+    lanes: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl Lanes {
+    fn lane(&self, tenant: TenantId) -> Arc<tokio::sync::Mutex<()>> {
+        self.lanes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tenant)
+            .or_default()
+            .clone()
+    }
+
+    /// Whether no job of the tenant is running right now.
+    pub(crate) fn is_free(&self, tenant: TenantId) -> bool {
+        self.lane(tenant).try_lock().is_ok()
+    }
+
+    /// Waits for the tenant's lane (first come, first served) and holds it until dropped.
+    pub(crate) async fn enter(&self, tenant: TenantId) -> tokio::sync::OwnedMutexGuard<()> {
+        self.lane(tenant).lock_owned().await
+    }
+}
+
 /// What the last sync job of a connector did (kept in memory by the runtime; no cursor,
 /// secret or error text).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +267,9 @@ pub struct Runtime {
     interviews: InterviewBoard,
     /// Days within which an erasure's purge must have run (`KO_ERASURE_PURGE_DAYS`).
     purge_days: u32,
+    /// The tenant lanes jobs run in (spec 0093).
+    lanes: Lanes,
+    job_retry: JobRetry,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -215,7 +302,23 @@ impl Runtime {
             repaired_sources: Arc::default(),
             interviews: InterviewBoard::default(),
             purge_days: ko_graph::DEFAULT_PURGE_DAYS,
+            lanes: Lanes::default(),
+            job_retry: JobRetry::default(),
         }
+    }
+
+    /// How failed jobs are retried (see [`JobRetry`]).
+    pub fn with_job_retry(mut self, retry: JobRetry) -> Self {
+        self.job_retry = retry;
+        self
+    }
+
+    pub(crate) fn job_retry(&self) -> &JobRetry {
+        &self.job_retry
+    }
+
+    pub(crate) fn lanes(&self) -> &Lanes {
+        &self.lanes
     }
 
     /// The number of days within which an erasure's purge must have run and every backup taken

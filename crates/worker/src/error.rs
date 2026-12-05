@@ -71,3 +71,46 @@ pub enum RuntimeError {
     #[error("unknown tenant: {0}")]
     UnknownTenant(TenantId),
 }
+
+fn store_moved(e: &StoreError) -> bool {
+    matches!(e, StoreError::HeadMoved { .. })
+}
+
+fn graph_moved(e: &GraphError) -> bool {
+    matches!(e, GraphError::Store(s) if store_moved(s))
+}
+
+impl RuntimeError {
+    /// Whether this error is another writer having moved the branch head under a commit
+    /// pinned to the head it read (`StoreError::HeadMoved`, however deeply an engine wrapped
+    /// it). Such a failure is a lost race, not a failure of the work: the same work can be run
+    /// again against the new head. See [`crate::Worker::run_once`].
+    pub fn is_head_moved(&self) -> bool {
+        match self {
+            RuntimeError::Store(e) => store_moved(e),
+            RuntimeError::Graph(e) => graph_moved(e),
+            RuntimeError::Belief(
+                ko_belief::BeliefError::Store(s)
+                | ko_belief::BeliefError::Graph(GraphError::Store(s)),
+            )
+            | RuntimeError::Conflict(
+                ConflictError::Store(s) | ConflictError::Graph(GraphError::Store(s)),
+            )
+            | RuntimeError::Interview(
+                InterviewError::Store(s) | InterviewError::Graph(GraphError::Store(s)),
+            )
+            | RuntimeError::Ingest(
+                IngestError::Store(s) | IngestError::Graph(GraphError::Store(s)),
+            )
+            | RuntimeError::Answer(
+                AnswerError::Store(s) | AnswerError::Graph(GraphError::Store(s)),
+            )
+            | RuntimeError::Skill(SkillError::Store(s) | SkillError::Graph(GraphError::Store(s)))
+            | RuntimeError::Chat(ChatError::Store(s) | ChatError::Graph(GraphError::Store(s)))
+            | RuntimeError::Pack(PackError::Store(s) | PackError::Graph(GraphError::Store(s)))
+            | RuntimeError::Files(FilesError::Store(s) | FilesError::Graph(GraphError::Store(s)))
+            | RuntimeError::Ontology(OntologyError::Store(s)) => store_moved(s),
+            _ => false,
+        }
+    }
+}

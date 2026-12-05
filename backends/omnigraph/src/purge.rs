@@ -210,7 +210,7 @@ pub(crate) async fn rebuild(
     }
 
     // Pass two: the replay.
-    let new = Graph::create(new_uri, lock).await?;
+    let new = Graph::create(new_uri, lock, old_graph.limits()).await?;
     new.create_index_branch().await?;
     let mut new_og: HashMap<CommitId, String> = HashMap::new();
     // Scratch branches (`ko/purge-N`, ignored by `our_branch`) keyed by their head.
@@ -255,6 +255,7 @@ pub(crate) async fn rebuild(
             depth: rec.depth,
             og: og.clone(),
             redacted: is_redacted,
+            compacted: false,
         })
         .await?;
         if branch != "main" {

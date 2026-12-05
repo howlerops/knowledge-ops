@@ -12,7 +12,7 @@ use ko_skills::{SkillError, TriggerEvent};
 use ko_store::{Commit, Ref};
 
 use crate::error::RuntimeError;
-use crate::queue::{Job, QueuedJob};
+use crate::queue::{Job, MAX_ATTEMPTS, QueuedJob};
 use crate::runtime::{Runtime, SyncSummary, record};
 use crate::tenant::TenantRuntime;
 
@@ -53,22 +53,88 @@ impl Worker {
         Self { runtime }
     }
 
-    /// Runs one job of a tenant this process serves, if any is queued. Returns whether a job
+    /// Runs one job of a tenant this process serves, if any is ready. Returns whether a job
     /// was taken. A job of a tenant whose graph this process does not hold is not touched.
+    ///
+    /// One job of a tenant runs at a time in this process (its lane), whatever number of
+    /// drains are running; jobs of different tenants run in parallel. A job whose tenant is
+    /// busy is left queued for the drain that holds the lane: that drain looks again when its
+    /// job ends, so no job is stranded. A queue that cannot filter by tenant may hand out a
+    /// job of a busy tenant; the job then waits its turn in the lane.
+    ///
+    /// A job that fails only because another writer moved the head is run again at once
+    /// against the new head and is not a failure (see [`crate::JobRetry`]). Any other failure
+    /// goes back to the queue after a delay, and the third dead-letters it, logged at error
+    /// with the tenant and the job's kind.
     pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
         let queue = self.runtime.queue().clone();
+        let lanes = self.runtime.lanes();
         let served = self.runtime.served_tenants().await;
-        let Some(QueuedJob { id, job, attempts }) = queue.next_for(&served).await else {
+        let idle: Vec<TenantId> = served
+            .iter()
+            .copied()
+            .filter(|t| lanes.is_free(*t))
+            .collect();
+        if idle.is_empty() && !served.is_empty() {
+            // Every served tenant has a job running: that drain takes the next one.
+            return false;
+        }
+        let Some(QueuedJob { id, job, attempts }) = queue.next_for(&idle).await else {
             return false;
         };
-        match self.handle(job, now).await {
+        let tenant = job.tenant();
+        let kind = job.kind();
+        let lane = lanes.enter(tenant).await;
+        let outcome = self.run_in_lane(&job, now).await;
+        drop(lane);
+        match outcome {
             Ok(()) => queue.done(id).await,
             Err(e) => {
                 tracing::warn!(job = id, attempts, error = %e, "job failed");
-                queue.failed(id, e.to_string()).await;
+                let failures = attempts + 1;
+                if failures >= MAX_ATTEMPTS {
+                    queue.failed(id, e.to_string()).await;
+                    tracing::error!(
+                        %tenant,
+                        kind,
+                        job = id,
+                        failures,
+                        "job dead-lettered: it failed for good and nothing will retry it"
+                    );
+                } else {
+                    // The job stays leased while it waits, so no drain takes it early.
+                    self.runtime.job_retry().wait(failures).await;
+                    queue.failed(id, e.to_string()).await;
+                }
             }
         }
         true
+    }
+
+    /// Runs the job, again at once against the new head each time another writer moved it.
+    async fn run_in_lane(&self, job: &Job, now: DateTime<Utc>) -> Result<(), RuntimeError> {
+        let limit = self.runtime.job_retry().head_moved_retries;
+        let mut lost = 0u32;
+        loop {
+            match self.handle(job.clone(), now).await {
+                Err(e) if e.is_head_moved() && lost < limit => {
+                    lost += 1;
+                    tracing::debug!(tenant = %job.tenant(), kind = job.kind(), lost, "head moved: running the job again");
+                    // Give the writer that won the race the thread it needs.
+                    tokio::task::yield_now().await;
+                }
+                Err(e) if e.is_head_moved() => {
+                    tracing::warn!(
+                        tenant = %job.tenant(),
+                        kind = job.kind(),
+                        lost,
+                        "head moved again and again: counting it as a failure"
+                    );
+                    return Err(e);
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Runs until the queue is empty (jobs may enqueue more). Returns jobs processed.

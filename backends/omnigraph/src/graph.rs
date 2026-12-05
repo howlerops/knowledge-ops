@@ -1,15 +1,15 @@
 //! One open tenant graph: the Omnigraph handle, its fixed schema and queries, and the
 //! per-handle commit-record cache.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt::Display;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ko_kernel::{BranchName, CommitId, Edge, EdgeId, Node, NodeId};
 use ko_store::{Commit, StoreError};
 use omnigraph::Session;
-use omnigraph::db::{Omnigraph, ReadTarget, SnapshotId};
+use omnigraph::db::{Omnigraph, OptimizeRequest, ReadTarget, SnapshotId};
 use omnigraph::loader::LoadMode;
 use omnigraph::settings::SessionSettings;
 use omnigraph_compiler::ir::ParamMap;
@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use ko_store::snapshot::Snapshot;
+use ko_kernel::TypeName;
+use ko_store::SearchHit;
+
+use crate::image::{Image, ItemRow, query_tokens, search_nodes};
 
 /// The Omnigraph branch that holds the global commit index.
 pub(crate) const INDEX_BRANCH: &str = "ko/index";
@@ -89,12 +93,17 @@ query items_raw_by_keys($ks: [String]) {
 query items_scan() {
   match { $i: Item }
   return { $i.key, $i.kind, $i.ty, $i.from_id, $i.to_id, $i.live, $i.body }
+  limit __SCAN_LIMIT__
+}
+query items_scan_small() {
+  match { $i: Item }
+  return { $i.key, $i.kind, $i.ty, $i.from_id, $i.to_id, $i.live, $i.body }
   limit 2001
 }
 query index_scan() {
   match { $i: Index }
   return { $i.key, $i.og, $i.body }
-  limit 5001
+  limit __INDEX_LIMIT__
 }
 query all_index() {
   match { $i: Index }
@@ -147,6 +156,10 @@ struct RecBody {
     /// before purging existed, which read as `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     redacted: bool,
+    /// Set (in the index row only) once the tables were compacted at this commit and `og` was
+    /// moved to the compacted snapshot (spec 0092). Absent reads as `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    compacted: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -163,6 +176,8 @@ pub(crate) struct Rec {
     pub og: String,
     /// A purge rewrote what this commit stored.
     pub redacted: bool,
+    /// `og` is a compacted snapshot of the commit's data (same rows, fewer fragments).
+    pub compacted: bool,
 }
 
 #[derive(Default)]
@@ -171,37 +186,50 @@ struct Cache {
     og_to_ours: HashMap<String, CommitId>,
 }
 
-/// Most `Item` rows an [`Image`] holds (the scan query's `limit` is one more).
-const IMAGE_MAX_ROWS: usize = 2000;
-/// Most bytes of `body` an [`Image`] holds.
-const IMAGE_MAX_BYTES: usize = 4 << 20;
-/// Images kept per handle, and the most body text they hold together: a request reads the
-/// head and a few older commits (an erasure's history, a diff), and each older commit is a
-/// separate cold read on object storage.
-/// Most commit records one scan of the index loads (the scan query's `limit` is one more), and
-/// the most bytes of record text.
-const INDEX_SCAN_MAX_ROWS: usize = 5000;
-const INDEX_SCAN_MAX_BYTES: usize = 16 << 20;
-const IMAGES_KEPT: usize = 16;
-const IMAGES_BUDGET_BYTES: usize = 16 << 20;
-
-/// One stored `Item` row.
-#[derive(Debug)]
-struct ItemRow {
-    kind: String,
-    ty: String,
-    from_id: Option<String>,
-    to_id: Option<String>,
-    live: bool,
-    body: String,
+/// What a handle may hold in memory (spec 0092). One handle is one tenant's graph, so this is
+/// per tenant.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// Estimated bytes of commit images (and their text indexes) a handle keeps. A single image
+    /// over it is not kept at all (reads of that tenant go to the engine); several are kept
+    /// while their sum fits, least recently used out first.
+    pub budget_bytes: usize,
 }
 
-/// Every `Item` row at one Omnigraph commit, in memory. A commit never changes, so what is
-/// read from an image is what a query at that commit returns, and there is nothing to
-/// invalidate: a purge builds a new graph with a new handle and so a new, empty cache.
-#[derive(Debug, Default)]
-struct Image {
-    rows: HashMap<String, ItemRow>,
+impl Limits {
+    /// Most `Item` rows one scan may return: far more than fits the budget would only be thrown
+    /// away after being read (and a scan's transient memory is several times its rows).
+    fn scan_rows(&self) -> usize {
+        (self.budget_bytes / 1024).max(1000)
+    }
+
+    /// Most commit records one scan of the index may return.
+    fn index_rows(&self) -> usize {
+        INDEX_SCAN_MAX_ROWS
+    }
+
+    /// Most bytes of commit-record text one scan of the index may hold.
+    fn index_bytes(&self) -> usize {
+        self.budget_bytes / 4
+    }
+}
+
+const INDEX_SCAN_MAX_ROWS: usize = 100_000;
+/// Rows of a table that [`Graph::image_small`] still scans (the query's `limit` is one more).
+const SMALL_TABLE_ROWS: usize = 2000;
+/// Images kept per handle (as well as the byte budget): a request reads the head and a few
+/// older commits (an erasure's history, a diff).
+const IMAGES_KEPT: usize = 16;
+/// Row edits remembered for deriving the image of a commit this handle wrote: most commits,
+/// and a fraction of the budget.
+const PENDING_MAX_COMMITS: usize = 4096;
+/// Longest chain of remembered commits one derivation applies.
+const DERIVE_MAX_CHAIN: usize = 4096;
+
+/// The rows one of our writes replaced, and the Omnigraph commit it was written on top of.
+struct Delta {
+    parent: String,
+    rows: Vec<(Arc<str>, Arc<ItemRow>)>,
     bytes: usize,
 }
 
@@ -209,15 +237,24 @@ struct Image {
 struct Images {
     /// Most recently used first.
     kept: Vec<(String, Arc<Image>)>,
-    /// A scan found more than the limits allow: queries go to the engine from then on.
+    /// A scan found more than the budget allows: queries go to the engine from then on.
     too_big: bool,
+    /// Edits of the commits this handle wrote, by the commit they produced, oldest first in
+    /// `order`: the first read of such a commit applies them to its parent's image instead
+    /// of scanning.
+    pending: HashMap<String, Arc<Delta>>,
+    order: VecDeque<String>,
+    pending_bytes: usize,
 }
 
 pub(crate) struct Graph {
     /// The URI this handle was opened or created at (a purge compares it with the pointer).
     uri: String,
     session: Session,
-    /// The `Item` rows of recently read commits (spec 0086).
+    /// The queries with this handle's scan limits filled in.
+    queries: String,
+    limits: Limits,
+    /// The `Item` rows of recently read commits (spec 0086, 0092).
     images: Mutex<Images>,
     /// Only one scan at a time: concurrent first reads wait for it instead of repeating it.
     scanning: tokio::sync::Mutex<()>,
@@ -231,6 +268,10 @@ pub(crate) struct Graph {
     cache: Mutex<Cache>,
     /// A scan of the index found more records than it may hold: records are fetched one by one.
     index_too_big: AtomicBool,
+    /// A small scan found more rows than it takes: the table is not small.
+    small_over: AtomicBool,
+    /// The deepest commit whose record says its data was compacted (0 when none is known).
+    compacted_depth: AtomicUsize,
     /// Where each Omnigraph branch's head was last seen by this handle (branch -> graph commit).
     /// Only a hint: a read at commit `og` that finds `og` here reads the branch (whose table
     /// handles the engine keeps warm) and checks the head it ran against; see `query_at`.
@@ -273,6 +314,28 @@ fn field_str<'a>(row: &'a Value, name: &str) -> Result<&'a str, StoreError> {
         .ok_or_else(|| StoreError::Backend(format!("row lacks `{name}`: {row}")))
 }
 
+fn opt_str(row: &Value, name: &str) -> Option<String> {
+    row.get(format!("i.{name}"))
+        .or_else(|| row.get(name))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// One `Item` row, as a query returns it or as a write builds it: (key, row).
+fn row_of(row: &Value) -> Result<(String, ItemRow), StoreError> {
+    Ok((
+        field_str(row, "key")?.to_owned(),
+        ItemRow {
+            kind: field_str(row, "kind")?.to_owned(),
+            ty: field_str(row, "ty")?.to_owned(),
+            from_id: opt_str(row, "from_id"),
+            to_id: opt_str(row, "to_id"),
+            live: field_bool(row, "live")?,
+            body: field_str(row, "body")?.to_owned(),
+        },
+    ))
+}
+
 fn field_bool(row: &Value, name: &str) -> Result<bool, StoreError> {
     row.get(format!("i.{name}"))
         .or_else(|| row.get(name))
@@ -284,32 +347,50 @@ impl Graph {
     pub(crate) async fn create(
         uri: &str,
         write: Arc<tokio::sync::Mutex<()>>,
+        limits: Limits,
     ) -> Result<Self, StoreError> {
         let db = Omnigraph::init(uri, SCHEMA).await.map_err(be)?;
-        Ok(Self::wrap(uri, db, write))
+        Ok(Self::wrap(uri, db, write, limits))
     }
 
     pub(crate) async fn open(
         uri: &str,
         write: Arc<tokio::sync::Mutex<()>>,
+        limits: Limits,
     ) -> Result<Self, StoreError> {
         let db = Omnigraph::open(uri).await.map_err(be)?;
-        Ok(Self::wrap(uri, db, write))
+        Ok(Self::wrap(uri, db, write, limits))
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.limits
     }
 
     pub(crate) async fn exists(uri: &str) -> Result<bool, StoreError> {
         Omnigraph::exists(uri).await.map_err(be)
     }
 
-    fn wrap(uri: &str, db: Omnigraph, write: Arc<tokio::sync::Mutex<()>>) -> Self {
+    fn wrap(
+        uri: &str,
+        db: Omnigraph,
+        write: Arc<tokio::sync::Mutex<()>>,
+        limits: Limits,
+    ) -> Self {
+        let queries = QUERIES
+            .replace("__SCAN_LIMIT__", &(limits.scan_rows() + 1).to_string())
+            .replace("__INDEX_LIMIT__", &(limits.index_rows() + 1).to_string());
         Self {
             uri: uri.to_owned(),
+            queries,
+            limits,
+            compacted_depth: AtomicUsize::new(0),
             session: Session::from_defaults(Arc::new(db), SessionSettings::default()),
             gate: Arc::new(tokio::sync::RwLock::new(())),
             stale: AtomicBool::new(false),
             write,
             cache: Mutex::new(Cache::default()),
             index_too_big: AtomicBool::new(false),
+            small_over: AtomicBool::new(false),
             images: Mutex::new(Images::default()),
             scanning: tokio::sync::Mutex::new(()),
             heads: Mutex::new(HashMap::new()),
@@ -358,7 +439,7 @@ impl Graph {
     ) -> Result<Vec<Value>, StoreError> {
         let result = self
             .session
-            .query(target, QUERIES, name, &p)
+            .query(target, &self.queries, name, &p)
             .await
             .map_err(be)?;
         rows(&result)
@@ -377,7 +458,7 @@ impl Graph {
         if let Some(branch) = self.branch_at(og) {
             let attempt = self
                 .session
-                .query_with_head(ReadTarget::Branch(branch.clone()), QUERIES, name, &p)
+                .query_with_head(ReadTarget::Branch(branch.clone()), &self.queries, name, &p)
                 .await;
             match attempt {
                 Ok((result, head)) if head.as_deref() == Some(og) => return rows(&result),
@@ -401,7 +482,7 @@ impl Graph {
             .session
             .query_with_head(
                 ReadTarget::Branch(og_branch.to_owned()),
-                QUERIES,
+                &self.queries,
                 "ping",
                 &ParamMap::new(),
             )
@@ -552,6 +633,7 @@ impl Graph {
             depth: body.depth,
             og: field_str(row, "og")?.to_owned(),
             redacted: body.redacted,
+            compacted: body.compacted,
         })
     }
 
@@ -574,12 +656,15 @@ impl Graph {
             .iter()
             .map(|r| field_str(r, "body").map_or(0, str::len))
             .sum();
-        if found.len() > INDEX_SCAN_MAX_ROWS || bytes > INDEX_SCAN_MAX_BYTES {
+        if found.len() > self.limits.index_rows() || bytes > self.limits.index_bytes() {
             self.index_too_big.store(true, Ordering::SeqCst);
             return Ok(false);
         }
         for row in &found {
             let rec = Self::rec_of(row)?;
+            if rec.compacted {
+                self.compacted_depth.fetch_max(rec.depth, Ordering::SeqCst);
+            }
             let mut c = self.cache();
             c.og_to_ours
                 .entry(rec.og.clone())
@@ -590,16 +675,25 @@ impl Graph {
     }
 
     pub(crate) fn remember(&self, rec: &Rec) {
+        if rec.compacted {
+            self.compacted_depth.fetch_max(rec.depth, Ordering::SeqCst);
+        }
         let mut c = self.cache();
         c.og_to_ours.insert(rec.og.clone(), rec.commit.id.clone());
         c.recs.insert(rec.commit.id.clone(), rec.clone());
     }
 
-    fn rec_json(commit: &Commit, depth: usize, redacted: bool) -> Result<String, StoreError> {
+    fn rec_json(
+        commit: &Commit,
+        depth: usize,
+        redacted: bool,
+        compacted: bool,
+    ) -> Result<String, StoreError> {
         serde_json::to_string(&RecBody {
             commit: commit.clone(),
             depth,
             redacted,
+            compacted,
         })
         .map_err(be)
     }
@@ -616,6 +710,12 @@ impl Graph {
         ledger: Option<(&Commit, usize, bool)>,
     ) -> Result<String, StoreError> {
         let mut lines = Vec::with_capacity(item_rows.len() + 1);
+        // What this write replaces, kept so that the image of the commit it makes can be
+        // derived from its parent's (a row that does not parse just means no delta).
+        let edits: Option<Vec<(Arc<str>, Arc<ItemRow>)>> = item_rows
+            .iter()
+            .map(|r| row_of(r).ok().map(|(k, row)| (Arc::from(k), Arc::new(row))))
+            .collect();
         for r in item_rows {
             lines.push(json!({"type": "Item", "data": r}).to_string());
         }
@@ -623,7 +723,7 @@ impl Graph {
             lines.push(
                 json!({"type": "Ledger", "data": {
                     "key": commit.id.as_str(),
-                    "body": Self::rec_json(commit, depth, redacted)?,
+                    "body": Self::rec_json(commit, depth, redacted, false)?,
                 }})
                 .to_string(),
             );
@@ -643,6 +743,9 @@ impl Graph {
         let og = receipt.commit.graph_commit_id;
         self.note_head(ob, &og);
         self.cache().og_to_ours.insert(og.clone(), tag.clone());
+        if let (Some(edits), Some(parent)) = (edits, receipt.commit.parent_commit_id) {
+            self.remember_delta(&og, parent, edits);
+        }
         Ok(og)
     }
 
@@ -651,7 +754,7 @@ impl Graph {
         let line = json!({"type": "Index", "data": {
             "key": rec.commit.id.as_str(),
             "og": rec.og,
-            "body": Self::rec_json(&rec.commit, rec.depth, rec.redacted)?,
+            "body": Self::rec_json(&rec.commit, rec.depth, rec.redacted, rec.compacted)?,
         }})
         .to_string();
         self.session
@@ -660,6 +763,54 @@ impl Graph {
             .map_err(be)?;
         self.remember(rec);
         Ok(())
+    }
+
+    // ---- compaction (spec 0092) --------------------------------------------------------------
+
+    /// True when `depth` commits of history lie past the last compaction this handle knows of
+    /// by `every` or more (`every == 0` never).
+    pub(crate) fn compaction_due(&self, depth: usize, every: usize) -> bool {
+        every > 0 && depth.saturating_sub(self.compacted_depth.load(Ordering::SeqCst)) >= every
+    }
+
+    /// Compacts the tables of `main` (the engine's `optimize`: many small fragments into few;
+    /// it rewrites no row and deletes no file, so every old snapshot still reads as it did).
+    ///
+    /// The engine publishes the result as one more graph commit on `main`. It is tagged with
+    /// the id of the commit it follows, so the head still maps to our commit id, and our record
+    /// of that commit is re-pointed at it (`og`, `compacted`): reads pinned to the head commit
+    /// then use the compacted tables. Needs the tenant's writer lock. Returns whether anything
+    /// was compacted.
+    pub(crate) async fn compact_main(&self) -> Result<bool, StoreError> {
+        let (ours, og) = self.head(&BranchName::main()).await?;
+        let tag = format!("{TAG}{ours}");
+        let report = self
+            .session
+            .db()
+            .optimize_as(Some(&tag), OptimizeRequest::default())
+            .await
+            .map_err(be)?;
+        let Some(compacted) = report.graph_commit_id else {
+            return Ok(false);
+        };
+        if report.input_commit.as_deref() != Some(og.as_str()) {
+            // Only another process writing this graph can do that (unsupported). The commit
+            // is published and carries our tag; what it holds is not what that commit held.
+            return Err(StoreError::Backend(format!(
+                "main was compacted on {:?}, not on the head {og} this handle read",
+                report.input_commit
+            )));
+        }
+        self.note_head("main", &compacted);
+        self.cache()
+            .og_to_ours
+            .insert(compacted.clone(), ours.clone());
+        self.remember_delta(&compacted, og, Vec::new());
+        let mut rec = self.rec(&ours).await?;
+        rec.og = compacted;
+        rec.compacted = true;
+        self.index(&rec).await?;
+        Ok(true)
     }
 
     // ---- reads at an Omnigraph commit -------------------------------------------------------
@@ -677,12 +828,115 @@ impl Graph {
         Some(img)
     }
 
-    /// The `Item` rows at `og`, read once. `None` when the table is too big to hold (more
-    /// than `IMAGE_MAX_ROWS` rows or `IMAGE_MAX_BYTES` of text): reads then query the engine.
+    /// Remembers the rows a write of ours replaced, for deriving the image of the commit it
+    /// made (`og`, written on top of `parent`). Bounded: the oldest are forgotten, and a
+    /// commit whose rows are a large part of the budget is not remembered at all (its image is
+    /// then scanned).
+    fn remember_delta(&self, og: &str, parent: String, rows: Vec<(Arc<str>, Arc<ItemRow>)>) {
+        let bytes: usize = rows.iter().map(|(k, r)| r.cost(k)).sum();
+        let room = self.limits.budget_bytes / 8;
+        if bytes > room {
+            return;
+        }
+        let mut st = self.images();
+        if let Some(old) = st.pending.insert(
+            og.to_owned(),
+            Arc::new(Delta {
+                parent,
+                rows,
+                bytes,
+            }),
+        ) {
+            st.pending_bytes = st.pending_bytes.saturating_sub(old.bytes);
+        } else {
+            st.order.push_back(og.to_owned());
+        }
+        st.pending_bytes += bytes;
+        while st.order.len() > PENDING_MAX_COMMITS || st.pending_bytes > room {
+            let Some(oldest) = st.order.pop_front() else {
+                break;
+            };
+            if let Some(d) = st.pending.remove(&oldest) {
+                st.pending_bytes = st.pending_bytes.saturating_sub(d.bytes);
+            }
+        }
+    }
+
+    /// The image of `og` made from the image of an earlier commit this handle holds and the
+    /// rows of the writes in between; `None` when the chain of writes is not known back to a
+    /// held image.
+    fn derive(&self, og: &str) -> Result<Option<Image>, StoreError> {
+        let (base, chain) = {
+            let st = self.images();
+            let mut chain: Vec<Arc<Delta>> = Vec::new();
+            let mut cur = og.to_owned();
+            loop {
+                if let Some((_, img)) = st.kept.iter().find(|(k, _)| *k == cur) {
+                    break (Arc::clone(img), chain);
+                }
+                let Some(d) = st.pending.get(&cur) else {
+                    return Ok(None);
+                };
+                chain.push(Arc::clone(d));
+                cur = d.parent.clone();
+                if chain.len() > DERIVE_MAX_CHAIN {
+                    return Ok(None);
+                }
+            }
+        };
+        let mut merged: HashMap<Arc<str>, Arc<ItemRow>> = HashMap::new();
+        for d in chain.iter().rev() {
+            for (k, r) in &d.rows {
+                merged.insert(Arc::clone(k), Arc::clone(r));
+            }
+        }
+        let edits: Vec<(Arc<str>, Arc<ItemRow>)> = merged.into_iter().collect();
+        base.apply(&edits).map(Some)
+    }
+
+    /// Holds `img` as the image of `og` if it fits the budget, evicting the least recently
+    /// used others to make room. An image over the budget by itself is not held, and neither
+    /// is any later one: reads of this handle go to the engine (`too_big`).
+    fn keep(&self, og: &str, img: Image) -> Option<Arc<Image>> {
+        let img = Arc::new(img);
+        let mut st = self.images();
+        if img.bytes() > self.limits.budget_bytes {
+            st.too_big = true;
+            st.kept.clear();
+            return None;
+        }
+        st.kept.retain(|(k, _)| k != og);
+        st.kept.insert(0, (og.to_owned(), Arc::clone(&img)));
+        self.evict(&mut st);
+        Some(img)
+    }
+
+    /// Drops least recently used images until the count and the budget hold. A branch's head
+    /// image goes last: it is the one every read of the branch needs.
+    fn evict(&self, st: &mut Images) {
+        let heads: BTreeSet<String> = self.heads().values().cloned().collect();
+        loop {
+            let total: usize = st.kept.iter().map(|(_, i)| i.bytes()).sum();
+            if st.kept.len() <= 1
+                || (st.kept.len() <= IMAGES_KEPT && total <= self.limits.budget_bytes)
+            {
+                return;
+            }
+            let victim = (1..st.kept.len())
+                .rev()
+                .find(|&i| !heads.contains(&st.kept[i].0))
+                .unwrap_or(st.kept.len() - 1);
+            st.kept.remove(victim);
+        }
+    }
+
+    /// The `Item` rows at `og`: from memory when held, else derived from the image of the
+    /// commit this handle's own write was made on, else read once. `None` when the table does
+    /// not fit the budget: reads then query the engine.
     ///
     /// Every read of a request is at the same commit, and on object storage each engine query
     /// costs a freshness probe plus the table's data files over the network, so one scan
-    /// replaces dozens of point queries.
+    /// replaces dozens of point queries, and a derivation replaces the scan after a write.
     async fn image(&self, og: &str) -> Result<Option<Arc<Image>>, StoreError> {
         if let Some(img) = self.kept_image(og) {
             return Ok(Some(img));
@@ -697,50 +951,65 @@ impl Graph {
         if self.images().too_big {
             return Ok(None);
         }
-        let found = self.query_at(og, "items_scan", ParamMap::new()).await?;
-        let mut bytes = 0usize;
-        let mut img = Image::default();
-        let mut over = found.len() > IMAGE_MAX_ROWS;
-        for row in &found {
-            if over {
-                break;
-            }
-            let body = field_str(row, "body")?.to_owned();
-            bytes += body.len();
-            over = bytes > IMAGE_MAX_BYTES;
-            let opt = |f: &str| {
-                row.get(format!("i.{f}"))
-                    .or_else(|| row.get(f))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            };
-            img.rows.insert(
-                field_str(row, "key")?.to_owned(),
-                ItemRow {
-                    kind: field_str(row, "kind")?.to_owned(),
-                    ty: field_str(row, "ty")?.to_owned(),
-                    from_id: opt("from_id"),
-                    to_id: opt("to_id"),
-                    live: field_bool(row, "live")?,
-                    body,
-                },
-            );
+        if let Some(img) = self.derive(og)? {
+            return Ok(self.keep(og, img));
         }
-        let mut st = self.images();
-        if over {
-            st.too_big = true;
+        let found = self.query_at(og, "items_scan", ParamMap::new()).await?;
+        if found.len() > self.limits.scan_rows() {
+            self.images().too_big = true;
             return Ok(None);
         }
-        img.bytes = bytes;
-        let img = Arc::new(img);
-        st.kept.insert(0, (og.to_owned(), Arc::clone(&img)));
-        st.kept.truncate(IMAGES_KEPT);
-        while st.kept.len() > 1
-            && st.kept.iter().map(|(_, i)| i.bytes).sum::<usize>() > IMAGES_BUDGET_BYTES
-        {
-            st.kept.pop();
+        let Some(img) = Self::image_of(&found, self.limits.budget_bytes)? else {
+            self.images().too_big = true;
+            return Ok(None);
+        };
+        Ok(self.keep(og, img))
+    }
+
+    /// Like [`Self::image`] for commits that are not the one being served (the purge reads
+    /// every old commit): held images are used and a table of at most `SMALL_TABLE_ROWS` rows
+    /// is scanned, but a bigger one is never scanned for this, so a purge of a large tenant
+    /// asks the engine for the few rows it needs instead.
+    async fn image_small(&self, og: &str) -> Result<Option<Arc<Image>>, StoreError> {
+        if let Some(img) = self.kept_image(og) {
+            return Ok(Some(img));
         }
-        Ok(Some(img))
+        if self.images().too_big || self.small_over.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let _one = self.scanning.lock().await;
+        if let Some(img) = self.kept_image(og) {
+            return Ok(Some(img));
+        }
+        if let Some(img) = self.derive(og)? {
+            return Ok(self.keep(og, img));
+        }
+        let found = self
+            .query_at(og, "items_scan_small", ParamMap::new())
+            .await?;
+        if found.len() > SMALL_TABLE_ROWS {
+            self.small_over.store(true, Ordering::SeqCst);
+            return Ok(None);
+        }
+        let Some(img) = Self::image_of(&found, self.limits.budget_bytes)? else {
+            return Ok(None);
+        };
+        Ok(self.keep(og, img))
+    }
+
+    /// An image of scanned rows; `None` when their text alone is over `budget`.
+    fn image_of(found: &[Value], budget: usize) -> Result<Option<Image>, StoreError> {
+        let mut rows = Vec::with_capacity(found.len());
+        let mut bytes = 0usize;
+        for row in found {
+            let (key, r) = row_of(row)?;
+            bytes += r.cost(&key);
+            if bytes > budget {
+                return Ok(None);
+            }
+            rows.push((key, r));
+        }
+        Image::from_rows(rows).map(Some)
     }
 
     pub(crate) async fn get_item(
@@ -749,11 +1018,7 @@ impl Graph {
         key: String,
     ) -> Result<Option<String>, StoreError> {
         if let Some(img) = self.image(og).await? {
-            return Ok(img
-                .rows
-                .get(&key)
-                .filter(|r| r.live)
-                .map(|r| r.body.clone()));
+            return Ok(img.live_body(&key).map(str::to_owned));
         }
         let found = self
             .query_at(og, "item_by_key", params(&[("k", lit(&key))]))
@@ -790,7 +1055,7 @@ impl Graph {
         if let Some(img) = self.image(og).await? {
             return Ok(ids
                 .iter()
-                .filter(|i| img.rows.get(&node_key(**i)).is_some_and(|r| r.live))
+                .filter(|i| img.is_live_node(&node_key(**i)))
                 .copied()
                 .collect());
         }
@@ -815,14 +1080,7 @@ impl Graph {
 
     pub(crate) async fn nodes_of_type(&self, og: &str, ty: &str) -> Result<Vec<Node>, StoreError> {
         if let Some(img) = self.image(og).await? {
-            let mut out = Vec::new();
-            for r in img.rows.values() {
-                if r.live && r.kind == "n" && r.ty == ty {
-                    out.push(serde_json::from_str::<Node>(&r.body).map_err(be)?);
-                }
-            }
-            out.sort_by_key(|n| n.id);
-            return Ok(out);
+            return img.nodes_of_type(ty);
         }
         let found = self
             .query_at(og, "nodes_of_type", params(&[("t", lit(ty))]))
@@ -843,19 +1101,7 @@ impl Graph {
         ty: Option<&str>,
     ) -> Result<Vec<Edge>, StoreError> {
         if let Some(img) = self.image(og).await? {
-            let at = node.to_string();
-            let mut out = Vec::new();
-            for r in img.rows.values() {
-                let end = if outgoing { &r.from_id } else { &r.to_id };
-                if r.live && r.kind == "e" && end.as_deref() == Some(at.as_str()) {
-                    let e: Edge = serde_json::from_str(&r.body).map_err(be)?;
-                    if ty.is_none_or(|t| e.ty.as_str() == t) {
-                        out.push(e);
-                    }
-                }
-            }
-            out.sort_by_key(|e| e.id);
-            return Ok(out);
+            return img.edges(node, outgoing, ty);
         }
         let (name, param) = if outgoing {
             ("edges_out", "f")
@@ -879,17 +1125,7 @@ impl Graph {
     /// Every live node and edge at `og`.
     pub(crate) async fn load_snapshot(&self, og: &str) -> Result<Snapshot, StoreError> {
         if let Some(img) = self.image(og).await? {
-            let mut snap = Snapshot::default();
-            for r in img.rows.values().filter(|r| r.live) {
-                if r.kind == "n" {
-                    let n: Node = serde_json::from_str(&r.body).map_err(be)?;
-                    snap.nodes.insert(n.id, n);
-                } else {
-                    let e: Edge = serde_json::from_str(&r.body).map_err(be)?;
-                    snap.edges.insert(e.id, e);
-                }
-            }
-            return Ok(snap);
+            return img.snapshot();
         }
         let found = self.query_at(og, "all_items", ParamMap::new()).await?;
         let mut snap = Snapshot::default();
@@ -912,6 +1148,49 @@ impl Graph {
         Ok(snap)
     }
 
+    /// Text search over the live nodes at `og` (spec 0004 rule 10): the share of the query's
+    /// tokens a node contains, best first, ties by node id. Served from the image's token
+    /// index, which is built on the first search of an image and kept up to date by the images
+    /// derived from it; when the index does not fit the budget the image's nodes are scanned,
+    /// and when there is no image the engine's snapshot is.
+    pub(crate) async fn search(
+        &self,
+        og: &str,
+        query: &str,
+        types: Option<&[TypeName]>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, StoreError> {
+        let q = query_tokens(query);
+        if q.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(img) = self.image(og).await? else {
+            let snap = self.load_snapshot(og).await?;
+            return Ok(search_nodes(snap.nodes.values(), &q, types, limit));
+        };
+        let text = match img.text() {
+            Some(t) => Some(t),
+            None => {
+                let room = self.limits.budget_bytes.saturating_sub(img.bytes());
+                let built = {
+                    let img = Arc::clone(&img);
+                    tokio::task::spawn_blocking(move || img.ensure_text(room))
+                        .await
+                        .map_err(be)??
+                };
+                if built.is_some() {
+                    let mut st = self.images();
+                    self.evict(&mut st);
+                }
+                built
+            }
+        };
+        match text {
+            Some(t) => Ok(img.search_indexed(&t, &q, types, limit)),
+            None => img.search_scan(&q, types, limit),
+        }
+    }
+
     /// Every commit record of the global index, in no particular order.
     pub(crate) async fn all_recs(&self) -> Result<Vec<Rec>, StoreError> {
         let found = self
@@ -929,6 +1208,7 @@ impl Graph {
                 depth: body.depth,
                 og: field_str(row, "og")?.to_owned(),
                 redacted: body.redacted,
+                compacted: body.compacted,
             });
         }
         Ok(out)
@@ -942,9 +1222,9 @@ impl Graph {
         keys: &[String],
     ) -> Result<HashMap<String, Value>, StoreError> {
         let mut out = HashMap::new();
-        if let Some(img) = self.image(og).await? {
+        if let Some(img) = self.image_small(og).await? {
             for key in keys {
-                let Some(r) = img.rows.get(key) else { continue };
+                let Some(r) = img.row(key) else { continue };
                 let mut o = serde_json::Map::new();
                 o.insert("key".to_owned(), json!(key));
                 o.insert("kind".to_owned(), json!(r.kind));
@@ -1008,6 +1288,7 @@ impl Graph {
                 depth: body.depth,
                 og,
                 redacted: body.redacted,
+                compacted: false,
             };
             self.index(&rec).await?;
         }

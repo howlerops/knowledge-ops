@@ -165,6 +165,33 @@ pub(crate) struct Extras {
     pub purge_days: u32,
 }
 
+/// How often a request's own write is run again when other writers keep moving the head under
+/// it. The chat engine already tries five times in a row; this adds rounds, each after a
+/// yield, so a burst of writers (jobs and people) does not turn a save into an error.
+const DIRECT_WRITE_ROUNDS: u32 = 20;
+
+/// Runs a direct write (one that commits in the request, not in a job) again while it fails
+/// only because the head moved. The write must be one atomic commit that checks its own
+/// preconditions again on each run: when it returns an error, nothing was stored. After the
+/// last round the head-moved error is returned: the caller answers with an error, never with
+/// success for a write that was not stored.
+async fn retry_direct_write<T, F, Fut>(mut attempt: F) -> Result<T, RuntimeError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, RuntimeError>>,
+{
+    let mut round = 1;
+    loop {
+        match attempt().await {
+            Err(e) if e.is_head_moved() && round < DIRECT_WRITE_ROUNDS => {
+                round += 1;
+                tokio::task::yield_now().await;
+            }
+            other => return other,
+        }
+    }
+}
+
 impl TenantRuntime {
     pub(crate) fn build(
         tenant: Tenant,
@@ -1077,10 +1104,13 @@ impl TenantRuntime {
         confidential: bool,
         now: DateTime<Utc>,
     ) -> Result<Saved, RuntimeError> {
-        let saved = self
-            .chat
-            .save_capture(ctx, proposal, confidential, now)
-            .await?;
+        let saved = retry_direct_write(|| async {
+            Ok(self
+                .chat
+                .save_capture(ctx, proposal, confidential, now)
+                .await?)
+        })
+        .await?;
         self.queue
             .enqueue(Job::Ingest {
                 tenant: self.tenant.id,
@@ -1102,10 +1132,13 @@ impl TenantRuntime {
         now: DateTime<Utc>,
     ) -> Result<Saved, RuntimeError> {
         let before = self.head().await?;
-        let saved = self
-            .chat
-            .correct(ctx, turn, claim, correction, confidential, now)
-            .await?;
+        let saved = retry_direct_write(|| async {
+            Ok(self
+                .chat
+                .correct(ctx, turn, claim, correction, confidential, now)
+                .await?)
+        })
+        .await?;
         self.index_since(&before).await;
         if let Some(new_claim) = saved.claim {
             self.queue
