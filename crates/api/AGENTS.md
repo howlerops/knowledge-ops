@@ -375,3 +375,73 @@ Test: `the_erase_response_and_the_listing_say_blocked_over_http` (`tests/erasure
 - Ledger: `audit::record` with `dev_request.filed|dispatched|failed|cancelled` (ids and status).
 - Tests: `tests/dev_access.rs` mounts its own router over the world's runtime (the world's people
   have no emails) and a stub GitHub on loopback; no change to `tests/common`.
+
+## Customisation as data (spec 0098)
+
+Source: `src/custom.rs` (routes, storage, merge) and `src/custom/schema.rs` (the allow-list).
+Nothing in an item is evaluated, rendered as markup or fetched; this section is also what a
+person's agent reads to write items.
+
+- **Items.** `kind` (`settings`, `keys`, `theme`, `layout`), `name` (1-64 chars: letters, digits,
+  space, `.-_`), `scope` (`personal`, `team:<team id>`, `org`), `author`, `version` (from 1),
+  `content` (JSON object, at most 64 KiB compact), `content_sha256` (SHA-256 hex of the compact
+  JSON with object keys sorted; content has integers only), `mandatory` (org only), `updated_at`.
+  A team copy also has `shared_from {item, version}`. Ids are client-chosen UUIDs.
+- **Routes** (all signed in): `GET /v1/custom/effective`; `GET /v1/custom/items?scope=&kind=`
+  (no content; `scope` is `personal`, `org`, `team` or `team:<id>`); `GET|PUT|DELETE
+  /v1/custom/items/{id}`; `POST .../share {team}`, `.../enable`, `.../disable`. `PUT` takes
+  `{kind, name, scope, content, mandatory?}`, scope `personal` or `org` only; update needs
+  `If-Match: <current version>` (428 without, 412 `version_mismatch` with `current_version`;
+  create takes no `If-Match`). Kind and scope never change (409). Refusals are 422 `invalid_item`
+  with `details {path, reason}`; `path` is a JSON pointer (`/content/light/accent`, `/name`).
+- **Schemas (strict; unknown fields and ids are refused).**
+  - `settings`: `theme_mode` system|light|dark; `density` compact|comfortable; `text_size`
+    small|medium|large; `ui_scale_percent` integer 80-150; `sidebar_collapsed`, `reduce_motion`,
+    `send_on_enter` bool; `start_screen` one of the screens except `settings`.
+  - `keys`: command id -> chord string or `null` (unbind). Commands: `nav.<screen>` (ask,
+    interview, vault, questions, conflicts, ontology, ledger, memory, settings), `thread.new`,
+    `composer.focus`, `sidebar.toggle`, `evidence.toggle`. Chord: `mod|ctrl|alt|shift|meta` (each
+    once) `+` key; key is one of a-z 0-9 `/ , . ; [ ] - = ?`, f1-f12, or enter, escape, tab,
+    space, backspace, delete, up, down, left, right, home, end, pageup, pagedown, plus. No chord
+    twice in one item.
+  - `theme`: groups `theme`, `light`, `dark`. `light`/`dark`: the colour tokens of
+    `apps/ui/theme.json` (bg, surface, surface-2, border, text, text-2, accent, accent-soft,
+    on-accent, warn, warn-soft, danger, danger-soft, ok, background, foreground) -> hex colour
+    (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`). `theme`: lengths `radius`, `radius-control`,
+    `radius-card`, `radius-bubble`, `radius-composer` (`0` or a number with px (max 64) or
+    rem/em (max 8)); font stacks `font-sans`, `font-mono` (at most 8 families: system keywords,
+    plain names, or `'quoted names'`).
+  - `layout`: `{ "root": node }`; node = `{id, size?, grow?, direction?, children?}`; `id` is a
+    screen (the nine screens above) or a panel (topbar, sidebar, main, thread, composer,
+    evidence), each once; `size` 0-2000, `grow` 0-12, `direction` row|column; screens are
+    leaves; depth at most 6, at most 64 nodes.
+  - Every string, key or value, is refused if it holds `<`, `>`, control characters, `\`,
+    `javascript:`, `vbscript:`, `url(`, `image-set(`, `data:`, `://`, `@import`, `expression(`.
+- **Effective order:** mandatory org, personal, team items the caller turned on, non-mandatory
+  org, built-in default. Merge: settings, keys and theme by key (theme keys are `group.token`);
+  a layout whole from the highest source that has one. Inside one source, the newest item wins a
+  key. Built-in defaults: all `settings` keys, `keys.composer.focus = "/"`; theme and layout have
+  none (the app's shipped `theme.json` and shell apply). Items that fail validation now are left
+  out and listed under `skipped` (`id, kind, name, scope, version, reason, path`).
+- **Who may write.** Personal: its author. Team copy: made by `share` by the personal item's
+  author, only for a team they are in (403 `not_in_team`); the copy is pinned to the shared
+  version, sharing again moves the same copy (id derived from team and source) to the new version;
+  its author, a lead of that team (role `lead` and member) or a tenant admin removes it. Org:
+  tenant admins only (`Action::Admin`), including `mandatory`. A mandatory item cannot be
+  disabled (409 `mandatory`); enable/disable of a non-team item is 409 `not_team_item`.
+- **Privacy.** Personal items: author only (the admin gets 404 too). Team items: members of the
+  team, and tenant admins (so they can remove them). Everything else, and every id of another
+  tenant, is a 404 identical to a missing id.
+- **Storage.** `CustomItem` nodes (id = item id; props `kind name scope author version content
+  content_sha256 mandatory updated_at source_item source_version`) and `CustomEnable` nodes
+  (`person`, `item`) in the tenant graph on `main`, label `internal`, read and written through the
+  system principal with the caller as the commit's actor, pinned to the head that was read
+  (`tx_on_behalf_at`; on `HeadMoved` the decision is made again, so `If-Match` is exact).
+- **Ledger.** Sharing (`custom_share`), org put/delete (`custom_org_put`, `custom_org_delete`),
+  mandatory changes (`custom_mandatory_change`) and team removal (`custom_team_remove`) are in the
+  same commit as the change: an `AuditEntry` node (item, kind, scope, version, content_sha256)
+  and the commit message `audit: <action> item= version= sha256= scope=`, which `GET /v1/audit`
+  shows. Never the name or content. Personal edits write no ledger entry.
+- **Erasure.** `erase_person_customisation(rt, &ctx, person)` (exported) deletes the person's
+  personal items and choices and clears the author of team and org items they wrote. The admin
+  erase route (`admin.rs`) does not call it yet, and the purge must include its commit.

@@ -452,7 +452,10 @@ fn audit_message(entries: &[(&'static str, Value)]) -> String {
     let parts: Vec<String> = entries
         .iter()
         .map(|(action, d)| {
-            let f = |k: &str| d.get(k).map(|v| v.as_str().map_or(v.to_string(), str::to_owned));
+            let f = |k: &str| {
+                d.get(k)
+                    .map(|v| v.as_str().map_or(v.to_string(), str::to_owned))
+            };
             format!(
                 "{action} item={} version={} sha256={} scope={}",
                 f("item").unwrap_or_default(),
@@ -872,11 +875,12 @@ pub async fn share(
         .team
         .parse()
         .map_err(|_| pointer("/team", "must be a team id"))?;
-    if !who.teams.contains(&team) {
-        return Err(CustomError::NotInTeam.into());
-    }
     let (copy, created) = write(&auth.rt, &auth.ctx(), "customisation: share", |snap| {
         let source = find(snap, &who, id)?;
+        // After the lookup, so someone else's item stays a 404 whatever team is named.
+        if !who.teams.contains(&team) {
+            return Err(CustomError::NotInTeam);
+        }
         if source.scope != Scope::Personal {
             return Err(CustomError::Conflict(
                 "not_personal",
