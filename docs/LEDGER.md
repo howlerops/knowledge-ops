@@ -116,8 +116,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0088 | Two purgers must not collide, and a loser must not delete the winner | 39 | fix | claude-code-standard | landed | 37b74b0 |
 | 0089 | Read cost on a bucket at realistic size (measurement) | 40 | spike | claude-code-standard | landed | 8b19511 |
 | 0090 | Spike: a store backend on slate-orm (SlateDB on object storage) | 40 | spike | claude-code-standard | landed | e8aa18e |
-| 0091 | One large tenant under parallel load (measurement) | 40 | spike | claude-code-standard | ready |  |
+| 0091 | One large tenant under parallel load (measurement) | 40 | spike | claude-code-standard | landed | 5f1dd3372d1532d9ff796aa515df94cb13bceb85db107c145ee826495cfe963b |
 | 0092 | Reads that do not grow with the workspace (persistent backend) | 41 | code | claude-code-standard | ready |  |
+| 0093 | Acknowledged writes survive concurrent writers | 42 | fix | claude-code-standard | ready |  |
+| 0094 | In-memory store shares structure between commits | 42 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

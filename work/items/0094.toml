@@ -1,0 +1,9 @@
+id = "0094"
+title = "In-memory store shares structure between commits"
+spec = "docs/specs/0094-memory-store-shares-structure.md"
+wave = "42"
+kind = "fix"
+depends_on = ["0091"]
+owns = ["crates/store/src/memory.rs", "crates/store/src/memory/**", "crates/store/tests/memory_scale.rs", "crates/store/Cargo.toml", "crates/store/AGENTS.md", "Cargo.lock"]
+crates = ["ko-store"]
+harness = "claude-code-standard"

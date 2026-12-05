@@ -1,0 +1,6 @@
+id = "0091"
+commit = "5f1dd3372d1532d9ff796aa515df94cb13bceb85db107c145ee826495cfe963b"
+landed_at = "2026-12-05T15:16:31Z"
+agent = "worker91"
+tests_passed = 0
+notes = "Measurement spike. Lost acknowledged writes at 8+ writers; in-memory store quadratic memory; reads limited to one core; seeds of 1,000+ not reached."

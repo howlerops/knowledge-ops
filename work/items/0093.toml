@@ -1,0 +1,9 @@
+id = "0093"
+title = "Acknowledged writes survive concurrent writers"
+spec = "docs/specs/0093-acknowledged-writes-survive-concurrency.md"
+wave = "42"
+kind = "fix"
+depends_on = ["0075", "0091"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/api/src/routes.rs", "crates/api/tests/concurrent_writes.rs", "crates/api/AGENTS.md"]
+crates = ["ko-worker", "ko-api"]
+harness = "claude-code-standard"
