@@ -91,6 +91,9 @@ shape of the real one (`evals/results/superseded/README.md`).
   purge refuses to run on such a server unless `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1` (one
   server process per bucket). The swap under contention has therefore still only run on the
   engine's simulated bucket. AWS S3 and R2 themselves were not used (no account).
+  Reads on the bucket took four to six seconds each until spec 0086 (about 15 ms now, by
+  caching inside the backend; 33 of 33 core eval checks pass on the persistent server
+  with that cache). Not measured: a workspace large enough to exceed the cache limits.
 
 ## Known gaps (none are hidden behind passing tests)
 
