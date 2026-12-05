@@ -208,40 +208,203 @@ async fn sixty_four_concurrent_writers_lose_nothing() {
     concurrent_writers(64).await;
 }
 
-/// Two tenants write at once and one tenant's job is stuck in the model: the other tenant's
-/// write still completes and is readable before the stuck one is let go. Shown by ordering
-/// (a channel releases the stuck job only after the other tenant is done), not by timing.
+/// A store that holds one tenant's extraction commit until the test lets it go (an await, not
+/// a sleep): that tenant's job is then stuck mid-work, holding its lane.
+mod gated {
+    use std::sync::Mutex;
+
+    use chrono::{DateTime, Utc};
+    use ko_kernel::*;
+    use ko_store::{
+        BranchInfo, ChangeSet, Commit, Diff, MemoryStore, MergeOutcome, MergeResolution, Ref,
+        SearchHit, Store, StoreError,
+    };
+    use tokio::sync::Notify;
+
+    pub struct Gated {
+        inner: MemoryStore,
+        hold: Mutex<Option<TenantId>>,
+        pub started: Notify,
+        pub release: Notify,
+    }
+
+    impl Gated {
+        pub fn new() -> Self {
+            Self {
+                inner: MemoryStore::new(),
+                hold: Mutex::new(None),
+                started: Notify::new(),
+                release: Notify::new(),
+            }
+        }
+
+        /// The next extraction commit of `tenant` waits for `release`.
+        pub fn hold_next_extraction_of(&self, tenant: TenantId) {
+            *self.hold.lock().unwrap() = Some(tenant);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Store for Gated {
+        async fn create_graph(&self, c: &TenantCtx, m: CommitMeta) -> Result<Commit, StoreError> {
+            self.inner.create_graph(c, m).await
+        }
+        async fn graph_exists(&self, c: &TenantCtx) -> Result<bool, StoreError> {
+            self.inner.graph_exists(c).await
+        }
+        async fn branches(&self, c: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
+            self.inner.branches(c).await
+        }
+        async fn create_branch(
+            &self,
+            c: &TenantCtx,
+            n: &BranchName,
+            f: &Ref,
+        ) -> Result<BranchInfo, StoreError> {
+            self.inner.create_branch(c, n, f).await
+        }
+        async fn delete_branch(&self, c: &TenantCtx, n: &BranchName) -> Result<(), StoreError> {
+            self.inner.delete_branch(c, n).await
+        }
+        async fn resolve(&self, c: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
+            self.inner.resolve(c, at).await
+        }
+        async fn commit(
+            &self,
+            c: &TenantCtx,
+            b: &BranchName,
+            h: Option<&CommitId>,
+            ch: ChangeSet,
+            m: CommitMeta,
+        ) -> Result<Commit, StoreError> {
+            let held = m.message.starts_with("extract knowledge") && {
+                let mut hold = self.hold.lock().unwrap();
+                if *hold == Some(c.tenant()) {
+                    *hold = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if held {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.commit(c, b, h, ch, m).await
+        }
+        async fn merge(
+            &self,
+            c: &TenantCtx,
+            s: &BranchName,
+            t: &BranchName,
+            r: &[MergeResolution],
+            m: CommitMeta,
+        ) -> Result<MergeOutcome, StoreError> {
+            self.inner.merge(c, s, t, r, m).await
+        }
+        async fn get_commit(&self, c: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {
+            self.inner.get_commit(c, id).await
+        }
+        async fn log(&self, c: &TenantCtx, at: &Ref, l: usize) -> Result<Vec<Commit>, StoreError> {
+            self.inner.log(c, at, l).await
+        }
+        async fn commit_at(
+            &self,
+            c: &TenantCtx,
+            b: &BranchName,
+            at: DateTime<Utc>,
+        ) -> Result<Option<CommitId>, StoreError> {
+            self.inner.commit_at(c, b, at).await
+        }
+        async fn diff(&self, c: &TenantCtx, f: &Ref, t: &Ref) -> Result<Diff, StoreError> {
+            self.inner.diff(c, f, t).await
+        }
+        async fn get_node(
+            &self,
+            c: &TenantCtx,
+            at: &Ref,
+            id: NodeId,
+        ) -> Result<Option<Node>, StoreError> {
+            self.inner.get_node(c, at, id).await
+        }
+        async fn get_edge(
+            &self,
+            c: &TenantCtx,
+            at: &Ref,
+            id: EdgeId,
+        ) -> Result<Option<Edge>, StoreError> {
+            self.inner.get_edge(c, at, id).await
+        }
+        async fn nodes_by_type(
+            &self,
+            c: &TenantCtx,
+            at: &Ref,
+            ty: &TypeName,
+        ) -> Result<Vec<Node>, StoreError> {
+            self.inner.nodes_by_type(c, at, ty).await
+        }
+        async fn edges_from(
+            &self,
+            c: &TenantCtx,
+            at: &Ref,
+            n: NodeId,
+            ty: Option<&str>,
+        ) -> Result<Vec<Edge>, StoreError> {
+            self.inner.edges_from(c, at, n, ty).await
+        }
+        async fn edges_to(
+            &self,
+            c: &TenantCtx,
+            at: &Ref,
+            n: NodeId,
+            ty: Option<&str>,
+        ) -> Result<Vec<Edge>, StoreError> {
+            self.inner.edges_to(c, at, n, ty).await
+        }
+        async fn search_text(
+            &self,
+            c: &TenantCtx,
+            at: &Ref,
+            q: &str,
+            t: Option<&[TypeName]>,
+            l: usize,
+        ) -> Result<Vec<SearchHit>, StoreError> {
+            self.inner.search_text(c, at, q, t, l).await
+        }
+        async fn purge_history(
+            &self,
+            c: &TenantCtx,
+            p: &ko_store::Purge,
+        ) -> Result<ko_store::Purged, StoreError> {
+            self.inner.purge_history(c, p).await
+        }
+        async fn redacted_commits(&self, c: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+            self.inner.redacted_commits(c).await
+        }
+        async fn purge_blocked(
+            &self,
+            c: &TenantCtx,
+        ) -> Result<Option<ko_store::PurgeBlock>, StoreError> {
+            self.inner.purge_blocked(c).await
+        }
+    }
+}
+
+/// Two tenants write at once and one tenant's job is stuck mid-work (holding its lane): the
+/// other tenant's write still completes and is readable before the stuck one is let go. Shown
+/// by ordering, not by timing: the stuck job is released only after the other tenant is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_tenants_stuck_job_does_not_hold_up_another_tenant() {
-    use std::sync::Mutex;
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    let w = Arc::new(World::new());
-    let (started_tx, started_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let started_tx = Mutex::new(started_tx);
-    let release_rx = Mutex::new(release_rx);
-    *w.hook.lock().unwrap() = Some(Box::new(move |req: &ChatRequest| {
-        let sources: String = req
-            .messages
-            .iter()
-            .map(|m| m.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        // Tenant one's extraction (the fact numbered 0) stops here until the test lets it go.
-        if req.purpose == Purpose::Extraction && sources.contains(&token(0)) {
-            let _ = started_tx.lock().unwrap().send(());
-            let _ = release_rx
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(60));
-        }
-        model(req)
+    let store = Arc::new(gated::Gated::new());
+    let w = Arc::new(World::with_options(WorldOptions {
+        store: Some(store.clone()),
+        ..WorldOptions::default()
     }));
+    *w.hook.lock().unwrap() = Some(Box::new(model));
 
     let (one, one_writers) = offers(&w, "one", 1, 0).await;
     let (two, two_writers) = offers(&w, "two", 1, 1000).await;
+    store.hold_next_extraction_of(one.tenant);
 
     let stuck = {
         let w = w.clone();
@@ -251,10 +414,8 @@ async fn one_tenants_stuck_job_does_not_hold_up_another_tenant() {
         };
         tokio::spawn(async move { save_all(&w, &[writer], 0).await })
     };
-    // Tenant one's job is now inside the model call and holds its lane.
-    started_rx
-        .recv_timeout(Duration::from_secs(60))
-        .expect("tenant one's job reached the model");
+    // Tenant one's job is now inside its commit and holds its lane.
+    store.started.notified().await;
 
     // Tenant two writes and is fully stored while tenant one's job is still stuck.
     let acknowledged = save_all(&w, &two_writers, 1000).await;
@@ -268,7 +429,7 @@ async fn one_tenants_stuck_job_does_not_hold_up_another_tenant() {
     );
 
     // Let it go: it completes too, and nothing was dead-lettered.
-    release_tx.send(()).unwrap();
+    store.release.notify_one();
     assert_eq!(stuck.await.unwrap(), vec![0]);
     ko_worker::Worker::new(w.rt.clone())
         .run_until_idle(ts())

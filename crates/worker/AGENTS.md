@@ -198,3 +198,34 @@ relies on the store answering the refused purge with `Unsupported`.
 `Indexer::forget`: when the store refuses on this storage it logs one fixed line, returns an empty
 `PurgeReport` and the job completes (no forget, no `purge_history` call, no failure or retry). The
 erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_purge_job_touches_nothing`.
+
+## Writes survive concurrent writers (spec 0093)
+
+- Lanes: `Worker::run_once` runs at most one job of a tenant at a time in a process (a
+  `tokio::sync::Mutex` per tenant in `Runtime`, `runtime.rs::Lanes`), however many drains run;
+  jobs of different tenants run in parallel. It leases with `next_for(tenants whose lane is
+  free)`, so a busy tenant's backlog never holds up another tenant, and a drain that finds
+  every served tenant busy returns at once: the drain that holds the lane looks again when its
+  job ends, so no job is stranded. A queue that ignores the tenant filter (the default
+  `next_for`) may hand out a job of a busy tenant; it then waits for the lane while leased.
+  Consequence: `run_until_idle` returns when no job is *ready for this drain*, not when other
+  drains have finished theirs. Wait for those drains (join the requests), not for the queue.
+- Head moved is not a job failure. `run_in_lane` runs the job again at once against the new
+  head (after a `yield_now`), inside the lane; the queue is never told, so `attempts` does not
+  move. Bound: `JobRetry::head_moved_retries` (default 100) consecutive losses of one job in
+  this process, then it is an ordinary failure. Reason: every loss means another commit
+  landed, so the system progressed; 100 losses in a row means the job is stuck for another
+  reason or moves the head itself, and the attempts rule then makes it visible. Detection is
+  `RuntimeError::is_head_moved` (structural, through every engine's error). Handlers must stay
+  idempotent: they are run again from the start.
+- Other errors go back to the queue (`failed`), after a wait that doubles (250 ms, 500 ms,
+  cap 8 s; `JobRetry`), taken from `JobRetry::sleeper` (tests inject one that records and
+  does not sleep). The job stays leased while it waits. No wait before the dead-letter.
+  `Runtime::with_job_retry` sets it; the default really sleeps.
+- A dead-lettered job is logged at error: tenant, job kind, id, failure count, no content
+  ("job dead-lettered"). The count is `queue.dead().len()`; there is no admin or metrics
+  surface for it yet.
+- Direct writes in a request (`TenantRuntime::save_capture`, `correct`) are run again up to
+  20 rounds (each after a yield, on top of the chat engine's 5 tries) while they fail only
+  because the head moved; then the head-moved error is returned (409), never success.
+- Tests: `tests/concurrency.rs` (a `Spy` store moves the head, rendezvous and overlap counts).

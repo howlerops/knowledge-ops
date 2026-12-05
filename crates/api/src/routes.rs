@@ -37,8 +37,16 @@ type ApiResult<T> = Result<T, ApiError>;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 200;
+/// How often a merge into `main` is tried when other writers keep moving the head (spec 0093).
+const MERGE_TRIES: usize = 10;
 
 /// With `worker_inline`, runs queued jobs to idle before the caller responds.
+///
+/// Every request that writes calls this, so many drains run at once; the worker keeps one job
+/// of a tenant running at a time (spec 0093), so they do not race each other. A drain that
+/// finds the tenant's lane busy leaves its job to the drain that holds the lane and returns:
+/// the job is not lost, it runs before that drain returns. A write acknowledged here is stored
+/// (the request's own commit) and its follow-up work is queued, never dropped.
 pub(crate) async fn settle(state: &ApiState) {
     if state.worker_inline {
         ko_worker::Worker::new(state.runtime.clone())
@@ -656,17 +664,32 @@ pub async fn branch_post(
         })
         .collect();
     let message = format!("merge {}", source.as_str());
-    let outcome = auth
-        .rt
-        .graph
-        .merge(
-            &auth.ctx(),
-            &source,
-            &BranchName::main(),
-            &resolutions,
-            &message,
-        )
-        .await?;
+    // One atomic commit that reads both branches again on each try: when it fails because
+    // another writer moved `main`, nothing was stored and it is safe to run it again. After
+    // the last try the caller gets the `409 head_moved` error, never a success.
+    let mut tries = 1;
+    let outcome = loop {
+        match auth
+            .rt
+            .graph
+            .merge(
+                &auth.ctx(),
+                &source,
+                &BranchName::main(),
+                &resolutions,
+                &message,
+            )
+            .await
+        {
+            Err(ko_graph::GraphError::Store(ko_store::StoreError::HeadMoved { .. }))
+                if tries < MERGE_TRIES =>
+            {
+                tries += 1;
+                tokio::task::yield_now().await;
+            }
+            other => break other?,
+        }
+    };
     let result = match outcome {
         MergeOutcome::UpToDate => json!({ "outcome": "up_to_date" }),
         MergeOutcome::FastForward(c) => json!({ "outcome": "fast_forward", "commit": c.as_str() }),

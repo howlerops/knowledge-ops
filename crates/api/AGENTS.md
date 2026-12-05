@@ -328,3 +328,21 @@ stays `pending` (`overdue` after the period). Never a path, bucket name or text.
 `common::refusing::Refusing` is one that refuses the purge as unsafe while `blocked` is set.
 The HTTP clock is the real one, so an overdue erasure is made through the runtime with an old `now`.
 Test: `the_erase_response_and_the_listing_say_blocked_over_http` (`tests/erasures.rs`).
+
+## Acknowledged writes survive concurrent writers (spec 0093)
+
+- Every write request still runs `settle` (a drain) when `worker_inline`; the worker's
+  per-tenant lanes keep those drains from racing (see `crates/worker/AGENTS.md`). A drain that
+  finds the tenant's lane busy returns without waiting: its job is run by the drain holding
+  the lane before that drain returns.
+- Writes in `routes.rs` on head moved: `branch_post` (merge into `main`) is tried up to 10
+  times, then answers `409 head_moved`. `resolve_conflict`, `create_interview`,
+  `start_interview`, `interview_action` (decline, approve, reject) and `propose_ontology`
+  return `409 head_moved` at once (the conflict resolution is several writes, so it is not run
+  again blindly). None answers 200 for a write that was not stored. The chat save and
+  correction paths (`chat.rs`, outside `routes.rs`) retry inside `TenantRuntime`.
+- `tests/concurrent_writes.rs`: 8 and 64 writers each save a distinct fact and every
+  acknowledged one must be a stored claim, no job dead-lettered; and two tenants, one stuck
+  in a held commit (an await, not a sleep), the other completes first. The hook of the test
+  world is called under a mutex, so a test cannot block a model call to stage "stuck": hold a
+  store commit instead (`gated::Gated`).
