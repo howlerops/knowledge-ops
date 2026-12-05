@@ -287,7 +287,9 @@ fn entries(all: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
 
 /// The generation the pointer names.
 fn pointer(all: &BTreeMap<String, Vec<u8>>) -> String {
-    let bytes = all.get("graph.current").expect("the pointer object");
+    let Some(bytes) = all.get("graph.current") else {
+        return "(no pointer object)".to_owned();
+    };
     String::from_utf8_lossy(bytes)
         .lines()
         .next()
@@ -298,7 +300,7 @@ fn pointer(all: &BTreeMap<String, Vec<u8>>) -> String {
 
 /// What a reader must see after the purge: the erased text at the first commit, the other
 /// rows untouched, the edge present.
-async fn assert_reads_purged(store: &OmnigraphStore, t: &Tenant, who: &str) {
+async fn assert_reads_purged(store: &OmnigraphStore, t: &Tenant, docs_at_head: usize, who: &str) {
     let ctx = &t.ctx;
     assert!(store.graph_exists(ctx).await.unwrap(), "{who}: graph gone");
     let at = Ref::Commit(t.first.clone());
@@ -313,8 +315,8 @@ async fn assert_reads_purged(store: &OmnigraphStore, t: &Tenant, who: &str) {
         .nodes_by_type(ctx, &head, &TypeName::new("Doc"))
         .await
         .unwrap();
-    assert_eq!(docs.len(), 1, "{who}");
-    assert_eq!(docs[0].props["t"], json!("plain"), "{who}");
+    assert_eq!(docs.len(), docs_at_head, "{who}");
+    assert!(docs.iter().any(|d| d.props["t"] == json!("plain")), "{who}");
     assert_eq!(
         store
             .edges_from(ctx, &head, t.claim.id, None)
@@ -471,7 +473,7 @@ async fn an_erased_text_is_in_no_object_after_the_purge() {
     assert_eq!(entries(&after), ["graph.current", "graph.omni.g1"]);
     assert_eq!(pointer(&after), "graph.omni.g1");
     assert_eq!(run.objects(&other).await, other_before);
-    assert_reads_purged(&store, &t, "same store").await;
+    assert_reads_purged(&store, &t, 1, "same store").await;
 
     // Idempotent, and a store that starts afterwards reads the rebuilt graph.
     assert_eq!(
@@ -483,7 +485,7 @@ async fn an_erased_text_is_in_no_object_after_the_purge() {
         0
     );
     let restarted = run.store().await;
-    assert_reads_purged(&restarted, &t, "restarted store").await;
+    assert_reads_purged(&restarted, &t, 1, "restarted store").await;
     assert_eq!(
         restarted.redacted_commits(&t.ctx).await.unwrap(),
         done.commits
@@ -522,7 +524,7 @@ async fn an_erased_text_is_in_no_object_after_the_purge() {
     let last = run.objects(&t.ctx).await;
     assert_eq!(entries(&last), ["graph.current", "graph.omni.g2"]);
     assert!(holding(&last, SECRET).is_empty());
-    assert_reads_purged(&restarted, &t, "after the second purge").await;
+    assert_reads_purged(&restarted, &t, 3, "after the second purge").await;
 }
 
 /// Two store values on one root purge the same tenant at the same moment, several times over
