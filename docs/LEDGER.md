@@ -121,6 +121,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0093 | Acknowledged writes survive concurrent writers | 42 | fix | claude-code-standard | landed | 73c5400c55f87fb8b5732ed606bd4c2ba685a9f31c2d36e86df1da97cec1b74e |
 | 0094 | In-memory store shares structure between commits | 42 | fix | claude-code-standard | landed | a9af9736ef0453a82fffd8be657c0e7ff0ce7e91702d2e79be3caf279a0ffcd5 |
 | 0095 | Large-tenant load rerun after 0093 and 0094 | 43 | spike | claude-code-standard | ready |  |
+| 0096 | nsh run-time reload and code loading (spike) | 44 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
