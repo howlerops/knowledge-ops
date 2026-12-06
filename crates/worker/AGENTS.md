@@ -279,8 +279,12 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   in Rust, mark at most `max` as leased in the same statement (`FOR UPDATE SKIP LOCKED`), and
   return them. `pick` must be called at most once per candidate and without awaiting.
 - Coalescing (`Worker::run_once`, `join_waiting`): an `Ingest` job with `attempts == 0` takes the
-  waiting `Ingest` jobs of its tenant with an equal `cause` (`MAX_COALESCED_SOURCES` = 20 sources
-  in all, `Worker::with_max_coalesced(1)` turns it off). Taking happens after the tenant's lane is
+  waiting `Ingest` jobs of its tenant with an equal `cause`, up to `MAX_COALESCED_SOURCES` = 20
+  sources in all. **Off by default** (`Runtime::with_ingest_coalescing`, default 1;
+  `Worker::with_max_coalesced(n)` overrides it): existing tests (`concurrency.rs`, `ko-api`)
+  script one extraction reply per job and count jobs, so a default of 20 would change them. The
+  server must call `Runtime::with_ingest_coalescing(MAX_COALESCED_SOURCES)` where it builds its
+  runtime (`crates/api`, outside spec 0110's lane) for the feature to run in production. Taking happens after the tenant's lane is
   held. A taken job that has failed before (`attempts > 0`) or would pass the limit is given back
   with `abandon` (youngest first, so the queue order is kept). The group's sources are ingested as
   one `Ingest` (each source once, queue order) by the same `run_in_lane`, so a lost head race is

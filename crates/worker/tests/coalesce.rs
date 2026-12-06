@@ -389,3 +389,27 @@ async fn take_waiting_of_the_memory_queue() {
     q.done(three).await;
     assert_eq!(q.pending().await, 1);
 }
+
+#[tokio::test]
+async fn coalescing_is_off_until_the_runtime_or_the_worker_asks_for_it() {
+    let (e, _) = env().counted(fact_chat());
+    let t = e.tenant("acme-co").await;
+    save_facts(&t, &e, 0..4).await;
+    // Default: one job each, as before the spec.
+    assert_eq!(Worker::new(e.rt.clone()).run_until_idle(ts()).await, 4);
+
+    save_facts(&t, &e, 4..8).await;
+    let rt = e.rt.clone().with_ingest_coalescing(MAX_COALESCED_SOURCES);
+    assert_eq!(Worker::new(rt.clone()).run_until_idle(ts()).await, 1);
+
+    // The worker's own limit wins over the runtime's.
+    save_facts(&t, &e, 8..12).await;
+    assert_eq!(
+        Worker::new(rt)
+            .with_max_coalesced(1)
+            .run_until_idle(ts())
+            .await,
+        4
+    );
+    assert_eq!(t.claims().await.len(), 12);
+}
