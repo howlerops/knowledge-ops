@@ -176,3 +176,17 @@ our UI runs inside nsh, which refuses a run-time import and has no flag that lif
 Open decisions (owner): whether the iOS store build carries the loader; whether a tenant
 admin may turn local mods off (policy and audit only: a client flag, not a guarantee);
 whether a local mod gets everything the person can do, or only what it declares.
+
+## Decisions on local code mods (owner, 2026-12-06)
+
+1. **The iOS store build does not carry the loader.** Local code mods run on desktop, on
+   Android and on personal or development iOS builds. The loader is a build feature that
+   the store build leaves out.
+2. **A tenant admin can turn local mods off** for the organisation. It is a tenant
+   setting the client obeys, with an audit entry on each change; it is a policy, not a
+   technical guarantee (a modified client can ignore it), and the UI says so.
+3. **A local mod gets only what it declares.** `mod.json` lists capabilities; the person
+   approves them when the mod is first loaded and again when the list grows; the relay
+   refuses any host call outside the list. This replaces the broad relay assumed in
+   decision 5 and in spike 0102 section 9: the warning names the declared capabilities as
+   the limit, not as information.

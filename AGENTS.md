@@ -52,7 +52,7 @@ Crates may depend only on crates in a lower layer (enforced by `scripts/check_de
 
     kernel
     store, policy, models, vault
-    graph, ontology, control, auth, index
+    graph, ontology, control, auth, index, store-pg
     belief, conflict, packs, control-pg
     interview, answer, files
     skills, connectors, chat, voice
@@ -60,7 +60,7 @@ Crates may depend only on crates in a lower layer (enforced by `scripts/check_de
     slack
     api
 
-Closed crates (`control`, `connectors`, `skills`, `control-pg`, `slack`) must not be dependencies of open crates.
+Closed crates (`control`, `connectors`, `skills`, `control-pg`, `slack`, `store-pg`) must not be dependencies of open crates.
 
 ## Working an item
 

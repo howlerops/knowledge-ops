@@ -142,6 +142,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0114 | Interactive writes do not hand head_moved to the client | 54 | fix | claude-code-standard | landed | eee0158 |
 | 0115 | Spike: the floor of the bucket store's cost per save | 55 | spike | claude-code-standard | landed | 0acbb21 |
 | 0116 | Spike: Postgres as the graph store, measured | 54 | spike | claude-code-standard | landed | 92cf9aa |
+| 0117 | The bucket store commits with fewer requests | 56 | code | claude-code-standard | ready |  |
+| 0118 | ko-store-pg: a Store on Postgres (stage 1, the crate) | 56 | code | claude-code-standard | ready |  |
+| 0119 | A tenant admin can turn local code mods off | 56 | code | claude-code-standard | ready |  |
+| 0120 | The local mod contract, with no engine | 56 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

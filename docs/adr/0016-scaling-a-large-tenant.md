@@ -176,7 +176,11 @@ reductions; build the Postgres store as the tier for large tenants, behind the s
 not build the write-grouping layer for the bucket store. Decision 2 (read replicas) is
 then a Postgres question for large tenants and is not needed for small ones.
 
-This is the owner's choice; nothing of it is started.
+**Decision (owner, 2026-12-06): the recommendation is taken.** The bucket store stays the
+default and gets the 0115 reductions (spec 0117). A Postgres store is built as the tier
+for large tenants behind the `Store` trait (spec 0118 first: the crate, conformance and
+group commit; then wiring per tenant, search, listing, diff and merge at size, and erasure
+that reaches the files). The write-grouping layer for the bucket store is not built.
 
 ## What the owner is asked to decide
 

@@ -9,7 +9,7 @@ import pathlib, re, sys
 LAYERS = [
     {"kernel"},
     {"store", "policy", "models", "vault"},
-    {"graph", "ontology", "control", "auth", "index"},
+    {"graph", "ontology", "control", "auth", "index", "store-pg"},
     {"belief", "conflict", "packs", "control-pg"},
     {"interview", "answer", "files"},
     {"skills", "connectors", "chat", "voice"},
@@ -17,7 +17,7 @@ LAYERS = [
     {"slack"},
     {"api"},
 ]
-CLOSED = {"control", "connectors", "skills", "control-pg", "slack"}
+CLOSED = {"control", "connectors", "skills", "control-pg", "slack", "store-pg"}
 level = {c: i for i, layer in enumerate(LAYERS) for c in layer}
 root = pathlib.Path(__file__).resolve().parent.parent
 errors = []

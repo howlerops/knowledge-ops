@@ -1,0 +1,9 @@
+id = "0117"
+title = "The bucket store commits with fewer requests"
+spec = "docs/specs/0117-bucket-store-commit-reductions.md"
+wave = "56"
+kind = "code"
+depends_on = ["0113", "0115"]
+owns = ["backends/omnigraph/src/**", "backends/omnigraph/tests/**", "backends/omnigraph/AGENTS.md"]
+crates = []
+harness = "claude-code-standard"
