@@ -1,0 +1,1 @@
+{"analyze_s":0.915,"commits":2500,"event":"seed","from":0,"load_end":4.21,"load_start":2.58,"max_ms":520.454,"n":2500,"nodes_per_s":7805.728,"p50_ms":14.256,"p95_ms":65.3,"p99_ms":226.411,"secs":64.056,"to":500000}
