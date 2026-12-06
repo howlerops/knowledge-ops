@@ -313,13 +313,46 @@ pub struct PgStore {
     pool: PgPool,
     /// Commit lineages never change, so they are cached by (tenant, commit id).
     cache: Arc<Mutex<HashMap<(Uuid, String), Head>>>,
+    /// Group commit for commits without an expected head (0 = off); see `commit_grouped`.
+    group_max: usize,
+    groups: Arc<Mutex<HashMap<(Uuid, String), Arc<Group>>>>,
+}
+
+type Reply = tokio::sync::oneshot::Sender<Result<Commit, StoreError>>;
+
+struct GroupReq {
+    ctx: TenantCtx,
+    changes: ChangeSet,
+    meta: CommitMeta,
+    reply: Reply,
+}
+
+/// Commits waiting for one branch, and whether a worker is draining them.
+#[derive(Default)]
+struct Group {
+    queue: Mutex<Vec<GroupReq>>,
+    running: std::sync::atomic::AtomicBool,
 }
 
 /// A connection pool whose connections use `schema` first on the search path (if given).
 pub async fn connect(url: &str, schema: Option<&str>, max: u32) -> Result<PgPool, StoreError> {
+    connect_with(url, schema, max, &[]).await
+}
+
+/// As [`connect`], with extra session settings, e.g. `("synchronous_commit", "off")`.
+pub async fn connect_with(
+    url: &str,
+    schema: Option<&str>,
+    max: u32,
+    extra: &[(&str, &str)],
+) -> Result<PgPool, StoreError> {
     let mut opts = PgConnectOptions::from_str(url).map_err(be)?;
+    let mut settings: Vec<(&str, &str)> = extra.to_vec();
     if let Some(s) = schema {
-        opts = opts.options([("search_path", s)]);
+        settings.push(("search_path", s));
+    }
+    if !settings.is_empty() {
+        opts = opts.options(settings);
     }
     PgPoolOptions::new()
         .max_connections(max)
@@ -333,7 +366,18 @@ impl PgStore {
         Self {
             pool,
             cache: Arc::default(),
+            group_max: 0,
+            groups: Arc::default(),
         }
+    }
+
+    /// Commits made without an expected head are sequenced together: up to `max` of them that
+    /// queued while a transaction was running are written in the next one (one branch lock, one
+    /// WAL flush), each still its own commit with its own id. Commits with an expected head are
+    /// not grouped: the contract gives one winner per head, so they cannot share a head.
+    pub fn with_group_commit(mut self, max: usize) -> Self {
+        self.group_max = max;
+        self
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -553,7 +597,7 @@ impl PgStore {
         depth: i32,
         changes: &[Change],
         meta: CommitMeta,
-    ) -> Result<Commit, StoreError> {
+    ) -> Result<(Commit, Head), StoreError> {
         let tenant = ctx.tenant().as_uuid();
         // Final state of every id the commit touches: the last change to an id wins.
         let mut fnodes: BTreeMap<NodeId, Option<&Node>> = BTreeMap::new();
@@ -739,13 +783,16 @@ impl PgStore {
             maxs,
         };
         self.cache_put(tenant, &new_head);
-        Ok(Commit {
-            id,
-            parents,
-            meta,
-            changed_nodes: fnodes.keys().copied().collect(),
-            changed_edges: fedges.keys().copied().collect(),
-        })
+        Ok((
+            Commit {
+                id,
+                parents,
+                meta,
+                changed_nodes: fnodes.keys().copied().collect(),
+                changed_edges: fedges.keys().copied().collect(),
+            },
+            new_head,
+        ))
     }
 
     /// Takes the branch row `FOR UPDATE` and returns the head and a fresh sequence value.
@@ -1118,6 +1165,9 @@ impl Store for PgStore {
         meta: CommitMeta,
     ) -> Result<Commit, StoreError> {
         let tenant = ctx.tenant().as_uuid();
+        if expected_head.is_none() && self.group_max > 0 {
+            return self.commit_grouped(ctx, branch, changes, meta).await;
+        }
         // A caller with a stale expected head learns it without queueing for the row lock.
         if let Some(expected) = expected_head
             && !changes.is_empty()
@@ -1163,7 +1213,8 @@ impl Store for PgStore {
                 &changes.changes,
                 meta,
             )
-            .await?;
+            .await?
+            .0;
         tx.commit().await.map_err(be)?;
         Ok(commit)
     }
@@ -1241,7 +1292,8 @@ impl Store for PgStore {
         ];
         let commit = self
             .write_commit(&mut tx, ctx, target, &t_head, seq, parents, depth, &changes, meta)
-            .await?;
+            .await?
+            .0;
         tx.commit().await.map_err(be)?;
         Ok(MergeOutcome::Merged(commit))
     }
@@ -1534,5 +1586,149 @@ impl PgStore {
             .await
             .map_err(be)?;
         rows.iter().map(edge_from_row).collect()
+    }
+}
+
+impl PgStore {
+    async fn commit_grouped(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        changes: ChangeSet,
+        meta: CommitMeta,
+    ) -> Result<Commit, StoreError> {
+        let key = (ctx.tenant().as_uuid(), branch.to_string());
+        let group = {
+            let mut g = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(g.entry(key).or_default())
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        group
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(GroupReq {
+                ctx: ctx.clone(),
+                changes,
+                meta,
+                reply: tx,
+            });
+        if !group.running.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let (store, branch, group) = (self.clone(), branch.clone(), Arc::clone(&group));
+            tokio::spawn(async move { store.drain_group(branch, group).await });
+        }
+        rx.await.map_err(|_| be("group commit worker stopped"))?
+    }
+
+    /// Writes queued commits, a batch per transaction, until the queue is empty.
+    async fn drain_group(&self, branch: BranchName, group: Arc<Group>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        loop {
+            let batch: Vec<GroupReq> = {
+                let mut q = group.queue.lock().unwrap_or_else(|e| e.into_inner());
+                let n = q.len().min(self.group_max.max(1));
+                q.drain(..n).collect()
+            };
+            if batch.is_empty() {
+                group.running.store(false, SeqCst);
+                let empty = group.queue.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                if empty || group.running.swap(true, SeqCst) {
+                    return;
+                }
+                continue;
+            }
+            self.write_batch(&branch, batch).await;
+        }
+    }
+
+    async fn write_batch(&self, branch: &BranchName, batch: Vec<GroupReq>) {
+        let mut results: Vec<Result<Commit, StoreError>> = Vec::with_capacity(batch.len());
+        let outcome = self.write_batch_tx(branch, &batch, &mut results).await;
+        match outcome {
+            Ok(()) => {
+                for (req, res) in batch.into_iter().zip(results) {
+                    let _ = req.reply.send(res);
+                }
+            }
+            Err(e) => {
+                // The transaction failed as a whole: nothing was written.
+                let msg = e.to_string();
+                for req in batch {
+                    let _ = req.reply.send(Err(StoreError::Backend(msg.clone())));
+                }
+            }
+        }
+    }
+
+    async fn write_batch_tx(
+        &self,
+        branch: &BranchName,
+        batch: &[GroupReq],
+        results: &mut Vec<Result<Commit, StoreError>>,
+    ) -> Result<(), StoreError> {
+        let Some(first) = batch.first() else {
+            return Ok(());
+        };
+        let tenant = first.ctx.tenant().as_uuid();
+        let mut tx = self.pool.begin().await.map_err(be)?;
+        let (mut head, seq0) = match self.lock_branch(&mut tx, tenant, branch).await {
+            Ok(x) => x,
+            Err(e) => {
+                // e.g. no such branch: every request gets the same answer.
+                let text = e.to_string();
+                let _ = text;
+                for _ in batch {
+                    results.push(Err(match &e {
+                        StoreError::BranchNotFound(b) => StoreError::BranchNotFound(b.clone()),
+                        StoreError::GraphNotFound => StoreError::GraphNotFound,
+                        other => StoreError::Backend(other.to_string()),
+                    }));
+                }
+                return Ok(());
+            }
+        };
+        // One sequence value per request, increasing.
+        let mut seqs: Vec<i64> = vec![seq0];
+        if batch.len() > 1 {
+            let more: Vec<i64> = sqlx::query_scalar(
+                "SELECT nextval('ko_seq') FROM generate_series(1, $1::int)",
+            )
+            .bind(i32::try_from(batch.len() - 1).unwrap_or(i32::MAX))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(be)?;
+            seqs.extend(more);
+        }
+        for (req, seq) in batch.iter().zip(seqs) {
+            if req.changes.is_empty() {
+                results.push(Err(StoreError::EmptyCommit));
+                continue;
+            }
+            match self
+                .write_commit(
+                    &mut tx,
+                    &req.ctx,
+                    branch,
+                    &head,
+                    seq,
+                    vec![CommitId::new(head.id.clone())],
+                    head.depth + 1,
+                    &req.changes.changes,
+                    req.meta.clone(),
+                )
+                .await
+            {
+                Ok((commit, new_head)) => {
+                    head = new_head;
+                    results.push(Ok(commit));
+                }
+                // A refused request (dangling edge) wrote nothing: its checks run before its
+                // first insert.
+                Err(e @ StoreError::DanglingEdge { .. }) => results.push(Err(e)),
+                Err(e) => return Err(e),
+            }
+        }
+        tx.commit().await.map_err(be)?;
+        Ok(())
     }
 }

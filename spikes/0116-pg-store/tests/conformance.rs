@@ -13,6 +13,16 @@ const KNOWN_GAPS: &[(&str, &str)] = &[];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pg_store_conforms() {
+    run(0).await;
+}
+
+/// The same kit with group commit on (commits without an expected head are batched).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pg_store_conforms_with_group_commit() {
+    run(16).await;
+}
+
+async fn run(group: usize) {
     let Ok(url) = std::env::var("KO_TEST_DATABASE_URL") else {
         eprintln!("SKIPPED pg_store_conforms: KO_TEST_DATABASE_URL is not set");
         return;
@@ -47,7 +57,7 @@ async fn pg_store_conforms() {
             schemas.lock().unwrap().push(schema.clone());
             let pool = connect(&url, Some(&schema), 8).await.unwrap();
             pools.lock().unwrap().push(pool.clone());
-            let store = PgStore::new(pool);
+            let store = PgStore::new(pool).with_group_commit(group);
             store.migrate().await.unwrap();
             Arc::new(store) as Arc<dyn Store>
         })

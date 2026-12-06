@@ -22,7 +22,7 @@ use ko_kernel::{
     Actor, BranchName, Cause, CommitId, CommitMeta, Edge, EdgeId, LabelSet, Node, NodeId, Region,
     TenantCtx, TenantId, TypeName,
 };
-use ko_pg_store_spike::{PgStore, connect};
+use ko_pg_store_spike::{PgStore, connect_with};
 use ko_store::{ChangeSet, Purge, Ref, Replacement, Store, StoreError};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -178,8 +178,13 @@ async fn main() -> Result<(), StoreError> {
     let cmd = argv.first().cloned().unwrap_or_default();
     let args = Args(argv);
     let pool_size = (args.num("writers", 1).max(args.num("readers", 1)) + 6) as u32;
-    let pool = connect(&url(), None, pool_size).await?;
-    let store = PgStore::new(pool.clone());
+    // Diagnostic only: `--sync-off` sets synchronous_commit=off for this run's sessions.
+    let extra: Vec<(&str, &str)> = if args.flag("sync-off") { vec![("synchronous_commit", "off")] } else { vec![] };
+    let pool = connect_with(&url(), None, pool_size, &extra).await?;
+    let mut store = PgStore::new(pool.clone());
+    if args.flag("group") {
+        store = store.with_group_commit(args.num("group-max", 64) as usize);
+    }
     let ctx = tenant_ctx();
     match cmd.as_str() {
         "init" => {
@@ -194,6 +199,17 @@ async fn main() -> Result<(), StoreError> {
         "reads" => reads(&store, &ctx, &args).await?,
         "hot" => hot(&store, &ctx, &args).await?,
         "sizes" => sizes(&store).await?,
+        "reset" => reset(&store, &args).await?,
+        "wipe" => {
+            // Drops every table of the spike so the next seed is a clean bulk load.
+            for t in ["node_versions", "edge_versions", "commits", "branches", "lines", "graphs"] {
+                sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {t}")))
+                    .execute(&pool)
+                    .await
+                    .map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+            println!("{}", json!({"event": "wipe"}));
+        }
         "erase" => erase(&store, &ctx, &args).await?,
         other => eprintln!("unknown command {other:?}"),
     }
@@ -356,7 +372,7 @@ async fn writes(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreE
     println!(
         "{}",
         merge(
-            json!({"event": "writes", "writers": writers, "size": size, "mode": mode, "unconditional": uncond,
+            json!({"event": "writes", "writers": writers, "size": size, "mode": mode, "unconditional": uncond, "sync_off": a.flag("sync-off"), "group": a.flag("group"),
                    "nodes_stored": nodes, "secs": r3(elapsed), "commits": lat.len(), "attempts": att,
                    "retries_per_commit": r3((att as f64 - commits) / commits.max(1.0)),
                    "commits_per_s": r3(commits / elapsed), "node_rows_per_s": r3(commits * size as f64 / elapsed),
@@ -680,5 +696,47 @@ async fn erase(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
                "wal_mib": r3((wal1 - wal0) as f64 / 1_048_576.0), "n_dead_tup_after": dead, "vacuum_s": r3(vacuum_s),
                "marker": marker})
     );
+    Ok(())
+}
+
+/// Puts the graph back to the state right after seeding (`--seed-commits` commits on main):
+/// deletes every later commit and version, so each measurement starts from the same data.
+async fn reset(store: &PgStore, a: &Args) -> Result<(), StoreError> {
+    let be = |e: sqlx::Error| StoreError::Backend(e.to_string());
+    let depth = a.num("seed-commits", 50) as i32;
+    let tenant = Uuid::from_u128(TENANT);
+    let t = Instant::now();
+    let mut tx = store.pool().begin().await.map_err(be)?;
+    let row = sqlx::query("SELECT id, seq, line, depth, lin_lines, lin_max FROM commits WHERE tenant = $1 AND depth = $2 ORDER BY seq LIMIT 1")
+        .bind(tenant)
+        .bind(depth)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(be)?;
+    let (id, seq, line, d): (String, i64, i64, i32) = (
+        row.try_get("id").map_err(be)?,
+        row.try_get("seq").map_err(be)?,
+        row.try_get("line").map_err(be)?,
+        row.try_get("depth").map_err(be)?,
+    );
+    let (lines, maxs): (Vec<i64>, Vec<i64>) = (row.try_get("lin_lines").map_err(be)?, row.try_get("lin_max").map_err(be)?);
+    let mut deleted = 0u64;
+    for table in ["node_versions", "edge_versions", "commits"] {
+        let sql = format!("DELETE FROM {table} WHERE tenant = $1 AND seq > $2");
+        deleted += sqlx::query(sqlx::AssertSqlSafe(sql)).bind(tenant).bind(seq).execute(&mut *tx).await.map_err(be)?.rows_affected();
+    }
+    sqlx::query("DELETE FROM lines WHERE tenant = $1 AND line > $2").bind(tenant).bind(seq).execute(&mut *tx).await.map_err(be)?;
+    sqlx::query("UPDATE lines SET tip_seq = $3 WHERE tenant = $1 AND line = $2").bind(tenant).bind(line).bind(seq).execute(&mut *tx).await.map_err(be)?;
+    sqlx::query("UPDATE branches SET head_id = $2, head_seq = $3, head_line = $4, head_depth = $5, lin_lines = $6, lin_max = $7 WHERE tenant = $1 AND name = 'main'")
+        .bind(tenant).bind(&id).bind(seq).bind(line).bind(d).bind(&lines).bind(&maxs)
+        .execute(&mut *tx).await.map_err(be)?;
+    tx.commit().await.map_err(be)?;
+    let t_del = t.elapsed().as_secs_f64();
+    if !a.flag("no-vacuum") {
+        sqlx::query("VACUUM (ANALYZE) node_versions").execute(store.pool()).await.map_err(be)?;
+        sqlx::query("VACUUM (ANALYZE) edge_versions").execute(store.pool()).await.map_err(be)?;
+        sqlx::query("VACUUM (ANALYZE) commits").execute(store.pool()).await.map_err(be)?;
+    }
+    println!("{}", json!({"event": "reset", "deleted_rows": deleted, "delete_s": r3(t_del), "total_s": r3(t.elapsed().as_secs_f64())}));
     Ok(())
 }
