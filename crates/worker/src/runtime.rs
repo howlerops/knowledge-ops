@@ -314,6 +314,13 @@ impl Runtime {
         }
     }
 
+    /// The same runtime over another job queue (spec 0111: a test, or a host, that wraps or
+    /// replaces the queue; jobs already in the old queue stay there).
+    pub fn with_queue(mut self, queue: Arc<dyn JobQueue>) -> Self {
+        self.queue = queue;
+        self
+    }
+
     /// How failed jobs are retried (see [`JobRetry`]).
     pub fn with_job_retry(mut self, retry: JobRetry) -> Self {
         self.job_retry = retry;

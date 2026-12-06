@@ -414,7 +414,6 @@ async fn coalescing_is_off_until_the_runtime_or_the_worker_asks_for_it() {
     assert_eq!(t.claims().await.len(), 12);
 }
 
-
 // ---- spec 0111: only sources of the same visibility share an extraction request
 
 /// The sources each extraction request of the mock model held, as the fact numbers in them.
@@ -462,10 +461,7 @@ fn fact_text(k: usize) -> String {
 }
 
 /// The claim of fact `k`: its scopes and labels.
-fn claim_of(
-    claims: &[Record<Claim>],
-    k: usize,
-) -> (std::collections::BTreeSet<ScopeId>, LabelSet) {
+fn claim_of(claims: &[Record<Claim>], k: usize) -> (std::collections::BTreeSet<ScopeId>, LabelSet) {
     let c = claims
         .iter()
         .find(|c| c.value.statement == format!("Acme attr_{k} is value_{k}."))
@@ -525,7 +521,10 @@ async fn confidential_and_plain_saves_are_extracted_in_separate_requests() {
         (6, vec!["finance"]),
     ] {
         let id = t.source_in(&fact_text(k), company, &l).await;
-        labels.insert(k, LabelSet::from_labels(l.iter().map(|x| Label::new(x).unwrap())));
+        labels.insert(
+            k,
+            LabelSet::from_labels(l.iter().map(|x| Label::new(x).unwrap())),
+        );
         queue_ingest(&e, &t, id).await;
     }
     let worker = grouped(e.rt.clone());

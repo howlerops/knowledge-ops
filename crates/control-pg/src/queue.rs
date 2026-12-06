@@ -349,7 +349,10 @@ impl JsonJobQueue for PgQueue {
     /// and the job is taken again with one failed attempt counted, as for a crashed process.
     fn abandon(&self, id: u64) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(job = id, "no runtime to give a job back on: its lease will expire");
+            tracing::warn!(
+                job = id,
+                "no runtime to give a job back on: its lease will expire"
+            );
             return;
         };
         let pool = self.pool.clone();

@@ -328,3 +328,30 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   to 1), and one ConflictCheck call per claim (`ko-conflict`). This crate's own commit is the
   ingest marker, 1 per job; it cannot join an engine commit because it is written after the
   pipeline's last one and an interview relies on it, so only coalescing reduces it.
+
+## Coalescing across scopes, heartbeat (spec 0111)
+
+- Privacy: `Worker::join_waiting` groups an `Ingest` job with the leader's only when both have
+  equal `cause` **and equal `Visibility`**: the set of scope ids and the label set on the
+  source's node, read from `main` with `store.get_node` (`worker.rs::visibility_of`, no content
+  opened). A scope id fixes the scope's kind and owner (tenant, team, person profile/private,
+  thread people), so equal ids mean the same owner kind; the author is not compared. A job
+  has a visibility only if every one of its sources has the same one. Not decided (the leader
+  or the candidate has a source that is missing, not a `Source`, differs from its siblings, or
+  any read or the tenant gate fails) means not coalesced: the leader runs alone, a candidate is
+  given back with `abandon`. `pick` runs inside the queue and sees only the job, so the
+  visibility check happens after `take_waiting`; mismatches are abandoned youngest first (order
+  kept). Not proven: a source whose scopes or labels change (`relabel_file`, `share_file`)
+  between the check and the extraction read; the extractor still gives each claim its own
+  source's scopes and labels, so only the one shared request would be affected.
+  Tests: `tests/coalesce.rs` (`saves_of_two_scopes_...`, `confidential_and_plain_...`,
+  `people_who_share_...`, `a_job_whose_sources_differ_...`, `a_source_that_is_not_the_leaders_...`).
+- `JobQueue::heartbeat(id)` (async, default no-op) and `JobQueue::heartbeat_every()` (default
+  `None`). `Lease::new` spawns, for a queue that returns `Some(period)`, a task that calls
+  `heartbeat` every `period` until `settle` or `Drop` aborts it; so a job that waits for its
+  retry delay or for the lane keeps its lease. The first beat is one period after leasing.
+  Test: `tests/heartbeat.rs` (a queue with a 1 ms period; `done` waits for three beats, no
+  sleeping).
+- `Runtime::with_queue(queue)` swaps the job queue of a runtime clone (jobs in the old queue stay).
+- Servers: `ko_api::assemble` calls `with_ingest_coalescing(KO_INGEST_COALESCE, default
+  MAX_COALESCED_SOURCES)`. The library default stays 1.

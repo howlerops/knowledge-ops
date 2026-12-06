@@ -64,7 +64,8 @@ impl Lease {
         let beat = queue.heartbeat_every().map(|every| {
             let queue = queue.clone();
             tokio::spawn(async move {
-                let mut ticks = tokio::time::interval(every.max(std::time::Duration::from_millis(1)));
+                let mut ticks =
+                    tokio::time::interval(every.max(std::time::Duration::from_millis(1)));
                 ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // The lease was just taken: the first beat is one period away.
                 ticks.tick().await;

@@ -776,7 +776,9 @@ pub fn ingest_coalesce_from(get: &dyn Fn(&str) -> Option<String>) -> Result<usiz
         None => Ok(ko_worker::MAX_COALESCED_SOURCES),
         Some(v) => match v.parse::<usize>() {
             Ok(n) if (1..=100).contains(&n) => Ok(n),
-            _ => Err("KO_INGEST_COALESCE must be a whole number from 1 to 100 (1 = off)".to_owned()),
+            _ => {
+                Err("KO_INGEST_COALESCE must be a whole number from 1 to 100 (1 = off)".to_owned())
+            }
         },
     }
 }

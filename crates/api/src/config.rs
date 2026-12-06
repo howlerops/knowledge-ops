@@ -812,6 +812,125 @@ mod tests {
         assert!(!e.to_string().contains("hunter2"), "{e}");
     }
 
+    /// Records what the adapter hands the backend for spec 0111.
+    #[derive(Default)]
+    struct Spy {
+        jobs: Mutex<Vec<QueuedValue>>,
+        abandoned: Mutex<Vec<u64>>,
+        beats: Mutex<Vec<u64>>,
+    }
+
+    #[async_trait]
+    impl JsonJobQueue for Spy {
+        async fn enqueue(&self, _t: TenantId, _j: serde_json::Value) -> Result<u64, PgError> {
+            Ok(0)
+        }
+        async fn next(&self) -> Result<Option<QueuedValue>, PgError> {
+            Ok(None)
+        }
+        async fn done(&self, _id: u64) -> Result<(), PgError> {
+            Ok(())
+        }
+        async fn failed(&self, _id: u64, _e: String) -> Result<(), PgError> {
+            Ok(())
+        }
+        async fn dead(&self) -> Result<Vec<(QueuedValue, String)>, PgError> {
+            Ok(Vec::new())
+        }
+        async fn pending(&self) -> Result<usize, PgError> {
+            Ok(0)
+        }
+        async fn take_waiting(
+            &self,
+            tenant: TenantId,
+            max: usize,
+            pick: &(dyn for<'v> Fn(&'v serde_json::Value) -> bool + Send + Sync),
+        ) -> Result<Vec<QueuedValue>, PgError> {
+            let jobs = self.jobs.lock().unwrap();
+            Ok(jobs
+                .iter()
+                .filter(|j| j.tenant == tenant && pick(&j.job))
+                .take(max)
+                .cloned()
+                .collect())
+        }
+        fn abandon(&self, id: u64) {
+            self.abandoned.lock().unwrap().push(id);
+        }
+        async fn heartbeat(&self, id: u64) -> Result<(), PgError> {
+            self.beats.lock().unwrap().push(id);
+            Ok(())
+        }
+        fn heartbeat_every(&self) -> Option<Duration> {
+            Some(Duration::from_secs(10))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_queue_adapter_passes_take_waiting_abandon_and_heartbeat_on() {
+        let spy = Arc::new(Spy::default());
+        let queue = PgJobQueue::new(spy.clone());
+        let tenant = TenantId::new();
+        let ingest = |n: u64| QueuedValue {
+            id: n,
+            tenant,
+            job: serde_json::to_value(Job::Ingest {
+                tenant,
+                sources: vec![ko_kernel::SourceId::new()],
+                cause: ko_kernel::Cause::Human,
+            })
+            .unwrap(),
+            attempts: 0,
+        };
+        *spy.jobs.lock().unwrap() = vec![
+            ingest(1),
+            QueuedValue {
+                id: 2,
+                tenant,
+                job: serde_json::json!({ "NoSuchJob": {} }),
+                attempts: 0,
+            },
+            ingest(3),
+            ingest(4),
+        ];
+        // `pick` sees decoded jobs; an unreadable payload is never offered to it; `max` holds.
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        let taken = queue
+            .take_waiting(tenant, 2, &|j| {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                matches!(j, Job::Ingest { .. })
+            })
+            .await;
+        assert_eq!(taken.iter().map(|j| j.id).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            queue
+                .take_waiting(TenantId::new(), 5, &|_| true)
+                .await
+                .is_empty()
+        );
+
+        queue.abandon(7);
+        queue.heartbeat(8).await;
+        assert_eq!(*spy.abandoned.lock().unwrap(), vec![7]);
+        assert_eq!(*spy.beats.lock().unwrap(), vec![8]);
+        assert_eq!(queue.heartbeat_every(), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn ingest_coalescing_is_on_by_default_and_the_setting_is_checked() {
+        let on = |v: &[(&str, &str)]| crate::serve::ingest_coalesce_from(&env(v));
+        assert_eq!(on(&[]).unwrap(), ko_worker::MAX_COALESCED_SOURCES);
+        assert_eq!(on(&[("KO_INGEST_COALESCE", " 7 ")]).unwrap(), 7);
+        assert_eq!(on(&[("KO_INGEST_COALESCE", "1")]).unwrap(), 1);
+        assert_eq!(on(&[("KO_INGEST_COALESCE", "100")]).unwrap(), 100);
+        assert_eq!(on(&[("KO_INGEST_COALESCE", "")]).unwrap(), 20);
+        for bad in ["0", "101", "-1", "many", "2.5"] {
+            let e = on(&[("KO_INGEST_COALESCE", bad)]).unwrap_err();
+            assert!(e.contains("KO_INGEST_COALESCE"), "{e}");
+        }
+    }
+
     #[test]
     fn vault_from_needs_both_variables_or_a_dev_token() {
         // No vault, no dev token: refused.

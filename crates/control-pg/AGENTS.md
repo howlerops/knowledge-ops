@@ -38,3 +38,29 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
   the filter; an empty list leases nothing); `waiting_outside(tenants)` lists jobs waiting for
   others (default: none). A job outside the list is not touched: no lease, no attempt, no dead-letter.
   Test: `tests/processes.rs::a_lease_is_limited_to_the_tenants_the_caller_serves`.
+
+## Short leases, heartbeat, take_waiting, abandon (spec 0111)
+
+- `DEFAULT_LEASE` is now 30 s (was 300). A holder renews the lease with
+  `JsonJobQueue::heartbeat(id)` every `heartbeat_every()` = lease / 3 (10 s), so three missed beats
+  are needed to lose a live job, and a job of a dead process is offered again within 30 s (counting
+  one failed attempt, as before). `heartbeat` sets `lease_expires_at = now() + lease` for a
+  `leased` row only. `JsonJobQueue::heartbeat_every` defaults to `None`.
+- `take_waiting(tenant, max, pick)`: reads the tenant's oldest `TAKE_SCAN` (1000) `queued` rows in
+  `position` order (no lock), applies `pick(&Value)` in Rust (once per candidate, no await, stops at
+  `max`), then leases the chosen ids in one `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)`
+  that re-checks `state = 'queued'`, so a row another process leased or locked meanwhile is just not
+  returned. Only `queued` rows are candidates (an expired lease would count a failed attempt and a
+  job that failed is never run in a group). Result is in queue order. `pick` takes
+  `&(dyn for<'v> Fn(&'v Value) -> bool + Send + Sync)` (`async_trait` needs the `for<'v>`).
+- `abandon(id)` is synchronous: it spawns `UPDATE jobs SET state='queued', lease_expires_at=NULL
+  WHERE id=$1 AND state='leased'` on the current Tokio runtime (`Handle::try_current`) and keeps the
+  `JoinHandle`; the job keeps its `position` and `attempts`. `PgQueue::flush().await` waits for those
+  tasks (call it on shutdown; tests use it instead of waiting). With no runtime, or a runtime that
+  is shutting down and drops the task, nothing is written and the lease expires on its own (at most
+  30 s, then one failed attempt is counted). A late `abandon` after the lease expired and was taken
+  by another worker would release that worker's lease (no lease token): the job could run twice
+  (at-least-once already holds; handlers are idempotent).
+- `Cargo.toml` gained `tokio = { workspace = true }` (for `Handle::try_current` and `spawn`).
+- Tests: `tests/lease.rs` (gated by `KO_TEST_DATABASE_URL` like the others; lease aging is done
+  with SQL on `lease_expires_at`, no sleeping).

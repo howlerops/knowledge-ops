@@ -801,3 +801,97 @@ async fn admins_see_the_queue_and_the_dead_letters_by_kind() {
         StatusCode::FORBIDDEN
     );
 }
+
+/// Spec 0111 (with 0110): forty people save at once while nobody runs the queue; the waiting
+/// jobs then move to `queue` (what the server's queue is) under a runtime with coalescing on
+/// (the server's default: 20 sources) and run in two ingests. Every save is readable; the model
+/// was asked to extract twice, not forty times; nothing is dead-lettered. (The questions are
+/// `Remember` jobs, run in the same drain.)
+async fn forty_saves(queue: Arc<dyn ko_worker::JobQueue>) {
+    let w = Arc::new(World::with_options(WorldOptions {
+        manual_worker: true,
+        ..WorldOptions::default()
+    }));
+    *w.hook.lock().unwrap() = Some(Box::new(model));
+    let people = 40;
+    let (f, writers) = offers(&w, "acme", people, 0).await;
+    let acknowledged = save_all(&w, &writers, 0).await;
+    assert_eq!(acknowledged.len(), people);
+
+    let queued = w.rt.queue().unfinished().await;
+    let ingests = queued
+        .iter()
+        .filter(|j| matches!(j.job, ko_worker::Job::Ingest { .. }))
+        .count();
+    assert_eq!(ingests, people, "one Ingest per save is waiting");
+    let extraction = |w: &World| {
+        w.chat
+            .requests()
+            .iter()
+            .filter(|r| r.purpose == Purpose::Extraction)
+            .count()
+    };
+    let before = extraction(&w);
+
+    // The world's queue wrapper (`FlakyQueue`, in `tests/common`) does not hand out waiting jobs
+    // to a group, so the waiting jobs move to the queue under test, under the same runtime.
+    for waiting in queued {
+        queue.enqueue(waiting.job).await.unwrap();
+    }
+    let rt =
+        w.rt.clone()
+            .with_queue(queue.clone())
+            .with_ingest_coalescing(ko_worker::MAX_COALESCED_SOURCES);
+    ko_worker::Worker::new(rt).run_until_idle(ts()).await;
+
+    assert_eq!(queue.unfinished().await.len(), 0);
+    assert_eq!(
+        extraction(&w) - before,
+        people / ko_worker::MAX_COALESCED_SOURCES,
+        "20 sources per extraction request"
+    );
+    assert!(lost(&w, &f.admin_token, &acknowledged).await.is_empty());
+    assert!(queue.dead().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forty_saves_with_coalescing_on_are_two_ingests_and_all_readable() {
+    forty_saves(Arc::new(ko_worker::MemoryQueue::new())).await;
+}
+
+/// The same through the Postgres queue the servers use (`PgJobQueue` over `PgQueue`): the group
+/// is leased with `take_waiting`, in one schema of its own that the test drops. Skipped, saying
+/// so, without `KO_TEST_DATABASE_URL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forty_saves_through_the_postgres_queue_are_two_ingests_and_all_readable() {
+    let Ok(base) = std::env::var("KO_TEST_DATABASE_URL") else {
+        eprintln!(
+            "SKIPPED forty_saves_through_the_postgres_queue_are_two_ingests_and_all_readable: \
+             KO_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let schema = format!("ko_w111_{}", uuid::Uuid::new_v4().simple());
+    let admin = sqlx::PgPool::connect(&base).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&base).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options", &format!("-c search_path={schema}"));
+    let pool = ko_control_pg::connect(url.as_str()).await.unwrap();
+    ko_control_pg::migrate(&pool).await.unwrap();
+    let queue = Arc::new(ko_api::PgJobQueue::new(Arc::new(
+        ko_control_pg::PgQueue::new(pool.clone()),
+    )));
+    let outcome = tokio::spawn(forty_saves(queue)).await;
+    pool.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}

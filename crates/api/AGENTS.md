@@ -548,3 +548,25 @@ Source: `src/dev/callback.rs`, `src/dev/canary.rs`, `src/ui.rs`, `src/custom.rs`
   the retry wraps only the commit of the turn, after the model has answered, so a retry never
   repeats a model call, and every caller of the engine (HTTP, MCP, Slack) gets it.
 - Tests: `tests/concurrent_writes.rs` (the `Gated` store loses or holds commits on demand).
+
+## Coalescing on in the servers, queue that gives jobs back (spec 0111)
+
+- `assemble` builds the runtime with `.with_ingest_coalescing(ingest_coalesce_from(get))`.
+  `KO_INGEST_COALESCE`: 1 to 100, default `ko_worker::MAX_COALESCED_SOURCES` (20), 1 = off, anything
+  else is a startup error. Both server binaries (`ko-server`, `ko-server-omnigraph`) go through
+  `assemble`, so neither calls the builder itself. Only sources of equal scopes and labels share an
+  extraction request (see `crates/worker/AGENTS.md`).
+- On Postgres, `assemble` now uses `PgJobQueue` (in `config.rs`) as the queue. It gained `next_for`
+  and `waiting_outside` (the tenant filter of spec 0075, copied from `SharedJobQueue`), `take_waiting`
+  (payloads this build cannot read are never offered to `pick`), `abandon`, `heartbeat` and
+  `heartbeat_every`, all forwarded to `PgQueue`. `SharedJobQueue` (`shared_queue.rs`, outside spec
+  0111's lane) was not changed and now lacks `take_waiting`/`abandon`/`heartbeat`: it must be made a
+  thin alias of or delegate to `PgJobQueue`, or removed, by the lead; `tests/two_processes.rs` still
+  builds it.
+- `DEFAULT_JOB_LEASE` is 30 s (was 300): the runner renews the lease every 10 s. `KO_JOB_LEASE_SECS`
+  (30 to 86400) keeps its range and no longer has to exceed the longest job.
+- `tests/concurrent_writes.rs::forty_saves*`: 40 people save with the queue idle; the waiting jobs
+  move to a `MemoryQueue` and to `PgJobQueue` over a real `PgQueue` (own schema `ko_w111_*`, needs
+  `KO_TEST_DATABASE_URL`) under `with_ingest_coalescing`; 2 extraction requests, all claims readable.
+  The jobs are moved because `tests/common`'s `FlakyQueue` does not forward `take_waiting` or
+  `abandon` (not in this spec's lane).
