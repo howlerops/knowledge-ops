@@ -1,6 +1,6 @@
 # 0105: Interview work and ingest survive lost races; a dropped runner strands nothing
 
-- **Wave:** 44
+- **Wave:** 50
 - **Crates:** `ko-worker`
 - **Depends on:** 0093, 0095
 - **Plan reference:** `docs/adr/0016-scaling-a-large-tenant.md` (Decision 1)

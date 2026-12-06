@@ -1,6 +1,6 @@
 # 0107: Typed reads and the scope table stop scanning every node
 
-- **Wave:** 44
+- **Wave:** 50
 - **Crates:** `ko-store`, `ko-graph`, `ko-ontology`
 - **Depends on:** 0094, 0095
 - **Plan reference:** `docs/adr/0016-scaling-a-large-tenant.md` (Decision 1)

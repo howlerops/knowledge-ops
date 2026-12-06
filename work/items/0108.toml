@@ -1,7 +1,7 @@
 id = "0108"
 title = "Interactive and background model calls do not starve each other"
 spec = "docs/specs/0108-model-lanes.md"
-wave = "44"
+wave = "50"
 kind = "fix"
 depends_on = ["0095"]
 owns = ["crates/models/src/**", "crates/models/tests/**", "crates/models/AGENTS.md"]

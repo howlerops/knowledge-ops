@@ -1,6 +1,6 @@
 # 0106: Jobs outlive the request; audit and ask retry lost races; honest acknowledgement
 
-- **Wave:** 44
+- **Wave:** 50
 - **Crates:** `ko-api`, `ko-chat`
 - **Depends on:** 0093, 0095
 - **Plan reference:** `docs/adr/0016-scaling-a-large-tenant.md` (Decision 1)

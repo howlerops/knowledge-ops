@@ -1,6 +1,6 @@
 # 0108: Interactive and background model calls do not starve each other
 
-- **Wave:** 44
+- **Wave:** 50
 - **Crates:** `ko-models`
 - **Depends on:** 0095
 - **Plan reference:** `docs/adr/0016-scaling-a-large-tenant.md` (Decision 1)

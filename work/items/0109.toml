@@ -1,0 +1,9 @@
+id = "0109"
+title = "The persistent store on Cloudflare R2 (measurement)"
+spec = "docs/specs/0109-r2-conditional-writes.md"
+wave = "50"
+kind = "spike"
+depends_on = ["0078", "0092"]
+owns = ["scripts/real/r2*", "docs/spikes/0109-r2-conditional-writes.md"]
+crates = []
+harness = "claude-code-standard"
