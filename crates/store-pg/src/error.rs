@@ -30,3 +30,24 @@ impl From<PgStoreError> for StoreError {
 pub(crate) fn be(e: impl std::fmt::Display) -> StoreError {
     StoreError::Backend(e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_map_to_the_traits_errors() {
+        assert!(matches!(
+            StoreError::from(PgStoreError::GraphNotFound),
+            StoreError::GraphNotFound
+        ));
+        assert!(matches!(
+            StoreError::from(PgStoreError::InvalidUrl("x".into())),
+            StoreError::Backend(_)
+        ));
+        assert!(matches!(
+            StoreError::from(PgStoreError::Store(StoreError::EmptyCommit)),
+            StoreError::EmptyCommit
+        ));
+    }
+}

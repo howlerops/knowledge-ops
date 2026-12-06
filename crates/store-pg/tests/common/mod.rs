@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use ko_kernel::{Actor, CommitMeta, Cause, Region, TenantCtx, TenantId};
+use ko_kernel::{Actor, Cause, CommitMeta, Region, TenantCtx, TenantId};
 use ko_store_pg::PgStore;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};

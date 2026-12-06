@@ -79,3 +79,71 @@ pub(crate) fn node_token_text(props: &Props) -> String {
     props.values().for_each(|v| collect_strings(v, &mut words));
     words.into_iter().collect::<Vec<_>>().join(" ")
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use ko_kernel::{Actor, Cause, Region, TenantCtx};
+    use ko_store::{ChangeSet, MemoryStore, Store};
+    use serde_json::json;
+
+    use super::*;
+
+    fn meta(i: i64) -> CommitMeta {
+        CommitMeta {
+            actor: Actor::System,
+            cause: Cause::Human,
+            message: format!("m{i}"),
+            derived_from: vec![],
+            at: chrono::DateTime::from_timestamp(1_700_000_000 + i, 0).unwrap(),
+        }
+    }
+
+    /// Commit ids are the same as `MemoryStore`'s, so a history can move between backends.
+    #[tokio::test]
+    async fn commit_ids_equal_memory_store_ids() {
+        let mem = MemoryStore::new();
+        let ctx = TenantCtx::new(TenantId::new(), Region::new("us-east"), Actor::System);
+        let root = mem.create_graph(&ctx, meta(0)).await.unwrap();
+        assert_eq!(
+            commit_id(ctx.tenant(), &[], &meta(0), &[]).unwrap(),
+            root.id
+        );
+        let mut cs = ChangeSet::new();
+        let node = ko_kernel::Node {
+            id: ko_kernel::NodeId::new(),
+            ty: ko_kernel::TypeName::new("Doc"),
+            props: [("t".to_owned(), json!("x"))].into_iter().collect(),
+            labels: ko_kernel::LabelSet::empty(),
+            scopes: Default::default(),
+        };
+        cs.put_node(node);
+        let c = mem
+            .commit(
+                &ctx,
+                &ko_kernel::BranchName::main(),
+                None,
+                cs.clone(),
+                meta(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            commit_id(ctx.tenant(), &[root.id], &meta(1), &cs.changes).unwrap(),
+            c.id
+        );
+    }
+
+    #[test]
+    fn search_words_are_lowercase_alphanumeric_and_unique() {
+        assert_eq!(node_token_text(&Props::new()), "");
+        let props: Props = [
+            ("a".to_owned(), json!("Zebra-fish, zebra")),
+            ("b".to_owned(), json!({"x": ["Blue2", 7]})),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(node_token_text(&props), "blue2 fish zebra");
+    }
+}

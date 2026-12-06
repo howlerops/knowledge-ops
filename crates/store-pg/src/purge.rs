@@ -267,7 +267,9 @@ impl PgStore {
         let vacuumed = sqlx::raw_sql(AssertSqlSafe(format!("VACUUM (FULL) {rel}")))
             .execute(&mut *conn)
             .await;
-        sqlx::raw_sql("RESET lock_timeout").execute(&mut *conn).await?;
+        sqlx::raw_sql("RESET lock_timeout")
+            .execute(&mut *conn)
+            .await?;
         vacuumed?;
         let after = match &xid32 {
             Some(x) => holders(&mut conn, x).await?,
@@ -340,4 +342,17 @@ async fn holders(conn: &mut PgConnection, xid32: &str) -> Result<Holders, sqlx::
         slots: row.try_get("slots")?,
         replicas: row.try_get("replicas")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_partition_name_is_a_safe_identifier() {
+        let n = partition_name(Uuid::from_u128(0xabc));
+        assert_eq!(n, "node_text_00000000000000000000000000000abc");
+        assert!(n.len() < 63);
+        assert!(n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    }
 }

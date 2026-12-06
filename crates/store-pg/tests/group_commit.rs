@@ -45,7 +45,8 @@ async fn callers_without_a_head_are_batched_into_a_linear_history() {
     for i in 0..N {
         let (s, c) = (store.clone(), c.clone());
         tasks.push(tokio::spawn(async move {
-            s.commit(&c, &BranchName::main(), None, one(i), meta(i as i64 + 1)).await
+            s.commit(&c, &BranchName::main(), None, one(i), meta(i as i64 + 1))
+                .await
         }));
     }
     let mut acked: BTreeSet<CommitId> = BTreeSet::new();
@@ -64,15 +65,26 @@ async fn callers_without_a_head_are_batched_into_a_linear_history() {
     let in_log: BTreeSet<CommitId> = log.iter().take(N as usize).map(|x| x.id.clone()).collect();
     assert_eq!(in_log, acked);
     for i in 0..N {
-        assert!(store.get_node(&c, &Ref::main(), node(i, "").id).await.unwrap().is_some());
+        assert!(
+            store
+                .get_node(&c, &Ref::main(), node(i, "").id)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
     // They really were batched: fewer transactions than commits.
-    let txs: i64 = sqlx::query_scalar("SELECT count(DISTINCT xmin::text) FROM commits WHERE tenant = $1 AND parents <> '{}'")
-        .bind(c.tenant().as_uuid())
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert!(txs < N as i64, "{N} commits in {txs} transactions: no batching happened");
+    let txs: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT xmin::text) FROM commits WHERE tenant = $1 AND parents <> '{}'",
+    )
+    .bind(c.tenant().as_uuid())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        txs < N as i64,
+        "{N} commits in {txs} transactions: no batching happened"
+    );
     println!("group commit: {N} commits in {txs} transactions");
 
     // Durable: a store on brand-new connections (as after a restart of this process) sees every
@@ -81,7 +93,14 @@ async fn callers_without_a_head_are_batched_into_a_linear_history() {
     let fresh = PgStore::from_pool(pool2.clone());
     let log2 = fresh.log(&c, &Ref::main(), 1000).await.unwrap();
     assert_eq!(log2, log);
-    assert_eq!(fresh.nodes_by_type(&c, &Ref::main(), &TypeName::new("Doc")).await.unwrap().len(), N as usize);
+    assert_eq!(
+        fresh
+            .nodes_by_type(&c, &Ref::main(), &TypeName::new("Doc"))
+            .await
+            .unwrap()
+            .len(),
+        N as usize
+    );
     pool2.close().await;
     db.cleanup().await;
 }
@@ -95,9 +114,15 @@ async fn callers_with_an_expected_head_keep_head_moved() {
     let c = ctx(TenantId::new());
     let root = store.create_graph(&c, meta(0)).await.unwrap();
     let main = BranchName::main();
-    let first = store.commit(&c, &main, Some(&root.id), one(1), meta(1)).await.unwrap();
+    let first = store
+        .commit(&c, &main, Some(&root.id), one(1), meta(1))
+        .await
+        .unwrap();
     // The root is no longer the head.
-    match store.commit(&c, &main, Some(&root.id), one(2), meta(2)).await {
+    match store
+        .commit(&c, &main, Some(&root.id), one(2), meta(2))
+        .await
+    {
         Err(StoreError::HeadMoved { expected, actual }) => {
             assert_eq!(expected, root.id.to_string());
             assert_eq!(actual, first.id.to_string());
@@ -109,7 +134,14 @@ async fn callers_with_an_expected_head_keep_head_moved() {
     for i in 0..8u128 {
         let (s, c, head) = (store.clone(), c.clone(), first.id.clone());
         tasks.push(tokio::spawn(async move {
-            s.commit(&c, &BranchName::main(), Some(&head), one(10 + i), meta(10 + i as i64)).await
+            s.commit(
+                &c,
+                &BranchName::main(),
+                Some(&head),
+                one(10 + i),
+                meta(10 + i as i64),
+            )
+            .await
         }));
     }
     let mut won = 0;
@@ -123,16 +155,18 @@ async fn callers_with_an_expected_head_keep_head_moved() {
     }
     assert_eq!((won, moved), (1, 7));
     // Callers without a head are not refused while callers with one race.
-    store.commit(&c, &main, None, one(99), meta(99)).await.unwrap();
+    store
+        .commit(&c, &main, None, one(99), meta(99))
+        .await
+        .unwrap();
     db.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_request_does_not_spoil_its_batch_and_errors_are_the_trait_s() {
-    let Some(db) = common::test_db(
-        "a_refused_request_does_not_spoil_its_batch_and_errors_are_the_trait_s",
-    )
-    .await
+    let Some(db) =
+        common::test_db("a_refused_request_does_not_spoil_its_batch_and_errors_are_the_trait_s")
+            .await
     else {
         return;
     };
@@ -152,7 +186,11 @@ async fn a_refused_request_does_not_spoil_its_batch_and_errors_are_the_trait_s()
             if i == 9 {
                 cs = ChangeSet::new();
             }
-            (i, s.commit(&c, &BranchName::main(), None, cs, meta(i as i64 + 1)).await)
+            (
+                i,
+                s.commit(&c, &BranchName::main(), None, cs, meta(i as i64 + 1))
+                    .await,
+            )
         }));
     }
     for t in tasks {
@@ -165,14 +203,27 @@ async fn a_refused_request_does_not_spoil_its_batch_and_errors_are_the_trait_s()
             }
         }
     }
-    assert_eq!(store.log(&c, &Ref::main(), 100).await.unwrap().len(), 1 + 14);
-    assert!(store.get_node(&c, &Ref::main(), node(7, "").id).await.unwrap().is_none());
+    assert_eq!(
+        store.log(&c, &Ref::main(), 100).await.unwrap().len(),
+        1 + 14
+    );
+    assert!(
+        store
+            .get_node(&c, &Ref::main(), node(7, "").id)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
-        store.commit(&c, &BranchName::new("nope").unwrap(), None, one(1), meta(1)).await,
+        store
+            .commit(&c, &BranchName::new("nope").unwrap(), None, one(1), meta(1))
+            .await,
         Err(StoreError::BranchNotFound(_))
     ));
     assert!(matches!(
-        store.commit(&ctx(TenantId::new()), &main, None, one(1), meta(1)).await,
+        store
+            .commit(&ctx(TenantId::new()), &main, None, one(1), meta(1))
+            .await,
         Err(StoreError::GraphNotFound)
     ));
     db.cleanup().await;
@@ -192,7 +243,9 @@ async fn cancelled_callers_leave_no_partial_commits() {
     for i in 0..32u128 {
         let (s, c) = (store.clone(), c.clone());
         handles.push(tokio::spawn(async move {
-            let _ = s.commit(&c, &BranchName::main(), None, one(i), meta(i as i64 + 1)).await;
+            let _ = s
+                .commit(&c, &BranchName::main(), None, one(i), meta(i as i64 + 1))
+                .await;
         }));
     }
     for (i, h) in handles.iter().enumerate() {
@@ -204,7 +257,10 @@ async fn cancelled_callers_leave_no_partial_commits() {
         let _ = h.await;
     }
     // The queue still works.
-    let last = store.commit(&c, &BranchName::main(), None, one(500), meta(500)).await.unwrap();
+    let last = store
+        .commit(&c, &BranchName::main(), None, one(500), meta(500))
+        .await
+        .unwrap();
     let log = store.log(&c, &Ref::main(), 1000).await.unwrap();
     assert_eq!(log[0].id, last.id);
     let t = c.tenant().as_uuid();
