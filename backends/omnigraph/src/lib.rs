@@ -634,9 +634,22 @@ impl OmnigraphStore {
         let rows = item_rows(changes)?;
         // Set before the data write, cleared after the index write: if this future is dropped
         // or fails in between, the flag stays and the next writer or reader repairs the head.
+        let oneshot = graph::proto("oneshot") && branch.is_main() && !commit.parents.is_empty();
+        // Prototype `oneshot`: the parent's index row goes into this engine commit, on `main`.
+        let parent_rec = if oneshot {
+            Some(g.rec(&commit.parents[0]).await?)
+        } else {
+            None
+        };
         g.mark_unindexed();
         let og = g
-            .write(&og_branch(branch), &id, rows, Some((&commit, depth, false)))
+            .write_with_index(
+                &og_branch(branch),
+                &id,
+                rows,
+                Some((&commit, depth, false)),
+                parent_rec.as_slice(),
+            )
             .await?;
         let hook = self
             .commit_hook
@@ -648,14 +661,18 @@ impl OmnigraphStore {
                 .await
                 .map_err(|m| StoreError::Backend(format!("commit hook: {m}")))?;
         }
-        g.index(&Rec {
+        let rec = Rec {
             commit: commit.clone(),
             depth,
             og,
             redacted: false,
             compacted: false,
-        })
-        .await?;
+        };
+        if oneshot {
+            g.remember(&rec);
+        } else {
+            g.index(&rec).await?;
+        }
         g.mark_indexed();
         Ok(commit)
     }
@@ -895,7 +912,7 @@ impl Store for OmnigraphStore {
         meta: CommitMeta,
     ) -> Result<Commit, StoreError> {
         let g = self.writer(ctx).await?;
-        let (head, og) = g.head(branch).await?;
+        let (head, og) = g.head_held(branch).await?;
         if changes.is_empty() {
             return Err(StoreError::EmptyCommit);
         }

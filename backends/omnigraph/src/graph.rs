@@ -119,6 +119,20 @@ query index_by_key($k: String) {
 }
 "#;
 
+/// Spike 0115: prototype switches, read once from `KO_PROTO` (comma separated). Never set in
+/// production; the prototype patch is not meant to land.
+pub(crate) fn proto(name: &str) -> bool {
+    static FLAGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FLAGS
+        .get_or_init(|| {
+            std::env::var("KO_PROTO")
+                .map(|v| v.split(',').map(|p| p.trim().to_owned()).collect())
+                .unwrap_or_default()
+        })
+        .iter()
+        .any(|p| p == name)
+}
+
 pub(crate) fn be(e: impl Display) -> StoreError {
     StoreError::Backend(e.to_string())
 }
@@ -372,7 +386,9 @@ impl Graph {
         limits: Limits,
     ) -> Result<Self, StoreError> {
         let db = Omnigraph::init(uri, SCHEMA).await.map_err(be)?;
-        Ok(Self::wrap(uri, db, write, limits))
+        let g = Self::wrap(uri, db, write, limits);
+        g.claim().await?;
+        Ok(g)
     }
 
     pub(crate) async fn open(
@@ -381,7 +397,22 @@ impl Graph {
         limits: Limits,
     ) -> Result<Self, StoreError> {
         let db = Omnigraph::open(uri).await.map_err(be)?;
-        Ok(Self::wrap(uri, db, write, limits))
+        let g = Self::wrap(uri, db, write, limits);
+        g.claim().await?;
+        Ok(g)
+    }
+
+    /// Prototype `claim`: takes the engine's writer epoch of `main`, so that this process's
+    /// handle stops probing `main`'s head before reads and writes.
+    async fn claim(&self) -> Result<(), StoreError> {
+        if proto("claim") {
+            self.session
+                .db()
+                .claim_branch_writer_as("main", Some("ko:system"))
+                .await
+                .map_err(be)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn limits(&self) -> Limits {
@@ -611,6 +642,19 @@ impl Graph {
         Ok(ours)
     }
 
+    /// Prototype `headcache`: the head of `b` as this handle last saw or wrote it, with no
+    /// request. For a caller that holds the tenant's writer lock (nobody else of this process
+    /// moves the head, and with `claim` no other process may).
+    pub(crate) async fn head_held(&self, b: &BranchName) -> Result<(CommitId, String), StoreError> {
+        if proto("headcache")
+            && let Some(og) = self.heads().get(&og_branch(b)).cloned()
+            && let Some(c) = self.cache().og_to_ours.get(&og).cloned()
+        {
+            return Ok((c, og));
+        }
+        self.head(b).await
+    }
+
     /// The head of one of our branches: (our commit id, Omnigraph commit id).
     pub(crate) async fn head(&self, b: &BranchName) -> Result<(CommitId, String), StoreError> {
         // The head comes from the engine's cheap branch resolution (one freshness probe on the
@@ -661,12 +705,73 @@ impl Graph {
                 params(&[("k", lit(id.as_str()))]),
             )
             .await?;
-        let row = found
-            .first()
-            .ok_or_else(|| StoreError::CommitNotFound(id.to_string()))?;
-        let rec = Self::rec_of(row)?;
-        self.remember(&rec);
-        Ok(rec)
+        if let Some(row) = found.first() {
+            let rec = Self::rec_of(row)?;
+            self.remember(&rec);
+            return Ok(rec);
+        }
+        if proto("oneshot")
+            && let Some(rec) = self.rec_on_main(id).await?
+        {
+            self.remember(&rec);
+            return Ok(rec);
+        }
+        Err(StoreError::CommitNotFound(id.to_string()))
+    }
+
+    /// Prototype `oneshot`: the record of `id` from the `Index` table of `main`, or, for the
+    /// head of `main` (whose row is written by the next commit), from its ledger row.
+    async fn rec_on_main(&self, id: &CommitId) -> Result<Option<Rec>, StoreError> {
+        let found = self
+            .query(
+                ReadTarget::Branch("main".to_owned()),
+                "index_by_key",
+                params(&[("k", lit(id.as_str()))]),
+            )
+            .await?;
+        if let Some(row) = found.first() {
+            return Ok(Some(Self::rec_of(row)?));
+        }
+        let (head, og) = self.head(&BranchName::main()).await?;
+        if head != *id {
+            return Ok(None);
+        }
+        let found = self
+            .query_at(&og, "ledger_by_key", params(&[("k", lit(id.as_str()))]))
+            .await?;
+        let Some(row) = found.first() else {
+            return Ok(None);
+        };
+        let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
+        Ok(Some(Rec {
+            commit: body.commit,
+            depth: body.depth,
+            og,
+            redacted: body.redacted,
+            compacted: false,
+        }))
+    }
+
+    /// Every row of `main`'s `Index` table (prototype `oneshot`) plus the head's own record.
+    async fn recs_on_main(&self) -> Result<Vec<Rec>, StoreError> {
+        let found = self
+            .query(
+                ReadTarget::Branch("main".to_owned()),
+                "all_index",
+                ParamMap::new(),
+            )
+            .await?;
+        let mut out = Vec::with_capacity(found.len() + 1);
+        for row in &found {
+            out.push(Self::rec_of(row)?);
+        }
+        let (head, _) = self.head(&BranchName::main()).await?;
+        if !out.iter().any(|r| r.commit.id == head)
+            && let Some(r) = self.rec_on_main(&head).await?
+        {
+            out.push(r);
+        }
+        Ok(out)
     }
 
     fn rec_of(row: &Value) -> Result<Rec, StoreError> {
@@ -703,8 +808,14 @@ impl Graph {
             self.index_too_big.store(true, Ordering::SeqCst);
             return Ok(false);
         }
+        let mut recs = Vec::with_capacity(found.len());
         for row in &found {
-            let rec = Self::rec_of(row)?;
+            recs.push(Self::rec_of(row)?);
+        }
+        if proto("oneshot") {
+            recs.extend(self.recs_on_main().await?);
+        }
+        for rec in recs {
             if rec.compacted {
                 self.compacted_depth.fetch_max(rec.depth, Ordering::SeqCst);
             }
@@ -752,7 +863,20 @@ impl Graph {
         item_rows: Vec<Value>,
         ledger: Option<(&Commit, usize, bool)>,
     ) -> Result<String, StoreError> {
-        let mut lines = Vec::with_capacity(item_rows.len() + 1);
+        self.write_with_index(ob, tag, item_rows, ledger, &[]).await
+    }
+
+    /// [`Self::write`], with `index` rows (of earlier commits) written in the same engine
+    /// commit, into the `Index` table of `ob` itself (prototype `oneshot`).
+    pub(crate) async fn write_with_index(
+        &self,
+        ob: &str,
+        tag: &CommitId,
+        item_rows: Vec<Value>,
+        ledger: Option<(&Commit, usize, bool)>,
+        index: &[Rec],
+    ) -> Result<String, StoreError> {
+        let mut lines = Vec::with_capacity(item_rows.len() + 1 + index.len());
         // What this write replaces, kept so that the image of the commit it makes can be
         // derived from its parent's (a row that does not parse just means no delta).
         let edits: Option<Vec<(Arc<str>, Arc<ItemRow>)>> = item_rows
@@ -770,6 +894,9 @@ impl Graph {
                 }})
                 .to_string(),
             );
+        }
+        for rec in index {
+            lines.push(Self::index_line(rec)?);
         }
         let data = lines.join("\n");
         let receipt = self
@@ -792,14 +919,18 @@ impl Graph {
         Ok(og)
     }
 
-    /// Records `rec` in the global index (a second Omnigraph commit, on the index branch).
-    pub(crate) async fn index(&self, rec: &Rec) -> Result<(), StoreError> {
-        let line = json!({"type": "Index", "data": {
+    fn index_line(rec: &Rec) -> Result<String, StoreError> {
+        Ok(json!({"type": "Index", "data": {
             "key": rec.commit.id.as_str(),
             "og": rec.og,
             "body": Self::rec_json(&rec.commit, rec.depth, rec.redacted, rec.compacted)?,
         }})
-        .to_string();
+        .to_string())
+    }
+
+    /// Records `rec` in the global index (a second Omnigraph commit, on the index branch).
+    pub(crate) async fn index(&self, rec: &Rec) -> Result<(), StoreError> {
+        let line = Self::index_line(rec)?;
         self.session
             .load_as(INDEX_BRANCH, None, &line, LoadMode::Merge, Some("ko:index"))
             .await
@@ -864,6 +995,11 @@ impl Graph {
         let mut rec = self.rec(&ours).await?;
         rec.og = compacted;
         rec.compacted = true;
+        if proto("oneshot") {
+            // The next commit writes this record into `main`'s index with the commit's own.
+            self.remember(&rec);
+            return Ok(true);
+        }
         self.index(&rec).await?;
         Ok(true)
     }
@@ -1265,6 +1401,14 @@ impl Graph {
                 redacted: body.redacted,
                 compacted: body.compacted,
             });
+        }
+        if proto("oneshot") {
+            let have: BTreeSet<CommitId> = out.iter().map(|r| r.commit.id.clone()).collect();
+            for r in self.recs_on_main().await? {
+                if !have.contains(&r.commit.id) {
+                    out.push(r);
+                }
+            }
         }
         Ok(out)
     }
