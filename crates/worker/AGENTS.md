@@ -255,3 +255,72 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - Tests: `tests/interview_races.rs` (8 interviews x 10 replies, multi-thread, every
   acknowledged reply ingested, nothing dead), `tests/concurrency.rs` (dropped runner, interview
   work that loses and never wins).
+
+## Background lane, one graph handle, coalesced ingest (spec 0110, ADR 0016)
+
+- Lane: `run_in_lane` runs every job inside `ko_models::background(..)`, so all its model calls
+  (extraction, conflict checks, pack summaries, however deep) are granted in the background lane
+  (spec 0108). The marker does not cross `tokio::spawn`: a handler that spawns must wrap inside.
+  Test: `tests/shared_graph.rs` (records `current_lane()` in the mock model).
+- Graph handle: `Runtime` holds one `ko_graph::ScopeCache`; `Runtime::graph()` builds every `Graph`
+  with it, so the scope table of a commit is loaded once for all jobs and requests of this
+  runtime's store (before: a cold cache per call, 50 loads for 50 jobs; now at most 1). One cache
+  per store: never share it between runtimes over different stores. `purge_erased` calls
+  `ko_ontology::forget_cached` before and after `apply_purge` (`ko_ontology` now exports
+  `forget_cached` and `CACHE_CAPACITY`).
+- Queue contract (additive, default: none):
+  `async fn take_waiting(&self, tenant: TenantId, max: usize, pick: &(dyn for<'j> Fn(&'j Job) -> bool + Send + Sync)) -> Vec<QueuedJob>`
+  leases up to `max` further waiting jobs of `tenant` for which `pick` is true, oldest first. The
+  `for<'j>` is the spec's signature spelled out: `async_trait` otherwise pins the argument's
+  lifetime and the trait cannot be implemented. A returned job is a lease like one from `next`
+  (`done`, `failed`, `abandon`). A queue that does not implement it keeps today's behaviour.
+  `ko_api`'s wrappers and `crates/control-pg` (spec 0111) must implement it for the shared queue:
+  select the tenant's `queued` rows with the same filter as `next_for`, in id order, apply `pick`
+  in Rust, mark at most `max` as leased in the same statement (`FOR UPDATE SKIP LOCKED`), and
+  return them. `pick` must be called at most once per candidate and without awaiting.
+- Coalescing (`Worker::run_once`, `join_waiting`): an `Ingest` job with `attempts == 0` takes the
+  waiting `Ingest` jobs of its tenant with an equal `cause` (`MAX_COALESCED_SOURCES` = 20 sources
+  in all, `Worker::with_max_coalesced(1)` turns it off). Taking happens after the tenant's lane is
+  held. A taken job that has failed before (`attempts > 0`) or would pass the limit is given back
+  with `abandon` (youngest first, so the queue order is kept). The group's sources are ingested as
+  one `Ingest` (each source once, queue order) by the same `run_in_lane`, so a lost head race is
+  still run again at once and the head-moved bound applies to the group.
+- Limit, why 20: extraction already packs short sources into one request of about 1,800
+  characters, so 20 one-line saves are one extraction request and one set of commits instead of 20.
+  A bigger group saves little more, costs more when it fails and holds the tenant's lane longer.
+- Failure rule: when the combined ingest fails (not a head race), nothing is failed on its
+  account. Each job is run alone in queue order (inside the same lane hold): a success is `done`
+  at once; a failure goes through the ordinary rule after the lane is released (wait, `failed`,
+  third failure dead-letters). So one bad source never dead-letters the others, and the group's
+  failure never counts as an attempt. A job that has failed once is never coalesced again, so a
+  bad source costs a group at most one failed combined attempt. Cost of the rule: a failure that
+  is not about a source (the model is down) makes N+1 attempts instead of 1 on its first round.
+  Dropping the runner (any await) gives every held job back (`Group::drop`, `abandon`), attempts
+  unchanged, oldest first.
+- Privacy: coalesced sources of different people share one extraction request to the tenant's own
+  model; claims, entities and labels still follow the scopes of the source each claim names (the
+  extractor's existing multi-source rules, also used by interview completion and connector sync).
+  Only equal `cause` is required; nothing about the author or scope is compared.
+- Measured, one steady-state saved fact ingested alone (mock model, counting store; `Cause::Human`,
+  one claim about an existing entity; tests: `tests/coalesce.rs`):
+
+  | step (crate) | commits | model calls |
+  |---|---|---|
+  | extract (ko-interview) | 1 | 1 Extraction |
+  | conflict check (ko-conflict) | 0 | 1 ConflictCheck (per claim against its candidates) |
+  | recompute beliefs (ko-belief) | 1 | 0 |
+  | build packs (ko-packs, `build pack` x6) | 6 | 6 Summary |
+  | ingest marker (this crate, `mark_ingested`) | 1 | 0 |
+  | total | 9 | 8 |
+
+  The first fact of a tenant is 9 commits and 7 calls (no candidates, no conflict check).
+  40 saves: before 354 commits (40 jobs; 234 pack builds, 40 each of extract, recompute, mark) and
+  314 model calls (40 extraction, 40 conflict check, 234 summary); coalesced 18 commits (2 jobs;
+  12 pack builds, 2 each of the others) and 54 model calls (2 extraction, 40 conflict check, 12
+  summary): 19.7 times fewer commits, 5.8 times fewer calls.
+- What remains per job, and who would have to change: 1 commit per extraction window (`ko-interview`),
+  1 `recompute` (`ko-belief`) and one `build pack` commit per stale pack (`ko-packs`: `refresh_many`
+  builds the summaries together but commits each pack alone; one commit for all packs would take 6
+  to 1), and one ConflictCheck call per claim (`ko-conflict`). This crate's own commit is the
+  ingest marker, 1 per job; it cannot join an engine commit because it is written after the
+  pipeline's last one and an interview relies on it, so only coalescing reduces it.

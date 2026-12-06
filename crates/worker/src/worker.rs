@@ -102,24 +102,50 @@ impl Held {
     }
 }
 
+/// The jobs one run holds. Dropped (a cancelled run) youngest first, so that each given-back
+/// job goes to the front of the queue and the oldest ends up first again.
+struct Group(Vec<Held>);
+
+impl std::ops::Deref for Group {
+    type Target = Vec<Held>;
+    fn deref(&self) -> &Vec<Held> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Group {
+    fn deref_mut(&mut self) -> &mut Vec<Held> {
+        &mut self.0
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        while let Some(job) = self.0.pop() {
+            drop(job);
+        }
+    }
+}
+
 /// Runs queued jobs against the runtime.
 pub struct Worker {
     runtime: Runtime,
-    max_coalesced: usize,
+    max_coalesced: Option<usize>,
 }
 
 impl Worker {
     pub fn new(runtime: Runtime) -> Self {
         Self {
             runtime,
-            max_coalesced: MAX_COALESCED_SOURCES,
+            max_coalesced: None,
         }
     }
 
     /// The most sources of one tenant's waiting `Ingest` jobs that are ingested as one job
-    /// (default [`MAX_COALESCED_SOURCES`]). 1 turns coalescing off: every job runs alone.
+    /// ([`MAX_COALESCED_SOURCES`] is the value to use). Overrides the runtime's
+    /// `with_ingest_coalescing`, whose default is 1: coalescing off, every job runs alone.
     pub fn with_max_coalesced(mut self, sources: usize) -> Self {
-        self.max_coalesced = sources.max(1);
+        self.max_coalesced = Some(sources.max(1));
         self
     }
 
@@ -137,7 +163,8 @@ impl Worker {
     /// goes back to the queue after a delay, and the third dead-letters it, logged at error
     /// with the tenant and the job's kind.
     ///
-    /// Coalescing (spec 0110): an `Ingest` that has not failed before takes the other waiting
+    /// Coalescing (spec 0110, off unless the runtime or the worker sets a limit above 1): an
+    /// `Ingest` that has not failed before takes the other waiting
     /// `Ingest` jobs of its tenant with an equal cause, up to `max_coalesced` sources in all
     /// (`JobQueue::take_waiting`), and runs their sources as one job. All of them are `done`
     /// when it succeeds. When it fails (anything but a lost head race, which is run again),
@@ -162,7 +189,7 @@ impl Worker {
         };
         let tenant = first.job.tenant();
         // From here on a dropped future gives the job back (spec 0105).
-        let mut held = vec![Held::new(&queue, first)];
+        let mut held = Group(vec![Held::new(&queue, first)]);
         let lane = lanes.enter(tenant).await;
         self.join_waiting(&queue, tenant, &mut held).await;
 
@@ -179,7 +206,7 @@ impl Worker {
         match outcome {
             Ok(()) => {
                 drop(lane);
-                for job in &mut held {
+                for job in held.iter_mut() {
                     self.conclude(job, Ok(()), now).await;
                 }
             }
@@ -210,12 +237,7 @@ impl Worker {
     }
 
     /// Adds to `held` the waiting `Ingest` jobs the leader may be run with (see `run_once`).
-    async fn join_waiting(
-        &self,
-        queue: &Arc<dyn JobQueue>,
-        tenant: TenantId,
-        held: &mut Vec<Held>,
-    ) {
+    async fn join_waiting(&self, queue: &Arc<dyn JobQueue>, tenant: TenantId, held: &mut Group) {
         let Some(Held {
             job: Job::Ingest { sources, cause, .. },
             attempts: 0,
@@ -224,7 +246,9 @@ impl Worker {
         else {
             return;
         };
-        let limit = self.max_coalesced;
+        let limit = self
+            .max_coalesced
+            .unwrap_or_else(|| self.runtime.ingest_coalescing());
         let mut total = sources.len();
         if limit <= total {
             return;
@@ -556,11 +580,11 @@ impl Worker {
 }
 
 /// The sources of the held `Ingest` jobs as one job: in queue order, each source once.
-fn combine(held: &[Held]) -> Job {
+fn combine(held: &Group) -> Job {
     let mut tenant = None;
     let mut cause = Cause::Human;
     let mut sources: Vec<ko_kernel::SourceId> = Vec::new();
-    for h in held {
+    for h in held.iter() {
         if let Job::Ingest {
             tenant: t,
             sources: s,

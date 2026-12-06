@@ -273,6 +273,8 @@ pub struct Runtime {
     /// The one scope-table cache of this runtime's store, shared by every graph handle it
     /// builds (spec 0110). One cache per store only: its key does not name the store.
     scope_cache: ScopeCache,
+    /// Most sources of waiting `Ingest` jobs a worker ingests as one job (1: off).
+    ingest_coalescing: usize,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -308,6 +310,7 @@ impl Runtime {
             lanes: Lanes::default(),
             job_retry: JobRetry::default(),
             scope_cache: ScopeCache::default(),
+            ingest_coalescing: 1,
         }
     }
 
@@ -315,6 +318,19 @@ impl Runtime {
     pub fn with_job_retry(mut self, retry: JobRetry) -> Self {
         self.job_retry = retry;
         self
+    }
+
+    /// The most sources of one tenant's waiting `Ingest` jobs that a [`crate::Worker`] over this
+    /// runtime ingests as one job (spec 0110; [`crate::MAX_COALESCED_SOURCES`] is the value the
+    /// server should use). Default 1: every job runs alone, as before this spec. A worker's own
+    /// `with_max_coalesced` wins.
+    pub fn with_ingest_coalescing(mut self, sources: usize) -> Self {
+        self.ingest_coalescing = sources.max(1);
+        self
+    }
+
+    pub(crate) fn ingest_coalescing(&self) -> usize {
+        self.ingest_coalescing
     }
 
     pub(crate) fn job_retry(&self) -> &JobRetry {
