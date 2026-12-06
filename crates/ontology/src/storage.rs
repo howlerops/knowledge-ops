@@ -51,7 +51,7 @@ fn from_props<T: DeserializeOwned>(node: &Node) -> Result<T, KernelError> {
 ///
 /// A purge rewrites history in place under unchanged commit ids. Ontology nodes are never named
 /// by a purge (they hold no derived text), but a caller that purges should still call
-/// [`forget_cached`] for the tenant so the cache does not depend on that.
+/// `forget_cached` for the tenant so the cache does not depend on that.
 pub async fn load(store: &dyn Store, ctx: &TenantCtx, at: &Ref) -> Result<Ontology, OntologyError> {
     let commit = match at {
         Ref::Commit(c) => c.clone(),
@@ -73,6 +73,10 @@ pub async fn load(store: &dyn Store, ctx: &TenantCtx, at: &Ref) -> Result<Ontolo
 
 /// Drops every cached ontology of `ctx`'s tenant (all stores). Call it after a purge of that
 /// tenant's history.
+///
+/// Not re-exported yet: `lib.rs` is outside the lane of spec 0107. Whoever owns it adds
+/// `forget_cached` to the `pub use storage::{..}` line so the worker can call it after a purge.
+#[allow(dead_code)]
 pub fn forget_cached(ctx: &TenantCtx) {
     cache().forget_tenant(ctx.tenant());
 }
@@ -262,5 +266,63 @@ fn put_node(existing: Option<&Node>, id: NodeId, ty: &str, props: Props) -> Node
             labels: ko_kernel::LabelSet::empty(),
             scopes: Default::default(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use ko_kernel::{Actor, Cause, CommitMeta, Region, TenantId};
+    use ko_store::MemoryStore;
+
+    use super::*;
+
+    fn ctx() -> TenantCtx {
+        TenantCtx::new(TenantId::new(), Region::new("us-east"), Actor::System)
+    }
+
+    fn meta() -> CommitMeta {
+        CommitMeta {
+            actor: Actor::System,
+            cause: Cause::Human,
+            message: "m".to_owned(),
+            derived_from: vec![],
+            at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+        }
+    }
+
+    fn held(ctx: &TenantCtx) -> usize {
+        cache().with(|c| {
+            c.entries
+                .keys()
+                .filter(|k| k.tenant == ctx.tenant())
+                .count()
+        })
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_tenant_drops_its_entries_and_stale_inserts_only() {
+        let store = MemoryStore::new();
+        let (a, b) = (ctx(), ctx());
+        for c in [&a, &b] {
+            store.create_graph(c, meta()).await.unwrap();
+            load(&store, c, &Ref::main()).await.unwrap();
+            assert_eq!(held(c), 1);
+        }
+        // A load that began before the forget cannot insert afterwards.
+        let key = Key {
+            store: store_id(&store),
+            tenant: a.tenant(),
+            commit: store.resolve(&a, &Ref::main()).await.unwrap(),
+        };
+        let (_, epoch) = cache().get(&key);
+        forget_cached(&a);
+        assert_eq!((held(&a), held(&b)), (0, 1));
+        cache().insert(key, epoch, Arc::new(Ontology::empty()));
+        assert_eq!(held(&a), 0);
+        // The next load fills it again.
+        load(&store, &a, &Ref::main()).await.unwrap();
+        assert_eq!(held(&a), 1);
     }
 }

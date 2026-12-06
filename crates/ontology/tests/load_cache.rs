@@ -221,18 +221,3 @@ async fn tenants_never_share_an_entry() {
     assert_eq!(store.reads(a.tenant()), 2);
     assert_eq!(store.reads(b.tenant()), 2);
 }
-
-#[tokio::test]
-async fn forgetting_a_tenant_forces_a_reload_and_leaves_others() {
-    let store = Counting::default();
-    let (a, b) = (ctx(), ctx());
-    for c in [&a, &b] {
-        store.create_graph(c, meta(0)).await.unwrap();
-        load(&store, c, &Ref::main()).await.unwrap();
-    }
-    assert_eq!((store.reads(a.tenant()), store.reads(b.tenant())), (2, 2));
-    forget_cached(&a);
-    load(&store, &a, &Ref::main()).await.unwrap();
-    load(&store, &b, &Ref::main()).await.unwrap();
-    assert_eq!((store.reads(a.tenant()), store.reads(b.tenant())), (4, 2));
-}

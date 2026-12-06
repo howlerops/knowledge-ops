@@ -97,11 +97,11 @@ def probe():
     key = f"/{BUCKET}/probe/pointer"
     ok = True
 
-    def check(label, got, want):
+    def check(label, got, want, unit="HTTP"):
         nonlocal ok
         good = got in want
         ok = ok and good
-        print(f"  {'ok  ' if good else 'FAIL'} {label}: HTTP {got} (want {'/'.join(map(str, want))})", flush=True)
+        print(f"  {'ok  ' if good else 'FAIL'} {label}: {unit} {got} (want {'/'.join(map(str, want))})", flush=True)
 
     request(key, {}, "DELETE", b"", None, True)
     st, h, _ = request(key, {}, "PUT", b"one\n", {"If-None-Match": "*"}, True)
@@ -127,7 +127,7 @@ def probe():
     with concurrent.futures.ThreadPoolExecutor(RACE_N) as ex:
         codes = sorted(ex.map(put_new, range(RACE_N)))
     wins = codes.count(200)
-    check(f"{RACE_N} parallel PUT If-None-Match:* on one new key: winners={wins}, codes={codes}", wins, (1,))
+    check(f"{RACE_N} parallel PUT If-None-Match:* on one new key; codes={codes}", wins, (1,), "winners")
     st, h, _ = request(rk, {}, "GET", b"", None, True)
     cur = etag_of(h)
 
@@ -137,7 +137,7 @@ def probe():
     with concurrent.futures.ThreadPoolExecutor(RACE_N) as ex:
         codes = sorted(ex.map(put_cas, range(RACE_N)))
     wins = codes.count(200)
-    check(f"{RACE_N} parallel PUT If-Match with the same current ETag: winners={wins}, codes={codes}", wins, (1,))
+    check(f"{RACE_N} parallel PUT If-Match with the same current ETag; codes={codes}", wins, (1,), "winners")
     # Conditional delete is not needed by the engine; reported for completeness.
     st, _, _ = request(rk, {}, "DELETE", b"", {"If-Match": '"deadbeef"'}, True)
     print(f"  info DELETE with a stale If-Match: HTTP {st}")

@@ -46,7 +46,9 @@ implements it.
 - Tenants: the tenant is in the key. Two stores never share an entry (the store address is in the key); a
   reused address with the same tenant and commit id names the same content, because a commit id hashes
   the whole history.
-- Purge: ontology nodes are never named by a purge, but a caller that purges a tenant should call
-  `forget_cached(ctx)`; it drops the tenant's entries and refuses inserts from loads that began earlier.
-  Nothing in this crate calls it (the purge lives in `ko-graph`, same layer); the worker should.
+- Purge: ontology nodes are never named by a purge (they hold no derived text), so the cached value is the
+  same before and after one. `storage::forget_cached(ctx)` drops a tenant's entries and refuses inserts
+  from loads that began earlier (unit-tested in `storage.rs`), but it is NOT exported: `lib.rs` was
+  outside the 0107 lane. Export it (add it to the `pub use storage::{..}` line) and have the worker call
+  it after a purge so correctness does not rest on the sentence above.
 - Callers get a clone of the cached `Ontology` (small), so mutation by a caller cannot reach the cache.
