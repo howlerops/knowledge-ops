@@ -1,0 +1,9 @@
+id = "0113"
+title = "A persistent tenant never wedges on commit not found"
+spec = "docs/specs/0113-commit-not-found-wedge.md"
+wave = "54"
+kind = "fix"
+depends_on = ["0112"]
+owns = ["backends/omnigraph/src/**", "backends/omnigraph/tests/**", "backends/omnigraph/AGENTS.md", "backends/omnigraph/Cargo.lock"]
+crates = []
+harness = "claude-code-standard"
