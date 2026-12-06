@@ -137,18 +137,24 @@ shape of the real one (`evals/results/superseded/README.md`).
   replies are deleted in Slack on erasure, and a refusal is reported and retried); the title and address of a connector document deleted
   at its source; claims from connector chunks replaced by an update; and a merge made between an erasure and
   its purge. A rewritten commit keeps its id but the id no longer verifies as a hash.
-- **Large tenants (ADR 0016, accepted; rerun in spike 0112).** The single-process fixes
-  are built (0105 to 0111): on the in-memory server no save, interview reply or upload is
-  lost at 1 to 256 writers and 14 to 65 saves per second are acknowledged. The persistent
-  server on a bucket is the limit: 0.25 to 1.3 saves per second (target 50), about 1,235
-  bucket requests per save, 1,000 saves take about 47 minutes to write and drain, and only
-  997 records were reached. Not fixed on the persistent server: a tenant can wedge on
-  `commit not found` under 8 or more writers (all requests 404 until a restart, jobs
-  dead-lettered); `head_moved` reaches the client as 409 on thread creation, interview
-  start and upload; a second writing process on one tenant gets 404s (spike 0109); memory
-  grows to 3.4 to 3.8 GB in a mixed run, unexplained. Never measured: 10,000 or more
-  records at the API, several replicas, a model with real latency, purge on a real bucket.
-  The in-memory server holds about 8,000 records in 6 GB.
+- **Large tenants (ADR 0016, accepted; a choice is waiting for the owner).** The
+  single-process fixes are built (0105 to 0111): on the in-memory server no save,
+  interview reply or upload is lost at 1 to 256 writers and 14 to 65 saves per second are
+  acknowledged. The persistent server on a bucket stores about one save per second
+  (target 50; spike 0112, 997 records reached). Fixed since: the `commit not found` wedge
+  (0113) and `head_moved` reaching the client on interviews, uploads and chat writes
+  (0114). Measured since: the bucket store's commit can go from 108 to 43 requests (0115,
+  prototype kept as `docs/spikes/0115-prototype.patch`, not applied), which reaches the
+  target only if every write is grouped; a prototype Postgres store reaches it at the
+  store (0116, `spikes/0116-pg-store`, not part of the workspace) but lacks fast search,
+  whole-type listing, diff and merge at size, and erasure that reaches the files. Not
+  fixed: 409 after retries on conflict resolution, ontology proposals, file share, labels
+  and erase, MCP, Slack and admin erasure routes; an interview start that loses races
+  repeats its model call; a commit whose index step fails can still appear later; a second
+  writing process on one tenant gets 404s (spike 0109); memory grows to 3.4 to 3.8 GB in a
+  mixed run, unexplained. 0113 and 0114 were not rerun under the load harness. Never
+  measured: 10,000 or more records at the API, several replicas, a model with real
+  latency, purge on a real bucket. The in-memory server holds about 8,000 records in 6 GB.
 - **Dev access, customisation, Fly (ADR 0015; specs 0097 to 0104).** Built and tested
   offline: the dev flag and change requests, the CI workflow and its scripts, the signed
   result callback and the canary cookie, customisation items with scopes, the Customise
