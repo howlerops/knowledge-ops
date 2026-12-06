@@ -32,6 +32,38 @@ const MAX_EXAMINED: usize = 20_000;
 /// Header carrying the cursor of the next page, absent on the last one.
 pub const NEXT_CURSOR_HEADER: &str = "x-next-cursor";
 
+/// How many times a ledger commit is tried against the moving head (the bound of
+/// `ko_worker::JobRetry::head_moved_retries`). Each loss means another commit landed, so the
+/// system progressed; a writer that loses this many times in a row is not just unlucky.
+pub(crate) const LEDGER_TRIES: usize = 5;
+
+/// Runs `attempt` (which begins a transaction on the current head, puts its node and commits)
+/// again whenever it only lost the race for the head of `main`, up to [`LEDGER_TRIES`] times.
+/// This is the one place a ledger write retries (audit, SCIM, model settings, CI results).
+///
+/// The write a ledger entry describes is already stored when this runs, so the bound being hit
+/// is not an internal error: the answer says the change was stored and only its entry was not
+/// written (`503 ledger_busy`). Any other error is returned as it is.
+pub(crate) async fn commit_retrying<F, Fut>(what: &str, mut attempt: F) -> ApiResult<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), GraphError>>,
+{
+    for _ in 0..LEDGER_TRIES {
+        match attempt().await {
+            Err(GraphError::Store(StoreError::HeadMoved { .. })) => continue,
+            other => return Ok(other?),
+        }
+    }
+    tracing::error!(what, tries = LEDGER_TRIES, "ledger commit kept losing the head race");
+    Err(ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ledger_busy",
+        "the change was stored, but its entry in the audit ledger could not be written because \
+         the branch kept changing; try the request again to record it",
+    ))
+}
+
 /// Writes the audit entry of an action by the caller: one commit on `main`, with the actor
 /// recorded as the caller. `detail` holds ids and counts only.
 pub(crate) async fn record(auth: &Authed, action: &str, detail: Value) -> ApiResult<()> {
@@ -47,7 +79,7 @@ pub(crate) async fn record(auth: &Authed, action: &str, detail: Value) -> ApiRes
     props.insert("by".to_owned(), json!(auth.identity.person));
     props.insert("detail".to_owned(), detail);
     let message = format!("audit: {action}");
-    for _ in 0..5 {
+    commit_retrying("audit", || async {
         let mut tx = auth
             .rt
             .graph
@@ -60,18 +92,11 @@ pub(crate) async fn record(auth: &Authed, action: &str, detail: Value) -> ApiRes
             labels: LabelSet::from_labels([label.clone()]),
             scopes: BTreeSet::new(),
         })?;
-        match tx
-            .commit_at(Cause::Human, &message, Vec::new(), Utc::now())
-            .await
-        {
-            Err(GraphError::Store(StoreError::HeadMoved { .. })) => continue,
-            other => {
-                other?;
-                return Ok(());
-            }
-        }
-    }
-    Err(internal("audit commit", &"head kept moving"))
+        tx.commit_at(Cause::Human, &message, Vec::new(), Utc::now())
+            .await?;
+        Ok(())
+    })
+    .await
 }
 
 #[derive(Deserialize)]

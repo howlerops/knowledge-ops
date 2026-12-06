@@ -1,7 +1,5 @@
 //! Read views: every result passes through the authorizer.
 
-use std::collections::BTreeMap;
-
 use ko_kernel::{
     Claim, CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind,
     Source as KernelSource, TenantCtx, TypeName,
@@ -9,6 +7,7 @@ use ko_kernel::{
 use ko_policy::{Action, Authorized, Principal};
 use ko_store::Ref;
 
+use crate::cache::ScopeTable;
 use crate::error::GraphError;
 use crate::graph::Graph;
 
@@ -18,7 +17,7 @@ pub struct View {
     ctx: TenantCtx,
     commit: CommitId,
     principal: Principal,
-    scopes: BTreeMap<ScopeId, ScopeKind>,
+    scopes: ScopeTable,
 }
 
 impl View {
@@ -27,7 +26,7 @@ impl View {
         ctx: TenantCtx,
         commit: CommitId,
         principal: Principal,
-        scopes: BTreeMap<ScopeId, ScopeKind>,
+        scopes: ScopeTable,
     ) -> Self {
         Self {
             graph,
@@ -45,7 +44,7 @@ impl View {
     fn authorize(&self, node: Node) -> Option<Authorized<Node>> {
         self.graph
             .authorizer
-            .authorize_node(&self.principal, Action::Read, &self.scopes, node)
+            .authorize_node(&self.principal, Action::Read, &*self.scopes, node)
             .ok()
     }
 

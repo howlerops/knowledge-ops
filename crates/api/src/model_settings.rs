@@ -11,10 +11,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use chrono::Utc;
 use ko_control::{ControlError, ProviderConfig, TenantEgress, TenantModelSettings};
-use ko_graph::GraphError;
 use ko_kernel::{Actor, BranchName, Cause, Label, LabelSet, Node, NodeId, TypeName};
 use ko_models::ModelError;
-use ko_store::StoreError;
 use ko_worker::{Candidate, ConnectionTest, ProviderErrorKind, TenantModels};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -345,7 +343,7 @@ async fn record_change(
     props.insert("preset".to_owned(), json!(preset));
     props.insert("by".to_owned(), json!(auth.identity.person));
     let label = Label::new("internal").map_err(|e| internal("ledger label", &e))?;
-    for _ in 0..5 {
+    crate::audit::commit_retrying("model settings ledger", || async {
         let mut tx = auth
             .rt
             .graph
@@ -358,18 +356,11 @@ async fn record_change(
             labels: LabelSet::from_labels([label.clone()]),
             scopes: BTreeSet::new(),
         })?;
-        match tx
-            .commit_at(Cause::Human, &message, Vec::new(), Utc::now())
-            .await
-        {
-            Err(GraphError::Store(StoreError::HeadMoved { .. })) => continue,
-            other => {
-                other?;
-                return Ok(());
-            }
-        }
-    }
-    Err(internal("ledger commit", &"head kept moving"))
+        tx.commit_at(Cause::Human, &message, Vec::new(), Utc::now())
+            .await?;
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]

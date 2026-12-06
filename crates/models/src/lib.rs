@@ -21,7 +21,8 @@ pub use mock::MockChat;
 pub use openai::OpenAiCompatChat;
 pub use recorded::RecordedChat;
 pub use resilient::{
-    BoxFuture, Clock, RateLimiter, ResilientChat, RetryPolicy, Sleeper, limiter_registry_len,
+    BoxFuture, Clock, Lane, RateLimiter, ResilientChat, RetryPolicy, Sleeper, background,
+    current_lane, interactive, limiter_registry_len,
 };
 pub use set::ModelSet;
 pub use speech::{

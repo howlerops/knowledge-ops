@@ -328,9 +328,7 @@ async fn ledger(auth: &Authed, event: &str, id: &str, status: RequestStatus) -> 
 async fn ledger_system(rt: &ko_worker::TenantRuntime, event: &str, detail: Value) -> ApiResult<()> {
     use std::collections::BTreeSet;
 
-    use ko_graph::GraphError;
     use ko_kernel::{BranchName, Cause, Label, LabelSet, Node, NodeId, TypeName};
-    use ko_store::StoreError;
 
     let internal = |what: &str, e: &dyn std::fmt::Display| {
         tracing::error!(error = %e, "{what}");
@@ -343,7 +341,7 @@ async fn ledger_system(rt: &ko_worker::TenantRuntime, event: &str, detail: Value
     props.insert("by".to_owned(), Value::Null);
     props.insert("detail".to_owned(), detail);
     let message = format!("audit: {event}");
-    for _ in 0..5 {
+    audit::commit_retrying("dev ledger", || async {
         let mut tx = rt.graph.tx(&sys, &BranchName::main()).await?;
         tx.put_node(Node {
             id: NodeId::new(),
@@ -352,25 +350,18 @@ async fn ledger_system(rt: &ko_worker::TenantRuntime, event: &str, detail: Value
             labels: LabelSet::from_labels([label.clone()]),
             scopes: BTreeSet::new(),
         })?;
-        match tx
-            .commit_at(
-                Cause::System {
-                    job: "dev_result".to_owned(),
-                },
-                &message,
-                Vec::new(),
-                chrono::Utc::now(),
-            )
-            .await
-        {
-            Err(GraphError::Store(StoreError::HeadMoved { .. })) => continue,
-            other => {
-                other?;
-                return Ok(());
-            }
-        }
-    }
-    Err(internal("audit commit", &"head kept moving"))
+        tx.commit_at(
+            Cause::System {
+                job: "dev_result".to_owned(),
+            },
+            &message,
+            Vec::new(),
+            chrono::Utc::now(),
+        )
+        .await?;
+        Ok(())
+    })
+    .await
 }
 
 /// `POST /v1/dev/requests`.

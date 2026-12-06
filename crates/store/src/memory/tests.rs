@@ -683,3 +683,64 @@ fn state_edits_leave_the_older_state_alone() {
     assert_eq!(a.index_tokens().count(), 0);
     assert_eq!(b.index_tokens().count(), 2);
 }
+
+#[test]
+fn type_index_follows_type_changes_removals_and_old_states() {
+    let mut a = State::default();
+    a.put_node(text_node(nid(1), "Fact", "one"));
+    a.put_node(text_node(nid(2), "Fact", "two"));
+    a.put_node(text_node(nid(3), "Doc", "three"));
+    let old = a.clone();
+    // A put that changes the type moves the node between postings.
+    a.put_node(text_node(nid(1), "Doc", "one"));
+    a.remove_node(nid(3));
+    let ids = |s: &State, ty: &str| -> Vec<NodeId> {
+        s.nodes_of_type(&TypeName::new(ty)).map(|n| n.id).collect()
+    };
+    assert_eq!(ids(&a, "Fact"), vec![nid(2)]);
+    assert_eq!(ids(&a, "Doc"), vec![nid(1)]);
+    assert_eq!(a.type_count(&TypeName::new("Doc")), 1);
+    // The older state is untouched.
+    assert_eq!(ids(&old, "Fact"), vec![nid(1), nid(2)]);
+    assert_eq!(ids(&old, "Doc"), vec![nid(3)]);
+    // An emptied posting leaves no entry behind.
+    a.remove_node(nid(1));
+    a.remove_node(nid(2));
+    assert_eq!(a.types().count(), 0);
+}
+
+#[tokio::test]
+async fn nodes_by_type_touches_only_the_matching_type() {
+    let (real, ctx) = (MemoryStore::new(), ctx());
+    real.create_graph(&ctx, meta(0)).await.unwrap();
+    let main = BranchName::main();
+    let mut cs = ChangeSet::new();
+    for i in 0..5_000u128 {
+        cs.put_node(text_node(nid(i), &format!("Type{}", i % 20), "x"));
+    }
+    real.commit(&ctx, &main, None, cs, meta(1)).await.unwrap();
+    let at = Ref::Branch(main);
+
+    let before = real.typed_visits();
+    let got = real
+        .nodes_by_type(&ctx, &at, &TypeName::new("Type7"))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 250);
+    assert!(got.iter().all(|n| n.ty == TypeName::new("Type7")));
+    // 250 entries visited, not 5,000.
+    assert_eq!(real.typed_visits() - before, 250);
+    // The index itself: 20 postings of 250.
+    let state = real.state_at(&ctx, &at).unwrap();
+    assert_eq!(state.types().count(), 20);
+    assert!(state.types().all(|t| state.type_count(t) == 250));
+    // A type with no node visits nothing.
+    let before = real.typed_visits();
+    assert!(
+        real.nodes_by_type(&ctx, &at, &TypeName::new("Nothing"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(real.typed_visits(), before);
+}

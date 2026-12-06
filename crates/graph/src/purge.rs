@@ -843,7 +843,12 @@ impl Graph {
         let purged = if purge.is_empty() {
             Purged::default()
         } else {
-            match store.purge_history(ctx, &purge).await {
+            // History is rewritten under unchanged commit ids: drop what was cached from it, and
+            // again afterwards so a load that raced the rewrite cannot be kept.
+            self.scope_cache.forget_tenant(ctx.tenant());
+            let result = store.purge_history(ctx, &purge).await;
+            self.scope_cache.forget_tenant(ctx.tenant());
+            match result {
                 Ok(p) => p,
                 Err(e @ StoreError::Unsupported) => return Ok(pending(e.to_string(), report)),
                 Err(e) => return Err(e.into()),

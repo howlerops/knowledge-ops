@@ -1,6 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use ko_kernel::{BranchName, KernelError, Node, NodeId, Props, TenantCtx, TypeName};
+use ko_kernel::{
+    BranchName, CommitId, KernelError, Node, NodeId, Props, TenantCtx, TenantId, TypeName,
+};
 use ko_store::{ChangeSet, Ref, Store};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -39,8 +42,136 @@ fn from_props<T: DeserializeOwned>(node: &Node) -> Result<T, KernelError> {
 }
 
 /// Reads the ontology stored at `at`.
+///
+/// Cached per `(store, tenant, commit)` (spec 0107): a commit is immutable, so a second load at
+/// a commit already read does not touch the store's node reads. A branch or `Ref::main()` is
+/// resolved to its commit first (one cheap `resolve`), so a moved head is a different key. The
+/// cache is bounded ([`CACHE_CAPACITY`] entries, least recently used first) and never serves
+/// one tenant's ontology to another (the tenant is part of the key and of every store read).
+///
+/// A purge rewrites history in place under unchanged commit ids. Ontology nodes are never named
+/// by a purge (they hold no derived text), but a caller that purges should still call
+/// [`forget_cached`] for the tenant so the cache does not depend on that.
 pub async fn load(store: &dyn Store, ctx: &TenantCtx, at: &Ref) -> Result<Ontology, OntologyError> {
-    Ok(load_nodes(store, ctx, at).await?.0)
+    let commit = match at {
+        Ref::Commit(c) => c.clone(),
+        other => store.resolve(ctx, other).await?,
+    };
+    let key = Key {
+        store: store_id(store),
+        tenant: ctx.tenant(),
+        commit: commit.clone(),
+    };
+    let (hit, epoch) = cache().get(&key);
+    if let Some(ontology) = hit {
+        return Ok((*ontology).clone());
+    }
+    let (ontology, _) = load_nodes(store, ctx, &Ref::Commit(commit)).await?;
+    let kept = cache().insert(key, epoch, Arc::new(ontology));
+    Ok((*kept).clone())
+}
+
+/// Drops every cached ontology of `ctx`'s tenant (all stores). Call it after a purge of that
+/// tenant's history.
+pub fn forget_cached(ctx: &TenantCtx) {
+    cache().forget_tenant(ctx.tenant());
+}
+
+/// Most ontologies kept at once, across tenants.
+pub const CACHE_CAPACITY: usize = 256;
+
+/// The address of the store's data, which names the store while it is alive. An ontology is
+/// keyed by it so two stores that happen to share a tenant id never share an entry. (A dropped
+/// store's address can be reused; the commit id is a hash over the whole history, so an entry
+/// for the same tenant and commit id holds the same ontology.)
+fn store_id(store: &dyn Store) -> usize {
+    std::ptr::from_ref::<dyn Store>(store).cast::<()>() as usize
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    store: usize,
+    tenant: TenantId,
+    commit: CommitId,
+}
+
+struct Cache {
+    tick: u64,
+    entries: HashMap<Key, (u64, Arc<Ontology>)>,
+    epochs: HashMap<TenantId, u64>,
+}
+
+impl Cache {
+    fn get(&mut self, key: &Key) -> (Option<Arc<Ontology>>, u64) {
+        self.tick += 1;
+        let tick = self.tick;
+        let epoch = self.epochs.get(&key.tenant).copied().unwrap_or(0);
+        let hit = self.entries.get_mut(key).map(|(used, o)| {
+            *used = tick;
+            o.clone()
+        });
+        (hit, epoch)
+    }
+
+    fn insert(&mut self, key: Key, epoch: u64, value: Arc<Ontology>) -> Arc<Ontology> {
+        if self.epochs.get(&key.tenant).copied().unwrap_or(0) != epoch {
+            return value;
+        }
+        self.tick += 1;
+        if let Some((used, o)) = self.entries.get_mut(&key) {
+            *used = self.tick;
+            return o.clone();
+        }
+        while self.entries.len() >= CACHE_CAPACITY {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone());
+            match victim {
+                Some(k) => self.entries.remove(&k),
+                None => break,
+            };
+        }
+        self.entries.insert(key, (self.tick, value.clone()));
+        value
+    }
+
+    fn forget_tenant(&mut self, tenant: TenantId) {
+        self.entries.retain(|k, _| k.tenant != tenant);
+        *self.epochs.entry(tenant).or_insert(0) += 1;
+    }
+}
+
+/// A handle that locks the process-wide cache for one short step (never across an await).
+struct CacheHandle;
+
+fn cache() -> CacheHandle {
+    CacheHandle
+}
+
+static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+
+impl CacheHandle {
+    fn with<R>(&self, f: impl FnOnce(&mut Cache) -> R) -> R {
+        let m = CACHE.get_or_init(|| {
+            Mutex::new(Cache {
+                tick: 0,
+                entries: HashMap::new(),
+                epochs: HashMap::new(),
+            })
+        });
+        f(&mut m.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    fn get(&self, key: &Key) -> (Option<Arc<Ontology>>, u64) {
+        self.with(|c| c.get(key))
+    }
+    fn insert(&self, key: Key, epoch: u64, value: Arc<Ontology>) -> Arc<Ontology> {
+        self.with(|c| c.insert(key, epoch, value))
+    }
+    fn forget_tenant(&self, tenant: TenantId) {
+        self.with(|c| c.forget_tenant(tenant))
+    }
 }
 
 type Existing = (BTreeMap<String, Node>, BTreeMap<String, Node>);

@@ -99,6 +99,13 @@ impl RetryPolicy {
 /// Waiting callers are served round-robin by tenant (spec 0064): each free place goes to the
 /// next tenant in turn that has someone waiting, so one tenant's burst never keeps another
 /// tenant's single call behind all of it. Within one tenant the order of arrival is kept.
+///
+/// Lanes (spec 0108): interactive and background calls queue apart, each with the tenant
+/// round-robin above. While both lanes wait, background is guaranteed `max(1, limit / 4)` of
+/// the places (at most `limit - 1`) and interactive the rest; with a limit of 1, every fourth
+/// grant goes to background. A lane with nobody waiting leaves its places to the other, so one
+/// lane alone can use all of them. The guarantee applies to places granted: a background call
+/// that holds its share is not cut off when interactive calls arrive.
 pub struct RateLimiter {
     state: Mutex<LimiterState>,
 }
@@ -106,12 +113,20 @@ pub struct RateLimiter {
 struct LimiterState {
     max: u32,
     limit: u32,
-    /// Calls holding a place. Above `limit` while a lowered limit drains.
-    in_flight: u32,
     streak: u32,
     /// Counts the drops, so that one burst of 429s lowers the limit once.
     epoch: u64,
     next_id: u64,
+    /// Grants made while both lanes had someone waiting; only used when the limit is 1.
+    contended: u64,
+    lanes: [LaneQueue; 2],
+}
+
+/// What one lane has queued and holds.
+#[derive(Default)]
+struct LaneQueue {
+    /// Calls holding a place.
+    in_flight: u32,
     /// Waiters per tenant, in arrival order.
     queues: HashMap<Arc<str>, VecDeque<Waiter>>,
     /// The tenants that have waiters, in the order they are served next.
@@ -124,13 +139,11 @@ struct Waiter {
     grant: oneshot::Sender<u64>,
 }
 
-impl LimiterState {
-    /// Hands free places to waiters, one tenant at a time in turn.
-    fn dispatch(&mut self) {
-        while self.in_flight < self.limit {
-            let Some(tenant) = self.order.pop_front() else {
-                break;
-            };
+impl LaneQueue {
+    /// The next waiter, one tenant at a time in turn.
+    fn pop(&mut self) -> Option<Waiter> {
+        loop {
+            let tenant = self.order.pop_front()?;
             let Some(queue) = self.queues.get_mut(&tenant) else {
                 continue;
             };
@@ -143,10 +156,7 @@ impl LimiterState {
             } else {
                 self.order.push_back(tenant);
             }
-            // A receiver that is gone was cancelled; it takes no place.
-            if waiter.grant.send(self.epoch).is_ok() {
-                self.in_flight += 1;
-            }
+            return Some(waiter);
         }
     }
 
@@ -175,6 +185,97 @@ impl LimiterState {
     }
 }
 
+/// Which kind of work a model call is for (spec 0108). Under contention each lane has its own
+/// share of the places; see [`RateLimiter`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Lane {
+    /// A person is waiting for the answer (an ask, a chat turn). The default.
+    #[default]
+    Interactive,
+    /// A job nobody waits on (extraction, ingest, indexing).
+    Background,
+}
+
+impl Lane {
+    fn index(self) -> usize {
+        match self {
+            Lane::Interactive => 0,
+            Lane::Background => 1,
+        }
+    }
+}
+
+tokio::task_local! {
+    static CURRENT_LANE: Lane;
+}
+
+/// Runs `future` with every `ResilientChat` call made inside it (nested futures included, on the
+/// same task) in the background lane. Does not cross `tokio::spawn`: a spawned task starts
+/// unmarked, so wrap the spawned future too.
+pub fn background<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    CURRENT_LANE.scope(Lane::Background, future)
+}
+
+/// Runs `future` in the interactive lane, even inside a [`background`] scope.
+pub fn interactive<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    CURRENT_LANE.scope(Lane::Interactive, future)
+}
+
+/// The lane the calling task is marked with (interactive when it is not marked).
+pub fn current_lane() -> Lane {
+    CURRENT_LANE.try_with(|l| *l).unwrap_or_default()
+}
+
+impl LimiterState {
+    fn in_flight(&self) -> u32 {
+        self.lanes.iter().map(|l| l.in_flight).sum()
+    }
+
+    /// Places the background lane is guaranteed while interactive calls wait: about a quarter of
+    /// the limit, at least one, and always leaving one for interactive. With a limit of 1 there
+    /// is no place to reserve; see `contended`.
+    fn background_share(&self) -> u32 {
+        if self.limit < 2 {
+            0
+        } else {
+            (self.limit / 4).clamp(1, self.limit - 1)
+        }
+    }
+
+    /// Hands free places to waiters. A lane with nobody waiting gives its share to the other.
+    /// While both lanes wait, background gets a place whenever it holds fewer than its share
+    /// (every fourth grant when the limit is 1), interactive the rest. Within a lane tenants
+    /// take turns.
+    fn dispatch(&mut self) {
+        while self.in_flight() < self.limit {
+            let (i, b) = (Lane::Interactive.index(), Lane::Background.index());
+            let want_i = !self.lanes[i].order.is_empty();
+            let want_b = !self.lanes[b].order.is_empty();
+            let lane = match (want_i, want_b) {
+                (false, false) => break,
+                (true, false) => i,
+                (false, true) => b,
+                (true, true) => {
+                    let background = if self.limit < 2 {
+                        self.contended += 1;
+                        self.contended.is_multiple_of(4)
+                    } else {
+                        self.lanes[b].in_flight < self.background_share()
+                    };
+                    if background { b } else { i }
+                }
+            };
+            let Some(waiter) = self.lanes[lane].pop() else {
+                continue;
+            };
+            // A receiver that is gone was cancelled; it takes no place.
+            if waiter.grant.send(self.epoch).is_ok() {
+                self.lanes[lane].in_flight += 1;
+            }
+        }
+    }
+}
+
 impl RateLimiter {
     pub fn new(max: u32) -> Arc<Self> {
         let max = max.max(1);
@@ -182,12 +283,11 @@ impl RateLimiter {
             state: Mutex::new(LimiterState {
                 max,
                 limit: max,
-                in_flight: 0,
                 streak: 0,
                 epoch: 0,
                 next_id: 0,
-                queues: HashMap::new(),
-                order: VecDeque::new(),
+                contended: 0,
+                lanes: [LaneQueue::default(), LaneQueue::default()],
             }),
         })
     }
@@ -209,17 +309,24 @@ impl RateLimiter {
     #[cfg(test)]
     fn available(&self) -> u32 {
         let s = self.state();
-        s.limit.saturating_sub(s.in_flight)
+        s.limit.saturating_sub(s.in_flight())
     }
 
-    /// Waits for a place on behalf of `tenant` (an empty name is one tenant like any other).
+    /// Waits for an interactive place on behalf of `tenant` (an empty name is one tenant like
+    /// any other).
+    #[cfg(test)]
     async fn acquire(self: &Arc<Self>, tenant: &Arc<str>) -> Permit {
+        self.acquire_in(tenant, Lane::Interactive).await
+    }
+
+    /// Waits for a place in `lane` on behalf of `tenant`.
+    async fn acquire_in(self: &Arc<Self>, tenant: &Arc<str>, lane: Lane) -> Permit {
         let (grant, mut granted) = oneshot::channel();
         let id = {
             let mut s = self.state();
             let id = s.next_id;
             s.next_id += 1;
-            s.enqueue(tenant, Waiter { id, grant });
+            s.lanes[lane.index()].enqueue(tenant, Waiter { id, grant });
             s.dispatch();
             id
         };
@@ -228,6 +335,7 @@ impl RateLimiter {
         let mut waiting = Waiting {
             limiter: self.clone(),
             tenant: tenant.clone(),
+            lane,
             id,
             pending: true,
         };
@@ -236,6 +344,7 @@ impl RateLimiter {
         match outcome {
             Ok(epoch) => Permit {
                 limiter: self.clone(),
+                lane,
                 counted: true,
                 epoch,
             },
@@ -243,6 +352,7 @@ impl RateLimiter {
             // permit-less guard would only mean one call goes unlimited.
             Err(_) => Permit {
                 limiter: self.clone(),
+                lane,
                 counted: false,
                 epoch: self.state().epoch,
             },
@@ -278,6 +388,7 @@ impl RateLimiter {
 struct Waiting {
     limiter: Arc<RateLimiter>,
     tenant: Arc<str>,
+    lane: Lane,
     id: u64,
     pending: bool,
 }
@@ -288,9 +399,11 @@ impl Drop for Waiting {
             return;
         }
         let mut s = self.limiter.state();
-        if !s.cancel(&self.tenant, self.id) {
+        let lane = self.lane.index();
+        if !s.lanes[lane].cancel(&self.tenant, self.id) {
             // Granted, but the caller never took it.
-            s.in_flight = s.in_flight.saturating_sub(1);
+            let held = &mut s.lanes[lane].in_flight;
+            *held = held.saturating_sub(1);
             s.dispatch();
         }
     }
@@ -299,6 +412,7 @@ impl Drop for Waiting {
 /// A place among the calls in flight; released on drop.
 struct Permit {
     limiter: Arc<RateLimiter>,
+    lane: Lane,
     counted: bool,
     epoch: u64,
 }
@@ -307,7 +421,8 @@ impl Drop for Permit {
     fn drop(&mut self) {
         if self.counted {
             let mut s = self.limiter.state();
-            s.in_flight = s.in_flight.saturating_sub(1);
+            let held = &mut s.lanes[self.lane.index()].in_flight;
+            *held = held.saturating_sub(1);
             s.dispatch();
         }
     }
@@ -399,6 +514,8 @@ pub struct ResilientChat {
     limiter: Arc<RateLimiter>,
     /// Who waits in the limiter's round-robin (empty: one anonymous tenant).
     tenant: Arc<str>,
+    /// Set by `with_lane`; else the task's marker (`background`), else interactive.
+    lane: Option<Lane>,
     clock: Clock,
 }
 
@@ -423,6 +540,7 @@ impl ResilientChat {
             policy,
             limiter,
             tenant: Arc::from(""),
+            lane: None,
             clock: Arc::new(SystemTime::now),
             sleeper: Arc::new(|d| Box::pin(tokio::time::sleep(d))),
             rng: Mutex::new(seed),
@@ -456,6 +574,13 @@ impl ResilientChat {
     /// round-robin by this name, so a burst from one tenant does not hold up another's call.
     pub fn with_tenant(mut self, tenant: impl AsRef<str>) -> Self {
         self.tenant = Arc::from(tenant.as_ref());
+        self
+    }
+
+    /// Fixes the lane of every call of this wrapper, whatever the calling task is marked with.
+    /// Without it a call goes in the lane of the task (see [`background`]), else interactive.
+    pub fn with_lane(mut self, lane: Lane) -> Self {
+        self.lane = Some(lane);
         self
     }
 
@@ -639,12 +764,13 @@ impl ChatModel for ResilientChat {
         // Failures so far, by budget: 429s are counted apart from everything else.
         let mut failed = 0u32;
         let mut limited = 0u32;
+        let lane = self.lane.unwrap_or_else(current_lane);
         loop {
             let mut sent = request.clone();
             if let Some(keys) = &remind {
                 sent.messages.push(reminder(keys));
             }
-            let permit = self.limiter.acquire(&self.tenant).await;
+            let permit = self.limiter.acquire_in(&self.tenant, lane).await;
             let outcome = self.inner.chat(sent).await;
             match &outcome {
                 Err(e) if rate_limited(e) => self.limiter.rate_limited(permit.epoch),
@@ -784,5 +910,134 @@ mod tests {
         assert_eq!(limiter.limit(), 3);
         drop(held);
         assert_eq!(limiter.available(), 3);
+    }
+
+    /// 256 interactive calls queue first, then `bg` calls that ask in `bg_lane`. Every call holds
+    /// its place for one yield, then logs `true` for a background call and `false` for the
+    /// others. The runtime is single-threaded, so the order is the same on every run.
+    async fn load(limiter: &Arc<RateLimiter>, bg: usize, bg_lane: Lane) -> Vec<bool> {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tasks = Vec::new();
+        let calls = (0..256)
+            .map(|_| (Lane::Interactive, false))
+            .chain((0..bg).map(|_| (bg_lane, true)));
+        for (lane, is_bg) in calls {
+            let (limiter, log) = (limiter.clone(), log.clone());
+            tasks.push(tokio::spawn(async move {
+                let permit = limiter.acquire_in(&who(), lane).await;
+                tokio::task::yield_now().await;
+                drop(permit);
+                log.lock().unwrap_or_else(|e| e.into_inner()).push(is_bg);
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap_or_default();
+        }
+        log.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Interactive completions before the last background one.
+    fn interactive_before_last_background(done: &[bool]) -> usize {
+        let last = done.iter().rposition(|b| *b).unwrap_or(0);
+        done[..last].iter().filter(|b| !**b).count()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reproduction_one_fifo_makes_background_wait_for_every_interactive_call() {
+        // Today's behaviour: the background calls take the interactive lane, one queue.
+        let done = load(&RateLimiter::new(8), 20, Lane::Interactive).await;
+        assert_eq!(done.len(), 276);
+        assert_eq!(interactive_before_last_background(&done), 256);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn background_calls_finish_within_a_bounded_number_of_interactive_ones() {
+        let done = load(&RateLimiter::new(8), 20, Lane::Background).await;
+        assert_eq!(done.len(), 276);
+        // 2 of 8 places are background's: 20 calls need ten rounds of two, and the other six
+        // places finish six interactive calls in each round (60), plus one round of slack (8).
+        let waited = interactive_before_last_background(&done);
+        assert!(
+            waited <= 68,
+            "interactive completions before the last: {waited}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn with_a_limit_of_one_every_fourth_grant_is_background() {
+        let done = load(&RateLimiter::new(1), 5, Lane::Background).await;
+        let waited = interactive_before_last_background(&done);
+        assert!(
+            waited <= 5 * 3 + 1,
+            "interactive completions before the last: {waited}"
+        );
+    }
+
+    #[test]
+    fn the_background_share_is_a_quarter_and_at_least_one() {
+        let share = |limit| {
+            let l = RateLimiter::new(limit);
+            let s = l.state();
+            s.background_share()
+        };
+        assert_eq!(
+            [share(1), share(2), share(4), share(8), share(32)],
+            [0, 1, 1, 2, 8]
+        );
+    }
+
+    #[tokio::test]
+    async fn one_lane_alone_can_hold_every_place() {
+        for lane in [Lane::Interactive, Lane::Background] {
+            let limiter = RateLimiter::new(8);
+            let mut held = Vec::new();
+            for _ in 0..8 {
+                held.push(limiter.acquire_in(&who(), lane).await);
+            }
+            assert_eq!(limiter.available(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_background_waiter_gives_its_queue_slot_back() {
+        let limiter = RateLimiter::new(1);
+        let held = limiter.acquire(&who()).await;
+        let waiting = tokio::spawn({
+            let limiter = limiter.clone();
+            async move { limiter.acquire_in(&who(), Lane::Background).await }
+        });
+        tokio::task::yield_now().await;
+        waiting.abort();
+        let _ = waiting.await;
+        drop(held);
+        assert_eq!(limiter.available(), 1);
+        assert_eq!(limiter.state().in_flight(), 0);
+    }
+
+    async fn inner() -> Lane {
+        current_lane()
+    }
+
+    async fn outer() -> Lane {
+        inner().await
+    }
+
+    #[tokio::test]
+    async fn the_marker_reaches_nested_futures_and_not_a_sibling_task() {
+        assert_eq!(current_lane(), Lane::Interactive);
+        let sibling = tokio::spawn(async { current_lane() });
+        let inside = background(async {
+            let nested = outer().await;
+            let own_sibling = tokio::spawn(async { current_lane() }).await;
+            let back = interactive(async { current_lane() }).await;
+            (nested, own_sibling.unwrap_or_default(), back)
+        })
+        .await;
+        assert_eq!(
+            inside,
+            (Lane::Background, Lane::Interactive, Lane::Interactive)
+        );
+        assert_eq!(sibling.await.unwrap_or_default(), Lane::Interactive);
+        assert_eq!(current_lane(), Lane::Interactive);
     }
 }

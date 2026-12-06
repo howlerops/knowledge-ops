@@ -1,5 +1,6 @@
 //! Authorized access to tenant knowledge: principals, views, governed writes, bootstrap.
 
+mod cache;
 mod error;
 mod graph;
 mod mark;
@@ -8,6 +9,7 @@ mod sources;
 mod tx;
 mod view;
 
+pub use cache::{DEFAULT_CAPACITY, DEFAULT_PER_TENANT, ScopeCache, ScopeTable};
 pub use error::GraphError;
 pub use graph::{Bootstrap, Graph, LABEL_CONFIDENTIAL, ROLE_ADMIN, ROLE_LEAD, ROLE_MEMBER};
 pub use mark::{ERASURE_MARK_TYPE, ErasureMark, ErasureOrigin};

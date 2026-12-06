@@ -15,6 +15,7 @@ use ko_store::{
 };
 use ko_vault::Vault;
 
+use crate::cache::{ScopeCache, ScopeTable};
 use crate::error::GraphError;
 use crate::tx::Tx;
 use crate::view::View;
@@ -31,6 +32,8 @@ pub struct Graph {
     pub(crate) authorizer: Arc<Authorizer>,
     /// When set, Source content is stored sealed under a per-source key.
     pub(crate) vault: Option<Vault>,
+    /// Scope tables by tenant and commit (spec 0107); clones of the graph share it.
+    pub(crate) scope_cache: ScopeCache,
 }
 
 /// Result of [`Graph::bootstrap`].
@@ -105,7 +108,37 @@ impl Graph {
             store,
             authorizer,
             vault: None,
+            scope_cache: ScopeCache::default(),
         }
+    }
+
+    /// Uses `cache` for scope tables instead of a private one, so graphs made one after the
+    /// other over the same store (a worker that builds a `Graph` per job) share it. The cache
+    /// must be used with one store only: its key names the tenant and the commit, not the store.
+    pub fn with_scope_cache(mut self, cache: ScopeCache) -> Self {
+        self.scope_cache = cache;
+        self
+    }
+
+    /// The scope-table cache of this graph (shared with its clones).
+    pub fn scope_cache(&self) -> &ScopeCache {
+        &self.scope_cache
+    }
+
+    /// The scope table at `commit`: from the cache, else loaded from the store once and kept.
+    pub(crate) async fn scopes_at(
+        &self,
+        ctx: &TenantCtx,
+        commit: &CommitId,
+    ) -> Result<ScopeTable, GraphError> {
+        let (hit, epoch) = self.scope_cache.get(ctx.tenant(), commit);
+        if let Some(table) = hit {
+            return Ok(table);
+        }
+        let loaded = load_scopes(&*self.store, ctx, &Ref::Commit(commit.clone())).await?;
+        Ok(self
+            .scope_cache
+            .insert(ctx.tenant(), commit, epoch, Arc::new(loaded)))
     }
 
     /// Stores Source content sealed under a per-source key from `vault` (see
@@ -300,7 +333,7 @@ impl Graph {
         principal: Principal,
     ) -> Result<View, GraphError> {
         let commit = self.store.resolve(ctx, at).await?;
-        let scopes = load_scopes(&*self.store, ctx, &Ref::Commit(commit.clone())).await?;
+        let scopes = self.scopes_at(ctx, &commit).await?;
         Ok(View::new(
             self.clone(),
             ctx.clone(),

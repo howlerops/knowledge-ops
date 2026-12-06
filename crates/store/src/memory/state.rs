@@ -12,6 +12,9 @@
 //! * `index`: token to the nodes whose string props contain it (`search_text`). The tokens of a
 //!   node are always derived from the node held in `nodes`, so there is no per-node token cache
 //!   that could outlive a purge.
+//! * `by_type`: node type to the ids of the nodes of that type (`nodes_by_type`, spec 0107). It
+//!   is kept in step with `nodes` in the two places a node is put or removed, and derived from
+//!   the stored node (the type of the node replaced), so it cannot disagree with `nodes`.
 
 #![allow(dead_code)]
 
@@ -19,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use im::{OrdMap, OrdSet};
-use ko_kernel::{Edge, EdgeId, Node, NodeId};
+use ko_kernel::{Edge, EdgeId, Node, NodeId, TypeName};
 
 /// Lower-cased alphanumeric words of `text`.
 pub fn tokens(text: &str) -> BTreeSet<String> {
@@ -66,6 +69,7 @@ pub struct State {
     edges: OrdMap<EdgeId, Arc<Edge>>,
     incident: OrdMap<NodeId, OrdSet<EdgeId>>,
     index: OrdMap<String, OrdSet<NodeId>>,
+    by_type: OrdMap<TypeName, OrdSet<NodeId>>,
 }
 
 fn add_to<K: Clone + Ord, V: Clone + Ord>(map: &mut OrdMap<K, OrdSet<V>>, key: K, value: V) {
@@ -105,6 +109,26 @@ impl State {
         self.edges.values()
     }
 
+    /// The nodes of type `ty` in id order. Visits only those nodes (the type index holds their
+    /// ids), never the rest of the graph.
+    pub fn nodes_of_type<'a>(&'a self, ty: &TypeName) -> impl Iterator<Item = &'a Arc<Node>> + 'a {
+        self.by_type
+            .get(ty)
+            .into_iter()
+            .flat_map(|ids| ids.iter())
+            .filter_map(|id| self.nodes.get(id))
+    }
+
+    /// How many nodes have type `ty`, from the index alone.
+    pub fn type_count(&self, ty: &TypeName) -> usize {
+        self.by_type.get(ty).map_or(0, |ids| ids.len())
+    }
+
+    /// Every type that has at least one node, in order.
+    pub fn types(&self) -> impl Iterator<Item = &TypeName> {
+        self.by_type.keys()
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
@@ -129,11 +153,17 @@ impl State {
     pub fn put_node_arc(&mut self, node: Arc<Node>) {
         let id = node.id;
         let new_tokens = node_tokens(&node);
-        let old_tokens = self
-            .nodes
-            .insert(id, node)
-            .map(|old| node_tokens(&old))
-            .unwrap_or_default();
+        let ty = node.ty.clone();
+        let old = self.nodes.insert(id, node);
+        match &old {
+            Some(o) if o.ty == ty => {}
+            Some(o) => {
+                remove_from(&mut self.by_type, &o.ty, &id);
+                add_to(&mut self.by_type, ty, id);
+            }
+            None => add_to(&mut self.by_type, ty, id),
+        }
+        let old_tokens = old.map(|old| node_tokens(&old)).unwrap_or_default();
         for t in old_tokens.difference(&new_tokens) {
             remove_from(&mut self.index, t, &id);
         }
@@ -144,6 +174,7 @@ impl State {
 
     pub fn remove_node(&mut self, id: NodeId) {
         if let Some(old) = self.nodes.remove(&id) {
+            remove_from(&mut self.by_type, &old.ty, &id);
             for t in node_tokens(&old) {
                 remove_from(&mut self.index, &t, &id);
             }

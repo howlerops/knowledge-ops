@@ -26,7 +26,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::ApiState;
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
-use crate::routes::{ChannelSink, event, settle, step_parts};
+use crate::routes::{ChannelSink, event, settle, step_parts, work_state};
 use crate::views::parse_id;
 
 type ApiResult<T> = Result<T, ApiError>;
@@ -485,8 +485,9 @@ pub async fn save_capture(
         .save_capture(&auth.ctx(), id, body.confidential, now())
         .await?;
     settle(&state).await;
+    let work = work_state(&state, auth.identity.tenant).await;
     Ok(Json(
-        json!({ "id": id, "status": "saved", "source": saved.source }),
+        json!({ "id": id, "status": "saved", "source": saved.source, "work": work }),
     ))
 }
 
@@ -524,9 +525,10 @@ pub async fn correct_turn(
         )
         .await?;
     settle(&state).await;
+    let work = work_state(&state, auth.identity.tenant).await;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "source": saved.source, "claim": saved.claim })),
+        Json(json!({ "source": saved.source, "claim": saved.claim, "work": work })),
     ))
 }
 

@@ -1,6 +1,7 @@
 //! Deterministic in-memory backend.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
@@ -342,11 +343,21 @@ fn to_snapshot(state: &State) -> Snapshot {
 #[derive(Clone, Default)]
 pub struct MemoryStore {
     inner: Arc<RwLock<HashMap<TenantId, Arc<Mutex<Graph>>>>>,
+    /// Node entries `nodes_by_type` has visited, for tests of the type index (spec 0107).
+    visited: Arc<AtomicU64>,
 }
 
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Total node entries visited by `nodes_by_type` since this store (or any clone of it) was
+    /// made. With the type index it equals the number of nodes returned, whatever the graph
+    /// size. A test hook; nothing depends on it.
+    #[doc(hidden)]
+    pub fn typed_visits(&self) -> u64 {
+        self.visited.load(Ordering::Relaxed)
     }
 
     fn graph(&self, ctx: &TenantCtx) -> Result<Arc<Mutex<Graph>>, StoreError> {
@@ -634,11 +645,10 @@ impl Store for MemoryStore {
         ty: &TypeName,
     ) -> Result<Vec<Node>, StoreError> {
         let state = self.state_at(ctx, at)?;
-        Ok(state
-            .nodes()
-            .filter(|n| n.ty == *ty)
-            .map(|n| (**n).clone())
-            .collect())
+        // The type index yields only the matching nodes; nothing else is visited or copied.
+        let out: Vec<Node> = state.nodes_of_type(ty).map(|n| (**n).clone()).collect();
+        self.visited.fetch_add(out.len() as u64, Ordering::Relaxed);
+        Ok(out)
     }
 
     async fn edges_from(

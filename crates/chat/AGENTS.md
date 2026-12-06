@@ -73,3 +73,11 @@ same layer as `skills` and `connectors`.
   for their feedback, in one commit with `ErasureMark::text`. Ids, thread, turn, kind, status,
   rating stay. Idempotent. The API calls it after `erase_person_text`. (The "not touched" list
   above no longer applies to proposals and feedback.)
+
+## Lost head races (spec 0106)
+
+- `engine::retry` tries a commit up to 100 times (`ATTEMPTS`; it was 5) against the new head
+  (no wait between tries), and returns `HeadMoved` only when all fail. It
+  wraps only the commit of a turn, capture, thread or memory write, never a model call, so a retry
+  is cheap and repeats nothing visible. A closure given to `retry` must read the head itself on
+  every call and must be safe to run again.

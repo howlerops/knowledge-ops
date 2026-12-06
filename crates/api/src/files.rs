@@ -36,7 +36,7 @@ use crate::audit;
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::{ApiError, too_large_file};
 use crate::quota;
-use crate::routes::settle;
+use crate::routes::{settle, work_state};
 use crate::views::parse_id;
 use crate::{ApiExtras, ApiState};
 use sha2::Digest as _;
@@ -371,6 +371,7 @@ pub async fn upload(
     let uploaded = auth.rt.upload_file(&ctx, upload).await?;
     // With an inline worker the file's text is read before the caller answers.
     settle(&state).await;
+    let work = work_state(&state, auth.identity.tenant).await;
     let item = files.get(&ctx, uploaded.item.id).await?;
     audit::record(
         &auth,
@@ -385,6 +386,8 @@ pub async fn upload(
     let names = names_of(&view, std::slice::from_ref(&item)).await;
     let mut body = item_json(&item, auth.identity.person, &names);
     body["duplicate"] = json!(uploaded.duplicate);
+    // Whether the file's text is already read, or the job that reads it is still waiting.
+    body["work"] = json!(work);
     let status = if uploaded.duplicate {
         StatusCode::OK
     } else {

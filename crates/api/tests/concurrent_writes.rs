@@ -224,6 +224,9 @@ mod gated {
     pub struct Gated {
         inner: MemoryStore,
         hold: Mutex<Option<TenantId>>,
+        /// Commits whose message starts with the prefix lose the race for the head this many
+        /// times (a real writer moved the head first), then go through.
+        lose: Mutex<Option<(String, usize)>>,
         pub started: Notify,
         pub release: Notify,
     }
@@ -233,9 +236,15 @@ mod gated {
             Self {
                 inner: MemoryStore::new(),
                 hold: Mutex::new(None),
+                lose: Mutex::new(None),
                 started: Notify::new(),
                 release: Notify::new(),
             }
+        }
+
+        /// The next `times` commits whose message starts with `prefix` find the head moved.
+        pub fn lose_next(&self, prefix: &str, times: usize) {
+            *self.lose.lock().unwrap() = Some((prefix.to_owned(), times));
         }
 
         /// The next extraction commit of `tenant` waits for `release`.
@@ -277,6 +286,22 @@ mod gated {
             ch: ChangeSet,
             m: CommitMeta,
         ) -> Result<Commit, StoreError> {
+            let lost = {
+                let mut lose = self.lose.lock().unwrap();
+                match lose.as_mut() {
+                    Some((prefix, n)) if *n > 0 && m.message.starts_with(prefix.as_str()) => {
+                        *n -= 1;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if lost {
+                return Err(StoreError::HeadMoved {
+                    expected: "a".into(),
+                    actual: "b".into(),
+                });
+            }
             let held = m.message.starts_with("extract knowledge") && {
                 let mut hold = self.hold.lock().unwrap();
                 if *hold == Some(c.tenant()) {
@@ -436,4 +461,342 @@ async fn one_tenants_stuck_job_does_not_hold_up_another_tenant() {
         .await;
     assert!(lost(&w, &one.admin_token, &[0]).await.is_empty());
     no_dead_letters(&w).await;
+}
+
+/// Polls (by yielding, never sleeping) until the queue has nothing waiting or leased.
+async fn until_unfinished_is_empty(w: &World) -> bool {
+    for _ in 0..200_000 {
+        if w.rt.queue().unfinished().await.is_empty() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+/// Spec 0106: a client that goes away does not take its job with it. The request is dropped
+/// while its job is running (held inside its commit); the job is then let go and completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_request_does_not_drop_its_job() {
+    let store = Arc::new(gated::Gated::new());
+    let w = Arc::new(World::with_options(WorldOptions {
+        store: Some(store.clone()),
+        ..WorldOptions::default()
+    }));
+    *w.hook.lock().unwrap() = Some(Box::new(model));
+    let (f, writers) = offers(&w, "acme", 1, 0).await;
+    store.hold_next_extraction_of(f.tenant);
+
+    let request = {
+        let w = w.clone();
+        let (t, c) = (writers[0].token.clone(), writers[0].capture.clone());
+        tokio::spawn(async move {
+            w.post(&format!("/v1/captures/{c}/save"), &t, json!({}))
+                .await
+                .status
+        })
+    };
+    store.started.notified().await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    store.release.notify_one();
+    assert!(
+        until_unfinished_is_empty(&w).await,
+        "the job of a dropped request never finished"
+    );
+    assert!(lost(&w, &f.admin_token, &[0]).await.is_empty());
+    no_dead_letters(&w).await;
+}
+
+const BOUNDARY: &str = "----ko-test-boundary";
+
+fn multipart_text(name: &str, text: &str) -> (String, Vec<u8>) {
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"placement\"\r\n\r\ncompany\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(
+        format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: text/plain\r\n\r\n{text}\r\n--{BOUNDARY}--\r\n"
+        )
+        .as_bytes(),
+    );
+    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+}
+
+async fn upload_text(w: &World, token: &str, name: &str) -> Resp {
+    let (ct, body) = multipart_text(name, &format!("Text of {name}.\n"));
+    w.post_bytes("/v1/files", token, &ct, body).await
+}
+
+fn audit_count(ledger: &str, entry: &str) -> usize {
+    ledger.lines().filter(|l| l.contains(entry)).count()
+}
+
+/// Spec 0106: an upload whose audit commit loses the race for the head more than five times is
+/// still answered as stored, and the audit entry is written.
+#[tokio::test]
+async fn an_audit_entry_survives_lost_head_races() {
+    let store = Arc::new(gated::Gated::new());
+    let w = World::with_options(WorldOptions {
+        vault: true,
+        store: Some(store.clone()),
+        ..WorldOptions::default()
+    });
+    let f = w.tenant("acme").await;
+    store.lose_next("audit:", 40);
+    let r = upload_text(&w, &f.admin_token, "terms.txt").await;
+    assert!(r.status.is_success(), "{} {}", r.status, r.text());
+    let ledger = w.get("/v1/audit", &f.admin_token).await.text();
+    assert_eq!(audit_count(&ledger, "audit: upload_file"), 1, "{ledger}");
+}
+
+/// Spec 0106: when the bound is hit the answer says what happened: the change is stored, only
+/// its ledger entry is not. Never a bare 500.
+#[tokio::test]
+async fn a_ledger_that_cannot_be_written_is_reported_truthfully() {
+    let store = Arc::new(gated::Gated::new());
+    let w = World::with_options(WorldOptions {
+        vault: true,
+        store: Some(store.clone()),
+        ..WorldOptions::default()
+    });
+    let f = w.tenant("acme").await;
+    store.lose_next("audit:", 100_000);
+    let r = upload_text(&w, &f.admin_token, "terms.txt").await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    let body = r.json();
+    assert_eq!(body["code"], "ledger_busy", "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("was stored"),
+        "{body}"
+    );
+}
+
+/// Spec 0106: the model-settings ledger entry also survives lost head races.
+#[tokio::test]
+async fn a_model_settings_change_survives_lost_head_races() {
+    let store = Arc::new(gated::Gated::new());
+    let w = World::with_options(WorldOptions {
+        store: Some(store.clone()),
+        ..WorldOptions::default()
+    });
+    let f = w.tenant("acme").await;
+    store.lose_next("model settings:", 40);
+    let r = w
+        .put(
+            "/v1/settings/models",
+            &f.admin_token,
+            json!({ "preset": "zai", "model": "glm-5.4", "api_key": "sk-test-0123456789" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let ledger = w.get("/v1/audit", &f.admin_token).await.text();
+    assert_eq!(audit_count(&ledger, "model settings:"), 1, "{ledger}");
+}
+
+/// Spec 0106: eight uploads at once: none is answered 500 and every file has its audit entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eight_concurrent_uploads_all_get_their_audit_entry() {
+    let w = Arc::new(World::with_options(WorldOptions {
+        vault: true,
+        ..WorldOptions::default()
+    }));
+    let f = w.tenant("acme").await;
+    let mut tasks = Vec::new();
+    for i in 0..8 {
+        let (w, t) = (w.clone(), f.admin_token.clone());
+        tasks.push(tokio::spawn(async move {
+            upload_text(&w, &t, &format!("file{i}.txt")).await.status
+        }));
+    }
+    for t in tasks {
+        let status = t.await.unwrap();
+        assert!(status.is_success(), "{status}");
+    }
+    let ledger = w.get("/v1/audit?limit=1000", &f.admin_token).await.text();
+    assert_eq!(audit_count(&ledger, "audit: upload_file"), 8, "{ledger}");
+}
+
+/// The events of an ask: the names, and the first `error` event if any.
+async fn ask_events(w: &World, token: &str, thread: &str, text: &str) -> Vec<(String, Value)> {
+    let r = w
+        .post(
+            &format!("/v1/threads/{thread}/ask"),
+            token,
+            json!({ "message": text }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    parse_sse(&r.text())
+}
+
+/// Spec 0106: an ask that loses the race for the head more than five times still stores its
+/// turn: the client sees no `head_moved`.
+#[tokio::test]
+async fn an_ask_retries_a_lost_head_race_until_it_wins() {
+    let store = Arc::new(gated::Gated::new());
+    let w = World::with_options(WorldOptions {
+        store: Some(store.clone()),
+        ..WorldOptions::default()
+    });
+    *w.hook.lock().unwrap() = Some(Box::new(model));
+    let f = w.tenant("acme").await;
+    let (_, t) = w.member(&f, "Ann", None, &["member"]).await;
+    let r = w.post("/v1/threads", &t, json!({})).await;
+    let thread = r.json()["id"].as_str().unwrap().to_owned();
+    store.lose_next("chat turn", 40);
+    let events = ask_events(&w, &t, &thread, &fact(1)).await;
+    assert!(
+        events.iter().all(|(e, _)| e != "error"),
+        "{:?}",
+        events
+    );
+    assert!(events.iter().any(|(e, _)| e == "turn"), "{:?}", names(&events));
+}
+
+/// Spec 0106: eight people ask and save at once: no `head_moved` reaches any of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eight_writers_asking_and_saving_see_no_head_moved() {
+    let w = world().await;
+    let f = w.tenant("acme").await;
+    let mut tokens = Vec::new();
+    for i in 0..8 {
+        let (_, t) = w.member(&f, &format!("Q{i}"), None, &["member"]).await;
+        tokens.push(t);
+    }
+    let mut tasks = Vec::new();
+    for (i, t) in tokens.into_iter().enumerate() {
+        let w = w.clone();
+        tasks.push(tokio::spawn(async move {
+            let r = w.post("/v1/threads", &t, json!({})).await;
+            let thread = r.json()["id"].as_str().unwrap().to_owned();
+            let mut statuses = Vec::new();
+            for round in 0..3 {
+                let events = ask_events(&w, &t, &thread, &fact(i * 10 + round)).await;
+                assert!(
+                    events.iter().all(|(e, _)| e != "error"),
+                    "{:?}",
+                    events
+                );
+                let capture = events
+                    .iter()
+                    .find(|(e, _)| e == "capture")
+                    .map(|(_, v)| v["id"].as_str().unwrap().to_owned());
+                if let Some(c) = capture {
+                    let r = w
+                        .post(&format!("/v1/captures/{c}/save"), &t, json!({}))
+                        .await;
+                    statuses.push(r.status);
+                }
+            }
+            statuses
+        }));
+    }
+    for t in tasks {
+        for status in t.await.unwrap() {
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+}
+
+/// Spec 0106: a save says whether its work is stored or only accepted.
+#[tokio::test]
+async fn a_save_says_whether_its_work_is_stored_or_only_accepted() {
+    // Inline worker: the job ran before the answer.
+    let w = Arc::new(World::new());
+    *w.hook.lock().unwrap() = Some(Box::new(model));
+    let (_, writers) = offers(&w, "acme", 1, 0).await;
+    let r = w
+        .post(
+            &format!("/v1/captures/{}/save", writers[0].capture),
+            &writers[0].token,
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["work"], "stored", "{}", r.text());
+    assert_eq!(r.json()["status"], "saved", "existing fields stay");
+
+    // No inline worker: the job waits for a worker.
+    let w = Arc::new(World::with_options(WorldOptions {
+        manual_worker: true,
+        ..WorldOptions::default()
+    }));
+    *w.hook.lock().unwrap() = Some(Box::new(model));
+    let (_, writers) = offers(&w, "acme", 1, 0).await;
+    let r = w
+        .post(
+            &format!("/v1/captures/{}/save", writers[0].capture),
+            &writers[0].token,
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["work"], "accepted", "{}", r.text());
+}
+
+/// Spec 0106: admins see how much work waits and which kinds of job were dead-lettered, never
+/// content, and only their own tenant's.
+#[tokio::test]
+async fn admins_see_the_queue_and_the_dead_letters_by_kind() {
+    let w = Arc::new(World::with_options(WorldOptions {
+        manual_worker: true,
+        ..WorldOptions::default()
+    }));
+    *w.hook.lock().unwrap() = Some(Box::new(model));
+    let (f, writers) = offers(&w, "acme", 1, 0).await;
+    let other = w.tenant("other").await;
+    let r = w.get("/v1/admin/queue", &f.admin_token).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["dead"], 0);
+    assert!(r.json()["dead_kinds"].as_object().unwrap().is_empty());
+
+    let r = w
+        .post(
+            &format!("/v1/captures/{}/save", writers[0].capture),
+            &writers[0].token,
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let queue = w.rt.queue().clone();
+    // A job of this tenant that fails for good, and one of another tenant that waits.
+    queue
+        .enqueue(ko_worker::Job::FindGaps { tenant: f.tenant })
+        .await
+        .unwrap();
+    queue
+        .enqueue(ko_worker::Job::FindGaps {
+            tenant: other.tenant,
+        })
+        .await
+        .unwrap();
+    // Lease and fail only this tenant's FindGaps until it is dead.
+    for _ in 0..10 {
+        let Some(job) = queue.next().await else { break };
+        if job.job.tenant() == f.tenant && job.job.kind() == "find_gaps" {
+            queue.failed(job.id, "secret detail".into()).await;
+        } else {
+            queue.failed(job.id, "x".into()).await;
+            queue.failed(job.id, "x".into()).await;
+        }
+        if !queue.dead().await.is_empty() {
+            break;
+        }
+    }
+    let r = w.get("/v1/admin/queue", &f.admin_token).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let v = r.json();
+    assert!(v["unfinished"].as_u64().unwrap() >= 1, "{v}");
+    assert!(v["unfinished_kinds"]["ingest"].as_u64().unwrap() >= 1, "{v}");
+    assert!(v["dead"].as_u64().unwrap() >= 1, "{v}");
+    assert!(!r.text().contains("secret detail"), "{v}");
+    let (_, member) = w.member(&f, "Mia", None, &["member"]).await;
+    assert_eq!(
+        w.get("/v1/admin/queue", &member).await.status,
+        StatusCode::FORBIDDEN
+    );
 }

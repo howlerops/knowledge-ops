@@ -283,6 +283,7 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/roles/{role}/clearances", put(admin::put_clearances))
         .route("/v1/admin/reindex", post(admin::reindex))
         .route("/v1/admin/erasures", get(admin::list_erasures))
+        .route("/v1/admin/queue", get(admin::queue_status))
         .route(
             "/v1/admin/slack/replies/retry",
             post(slack::retry_reply_deletions),

@@ -407,6 +407,48 @@ pub async fn reindex(
     ))
 }
 
+/// `GET /v1/admin/queue` (admin): how much of the tenant's follow-up work is waiting, and what
+/// was dead-lettered (spec 0106). `unfinished` is jobs waiting or being worked (the queue does
+/// not say which); `dead` is jobs that failed for good and need an operator. Each comes with
+/// the count of each job kind (`ingest`, `extract_file`, ...): fixed words, never a job's
+/// content or its error text. Only this tenant's jobs are counted.
+pub async fn queue_status(
+    State(state): State<ApiState>,
+    auth: Authed,
+) -> ApiResult<Json<Value>> {
+    require_admin(&auth).await?;
+    let tenant = auth.rt.tenant.id;
+    let queue = state.runtime.queue();
+    let kinds = |jobs: Vec<&ko_worker::Job>| {
+        let mut by_kind: std::collections::BTreeMap<&'static str, u64> = Default::default();
+        for job in &jobs {
+            *by_kind.entry(job.kind()).or_default() += 1;
+        }
+        (jobs.len(), json!(by_kind))
+    };
+    let unfinished = queue.unfinished().await;
+    let (waiting, waiting_kinds) = kinds(
+        unfinished
+            .iter()
+            .filter(|j| j.job.tenant() == tenant)
+            .map(|j| &j.job)
+            .collect(),
+    );
+    let dead = queue.dead().await;
+    let (dead_count, dead_kinds) = kinds(
+        dead.iter()
+            .filter(|(j, _)| j.job.tenant() == tenant)
+            .map(|(j, _)| &j.job)
+            .collect(),
+    );
+    Ok(Json(json!({
+        "unfinished": waiting,
+        "unfinished_kinds": waiting_kinds,
+        "dead": dead_count,
+        "dead_kinds": dead_kinds,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

@@ -526,3 +526,25 @@ Source: `src/dev/callback.rs`, `src/dev/canary.rs`, `src/ui.rs`, `src/custom.rs`
   due" question; a never-run skill is due only inside the hour after a cron time, so the answer
   is not monotone). A tenant with no enabled scheduled skill costs one graph read.
   With connectors, a `KO_TICK_SECS` below the wake interval keeps the process up.
+
+## Jobs outlive requests; ledger races; honest acknowledgement (spec 0106)
+
+- `routes::settle` runs the inline drain in a spawned task and awaits it. A client that goes away
+  drops the request, not the job: the task is detached and finishes. Never run
+  `Worker::run_until_idle` inside a request's own future. (`spawn_worker` stays for the 202 routes.)
+- Every ledger write (audit, SCIM, model settings, CI results) goes through
+  `audit::commit_retrying`: the closure begins a transaction on the current head, so each try is
+  against the new head; the bound is `audit::LEDGER_TRIES` (100, as `JobRetry`). Do not add a
+  fixed small loop. When the bound is hit the answer is `503 ledger_busy` ("the change was stored,
+  but its entry ... could not be written"), never a bare 500: the audited write is already stored.
+- Save responses that queue work (`POST /v1/captures/{id}/save`, `POST /v1/turns/{id}/correct`,
+  `POST /v1/files`) carry `work`: `"stored"` (no job of the tenant waits or runs, from
+  `JobQueue::unfinished`) or `"accepted"` (jobs of the tenant are still queued; the data may not
+  be searchable yet). It errs toward `accepted`: another request's job of the same tenant counts.
+- `GET /v1/admin/queue` (admin): `unfinished` and `dead` counts of the caller's tenant with
+  `unfinished_kinds` / `dead_kinds` (job kind words only: never content or error text).
+  `unfinished` is waiting plus leased; the queue trait does not separate them.
+- The ask retries a lost head race inside `ko-chat` (`engine::retry`, 100 tries), not in the route:
+  the retry wraps only the commit of the turn, after the model has answered, so a retry never
+  repeats a model call, and every caller of the engine (HTTP, MCP, Slack) gets it.
+- Tests: `tests/concurrent_writes.rs` (the `Gated` store loses or holds commits on demand).

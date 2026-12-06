@@ -76,3 +76,17 @@ implements it.
   claim a pin through a proxy unless that test is changed by a client that can do it. The call
   uses only the given proxy (`no_proxy()` then `proxy()`), no redirects, https only;
   `EgressProxy::applies_to` evaluates `NO_PROXY` (names, suffixes, addresses, CIDR, `*`).
+- Lanes (spec 0108, spike 0095 bottleneck 2: one FIFO let 256 asks starve the extraction jobs).
+  `Lane::{Interactive (default), Background}`; the `RateLimiter` queues each lane apart (tenant
+  round-robin and FIFO within a tenant are unchanged inside a lane). Rule: while both lanes have
+  waiters, background is guaranteed `max(1, limit / 4)` places (never more than `limit - 1`,
+  recomputed from the current limit after a 429), interactive the rest; with a limit of 1 every
+  fourth grant goes to background. A lane with no waiters leaves its places to the other, so one
+  lane alone uses all of them. It is a grant rule: a background call already running is not
+  cut off. A call is marked with `ResilientChat::with_lane(Lane::Background)` or by running the
+  job inside `ko_models::background(future)` (task-local; reaches nested futures on the same
+  task, NOT `tokio::spawn`ed tasks: wrap those too; `interactive(future)` undoes it inside).
+  `with_lane` wins over the task marker. Unmarked code is all interactive and behaves as before.
+  Tests (`resilient.rs` unit tests, `tests/lanes.rs`) are counted on a current-thread runtime;
+  the first one reproduces the starvation with both kinds in one lane (256 interactive
+  completions before the last background call).

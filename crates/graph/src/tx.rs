@@ -1,6 +1,7 @@
 //! Governed writes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ko_kernel::{
@@ -11,8 +12,9 @@ use ko_kernel::{
 use ko_policy::{Action, Principal, propagate_labels};
 use ko_store::{ChangeSet, Commit, Ref, StoreError};
 
+use crate::cache::ScopeTable;
 use crate::error::GraphError;
-use crate::graph::{Graph, LABEL_CONFIDENTIAL, load_scopes};
+use crate::graph::{Graph, LABEL_CONFIDENTIAL};
 use crate::sources::source_key_id;
 
 const ONTOLOGY_TYPES: &[&str] = &["OntologyType", "OntologyRelation"];
@@ -33,7 +35,7 @@ pub struct Tx {
     branch: BranchName,
     head: CommitId,
     principal: Principal,
-    scopes: BTreeMap<ScopeId, ScopeKind>,
+    scopes: ScopeTable,
     sources: BTreeMap<SourceId, (LabelSet, BTreeSet<ScopeId>)>,
     changes: ChangeSet,
     put_ids: BTreeSet<NodeId>,
@@ -71,7 +73,7 @@ impl Tx {
     ) -> Result<Self, GraphError> {
         let at = Ref::Commit(head.clone());
         let principal = graph.principal(&ctx, &at).await?;
-        let scopes = load_scopes(&*graph.store, &ctx, &at).await?;
+        let scopes = graph.scopes_at(&ctx, &head).await?;
         let sources = graph
             .store
             .nodes_by_type(&ctx, &at, &ko_kernel::TypeName::new(Source::TYPE))
@@ -109,7 +111,7 @@ impl Tx {
         let node = self
             .graph
             .authorizer
-            .authorize_node(&self.principal, Action::Write, &self.scopes, node)?
+            .authorize_node(&self.principal, Action::Write, &*self.scopes, node)?
             .into_inner();
         if ONTOLOGY_TYPES.contains(&node.ty.as_str()) {
             self.ontology_put = true;
@@ -160,7 +162,7 @@ impl Tx {
         };
         let id = scope.id;
         self.put(Record::new(scope))?;
-        self.scopes.insert(id, kind);
+        Arc::make_mut(&mut self.scopes).insert(id, kind);
         Ok(id)
     }
 
@@ -287,7 +289,7 @@ impl Tx {
             self.graph.authorizer.authorize_node(
                 &self.principal,
                 Action::Write,
-                &self.scopes,
+                &*self.scopes,
                 node,
             )?;
         }

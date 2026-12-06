@@ -47,12 +47,33 @@ const MERGE_TRIES: usize = 10;
 /// finds the tenant's lane busy leaves its job to the drain that holds the lane and returns:
 /// the job is not lost, it runs before that drain returns. A write acknowledged here is stored
 /// (the request's own commit) and its follow-up work is queued, never dropped.
+///
+/// The drain runs in a task of its own (spec 0106), and the request waits for that task. A
+/// client that goes away drops the request's future, which only stops the waiting: the task
+/// is detached and finishes the job it is running, so a dropped request never leaves a job
+/// leased (in the in-memory queue, forever) or half done.
 pub(crate) async fn settle(state: &ApiState) {
     if state.worker_inline {
         ko_worker::Worker::new(state.runtime.clone())
             .run_until_idle(Utc::now())
             .await;
     }
+}
+
+/// What a save response says about its follow-up work (spec 0106): `"stored"` when nothing of
+/// the tenant's is waiting or being worked, `"accepted"` when jobs of the tenant are still on
+/// the queue, so what the person saved may not be searchable yet. Another request's job of the
+/// same tenant counts too: the answer errs toward "accepted". Uses `JobQueue::unfinished`; a
+/// queue that cannot list reports none, which reads as stored.
+pub(crate) async fn work_state(state: &ApiState, tenant: ko_kernel::TenantId) -> &'static str {
+    let waiting = state
+        .runtime
+        .queue()
+        .unfinished()
+        .await
+        .iter()
+        .any(|j| j.job.tenant() == tenant);
+    if waiting { "accepted" } else { "stored" }
 }
 
 /// With `worker_inline`, starts a background run of the queue and returns at once: the
