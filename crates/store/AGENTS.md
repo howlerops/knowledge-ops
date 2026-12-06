@@ -85,3 +85,19 @@ implements it.
   resolutions, purges; every read at every commit), an erasure test (index and `Weak` handles),
   sharing and locking tests. `tests/memory_scale.rs` includes `state.rs` by path (keep it free of
   `crate::` paths) and counts shared versus copied entries at commit 100 and 2,000.
+
+## Typed reads without scans (spec 0107)
+
+- `State` also holds `by_type: OrdMap<TypeName, OrdSet<NodeId>>`, kept in step with `nodes` in the two
+  places a node is put or removed (`put_node_arc` moves a node between postings when its type changes,
+  `remove_node` drops it; an emptied posting is removed). Like the token index it is derived from the
+  stored node, so purge (which re-puts through `put_node_arc`) cannot leave it stale; types never change in
+  a purge anyway. `nodes_by_type` visits only the nodes of the asked type (id order, as before) and clones
+  only those; it is O(k log n) for k matches.
+- `MemoryStore::typed_visits()` (doc-hidden test hook) counts the node entries `nodes_by_type` walked;
+  `memory/tests.rs` asserts 250 for one of 20 types over 5,000 nodes, and the posting sizes. The seeded
+  differential against `reference.rs` already reads `nodes_by_type` for every type at every commit and
+  mixes type-changing puts, so the index is covered by it.
+- The trait is unchanged. `nodes_by_type` still returns owned `Vec<Node>` (a deep copy of each match). A
+  shared-result method would help both backends (see the 0107 report): `nodes_by_type_shared(ctx, at, ty)
+  -> Vec<Arc<Node>>` with a default body that wraps `nodes_by_type`.

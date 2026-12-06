@@ -412,10 +412,7 @@ pub async fn reindex(
 /// not say which); `dead` is jobs that failed for good and need an operator. Each comes with
 /// the count of each job kind (`ingest`, `extract_file`, ...): fixed words, never a job's
 /// content or its error text. Only this tenant's jobs are counted.
-pub async fn queue_status(
-    State(state): State<ApiState>,
-    auth: Authed,
-) -> ApiResult<Json<Value>> {
+pub async fn queue_status(State(state): State<ApiState>, auth: Authed) -> ApiResult<Json<Value>> {
     require_admin(&auth).await?;
     let tenant = auth.rt.tenant.id;
     let queue = state.runtime.queue();

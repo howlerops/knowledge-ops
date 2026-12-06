@@ -36,3 +36,17 @@ implements it.
   (`{"date": "RFC 3339"}`, the shape glm-5.4 sent), `{"type": "date"}`, `enum(a|b)`, `ref(T)`.
   It still serialises canonically. `propose*` asks the model again (at most three requests in
   all) when a reply does not parse (`SchemaViolation`), with the reason, before failing.
+
+## Cached load (spec 0107)
+
+- `load(store, ctx, at)` caches in `storage.rs` (process-wide, mutex held only for one lookup or insert,
+  never across an await). Key: (address of the store value, tenant, commit id); a branch ref is resolved
+  to its commit first (one `resolve`), a `Ref::Commit` is used as is. Bounded at `CACHE_CAPACITY` (256)
+  entries, least recently used first. `changes_to` is not cached (it reads the branch head to write).
+- Tenants: the tenant is in the key. Two stores never share an entry (the store address is in the key); a
+  reused address with the same tenant and commit id names the same content, because a commit id hashes
+  the whole history.
+- Purge: ontology nodes are never named by a purge, but a caller that purges a tenant should call
+  `forget_cached(ctx)`; it drops the tenant's entries and refuses inserts from loads that began earlier.
+  Nothing in this crate calls it (the purge lives in `ko-graph`, same layer); the worker should.
+- Callers get a clone of the cached `Ontology` (small), so mutation by a caller cannot reach the cache.

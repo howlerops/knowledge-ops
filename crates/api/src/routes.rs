@@ -54,9 +54,16 @@ const MERGE_TRIES: usize = 10;
 /// leased (in the in-memory queue, forever) or half done.
 pub(crate) async fn settle(state: &ApiState) {
     if state.worker_inline {
-        ko_worker::Worker::new(state.runtime.clone())
-            .run_until_idle(Utc::now())
-            .await;
+        let runtime = state.runtime.clone();
+        let drain = tokio::spawn(async move {
+            ko_worker::Worker::new(runtime)
+                .run_until_idle(Utc::now())
+                .await;
+        });
+        if let Err(e) = drain.await {
+            // A panic inside a job; the worker's own accounting has the job. Never its content.
+            tracing::error!(error = %e, "the drain of a request ended abnormally");
+        }
     }
 }
 

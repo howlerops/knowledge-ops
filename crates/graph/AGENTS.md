@@ -151,3 +151,25 @@ text; reports hold ids and counts.
   resolution notes, Slack turns kept before spec 0069 (no asker recorded), capture proposals,
   titles/uris of connector items deleted at the source,
   and types with no structural link (SkillRun, Feedback).
+
+## Scope-table cache (spec 0107)
+
+`cache.rs`. Every view and transaction needs the commit's scope table; it is loaded once per commit.
+
+- Key: `(TenantId, CommitId)`, always a resolved commit id (never a branch), so a moving branch is a
+  new key and a commit's table, being immutable, never needs refreshing. The tenant is in the key and
+  every store read carries the caller's ctx, so tenants cannot see each other's entry.
+- Bound: `ScopeCache::new(capacity, per_tenant)`, default 1,024 entries and 128 per tenant, least
+  recently used first; a tenant over its share evicts its own oldest entry. Values are `Arc`ed tables;
+  `View` and `Tx` share them (`Tx::ensure_scope` copies on write, so the cached table is never changed).
+- Purge: a purge rewrites history under unchanged commit ids, so the id alone is not proof. `apply_purge`
+  calls `ScopeCache::forget_tenant` before and after `Store::purge_history`: it drops the tenant's entries
+  and bumps the tenant's epoch, and an insert from a load that started before the call (older epoch) is
+  refused. Test `a_purge_drops_what_was_cached_at_the_same_commit_id` fails without it. Also true today:
+  no purge names a `Scope` node, so the table would be the same either way.
+- Limits, plainly: the cache lives in a `Graph` and its clones. A caller that builds a new `Graph` per
+  request (the worker does, `runtime.rs graph()`) gets a cold cache each time unless it passes one cache
+  with `Graph::with_scope_cache` (use one cache per store only; the key does not name the store). A purge
+  run through another `Graph` or another process does not clear this process's cache (safe today for the
+  reason above). Concurrent first reads of one commit may each load; the first insert wins.
+- `Graph::scope_cache()`, `ScopeCache::{len, len_for, forget_tenant}` are public for callers and tests.

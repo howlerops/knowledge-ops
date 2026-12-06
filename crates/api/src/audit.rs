@@ -35,7 +35,7 @@ pub const NEXT_CURSOR_HEADER: &str = "x-next-cursor";
 /// How many times a ledger commit is tried against the moving head (the bound of
 /// `ko_worker::JobRetry::head_moved_retries`). Each loss means another commit landed, so the
 /// system progressed; a writer that loses this many times in a row is not just unlucky.
-pub(crate) const LEDGER_TRIES: usize = 5;
+pub(crate) const LEDGER_TRIES: usize = 100;
 
 /// Runs `attempt` (which begins a transaction on the current head, puts its node and commits)
 /// again whenever it only lost the race for the head of `main`, up to [`LEDGER_TRIES`] times.
@@ -55,7 +55,11 @@ where
             other => return Ok(other?),
         }
     }
-    tracing::error!(what, tries = LEDGER_TRIES, "ledger commit kept losing the head race");
+    tracing::error!(
+        what,
+        tries = LEDGER_TRIES,
+        "ledger commit kept losing the head race"
+    );
     Err(ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "ledger_busy",

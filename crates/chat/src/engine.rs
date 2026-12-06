@@ -17,7 +17,7 @@ use crate::types::{ChatConfig, ChatError, Thread, ThreadId, ThreadRole, Turn};
 
 /// Edge from a Turn to its Thread.
 pub(crate) const TURN_OF: &str = "turn_of";
-const ATTEMPTS: usize = 5;
+const ATTEMPTS: usize = 100;
 const NAMESPACE: Uuid = Uuid::from_u128(0x6b6f_6368_6174_0000_0000_0000_0000_0001);
 
 pub struct ChatEngine {

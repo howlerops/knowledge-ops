@@ -1,0 +1,6 @@
+id = "0108"
+commit = "91b05ee"
+landed_at = "2026-12-06T04:18:05Z"
+agent = "worker0108"
+tests_passed = 94
+notes = "Lanes in the model limiter: background guaranteed max(1, limit/4) places under contention; ko_models::background(fut) marker. Shown on the limiter alone; worker not yet wired"

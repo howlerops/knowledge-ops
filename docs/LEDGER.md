@@ -130,6 +130,11 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0102 | Personal code mods on desktop and mobile: how (spike) | 48 | spike | claude-code-standard | landed | 7c669c31949fe5cfd713cba104f875ec279dfae7547e56e2ce60d41e10eee9e7 |
 | 0103 | Deploy to Fly with scale to zero | 48 | code | claude-code-standard | landed | 6f6b8372e508be3160d95fead3fb8ea8e29c45f7270e0f5dd3abef5d91710012 |
 | 0104 | Schedule the tick; server follow-ups from 0097 to 0103 | 49 | fix | claude-code-standard | landed | 8be87fdfc0e25494afb9ce236059546c0494c066602afbca49f4cc7fa5458959 |
+| 0105 | Interview work and ingest survive lost races; a dropped runner strands nothing | 50 | fix | claude-code-standard | ready |  |
+| 0106 | Jobs outlive the request; audit and ask retry lost races; honest acknowledgement | 50 | fix | claude-code-standard | ready |  |
+| 0107 | Typed reads and the scope table stop scanning every node | 50 | fix | claude-code-standard | ready |  |
+| 0108 | Interactive and background model calls do not starve each other | 50 | fix | claude-code-standard | landed | 91b05ee |
+| 0109 | The persistent store on Cloudflare R2 (measurement) | 50 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

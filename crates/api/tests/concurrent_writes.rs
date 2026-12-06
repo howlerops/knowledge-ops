@@ -514,8 +514,10 @@ const BOUNDARY: &str = "----ko-test-boundary";
 fn multipart_text(name: &str, text: &str) -> (String, Vec<u8>) {
     let mut body = Vec::new();
     body.extend_from_slice(
-        format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"placement\"\r\n\r\ncompany\r\n")
-            .as_bytes(),
+        format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"placement\"\r\n\r\ncompany\r\n"
+        )
+        .as_bytes(),
     );
     body.extend_from_slice(
         format!(
@@ -649,12 +651,12 @@ async fn an_ask_retries_a_lost_head_race_until_it_wins() {
     let thread = r.json()["id"].as_str().unwrap().to_owned();
     store.lose_next("chat turn", 40);
     let events = ask_events(&w, &t, &thread, &fact(1)).await;
+    assert!(events.iter().all(|(e, _)| e != "error"), "{:?}", events);
     assert!(
-        events.iter().all(|(e, _)| e != "error"),
+        events.iter().any(|(e, _)| e == "turn"),
         "{:?}",
-        events
+        names(&events)
     );
-    assert!(events.iter().any(|(e, _)| e == "turn"), "{:?}", names(&events));
 }
 
 /// Spec 0106: eight people ask and save at once: no `head_moved` reaches any of them.
@@ -676,11 +678,7 @@ async fn eight_writers_asking_and_saving_see_no_head_moved() {
             let mut statuses = Vec::new();
             for round in 0..3 {
                 let events = ask_events(&w, &t, &thread, &fact(i * 10 + round)).await;
-                assert!(
-                    events.iter().all(|(e, _)| e != "error"),
-                    "{:?}",
-                    events
-                );
+                assert!(events.iter().all(|(e, _)| e != "error"), "{:?}", events);
                 let capture = events
                     .iter()
                     .find(|(e, _)| e == "capture")
@@ -791,7 +789,10 @@ async fn admins_see_the_queue_and_the_dead_letters_by_kind() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let v = r.json();
     assert!(v["unfinished"].as_u64().unwrap() >= 1, "{v}");
-    assert!(v["unfinished_kinds"]["ingest"].as_u64().unwrap() >= 1, "{v}");
+    assert!(
+        v["unfinished_kinds"]["ingest"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
     assert!(v["dead"].as_u64().unwrap() >= 1, "{v}");
     assert!(!r.text().contains("secret detail"), "{v}");
     let (_, member) = w.member(&f, "Mia", None, &["member"]).await;
