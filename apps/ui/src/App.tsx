@@ -14,6 +14,7 @@ import { Vault } from "./screens/Vault";
 import { SignIn } from "./screens/SignIn";
 import { Settings } from "./screens/Settings";
 import { CanaryBanner, DevPanel } from "./screens/DevPanel";
+import { LocalModsMarker } from "./mods/ModsScreen";
 import { EvidencePanel } from "./screens/Evidence";
 import { installKeys, startNewQuestion } from "./state/commands";
 import { effective, installCustomisation, layout, prefs } from "./state/custom";
@@ -425,6 +426,7 @@ function Shell(props: { me: Me }) {
   return (
     <View class="flex-1">
       <CanaryBanner />
+      <LocalModsMarker />
       <If
         when={layout()}
         else={

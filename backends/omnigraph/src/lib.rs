@@ -159,11 +159,15 @@ pub struct OmnigraphStore {
     failpoint: std::sync::Mutex<Option<PurgeStep>>,
     /// Test hook called at each step of a purge (spec 0088).
     hook: std::sync::Mutex<Option<PurgeHook>>,
-    /// Test hook called between the two engine commits of a commit (spec 0113).
+    /// Test hook called after the data commit of a commit, before its index row is written on
+    /// the two-commit path (spec 0113; on `main` there is no index step, spec 0117).
     commit_hook: std::sync::Mutex<Option<CommitHook>>,
     /// Test hook: name builds as before spec 0088 (`graph.omni.g<N+1>`, no attempt id), to make
     /// roots of that kind.
     legacy_names: std::sync::atomic::AtomicBool,
+    /// How many commits and merges were made again after the engine refused a publish as fenced
+    /// (spec 0117): another process had taken the tenant's writer epoch.
+    fence_retries: std::sync::atomic::AtomicUsize,
     /// The engine's storage client for an object-store root (`None` for a local root).
     object: Option<Arc<dyn omnigraph::storage::StorageAdapter>>,
 }
@@ -226,7 +230,15 @@ impl OmnigraphStore {
             hook: std::sync::Mutex::new(None),
             commit_hook: std::sync::Mutex::new(None),
             legacy_names: std::sync::atomic::AtomicBool::new(false),
+            fence_retries: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    /// How many commits and merges this store made again because another process had taken the
+    /// writer epoch of the tenant (a test and measurement hook).
+    #[doc(hidden)]
+    pub fn fence_retries(&self) -> usize {
+        self.fence_retries.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Number of tenant handles currently open (for tests of the LRU).
@@ -357,6 +369,8 @@ impl OmnigraphStore {
                 // The commit before this one may have been dropped or failed between its two
                 // engine commits; its head needs its index row before anyone reads it.
                 g.heal().await?;
+                // The first write of this handle takes the tenant's writer epoch (spec 0117).
+                g.ensure_claim().await?;
                 return Ok(Writing { g, _w: w });
             }
         }
@@ -593,7 +607,15 @@ impl OmnigraphStore {
         }
     }
 
-    /// Writes one of our commits to `branch`: data rows, ledger row, then the index row.
+    /// Writes one of our commits to `branch`.
+    ///
+    /// On `main` (spec 0117) that is one engine commit: the data rows, the ledger row, and the
+    /// index row of the commit's first parent (the head this commit replaces). The commit's own
+    /// index row is written by the next commit on `main`; until then a reader finds it in the
+    /// head's ledger row (`Graph::rec`). The root commit and commits on other branches keep the
+    /// two engine commits (data and ledger, then the index row on `ko/index`), and the repair of
+    /// spec 0113 for a drop between them. `base` is the Omnigraph commit the caller read as the
+    /// head of `branch` (none for the root commit).
     #[allow(clippy::too_many_arguments)]
     async fn write_commit(
         &self,
@@ -604,6 +626,7 @@ impl OmnigraphStore {
         meta: CommitMeta,
         changes: &[Change],
         depth: usize,
+        base: Option<&str>,
     ) -> Result<Commit, StoreError> {
         let id = commit_id(ctx.tenant(), &parents, &meta, changes)?;
         let mut nodes = BTreeSet::new();
@@ -632,12 +655,39 @@ impl OmnigraphStore {
             changed_edges: edges.into_iter().collect(),
         };
         let rows = item_rows(changes)?;
-        // Set before the data write, cleared after the index write: if this future is dropped
-        // or fails in between, the flag stays and the next writer or reader repairs the head.
-        g.mark_unindexed();
-        let og = g
-            .write(&og_branch(branch), &id, rows, Some((&commit, depth, false)))
-            .await?;
+        let rec = Rec {
+            commit: commit.clone(),
+            depth,
+            og: String::new(),
+            redacted: false,
+            compacted: false,
+        };
+        let one_commit = branch.is_main() && !commit.parents.is_empty();
+        let og = if one_commit {
+            let carry = [g.rec(&commit.parents[0]).await?];
+            let og = g
+                .write_carrying(
+                    &og_branch(branch),
+                    &id,
+                    rows,
+                    Some((&commit, depth, false)),
+                    &carry,
+                    base,
+                )
+                .await?;
+            g.remember(&Rec {
+                og: og.clone(),
+                ..rec
+            });
+            og
+        } else {
+            // Set before the data write, cleared after the index write: if this future is
+            // dropped or fails in between, the flag stays and the next writer or reader
+            // repairs the head.
+            g.mark_unindexed();
+            g.write(&og_branch(branch), &id, rows, Some((&commit, depth, false)))
+                .await?
+        };
         let hook = self
             .commit_hook
             .lock()
@@ -648,15 +698,10 @@ impl OmnigraphStore {
                 .await
                 .map_err(|m| StoreError::Backend(format!("commit hook: {m}")))?;
         }
-        g.index(&Rec {
-            commit: commit.clone(),
-            depth,
-            og,
-            redacted: false,
-            compacted: false,
-        })
-        .await?;
-        g.mark_indexed();
+        if !one_commit {
+            g.index(&Rec { og, ..rec }).await?;
+            g.mark_indexed();
+        }
         Ok(commit)
     }
 
@@ -700,6 +745,91 @@ impl OmnigraphStore {
             stack.extend(g.rec(&c).await?.commit.parents);
         }
         Ok(seen)
+    }
+
+    async fn merge_once(
+        &self,
+        g: &Graph,
+        ctx: &TenantCtx,
+        source: &BranchName,
+        target: &BranchName,
+        resolutions: &[MergeResolution],
+        meta: CommitMeta,
+    ) -> Result<MergeOutcome, StoreError> {
+        let (s_head, s_og) = g.head(source).await?;
+        let (t_head, t_og) = g.head(target).await?;
+        let t_anc = Self::ancestors(g, &t_head).await?;
+        if t_anc.contains(&s_head) {
+            return Ok(MergeOutcome::UpToDate);
+        }
+        let s_anc = Self::ancestors(g, &s_head).await?;
+        if s_anc.contains(&t_head) {
+            // Fast-forward. Omnigraph cannot re-point a branch at a commit that is not in its
+            // own lineage, so the source's state is written as one commit on the target,
+            // tagged with the source head's id: no new commit of ours.
+            let (ours, theirs) = (g.load_snapshot(&t_og).await?, g.load_snapshot(&s_og).await?);
+            let changes = changes_from_diff(&ours.diff(&theirs));
+            let rec = g.rec(&s_head).await?;
+            // On `main` the write also carries the record of the head it replaces (spec 0117);
+            // the record of `s_head` is on disk already (the commit was made on a branch).
+            let carry = if target.is_main() {
+                vec![g.rec(&t_head).await?]
+            } else {
+                Vec::new()
+            };
+            g.write_carrying(
+                &og_branch(target),
+                &s_head,
+                item_rows(&changes)?,
+                Some((&rec.commit, rec.depth, rec.redacted)),
+                &carry,
+                target.is_main().then_some(t_og.as_str()),
+            )
+            .await?;
+            return Ok(MergeOutcome::FastForward(s_head));
+        }
+        // Nearest common ancestor: deepest, ties broken by id.
+        let mut base: Option<(usize, CommitId)> = None;
+        for c in t_anc.intersection(&s_anc) {
+            let depth = g.rec(c).await?.depth;
+            let better = match &base {
+                None => true,
+                Some((d, id)) => depth > *d || (depth == *d && c < id),
+            };
+            if better {
+                base = Some((depth, c.clone()));
+            }
+        }
+        let (_, base_id) =
+            base.ok_or_else(|| StoreError::Backend("no common ancestor".to_owned()))?;
+        let map: HashMap<Item, Choice> = resolutions
+            .iter()
+            .map(|r| (r.item, r.choice.clone()))
+            .collect();
+        let base_snap = g.load_snapshot(&g.rec(&base_id).await?.og).await?;
+        let ours = g.load_snapshot(&t_og).await?;
+        let theirs = g.load_snapshot(&s_og).await?;
+        let merged = match three_way(&base_snap, &ours, &theirs, &map)? {
+            Merge::Conflicts(c) => return Ok(MergeOutcome::Conflicts(c)),
+            Merge::Clean(s) => s,
+        };
+        merged.check_integrity()?;
+        let changes = changes_from_diff(&ours.diff(&merged));
+        let depth = g.rec(&t_head).await?.depth.max(g.rec(&s_head).await?.depth) + 1;
+        let commit = self
+            .write_commit(
+                g,
+                ctx,
+                target,
+                vec![t_head, s_head],
+                meta,
+                &changes,
+                depth,
+                Some(&t_og),
+            )
+            .await?;
+        self.compact_if_due(g, target, depth).await;
+        Ok(MergeOutcome::Merged(commit))
     }
 }
 
@@ -829,7 +959,7 @@ impl Store for OmnigraphStore {
         g.create_index_branch().await?;
         let g = Arc::new(g);
         let root = self
-            .write_commit(&g, ctx, &BranchName::main(), vec![], meta, &[], 0)
+            .write_commit(&g, ctx, &BranchName::main(), vec![], meta, &[], 0, None)
             .await?;
         self.touch(&mut st, tenant, g);
         Ok(root)
@@ -894,26 +1024,56 @@ impl Store for OmnigraphStore {
         changes: ChangeSet,
         meta: CommitMeta,
     ) -> Result<Commit, StoreError> {
-        let g = self.writer(ctx).await?;
-        let (head, og) = g.head(branch).await?;
-        if changes.is_empty() {
-            return Err(StoreError::EmptyCommit);
+        let mut retried = false;
+        loop {
+            let g = self.writer(ctx).await?;
+            let (head, og) = g.head(branch).await?;
+            if changes.is_empty() {
+                return Err(StoreError::EmptyCommit);
+            }
+            if let Some(expected) = expected_head
+                && *expected != head
+            {
+                return Err(StoreError::HeadMoved {
+                    expected: expected.to_string(),
+                    actual: head.to_string(),
+                });
+            }
+            let attempt = async {
+                check_integrity(&g, &og, &changes.changes).await?;
+                let depth = g.rec(&head).await?.depth + 1;
+                let commit = self
+                    .write_commit(
+                        &g,
+                        ctx,
+                        branch,
+                        vec![head.clone()],
+                        meta.clone(),
+                        &changes.changes,
+                        depth,
+                        Some(&og),
+                    )
+                    .await?;
+                Ok::<_, StoreError>((commit, depth))
+            }
+            .await;
+            match attempt {
+                Ok((commit, depth)) => {
+                    self.compact_if_due(&g, branch, depth).await;
+                    return Ok(commit);
+                }
+                // Another process took the tenant's writer epoch since this handle claimed it:
+                // the engine refused the publish and wrote nothing. Claim again (which reads
+                // the branch afresh) and make the commit once more against the head that is
+                // there now; `expected_head` is judged against it.
+                Err(_) if g.take_fenced() && !retried => {
+                    retried = true;
+                    self.fence_retries
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                Err(e) => return Err(e),
+            }
         }
-        if let Some(expected) = expected_head
-            && *expected != head
-        {
-            return Err(StoreError::HeadMoved {
-                expected: expected.to_string(),
-                actual: head.to_string(),
-            });
-        }
-        check_integrity(&g, &og, &changes.changes).await?;
-        let depth = g.rec(&head).await?.depth + 1;
-        let commit = self
-            .write_commit(&g, ctx, branch, vec![head], meta, &changes.changes, depth)
-            .await?;
-        self.compact_if_due(&g, branch, depth).await;
-        Ok(commit)
     }
 
     async fn merge(
@@ -924,63 +1084,23 @@ impl Store for OmnigraphStore {
         resolutions: &[MergeResolution],
         meta: CommitMeta,
     ) -> Result<MergeOutcome, StoreError> {
-        let g = self.writer(ctx).await?;
-        let (s_head, s_og) = g.head(source).await?;
-        let (t_head, t_og) = g.head(target).await?;
-        let t_anc = Self::ancestors(&g, &t_head).await?;
-        if t_anc.contains(&s_head) {
-            return Ok(MergeOutcome::UpToDate);
-        }
-        let s_anc = Self::ancestors(&g, &s_head).await?;
-        if s_anc.contains(&t_head) {
-            // Fast-forward. Omnigraph cannot re-point a branch at a commit that is not in its
-            // own lineage, so the source's state is written as one commit on the target,
-            // tagged with the source head's id: no new commit of ours.
-            let (ours, theirs) = (g.load_snapshot(&t_og).await?, g.load_snapshot(&s_og).await?);
-            let changes = changes_from_diff(&ours.diff(&theirs));
-            let rec = g.rec(&s_head).await?;
-            g.write(
-                &og_branch(target),
-                &s_head,
-                item_rows(&changes)?,
-                Some((&rec.commit, rec.depth, rec.redacted)),
-            )
-            .await?;
-            return Ok(MergeOutcome::FastForward(s_head));
-        }
-        // Nearest common ancestor: deepest, ties broken by id.
-        let mut base: Option<(usize, CommitId)> = None;
-        for c in t_anc.intersection(&s_anc) {
-            let depth = g.rec(c).await?.depth;
-            let better = match &base {
-                None => true,
-                Some((d, id)) => depth > *d || (depth == *d && c < id),
-            };
-            if better {
-                base = Some((depth, c.clone()));
+        let mut retried = false;
+        loop {
+            let g = self.writer(ctx).await?;
+            match self
+                .merge_once(&g, ctx, source, target, resolutions, meta.clone())
+                .await
+            {
+                // See `commit`: a refused publish wrote nothing, so the merge is made again
+                // against what is there after claiming again.
+                Err(_) if g.take_fenced() && !retried => {
+                    retried = true;
+                    self.fence_retries
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                r => return r,
             }
         }
-        let (_, base_id) =
-            base.ok_or_else(|| StoreError::Backend("no common ancestor".to_owned()))?;
-        let map: HashMap<Item, Choice> = resolutions
-            .iter()
-            .map(|r| (r.item, r.choice.clone()))
-            .collect();
-        let base_snap = g.load_snapshot(&g.rec(&base_id).await?.og).await?;
-        let ours = g.load_snapshot(&t_og).await?;
-        let theirs = g.load_snapshot(&s_og).await?;
-        let merged = match three_way(&base_snap, &ours, &theirs, &map)? {
-            Merge::Conflicts(c) => return Ok(MergeOutcome::Conflicts(c)),
-            Merge::Clean(s) => s,
-        };
-        merged.check_integrity()?;
-        let changes = changes_from_diff(&ours.diff(&merged));
-        let depth = g.rec(&t_head).await?.depth.max(g.rec(&s_head).await?.depth) + 1;
-        let commit = self
-            .write_commit(&g, ctx, target, vec![t_head, s_head], meta, &changes, depth)
-            .await?;
-        self.compact_if_due(&g, target, depth).await;
-        Ok(MergeOutcome::Merged(commit))
     }
 
     async fn get_commit(&self, ctx: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {

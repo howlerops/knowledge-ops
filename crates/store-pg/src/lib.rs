@@ -1,0 +1,266 @@
+//! A `ko_store::Store` on Postgres (spec 0118, from the prototype of spike 0116).
+//!
+//! **Tenancy.** Every table carries the tenant id first in its key, every statement filters on
+//! it, and every method takes the `&TenantCtx` the trait gives it. Nothing here reaches tenant
+//! data without one.
+//!
+//! **Reading at a commit.** Commits have a global increasing `seq` and form *lines* (first-parent
+//! chains); a commit stores its *lineage*, the `(line, max seq)` segments of its history. A row
+//! is visible at a commit when its line is in the lineage and its seq is at most that line's
+//! max; the state of an item is its newest visible version. See `schema.sql`.
+//!
+//! **Erasure.** Property text lives in `node_text`, a table with one partition per tenant graph.
+//! `purge_history` rewrites rows there; [`PgStore::scrub`] runs `VACUUM FULL` on that tenant's
+//! partition (heap, TOAST and indexes) so the old tuples leave the data files. What the crate
+//! cannot reach (WAL, backups, replicas, the disk below the filesystem) is the operator's: see
+//! `AGENTS.md`.
+//!
+//! **Group commit.** Commits without an expected head queue per (tenant, branch) and are written
+//! several to a transaction. A call returns only after COMMIT returned, and each transaction pins
+//! `synchronous_commit = on`, so an acknowledged commit survives a crash of this process and of
+//! the server.
+
+mod error;
+mod group;
+mod ident;
+mod lineage;
+mod purge;
+mod rows;
+mod sql;
+mod store_impl;
+mod write;
+
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+
+use ko_kernel::{CommitId, Node, NodeId, TenantCtx, TypeName};
+use ko_store::{Ref, StoreError};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool, Row};
+use uuid::Uuid;
+
+pub use error::PgStoreError;
+pub use lineage::Head;
+pub use purge::ScrubReport;
+
+use error::be;
+use rows::node_from_row_as;
+
+const SCHEMA: &str = include_str!("schema.sql");
+
+/// Held across `migrate` so two processes starting together do not race on `CREATE TABLE`.
+const MIGRATE_LOCK: i64 = 0x6b6f_5f73_746f_7265;
+
+/// Commits that may share one transaction.
+const GROUP_MAX: usize = 64;
+
+/// Postgres-backed store. Clones share the pool, the lineage cache and the group-commit queues.
+#[derive(Clone)]
+pub struct PgStore {
+    pub(crate) pool: PgPool,
+    /// Commit lineages never change, so they are cached by (tenant, commit id). Only commits
+    /// that were durably written are put here.
+    cache: Arc<Mutex<HashMap<(Uuid, String), Head>>>,
+    pub(crate) group_on: bool,
+    pub(crate) groups: Arc<Mutex<group::GroupMap>>,
+    /// Whether `purge_history` runs `scrub` itself (default on).
+    pub(crate) auto_scrub: bool,
+}
+
+impl PgStore {
+    /// Connects a pool (16 connections) to `url`. The tables are not created: call `migrate`.
+    pub async fn connect(url: &str) -> Result<Self, PgStoreError> {
+        let opts =
+            PgConnectOptions::from_str(url).map_err(|e| PgStoreError::InvalidUrl(e.to_string()))?;
+        let pool = PgPoolOptions::new()
+            .max_connections(16)
+            .connect_with(opts)
+            .await?;
+        Ok(Self::from_pool(pool))
+    }
+
+    /// A store over a pool the caller made (for example with a `search_path` of its own).
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self {
+            pool,
+            cache: Arc::default(),
+            group_on: false,
+            groups: Arc::default(),
+            auto_scrub: true,
+        }
+    }
+
+    /// Creates the tables (idempotent, safe to run from several processes at once).
+    pub async fn migrate(&self) -> Result<(), PgStoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(MIGRATE_LOCK)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Group commit: commits made without an expected head are written several to a
+    /// transaction (each is still its own commit, with its own id and parent). Commits with an
+    /// expected head are never grouped: the contract gives one winner per head.
+    pub fn with_group_commit(mut self, on: bool) -> Self {
+        self.group_on = on;
+        self
+    }
+
+    /// Whether `purge_history` also scrubs (default true). With `false` a purge only rewrites
+    /// the rows, and the erased text stays in the data files until the operator calls
+    /// [`PgStore::scrub`]; [`PgStore::scrub_pending`] says whether that is still due.
+    pub fn with_auto_scrub(mut self, on: bool) -> Self {
+        self.auto_scrub = on;
+        self
+    }
+
+    fn cache_get(&self, tenant: Uuid, id: &str) -> Option<Head> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(tenant, id.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn cache_put(&self, tenant: Uuid, head: &Head) {
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if c.len() > 100_000 {
+            c.clear();
+        }
+        c.insert((tenant, head.id.clone()), head.clone());
+    }
+
+    pub(crate) async fn graph_exists_raw(&self, tenant: Uuid) -> Result<bool, StoreError> {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM graphs WHERE tenant = $1")
+            .bind(tenant)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(be)?;
+        Ok(n > 0)
+    }
+
+    /// `GraphNotFound` if the tenant has no graph, else `otherwise`.
+    pub(crate) async fn not_found(&self, tenant: Uuid, otherwise: StoreError) -> StoreError {
+        match self.graph_exists_raw(tenant).await {
+            Ok(true) => otherwise,
+            Ok(false) => StoreError::GraphNotFound,
+            Err(e) => e,
+        }
+    }
+
+    pub(crate) async fn require_graph(&self, ctx: &TenantCtx) -> Result<(), StoreError> {
+        if self.graph_exists_raw(ctx.tenant().as_uuid()).await? {
+            Ok(())
+        } else {
+            Err(StoreError::GraphNotFound)
+        }
+    }
+
+    /// The commit a ref names, with its lineage.
+    pub async fn lineage(&self, ctx: &TenantCtx, at: &Ref) -> Result<Head, StoreError> {
+        let tenant = ctx.tenant().as_uuid();
+        match at {
+            Ref::Branch(b) => {
+                let row = sqlx::query(
+                    "SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branches WHERE tenant = $1 AND name = $2",
+                )
+                .bind(tenant)
+                .bind(b.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(be)?;
+                match row {
+                    Some(r) => Head::from_row(&r),
+                    None => Err(self
+                        .not_found(tenant, StoreError::BranchNotFound(b.to_string()))
+                        .await),
+                }
+            }
+            Ref::Commit(c) => {
+                if let Some(h) = self.cache_get(tenant, c.as_str()) {
+                    return Ok(h);
+                }
+                let row = sqlx::query(
+                    "SELECT id, seq, line, depth, lin_lines, lin_max FROM commits WHERE tenant = $1 AND id = $2",
+                )
+                .bind(tenant)
+                .bind(c.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(be)?;
+                match row {
+                    Some(r) => {
+                        let h = Head::from_row(&r)?;
+                        self.cache_put(tenant, &h);
+                        Ok(h)
+                    }
+                    None => Err(self
+                        .not_found(tenant, StoreError::CommitNotFound(c.to_string()))
+                        .await),
+                }
+            }
+        }
+    }
+
+    /// One page of `nodes_by_type`, in id order, after `after` (exclusive). Not in the trait:
+    /// the trait returns every node of the type.
+    pub async fn nodes_by_type_page(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        after: Option<NodeId>,
+        limit: i64,
+    ) -> Result<Vec<Node>, StoreError> {
+        let h = self.lineage(ctx, at).await?;
+        let rows = sqlx::query(AssertSqlSafe(sql::BY_TYPE.as_str()))
+            .bind(ctx.tenant().as_uuid())
+            .bind(ty.as_str())
+            .bind(&h.lines)
+            .bind(&h.maxs)
+            .bind(after.map(|n| n.as_uuid()).unwrap_or(Uuid::nil()))
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(be)?;
+        rows.iter().map(rows::node_from_row).collect()
+    }
+
+    /// The stored versions of one node visible at `at`, newest first, with the commit that
+    /// wrote each (`None` node = a deletion). Not in the trait.
+    pub async fn node_history(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+        limit: i64,
+    ) -> Result<Vec<(CommitId, Option<Node>)>, StoreError> {
+        let h = self.lineage(ctx, at).await?;
+        let rows = sqlx::query(AssertSqlSafe(sql::HISTORY.as_str()))
+            .bind(ctx.tenant().as_uuid())
+            .bind(id.as_uuid())
+            .bind(&h.lines)
+            .bind(&h.maxs)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(be)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let cid: String = r.try_get("id").map_err(be)?;
+            let deleted: bool = r.try_get("deleted").map_err(be)?;
+            let node = if deleted {
+                None
+            } else {
+                Some(node_from_row_as(r, id)?)
+            };
+            out.push((CommitId::new(cid), node));
+        }
+        Ok(out)
+    }
+}

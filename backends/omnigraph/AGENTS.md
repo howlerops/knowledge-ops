@@ -38,7 +38,8 @@ The cold build of the engine takes 45 minutes or more and `target/` is several G
   A commit's `CommitMeta` is inside the `Ledger` row written in the same Omnigraph commit as the
   change. The global `Index` branch `ko/index` maps commit ids to Omnigraph commit ids.
 - Writers are serialised by one async mutex per tenant. Omnigraph supports one writer process
-  per graph; two processes on one root are unsupported.
+  per graph; two processes on one root are unsupported as a deployment, but since spec 0117 a
+  second writer is *detected*, not silently interleaved: see "A commit costs fewer requests".
 - The three-way merge and `Snapshot` are not copied here any more: they are `ko_store::merge` and
   `ko_store::snapshot` (spec 0030), the reference implementation of spec 0004 rule 9. Change the
   merge rules there and let the conformance kit judge both backends.
@@ -276,3 +277,62 @@ by what may be deleted. `scripts/real/s3.sh` and MinIO in CI run the single-writ
   appear later (the data commit cannot be rolled back); a commit that returned `Ok` is readable.
   Both survive a kill between the steps: the open-time repair covers it.
 - Test hook: `OmnigraphStore::set_commit_hook` (doc-hidden) runs between the two steps.
+- Since spec 0117 this window exists only for commits on branches (and the root commit): see the
+  next section. On `main` the same hook runs after the one engine commit.
+
+## A commit costs fewer requests (spec 0117)
+
+Spike 0115 (`docs/spikes/0115-bucket-store-write-floor.md`, prototype `docs/spikes/0115-prototype.patch`)
+found the floor of a commit without changing the store's shape. Three changes are built, always on:
+
+- **Hold the writer epoch (`claim`).** The first write of a handle (`writer()` -> `Graph::ensure_claim`)
+  calls the engine's `claim_branch_writer_as("main")`. While held, the engine does not probe `main`'s head
+  before reads, head lookups or writes (6 requests a commit) and refuses any other process's publish on
+  `main`. What another process does to a tenant this process holds:
+  - it **claims** (a second server): every claim is a takeover. This process's next publish is refused
+    `WriterFenced` before anything is written (`Graph::write_carrying` sees it, `Graph::lost_claim` forgets
+    the head hints and the claim); `Store::commit` and `Store::merge` then claim again, which reloads
+    `main`, and make the commit once more against the head that is there (`expected_head` is judged
+    against it, so a caller whose head moved gets `HeadMoved`). The first write of the other process
+    is refused likewise in turn. Nothing is ever overwritten: the refused publish wrote no table
+    version. `OmnigraphStore::fence_retries` counts the retries (test hook).
+  - it **never claimed** (the code before this change, a script): the engine refuses its publish, because
+    the rows are at an epoch it does not hold. It cannot slip a commit past the holder.
+  - until this process writes again, its **reads** serve the snapshot it holds (the engine does not probe a
+    held branch). A reader of a tenant another process writes is stale until its own next write is
+    refused. This is the engine's design (`docs/dev/writes.md`, "Writer epoch"); a process that must see
+    another's commits must not write (a handle that has only read has not claimed) or must be a separate
+    deployment. A handle that never writes never claims.
+  - if the engine cannot claim (an old storage format) the handle logs it and writes unclaimed, as
+    before: the other two changes do not depend on the claim. `write_carrying` also checks that the
+    commit it made sits on the head it was made for (`parent_commit_id`), and says so when it does not.
+- **No head cache of our own (`headcache`).** The spike's `head_held` cache bought nothing on top of the
+  claim (50 and 50 requests) and cannot be made as safe as the engine's own: two stores of one process
+  share the engine's holder record and its recorded version, so a handle that did not run the last
+  publication reloads, with no probe. `Graph::head` is unchanged; under a claim it makes no request.
+- **One engine commit per commit on `main` (`oneshot`).** `write_commit` on `main` writes the data rows,
+  the ledger row and the *first parent's* `Index` row into `main`'s own `Index` table in one engine
+  load (`Graph::write_carrying`; the parent's record comes from the handle's cache, no request). The
+  commit's own row is written by the next commit on `main`; until then `Graph::rec` takes it from the
+  head's `Ledger` row (`head_rec_from_ledger`, only for the head of `main`). `load_index`/`all_recs`
+  read `main`'s table, then `ko/index`, then the head's ledger row (first wins; a record in both
+  places is a carried copy of the same record). The fast-forward merge onto `main` carries the old
+  head's row; a three-way merge is a `write_commit`. **Branch commits, the root commit,
+  compaction records and the purge's rebuilt graph keep the old two-commit path** (data and ledger
+  row, then the row on `ko/index`), so the repair of spec 0113 (`unindexed`, `heal`, `reindex`)
+  still exists and still covers them. A commit on `main` that is dropped after its engine commit
+  leaves the head with no row anywhere: that is the normal state, not a wedge. A bucket written
+  before this change has every record on `ko/index` and none on `main`: it opens, reads and writes
+  (its next commit writes the old head's row to `main`'s table, a redundant copy).
+  Costs: the first open of a tenant reads two tables of records (97 requests against 67 for a
+  30-commit tenant, spike); the compacting commit is dearer (the `Index` table is compacted now).
+- **Compaction cadence.** `compact_every_commits` defaults to 25 (was 100); see the measurements below.
+- **Numbers** (`tests/write_cost.rs`, 10-node commit): see the table at the end of this section.
+- **Not done, left out on purpose:** a head cache of our own (above); carrying the compaction record in
+  the next commit instead of writing it on `ko/index` (it would lose the record when the process stops
+  between the two and costs a restart a second compaction; 0092's compaction tests read it from
+  `ko/index`); group commit (out of scope).
+- Tests: `tests/commit_reductions.rs` (two "processes" on one simulated bucket under different names,
+  the claim and the fence, a reader that does not claim, a bucket in the old layout, records after
+  merges and a restart), `tests/recovery.rs` (the new invariant, and the branch window),
+  `tests/commit_wedge.rs` (main and branch), `tests/write_cost.rs` (the numbers).

@@ -149,6 +149,8 @@ pub async fn me(
     })
     .map(|(name, _, _)| name)
     .collect();
+    // The tenant's local-mods policy, so the client needs no extra request (spec 0119).
+    let (local_mods, _, _) = crate::local_mods::read(&auth.rt, &ctx).await?;
     let mut teams = Vec::new();
     for id in &principal.teams {
         if let Some(t) = view.record::<ko_kernel::Team>((*id).into()).await? {
@@ -163,6 +165,7 @@ pub async fn me(
         "can": can,
         "dev_access": dev_access,
         "canary": canary,
+        "local_mods": local_mods.as_str(),
         "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },
     })))
 }

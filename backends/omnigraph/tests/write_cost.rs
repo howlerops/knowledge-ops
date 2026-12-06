@@ -1,4 +1,9 @@
-//! Spec 0115 (spike): what one `Store::commit` costs on an object-store root.
+//! Specs 0115 and 0117: what one `Store::commit` costs on an object-store root.
+//!
+//! Spec 0117 made a commit on `main` one engine commit (the index row of its parent goes with
+//! it) on a handle that holds the tenant's writer epoch: a fresh 10-node commit went from 56 to
+//! 25 requests and the average over a compaction cycle from 108 to about 43 (with the cadence
+//! from 100 to 25). The asserts below are tight on purpose: a regression of 10 requests fails.
 //!
 //! The engine runs on its in-memory simulated bucket, which reports every request it receives
 //! (`SimulatedBucket::with_request_observer`, as `tests/read_cost.rs` does). A commit is
@@ -426,16 +431,18 @@ async fn table_numbers_are_as_assumed() {
     let mut t = open_tenant(&b, |_| {}).await;
     t.grow(1).await;
     let m = t.measured(&b, 1).await;
-    // The data commit writes Item and Ledger; the index commit writes Index and nothing else.
+    // One engine commit on `main` writes Item, Ledger and the parent's Index row; nothing is
+    // written on `ko/index` (its manifest and the branch refs are not touched).
+    for table in ["Item table", "Ledger table", "Index table"] {
+        assert!(m.data.by_area.contains_key(table), "{:?}", m.data.by_area);
+    }
+    assert_eq!(m.index.total, 0, "no second phase: {:?}", m.index.by_area);
     assert!(
-        m.data.by_area.contains_key("Item table"),
+        !m.all.by_area.contains_key("index-branch manifest")
+            && !m.all.by_area.contains_key("branch ref"),
         "{:?}",
-        m.data.by_area
+        m.all.by_area
     );
-    assert!(m.data.by_area.contains_key("Ledger table"));
-    assert!(!m.data.by_area.contains_key("Index table"));
-    assert!(m.index.by_area.contains_key("Index table"));
-    assert!(!m.index.by_area.contains_key("Item table"));
     assert!(!m.all.by_area.contains_key("other"), "{:?}", m.all.by_area);
 }
 

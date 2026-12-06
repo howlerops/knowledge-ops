@@ -615,3 +615,29 @@ Source: `src/dev/callback.rs`, `src/dev/canary.rs`, `src/ui.rs`, `src/custom.rs`
   erasures and reindex.
 - Tests: `tests/head_moved_retry.rs` (the `Lossy` store loses N races per commit message and
   yields before each commit).
+
+## Tenant switch for local code mods (spec 0119, ADR 0015 "Decisions on local code mods", 2)
+
+Source: `src/local_mods.rs`, tests `tests/local_mods.rs`.
+
+- **A policy the client obeys, not enforcement.** The server stores the setting and tells the
+  client; a modified or older client can ignore it, and no other route changes because of it.
+  Responses say so (`enforcement: "client_policy"`, `note`). Never describe it as a guarantee.
+- Routes: `GET /v1/admin/local-mods` (any signed-in member) -> `{"local_mods": "allowed"|"off",
+  updated_by, updated_at, enforcement, note}`; `PUT` (admin, `Action::Admin`) body
+  `{"local_mods": "allowed"|"off"}` (unknown fields and values are 400), same answer. `GET /v1/me`
+  has `local_mods` too. `POST /v1/me/local-mods/loaded` (member) `{name, version, capabilities}`:
+  `off` is `403 local_mods_off` plus an audit entry (who only, never the report text); `allowed` is
+  201 `{recorded: true}` and an `AuditEntry` `local_mods.loaded`. `GET /v1/admin/local-mods/loaded`
+  (admin) groups the reports of the caller's tenant by person, name, version and capabilities.
+- Limits: name 1-64 chars (letters, digits, space, `.-_`, no leading or trailing space), version
+  1-32 (letters, digits, `.-_+`), at most 32 capabilities of 1-64 chars (letters, digits, `.-_:`;
+  no `/`, so no paths), no duplicates, unknown fields refused, body at most 1 MiB. Listing: at
+  most 500 groups. A bad report stores nothing.
+- Storage: one `LocalModsSetting` node (fixed id, label `internal`) in the tenant graph on `main`,
+  read and written as the system principal with the caller as actor. A change writes the node and
+  an `AuditEntry` `local_mods.set` (`detail.old`, `detail.new`) in one commit pinned to the head
+  that was read, through `audit::commit_retrying`; commit message `audit: local_mods.set old= new=`.
+  Setting the value it already has writes nothing. An unreadable stored value reads as `off`.
+- The report check reads the setting once; a flip between the read and the write can store one
+  report after `off` was set. The report is advisory data from the client either way.

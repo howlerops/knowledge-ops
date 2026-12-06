@@ -58,6 +58,9 @@ import type {
   ThreadRole,
   ThreadSummary,
   VoiceTurn,
+  LocalModsSetting,
+  NodeView,
+  SearchNode,
 } from "./types";
 
 /** A failed API call: HTTP status (0 for a network failure), stable code, safe message. */
@@ -477,6 +480,17 @@ export const api = {
   },
   testModel: (input: ModelTestInput) => json<ModelTestResult>("POST", "/v1/settings/models/test", input),
   currentModel: () => json<CurrentModel>("GET", "/v1/models/current"),
+
+  // Local mods (specs 0119 and 0120)
+  /** The organisation's switch for local code mods. Read-only here: only an admin can change it, elsewhere. */
+  localMods: () => json<LocalModsSetting>("GET", "/v1/admin/local-mods"),
+  /** Knowledge search (the route the MCP search tool uses). The relay for a mod's `search` capability. */
+  async searchNodes(q: string, limit: number): Promise<SearchNode[]> {
+    const r = await json<{ nodes: SearchNode[] }>("GET", `/v1/search?q=${encodeURIComponent(q)}&limit=${limit}`);
+    return r.nodes;
+  },
+  /** One node and its readable edges. The relay for a mod's `read_record` capability. */
+  node: (id: string) => json<NodeView>("GET", `/v1/nodes/${encodeURIComponent(id)}`),
 
   // Customisation as data (spec 0098)
   /** What applies to the caller, merged, with the source of every part and what was skipped. */

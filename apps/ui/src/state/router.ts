@@ -4,6 +4,7 @@
 
 import { signal, UrlScheme } from "nsh";
 import type { IconName } from "../ui/Icon";
+import { LOCAL_MODS_AVAILABLE } from "../mods/build";
 
 /** `settings` is the admin settings (Models, spec 0038): reached from the account menu, not the sidebar list. */
 export type Screen = "ask" | "interview" | "vault" | "questions" | "conflicts" | "ontology" | "ledger" | "memory" | "settings";
@@ -27,13 +28,13 @@ export interface Location {
   /** The file open on the Vault screen: its address is `/vault/<id>`. */
   item?: string | null;
   /** Settings has two parts (spec 0101): the admin's model and organisation settings, and everyone's Customise. */
-  section?: "models" | "customise" | null;
+  section?: "models" | "customise" | "mods" | null;
 }
 
 export function pathFor(loc: Location): string {
   if (loc.screen === "ask" && loc.thread) return `/t/${encodeURIComponent(loc.thread)}`;
   if (loc.screen === "vault" && loc.item) return `/vault/${encodeURIComponent(loc.item)}`;
-  if (loc.screen === "settings") return loc.section === "customise" ? "/settings/customise" : "/settings/models";
+  if (loc.screen === "settings") return loc.section === "customise" ? "/settings/customise" : loc.section === "mods" && LOCAL_MODS_AVAILABLE ? "/settings/mods" : "/settings/models";
   const base = `/${loc.screen}`;
   return loc.branch ? `${base}?branch=${encodeURIComponent(loc.branch)}` : base;
 }
@@ -76,7 +77,7 @@ export function parseLocation(url: string | null): Location {
       }
     }
   }
-  const section = screen === "settings" ? (parts[1] === "customise" ? "customise" : "models") : null;
+  const section = screen === "settings" ? (parts[1] === "customise" ? "customise" : parts[1] === "mods" && LOCAL_MODS_AVAILABLE ? "mods" : "models") : null;
   return { screen, branch, thread: null, item: null, section };
 }
 

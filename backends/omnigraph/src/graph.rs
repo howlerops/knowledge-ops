@@ -10,6 +10,7 @@ use ko_kernel::{BranchName, CommitId, Edge, EdgeId, Node, NodeId};
 use ko_store::{Commit, StoreError};
 use omnigraph::Session;
 use omnigraph::db::{Omnigraph, OptimizeRequest, ReadTarget, SnapshotId};
+use omnigraph::error::{ManifestConflictDetails, ManifestError, OmniError};
 use omnigraph::loader::LoadMode;
 use omnigraph::settings::SessionSettings;
 use omnigraph_compiler::ir::ParamMap;
@@ -121,6 +122,19 @@ query index_by_key($k: String) {
 
 pub(crate) fn be(e: impl Display) -> StoreError {
     StoreError::Backend(e.to_string())
+}
+
+/// True when the engine refused a publish because another process holds a later writer epoch
+/// of the branch (`WriterFenced`): nothing was written.
+fn is_fenced(e: &OmniError) -> bool {
+    match e {
+        OmniError::Completion { source, .. } => is_fenced(source),
+        OmniError::Manifest(ManifestError {
+            details: Some(ManifestConflictDetails::WriterFenced { .. }),
+            ..
+        }) => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn og_branch(b: &BranchName) -> String {
@@ -285,6 +299,15 @@ pub(crate) struct Graph {
     /// that was dropped or failed in between leaves it set, and the next holder of the writer
     /// lock (or a reader that finds no writer) re-indexes the head (spec 0113).
     unindexed: AtomicBool,
+    /// This process holds the writer epoch of `main` through this handle (spec 0117). Taken at
+    /// the first write (a handle that only reads never claims) and lost when the engine says
+    /// another process claimed `main` since.
+    claimed: AtomicBool,
+    /// A claim was tried on this handle and the engine could not make one (an old storage
+    /// format): writes go on unclaimed, as before spec 0117, and the claim is not tried again.
+    claim_unavailable: AtomicBool,
+    /// Set when a publish was refused as fenced; the caller of the commit takes it to retry once.
+    fenced: AtomicBool,
     /// Serialises writers (shared across handles of one tenant by the store).
     pub write: Arc<tokio::sync::Mutex<()>>,
     cache: Mutex<Cache>,
@@ -405,6 +428,9 @@ impl Graph {
             gate: Arc::new(tokio::sync::RwLock::new(())),
             stale: AtomicBool::new(false),
             unindexed: AtomicBool::new(false),
+            claimed: AtomicBool::new(false),
+            claim_unavailable: AtomicBool::new(false),
+            fenced: AtomicBool::new(false),
             write,
             cache: Mutex::new(Cache::default()),
             index_too_big: AtomicBool::new(false),
@@ -435,6 +461,52 @@ impl Graph {
 
     pub(crate) fn is_unindexed(&self) -> bool {
         self.unindexed.load(Ordering::SeqCst)
+    }
+
+    /// Takes the writer epoch of `main` for this process if this handle does not hold it
+    /// (spec 0117). Needs the tenant's writer lock. While held, the engine neither probes
+    /// `main`'s head before a read, a head lookup or a write, nor lets another process publish
+    /// on `main` unnoticed: a process that claims later takes the epoch (every claim is a
+    /// takeover) and this handle's next publish is refused (`WriterFenced`, nothing written);
+    /// a process that never claimed is refused at once. A claim the engine cannot make (an old
+    /// storage format) is logged and the handle writes unclaimed, as before.
+    pub(crate) async fn ensure_claim(&self) -> Result<(), StoreError> {
+        if self.claimed.load(Ordering::SeqCst) || self.claim_unavailable.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        match self
+            .session
+            .db()
+            .claim_branch_writer_as("main", Some("ko:system"))
+            .await
+        {
+            Ok(_) => {
+                // A takeover reloads `main`: what this handle saw of the heads may be old.
+                self.heads().clear();
+                self.claimed.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            Err(e) if is_fenced(&e) => Err(be(e)),
+            Err(e) => {
+                tracing::warn!(error = %e, "claiming the writer epoch of main failed; writing without it");
+                self.claim_unavailable.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+    }
+
+    /// The handle's claim is gone (the engine refused a publish as fenced): forget what was seen
+    /// of the heads, so the next head lookup asks the engine, and remember to retry.
+    fn lost_claim(&self) {
+        self.claimed.store(false, Ordering::SeqCst);
+        self.fenced.store(true, Ordering::SeqCst);
+        self.heads().clear();
+    }
+
+    /// Whether the last write was refused as fenced (and clears the mark): the caller retries
+    /// its commit once, from a fresh head, after claiming again.
+    pub(crate) fn take_fenced(&self) -> bool {
+        self.fenced.swap(false, Ordering::SeqCst)
     }
 
     /// Re-indexes a head left without its index row by a dropped or failed commit. The caller
@@ -641,7 +713,10 @@ impl Graph {
 
     // ---- commit records --------------------------------------------------------------------
 
-    /// A commit record from the global index.
+    /// A commit record. Commits on `main` write their parent's record into `main`'s own `Index`
+    /// table (spec 0117), so a record is in `main`'s table, in the global index branch (branch
+    /// commits, compaction, rebuilt graphs, every commit of a bucket written before spec 0117),
+    /// or, for the head of `main` alone, only in its `Ledger` row until the next commit.
     pub(crate) async fn rec(&self, id: &CommitId) -> Result<Rec, StoreError> {
         if let Some(r) = self.cache().recs.get(id) {
             return Ok(r.clone());
@@ -654,19 +729,56 @@ impl Graph {
         {
             return Ok(r.clone());
         }
+        for branch in ["main", INDEX_BRANCH] {
+            let found = self
+                .query(
+                    ReadTarget::Branch(branch.to_owned()),
+                    "index_by_key",
+                    params(&[("k", lit(id.as_str()))]),
+                )
+                .await?;
+            if let Some(row) = found.first() {
+                let rec = Self::rec_of(row)?;
+                self.remember(&rec);
+                return Ok(rec);
+            }
+        }
+        if let Some(rec) = self.head_rec_from_ledger(Some(id)).await? {
+            self.remember(&rec);
+            return Ok(rec);
+        }
+        Err(StoreError::CommitNotFound(id.to_string()))
+    }
+
+    /// The record of the head of `main` made from its `Ledger` row, when no `Index` row exists
+    /// for it yet (the next commit on `main` writes it). `only` limits it to that commit id.
+    async fn head_rec_from_ledger(
+        &self,
+        only: Option<&CommitId>,
+    ) -> Result<Option<Rec>, StoreError> {
+        let (head, og) = self.head(&BranchName::main()).await?;
+        if only.is_some_and(|id| *id != head) {
+            return Ok(None);
+        }
+        self.rec_from_ledger(&head, og).await
+    }
+
+    /// The record of commit `id`, whose data is at `og`, from its `Ledger` row.
+    async fn rec_from_ledger(&self, id: &CommitId, og: String) -> Result<Option<Rec>, StoreError> {
         let found = self
-            .query(
-                ReadTarget::Branch(INDEX_BRANCH.to_owned()),
-                "index_by_key",
-                params(&[("k", lit(id.as_str()))]),
-            )
+            .query_at(&og, "ledger_by_key", params(&[("k", lit(id.as_str()))]))
             .await?;
-        let row = found
-            .first()
-            .ok_or_else(|| StoreError::CommitNotFound(id.to_string()))?;
-        let rec = Self::rec_of(row)?;
-        self.remember(&rec);
-        Ok(rec)
+        let Some(row) = found.first() else {
+            return Ok(None);
+        };
+        let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
+        Ok(Some(Rec {
+            commit: body.commit,
+            depth: body.depth,
+            og,
+            redacted: body.redacted,
+            compacted: false,
+        }))
     }
 
     fn rec_of(row: &Value) -> Result<Rec, StoreError> {
@@ -680,6 +792,43 @@ impl Graph {
         })
     }
 
+    /// Every record on disk: `main`'s `Index` table, then the index branch's, then the head's
+    /// own `Ledger` row; the first record of a commit wins. A record in both tables is the same
+    /// record (a carried copy), so the order only matters for the cheapest source.
+    async fn scan_recs(&self, bounded: bool) -> Result<Option<Vec<Rec>>, StoreError> {
+        let mut found = Vec::new();
+        for branch in ["main", INDEX_BRANCH] {
+            found.extend(
+                self.query(
+                    ReadTarget::Branch(branch.to_owned()),
+                    "index_scan",
+                    ParamMap::new(),
+                )
+                .await?,
+            );
+        }
+        let bytes: usize = found
+            .iter()
+            .map(|r| field_str(r, "body").map_or(0, str::len))
+            .sum();
+        if bounded && (found.len() > self.limits.index_rows() || bytes > self.limits.index_bytes())
+        {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(found.len() + 1);
+        for row in &found {
+            out.push(Self::rec_of(row)?);
+        }
+        // The head of `main` has no `Index` row until the next commit on `main`.
+        let (head, og) = self.head(&BranchName::main()).await?;
+        if !out.iter().any(|r| r.commit.id == head)
+            && let Some(r) = self.rec_from_ledger(&head, og).await?
+        {
+            out.push(r);
+        }
+        Ok(Some(out))
+    }
+
     /// Reads every record of the index into the cache when there are not too many; says whether
     /// it did. Records never change within a handle (a purge writes a new graph), so what is
     /// loaded stays right, and the records a concurrent write added meanwhile are in the cache
@@ -688,23 +837,11 @@ impl Graph {
         if self.index_too_big.load(Ordering::SeqCst) {
             return Ok(false);
         }
-        let found = self
-            .query(
-                ReadTarget::Branch(INDEX_BRANCH.to_owned()),
-                "index_scan",
-                ParamMap::new(),
-            )
-            .await?;
-        let bytes: usize = found
-            .iter()
-            .map(|r| field_str(r, "body").map_or(0, str::len))
-            .sum();
-        if found.len() > self.limits.index_rows() || bytes > self.limits.index_bytes() {
+        let Some(recs) = self.scan_recs(true).await? else {
             self.index_too_big.store(true, Ordering::SeqCst);
             return Ok(false);
-        }
-        for row in &found {
-            let rec = Self::rec_of(row)?;
+        };
+        for rec in recs {
             if rec.compacted {
                 self.compacted_depth.fetch_max(rec.depth, Ordering::SeqCst);
             }
@@ -752,7 +889,26 @@ impl Graph {
         item_rows: Vec<Value>,
         ledger: Option<(&Commit, usize, bool)>,
     ) -> Result<String, StoreError> {
-        let mut lines = Vec::with_capacity(item_rows.len() + 1);
+        self.write_carrying(ob, tag, item_rows, ledger, &[], None)
+            .await
+    }
+
+    /// [`Self::write`] with `carry`, records of earlier commits, written into the `Index` table
+    /// of `ob` in the same engine commit (spec 0117: this is how a commit on `main` gets its
+    /// parent's record onto disk with no second engine commit). `expected_parent` is the
+    /// Omnigraph commit the caller read the branch's head as: when the engine says the new
+    /// commit sits on another one, someone else moved the branch while this commit was written
+    /// (it has landed on top of theirs), which is an error, not a success.
+    pub(crate) async fn write_carrying(
+        &self,
+        ob: &str,
+        tag: &CommitId,
+        item_rows: Vec<Value>,
+        ledger: Option<(&Commit, usize, bool)>,
+        carry: &[Rec],
+        expected_parent: Option<&str>,
+    ) -> Result<String, StoreError> {
+        let mut lines = Vec::with_capacity(item_rows.len() + 1 + carry.len());
         // What this write replaces, kept so that the image of the commit it makes can be
         // derived from its parent's (a row that does not parse just means no delta).
         let edits: Option<Vec<(Arc<str>, Arc<ItemRow>)>> = item_rows
@@ -771,6 +927,9 @@ impl Graph {
                 .to_string(),
             );
         }
+        for rec in carry {
+            lines.push(Self::index_line(rec)?);
+        }
         let data = lines.join("\n");
         let receipt = self
             .session
@@ -782,24 +941,47 @@ impl Graph {
                 Some(&format!("{TAG}{tag}")),
             )
             .await
-            .map_err(be)?;
+            .map_err(|e| {
+                if is_fenced(&e) {
+                    self.lost_claim();
+                }
+                be(e)
+            })?;
         let og = receipt.commit.graph_commit_id;
         self.note_head(ob, &og);
         self.cache().og_to_ours.insert(og.clone(), tag.clone());
+        if let Some(expected) = expected_parent
+            && receipt.commit.parent_commit_id.as_deref() != Some(expected)
+        {
+            // The commit is on the bucket and cannot be taken back. Nothing this handle saw of
+            // the heads can be trusted any more.
+            self.heads().clear();
+            self.claimed.store(false, Ordering::SeqCst);
+            return Err(StoreError::Backend(format!(
+                "branch {ob} moved from {expected} to {:?} while a commit was written to it \
+                 (another process is writing this graph); the commit was not written on the \
+                 head it was made for",
+                receipt.commit.parent_commit_id
+            )));
+        }
         if let (Some(edits), Some(parent)) = (edits, receipt.commit.parent_commit_id) {
             self.remember_delta(&og, parent, edits);
         }
         Ok(og)
     }
 
-    /// Records `rec` in the global index (a second Omnigraph commit, on the index branch).
-    pub(crate) async fn index(&self, rec: &Rec) -> Result<(), StoreError> {
-        let line = json!({"type": "Index", "data": {
+    fn index_line(rec: &Rec) -> Result<String, StoreError> {
+        Ok(json!({"type": "Index", "data": {
             "key": rec.commit.id.as_str(),
             "og": rec.og,
             "body": Self::rec_json(&rec.commit, rec.depth, rec.redacted, rec.compacted)?,
         }})
-        .to_string();
+        .to_string())
+    }
+
+    /// Records `rec` in the global index (a second Omnigraph commit, on the index branch).
+    pub(crate) async fn index(&self, rec: &Rec) -> Result<(), StoreError> {
+        let line = Self::index_line(rec)?;
         self.session
             .load_as(INDEX_BRANCH, None, &line, LoadMode::Merge, Some("ko:index"))
             .await
@@ -1246,27 +1428,15 @@ impl Graph {
         }
     }
 
-    /// Every commit record of the global index, in no particular order.
+    /// Every commit record, in no particular order: `main`'s `Index` table, the global index
+    /// branch, and the head of `main` from its `Ledger` row (spec 0117). No size limit.
     pub(crate) async fn all_recs(&self) -> Result<Vec<Rec>, StoreError> {
-        let found = self
-            .query(
-                ReadTarget::Branch(INDEX_BRANCH.to_owned()),
-                "all_index",
-                ParamMap::new(),
-            )
-            .await?;
-        let mut out = Vec::with_capacity(found.len());
-        for row in &found {
-            let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
-            out.push(Rec {
-                commit: body.commit,
-                depth: body.depth,
-                og: field_str(row, "og")?.to_owned(),
-                redacted: body.redacted,
-                compacted: body.compacted,
-            });
+        let found = self.scan_recs(false).await?.unwrap_or_default();
+        let mut by_id: HashMap<CommitId, Rec> = HashMap::with_capacity(found.len());
+        for rec in found {
+            by_id.entry(rec.commit.id.clone()).or_insert(rec);
         }
-        Ok(out)
+        Ok(by_id.into_values().collect())
     }
 
     /// The `Item` rows stored at `og` for `keys`, exactly as stored (tombstones included),
@@ -1333,17 +1503,8 @@ impl Graph {
             if self.rec(&cur).await.is_ok() {
                 continue;
             }
-            let found = self
-                .query_at(&og, "ledger_by_key", params(&[("k", lit(cur.as_str()))]))
-                .await?;
-            let Some(row) = found.first() else { continue };
-            let body: RecBody = serde_json::from_str(field_str(row, "body")?).map_err(be)?;
-            let rec = Rec {
-                commit: body.commit,
-                depth: body.depth,
-                og,
-                redacted: body.redacted,
-                compacted: false,
+            let Some(rec) = self.rec_from_ledger(&cur, og).await? else {
+                continue;
             };
             self.index(&rec).await?;
         }

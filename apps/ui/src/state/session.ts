@@ -16,6 +16,7 @@ import { resetErasures } from "./erasures";
 import { loadEffective, resetCustom } from "./custom";
 import { resetCustomise } from "./customise";
 import { resetDev } from "./dev";
+import { startMods, stopMods } from "../mods/state";
 import { resetInterviewList } from "./interviews";
 import { resetVault } from "./vault";
 import { refreshMemory, resetMemory } from "./memory";
@@ -66,6 +67,8 @@ async function enter(): Promise<void> {
   void refreshMemory();
   // What the person customised (theme, settings, keys, layout). A failure keeps the shipped values.
   void loadEffective();
+  // Local mods (spec 0120): the device's approvals and the organisation's switch. Nothing happens when the build leaves the feature out.
+  void startMods();
 }
 
 /** Signs in with the dev token (offered only when the server enables dev tokens). */
@@ -157,6 +160,7 @@ function clear(): void {
   resetCustom();
   resetCustomise();
   resetDev();
+  void stopMods();
 }
 
 /** Ends the session on the server and forgets everything here. */

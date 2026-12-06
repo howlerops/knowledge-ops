@@ -16,6 +16,7 @@ mod error;
 mod files;
 mod idle;
 mod interviews;
+mod local_mods;
 mod mcp;
 mod model_settings;
 mod presets;
@@ -285,6 +286,12 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/admin/reindex", post(admin::reindex))
         .route("/v1/admin/erasures", get(admin::list_erasures))
         .route("/v1/admin/queue", get(admin::queue_status))
+        .route(
+            "/v1/admin/local-mods",
+            get(local_mods::get).put(local_mods::put),
+        )
+        .route("/v1/admin/local-mods/loaded", get(local_mods::list_loaded))
+        .route("/v1/me/local-mods/loaded", post(local_mods::loaded))
         .route(
             "/v1/admin/slack/replies/retry",
             post(slack::retry_reply_deletions),

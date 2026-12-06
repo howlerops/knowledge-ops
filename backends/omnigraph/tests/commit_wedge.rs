@@ -1,6 +1,12 @@
 //! Spec 0113: a commit future dropped (or failed) between the data commit and the index commit
 //! must not leave the tenant unreadable or unwritable.
 //!
+//! Spec 0117: a commit on `main` is one engine commit now (its index row is written by the next
+//! commit on `main`), so the tests on `main` below drop the commit after that one commit instead;
+//! they hold the head without an index row, which is now the normal state. The two-commit path,
+//! and the repair of spec 0113, are what commits on a branch still use: the `*_on_a_branch`
+//! tests at the end are the ones that exercise the original window.
+//!
 //! Before the fix, `main` stayed on a commit with no index row, `Graph::rec` of that head
 //! failed with `CommitNotFound`, and every later commit (which reads the head's record) and
 //! every read of the head's record failed until the process restarted (spike 0112, limit 3).
@@ -293,4 +299,80 @@ async fn sixteen_writers_with_dropped_commits() {
         assert_eq!(&again.get_commit(&ctx, &c.id).await.unwrap(), c);
     }
     assert_usable(&again, &ctx).await;
+}
+
+/// Runs one commit on `branch` to the hook and drops it there.
+async fn commit_dropped_at_hook_on(store: &OmnigraphStore, ctx: &TenantCtx, branch: &BranchName) {
+    let n = Arc::new(Notify::new());
+    let fut = STOP_AT_HOOK.scope(
+        Arc::clone(&n),
+        store.commit(ctx, branch, None, one_node(), meta(1)),
+    );
+    tokio::select! {
+        r = fut => panic!("the commit must have stopped at the hook: {r:?}"),
+        () = n.notified() => {}
+    }
+}
+
+/// The original window of spec 0113, on a branch: dropped between the data commit and the index
+/// commit, the branch head has no index row. Reads and the next write repair it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_between_the_two_engine_commits_on_a_branch_does_not_wedge() {
+    let b = bucket("branch-write");
+    let store = open(&b).await;
+    let ctx = ctx_of(TenantId::new());
+    store.create_graph(&ctx, meta(0)).await.unwrap();
+    let topic = BranchName::new("topic").unwrap();
+    store
+        .create_branch(&ctx, &topic, &Ref::main())
+        .await
+        .unwrap();
+    store.set_commit_hook(Some(stopping_hook()));
+    commit_dropped_at_hook_on(&store, &ctx, &topic).await;
+    store.set_commit_hook(None);
+
+    let head = store.resolve(&ctx, &Ref::Branch(topic.clone())).await.unwrap();
+    assert_eq!(store.get_commit(&ctx, &head).await.unwrap().id, head);
+    let next = store
+        .commit(&ctx, &topic, None, one_node(), meta(2))
+        .await
+        .unwrap();
+    assert_eq!(next.parents, vec![head.clone()]);
+    let log = store.log(&ctx, &Ref::Branch(topic), 10).await.unwrap();
+    assert_eq!(log.len(), 3, "root, the dropped commit, the next one");
+    assert_eq!(log[1].id, head);
+}
+
+/// The same with reads alone after the drop, and then after a kill (a reopen of the bucket).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_on_a_branch_then_a_kill_leaves_a_usable_tenant() {
+    let b = bucket("branch-kill");
+    let ctx = ctx_of(TenantId::new());
+    let topic = BranchName::new("topic").unwrap();
+    let head = {
+        let store = open(&b).await;
+        store.create_graph(&ctx, meta(0)).await.unwrap();
+        store
+            .create_branch(&ctx, &topic, &Ref::main())
+            .await
+            .unwrap();
+        store.set_commit_hook(Some(stopping_hook()));
+        commit_dropped_at_hook_on(&store, &ctx, &topic).await;
+        store.set_commit_hook(None);
+        // Reads with no writer in flight repair it too.
+        let head = store.resolve(&ctx, &Ref::Branch(topic.clone())).await.unwrap();
+        assert_eq!(store.get_commit(&ctx, &head).await.unwrap().id, head);
+        head
+    };
+    let store = open(&b).await;
+    assert_eq!(
+        store.resolve(&ctx, &Ref::Branch(topic.clone())).await.unwrap(),
+        head
+    );
+    assert_eq!(store.get_commit(&ctx, &head).await.unwrap().id, head);
+    let next = store
+        .commit(&ctx, &topic, None, one_node(), meta(3))
+        .await
+        .unwrap();
+    assert_eq!(next.parents, vec![head]);
 }

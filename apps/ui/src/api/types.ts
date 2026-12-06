@@ -763,3 +763,32 @@ export interface DevRequestInput {
   route?: string;
   screenshot_png_base64?: string;
 }
+
+// --- Local mods (specs 0119 and 0120) ---------------------------------------------------------
+
+/** `GET /v1/admin/local-mods`: the organisation's switch. A policy the client obeys, not a guarantee. */
+export interface LocalModsSetting {
+  local_mods: "allowed" | "off";
+}
+
+/** A node as `GET /v1/search` and `GET /v1/nodes/{id}` return it. */
+export interface NodeJson {
+  id: string;
+  type: string;
+  props: Record<string, unknown>;
+  labels: string[];
+}
+export interface SearchNode extends NodeJson {
+  score: number;
+}
+export interface NodeEdge {
+  id: string;
+  type: string;
+  from: string;
+  to: string;
+  other: { id: string; type: string };
+}
+export interface NodeView {
+  node: NodeJson;
+  edges: { out: NodeEdge[]; in: NodeEdge[] };
+}

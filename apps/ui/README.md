@@ -216,3 +216,10 @@ Coded against the text of spec 0100 (canary routes, `me.canary`, statuses `opene
 Mock: `tests/mock-custom.mjs` ports the server's validators and implements `/v1/custom/*` and `/v1/dev/*` (token `dan-token` has
 dev access; knobs in `mock.state.dev` and `mock.state.custom`). Tests: `ui_custom_*`, `ui_customise_*`, `ui_dev_*`.
 Screenshots (2x): `customise-{light,dark,phone}.png`, `customise-theme-editor-*`, `customise-layout-editor-*`, `dev-panel-*`, `canary-banner.png`.
+
+## Local code mods (spec 0120)
+
+The contract, renderer, capability gate and trust flow for local mods, against a stub engine (no code is
+loaded at run time): `src/mods/`, documented in `docs/mods.md`. Settings > Local mods; the single build
+constant `LOCAL_MODS_AVAILABLE` (`src/mods/build.ts`) is set false by the iOS store build. Tests:
+`node apps/ui/tests/mods/run.mjs` (pure logic, needs no build) and `... --ui` (Playwright, needs the built app).

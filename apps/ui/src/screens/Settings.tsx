@@ -7,11 +7,13 @@ import { Column } from "../ui/Parts";
 import { Customise } from "./Customise";
 import { Models } from "./Models";
 import { TC } from "../ui/motion";
+import { LOCAL_MODS_AVAILABLE } from "../mods/build";
+import { ModsScreen } from "../mods/ModsScreen";
 
 /** The tabs of Settings: Customise is for everyone, the model and organisation settings for admins. */
 function Tabs() {
   const section = () => location().section ?? "models";
-  const tab = (id: "customise" | "models", label: string) => (
+  const tab = (id: "customise" | "models" | "mods", label: string) => (
     <BaseButton
       onPress={() => go({ screen: "settings", branch: null, section: id })}
       selected={section() === id}
@@ -30,6 +32,7 @@ function Tabs() {
         <View class="flex-row gap-1" role="tablist" accessibilityLabel="Settings">
           {tab("customise", "Customise")}
           <If when={can("admin")}>{tab("models", "Models and admin")}</If>
+          <If when={LOCAL_MODS_AVAILABLE}>{tab("mods", "Local mods")}</If>
         </View>
       </Column>
     </View>
@@ -43,8 +46,12 @@ export function Settings() {
     <View class="flex-1">
       <Tabs />
       <View class="flex-1">
-        <If when={section() === "customise"} else={<Models />}>
-          <Customise />
+        <If when={section() === "mods" && LOCAL_MODS_AVAILABLE} else={
+          <If when={section() === "customise"} else={<Models />}>
+            <Customise />
+          </If>
+        }>
+          <ModsScreen />
         </If>
       </View>
     </View>

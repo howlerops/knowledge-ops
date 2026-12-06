@@ -155,6 +155,9 @@ function seedInterviews() {
 function initialState() {
   return {
     log: [], // every API request: { method, path, body, auth }
+    // Spec 0119: the organisation's switch for local code mods (`allowed` or `off`); `localModsFail` makes the route answer 500.
+    localMods: "allowed",
+    localModsFail: false,
     aborted: 0,
     conflicts: [conflictOne()],
     ontologyTypes: ONTOLOGY.types.map((t) => ({ ...t })),
@@ -696,6 +699,20 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     if (p === "/v1/me" && m === "GET") {
       const { dev, ...rest } = who;
       return json(res, 200, { ...rest, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: "Northwind" } });
+    }
+    // Local mods (spec 0119 serves the switch; the search and node routes are the real server's, trimmed).
+    if (p === "/v1/admin/local-mods" && m === "GET") {
+      if (state.localModsFail) return err(res, 500, "internal", "something went wrong");
+      return json(res, 200, { local_mods: state.localMods });
+    }
+    if (p === "/v1/search" && m === "GET") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      if (q === "") return err(res, 400, "bad_request", "q must not be empty");
+      const all = [
+        { id: "n1", type: "Claim", props: { text: "Northwind has 42 active customers" }, labels: [], score: 0.9 },
+        { id: "n2", type: "Topic", props: { name: "Renewals" }, labels: [], score: 0.5 },
+      ];
+      return json(res, 200, { nodes: all.filter((n) => JSON.stringify(n.props).toLowerCase().includes(q)) });
     }
     if (p.startsWith("/v1/custom/") || p.startsWith("/v1/dev/")) {
       const done = handleCustom({
