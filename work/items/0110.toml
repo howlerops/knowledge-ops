@@ -1,0 +1,9 @@
+id = "0110"
+title = "Worker: background lane, shared graph handle, coalesced ingest"
+spec = "docs/specs/0110-worker-lanes-shared-graph-coalesced-ingest.md"
+wave = "51"
+kind = "fix"
+depends_on = ["0105", "0107", "0108"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/ontology/src/lib.rs"]
+crates = ["ko-worker", "ko-ontology"]
+harness = "claude-code-standard"

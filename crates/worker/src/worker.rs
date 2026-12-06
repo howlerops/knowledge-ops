@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ko_chat::ChatError;
 use ko_control::Metric;
@@ -12,7 +13,7 @@ use ko_skills::{SkillError, TriggerEvent};
 use ko_store::{Commit, Ref};
 
 use crate::error::RuntimeError;
-use crate::queue::{Job, MAX_ATTEMPTS, QueuedJob};
+use crate::queue::{Job, JobQueue, MAX_ATTEMPTS, QueuedJob};
 use crate::runtime::{Runtime, SyncSummary, record};
 use crate::tenant::TenantRuntime;
 
@@ -41,6 +42,30 @@ pub struct Drain {
     pub ran: usize,
     /// Queued jobs this process left alone, by tenant and kind.
     pub left: Vec<Unserved>,
+}
+
+/// A leased job's claim on the queue: when the runner is dropped before it has told the
+/// queue how the job ended (`done` or `failed`), the job is given back (`JobQueue::abandon`)
+/// instead of staying leased for ever.
+struct Lease {
+    queue: Arc<dyn JobQueue>,
+    id: u64,
+    settled: bool,
+}
+
+impl Lease {
+    /// The queue has been told how the job ended.
+    fn settle(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.queue.abandon(self.id);
+        }
+    }
 }
 
 /// Runs queued jobs against the runtime.
@@ -84,16 +109,26 @@ impl Worker {
         };
         let tenant = job.tenant();
         let kind = job.kind();
+        // From here on a dropped future gives the job back (spec 0105).
+        let mut lease = Lease {
+            queue: queue.clone(),
+            id,
+            settled: false,
+        };
         let lane = lanes.enter(tenant).await;
         let outcome = self.run_in_lane(&job, now).await;
         drop(lane);
         match outcome {
-            Ok(()) => queue.done(id).await,
+            Ok(()) => {
+                queue.done(id).await;
+                lease.settle();
+            }
             Err(e) => {
                 tracing::warn!(job = id, attempts, error = %e, "job failed");
                 let failures = attempts + 1;
                 if failures >= MAX_ATTEMPTS {
                     queue.failed(id, e.to_string()).await;
+                    lease.settle();
                     tracing::error!(
                         %tenant,
                         kind,
@@ -101,10 +136,20 @@ impl Worker {
                         failures,
                         "job dead-lettered: it failed for good and nothing will retry it"
                     );
+                    // The person waiting on interview work is told it was given up on.
+                    if let Job::InterviewWork {
+                        interview, person, ..
+                    } = &job
+                        && let Ok(rt) = self.runtime.tenant(tenant).await
+                    {
+                        rt.record_interview_work_dead(*interview, *person, now)
+                            .await;
+                    }
                 } else {
                     // The job stays leased while it waits, so no drain takes it early.
                     self.runtime.job_retry().wait(failures).await;
                     queue.failed(id, e.to_string()).await;
+                    lease.settle();
                 }
             }
         }

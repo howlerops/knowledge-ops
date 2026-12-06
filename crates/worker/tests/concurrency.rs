@@ -27,6 +27,10 @@ struct Spy {
     barrier: Option<Barrier>,
     inflight: AtomicUsize,
     max_inflight: AtomicUsize,
+    /// While true, the commits that write an interview's `work` flags never lose.
+    spare_work_flags: std::sync::atomic::AtomicBool,
+    /// While true, only the commit that completes an interview loses races.
+    only_completion: std::sync::atomic::AtomicBool,
 }
 
 impl Spy {
@@ -55,6 +59,8 @@ impl Spy {
             barrier,
             inflight: AtomicUsize::new(0),
             max_inflight: AtomicUsize::new(0),
+            spare_work_flags: std::sync::atomic::AtomicBool::new(false),
+            only_completion: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -103,7 +109,10 @@ impl Store for Spy {
                 tokio::task::yield_now().await;
             }
         }
-        let moved = h.is_some() && self.take_move();
+        let spared = self.spare_work_flags.load(Ordering::SeqCst) && m.message == "interview work";
+        let skipped = self.only_completion.load(Ordering::SeqCst)
+            && !m.message.starts_with("complete interview");
+        let moved = h.is_some() && !spared && !skipped && self.take_move();
         let result = if moved {
             self.moved.fetch_add(1, Ordering::SeqCst);
             Err(StoreError::HeadMoved {
@@ -393,6 +402,143 @@ async fn jobs_of_different_tenants_run_in_parallel() {
     assert_eq!(spy.max_inflight.load(Ordering::SeqCst), 2);
     assert_eq!(a.claims().await.len(), 1);
     assert_eq!(b.claims().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_job_future_dropped_mid_run_is_leased_again_with_its_attempts_unchanged() {
+    let e = env();
+    let t = e.tenant("acme-co").await;
+    // The extraction commit waits for a second party that never comes: the job hangs.
+    let spy = Spy::new(e.store.clone(), 0, Some(Barrier::new(2)));
+    let hung = Worker::new(e.runtime_over(spy.clone(), Setup::default()));
+    let id = ingest(&e, &t, "Acme pays net 30").await;
+    e.script_ok(claim_reply("payment_terms"));
+
+    let runner = tokio::spawn(async move { hung.run_once(ts()).await });
+    // Leased: neither waiting nor finished.
+    while e.queue.pending().await > 0 {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!runner.is_finished(), "the job is hanging");
+    assert_eq!(e.queue.unfinished().await.len(), 1);
+
+    // The request that was running the job went away.
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+
+    assert_eq!(e.queue.pending().await, 1, "the job can be leased again");
+    let unfinished = e.queue.unfinished().await;
+    assert_eq!(unfinished.len(), 1, "and is still counted once");
+    assert_eq!(unfinished[0].id, id);
+    assert_eq!(
+        unfinished[0].attempts, 0,
+        "a dropped runner is not a failure"
+    );
+    assert!(e.queue.dead().await.is_empty());
+
+    // The next drain runs it.
+    e.script_ok(claim_reply("payment_terms"));
+    let worker = Worker::new(e.runtime(Setup::default()));
+    assert_eq!(worker.run_until_idle(ts()).await, 1);
+    assert_eq!(t.claims().await.len(), 1);
+    assert!(e.queue.unfinished().await.is_empty());
+    assert!(e.queue.dead().await.is_empty());
+}
+
+/// A started interview of a new person with `n` replies stored and a finish asked for.
+async fn finishing_interview(t: &T, n: usize) -> (TenantCtx, InterviewId) {
+    let person = t.add_person("Ann", &["member"]).await;
+    let ctx = t.rt_ctx(person);
+    let id =
+        t.rt.sessions
+            .self_start(&ctx, "Payment terms", InterviewMode::Text, "en", ts())
+            .await
+            .unwrap()
+            .value
+            .id;
+    t.rt.sessions.start(&ctx, id, false, ts()).await.unwrap();
+    for k in 0..n {
+        t.rt.queue_interview_reply(&ctx, id, &format!("Reply {k}."), "en", false, ts())
+            .await
+            .unwrap();
+    }
+    t.rt.queue_interview_complete(&ctx, id, ts()).await.unwrap();
+    (ctx, id)
+}
+
+#[tokio::test]
+async fn interview_work_that_loses_head_races_is_run_again_not_dropped() {
+    const MOVES: u32 = 30;
+    let e = env();
+    let t = e.tenant("acme-co").await;
+    let (ctx, id) = finishing_interview(&t, 3).await;
+    // One job does all the work (the spike's case): no later job can make up for a lost race.
+    while e.queue.pending().await > 1 {
+        let extra = e.queue.next().await.unwrap();
+        e.queue.done(extra.id).await;
+    }
+    for _ in 0..40 {
+        e.script_ok(claim_reply("payment_terms"));
+    }
+    // The commit that completes the interview loses races (a lost race the interview crate
+    // does not retry, so it reaches the job).
+    let spy = Spy::new(e.store.clone(), MOVES, None);
+    spy.only_completion.store(true, Ordering::SeqCst);
+    let waits = Arc::default();
+    let rt = e
+        .runtime_over(spy.clone(), Setup::default())
+        .with_job_retry(recording_retry(&waits, 100));
+
+    Worker::new(rt).run_until_idle(ts()).await;
+
+    assert_eq!(spy.moved.load(Ordering::SeqCst), MOVES, "the head moved");
+    let work = t.rt.interview_work(&ctx, id).await.unwrap();
+    assert_eq!(work.state, ko_worker::WorkState::Done, "{work:?}");
+    assert_eq!(work.error, None);
+    assert!(e.queue.dead().await.is_empty());
+    assert!(e.queue.unfinished().await.is_empty());
+    assert!(
+        waits.lock().unwrap().is_empty(),
+        "lost races are not job failures"
+    );
+}
+
+#[tokio::test]
+async fn interview_work_that_never_wins_is_dead_lettered_and_shown_failed() {
+    const BOUND: u32 = 3;
+    let e = env();
+    let t = e.tenant("acme-co").await;
+    let (ctx, id) = finishing_interview(&t, 2).await;
+    for _ in 0..40 {
+        e.script_ok(empty_extraction());
+    }
+    // Every pinned commit of the worker loses, for ever, except the one that records the
+    // failure on the interview.
+    let spy = Spy::new(e.store.clone(), u32::MAX, None);
+    spy.spare_work_flags.store(true, Ordering::SeqCst);
+    let waits = Arc::default();
+    let rt = e
+        .runtime_over(spy.clone(), Setup::default())
+        .with_job_retry(recording_retry(&waits, BOUND));
+
+    Worker::new(rt).run_until_idle(ts()).await;
+
+    let dead = e.queue.dead().await;
+    // Three jobs were queued (two replies, the finish); the first fails and the others
+    // find the same head races.
+    assert!(!dead.is_empty(), "never dropped with Ok: {dead:?}");
+    assert!(dead.iter().all(|(job, _)| job.attempts == MAX_ATTEMPTS));
+    assert!(
+        dead.iter().all(|(_, why)| why.contains("head moved")),
+        "{dead:?}"
+    );
+    assert!(e.queue.unfinished().await.is_empty());
+    // The person is told, and can ask for the work again.
+    let work = t.rt.interview_work(&ctx, id).await.unwrap();
+    assert_eq!(work.state, ko_worker::WorkState::Failed, "{work:?}");
 }
 
 mod capture {

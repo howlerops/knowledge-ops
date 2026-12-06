@@ -74,6 +74,9 @@ pub use interview_work::{InterviewWork, WorkState};
 /// Node type of the marker that says a source has been through ingest.
 const MARKER_TYPE: &str = "IngestMarker";
 /// Sources per `Ingest` job queued by repair.
+/// Rounds a marker commit is written again after losing a head race.
+const MARK_TRIES: usize = 50;
+
 const REPAIR_BATCH: usize = 25;
 /// Commits of `main` inspected when looking for what a handler just wrote.
 const LOG_SCAN: usize = 1000;
@@ -552,33 +555,50 @@ impl TenantRuntime {
         now: DateTime<Utc>,
     ) -> Result<(), RuntimeError> {
         let sys = self.system_ctx();
-        let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
-        for source in sources {
-            let mut props = ko_kernel::Props::new();
-            props.insert(
-                "sources".to_owned(),
-                serde_json::json!([source.to_string()]),
-            );
-            tx.put_node(Node {
-                id: marker_id(*source),
-                ty: TypeName::new(MARKER_TYPE),
-                props,
-                labels: LabelSet::from_labels([Label::new("internal")?]),
-                scopes: BTreeSet::new(),
-            })?;
+        // The marker commit depends on nothing that was read, so a lost head race is simply
+        // written again on the new head. A marker lost here makes the same sources be
+        // ingested again (an interview derives what it still owes from the markers).
+        let mut tries = 0;
+        loop {
+            let mut tx = self.graph.tx(&sys, &BranchName::main()).await?;
+            for source in sources {
+                let mut props = ko_kernel::Props::new();
+                props.insert(
+                    "sources".to_owned(),
+                    serde_json::json!([source.to_string()]),
+                );
+                tx.put_node(Node {
+                    id: marker_id(*source),
+                    ty: TypeName::new(MARKER_TYPE),
+                    props,
+                    labels: LabelSet::from_labels([Label::new("internal")?]),
+                    scopes: BTreeSet::new(),
+                })?;
+            }
+            if tx.is_empty() {
+                return Ok(());
+            }
+            let committed = tx
+                .commit_at(
+                    Cause::System {
+                        job: "ingest_marker".to_owned(),
+                    },
+                    "mark sources ingested",
+                    Vec::new(),
+                    now,
+                )
+                .await;
+            match committed {
+                Ok(_) => return Ok(()),
+                Err(ko_graph::GraphError::Store(ko_store::StoreError::HeadMoved { .. }))
+                    if tries < MARK_TRIES =>
+                {
+                    tries += 1;
+                    tokio::task::yield_now().await;
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
-        if !tx.is_empty() {
-            tx.commit_at(
-                Cause::System {
-                    job: "ingest_marker".to_owned(),
-                },
-                "mark sources ingested",
-                Vec::new(),
-                now,
-            )
-            .await?;
-        }
-        Ok(())
     }
 
     /// Crash repair: queues `Ingest` for sources that were committed but never ingested, that

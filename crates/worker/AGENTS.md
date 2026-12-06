@@ -229,3 +229,29 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   20 rounds (each after a yield, on top of the chat engine's 5 tries) while they fail only
   because the head moved; then the head-moved error is returned (409), never success.
 - Tests: `tests/concurrency.rs` (a `Spy` store moves the head, rendezvous and overlap counts).
+
+## Lost races and dropped runners (spec 0105)
+
+- `RuntimeError::is_head_moved` walks every engine error by an exhaustive `match` per type
+  (`error.rs`, the `wraps!` macro): each variant is "wrapping" (one inner error) or "terminal".
+  A variant added to any engine error does not compile there until it is sorted, so the walk
+  cannot fall behind (`Error::source` cannot be used: `#[error(transparent)]` skips the wrapped
+  error). A new engine error type that can carry a `StoreError` needs a `wraps!` line and a
+  `ladder!` entry. Test: `tests/head_moved.rs` (one case per wrapping path).
+- Interview work: a lost head race inside `work_interview` is never recorded as a `failed` flag
+  and never returned as `Ok`. It is returned as `Err`, so `run_in_lane` runs the job again, and
+  past its bound the queue retries and dead-letters it. The worker then writes the fixed
+  `failed` flag on the interview (`record_interview_work_dead`, best effort) so the person sees
+  `Failed` and can retry. Other errors (model, ...) still become the `failed` flag with `Ok`.
+- `mark_ingested` writes the marker again (up to 50 times) when it loses a head race. A lost
+  marker made an interview owe, and then ingest again, sources it had already ingested.
+- `MemoryQueue` and drops: `Worker::run_once` holds a `Lease` from the moment it leases a job.
+  If the future is dropped before `done` or `failed`, `JobQueue::abandon(id)` (new, sync,
+  default no-op) puts the job back at the front with `attempts` unchanged. `done` and
+  `failed` are unchanged. A queue that leases in a database (`ko_api` `PgJobQueue`,
+  `crates/control-pg`) must implement `abandon` (release the lease row; it cannot await in
+  `Drop`, so spawn the update or clear the lease column in a statement run from a spawned
+  task) or its leases only expire on their timeout.
+- Tests: `tests/interview_races.rs` (8 interviews x 10 replies, multi-thread, every
+  acknowledged reply ingested, nothing dead), `tests/concurrency.rs` (dropped runner, interview
+  work that loses and never wins).

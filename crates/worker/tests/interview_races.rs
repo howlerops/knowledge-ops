@@ -12,40 +12,6 @@ use ko_kernel::*;
 use ko_store::Ref;
 use ko_worker::{JobQueue, RuntimeError, WorkState, Worker};
 
-mod capture {
-    use std::fmt::Write;
-    use std::sync::{Arc, Mutex};
-    use tracing::field::{Field, Visit};
-    use tracing::span::{Attributes, Id, Record};
-    use tracing::{Event, Level, Metadata, Subscriber};
-
-    #[derive(Clone, Default)]
-    pub struct Log(pub Arc<Mutex<Vec<(Level, String)>>>);
-    struct Fields(String);
-    impl Visit for Fields {
-        fn record_debug(&mut self, f: &Field, v: &dyn std::fmt::Debug) {
-            let _ = write!(self.0, "{}={:?} ", f.name(), v);
-        }
-    }
-    impl Subscriber for Log {
-        fn enabled(&self, m: &Metadata<'_>) -> bool {
-            *m.level() <= Level::WARN
-        }
-        fn new_span(&self, _: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
-        fn event(&self, e: &Event<'_>) {
-            let mut fields = Fields(String::new());
-            e.record(&mut fields);
-            self.0.lock().unwrap().push((*e.metadata().level(), fields.0));
-        }
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
-    }
-}
-
 const INTERVIEWERS: usize = 8;
 const REPLIES: usize = 10;
 
@@ -67,8 +33,6 @@ where
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn eight_concurrent_interviews_ingest_every_acknowledged_reply() {
-    let log = capture::Log::default();
-    tracing::subscriber::set_global_default(log.clone()).unwrap();
     let e = Arc::new(env());
     let t = Arc::new(e.tenant("acme-co").await);
     // Empty extractions: this test counts sources, not claims.
@@ -98,7 +62,10 @@ async fn eight_concurrent_interviews_ingest_every_acknowledged_reply() {
             let mut acknowledged = 0usize;
             for n in 0..REPLIES {
                 let text = format!("Reply {n} about payment terms.");
-                retried(|| t.rt.queue_interview_reply(&ctx, id, &text, "en", false, ts())).await;
+                retried(|| {
+                    t.rt.queue_interview_reply(&ctx, id, &text, "en", false, ts())
+                })
+                .await;
                 acknowledged += 1;
                 worker.run_until_idle(ts()).await;
             }
@@ -122,9 +89,6 @@ async fn eight_concurrent_interviews_ingest_every_acknowledged_reply() {
         }
     }
 
-    for (l, m) in log.0.lock().unwrap().iter() {
-        eprintln!("LOG {l} {m}");
-    }
     let dead = e.queue.dead().await;
     assert!(dead.is_empty(), "dead-lettered: {dead:?}");
     for (ctx, id) in &people {

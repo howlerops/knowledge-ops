@@ -174,6 +174,14 @@ pub trait JobQueue: Send + Sync {
         let _ = tenants;
         Vec::new()
     }
+    /// The runner that leased job `id` went away without calling `done` or `failed` (its
+    /// future was dropped, say because the request that drove the drain was cancelled): make
+    /// the job leasable again with its attempt count unchanged. Not a failure. A job that is
+    /// not leased is left alone. Synchronous, so a `Drop` can call it. The default does
+    /// nothing, which is right for a queue whose leases expire on their own (spec 0105).
+    fn abandon(&self, id: u64) {
+        let _ = id;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -243,6 +251,14 @@ impl JobQueue for MemoryQueue {
 
     async fn done(&self, id: u64) {
         lock(&self.state).leased.remove(&id);
+    }
+
+    fn abandon(&self, id: u64) {
+        let mut st = lock(&self.state);
+        if let Some(job) = st.leased.remove(&id) {
+            // Back at the front: it was the oldest when it was leased.
+            st.queued.push_front(job);
+        }
     }
 
     async fn failed(&self, id: u64, error: String) {

@@ -404,8 +404,9 @@ impl TenantRuntime {
     }
 
     /// The job (`Job::InterviewWork`). Re-checks that `person` is the interviewee, works the
-    /// backlog and records a failure on the interview. Returns an error only when even that
-    /// could not be recorded, so the queue offers the job again.
+    /// backlog and records a failure on the interview. Returns an error when even that could
+    /// not be recorded, and for any lost head race (never recorded as a failure): the worker
+    /// then runs the job again, and the queue offers it again after that.
     pub(crate) async fn work_interview(
         &self,
         tenant: TenantId,
@@ -428,8 +429,17 @@ impl TenantRuntime {
                 tracing::warn!(%tenant, %interview, "interview work skipped: not found for this person");
                 Ok(())
             }
+            // Another writer moved the head under a pinned write: a lost race, not a failure
+            // of the work. Nothing is recorded on the interview; the error goes back to the
+            // worker, which runs the job again against the new head (and, past its bound,
+            // sends it to the queue, which retries and then dead-letters it, logged).
+            // Turning it into a `failed` flag and `Ok` would drop the replies' ingest.
+            Err(e) if e.is_head_moved() => {
+                tracing::debug!(%tenant, %interview, "interview work lost a head race");
+                Err(e)
+            }
             Err(e) => {
-                tracing::warn!(%tenant, %interview, kind = failure_kind(&e), dbg_err = %e, dbg_moved = e.is_head_moved(), "interview work failed");
+                tracing::warn!(%tenant, %interview, kind = failure_kind(&e), "interview work failed");
                 let message = failure_message(&e).to_owned();
                 self.update_flags(&ctx, interview, now, |f| f.failed = Some(message.clone()))
                     .await
@@ -438,6 +448,24 @@ impl TenantRuntime {
         self.board.release(guard);
         self.board.changed();
         recorded
+    }
+
+    /// Shows on the interview that its work was given up on (the job was dead-lettered), so
+    /// the person is told and can ask for a retry. Best effort: a fixed message, no cause.
+    pub(crate) async fn record_interview_work_dead(
+        &self,
+        interview: InterviewId,
+        person: PersonId,
+        now: DateTime<Utc>,
+    ) {
+        let ctx = self.ctx(Actor::Person(person));
+        let message = WORK_FAILED.to_owned();
+        if let Err(e) = self
+            .update_flags(&ctx, interview, now, |f| f.failed = Some(message.clone()))
+            .await
+        {
+            tracing::warn!(tenant = %self.tenant.id, %interview, error = %e, "could not record the dead interview work");
+        }
     }
 
     async fn work_steps(
