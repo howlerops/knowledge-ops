@@ -134,9 +134,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0106 | Jobs outlive the request; audit and ask retry lost races; honest acknowledgement | 50 | fix | claude-code-standard | landed | 2611eec |
 | 0107 | Typed reads and the scope table stop scanning every node | 50 | fix | claude-code-standard | landed | 2611eec |
 | 0108 | Interactive and background model calls do not starve each other | 50 | fix | claude-code-standard | landed | 91b05ee |
-| 0109 | The persistent store on Cloudflare R2 (measurement) | 50 | spike | claude-code-standard | ready |  |
+| 0109 | The persistent store on Cloudflare R2 (measurement) | 50 | spike | claude-code-standard | landed | 422026e |
 | 0110 | Worker: background lane, shared graph handle, coalesced ingest | 51 | fix | claude-code-standard | landed | 47ad0be |
-| 0111 | Coalescing safe across scopes and on in production; Postgres queue gives jobs back | 52 | fix | claude-code-standard | ready |  |
+| 0111 | Coalescing safe across scopes and on in production; Postgres queue gives jobs back | 52 | fix | claude-code-standard | landed | 422026e |
 
 <!-- adlc:end -->
 

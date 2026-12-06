@@ -88,8 +88,8 @@ server:
   tickSeconds: ""
   # KO_JOB_POLL_SECS (1 to 3600, default 5): seconds between background drains of the job queue.
   jobPollSeconds: ""
-  # KO_JOB_LEASE_SECS (30 to 86400, default 300): how long a leased job stays invisible to other
-  # processes on the Postgres queue. Must be longer than the longest job.
+  # KO_JOB_LEASE_SECS (30 to 86400, default 30): how long a leased job stays invisible to other
+  # processes on the Postgres queue without a heartbeat; a running job renews it.
   jobLeaseSeconds: ""
 
 # ---------------------------------------------------------------- secrets (references only)

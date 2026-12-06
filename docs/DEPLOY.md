@@ -157,8 +157,8 @@ made on one process is honoured by the others, and signing out on one ends it ev
 download tickets (a ticket issued by one process redeems, once, on another; only its hash is
 stored) and the job queue (a job is leased by one process at a time, so it runs once; a job whose
 process died is taken again when its lease ends, and that counts as a failed attempt). The lease is
-300 seconds unless `KO_JOB_LEASE_SECS` (30 to 86400) says otherwise; it must be longer than the
-longest job. Migrations are safe to start together. What is **not** shared is each tenant's graph,
+30 seconds unless `KO_JOB_LEASE_SECS` (30 to 86400) says otherwise; a running job renews its lease
+every third of that (spec 0111), so the lease need not outlast the job. Migrations are safe to start together. What is **not** shared is each tenant's graph,
 its files and its search index: a tenant's graph is opened by one process (above), so the processes
 are not interchangeable replicas of one tenant.
 
@@ -352,7 +352,8 @@ in compose); the chart and the compose file never hold a value.
 | `KO_WAKE_INTERVAL_SECONDS` | unset (1 to 604800) | `server.wakeIntervalSeconds` | The period of an outside cron that calls `/healthz` to start a stopped process. Work due sooner keeps the process up; work due later waits for the wake. |
 | `KO_TICK_SECS` | `900` (0, or 30 to 86400) | `server.tickSeconds` | Seconds between the scheduled ticks queued for each tenant the process serves: scheduled skills, connector syncs (every tick), the purge retry, the popular pack refresh. `0` is off. A tick with nothing due makes no model call. With connectors, set it at least as high as `KO_WAKE_INTERVAL_SECONDS` if the process should sleep between wakes. Set with `--set-string`, so `0` is not read as unset. |
 | `KO_JOB_POLL_SECS` | `5` (1 to 3600) | `server.jobPollSeconds` | Seconds between background drains of the job queue. |
-| `KO_JOB_LEASE_SECS` | `300` (30 to 86400) | `server.jobLeaseSeconds` | How long a leased job stays invisible to other processes on the Postgres queue. Longer than the longest job. Read by `ko_api::assemble`. |
+| `KO_JOB_LEASE_SECS` | `30` (30 to 86400) | `server.jobLeaseSeconds` | How long a leased job stays invisible to other processes on the Postgres queue without a heartbeat. A running job renews it every third of this. Read by `ko_api::assemble`. |
+| `KO_INGEST_COALESCE` | `20` (1 to 100; 1 = off) | not in the chart yet | How many waiting saves of one tenant, with the same scopes and labels, are ingested as one job (specs 0110, 0111). |
 | `KO_DEV_TENANT_NAME` | the slug, capitalised | `server.devTenantName` | Display name of the bootstrap tenant. |
 | `KO_DEV_ACCESS` | unset (nobody) | `dev.access` | Comma-separated list of operator staff who may file change requests from the live app (spec 0097; the entry format is in `crates/api/src/dev/access.rs`). Grants nothing over tenant data. |
 | `KO_DEV_REPO` | unset (requests stay queued) | `dev.repo` | `owner/name` of the repository whose workflow receives a change request. Setting it needs the dispatch token. |

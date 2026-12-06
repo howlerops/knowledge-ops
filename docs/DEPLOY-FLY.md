@@ -56,7 +56,7 @@ exits by itself first.
 
 | Queue | Survives a stop? |
 |---|---|
-| Postgres (`KO_DATABASE_URL`) | **Yes.** A queued job stays queued. A job leased when the process died is offered again when its lease ends (`KO_JOB_LEASE_SECS`, 300 s by default) and counts as a failed attempt; the third failure dead-letters it. Verified locally for a job queued while the server was stopped (section 9); a job cut off mid-run was not killed in a test. |
+| Postgres (`KO_DATABASE_URL`) | **Yes.** A queued job stays queued. A job leased when the process died is offered again when its lease ends (`KO_JOB_LEASE_SECS`, 30 s by default since spec 0111) and counts as a failed attempt; the third failure dead-letters it. Verified locally for a job queued while the server was stopped (section 9); a job cut off mid-run was not killed in a test. |
 | In memory (no `KO_DATABASE_URL`) | **No.** Queued and leased jobs are lost at every stop. Idle exit never stops with one queued (below), but a SIGTERM from Fly (deploy, host move, crash recovery) can. **The Fly setup uses Postgres for this reason.** |
 
 ## 3. When the server exits by itself
