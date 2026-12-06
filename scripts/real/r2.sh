@@ -211,8 +211,10 @@ stage_fence() {
   }
   : > "$W/fence-results.txt"
   writer A "$PA" & local WA=$!
-  writer B "$PB" & local WB=$!
-  wait "$WA" "$WB"
+  local WB=""
+  # FENCE_SINGLE=1: control run, only writer A writes (B is up but idle): are the 404s caused by the second writer?
+  [ -n "${FENCE_SINGLE:-}" ] || { writer B "$PB" & WB=$!; }
+  wait "$WA" ${WB:+"$WB"}
   note "results per writer (HTTP status: count):"
   for w in A B; do note "writer $w: $(awk -v w=$w '$1==w {c[$3]++} END {for (k in c) printf "%s: %d  ", k, c[k]}' "$W/fence-results.txt")"; done
   for w in A B; do
