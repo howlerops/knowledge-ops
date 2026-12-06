@@ -10,7 +10,7 @@ use ko_control::{
     MemoryMeter, MemoryRegistry, Meter, Metric, Tenant, TenantRegistry, TenantStatus, UsageEvent,
     tenant_ctx,
 };
-use ko_graph::Graph;
+use ko_graph::{Graph, ScopeCache};
 use ko_index::EmbeddingIndex;
 use ko_kernel::{Actor, Person, Region, SourceId, TenantCtx, TenantId};
 use ko_models::{Embedder, ModelSet, RetryPolicy, Sleeper};
@@ -270,6 +270,9 @@ pub struct Runtime {
     /// The tenant lanes jobs run in (spec 0093).
     lanes: Lanes,
     job_retry: JobRetry,
+    /// The one scope-table cache of this runtime's store, shared by every graph handle it
+    /// builds (spec 0110). One cache per store only: its key does not name the store.
+    scope_cache: ScopeCache,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -304,6 +307,7 @@ impl Runtime {
             purge_days: ko_graph::DEFAULT_PURGE_DAYS,
             lanes: Lanes::default(),
             job_retry: JobRetry::default(),
+            scope_cache: ScopeCache::default(),
         }
     }
 
@@ -583,7 +587,10 @@ impl Runtime {
     }
 
     fn graph(&self) -> Graph {
-        let graph = Graph::new(self.store.clone(), self.authorizer.clone());
+        // Every handle shares one scope cache, so a commit's scope table is loaded once however
+        // many jobs and requests read it (spec 0107); a fresh cache per call is always cold.
+        let graph = Graph::new(self.store.clone(), self.authorizer.clone())
+            .with_scope_cache(self.scope_cache.clone());
         match &self.vault {
             Some(vault) => graph.with_vault((**vault).clone()),
             None => graph,

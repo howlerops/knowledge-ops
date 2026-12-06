@@ -878,3 +878,303 @@ impl Store for Refusing {
             .then_some(ko_store::PurgeBlock::StorageCannotPurgeSafely))
     }
 }
+
+/// Commits and scope-table loads seen by a store, per tenant. Counted, never timed.
+pub struct CountingStore {
+    pub inner: Arc<MemoryStore>,
+    commits: Mutex<Vec<(TenantId, String)>>,
+    scope_loads: Mutex<BTreeMap<TenantId, usize>>,
+    /// While true, every commit waits for ever (a job that hangs).
+    pub hang: std::sync::atomic::AtomicBool,
+}
+
+impl CountingStore {
+    pub fn new(inner: Arc<MemoryStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            commits: Mutex::default(),
+            scope_loads: Mutex::default(),
+            hang: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Forgets what was counted so far.
+    pub fn reset(&self) {
+        self.commits.lock().unwrap().clear();
+        self.scope_loads.lock().unwrap().clear();
+    }
+
+    /// Commits made since the last reset, as (tenant, message).
+    pub fn commits(&self) -> Vec<(TenantId, String)> {
+        self.commits.lock().unwrap().clone()
+    }
+
+    pub fn commit_count(&self) -> usize {
+        self.commits.lock().unwrap().len()
+    }
+
+    /// Commits by the first word of their message.
+    pub fn commits_by_step(&self) -> BTreeMap<String, usize> {
+        let mut out = BTreeMap::new();
+        for (_, m) in self.commits.lock().unwrap().iter() {
+            let step = m.split_whitespace().next().unwrap_or("").to_owned();
+            *out.entry(step).or_insert(0) += 1;
+        }
+        out
+    }
+
+    /// Typed reads of the `Scope` type for the tenant since the last reset.
+    pub fn scope_loads(&self, tenant: TenantId) -> usize {
+        self.scope_loads
+            .lock()
+            .unwrap()
+            .get(&tenant)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+#[async_trait::async_trait]
+impl Store for CountingStore {
+    async fn create_graph(&self, c: &TenantCtx, m: CommitMeta) -> Result<Commit, StoreError> {
+        self.inner.create_graph(c, m).await
+    }
+    async fn graph_exists(&self, c: &TenantCtx) -> Result<bool, StoreError> {
+        self.inner.graph_exists(c).await
+    }
+    async fn branches(&self, c: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
+        self.inner.branches(c).await
+    }
+    async fn create_branch(
+        &self,
+        c: &TenantCtx,
+        n: &BranchName,
+        f: &Ref,
+    ) -> Result<BranchInfo, StoreError> {
+        self.inner.create_branch(c, n, f).await
+    }
+    async fn delete_branch(&self, c: &TenantCtx, n: &BranchName) -> Result<(), StoreError> {
+        self.inner.delete_branch(c, n).await
+    }
+    async fn resolve(&self, c: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
+        self.inner.resolve(c, at).await
+    }
+    async fn commit(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        h: Option<&CommitId>,
+        ch: ChangeSet,
+        m: CommitMeta,
+    ) -> Result<Commit, StoreError> {
+        if self.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let message = m.message.clone();
+        let commit = self.inner.commit(c, b, h, ch, m).await?;
+        self.commits.lock().unwrap().push((c.tenant(), message));
+        Ok(commit)
+    }
+    async fn merge(
+        &self,
+        c: &TenantCtx,
+        s: &BranchName,
+        t: &BranchName,
+        r: &[MergeResolution],
+        m: CommitMeta,
+    ) -> Result<MergeOutcome, StoreError> {
+        self.inner.merge(c, s, t, r, m).await
+    }
+    async fn get_commit(&self, c: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {
+        self.inner.get_commit(c, id).await
+    }
+    async fn log(&self, c: &TenantCtx, at: &Ref, l: usize) -> Result<Vec<Commit>, StoreError> {
+        self.inner.log(c, at, l).await
+    }
+    async fn commit_at(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        at: DateTime<Utc>,
+    ) -> Result<Option<CommitId>, StoreError> {
+        self.inner.commit_at(c, b, at).await
+    }
+    async fn diff(&self, c: &TenantCtx, f: &Ref, t: &Ref) -> Result<Diff, StoreError> {
+        self.inner.diff(c, f, t).await
+    }
+    async fn get_node(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+    ) -> Result<Option<Node>, StoreError> {
+        self.inner.get_node(c, at, id).await
+    }
+    async fn get_edge(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: EdgeId,
+    ) -> Result<Option<Edge>, StoreError> {
+        self.inner.get_edge(c, at, id).await
+    }
+    async fn nodes_by_type(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+    ) -> Result<Vec<Node>, StoreError> {
+        if ty.as_str() == "Scope" {
+            *self
+                .scope_loads
+                .lock()
+                .unwrap()
+                .entry(c.tenant())
+                .or_default() += 1;
+        }
+        self.inner.nodes_by_type(c, at, ty).await
+    }
+    async fn edges_from(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.inner.edges_from(c, at, n, ty).await
+    }
+    async fn edges_to(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.inner.edges_to(c, at, n, ty).await
+    }
+    async fn search_text(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        q: &str,
+        t: Option<&[TypeName]>,
+        l: usize,
+    ) -> Result<Vec<SearchHit>, StoreError> {
+        self.inner.search_text(c, at, q, t, l).await
+    }
+    async fn purge_history(
+        &self,
+        c: &TenantCtx,
+        p: &ko_store::Purge,
+    ) -> Result<ko_store::Purged, StoreError> {
+        self.inner.purge_history(c, p).await
+    }
+    async fn redacted_commits(&self, c: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+        self.inner.redacted_commits(c).await
+    }
+}
+
+/// The text of a source as the extraction prompt quotes it: `(number, text)` per source.
+pub fn quoted_sources(prompt: &str) -> Vec<(i64, String)> {
+    let mut out = Vec::new();
+    let mut lines = prompt.lines();
+    while let Some(line) = lines.next() {
+        let Some(n) = line
+            .strip_prefix('[')
+            .and_then(|r| r.split_once("] (language"))
+            .and_then(|(n, _)| n.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let mut text = String::new();
+        for l in lines.by_ref() {
+            if l == "<<<source" {
+                continue;
+            }
+            if l == "source>>>" {
+                break;
+            }
+            text.push_str(l);
+        }
+        out.push((n, text));
+    }
+    out
+}
+
+/// A model for saved facts: a source "Fact K: Acme attr_K is value_K." yields one claim
+/// (`attr_K` of Acme); a source containing "POISON" makes the whole extraction request fail.
+/// Every other purpose that ingest uses answers like the common mock.
+pub fn fact_chat() -> Arc<MockChat> {
+    fact_chat_observed().0
+}
+
+/// Like [`fact_chat`], also recording the lane every call was made in (`ko_models::current_lane`).
+/// (purpose, lane) of each model call.
+pub type LaneLog = Arc<Mutex<Vec<(String, ko_models::Lane)>>>;
+
+pub fn fact_chat_observed() -> (Arc<MockChat>, LaneLog) {
+    let lanes: LaneLog = Arc::default();
+    let seen = lanes.clone();
+    let chat = Arc::new(MockChat::new().with_handler(move |req| {
+        seen.lock()
+            .unwrap()
+            .push((format!("{:?}", req.purpose), ko_models::current_lane()));
+        match req.purpose {
+            Purpose::Extraction => {
+                let prompt: String = req
+                    .messages
+                    .iter()
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let sources = quoted_sources(&prompt);
+                if sources.iter().any(|(_, t)| t.contains("POISON")) {
+                    return Err(ModelError::Scripted("extraction refused".into()));
+                }
+                let claims: Vec<Value> = sources
+                    .iter()
+                    .filter_map(|(n, t)| {
+                        let k = t
+                            .strip_prefix("Fact ")?
+                            .split(':')
+                            .next()?
+                            .trim()
+                            .to_owned();
+                        Some(acme_claim(
+                            &format!("attr_{k}"),
+                            &format!("value_{k}"),
+                            &format!("Acme attr_{k} is value_{k}."),
+                            *n,
+                        ))
+                    })
+                    .collect();
+                reply(extraction(claims))
+            }
+            Purpose::ConflictCheck => reply(conflict_verdicts(req)),
+            Purpose::Summary => reply(json!({ "summary": "Summary [1]" })),
+            _ => Err(ModelError::Scripted("unexpected purpose".into())),
+        }
+    }));
+    (chat, lanes)
+}
+
+impl Env {
+    /// Swaps in `chat` as the model of every runtime built from here on and returns the env
+    /// with its runtime over a counting store of the env's store.
+    pub fn counted(mut self, chat: Arc<MockChat>) -> (Self, Arc<CountingStore>) {
+        let counting = CountingStore::new(self.store.clone());
+        self.chat = chat.clone();
+        self.models = ModelSet::offline(chat);
+        self.rt = self.runtime_over(counting.clone(), Setup::default());
+        (self, counting)
+    }
+}
+
+/// Model requests made so far, by purpose (its `Debug` name).
+pub fn calls_by_purpose(chat: &MockChat) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for r in chat.requests() {
+        *out.entry(format!("{:?}", r.purpose)).or_insert(0) += 1;
+    }
+    out
+}

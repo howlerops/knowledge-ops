@@ -389,7 +389,12 @@ impl TenantRuntime {
         if let Some(indexer) = &self.indexer {
             indexer.forget(&sys, &plan.index_nodes()).await?;
         }
-        let report = self.graph.apply_purge(&sys, plan, now).await?;
+        // A purge rewrites history under unchanged commit ids: nothing cached for the tenant
+        // may outlive it, before or after (`apply_purge` clears the scope cache itself).
+        ko_ontology::forget_cached(&sys);
+        let applied = self.graph.apply_purge(&sys, plan, now).await;
+        ko_ontology::forget_cached(&sys);
+        let report = applied?;
         if report.pending_reason.is_some() {
             tracing::warn!(
                 tenant = %self.tenant.id,

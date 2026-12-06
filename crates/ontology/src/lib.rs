@@ -13,4 +13,6 @@ pub use model::{
     TOPIC_TYPE, TypeDef, value_matches_kind,
 };
 pub use propose::{Proposal, propose, propose_extension};
-pub use storage::{changes_to, load, relation_node_id, type_node_id};
+pub use storage::{
+    CACHE_CAPACITY, changes_to, forget_cached, load, relation_node_id, type_node_id,
+};

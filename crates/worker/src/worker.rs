@@ -68,14 +68,59 @@ impl Drop for Lease {
     }
 }
 
+/// The most sources one coalesced `Ingest` job holds (spec 0110).
+///
+/// Why 20: extraction already packs short sources into one request of about 1,800 characters,
+/// so twenty one-line saves cost one extraction request and one extraction commit instead of
+/// twenty; the claims, belief, conflict and pack steps then run once for all of them. More would
+/// save little more (a window is full at that size, and every added source makes a failed
+/// combined attempt, which is run again one by one, more expensive) and a bigger group holds
+/// the tenant's lane longer, which delays an interview or a settle queued behind it.
+pub const MAX_COALESCED_SOURCES: usize = 20;
+
+/// A job this runner has leased, with the claim that gives it back if the runner is dropped.
+struct Held {
+    id: u64,
+    job: Job,
+    attempts: u32,
+    lease: Lease,
+}
+
+impl Held {
+    fn new(queue: &Arc<dyn JobQueue>, queued: QueuedJob) -> Self {
+        let QueuedJob { id, job, attempts } = queued;
+        Self {
+            id,
+            job,
+            attempts,
+            lease: Lease {
+                queue: queue.clone(),
+                id,
+                settled: false,
+            },
+        }
+    }
+}
+
 /// Runs queued jobs against the runtime.
 pub struct Worker {
     runtime: Runtime,
+    max_coalesced: usize,
 }
 
 impl Worker {
     pub fn new(runtime: Runtime) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            max_coalesced: MAX_COALESCED_SOURCES,
+        }
+    }
+
+    /// The most sources of one tenant's waiting `Ingest` jobs that are ingested as one job
+    /// (default [`MAX_COALESCED_SOURCES`]). 1 turns coalescing off: every job runs alone.
+    pub fn with_max_coalesced(mut self, sources: usize) -> Self {
+        self.max_coalesced = sources.max(1);
+        self
     }
 
     /// Runs one job of a tenant this process serves, if any is ready. Returns whether a job
@@ -91,6 +136,14 @@ impl Worker {
     /// against the new head and is not a failure (see [`crate::JobRetry`]). Any other failure
     /// goes back to the queue after a delay, and the third dead-letters it, logged at error
     /// with the tenant and the job's kind.
+    ///
+    /// Coalescing (spec 0110): an `Ingest` that has not failed before takes the other waiting
+    /// `Ingest` jobs of its tenant with an equal cause, up to `max_coalesced` sources in all
+    /// (`JobQueue::take_waiting`), and runs their sources as one job. All of them are `done`
+    /// when it succeeds. When it fails (anything but a lost head race, which is run again),
+    /// nothing is failed on its account: each job is run alone in queue order, and ends or
+    /// fails under the rules above, so one bad source never dead-letters the others. Jobs that
+    /// already failed once are never coalesced, so a bad source cannot spoil a group again.
     pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
         let queue = self.runtime.queue().clone();
         let lanes = self.runtime.lanes();
@@ -104,31 +157,133 @@ impl Worker {
             // Every served tenant has a job running: that drain takes the next one.
             return false;
         }
-        let Some(QueuedJob { id, job, attempts }) = queue.next_for(&idle).await else {
+        let Some(first) = queue.next_for(&idle).await else {
             return false;
         };
+        let tenant = first.job.tenant();
+        // From here on a dropped future gives the job back (spec 0105).
+        let mut held = vec![Held::new(&queue, first)];
+        let lane = lanes.enter(tenant).await;
+        self.join_waiting(&queue, tenant, &mut held).await;
+
+        if let [only] = held.as_mut_slice() {
+            let outcome = self.run_in_lane(&only.job, now).await;
+            drop(lane);
+            self.conclude(only, outcome, now).await;
+            return true;
+        }
+
+        // Several `Ingest` jobs of one tenant and cause: their sources, once.
+        let combined = combine(&held);
+        let outcome = self.run_in_lane(&combined, now).await;
+        match outcome {
+            Ok(()) => {
+                drop(lane);
+                for job in &mut held {
+                    self.conclude(job, Ok(()), now).await;
+                }
+            }
+            Err(e) => {
+                // Nothing is known about which source is at fault, and no job has failed yet:
+                // run each alone (idempotent, so what the group committed is not written twice).
+                tracing::warn!(
+                    %tenant,
+                    jobs = held.len(),
+                    error = %e,
+                    "combined ingest failed; running its jobs one by one"
+                );
+                let mut failed = Vec::new();
+                for (i, job) in held.iter_mut().enumerate() {
+                    match self.run_in_lane(&job.job, now).await {
+                        Ok(()) => self.conclude(job, Ok(()), now).await,
+                        Err(e) => failed.push((i, e)),
+                    }
+                }
+                // Waits and dead-letters happen outside the lane, as for a single job.
+                drop(lane);
+                for (i, e) in failed {
+                    self.conclude(&mut held[i], Err(e), now).await;
+                }
+            }
+        }
+        true
+    }
+
+    /// Adds to `held` the waiting `Ingest` jobs the leader may be run with (see `run_once`).
+    async fn join_waiting(
+        &self,
+        queue: &Arc<dyn JobQueue>,
+        tenant: TenantId,
+        held: &mut Vec<Held>,
+    ) {
+        let Some(Held {
+            job: Job::Ingest { sources, cause, .. },
+            attempts: 0,
+            ..
+        }) = held.first()
+        else {
+            return;
+        };
+        let limit = self.max_coalesced;
+        let mut total = sources.len();
+        if limit <= total {
+            return;
+        }
+        let cause = cause.clone();
+        let pick = move |job: &Job| {
+            matches!(job, Job::Ingest { cause: c, sources, .. }
+                if *c == cause && sources.len() < limit)
+        };
+        // A source is at least one of the limit, so no more jobs than that can fit.
+        let taken = queue.take_waiting(tenant, limit - total, &pick).await;
+        // Leases first: from here on, a dropped future gives every one of them back.
+        let mut taken: Vec<Held> = taken.into_iter().map(|q| Held::new(queue, q)).collect();
+        let mut kept = Vec::new();
+        let mut returned = Vec::new();
+        for job in taken.drain(..) {
+            let n = match &job.job {
+                Job::Ingest { sources, .. } => sources.len(),
+                _ => usize::MAX,
+            };
+            // A job that failed before runs alone; one that would pass the limit waits.
+            if job.attempts == 0 && total.saturating_add(n) <= limit {
+                total += n;
+                kept.push(job);
+            } else {
+                returned.push(job);
+            }
+        }
+        // Youngest first, so each goes to the front and the oldest ends up first again.
+        for mut job in returned.into_iter().rev() {
+            queue.abandon(job.id);
+            job.lease.settle();
+        }
+        held.extend(kept);
+    }
+
+    /// Tells the queue how `job` ended. A failure waits (the job stays leased meanwhile), then
+    /// is retried by the queue or dead-lettered on the third.
+    async fn conclude(
+        &self,
+        held: &mut Held,
+        outcome: Result<(), RuntimeError>,
+        now: DateTime<Utc>,
+    ) {
+        let queue = self.runtime.queue();
+        let (id, attempts, job) = (held.id, held.attempts, &held.job);
         let tenant = job.tenant();
         let kind = job.kind();
-        // From here on a dropped future gives the job back (spec 0105).
-        let mut lease = Lease {
-            queue: queue.clone(),
-            id,
-            settled: false,
-        };
-        let lane = lanes.enter(tenant).await;
-        let outcome = self.run_in_lane(&job, now).await;
-        drop(lane);
         match outcome {
             Ok(()) => {
                 queue.done(id).await;
-                lease.settle();
+                held.lease.settle();
             }
             Err(e) => {
                 tracing::warn!(job = id, attempts, error = %e, "job failed");
                 let failures = attempts + 1;
                 if failures >= MAX_ATTEMPTS {
                     queue.failed(id, e.to_string()).await;
-                    lease.settle();
+                    held.lease.settle();
                     tracing::error!(
                         %tenant,
                         kind,
@@ -139,7 +294,7 @@ impl Worker {
                     // The person waiting on interview work is told it was given up on.
                     if let Job::InterviewWork {
                         interview, person, ..
-                    } = &job
+                    } = job
                         && let Ok(rt) = self.runtime.tenant(tenant).await
                     {
                         rt.record_interview_work_dead(*interview, *person, now)
@@ -149,11 +304,10 @@ impl Worker {
                     // The job stays leased while it waits, so no drain takes it early.
                     self.runtime.job_retry().wait(failures).await;
                     queue.failed(id, e.to_string()).await;
-                    lease.settle();
+                    held.lease.settle();
                 }
             }
         }
-        true
     }
 
     /// Runs the job, again at once against the new head each time another writer moved it.
@@ -161,7 +315,9 @@ impl Worker {
         let limit = self.runtime.job_retry().head_moved_retries;
         let mut lost = 0u32;
         loop {
-            match self.handle(job.clone(), now).await {
+            // Every model call of a job is in the background lane, so asks are not queued
+            // behind it (spec 0108). The marker does not cross a spawn: wrap inside one.
+            match ko_models::background(self.handle(job.clone(), now)).await {
                 Err(e) if e.is_head_moved() && lost < limit => {
                     lost += 1;
                     tracing::debug!(tenant = %job.tenant(), kind = job.kind(), lost, "head moved: running the job again");
@@ -396,6 +552,36 @@ impl Worker {
             }
         }
         Ok(())
+    }
+}
+
+/// The sources of the held `Ingest` jobs as one job: in queue order, each source once.
+fn combine(held: &[Held]) -> Job {
+    let mut tenant = None;
+    let mut cause = Cause::Human;
+    let mut sources: Vec<ko_kernel::SourceId> = Vec::new();
+    for h in held {
+        if let Job::Ingest {
+            tenant: t,
+            sources: s,
+            cause: c,
+        } = &h.job
+        {
+            tenant = Some(*t);
+            cause = c.clone();
+            for source in s {
+                if !sources.contains(source) {
+                    sources.push(*source);
+                }
+            }
+        }
+    }
+    Job::Ingest {
+        // Every held job names the tenant; the leader always does.
+        tenant: tenant
+            .unwrap_or_else(|| held.first().map_or_else(TenantId::new, |h| h.job.tenant())),
+        sources,
+        cause,
     }
 }
 

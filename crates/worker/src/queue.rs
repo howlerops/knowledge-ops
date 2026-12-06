@@ -182,6 +182,22 @@ pub trait JobQueue: Send + Sync {
     fn abandon(&self, id: u64) {
         let _ = id;
     }
+    /// Leases up to `max` further waiting jobs of `tenant` for which `pick` is true, oldest
+    /// first (spec 0110: the worker ingests the waiting sources of a tenant together). The
+    /// caller owns each returned lease exactly as one from `next`: it ends with `done`,
+    /// `failed` or `abandon`. `pick` is called at most once per candidate, in queue order,
+    /// without awaiting; a job it rejects, or any job beyond `max`, stays queued untouched.
+    /// A job another process holds is never returned. Default: none, so a queue that does not
+    /// implement it keeps running one job at a time.
+    async fn take_waiting(
+        &self,
+        tenant: TenantId,
+        max: usize,
+        pick: &(dyn for<'j> Fn(&'j Job) -> bool + Send + Sync),
+    ) -> Vec<QueuedJob> {
+        let _ = (tenant, max, pick);
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -238,6 +254,29 @@ impl JobQueue for MemoryQueue {
         let job = st.queued.remove(at)?;
         st.leased.insert(job.id, job.clone());
         Some(job)
+    }
+
+    async fn take_waiting(
+        &self,
+        tenant: TenantId,
+        max: usize,
+        pick: &(dyn for<'j> Fn(&'j Job) -> bool + Send + Sync),
+    ) -> Vec<QueuedJob> {
+        let mut st = lock(&self.state);
+        let mut taken = Vec::new();
+        let mut rest = VecDeque::with_capacity(st.queued.len());
+        while let Some(job) = st.queued.pop_front() {
+            if taken.len() < max && job.job.tenant() == tenant && pick(&job.job) {
+                taken.push(job);
+            } else {
+                rest.push_back(job);
+            }
+        }
+        st.queued = rest;
+        for job in &taken {
+            st.leased.insert(job.id, job.clone());
+        }
+        taken
     }
 
     async fn waiting_outside(&self, tenants: &[TenantId]) -> Vec<QueuedJob> {
