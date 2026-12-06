@@ -139,7 +139,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0111 | Coalescing safe across scopes and on in production; Postgres queue gives jobs back | 52 | fix | claude-code-standard | landed | 422026e |
 | 0112 | Load on the persistent server after the single-process fixes (measurement) | 53 | spike | claude-code-standard | landed | fce360e |
 | 0113 | A persistent tenant never wedges on commit not found | 54 | fix | claude-code-standard | ready |  |
-| 0114 | Interactive writes do not hand head_moved to the client | 54 | fix | claude-code-standard | ready |  |
+| 0114 | Interactive writes do not hand head_moved to the client | 54 | fix | claude-code-standard | landed | eee0158 |
 | 0116 | Spike: Postgres as the graph store, measured | 54 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->

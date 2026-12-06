@@ -1,0 +1,6 @@
+id = "0114"
+commit = "eee0158"
+landed_at = "2026-12-06T11:09:57Z"
+agent = "worker0114"
+tests_passed = 281
+notes = "Interview, upload and chat routes retry lost head races; 503 write_busy or queue_busy past the bound. Not covered: resolve_conflict, propose_ontology, file share/labels/erase, MCP, Slack, admin erasure routes. A stuck interview start can repeat the model call (needs ko-interview)"
