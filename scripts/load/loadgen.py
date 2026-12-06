@@ -46,6 +46,7 @@ class Stats:
     def __init__(self):
         self.lat: dict[str, list[float]] = collections.defaultdict(list)
         self.errs: collections.Counter = collections.Counter()
+        self.work: collections.Counter = collections.Counter()  # the `work` field of save responses (spec 0106)
         self.recording = False
 
     def done(self, kind: str, secs: float, err: str | None):
@@ -88,6 +89,7 @@ class World:
         self.acked: list[dict] = []  # every acknowledged write: kind, person index, token, confidential
         self.seq = 0
         self.rng = random.Random(91)
+        self.probe = LagProbe(self)
 
     def token(self, who: int, kind: str) -> str:
         self.seq += 1
@@ -212,6 +214,12 @@ class Client:
         t0 = time.monotonic()
         k, s, e, r = await timed("chat_ask", self.p.req("POST", f"/v1/threads/{self.thread}/ask", {"message": msg}),
                                  lambda r: b"event: capture" in r.body)
+        if e == "bad_body" and r is not None:
+            # a 200 whose SSE stream carries `event: error {"code": ...}` (spec 0112 counts these by code)
+            for n_, d_ in sse_events(r.text()):
+                if n_ == "error":
+                    e = "sse_error:" + str((d_ or {}).get("code", "unknown"))
+                    break
         self.rec(k, s, e)
         if e:
             self.rec("write_chat", time.monotonic() - t0, e)
@@ -224,8 +232,16 @@ class Client:
         self.rec(k, s, e2)
         self.rec("write_chat", time.monotonic() - t0, e2)
         if not e2:
+            try:
+                wk = r2.json().get("work")
+            except Exception:  # noqa: BLE001
+                wk = None
+            if self.stats.recording:
+                self.stats.work[f"chat:{wk}"] += 1
             self.w.acked.append({"kind": "chat", "who": self.idx % len(self.w.people), "tok": tok,
                                  "conf": confidential, "t": time.time()})
+            if not confidential:
+                self.w.probe.offer(tok, self.idx % len(self.w.people))
 
     async def write_file(self):
         tok = self.w.token(self.idx, "f")
@@ -241,6 +257,8 @@ class Client:
             r, err = None, classify(None, ex)
         self.rec("write_file", time.monotonic() - t, err)
         if not err:
+            if self.stats.recording:
+                self.stats.work[f"file:{r.json().get('work')}"] += 1
             fid = r.json()["item"]["id"] if "item" in r.json() else r.json().get("id")
             self.w.acked.append({"kind": "file", "who": self.idx % len(self.w.people), "tok": tok, "id": fid,
                                  "conf": False, "t": time.time()})
@@ -347,6 +365,11 @@ class Client:
             return self.rec("write_interview", time.monotonic() - t0, e)
         k, s, e, r = await timed("iv_complete", self.p.req("POST", f"/v1/interviews/{iid}/complete?wait=25", {}, timeout=90))
         self.rec(k, s, e)
+        if not e and self.stats.recording:
+            try:
+                self.stats.work[f"interview_complete:{r.status}:{(r.json().get('work') or {}).get('state')}"] += 1
+            except Exception:  # noqa: BLE001
+                pass
         if not e and r.status == 202:
             # still working: poll like the UI does
             for _ in range(10):
@@ -482,6 +505,81 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
     out["loop_lag_max_ms"] = round(max(lags) * 1000, 1) if lags else None
 
 
+class LagProbe:
+    """Acknowledged to readable (spec 0112; the owner's target is 60 s). Takes every 4th
+    acknowledged non-confidential chat save (at most 60 waiting at once) and polls a search for its
+    token as its author once a second, from the moment of the acknowledgement. Runs during the load
+    and, through `finish`, while the queue drains."""
+
+    def __init__(self, w):
+        self.w = w
+        self.every, self.cap = 4, 60
+        self.reset()
+
+    def reset(self):
+        self.pending: list = []
+        self.lags: list = []
+        self.n = 0
+        self.offered = 0
+        self.open = False
+        self.task = None
+
+    def offer(self, tok: str, who: int):
+        if not self.open:
+            return
+        self.offered += 1
+        if self.offered % self.every == 0 and len(self.pending) < self.cap:
+            self.pending.append((tok, who, time.monotonic()))
+            self.n += 1
+
+    async def _poll_once(self):
+        keep = []
+        for tok, who, t in self.pending:
+            try:
+                r = await self.w.people[who].req("GET", f"/v1/search?q={tok}&limit=3", timeout=30)
+                found = r.status == 200 and tok in r.text()
+            except Exception:  # noqa: BLE001
+                found = False
+            if found:
+                self.lags.append(time.monotonic() - t)
+            else:
+                keep.append((tok, who, t))
+        self.pending = keep
+
+    async def _loop(self):
+        while self.open or self.pending:
+            await asyncio.sleep(1.0)
+            await self._poll_once()
+            if not self.open and not self.keep_going:
+                break
+
+    def start(self):
+        self.reset()
+        self.open = True
+        self.keep_going = True
+        self.task = asyncio.create_task(self._loop())
+
+    def stop_offering(self):
+        self.open = False
+
+    async def finish(self, timeout: float = 600.0) -> dict:
+        """Waits for the sampled acknowledgements to become readable; reports lags in seconds."""
+        self.open = False
+        t = time.monotonic()
+        while self.pending and time.monotonic() - t < timeout:
+            await asyncio.sleep(1.0)
+        self.keep_going = False
+        if self.task:
+            await asyncio.gather(self.task, return_exceptions=True)
+        ls = sorted(self.lags)
+        now = time.monotonic()
+        waited = [now - t0 for _, _, t0 in self.pending]
+        return {"sampled": self.n, "readable": len(ls), "never_readable": len(self.pending),
+                "p50_s": round(pct(ls, 50), 1) if ls else None, "p95_s": round(pct(ls, 95), 1) if ls else None,
+                "max_s": round(max(ls + waited), 1) if (ls or waited) else None,
+                "over_60s": sum(1 for x in ls if x > 60) + sum(1 for x in waited if x > 60)}
+
+
 # ----------------------------------------------------------------------------- level
 
 
@@ -493,6 +591,10 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
     stop = asyncio.Event()
     load_before = os.getloadavg()[0]
     await w.stub.request("POST", "/_config", {"reset": True})
+    if workload in ("write_chat", "mix"):
+        w.probe.start()
+    else:
+        w.probe.reset()
     # ramp: start the clients spread over the warm-up so 1,024 sockets do not open in one tick
     t0 = time.monotonic()
     until = t0 + warm + secs
@@ -513,6 +615,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    w.probe.stop_offering()
     await sampler_task
     st = json.loads((await w.stub.request("GET", "/_stats")).body)
     gen_cpu_pct = round((time.process_time() - cpu_gen0) / elapsed * 100.0, 1)
@@ -525,7 +628,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
                      "errors": errs}
     return {"workload": workload, "clients": clients, "secs": round(elapsed, 1), "ops": ops,
             "gen_cpu_pct": gen_cpu_pct, "loadavg_before": round(load_before, 1), "stub": st,
-            "new_acked": len(w.acked) - started_acks, "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **rss}
+            "new_acked": len(w.acked) - started_acks, "work_values": dict(stats.work), "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **rss}
 
 
 # ----------------------------------------------------------------------------- seeding / verification
