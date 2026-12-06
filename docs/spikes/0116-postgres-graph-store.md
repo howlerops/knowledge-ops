@@ -34,7 +34,7 @@ But the old text stays in Postgres's heap pages after the rewrite, after a plain
 (measured by reading the server's files). Backups and replicas hold it for their retention.
 
 **What it costs to build for real: about 18 to 22 engineer-weeks (my estimate, not measured)**, listed piece by piece below, plus the loss of "bucket-only"
-for the graph and of the bucket's per-tenant isolation by prefix. The prototype itself is about 1,300 lines and took one session; it passes all 25 conformance cases.
+for the graph and of the bucket's per-tenant isolation by prefix. The prototype store is 1,770 lines (`src/lib.rs`, as formatted) and passes all 25 conformance cases; the driver is 900 lines.
 
 | | target | Postgres prototype (this spike) | bucket store (0092, 0109, 0112) |
 |---|---|---|---|
@@ -147,7 +147,7 @@ Path "expected head + retry": what callers do today. 10 s cells.
 | 64 | 100 | 49 (888 / 3,766) | 42 (1,026 / 4,374) | 38 (1,139 / 4,671) |
 
 Repeats of the key cells (commits per second, three runs; load at start in the raw rows, 2 to 11): 8 writers, 10 nodes: 208 to 254 at 10,000; 248 to 255 at 100,000; 224 to 250 at 500,000 (p95 107 to 148 ms).
-64 writers, 10 nodes: 131 to 156; 180 to 188; 95 to 176 (p95 1.1 to 2.1 s; the 95 ran at load 7, the other two at 3 to 4). Attempts per commit: 6.0 to 6.7 at 8 writers, 9.4 to 14 at 64.
+64 writers, 10 nodes: 131 to 156; 180 to 188; 95 to 176 (p95 1.1 to 2.1 s; the 95 ran at load 7, the other two at 3 to 4). Attempts per commit over all such cells: 5.8 to 6.4 at 8 writers, 9.4 to 18.5 at 64.
 
 Without an expected head, with group commit (`unconditional` in the raw rows). Time per commit includes waiting for the batch.
 
@@ -175,12 +175,12 @@ Other cells, 10 nodes per commit (commits per second (p50 / p95 ms)):
 
 What the writes show:
 
-- A commit is about 2 ms with one writer here, of which about 0.5 ms is the WAL flush (on, 364 per second; off, 462). A managed Postgres with a network disk or a synchronous replica pays more per commit, and the serial rate per branch is then about 1 / that
+- A commit is about 2 ms with one writer here, of which about 0.6 ms is the WAL flush (on, 364 per second at 10,000 nodes; off, 462). A managed Postgres with a network disk or a synchronous replica pays more per commit, and the serial rate per branch is then about 1 / that
   (this is a guess about other setups, not a measurement). That is the reason group commit matters.
 - The serial limit is the branch row lock held until the flush; a tenant with one `main` branch is one serial stream. Group commit raises it by sharing the flush, not by parallel writes to one branch.
 - The random wait helps the tail at 8 writers (p95 3 to 5 ms in two of three sizes) without helping throughput; at 64 it is worse. The raw 10,000 row at 8 writers (p95 127 ms) was run at load 5; I did not find out why it differs from the other two.
 - 100 nodes per commit is bound by the commit itself (about 15 ms, 6,000 to 9,000 node rows per second): JSON and token work in the client plus the GIN index. Not profiled.
-- Node rows per second are 3,000 to 6,900 at 10 nodes and 5,300 to 9,400 at 100, in the same range as seeding (7,500 to 9,700): the node-row cost, not the commit count, is what limits large commits.
+- Node rows per second reach 3,800 to 9,400 at 100 nodes per commit and 5,200 to 7,100 at 10 with group commit, the same range as seeding (7,500 to 9,700): at that size the node-row cost, not the commit count, is what limits.
 
 ## Reads: p50 / p95 ms, "1 reader; 64 readers (rate)"
 
@@ -206,7 +206,7 @@ What the reads show:
 
 - Point reads, pages, edges and history do not grow with the size (10,000 to 500,000) and do not depend on how far back the commit is: the old-commit rows equal the head rows. Under 64 concurrent readers p95 is 5 to 11 ms (point) and 25 to 35 ms (pages). The 64 readers share 4 cores with the server.
 - **Listing everything of a type is linear in the rows and is paid in decoding and transfer**: 0.0117 ms per row at 50,000 rows. The trait returns the whole `Vec<Node>`, so a large type cannot be under 300 ms; a paged method (added here as `nodes_by_type_page`, 0.6 ms for 50) is the fix, and it is a trait change.
-- **`search_text` fails the target.** The trait ranks by word overlap over every matching node. With this skewed data a three-word query matches 34 percent of the nodes at 500,000 (170,000 rows; `EXPLAIN` showed a bitmap scan of 56,000 heap blocks, then one probe per row for "is this the newest version"), so the time is the candidate count, not the index. A smaller vocabulary skew would make it faster, real text is Zipf-like, and I did not try a stop-word cutoff, a top-k plan or Postgres full-text ranking. Treat the 100,000 and 500,000 numbers as "the naive version", not as what Postgres can do.
+- **`search_text` fails the target.** The trait ranks by word overlap over every matching node. With this skewed data a three-word query such as `w3 w40 w900` matches 34 percent of the nodes at 500,000 (170,000 rows; `EXPLAIN` showed a bitmap scan of 56,000 heap blocks, then one probe per row for "is this the newest version"), so the time is the candidate count, not the index. A smaller vocabulary skew would make it faster, real text is Zipf-like, and I did not try a stop-word cutoff, a top-k plan or Postgres full-text ranking. Treat the 100,000 and 500,000 numbers as "the naive version", not as what Postgres can do.
 - A hot node (1,000 updates of one node, then reads): `get_node` p50 0.19 ms, history 0.5 to 0.6 ms, and a page of Claims that includes that node 12 to 14 ms p50 (against 0.8 ms normally). Reads of the head do cost more with a long history (versions are all kept); a real implementation wants a "current" table (below).
 - `diff` of the commit 50 back against the head loads two whole snapshots: **2.3 s at 100,000 nodes and 10.4 s at 500,000** (14,000 entries); a merge of a side branch forked 50 commits back (one node changed) took **3.6 s and 16.1 s**. Linear in the graph, as `MemoryStore`'s is, but this is a network and decode cost, not memory. Not usable at size; both can be written in SQL from the commits' changed-node lists (below).
 
@@ -218,8 +218,8 @@ What the reads show:
 | 100,000 (40,000) | 90.4 | 22.5 | 5.6 | 11.1 | 12.3 | 0.9 | 143.0 | 143 |
 | 500,000 (200,000) | 453.7 | 132.9 | 28.1 | 55.6 | 61.5 | 4.4 | 736.3 | 147 |
 
-About **1.45 KB per node including its edges and indexes, 90 percent of it the version rows** (the heap is 0.9 KB per node: 370 bytes of props, the `tokens` array and tuple overhead). Whole database 748 MiB at 500,000.
-Each further version of a node costs about 0.9 KB more in the heap and the type index, and one more GIN posting set. For comparison, spike 0112 measured 1.8 MB of bucket per saved fact (80 objects) on the persistent store; those are not the same unit
+About **1.5 KB per node including its edges and all indexes** (at 500,000: 62 percent is the node heap, 18 percent the search index, 11 percent the other node indexes, 8 percent edges). The heap is 0.95 KB per node: 370 bytes of props, the `tokens` array and tuple overhead. Whole database 748 MiB at 500,000.
+Each further version of a node costs about 0.9 KB more in the heap plus its index entries. For comparison, spike 0112 measured 1.8 MB of bucket per saved fact (80 objects) on the persistent store; those are not the same unit
 (a saved fact there is about 5 engine commits and their manifests), so the ratio is not a measurement.
 
 ## Erasure and purge (100,000 and 500,000 nodes stored)
@@ -230,13 +230,13 @@ Setup: N target Claims each get 5 versions that hold a marker text, one commit t
 | nodes stored | targets | versions rewritten | commits redacted | purge | second purge | WAL | dead tuples until VACUUM | VACUUM |
 |---|---|---|---|---|---|---|---|---|
 | 100,000 | 100, `Props` | 600 | 105 | 0.055 s | 0.007 s (0 rewritten) | 11.0 MiB | 600 | 0.24 s |
-| 100,000 | 100, `Remove` | 600 | 105 | 0.033 s | 0.007 s | 5.8 MiB | 600 (plus earlier) | 0.23 s |
+| 100,000 | 100, `Remove` | 600 | 105 | 0.033 s | 0.007 s | 5.8 MiB | 6,601 (includes the earlier cells' deletes) | 0.23 s |
 | 100,000 | 1,000, `Props` | 5,900 | 505 | 0.31 s | 0.044 s | 55.7 MiB | 6,501 | 0.57 s |
 | 500,000 | 100, `Props` | 600 | 105 | 0.073 s | 0.016 s | 11.1 MiB | 600 | 0.085 s |
-| 500,000 | 100, `Remove` | 600 | 105 | 0.057 s | 0.014 s | 7.4 MiB | 600 | 0.085 s |
+| 500,000 | 100, `Remove` | 600 | 105 | 0.057 s | 0.014 s | 7.4 MiB | 6,601 (as above) | 0.085 s |
 | 500,000 | 1,000, `Props` | 5,900 | 905 | 0.40 s | 0.049 s | 104 MiB | 6,501 | 2.5 s |
 
-The cost follows the rows rewritten (and the number of commits, which the purge loads to find descendants: 2,500 commits at 500,000, 0.07 s), not the size of the graph. After each purge the marker was in 0 rows when queried through SQL.
+The cost follows the rows rewritten (plus loading every commit of the tenant to find descendants: 2,500 at 500,000), not the size of the graph. The runs rewrite the seeded version of their targets too (up to 1,000 nodes), which the later cells do not read. After each purge the marker was in 0 rows when queried through SQL.
 **Physically** (`erase_physical.sh`, `results/erase-physical.txt`, which reads the server's own files read-only, at 10,000 nodes, 20 targets):
 
 | step | marker still in the data files? |
@@ -269,8 +269,8 @@ do; the comparable number from 0112 is the commit cost it implies. All runs were
 | search_text, 3 words, warm | 59 ms at 100,000 items (0092) | 78 ms p50, 1.1 s p95 at 100,000; 1.7 s p50 at 500,000 |
 | read at an old commit | first read 1.34 s once per handle, then 10 ms (100,000 items) (0092) | 0.12 ms, always |
 | cold handle (new process, tenant evicted) | open 0.96 s, first read 2.2 s at 100,000 items (0092); 6.8 to 8.9 s on R2 at 500 items (0109) | none: no per-process state beyond the lineage cache |
-| memory per open tenant | 256 MiB budget per tenant graph, more than 3 GB seen in 0112 | none in the API process; Postgres cache is shared |
-| disk | 1.8 MB and 80 objects per saved fact (0112) | 1.45 KB per node with edges and indexes |
+| memory per open tenant | 256 MiB budget per tenant graph; 3.4 to 3.8 GB resident in one mixed 0112 run, cause not explained | none in the API process; Postgres cache is shared |
+| disk | 1.8 MB and 80 objects per saved fact (0112) | 1.5 KB per node with edges and indexes |
 | purge | rewrite and delete a bucket generation; fencing by conditional writes (unproven on Garage, proven on R2 at the S3 level in 0109) | rewrite rows in place (0.03 to 0.4 s); physical removal needs `VACUUM FULL` and WAL retention |
 | merge / diff at size | the engine's | linear, loads whole snapshots: 3.6 s / 2.3 s at 100,000, 16.1 s / 10.4 s at 500,000 |
 
@@ -282,7 +282,7 @@ do; the comparable number from 0112 is the commit cost it implies. All runs were
 - **One serial stream per branch, hard.** In the bucket store this is also true; here it is a documented row lock, and group commit shares the flush. A tenant that needs parallel writers to one branch needs branches or a different model.
 - **Append-only immutability.** Bucket objects are not rewritten except the pointer; a purge here updates rows in place and leaves dead tuples, WAL and index entries (see Erasure).
 - **The engine's own features** (Lance tables, anything Omnigraph offers beyond the `Store` trait) are not used by the trait and are not reproduced; the prototype stores props as jsonb.
-- **Gained, not measured:** no cold handle, no image cache to size, no per-process view of the head (so none of the "commit not found" wedges of 0112 that come from a handle that missed a commit), and no need for conditional writes to fence writers: the row lock is the fence. Decision 2 (read replicas) becomes "any process reads any commit".
+- **Gained, not measured:** no cold handle, no image cache to size, no per-process view of the head (which should remove the "commit not found" wedge of 0112, a handle that missed a commit; not tested), and no need for conditional writes to fence writers: the row lock is the fence. Decision 2 (read replicas) becomes "any process reads any commit".
 
 ## What a real implementation still needs (rough sizes: my estimates in engineer-weeks, not measured)
 
@@ -292,7 +292,7 @@ do; the comparable number from 0112 is the commit cost it implies. All runs were
 | A "current" table per branch head (id, type, props, newest seq) maintained by the commit | head reads and typed lists then do not depend on history length (a hot node cost 12 to 14 ms in a page); the version tables become history only | 2 |
 | A retrieval path for `search_text`: ranked full text (tsvector, top-k, stop-word cutoff) or leave search to `ko-index` | the naive overlap plan is 1.7 s p50 at 500,000 | 2 to 3 |
 | `merge`, `diff` and `purge` in SQL (recursive CTE for ancestors and descendants; diff from the commits' changed-node lists) | they load whole snapshots now: 16 s merge at 500,000 | 2 |
-| Group commit hardened: worker lifecycle, back-pressure, fairness between tenants, metrics, a decision on whether callers with an expected head can share a batch (they cannot share a head) | 2.5 to 7 times the retry path's rate here | 1 |
+| Group commit hardened: worker lifecycle, back-pressure, fairness between tenants, metrics, a decision on whether callers with an expected head can share a batch (they cannot share a head) | 1.8 to 7 times the retry path's rate here | 1 |
 | Trait additions: paged typed listing, node history, shared results, scope filtering pushed into the query (scopes are jsonb here, unindexed) | listing 50,000 rows through `Vec<Node>` cannot be under 300 ms; the API's `load_scopes` scan (ADR 0016) would become an index | 2 (touches `ko-graph` and callers) |
 | Physical erasure: `VACUUM FULL` or `pg_repack` after a purge, WAL and backup retention policy tied to `KO_ERASURE_PURGE_DAYS`, a verification scan, the decision on kept commits (see Conformance) | the text survives in dead tuples and WAL | 2, plus operations |
 | Operations: pool sizing and a pooler (64 writers used 70 of the server's 100 connections), read replicas, backup and point-in-time restore, HA and failover, residency by region (`TenantCtx` carries a region), statement timeouts, monitoring | none of it exists in the prototype | 3 to 4 |
@@ -329,4 +329,7 @@ Total about 18 to 22 engineer-weeks, dominated by operations, search and the tra
 
 ## Cleanup (verified)
 
-Filled in at the end of the run (see the last section of the hand-off report).
+- Database `ko_w116` dropped (`DROP DATABASE`); the server's database list afterwards is `ko_e2e ko_test ko_v72 ko_v78 ko_w83 postgres template0 template1`, none of them touched. No `ko_t_*` test schemas were left (the tests drop theirs).
+- `spikes/0116-pg-store/target` removed (that literal path only); the directory is 440 KB (sources, `Cargo.lock`, raw results). The root `Cargo.toml` and every other crate and `target/` are untouched.
+- No process of mine is running (no `bench`, no test binary, no script, no connection to `ko_w116`). The server was never stopped, restarted or reconfigured (`CHECKPOINT`, `VACUUM`, `ANALYZE` and per-session `synchronous_commit` were the only server-level commands; the settings were read, not changed).
+- Free disk at the end 26 GB (lowest seen during the run 20 GB, from other agents' use; the database peaked below 1 GB).

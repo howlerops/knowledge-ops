@@ -876,7 +876,9 @@ async fn mergetest(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), Sto
     let old = commit_by_depth(store, (seed_commits - 50).max(1)).await?;
     let side = BranchName::new("side").map_err(StoreError::Kernel)?;
     let t = Instant::now();
-    let d = store.diff(ctx, &Ref::Commit(old.clone()), &Ref::main()).await?;
+    let d = store
+        .diff(ctx, &Ref::Commit(old.clone()), &Ref::main())
+        .await?;
     let diff_s = t.elapsed().as_secs_f64();
     store.create_branch(ctx, &side, &Ref::Commit(old)).await?;
     let mut cs = ChangeSet::new();
