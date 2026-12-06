@@ -10,7 +10,14 @@
 //! retried; a job whose lease expired keeps its place. Leasing uses
 //! `FOR UPDATE SKIP LOCKED`, so concurrent workers never receive the same job. Time is the
 //! database's clock, so servers with skewed clocks agree on when a lease ends.
+//!
+//! Leases are short ([`DEFAULT_LEASE`], 30 s) and kept alive by the holder: a runner that is
+//! still working on a job calls [`JsonJobQueue::heartbeat`] every [`JsonJobQueue::heartbeat_every`]
+//! (a third of the lease), so a job whose process died is offered again within one lease,
+//! and a long job is never offered while its runner is alive (spec 0111). A runner that is
+//! dropped gives the job back at once with [`JsonJobQueue::abandon`].
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +25,7 @@ use ko_kernel::TenantId;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
+use tokio::task::JoinHandle;
 
 use crate::PgError;
 
@@ -25,7 +33,15 @@ use crate::PgError;
 pub const MAX_ATTEMPTS: u32 = 3;
 
 /// How long a leased job stays invisible to other workers unless configured otherwise.
-pub const DEFAULT_LEASE: Duration = Duration::from_secs(300);
+///
+/// 30 s (spec 0111; it was 300 s): a runner refreshes the lease every third of it (10 s) while
+/// the job runs, so the lease is only ever reached when the process died or stalled, and then
+/// the job is back within 30 s instead of 5 minutes. Three missed beats in a row are needed to
+/// lose a live runner's job.
+pub const DEFAULT_LEASE: Duration = Duration::from_secs(30);
+
+/// How many of a tenant's oldest queued jobs [`JsonJobQueue::take_waiting`] looks at.
+pub const TAKE_SCAN: i64 = 1000;
 
 /// A job with its queue id, owning tenant and the number of failed attempts so far.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +85,38 @@ pub trait JsonJobQueue: Send + Sync {
         let _ = tenants;
         Ok(Vec::new())
     }
+    /// Leases up to `max` further queued jobs of `tenant` for which `pick` is true, oldest
+    /// first (spec 0111). `pick` is called at most once per candidate, in queue order, and
+    /// does not await. A job another process holds is never returned; a job with an expired
+    /// lease is not a candidate (taking it would count a failed attempt, and a job that has
+    /// failed is never run in a group). Default: none.
+    async fn take_waiting(
+        &self,
+        tenant: TenantId,
+        max: usize,
+        pick: &(dyn for<'v> Fn(&'v Value) -> bool + Send + Sync),
+    ) -> Result<Vec<QueuedValue>, PgError> {
+        let _ = (tenant, max, pick);
+        Ok(Vec::new())
+    }
+    /// The holder of job `id` went away without `done` or `failed`: make the job leasable at
+    /// once, attempts unchanged, in the place it had. Synchronous, so a `Drop` can call it;
+    /// the update may therefore run a moment later (see `PgQueue`'s implementation). A job that is
+    /// not leased is left alone. Default: nothing (leases expire on their own).
+    fn abandon(&self, id: u64) {
+        let _ = id;
+    }
+    /// The holder of job `id` is still working on it: lease it for a full lease again.
+    /// Default: nothing.
+    async fn heartbeat(&self, id: u64) -> Result<(), PgError> {
+        let _ = id;
+        Ok(())
+    }
+    /// How often a holder should call [`JsonJobQueue::heartbeat`], when leases expire.
+    /// Default: never (the queue's leases do not expire).
+    fn heartbeat_every(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Postgres-backed queue. Cheap to clone (it shares the pool).
@@ -76,6 +124,8 @@ pub trait JsonJobQueue: Send + Sync {
 pub struct PgQueue {
     pool: PgPool,
     lease: Duration,
+    /// Updates `abandon` has started and not finished (see [`PgQueue::flush`]).
+    abandons: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 fn row_job(row: &PgRow) -> Result<QueuedValue, PgError> {
@@ -103,7 +153,24 @@ impl PgQueue {
     /// A queue whose leases last `lease` before the job is offered to another worker. Must
     /// exceed the longest time a handler runs, or slow jobs run twice.
     pub fn with_lease(pool: PgPool, lease: Duration) -> Self {
-        Self { pool, lease }
+        Self {
+            pool,
+            lease,
+            abandons: Arc::default(),
+        }
+    }
+
+    /// Waits for the updates of every `abandon` called so far. A server calls it when it
+    /// shuts down (so given-back jobs are released, not left to expire); tests call it
+    /// instead of waiting for the clock.
+    pub async fn flush(&self) {
+        let handles: Vec<JoinHandle<()>> = {
+            let mut pending = self.abandons.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *pending)
+        };
+        for handle in handles {
+            let _ = handle.await;
+        }
     }
 
     /// Leases the oldest available job, of one of `only` when given.
@@ -213,6 +280,110 @@ impl JsonJobQueue for PgQueue {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(row_job).collect()
+    }
+
+    async fn take_waiting(
+        &self,
+        tenant: TenantId,
+        max: usize,
+        pick: &(dyn for<'v> Fn(&'v Value) -> bool + Send + Sync),
+    ) -> Result<Vec<QueuedValue>, PgError> {
+        if max == 0 {
+            return Ok(Vec::new());
+        }
+        // Look at the oldest queued jobs of the tenant (no lock: a rejected job is never
+        // touched), choose in Rust, then lease the chosen ones that are still there.
+        let rows = sqlx::query(
+            "SELECT id, tenant_id, payload, attempts FROM jobs
+             WHERE tenant_id = $1 AND state = 'queued'
+             ORDER BY position
+             LIMIT $2",
+        )
+        .bind(tenant.as_uuid())
+        .bind(TAKE_SCAN)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut chosen: Vec<i64> = Vec::new();
+        for row in &rows {
+            if chosen.len() >= max {
+                break;
+            }
+            let job = row_job(row)?;
+            if pick(&job.job) {
+                chosen.push(db_id(job.id));
+            }
+        }
+        if chosen.is_empty() {
+            return Ok(Vec::new());
+        }
+        // `SKIP LOCKED` and the state check again: a job another process leased or locked in
+        // the meantime is simply not returned.
+        let leased = sqlx::query(
+            "WITH picked AS (
+                 SELECT id FROM jobs
+                 WHERE id = ANY($1) AND tenant_id = $3 AND state = 'queued'
+                 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE jobs j SET
+                 state = 'leased',
+                 lease_expires_at = now() + ($2::float8 * interval '1 second')
+             FROM picked
+             WHERE j.id = picked.id
+             RETURNING j.id, j.tenant_id, j.payload, j.attempts",
+        )
+        .bind(&chosen)
+        .bind(self.lease.as_secs_f64())
+        .bind(tenant.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = leased.iter().map(row_job).collect::<Result<Vec<_>, _>>()?;
+        // Queue order, as chosen.
+        out.sort_by_key(|j| chosen.iter().position(|c| *c == db_id(j.id)));
+        Ok(out)
+    }
+
+    /// Releases the lease with one `UPDATE`, issued from a task spawned on the current Tokio
+    /// runtime (a `Drop` cannot await); [`PgQueue::flush`] waits for those tasks. When there
+    /// is no runtime to spawn on, or it is shutting down and drops the task, nothing is
+    /// written: the lease then ends on its own after at most one lease (30 s by default),
+    /// and the job is taken again with one failed attempt counted, as for a crashed process.
+    fn abandon(&self, id: u64) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(job = id, "no runtime to give a job back on: its lease will expire");
+            return;
+        };
+        let pool = self.pool.clone();
+        let task = runtime.spawn(async move {
+            let released = sqlx::query(
+                "UPDATE jobs SET state = 'queued', lease_expires_at = NULL
+                 WHERE id = $1 AND state = 'leased'",
+            )
+            .bind(db_id(id))
+            .execute(&pool)
+            .await;
+            if let Err(e) = released {
+                tracing::warn!(job = id, error = %e, "could not give a job back: its lease will expire");
+            }
+        });
+        let mut pending = self.abandons.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|h| !h.is_finished());
+        pending.push(task);
+    }
+
+    async fn heartbeat(&self, id: u64) -> Result<(), PgError> {
+        sqlx::query(
+            "UPDATE jobs SET lease_expires_at = now() + ($2::float8 * interval '1 second')
+             WHERE id = $1 AND state = 'leased'",
+        )
+        .bind(db_id(id))
+        .bind(self.lease.as_secs_f64())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    fn heartbeat_every(&self) -> Option<Duration> {
+        Some((self.lease / 3).max(Duration::from_millis(1)))
     }
 
     async fn done(&self, id: u64) -> Result<(), PgError> {

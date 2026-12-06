@@ -41,6 +41,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ko_auth::{Secret, SessionStore};
@@ -199,6 +200,80 @@ impl JobQueue for PgJobQueue {
                 return None;
             }
         }
+    }
+
+    /// Only the jobs of tenants the caller serves (spec 0075); see `SharedJobQueue`, which
+    /// this replaces as the queue the servers use so that `take_waiting` and `abandon` reach
+    /// the Postgres queue (spec 0111).
+    async fn next_for(&self, tenants: &[TenantId]) -> Option<QueuedJob> {
+        loop {
+            let leased = match self.inner.next_for(tenants).await {
+                Ok(Some(v)) => v,
+                Ok(None) => return None,
+                Err(e) => {
+                    tracing::error!(error = %e, "job queue lease failed");
+                    return None;
+                }
+            };
+            if let Some(job) = to_job(&leased) {
+                return Some(job);
+            }
+            tracing::error!(job = leased.id, "undecodable job payload");
+            if let Err(e) = self
+                .inner
+                .failed(leased.id, "undecodable job".to_owned())
+                .await
+            {
+                tracing::error!(error = %e, "job queue fail failed");
+                return None;
+            }
+        }
+    }
+
+    async fn waiting_outside(&self, tenants: &[TenantId]) -> Vec<QueuedJob> {
+        match self.inner.waiting_outside(tenants).await {
+            Ok(rows) => rows.iter().filter_map(to_job).collect(),
+            Err(e) => {
+                tracing::error!(error = %e, "job queue waiting list failed");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn take_waiting(
+        &self,
+        tenant: TenantId,
+        max: usize,
+        pick: &(dyn for<'j> Fn(&'j Job) -> bool + Send + Sync),
+    ) -> Vec<QueuedJob> {
+        // A payload this build cannot read is never picked: it is left for `next_for`, which
+        // dead-letters it.
+        let on_value = |value: &serde_json::Value| {
+            serde_json::from_value::<Job>(value.clone())
+                .map(|job| pick(&job))
+                .unwrap_or(false)
+        };
+        match self.inner.take_waiting(tenant, max, &on_value).await {
+            Ok(rows) => rows.iter().filter_map(to_job).collect(),
+            Err(e) => {
+                tracing::error!(error = %e, "job queue take_waiting failed");
+                Vec::new()
+            }
+        }
+    }
+
+    fn abandon(&self, id: u64) {
+        self.inner.abandon(id);
+    }
+
+    async fn heartbeat(&self, id: u64) {
+        if let Err(e) = self.inner.heartbeat(id).await {
+            tracing::warn!(job = id, error = %e, "job lease heartbeat failed");
+        }
+    }
+
+    fn heartbeat_every(&self) -> Option<Duration> {
+        self.inner.heartbeat_every()
     }
 
     async fn done(&self, id: u64) {
@@ -492,6 +567,7 @@ pub async fn assemble(
     tenant_egress_from(get)?;
     let purge_days = erasure_purge_days_from(get)?;
     let job_lease = crate::job_lease_from(get).map_err(err)?;
+    let coalesce = crate::serve::ingest_coalesce_from(get).map_err(err)?;
     let dev = dev_from(get)?;
 
     let (registry, meter, queue, sessions, tickets): ControlPlane = match get_("KO_DATABASE_URL") {
@@ -509,7 +585,9 @@ pub async fn assemble(
                 Arc::new(PgRegistry::new(pool.clone())),
                 Arc::new(PgMeter::new(pool.clone())),
                 // Leases only jobs of tenants this process can serve (spec 0075).
-                Arc::new(crate::SharedJobQueue::new(Arc::new(PgQueue::with_lease(
+                // `PgJobQueue` filters by tenant like `SharedJobQueue` and also coalesces,
+                // gives jobs back and keeps leases alive.
+                Arc::new(PgJobQueue::new(Arc::new(PgQueue::with_lease(
                     pool.clone(),
                     job_lease,
                 )))),
@@ -564,7 +642,9 @@ pub async fn assemble(
         index: index.map(|(i, e)| (i as Arc<dyn ko_index::EmbeddingIndex>, e)),
     })
     .with_chat_retry(chat_retry)
-    .with_erasure_purge_days(purge_days);
+    .with_erasure_purge_days(purge_days)
+    // Waiting saves of one tenant, scope and label set are ingested together (spec 0111).
+    .with_ingest_coalescing(coalesce);
 
     let slack = slack_config
         .map(|c| SlackSurface::new(c, runtime.clone(), crate::slack::directory(runtime.clone())));

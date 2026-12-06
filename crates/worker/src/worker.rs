@@ -47,21 +47,57 @@ pub struct Drain {
 /// A leased job's claim on the queue: when the runner is dropped before it has told the
 /// queue how the job ended (`done` or `failed`), the job is given back (`JobQueue::abandon`)
 /// instead of staying leased for ever.
+///
+/// While the lease is held, a queue whose leases expire (`JobQueue::heartbeat_every`) is told
+/// every period that the job is still being worked on (`JobQueue::heartbeat`), so a long job
+/// keeps its lease and only a job whose process died becomes leasable again (spec 0111). The
+/// heartbeat stops with `settle` or with the drop.
 struct Lease {
     queue: Arc<dyn JobQueue>,
     id: u64,
     settled: bool,
+    beat: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Lease {
+    fn new(queue: &Arc<dyn JobQueue>, id: u64) -> Self {
+        let beat = queue.heartbeat_every().map(|every| {
+            let queue = queue.clone();
+            tokio::spawn(async move {
+                let mut ticks = tokio::time::interval(every.max(std::time::Duration::from_millis(1)));
+                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // The lease was just taken: the first beat is one period away.
+                ticks.tick().await;
+                loop {
+                    ticks.tick().await;
+                    queue.heartbeat(id).await;
+                }
+            })
+        });
+        Self {
+            queue: queue.clone(),
+            id,
+            settled: false,
+            beat,
+        }
+    }
+
+    fn stop_beat(&mut self) {
+        if let Some(beat) = self.beat.take() {
+            beat.abort();
+        }
+    }
+
     /// The queue has been told how the job ended.
     fn settle(&mut self) {
         self.settled = true;
+        self.stop_beat();
     }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        self.stop_beat();
         if !self.settled {
             self.queue.abandon(self.id);
         }
@@ -78,6 +114,19 @@ impl Drop for Lease {
 /// the tenant's lane longer, which delays an interview or a settle queued behind it.
 pub const MAX_COALESCED_SOURCES: usize = 20;
 
+/// Who may see a source: exactly what two sources must share to be extracted in one request
+/// (spec 0111). Both parts are read from the source's own node on `main`: `scopes` is its
+/// scope ids and `labels` its label set. A scope id fixes the scope's kind and owner (the
+/// tenant, one team, one person's profile or private scope, a chat thread's people), so equal
+/// ids mean the same owner kind and the same owner; nothing is compared that two readers could
+/// not both see. The author is not compared: two people saving into the same scope with the
+/// same labels are readable by the same people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Visibility {
+    scopes: BTreeSet<ko_kernel::ScopeId>,
+    labels: ko_kernel::LabelSet,
+}
+
 /// A job this runner has leased, with the claim that gives it back if the runner is dropped.
 struct Held {
     id: u64,
@@ -93,11 +142,7 @@ impl Held {
             id,
             job,
             attempts,
-            lease: Lease {
-                queue: queue.clone(),
-                id,
-                settled: false,
-            },
+            lease: Lease::new(queue, id),
         }
     }
 }
@@ -237,6 +282,11 @@ impl Worker {
     }
 
     /// Adds to `held` the waiting `Ingest` jobs the leader may be run with (see `run_once`).
+    ///
+    /// A job joins only when its sources have the same [`Visibility`] as the leader's (spec
+    /// 0111), so one extraction request never holds sources that different people may see.
+    /// The leader runs alone when its own visibility cannot be read, or when its sources
+    /// differ among themselves; a candidate whose visibility cannot be read is given back.
     async fn join_waiting(&self, queue: &Arc<dyn JobQueue>, tenant: TenantId, held: &mut Group) {
         let Some(Held {
             job: Job::Ingest { sources, cause, .. },
@@ -254,6 +304,9 @@ impl Worker {
             return;
         }
         let cause = cause.clone();
+        let Some(same) = self.visibility_of(tenant, &held[0].job).await else {
+            return;
+        };
         let pick = move |job: &Job| {
             matches!(job, Job::Ingest { cause: c, sources, .. }
                 if *c == cause && sources.len() < limit)
@@ -269,8 +322,10 @@ impl Worker {
                 Job::Ingest { sources, .. } => sources.len(),
                 _ => usize::MAX,
             };
-            // A job that failed before runs alone; one that would pass the limit waits.
-            if job.attempts == 0 && total.saturating_add(n) <= limit {
+            // A job that failed before runs alone; one that would pass the limit waits; one
+            // whose sources are seen by other people than the leader's runs on its own.
+            let fits = job.attempts == 0 && total.saturating_add(n) <= limit;
+            if fits && self.visibility_of(tenant, &job.job).await.as_ref() == Some(&same) {
                 total += n;
                 kept.push(job);
             } else {
@@ -283,6 +338,39 @@ impl Worker {
             job.lease.settle();
         }
         held.extend(kept);
+    }
+
+    /// The visibility shared by every source of an `Ingest` job, read from the graph's `main`
+    /// without opening any content. `None` when it cannot be decided cheaply: not an
+    /// `Ingest`, no sources, a source that is missing or not a `Source`, sources that differ
+    /// among themselves, or any error (an inactive tenant, a store failure).
+    async fn visibility_of(&self, tenant: TenantId, job: &Job) -> Option<Visibility> {
+        let Job::Ingest { sources, .. } = job else {
+            return None;
+        };
+        let rt = self.runtime.tenant(tenant).await.ok()?;
+        let sys = rt.system_ctx();
+        let store = rt.graph.system_store(&sys).ok()?;
+        let mut shared: Option<Visibility> = None;
+        for id in sources {
+            let node = store
+                .get_node(&sys, &Ref::main(), (*id).into())
+                .await
+                .ok()??;
+            if node.ty.as_str() != <ko_kernel::Source as ko_kernel::KernelType>::TYPE {
+                return None;
+            }
+            let seen = Visibility {
+                scopes: node.scopes,
+                labels: node.labels,
+            };
+            match &shared {
+                None => shared = Some(seen),
+                Some(first) if *first == seen => {}
+                Some(_) => return None,
+            }
+        }
+        shared
     }
 
     /// Tells the queue how `job` ended. A failure waits (the job stays leased meanwhile), then

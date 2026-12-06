@@ -198,6 +198,17 @@ pub trait JobQueue: Send + Sync {
         let _ = (tenant, max, pick);
         Vec::new()
     }
+    /// The runner that leased job `id` is still working on it: a queue whose leases expire
+    /// makes the lease last a full period again (spec 0111). Default: nothing.
+    async fn heartbeat(&self, id: u64) {
+        let _ = id;
+    }
+    /// How often a runner calls [`JobQueue::heartbeat`] for a job it holds, for a queue whose
+    /// leases expire (a third of the lease). `None`, the default, means leases do not expire
+    /// and no heartbeat runs.
+    fn heartbeat_every(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 #[derive(Debug, Default)]

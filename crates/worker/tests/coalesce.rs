@@ -413,3 +413,219 @@ async fn coalescing_is_off_until_the_runtime_or_the_worker_asks_for_it() {
     );
     assert_eq!(t.claims().await.len(), 12);
 }
+
+
+// ---- spec 0111: only sources of the same visibility share an extraction request
+
+/// The sources each extraction request of the mock model held, as the fact numbers in them.
+fn extraction_requests(chat: &ko_models::MockChat) -> Vec<Vec<usize>> {
+    chat.requests()
+        .iter()
+        .filter(|r| format!("{:?}", r.purpose) == "Extraction")
+        .map(|r| {
+            let prompt: String = r
+                .messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut facts: Vec<usize> = quoted_sources(&prompt)
+                .into_iter()
+                .filter_map(|(_, t)| {
+                    t.strip_prefix("Fact ")?
+                        .split(':')
+                        .next()?
+                        .trim()
+                        .parse()
+                        .ok()
+                })
+                .collect();
+            facts.sort();
+            facts
+        })
+        .collect()
+}
+
+async fn queue_ingest(e: &Env, t: &T, source: SourceId) {
+    e.queue
+        .enqueue(Job::Ingest {
+            tenant: t.id(),
+            sources: vec![source],
+            cause: Cause::Human,
+        })
+        .await
+        .unwrap();
+}
+
+fn fact_text(k: usize) -> String {
+    format!("Fact {k}: Acme attr_{k} is value_{k}.")
+}
+
+/// The claim of fact `k`: its scopes and labels.
+fn claim_of(
+    claims: &[Record<Claim>],
+    k: usize,
+) -> (std::collections::BTreeSet<ScopeId>, LabelSet) {
+    let c = claims
+        .iter()
+        .find(|c| c.value.statement == format!("Acme attr_{k} is value_{k}."))
+        .unwrap_or_else(|| panic!("no claim for fact {k}"));
+    (c.scopes.clone(), c.labels.clone())
+}
+
+#[tokio::test]
+async fn saves_of_two_scopes_are_extracted_in_separate_requests() {
+    let (e, _) = env().counted(fact_chat());
+    let t = e.tenant("acme-co").await;
+    let pia = t.add_person("Pia", &["member"]).await;
+    let company = t.tenant_scope().await;
+    let private = t.private_scope(pia).await;
+    assert_ne!(company, private);
+
+    // Interleaved in the queue: 1 and 3 are the company's, 2 and 4 are Pia's private ones.
+    let mut scopes = std::collections::BTreeMap::new();
+    for (k, scope) in [(1, company), (2, private), (3, company), (4, private)] {
+        let id = t.source_in(&fact_text(k), scope, &[]).await;
+        scopes.insert(k, scope);
+        queue_ingest(&e, &t, id).await;
+    }
+    let worker = grouped(e.rt.clone());
+    // Two groups: the leader (1) takes 3; the next leader (2) takes 4.
+    assert_eq!(worker.run_until_idle(ts()).await, 2);
+    assert!(e.queue.dead().await.is_empty());
+    assert_eq!(
+        extraction_requests(&e.chat),
+        vec![vec![1, 3], vec![2, 4]],
+        "no request holds sources of two scopes"
+    );
+    let claims = t.claims().await;
+    assert_eq!(claims.len(), 4);
+    for (k, scope) in scopes {
+        let (claim_scopes, _) = claim_of(&claims, k);
+        assert_eq!(
+            claim_scopes,
+            [scope].into_iter().collect(),
+            "fact {k} keeps its own source's scope"
+        );
+    }
+}
+
+#[tokio::test]
+async fn confidential_and_plain_saves_are_extracted_in_separate_requests() {
+    let (e, _) = env().counted(fact_chat());
+    let t = e.tenant("acme-co").await;
+    let company = t.tenant_scope().await;
+    let mut labels = std::collections::BTreeMap::new();
+    for (k, l) in [
+        (1, vec![]),
+        (2, vec!["confidential"]),
+        (3, vec![]),
+        (4, vec!["confidential"]),
+        (5, vec!["confidential"]),
+        (6, vec!["finance"]),
+    ] {
+        let id = t.source_in(&fact_text(k), company, &l).await;
+        labels.insert(k, LabelSet::from_labels(l.iter().map(|x| Label::new(x).unwrap())));
+        queue_ingest(&e, &t, id).await;
+    }
+    let worker = grouped(e.rt.clone());
+    assert_eq!(worker.run_until_idle(ts()).await, 3);
+    assert_eq!(
+        extraction_requests(&e.chat),
+        vec![vec![1, 3], vec![2, 4, 5], vec![6]]
+    );
+    let claims = t.claims().await;
+    for (k, expected) in labels {
+        let (scopes, got) = claim_of(&claims, k);
+        assert_eq!(got, expected, "fact {k} keeps its own source's labels");
+        assert_eq!(scopes, [company].into_iter().collect());
+    }
+}
+
+#[tokio::test]
+async fn people_who_share_scope_and_labels_are_still_grouped() {
+    let (e, _) = env().counted(fact_chat());
+    let t = e.tenant("acme-co").await;
+    let a = t.add_person("Ann", &["member"]).await;
+    let b = t.add_person("Ben", &["member"]).await;
+    let company = t.tenant_scope().await;
+    for (k, author) in [(1, a), (2, b), (3, a), (4, b)] {
+        let id = t
+            .source_with(&fact_text(k), Some(author), company, &[])
+            .await;
+        queue_ingest(&e, &t, id).await;
+    }
+    assert_eq!(grouped(e.rt.clone()).run_until_idle(ts()).await, 1);
+    assert_eq!(extraction_requests(&e.chat), vec![vec![1, 2, 3, 4]]);
+}
+
+#[tokio::test]
+async fn a_job_whose_sources_differ_or_cannot_be_read_is_never_grouped() {
+    let (e, _) = env().counted(fact_chat());
+    let t = e.tenant("acme-co").await;
+    let pia = t.add_person("Pia", &["member"]).await;
+    let company = t.tenant_scope().await;
+    let private = t.private_scope(pia).await;
+
+    // A job of two sources of different scopes, as the leader: runs alone, takes nothing.
+    let s1 = t.source_in(&fact_text(1), company, &[]).await;
+    let s2 = t.source_in(&fact_text(2), private, &[]).await;
+    e.queue
+        .enqueue(Job::Ingest {
+            tenant: t.id(),
+            sources: vec![s1, s2],
+            cause: Cause::Human,
+        })
+        .await
+        .unwrap();
+    let s3 = t.source_in(&fact_text(3), company, &[]).await;
+    queue_ingest(&e, &t, s3).await;
+    // A source that does not exist: its job is not grouped (and, alone, fails and retries).
+    queue_ingest(&e, &t, SourceId::new()).await;
+    let s4 = t.source_in(&fact_text(4), company, &[]).await;
+    queue_ingest(&e, &t, s4).await;
+
+    let worker = grouped(e.rt.clone().with_job_retry(no_waiting()));
+    // The mixed job alone.
+    assert!(worker.run_once(ts()).await);
+    assert_eq!(extraction_requests(&e.chat), vec![vec![1, 2]]);
+    // 3 as leader takes 4 and leaves the unreadable one queued.
+    assert!(worker.run_once(ts()).await);
+    assert_eq!(extraction_requests(&e.chat), vec![vec![1, 2], vec![3, 4]]);
+    let waiting = e.queue.unfinished().await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].attempts, 0, "given back, not failed");
+}
+
+#[tokio::test]
+async fn a_source_that_is_not_the_leaders_is_given_back_in_place() {
+    let (e, _) = env().counted(fact_chat());
+    let t = e.tenant("acme-co").await;
+    let pia = t.add_person("Pia", &["member"]).await;
+    let company = t.tenant_scope().await;
+    let private = t.private_scope(pia).await;
+    let mut ids = Vec::new();
+    for (k, scope) in [(1, company), (2, private), (3, private), (4, company)] {
+        let s = t.source_in(&fact_text(k), scope, &[]).await;
+        ids.push((
+            k,
+            e.queue
+                .enqueue(Job::Ingest {
+                    tenant: t.id(),
+                    sources: vec![s],
+                    cause: Cause::Human,
+                })
+                .await
+                .unwrap(),
+        ));
+    }
+    let worker = grouped(e.rt.clone());
+    assert!(worker.run_once(ts()).await);
+    // 1 and 4 ran together; 2 and 3 are back, in their order, unfailed.
+    let left = e.queue.unfinished().await;
+    assert_eq!(
+        left.iter().map(|j| j.id).collect::<Vec<_>>(),
+        vec![ids[1].1, ids[2].1]
+    );
+    assert!(left.iter().all(|j| j.attempts == 0));
+}

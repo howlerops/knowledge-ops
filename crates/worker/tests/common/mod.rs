@@ -342,6 +342,24 @@ impl Env {
         self.runtime_over(self.store.clone(), setup)
     }
 
+    /// A runtime over this env's store, registry and meter with another job queue.
+    pub fn runtime_with_queue(&self, queue: Arc<dyn ko_worker::JobQueue>) -> Runtime {
+        Runtime::new(RuntimeParts {
+            store: self.store.clone(),
+            registry: self.registry.clone(),
+            meter: self.meter.clone(),
+            models: Arc::new(FixedModels(self.models.clone())),
+            queue,
+            policies: PolicySet::default_policies(),
+            connectors: Arc::new(NoConnectors),
+            actions: Default::default(),
+            allowed_actions: Default::default(),
+            vault: Some(self.vault.clone()),
+            index: None,
+        })
+        .with_chat_retry(instant_retries())
+    }
+
     /// Like [`Env::runtime`] over another store (one that cannot purge, say).
     pub fn runtime_over(&self, store: Arc<dyn Store>, setup: Setup) -> Runtime {
         let regulated: BTreeSet<String> = setup
@@ -505,6 +523,52 @@ impl T {
             )
             .await
             .unwrap();
+    }
+
+    /// The person's private scope.
+    pub async fn private_scope(&self, person: PersonId) -> ScopeId {
+        let v = self.rt.graph.view(&self.sys(), &Ref::main()).await.unwrap();
+        v.scope_for(&ScopeKind::PersonPrivate(person)).unwrap()
+    }
+
+    /// A source on main in `scope` with `labels` (spec 0111: visibility of a source).
+    pub async fn source_in(&self, text: &str, scope: ScopeId, labels: &[&str]) -> SourceId {
+        self.source_with(text, None, scope, labels).await
+    }
+
+    /// Like [`T::source_in`] with an author.
+    pub async fn source_with(
+        &self,
+        text: &str,
+        author: Option<PersonId>,
+        scope: ScopeId,
+        labels: &[&str],
+    ) -> SourceId {
+        let source = Source {
+            id: SourceId::new(),
+            kind: SourceKind::InterviewTurn,
+            uri: None,
+            content: SourceContent::Inline {
+                text: text.to_owned(),
+                language: "en".to_owned(),
+            },
+            author,
+            captured_at: ts(),
+        };
+        let labels = LabelSet::from_labels(labels.iter().map(|l| Label::new(l).unwrap()));
+        let mut tx = self
+            .rt
+            .graph
+            .tx(&self.sys(), &BranchName::main())
+            .await
+            .unwrap();
+        let id = tx
+            .add_source(Record::new(source).with_scope(scope).with_labels(labels))
+            .unwrap();
+        tx.commit_at(Cause::Human, "source", Vec::new(), ts())
+            .await
+            .unwrap();
+        id
     }
 
     /// A tenant-scoped source on main.

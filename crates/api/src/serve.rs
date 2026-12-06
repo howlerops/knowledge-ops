@@ -759,8 +759,27 @@ pub const SLACK_RETRY_INTERVAL: Duration = Duration::from_secs(300);
 pub const DEFAULT_JOB_POLL: Duration = Duration::from_secs(5);
 
 /// How long a leased job stays invisible to other processes (`KO_JOB_LEASE_SECS`) unless
-/// configured: the same 300 seconds as before the setting existed.
-pub const DEFAULT_JOB_LEASE: Duration = Duration::from_secs(300);
+/// configured: 30 seconds (spec 0111; it was 300). The process that runs a job renews the lease
+/// every third of it (10 s) while the job is running, so the lease no longer has to outlast
+/// the longest job: it is the time after which the job of a process that died is offered again.
+pub const DEFAULT_JOB_LEASE: Duration = Duration::from_secs(30);
+
+/// `KO_INGEST_COALESCE`: how many sources of a tenant's waiting saves one ingest may take
+/// together (spec 0111), 1 to 100; 1 turns coalescing off. Default
+/// [`ko_worker::MAX_COALESCED_SOURCES`] (20). Sources are only grouped with others of the same
+/// visibility (same scopes and labels), whatever the value.
+pub fn ingest_coalesce_from(get: &dyn Fn(&str) -> Option<String>) -> Result<usize, String> {
+    match get("KO_INGEST_COALESCE")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        None => Ok(ko_worker::MAX_COALESCED_SOURCES),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if (1..=100).contains(&n) => Ok(n),
+            _ => Err("KO_INGEST_COALESCE must be a whole number from 1 to 100 (1 = off)".to_owned()),
+        },
+    }
+}
 
 fn seconds_setting(
     get: &dyn Fn(&str) -> Option<String>,
@@ -790,7 +809,8 @@ pub fn job_poll_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Duration, S
 }
 
 /// `KO_JOB_LEASE_SECS`: how long a leased job stays invisible to other processes, 30 to 86400
-/// (default 300). It must exceed the longest time a job handler runs, or slow jobs run twice.
+/// (default 30). The runner renews it every third of this while the job runs, so it need not
+/// exceed the longest job; it is how long a dead process's job waits to be offered again.
 /// For `PgQueue::with_lease`; `ko_api::assemble` should pass it (see the report of spec 0075).
 pub fn job_lease_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Duration, String> {
     seconds_setting(get, "KO_JOB_LEASE_SECS", DEFAULT_JOB_LEASE, 30..=86_400)
