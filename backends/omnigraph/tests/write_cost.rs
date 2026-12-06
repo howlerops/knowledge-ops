@@ -340,7 +340,10 @@ impl Tenant {
         if std::env::var_os("KO_WRITE_COST_KEYS").is_some() {
             for (i, (m, k)) in log.iter().enumerate() {
                 let short = k.split_once("graph.omni").map_or(k.as_str(), |(_, r)| r);
-                eprintln!("  KEY {i:>3} {}{m} {short}", if from + i >= mid { "I " } else { "D " });
+                eprintln!(
+                    "  KEY {i:>3} {}{m} {short}",
+                    if from + i >= mid { "I " } else { "D " }
+                );
             }
         }
         let mut all = Cost::of(&log);
@@ -409,7 +412,7 @@ async fn measure_history(
     report(target, true, 1, &m);
     out.push((true, 0, m));
     // Back to a multiple of 100 for the next size.
-    while t.commits % 100 != 0 {
+    while !t.commits.is_multiple_of(100) {
         t.grow(1).await;
     }
     out
@@ -424,9 +427,11 @@ async fn table_numbers_are_as_assumed() {
     t.grow(1).await;
     let m = t.measured(&b, 1).await;
     // The data commit writes Item and Ledger; the index commit writes Index and nothing else.
-    let data = REQUESTS.lock().unwrap().clone();
-    let _ = data;
-    assert!(m.data.by_area.contains_key("Item table"), "{:?}", m.data.by_area);
+    assert!(
+        m.data.by_area.contains_key("Item table"),
+        "{:?}",
+        m.data.by_area
+    );
     assert!(m.data.by_area.contains_key("Ledger table"));
     assert!(!m.data.by_area.contains_key("Index table"));
     assert!(m.index.by_area.contains_key("Index table"));
@@ -443,6 +448,53 @@ async fn what_a_commit_costs() {
     for h in histories() {
         let rows = measure_history(&mut t, &b, h).await;
         all.push((h, rows));
+    }
+    // Margins are wide on purpose: this guards the shape of the cost, not the exact count
+    // (measured on the unchanged store: fresh 56 to 75, late 152, compacting 436 to 464).
+    for (h, rows) in &all {
+        for (late, k, m) in rows {
+            let n = m.all.total;
+            match (*late, *k) {
+                (false, _) => assert!(
+                    (20..=100).contains(&n),
+                    "fresh, history {h}, {k} nodes: {n}"
+                ),
+                (true, 0) => assert!((200..=600).contains(&n), "compacting, history {h}: {n}"),
+                (true, _) => assert!((60..=200).contains(&n), "late, history {h}, {k} nodes: {n}"),
+            }
+            if *k != 0 {
+                assert!(
+                    m.index.by_area.contains_key("Index table"),
+                    "{:?}",
+                    m.index.by_area
+                );
+                assert!(m.data.total > 0 && m.index.total > 0, "two phases expected");
+            }
+        }
+        // Flat in the number of nodes: 10 and 100 nodes cost about the same.
+        let at = |late: bool, k: usize| {
+            rows.iter()
+                .find(|r| r.0 == late && r.1 == k)
+                .map(|r| r.2.all.total)
+        };
+        if let (Some(a), Some(c)) = (at(false, 10), at(false, 100)) {
+            assert!(a.abs_diff(c) <= 10, "10 nodes {a}, 100 nodes {c}");
+        }
+    }
+    // Flat in history: the same shape at every history measured.
+    let fresh10: Vec<usize> = all
+        .iter()
+        .filter_map(|(_, rows)| {
+            rows.iter()
+                .find(|r| !r.0 && r.1 == 10)
+                .map(|r| r.2.all.total)
+        })
+        .collect();
+    if let (Some(lo), Some(hi)) = (fresh10.iter().min(), fresh10.iter().max()) {
+        assert!(
+            hi - lo <= 12,
+            "fresh 10-node commit varies with history: {fresh10:?}"
+        );
     }
     // A read of the head, for scale: the freshness probe of `resolve`.
     let m = mark();
@@ -500,4 +552,189 @@ async fn how_many_requests_wait_for_each_other() {
         num / den * 1000.0,
         my - num / den * mx
     );
+}
+
+/// What a commit costs on average over whole compaction cycles: commits of 10 nodes, from just
+/// after a compaction, for two cycles (the commits that compact included). The cycle is
+/// `KO_WRITE_COST_COMPACT` commits (default 100); history is `KO_WRITE_COST_AVG_HISTORY`
+/// commits (default 200).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn average_cost_over_compaction_cycles() {
+    let _one = SERIAL.lock().await;
+    let b = bucket("average");
+    let cycle: usize = std::env::var("KO_WRITE_COST_COMPACT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    let history: usize = std::env::var("KO_WRITE_COST_AVG_HISTORY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let mut t = open_tenant(&b, |_| {}).await;
+    let history = history.div_ceil(cycle) * cycle;
+    while t.commits < history {
+        t.grow(1).await;
+    }
+    let n = cycle * 2;
+    let (mut all, mut worst) = (Cost::default(), 0usize);
+    let mut data = Cost::default();
+    for _ in 0..n {
+        let m = t.measured(&b, 10).await;
+        worst = worst.max(m.all.total);
+        for (k, v) in &m.all.kinds {
+            *all.kinds.entry(k).or_default() += v;
+        }
+        all.total += m.all.total;
+        all.objects += m.all.objects;
+        all.bytes += m.all.bytes;
+        data.total += m.data.total;
+    }
+    let f = |x: usize| x as f64 / n as f64;
+    // Unchanged store: 107 per commit at cycle 100, 73 at cycle 25, 72 at cycle 10.
+    assert!(
+        (30.0..=200.0).contains(&f(all.total)),
+        "average requests per commit {:.1}",
+        f(all.total)
+    );
+    assert!(
+        worst >= 100,
+        "no compacting commit seen in {n} commits (worst {worst})"
+    );
+    eprintln!(
+        "AVG cycle={cycle} history={history} commits={n}: requests/commit {:.1} (data phase {:.1}), max {worst}, HEAD {:.1} GET {:.1} PUT {:.1} LIST {:.1} CPUT {:.1}, objects/commit {:.1}, bytes/commit {:.0}",
+        f(all.total),
+        f(data.total),
+        f(all.n("HEAD")),
+        f(all.n("GET")),
+        f(all.n("PUT")),
+        f(all.n("LIST")),
+        f(all.n("CPUT")),
+        f(all.objects),
+        f(all.bytes)
+    );
+}
+
+/// A restart (a second `OmnigraphStore` on the same root): what opening the tenant and the
+/// first commits after it cost. Printed, with an assert that the commits work. It runs in one
+/// process, so it says nothing about two processes writing at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_and_second_process() {
+    let _one = SERIAL.lock().await;
+    let b = bucket("restart");
+    let mut t = open_tenant(&b, |_| {}).await;
+    for _ in 0..30 {
+        t.grow(1).await;
+    }
+    // A restart: a new store on the same root.
+    let second = OmnigraphStore::open(OmnigraphConfig::new(b.root.clone()))
+        .await
+        .unwrap();
+    let m = mark();
+    let head = second.resolve(&t.ctx, &Ref::main()).await.unwrap();
+    eprintln!(
+        "RESTART resolve (open the tenant): {}",
+        Cost::of(&log_between(m, mark())).line()
+    );
+    let m = mark();
+    second.get_commit(&t.ctx, &head).await.unwrap();
+    eprintln!(
+        "RESTART get_commit(head): {}",
+        Cost::of(&log_between(m, mark())).line()
+    );
+    let m = mark();
+    let r = second
+        .commit(
+            &t.ctx,
+            &BranchName::main(),
+            None,
+            change(10, "second", t.anchor),
+            meta(9000),
+        )
+        .await;
+    eprintln!(
+        "RESTART first commit: ok={} {}",
+        r.is_ok(),
+        Cost::of(&log_between(m, mark())).line()
+    );
+    assert!(r.is_ok(), "{r:?}");
+    let m = mark();
+    let r = second
+        .commit(
+            &t.ctx,
+            &BranchName::main(),
+            None,
+            change(10, "second2", t.anchor),
+            meta(9001),
+        )
+        .await;
+    eprintln!(
+        "RESTART second commit: ok={} {}",
+        r.is_ok(),
+        Cost::of(&log_between(m, mark())).line()
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// Records or commits? 100 commits of 50 nodes (5,000 nodes) against 100 commits of one node:
+/// the same history, a 50 times larger table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cost_follows_commits_not_records() {
+    let _one = SERIAL.lock().await;
+    let mut fresh = Vec::new();
+    for per in [1usize, 50] {
+        let b = bucket(&format!("records{per}"));
+        let mut t = open_tenant(&b, |_| {}).await;
+        while t.commits < 100 {
+            t.grow(per).await;
+        }
+        for k in [1usize, 10, 100] {
+            let m = t.measured(&b, k).await;
+            eprintln!(
+                "RECORDS commits=100 nodes_per_commit={per} measured_nodes={k}: {}",
+                m.all.line()
+            );
+            if k == 10 {
+                fresh.push(m.all.total);
+            }
+        }
+        while t.commits % 100 != 96 {
+            t.grow(per).await;
+        }
+        for k in [1usize, 10, 100] {
+            let m = t.measured(&b, k).await;
+            eprintln!(
+                "RECORDS late commits={} nodes_per_commit={per} measured_nodes={k}: {}",
+                t.commits,
+                m.all.line()
+            );
+        }
+        let m = t.measured(&b, 1).await;
+        eprintln!(
+            "RECORDS compacting commit nodes_per_commit={per}: {}",
+            m.all.line()
+        );
+    }
+    // 50 times the records, the same history: the same number of requests (measured: equal).
+    assert!(fresh[0].abs_diff(fresh[1]) <= 3, "{fresh:?}");
+}
+
+/// One commit that carries a group: 1, 10, 100, 1,000 and 4,000 nodes (the engine takes at
+/// most 8,192 rows of a table in one load).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_commit_costs_about_the_same() {
+    let _one = SERIAL.lock().await;
+    let b = bucket("group");
+    let mut t = open_tenant(&b, |_| {}).await;
+    for _ in 0..5 {
+        t.grow(1).await;
+    }
+    let mut totals = Vec::new();
+    for k in [1usize, 10, 100, 1000, 4000] {
+        let m = t.measured(&b, k).await;
+        eprintln!("GROUP nodes={k}: {} ({} ms)", m.all.line(), m.ms);
+        totals.push(m.all.total);
+        t.grow(1).await;
+    }
+    // Measured: +2 requests per tenfold group; allow 20 over the whole range.
+    assert!(totals[4] <= totals[0] + 20, "{totals:?}");
 }

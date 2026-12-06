@@ -141,6 +141,43 @@ Next, in this order:
 3. Decision 2 (read replicas) waits for that choice: replicas multiply reads, and reads are
    not the limit.
 
+## The two ways past the write limit, measured (spikes 0115 and 0116, 2026-12-06)
+
+Step 1 above is done: the wedge is fixed (spec 0113) and interactive writes retry a lost
+race (spec 0114). Step 2 was measured both ways. Neither figure is the whole server: 0115
+counts bucket requests of the store on a simulated bucket; 0116 times a prototype store
+on a local Postgres.
+
+| | bucket store, reduced (`docs/spikes/0115-bucket-store-write-floor.md`) | Postgres store (`docs/spikes/0116-postgres-graph-store.md`) |
+|---|---|---|
+| cost of one commit | 108 requests on average today, 43 with three prototype changes and compaction every 25 commits; at 15 ms per request about 0.65 s (computed) | 3 to 5 ms (208 to 254 commits per second at 8 writers; 414 to 712 with group commit) |
+| what 50 saves per second needs | every write of the tenant grouped: 32 to 161 saves in each commit at 15 ms per request, 108 to 538 at 50 ms (computed) | met by the store with group commit; whole server not measured |
+| growth with size | requests flat to 5,000 commits; bytes per commit grow | flat to 500,000 nodes |
+| reads | warm reads make 0 requests (0092) | one node under 1 ms at 500,000; a whole type of 50,000 0.6 s; text search 1.7 s untuned; diff and merge 10 to 16 s |
+| erasure | built and tested | rewrite is fast, but erased text stays in the database files until a full vacuum; needs a design |
+| what is lost or added | nothing lost; group commit for every write path (chat turns and interviews included, since each is a commit) has to be built in the layers above the store | large tenants need Postgres for knowledge, not only for the control plane; backup, replication and isolation become database work |
+| size of the work | three store changes prototyped (one breaks a recovery test by design); the grouping layer not designed | 18 to 22 engineer-weeks (the worker's estimate, not measured) |
+
+Reading of the two:
+
+- The bucket store has no cheap way to the target. Its commit is 25 requests at best and
+  at least 12 of them are sequential, so one tenant makes about 0.5 to 1.5 commits per second on a
+  real bucket. The target is then reachable only if all writes of a tenant, interactive
+  ones included, are queued and written in groups of dozens to hundreds. That changes what
+  "saved" means for every route.
+- Postgres removes the limit at the store. What it lacks is known and bounded: search,
+  whole-type listing, diff and merge at size, and erasure that reaches the files.
+- The three reductions of 0115 are worth taking whatever is chosen (they halve the cost
+  for every tenant and close the crash window of spec 0113 on the main branch).
+
+**Recommendation to the owner:** keep the bucket store as the default and take the 0115
+reductions; build the Postgres store as the tier for large tenants, behind the same
+`Store` trait and conformance kit, starting with the pieces the spike found missing. Do
+not build the write-grouping layer for the bucket store. Decision 2 (read replicas) is
+then a Postgres question for large tenants and is not needed for small ones.
+
+This is the owner's choice; nothing of it is started.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
@@ -148,6 +185,8 @@ Next, in this order:
    500,000 records, a peak of 50 saves per second, each stored within 60 s of its
    acknowledgement, search and open under 300 ms at the 95th percentile.
 3. Provide an AWS S3 or R2 bucket for the fencing test, or accept that replicas wait for it.
+4. (New, after 0115 and 0116.) Choose the way past the write limit: the recommendation
+   above, the bucket store with a write-grouping layer, or a lower target.
 
 ## Consequences
 
