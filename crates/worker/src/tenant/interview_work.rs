@@ -429,7 +429,7 @@ impl TenantRuntime {
                 Ok(())
             }
             Err(e) => {
-                tracing::warn!(%tenant, %interview, kind = failure_kind(&e), "interview work failed");
+                tracing::warn!(%tenant, %interview, kind = failure_kind(&e), dbg_err = %e, dbg_moved = e.is_head_moved(), "interview work failed");
                 let message = failure_message(&e).to_owned();
                 self.update_flags(&ctx, interview, now, |f| f.failed = Some(message.clone()))
                     .await
