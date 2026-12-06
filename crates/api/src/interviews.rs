@@ -15,7 +15,9 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use base64::Engine as _;
 use chrono::Utc;
-use ko_kernel::{Interview, InterviewId, InterviewStatus, KernelType, Person};
+use ko_kernel::{
+    Interview, InterviewId, InterviewStatus, KernelType, Person, Source, SourceContent,
+};
 use ko_models::ModelError;
 use ko_policy::{Action, Resource};
 use ko_store::Ref;
@@ -27,9 +29,10 @@ use crate::ApiState;
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
 use crate::quota::{self, Use};
+use crate::retry;
 use crate::routes::{default_language, spawn_worker};
 use crate::views::parse_id;
-use ko_worker::{InterviewWork, WorkState};
+use ko_worker::{InterviewWork, RuntimeError, WorkState};
 
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -291,17 +294,15 @@ pub async fn voice(
 
     // Everything after the transcript is the text route's work: store it, queue the answer.
     let changes = state.runtime.interview_changes();
-    let work = auth
-        .rt
-        .queue_interview_reply(
-            &ctx,
-            id,
-            &transcript.text,
-            &transcript.language,
-            params.confidential,
-            Utc::now(),
-        )
-        .await?;
+    let work = reply_retrying(
+        &auth,
+        id,
+        &transcript.text,
+        &transcript.language,
+        params.confidential,
+        Utc::now(),
+    )
+    .await?;
     spawn_worker(&state);
     let work = wait_for(&auth, id, changes, wait, work).await?;
     let (status, Json(mut body)) = answer(&auth, id, work).await?;
@@ -324,6 +325,191 @@ pub async fn voice(
         }
     }
     Ok((status, Json(body)))
+}
+
+// ---------------------------------------------------------------- writes that lose the head race
+
+/// How many times the worker's own interview writes (`HEAD_TRIES` in `ko-worker`) try a
+/// commit that another one overtook before they give up with a lost race. The routes below
+/// run such a call again, so their own bound is the total bound divided by this.
+const HEAD_TRIES_BELOW: usize = 8;
+
+/// `POST /v1/interviews/{id}/start`, run again when it loses the race for the head.
+///
+/// `Sessions::start` is: check the interviewee and the status, ask the model, commit the
+/// interview as `Active` with the first message, then commit the questions as asked. A lost
+/// race in the first commit stored nothing, so the call is run again (it checks the caller,
+/// the status and the consent again, and asks the model again: the message that lost is
+/// dropped). A lost race in the second commit leaves the interview `Active` with its message
+/// stored; running `start` again would be refused (`wrong_status`), so then the stored message
+/// is answered instead. Two things are given up in that case: `done` (the transcript does not
+/// keep it, and a first message that ends the interview is not a case the interviewer makes),
+/// and the proposed questions stay `open` rather than `asked` (see `crates/api/AGENTS.md`).
+pub(crate) async fn start_retrying(
+    auth: &Authed,
+    id: InterviewId,
+    consent: bool,
+    at: chrono::DateTime<Utc>,
+) -> ApiResult<(String, bool)> {
+    let ctx = auth.ctx();
+    for _ in 0..retry::WRITE_TRIES {
+        match auth.rt.sessions.start(&ctx, id, consent, at).await {
+            Ok(turn) => return Ok((turn.interviewer, turn.done)),
+            Err(e) => {
+                let e: RuntimeError = e.into();
+                if !retry::is_head_moved(&e) {
+                    return Err(e.into());
+                }
+                if let Some(message) = started_since(auth, id).await? {
+                    return Ok((message, false));
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+    tracing::warn!("interview start kept losing the head race; answering 503");
+    Err(retry::busy())
+}
+
+/// The first interviewer message of the caller's own interview when it is `Active` now.
+async fn started_since(auth: &Authed, id: InterviewId) -> ApiResult<Option<String>> {
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    let Some(node) = view
+        .node(id.into())
+        .await?
+        .filter(|n| n.ty.as_str() == Interview::TYPE)
+    else {
+        return Ok(None);
+    };
+    let node = node.into_inner();
+    let Ok(record) = ko_kernel::Record::<Interview>::from_node(&node) else {
+        return Ok(None);
+    };
+    let iv = record.value;
+    if iv.interviewee != auth.identity.person || iv.status != InterviewStatus::Active {
+        return Ok(None);
+    }
+    Ok(Some(last_interviewer(&node.props).unwrap_or_default()))
+}
+
+/// The ids of the interview's stored replies, read as the system (never shown to anyone).
+async fn reply_sources(auth: &Authed, id: InterviewId) -> ApiResult<Vec<String>> {
+    let view = auth
+        .rt
+        .graph
+        .view(&auth.rt.system_ctx(), &Ref::main())
+        .await?;
+    let Some(node) = view.node(id.into()).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(node
+        .props
+        .get("transcript")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.get("speaker").and_then(Value::as_str) == Some("interviewee"))
+        .filter_map(|e| e.get("source").and_then(Value::as_str).map(str::to_owned))
+        .collect())
+}
+
+/// Whether a reply with this text and language was stored since `seen` (the replies there
+/// were before the first try): the reply of an earlier try of ours that stored it but lost
+/// the race in the step after it. Compared by content so that another reply of the same person
+/// arriving at the same time is not taken for ours; two identical replies count as one.
+async fn reply_landed(
+    auth: &Authed,
+    id: InterviewId,
+    seen: &[String],
+    text: &str,
+    language: &str,
+) -> ApiResult<bool> {
+    let view = auth
+        .rt
+        .graph
+        .view(&auth.rt.system_ctx(), &Ref::main())
+        .await?;
+    for source in reply_sources(auth, id).await? {
+        if seen.contains(&source) {
+            continue;
+        }
+        let Ok(source_id) = source.parse::<ko_kernel::SourceId>() else {
+            continue;
+        };
+        let Some(n) = view.node(source_id.into()).await? else {
+            continue;
+        };
+        if let Ok(r) = ko_kernel::Record::<Source>::from_node(&n)
+            && let SourceContent::Inline {
+                text: stored,
+                language: lang,
+            } = r.value.content
+            && stored == text
+            && lang == language
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `queue_interview_reply`, run again when it loses the race for the head.
+///
+/// The call is two writes: the reply is stored (a commit), then the work is queued (the
+/// interview's `work` flags, a commit, then the job). A lost race before the reply is stored
+/// stored nothing, so the whole call is run again; it checks the interviewee, the status, the
+/// pause and a finish already asked for on the new head. A lost race after the reply was
+/// stored must not store it a second time, so then (found by looking for a reply with this
+/// text that was not there before the first try) only the queueing is run again
+/// (`retry_interview_work`, which queues what is owed and nothing when a job already answered
+/// the reply).
+async fn reply_retrying(
+    auth: &Authed,
+    id: InterviewId,
+    text: &str,
+    language: &str,
+    confidential: bool,
+    at: chrono::DateTime<Utc>,
+) -> ApiResult<InterviewWork> {
+    let ctx = auth.ctx();
+    let seen = reply_sources(auth, id).await?;
+    let mut stored = false;
+    for _ in 0..retry::outer(HEAD_TRIES_BELOW) {
+        let tried = if stored {
+            auth.rt.retry_interview_work(&ctx, id, at).await
+        } else {
+            auth.rt
+                .queue_interview_reply(&ctx, id, text, language, confidential, at)
+                .await
+        };
+        match tried {
+            Ok(work) => return Ok(work),
+            Err(e) if retry::is_head_moved(&e) => {
+                if !stored {
+                    stored = reply_landed(auth, id, &seen, text, language).await?;
+                }
+                tokio::task::yield_now().await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    tracing::warn!(
+        stored,
+        "interview reply kept losing the head race; answering 503"
+    );
+    if stored {
+        // The words are stored; only the interviewer's answer is not queued. Saying
+        // `write_busy` would invite the client to send the reply again and store it twice.
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "queue_busy",
+            "your reply was stored, but the interviewer's answer could not be queued because \
+             the branch kept changing; do not send the reply again, ask for \
+             POST /v1/interviews/{id}/retry",
+        )
+        .with_details(json!({ "stored": true })));
+    }
+    Err(retry::busy())
 }
 
 // ---------------------------------------------------------------- reading and queued work
@@ -523,17 +709,15 @@ pub async fn reply(
     }
     quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
     let changes = state.runtime.interview_changes();
-    let work = auth
-        .rt
-        .queue_interview_reply(
-            &auth.ctx(),
-            id,
-            &body.text,
-            &body.language,
-            body.confidential,
-            Utc::now(),
-        )
-        .await?;
+    let work = reply_retrying(
+        &auth,
+        id,
+        &body.text,
+        &body.language,
+        body.confidential,
+        Utc::now(),
+    )
+    .await?;
     spawn_worker(&state);
     let work = wait_for(&auth, id, changes, wait, work).await?;
     answer(&auth, id, work).await
@@ -551,10 +735,15 @@ pub async fn complete(
     let id: InterviewId = parse_id(&id)?;
     let wait = wait_of(&params)?;
     let changes = state.runtime.interview_changes();
-    let work = auth
-        .rt
-        .queue_interview_complete(&auth.ctx(), id, Utc::now())
-        .await?;
+    // Setting the finish flag is idempotent and the call checks the interviewee and the status
+    // again on every run, so a lost race (nothing stored, or the flag already set) is run
+    // again as it is; asking twice queues the work twice and finishes once.
+    let ctx = auth.ctx();
+    let at = Utc::now();
+    let work = retry::retrying(retry::outer(HEAD_TRIES_BELOW), || {
+        auth.rt.queue_interview_complete(&ctx, id, at)
+    })
+    .await?;
     spawn_worker(&state);
     let work = wait_for(&auth, id, changes, wait, work).await?;
     answer(&auth, id, work).await
@@ -571,10 +760,14 @@ pub async fn retry(
     let id: InterviewId = parse_id(&id)?;
     let wait = wait_of(&params)?;
     let changes = state.runtime.interview_changes();
-    let work = auth
-        .rt
-        .retry_interview_work(&auth.ctx(), id, Utc::now())
-        .await?;
+    // Reads what is owed and queues it again: idempotent, and the interviewee is checked on
+    // every run.
+    let ctx = auth.ctx();
+    let at = Utc::now();
+    let work = retry::retrying(retry::outer(HEAD_TRIES_BELOW), || {
+        auth.rt.retry_interview_work(&ctx, id, at)
+    })
+    .await?;
     if work.pending > 0 {
         spawn_worker(&state);
     }

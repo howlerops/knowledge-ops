@@ -26,6 +26,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::ApiState;
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
+use crate::retry::settled;
 use crate::routes::{ChannelSink, event, settle, step_parts, work_state};
 use crate::views::parse_id;
 
@@ -302,11 +303,16 @@ pub async fn create_thread(
     {
         return Err(ApiError::bad_request("title is too long"));
     }
-    let thread = auth
-        .rt
-        .chat
-        .create_thread(&auth.ctx(), body.title.as_deref(), now())
-        .await?;
+    // The engine tries the commit again while it loses the race for the head (100 times;
+    // each try begins on the current head and checks that the person exists, and a lost race
+    // stored nothing, so there is never a second thread). A race still lost after that is a
+    // retryable 503, not a 409 (spec 0114).
+    let thread = settled(
+        auth.rt
+            .chat
+            .create_thread(&auth.ctx(), body.title.as_deref(), now())
+            .await,
+    )?;
     Ok((
         StatusCode::CREATED,
         Json(thread_summary(&thread, ThreadRole::Owner)),
@@ -347,14 +353,14 @@ pub async fn rename_thread(
         return Err(ApiError::bad_request("title is too long"));
     }
     let ctx = auth.ctx();
-    auth.rt.chat.rename(&ctx, id, &body.title, now()).await?;
+    settled(auth.rt.chat.rename(&ctx, id, &body.title, now()).await)?;
     let view = auth.rt.chat.thread(&ctx, id).await?;
     Ok(Json(thread_summary(&view.thread, view.role)))
 }
 
 pub async fn delete_thread(auth: Authed, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let id = parse_id(&id)?;
-    auth.rt.chat.delete_thread(&auth.ctx(), id, now()).await?;
+    settled(auth.rt.chat.delete_thread(&auth.ctx(), id, now()).await)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -375,10 +381,12 @@ pub async fn share_thread(
         "participant" => ThreadRole::Participant,
         _ => return Err(ApiError::bad_request("role must be viewer or participant")),
     };
-    auth.rt
-        .chat
-        .share(&auth.ctx(), id, person, role, now())
-        .await?;
+    settled(
+        auth.rt
+            .chat
+            .share(&auth.ctx(), id, person, role, now())
+            .await,
+    )?;
     Ok(Json(json!({ "person": person, "role": role_str(role) })))
 }
 
@@ -388,7 +396,7 @@ pub async fn unshare_thread(
 ) -> ApiResult<StatusCode> {
     let id = parse_id(&id)?;
     let person: PersonId = parse_id(&person)?;
-    auth.rt.chat.unshare(&auth.ctx(), id, person, now()).await?;
+    settled(auth.rt.chat.unshare(&auth.ctx(), id, person, now()).await)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -480,10 +488,11 @@ pub async fn save_capture(
     ApiJson(body): ApiJson<SaveBody>,
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
-    let saved = auth
-        .rt
-        .save_capture(&auth.ctx(), id, body.confidential, now())
-        .await?;
+    let saved = settled(
+        auth.rt
+            .save_capture(&auth.ctx(), id, body.confidential, now())
+            .await,
+    )?;
     settle(&state).await;
     let work = work_state(&state, auth.identity.tenant).await;
     Ok(Json(
@@ -493,7 +502,7 @@ pub async fn save_capture(
 
 pub async fn dismiss_capture(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
-    auth.rt.chat.dismiss_capture(&auth.ctx(), id, now()).await?;
+    settled(auth.rt.chat.dismiss_capture(&auth.ctx(), id, now()).await)?;
     Ok(Json(json!({ "id": id, "status": "dismissed" })))
 }
 
@@ -513,17 +522,18 @@ pub async fn correct_turn(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let id = parse_id(&id)?;
     non_empty(&body.correction, "correction")?;
-    let saved = auth
-        .rt
-        .correct(
-            &auth.ctx(),
-            id,
-            body.claim,
-            &body.correction,
-            body.confidential,
-            now(),
-        )
-        .await?;
+    let saved = settled(
+        auth.rt
+            .correct(
+                &auth.ctx(),
+                id,
+                body.claim,
+                &body.correction,
+                body.confidential,
+                now(),
+            )
+            .await,
+    )?;
     settle(&state).await;
     let work = work_state(&state, auth.identity.tenant).await;
     Ok((
@@ -552,10 +562,12 @@ pub async fn rate_turn(
     {
         return Err(ApiError::bad_request("comment is too long"));
     }
-    auth.rt
-        .chat
-        .rate(&auth.ctx(), id, body.rating, body.comment.as_deref(), now())
-        .await?;
+    settled(
+        auth.rt
+            .chat
+            .rate(&auth.ctx(), id, body.rating, body.comment.as_deref(), now())
+            .await,
+    )?;
     Ok(Json(
         json!({ "turn": id, "rating": rating_str(body.rating) }),
     ))
@@ -591,11 +603,12 @@ pub async fn add_memory(
     ApiJson(body): ApiJson<NewMemory>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     non_empty(&body.text, "text")?;
-    let memory = auth
-        .rt
-        .chat
-        .add_memory(&auth.ctx(), body.kind, &body.text, now())
-        .await?;
+    let memory = settled(
+        auth.rt
+            .chat
+            .add_memory(&auth.ctx(), body.kind, &body.text, now())
+            .await,
+    )?;
     Ok((StatusCode::CREATED, Json(memory_json(&memory))))
 }
 
@@ -611,17 +624,18 @@ pub async fn update_memory(
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
     non_empty(&body.text, "text")?;
-    let memory = auth
-        .rt
-        .chat
-        .update_memory(&auth.ctx(), id, &body.text, now())
-        .await?;
+    let memory = settled(
+        auth.rt
+            .chat
+            .update_memory(&auth.ctx(), id, &body.text, now())
+            .await,
+    )?;
     Ok(Json(memory_json(&memory)))
 }
 
 pub async fn delete_memory(auth: Authed, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let id = parse_id(&id)?;
-    auth.rt.chat.delete_memory(&auth.ctx(), id, now()).await?;
+    settled(auth.rt.chat.delete_memory(&auth.ctx(), id, now()).await)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -639,10 +653,12 @@ pub async fn set_memory_settings(
     auth: Authed,
     ApiJson(body): ApiJson<SettingsBody>,
 ) -> ApiResult<Json<Value>> {
-    auth.rt
-        .chat
-        .set_memory_enabled(&auth.ctx(), body.enabled, now())
-        .await?;
+    settled(
+        auth.rt
+            .chat
+            .set_memory_enabled(&auth.ctx(), body.enabled, now())
+            .await,
+    )?;
     Ok(Json(json!({ "enabled": body.enabled })))
 }
 

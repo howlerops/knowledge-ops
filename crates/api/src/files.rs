@@ -368,7 +368,16 @@ pub async fn upload(
         labels: form.labels,
         now: Utc::now(),
     };
-    let uploaded = auth.rt.upload_file(&ctx, upload).await?;
+    // The write is one commit; a lost race stored nothing and dropped the bytes it had put in
+    // the vault, so the whole upload is run again. Each run reads the places, the caller's
+    // right to write there and the labels again, and looks for the same bytes again (an
+    // identical upload that landed meanwhile makes this one a duplicate, not a second file).
+    // Metering and the extraction job come after the commit, once. The files engine already
+    // tries 4 times, so the route's bound is the total divided by that.
+    let uploaded = crate::retry::retrying(crate::retry::outer(4), || {
+        auth.rt.upload_file(&ctx, upload.clone())
+    })
+    .await?;
     // With an inline worker the file's text is read before the caller answers.
     settle(&state).await;
     let work = work_state(&state, auth.identity.tenant).await;

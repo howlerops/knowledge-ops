@@ -570,3 +570,48 @@ Source: `src/dev/callback.rs`, `src/dev/canary.rs`, `src/ui.rs`, `src/custom.rs`
   `KO_TEST_DATABASE_URL`) under `with_ingest_coalescing`; 2 extraction requests, all claims readable.
   The jobs are moved because `tests/common`'s `FlakyQueue` does not forward `take_waiting` or
   `abandon` (not in this spec's lane).
+
+## Interactive writes run again on a lost head race (spec 0114)
+
+- `retry.rs`: `retrying(tries, || call)` runs a write again while it fails only with
+  `HeadMoved` (any engine error, via `RuntimeError::is_head_moved`), yields between tries, and past
+  the bound answers `503 write_busy` (retryable, `details.retry_after_seconds`), never `409
+  head_moved`. `settled(result)` only maps a race still lost after the engine's own retries
+  (chat: 100) to that 503. Total commits tried stay near `audit::LEDGER_TRIES`: where the engine
+  below already tries `n` times the route's bound is `retry::outer(n)`.
+- A route may be run again only if a `HeadMoved` means nothing was stored and the call reads and
+  checks again what it depends on on every run. Per route:
+  - `POST /v1/interviews` (`self_start`: one commit; a new id per run), `decline` / `approve` /
+    `reject` (one commit; the caller's right, the interviewee and the status are checked again on
+    the new head, so an interview someone else already decided is refused, not decided twice),
+    `POST /v1/interviews/{id}/complete` and `/retry` (idempotent: the finish flag is set once,
+    the interviewee and status are checked on every run), `POST /v1/files` (one commit; the
+    bytes put in the vault are dropped when it fails; places, rights, labels and the duplicate
+    check are read again, so an identical upload that landed meanwhile makes this one a
+    duplicate): `retrying`.
+  - `POST /v1/interviews/{id}/start` (`interviews::start_retrying`): `Sessions::start` asks the
+    model, commits `Active` + first message, then commits the proposed questions as asked. A
+    lost race in the first commit stored nothing: run again (the model is asked again; the
+    message that lost is dropped). A lost race in the second leaves the interview `Active`:
+    running `start` again would be `wrong_status`, so the stored first message is answered
+    (`done` false, and the proposed questions stay `open`, not `asked`: a fix in `ko-interview`
+    would retry that second commit and keep the model's message across tries).
+  - `POST /v1/interviews/{id}/reply` and `/voice` (`interviews::reply_retrying`): the call stores
+    the reply, then queues the work. Before the reply is stored a lost race is run again as a
+    whole (interviewee, status, pause and a finish already asked for are checked again). After
+    it, a reply with the same text that was not there before the first try is looked for in the
+    transcript (read as the system, only to compare); if found only `retry_interview_work` is
+    run again, so the reply is never stored twice. Past the bound with the reply stored the
+    answer is `503 queue_busy` ("your reply was stored ... ask for POST .../retry"), a different
+    code from `write_busy` because sending the reply again would duplicate it. Voice
+    transcription is outside the loop (never repeated).
+  - Chat routes (`POST /v1/threads`, rename, delete, share, unshare, dismiss, rating, memory,
+    `save_capture`, `correct`): the engine already retries 100 times; `settled` turns what is
+    left into `503 write_busy`.
+- Kept as `409 head_moved` on purpose: `branch_post` (merge: the client's branches, 10 tries) and
+  `put_clearances` / `custom.rs` (spec 0114 leaves them). Not changed, still `409` after the
+  engine's own tries: `resolve_conflict` (several writes), `propose_ontology`, file `share`,
+  `labels`, `erase`, `perceptions`, attachments, Slack and MCP writes (`mcp.rs`), `admin`
+  erasures and reindex.
+- Tests: `tests/head_moved_retry.rs` (the `Lossy` store loses N races per commit message and
+  yields before each commit).

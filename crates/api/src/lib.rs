@@ -20,6 +20,7 @@ mod mcp;
 mod model_settings;
 mod presets;
 mod quota;
+mod retry;
 mod routes;
 mod scim;
 mod serve;

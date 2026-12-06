@@ -97,6 +97,26 @@ pub type PurgeHook = Arc<
         + Sync,
 >;
 
+/// Where a test hook is called during a commit (spec 0113). Not part of the supported API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitHookPoint {
+    /// The data and ledger commit is on the branch; the index row is not written yet.
+    DataWritten,
+}
+
+/// A test hook: awaited at each [`CommitHookPoint`] of every commit of this store. It may wait
+/// forever (so that a test drops the commit future there) and an `Err` fails the commit there.
+#[doc(hidden)]
+pub type CommitHook = Arc<
+    dyn Fn(
+            CommitHookPoint,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 impl OmnigraphConfig {
     /// A configuration with the default handle cap (64).
     pub fn new(root: impl Into<String>) -> Self {
@@ -139,6 +159,8 @@ pub struct OmnigraphStore {
     failpoint: std::sync::Mutex<Option<PurgeStep>>,
     /// Test hook called at each step of a purge (spec 0088).
     hook: std::sync::Mutex<Option<PurgeHook>>,
+    /// Test hook called between the two engine commits of a commit (spec 0113).
+    commit_hook: std::sync::Mutex<Option<CommitHook>>,
     /// Test hook: name builds as before spec 0088 (`graph.omni.g<N+1>`, no attempt id), to make
     /// roots of that kind.
     legacy_names: std::sync::atomic::AtomicBool,
@@ -202,6 +224,7 @@ impl OmnigraphStore {
             state: tokio::sync::Mutex::new(State::default()),
             failpoint: std::sync::Mutex::new(None),
             hook: std::sync::Mutex::new(None),
+            commit_hook: std::sync::Mutex::new(None),
             legacy_names: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -337,6 +360,13 @@ impl OmnigraphStore {
     #[doc(hidden)]
     pub fn set_purge_hook(&self, hook: Option<PurgeHook>) {
         *self.hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    /// Test hook: `hook` is awaited between the data commit and the index commit of every
+    /// commit and merge of this store. `None` clears it.
+    #[doc(hidden)]
+    pub fn set_commit_hook(&self, hook: Option<CommitHook>) {
+        *self.commit_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
     async fn at(&self, point: PurgeHookPoint, name: &str) -> Result<(), StoreError> {
@@ -551,6 +581,7 @@ impl OmnigraphStore {
 
     /// Writes one of our commits to `branch`: data rows, ledger row, then the index row.
     async fn write_commit(
+        &self,
         g: &Graph,
         ctx: &TenantCtx,
         branch: &BranchName,
@@ -589,6 +620,16 @@ impl OmnigraphStore {
         let og = g
             .write(&og_branch(branch), &id, rows, Some((&commit, depth, false)))
             .await?;
+        let hook = self
+            .commit_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(h) = hook {
+            h(CommitHookPoint::DataWritten)
+                .await
+                .map_err(|m| StoreError::Backend(format!("commit hook: {m}")))?;
+        }
         g.index(&Rec {
             commit: commit.clone(),
             depth,
@@ -768,7 +809,7 @@ impl Store for OmnigraphStore {
         };
         g.create_index_branch().await?;
         let g = Arc::new(g);
-        let root = Self::write_commit(&g, ctx, &BranchName::main(), vec![], meta, &[], 0).await?;
+        let root = self.write_commit(&g, ctx, &BranchName::main(), vec![], meta, &[], 0).await?;
         self.touch(&mut st, tenant, g);
         Ok(root)
     }
@@ -848,7 +889,7 @@ impl Store for OmnigraphStore {
         check_integrity(&g, &og, &changes.changes).await?;
         let depth = g.rec(&head).await?.depth + 1;
         let commit =
-            Self::write_commit(&g, ctx, branch, vec![head], meta, &changes.changes, depth).await?;
+            self.write_commit(&g, ctx, branch, vec![head], meta, &changes.changes, depth).await?;
         self.compact_if_due(&g, branch, depth).await;
         Ok(commit)
     }
@@ -914,7 +955,7 @@ impl Store for OmnigraphStore {
         let changes = changes_from_diff(&ours.diff(&merged));
         let depth = g.rec(&t_head).await?.depth.max(g.rec(&s_head).await?.depth) + 1;
         let commit =
-            Self::write_commit(&g, ctx, target, vec![t_head, s_head], meta, &changes, depth)
+            self.write_commit(&g, ctx, target, vec![t_head, s_head], meta, &changes, depth)
                 .await?;
         self.compact_if_due(&g, target, depth).await;
         Ok(MergeOutcome::Merged(commit))

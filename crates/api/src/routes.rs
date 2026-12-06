@@ -191,11 +191,16 @@ pub async fn create_interview(
     ApiJson(body): ApiJson<NewInterview>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     non_empty(&body.topic, "topic")?;
-    let record = auth
-        .rt
-        .sessions
-        .self_start(&auth.ctx(), &body.topic, body.mode, &body.language, now())
-        .await?;
+    // One commit, begun on the current head each time: a lost race stored nothing, so the
+    // whole call is run again (a new interview id each time; the person is checked again).
+    let ctx = auth.ctx();
+    let at = now();
+    let record = crate::retry::retrying(crate::retry::WRITE_TRIES, || {
+        auth.rt
+            .sessions
+            .self_start(&ctx, &body.topic, body.mode.clone(), &body.language, at)
+    })
+    .await?;
     let iv = &record.value;
     Ok((
         StatusCode::CREATED,
@@ -221,14 +226,9 @@ pub async fn start_interview(
 ) -> ApiResult<Json<Value>> {
     let id: InterviewId = parse_id(&id)?;
     quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
-    let turn = auth
-        .rt
-        .sessions
-        .start(&auth.ctx(), id, body.consent, now())
-        .await?;
-    Ok(Json(
-        json!({ "interviewer": turn.interviewer, "done": turn.done }),
-    ))
+    let (interviewer, done) =
+        crate::interviews::start_retrying(&auth, id, body.consent, now()).await?;
+    Ok(Json(json!({ "interviewer": interviewer, "done": done })))
 }
 
 #[derive(Clone, Copy)]
@@ -270,17 +270,24 @@ async fn interview_action(
 ) -> ApiResult<Json<Value>> {
     let id: InterviewId = parse_id(&id)?;
     let ctx = auth.ctx();
+    let at = now();
+    // Each is one commit that loads the interview, checks the caller (the interviewee, or the
+    // right to approve) and the status, and commits on the head it began on. A lost race
+    // stored nothing and the run after it decides again on the new head, so a stale decision
+    // (an interview already declined or approved by someone else, a role taken away) is
+    // refused as it would be on a first try.
+    let tries = crate::retry::WRITE_TRIES;
     let result = match action {
         InterviewAction::Decline => {
-            auth.rt.sessions.decline(&ctx, id, now()).await?;
+            crate::retry::retrying(tries, || auth.rt.sessions.decline(&ctx, id, at)).await?;
             "declined"
         }
         InterviewAction::Approve => {
-            auth.rt.sessions.approve(&ctx, id, now()).await?;
+            crate::retry::retrying(tries, || auth.rt.sessions.approve(&ctx, id, at)).await?;
             "approved"
         }
         InterviewAction::Reject => {
-            auth.rt.sessions.reject(&ctx, id, now()).await?;
+            crate::retry::retrying(tries, || auth.rt.sessions.reject(&ctx, id, at)).await?;
             "rejected"
         }
     };
