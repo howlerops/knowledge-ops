@@ -1,0 +1,6 @@
+id = "0105"
+commit = "2611eec"
+landed_at = "2026-12-06T04:40:12Z"
+agent = "worker0105"
+tests_passed = 98
+notes = "Interview work and mark_ingested retry lost races; is_head_moved walks every engine error; JobQueue::abandon gives back a dropped job (MemoryQueue). PgJobQueue still waits out the lease"
