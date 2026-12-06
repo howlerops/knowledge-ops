@@ -69,6 +69,10 @@ def sh(*a, check=True):
     return subprocess.run(a, capture_output=True, text=True, check=check)
 
 
+def psql_one(url: str, sql: str) -> str:
+    return subprocess.run(["psql", url, "-tAc", sql], capture_output=True, text=True, timeout=30).stdout.strip()
+
+
 def reset_db():
     base = f"postgres://ko@127.0.0.1:{PG_PORT}/postgres"
     sh("psql", base, "-c", f"DROP DATABASE IF EXISTS {PG_DB} WITH (FORCE)")
@@ -106,7 +110,8 @@ def log_counts(path: str, offset: int):
 class Garage:
     """A private Garage (S3 API) in Docker for one session; fresh data per session (spec 0112)."""
 
-    def __init__(self, workdir: str):
+    def __init__(self, workdir: str, log: str = "warn"):
+        self.log = log  # "info" logs one line per request (for `s3mark`/`s3since`)
         self.dir = workdir
         self.s3, self.rpc, self.admin = GARAGE_BASE + 1, GARAGE_BASE + 2, GARAGE_BASE + 3
         self.bucket, self.prefix, self.region = "ko-graphs", "graphs", "garage"
@@ -127,7 +132,7 @@ class Garage:
             f'rpc_secret = "{secrets.token_hex(32)}"\n\n[s3_api]\ns3_region = "{self.region}"\n'
             f'api_bind_addr = "127.0.0.1:{self.s3}"\n\n[admin]\napi_bind_addr = "127.0.0.1:{self.admin}"\n'
             f'admin_token = "{secrets.token_hex(16)}"\n')
-        sh("docker", "run", "-d", "--name", GARAGE_NAME, "--network", "host", "-e", "RUST_LOG=garage_api=warn",
+        sh("docker", "run", "-d", "--name", GARAGE_NAME, "--network", "host", "-e", f"RUST_LOG=garage_api={self.log}",
            "-v", f"{self.dir}/garage.toml:/etc/garage.toml:ro", "-v", f"{self.dir}/meta:/meta",
            "-v", f"{self.dir}/data:/data", GARAGE_IMAGE, "/garage", "-c", "/etc/garage.toml", "server")
         for _ in range(60):
@@ -171,8 +176,86 @@ class Garage:
         out["garage_dir_mb"] = int(du[0]) if du else None
         return out
 
+    def s3cli(self, *a) -> str:
+        env = dict(os.environ, S3_ENDPOINT=f"http://127.0.0.1:{self.s3}", S3_REGION=self.region, S3_BUCKET=self.bucket,
+                   S3_ACCESS_KEY=self.ak, S3_SECRET_KEY=self.sk, NO_PROXY="127.0.0.1")
+        p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "..", "real", "s3_scan.py"), *a],
+                           capture_output=True, text=True, env=env, timeout=900)
+        return p.stdout
+
+    def deep(self) -> dict:
+        """Graph commits as the engine counts them: the objects under `__manifest/_versions/` of the
+        tenant's graph (one per graph commit on any branch, compaction commits included). Lists only
+        that prefix (a listing of the whole bucket takes minutes at 100,000 objects); the tenant's
+        directory name is its id, read from the control database."""
+        try:
+            tid = psql_one(PG_URL, "select id from tenants limit 1")
+            base = f"{self.prefix}/{tid}/graph.omni/"
+            n = int(self.s3cli("count", "--prefix", base + "__manifest/_versions/").strip() or 0)
+            return {"engine_commits_main_manifest_versions": n}
+        except Exception as e:  # noqa: BLE001
+            return {"deep_error": type(e).__name__}
+
+    def log_lines(self) -> list:
+        out = subprocess.run(["docker", "logs", GARAGE_NAME], capture_output=True, text=True)
+        return ANSI.sub("", out.stdout + out.stderr).splitlines()
+
+    def since(self, mark: int) -> dict:
+        """Requests the server made since `mark` (needs garage_log "info"): by method, and by the
+        kind of object (ids and numbers folded), counts only."""
+        by_method: dict = {}
+        by_kind: dict = {}
+        for line in self.log_lines()[mark:]:
+            m = re.search(r"\d+\.\d+\.\d+\.\d+:\d+ (GET|HEAD|PUT|POST|DELETE) /" + self.bucket + r"/(\S*)", line)
+            if not m:
+                continue
+            meth, path = m.group(1), m.group(2).split("?")[0]
+            by_method[meth] = by_method.get(meth, 0) + 1
+            parts = [re.sub(r"[0-9a-f]{8,}|\d+", "N", p) for p in path.split("/")]
+            kind = f"{meth} " + "/".join(parts[2:][-3:]) if len(parts) > 2 else f"{meth} {path}"
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+        top = dict(sorted(by_kind.items(), key=lambda kv: -kv[1])[:14])
+        return {"requests": sum(by_method.values()), "by_method": by_method, "top_kinds": top}
+
     def stop(self):
         sh("docker", "rm", "-f", GARAGE_NAME, check=False)
+
+
+class Pid:
+    """A process this harness did not start in this run (spec 0112 `attach`): same calls as Popen."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+
+    def _alive(self) -> bool:
+        try:
+            with open(f"/proc/{self.pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def poll(self):
+        return None if self._alive() else 0
+
+    def send_signal(self, sig):
+        os.kill(self.pid, sig)
+
+    def kill(self):
+        os.kill(self.pid, signal.SIGKILL)
+
+    def wait(self, timeout=None):
+        t = time.monotonic()
+        while self._alive():
+            if timeout is not None and time.monotonic() - t > timeout:
+                raise subprocess.TimeoutExpired(str(self.pid), timeout)
+            time.sleep(0.2)
+        return 0
+
+
+def environ_of(pid: int) -> dict:
+    """The environment of a running process (for `attach`; values are never printed)."""
+    raw = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+    return dict(x.decode().split("=", 1) for x in raw if b"=" in x)
 
 
 class Srv:
@@ -229,9 +312,20 @@ async def session(plan: dict, out_path: str):
     label = plan["label"]
     data = f"{ROOT}/run.{label}"
     os.makedirs(LOGS, exist_ok=True)
-    shutil.rmtree(data, ignore_errors=True)
-    os.makedirs(data)
-    token = "load-" + secrets.token_hex(12)
+    # "attach": {"server_pid": N, "stub_pid": M, "already": K} continues a session whose harness process
+    # was killed without cleanup (server, stub and Garage still running on `data`): the server's own
+    # environment gives the token and the S3 key; K records are already stored and verified.
+    attach = plan.get("attach")
+    penv = None
+    if attach and attach.get("server_pid"):
+        penv = environ_of(attach["server_pid"])
+        token = penv["KO_DEV_TOKEN"]
+    elif attach:  # the server is gone (it was killed): start a new one on the same data
+        token = "load-" + secrets.token_hex(12)
+    else:
+        shutil.rmtree(data, ignore_errors=True)
+        os.makedirs(data)
+        token = "load-" + secrets.token_hex(12)
     env = {
         "PATH": os.environ["PATH"], "KO_BIND": f"127.0.0.1:{API_PORT}", "KO_DEV_TOKEN": token,
         "KO_PROVIDER": "openai", "KO_MODEL": "stub-model", "OPENAI_API_KEY": "placeholder",
@@ -243,24 +337,58 @@ async def session(plan: dict, out_path: str):
     }
     garage = None
     if plan["kind"] == "omni":
-        env.update(KO_DATA_DIR=f"{data}/data", KO_VAULT_DIR=f"{data}/vault",
-                   KO_MASTER_KEY=base64.b64encode(secrets.token_bytes(32)).decode())
+        # the vault's master key is kept in a file under the data directory (mode 0600) so that an
+        # `attach` that starts a new server on kept data uses the same key (a different key makes every
+        # read fail with "decryption failed": seen once, see the spike)
+        keyfile = f"{data}/master.key"
+        if os.path.exists(keyfile):
+            mkey = open(keyfile).read().strip()
+        else:
+            mkey = base64.b64encode(secrets.token_bytes(32)).decode()
+            os.makedirs(data, exist_ok=True)
+            fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(mkey)
+        env.update(KO_DATA_DIR=f"{data}/data", KO_VAULT_DIR=f"{data}/vault", KO_MASTER_KEY=mkey)
         if plan.get("storage") == "s3":
-            garage = Garage(f"{data}/garage")
-            garage.start()
-            env.update(garage.server_env())
+            garage = Garage(f"{data}/garage", plan.get("garage_log", "warn"))
+            if attach and penv:
+                garage.ak, garage.sk = penv["AWS_ACCESS_KEY_ID"], penv["AWS_SECRET_ACCESS_KEY"]
+                env = dict(penv)
+            elif attach:
+                info = garage.g("key", "info", "ko-key", "--show-secret").stdout
+                garage.ak = next(l.split()[-1] for l in info.splitlines() if "Key ID" in l)
+                garage.sk = next(l.split()[-1] for l in info.splitlines() if "Secret key" in l)
+                env.update(garage.server_env())
+            else:
+                garage.start()
+                env.update(garage.server_env())
     if plan.get("pg"):
-        reset_db()
+        if not attach:
+            reset_db()
         env["KO_DATABASE_URL"] = PG_URL
     env.update(plan.get("env", {}))
     binary = plan["server"]  # already a private copy under ROOT, so a rebuild changes nothing
-    stub = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "stub.py"), "--port", str(STUB_PORT)],
-                            stdout=open(f"{LOGS}/{label}.stub.log", "w"), stderr=subprocess.STDOUT)
-    await asyncio.sleep(1.5)
     logp = f"{LOGS}/{label}.server.log"
-    open(logp, "w").close()
-    srv = Srv(binary, env, data, logp)
-    srv.start()
+    if attach:
+        if attach.get("stub_pid"):
+            stub = Pid(attach["stub_pid"])
+        else:
+            stub = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "stub.py"), "--port", str(STUB_PORT)],
+                                    stdout=open(f"{LOGS}/{label}.stub.log", "a"), stderr=subprocess.STDOUT)
+            await asyncio.sleep(1.5)
+        srv = Srv(binary, env, data, logp)
+        if attach.get("server_pid"):
+            srv.p = Pid(attach["server_pid"])
+        else:
+            srv.start()
+    else:
+        stub = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "stub.py"), "--port", str(STUB_PORT)],
+                                stdout=open(f"{LOGS}/{label}.stub.log", "w"), stderr=subprocess.STDOUT)
+        await asyncio.sleep(1.5)
+        open(logp, "w").close()
+        srv = Srv(binary, env, data, logp)
+        srv.start()
     res = open(out_path, "a")
 
     def emit(rec):
@@ -296,10 +424,12 @@ async def session(plan: dict, out_path: str):
         secs = await w.sign_in_all(plan.get("people", 64))
         emit({"event": "sign_in", "people": len(w.people), "secs": round(secs, 1),
               "per_person_ms": round(secs / len(w.people) * 1000, 1)})
-        off = 0
-        total_seeded = 0
+        off = os.path.getsize(logp) if attach and os.path.exists(logp) else 0
+        base_seeded = attach.get("already", 0) if attach else 0
+        total_seeded = base_seeded
+        marks: dict = {}
 
-        async def grow(to: int, conc: int, mode: str = "chat", every: int = 0):
+        async def grow(to: int, conc: int, mode: str = "chat", every: int = 0, budget_s: float | None = None):
             """Seeds up to `to` records through the public chat + save path, reporting memory
             and rate every `step` records, then waits for the queue and reads back."""
             nonlocal total_seeded, off
@@ -318,8 +448,10 @@ async def session(plan: dict, out_path: str):
                 s = await loadgen.seed_interviews(w, n, concurrency=conc, progress=progress, step=step)
                 n = s["seeded"]
             else:
-                s = await loadgen.seed(w, n, concurrency=conc, progress=progress, step=step)
-            total_seeded += n
+                s = await loadgen.seed(w, n, concurrency=conc, progress=progress, step=step, budget_s=budget_s,
+                                       stop_when=lambda: free_gb() < MIN_FREE_GB + 3.5 or loadgen.proc_rss_mb(srv.pid) > plan.get("max_rss_mb", 8192) * 0.9)
+                n = s["seeded"]
+            total_seeded = base_seeded + sum(1 for a in w.acked if a["kind"] in ("chat", "interview"))
             t_q = time.monotonic()
             idle = await wait_idle(plan.get("seed_drain", 900))
             vis = await loadgen.wait_visible(w, timeout=60)
@@ -328,7 +460,7 @@ async def session(plan: dict, out_path: str):
             emit({"event": "seed", "target": to, "mode": mode, "concurrency": conc, **s, "queue_drain_s": round(time.monotonic() - t_q, 1),
                   "queue_idle": idle, "jobs": pg_jobs(), "visible": vis, "verify": v, "log": lc,
                   "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1),
-                  "loadavg": os.getloadavg()[0], "cpu_s": cpu_s(), **(garage.stats() if garage else {})})
+                  "loadavg": os.getloadavg()[0], "cpu_s": cpu_s(), **(garage.stats() if garage else {}), **(garage.deep() if garage else {})})
 
         def pg_jobs():
             if not plan.get("pg"):
@@ -423,24 +555,8 @@ async def session(plan: dict, out_path: str):
             out["loadavg"] = os.getloadavg()[0]
             return out
 
-        await grow(plan["seed"], plan.get("seed_concurrency", 8))
-        await loadgen.collect_ids(w)
-        for lv in plan["levels"]:
-            if free_gb() < MIN_FREE_GB:
-                emit({"event": "stopped_low_disk", "free_gb": round(free_gb(), 1)})
-                break
-            if lv["workload"] == "seed":  # grow the workspace to lv["to"] records
-                await grow(lv["to"], lv.get("concurrency", 8), lv.get("mode", "chat"), lv.get("every", 0))
-                await loadgen.collect_ids(w)
-                continue
-            if lv["workload"] == "snapshot":
-                emit({"event": "snapshot", "seed": total_seeded, "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1),
-                      "loadavg": os.getloadavg()[0], "free_gb": round(free_gb(), 1), "cpu_s": cpu_s(),
-                      "jobs": pg_jobs(), **(garage.stats() if garage else {})})
-                continue
-            if lv["workload"] == "restart":
-                emit({"event": "restart", **(await restart(lv))})
-                continue
+        async def run_one_level(lv):
+            nonlocal off
             await w.stub.request("POST", "/_config", {"latency": lv.get("latency", 0)})
             before = len(w.acked)
             prof = None
@@ -456,8 +572,11 @@ async def session(plan: dict, out_path: str):
             rec["event"] = "level"
             rec["seed"] = total_seeded
             rec["jobs_after_load"] = pg_jobs()
+            if lv.get("no_wait"):  # for restart-under-load tests: the level ends with its jobs still queued
+                emit(rec)
+                await w.stub.request("POST", "/_config", {"latency": 0})
+                return
             if len(w.acked) > before:
-                t_q = time.monotonic()
                 rec["queue_wait"] = await wait_idle(lv.get("drain", 600))
                 rec["ack_to_readable"] = await w.probe.finish(60)
                 rec["jobs_after_wait"] = pg_jobs()
@@ -467,6 +586,40 @@ async def session(plan: dict, out_path: str):
                 rec["log_after"] = lc2
             emit(rec)
             await w.stub.request("POST", "/_config", {"latency": 0})
+
+        await grow(plan["seed"], plan.get("seed_concurrency", 8))
+        await loadgen.collect_ids(w)
+        for lv in plan["levels"]:
+            if free_gb() < MIN_FREE_GB:
+                emit({"event": "stopped_low_disk", "free_gb": round(free_gb(), 1)})
+                break
+            kind = lv["workload"]
+            try:
+                if kind == "seed":  # grow the workspace to lv["to"] records (or until lv["budget_s"] is spent)
+                    await grow(lv["to"], lv.get("concurrency", 8), lv.get("mode", "chat"), lv.get("every", 0), lv.get("budget_s"))
+                    await loadgen.collect_ids(w)
+                elif kind == "snapshot":
+                    emit({"event": "snapshot", "seed": total_seeded, "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1),
+                          "loadavg": os.getloadavg()[0], "free_gb": round(free_gb(), 1), "cpu_s": cpu_s(),
+                          "jobs": pg_jobs(), **(garage.stats() if garage else {}), **(garage.deep() if garage and lv.get("deep") else {})})
+                elif kind == "s3mark":
+                    marks["s3"] = len(garage.log_lines())
+                elif kind == "s3since":
+                    emit({"event": "s3since", "label": lv.get("label"), "seed": total_seeded, **garage.since(marks.get("s3", 0))})
+                elif kind == "verify":  # wait for the queue, read every acknowledged write back, check the ledger route
+                    q = await wait_idle(lv.get("drain", 900))
+                    v = await loadgen.verify(w)
+                    lc, off = log_counts(logp, off)
+                    emit({"event": "verify", "queue_wait": q, "verify": v, "log": lc, "jobs": pg_jobs(),
+                          "ledger": await loadgen.ledger_check(w)})
+                elif kind == "restart":
+                    emit({"event": "restart", **(await restart(lv))})
+                else:
+                    await run_one_level(lv)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001  (one failing level must not end a long session)
+                emit({"event": "level_error", "workload": kind, "error": f"{type(e).__name__}: {str(e)[:300]}"})
         emit({"event": "ledger", **(await loadgen.ledger_check(w))})
         emit({"event": "end", "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1),
               "data_mb": round(int(sh("du", "-sm", data).stdout.split()[0]), 1), **(garage.stats() if garage else {})})
@@ -477,9 +630,10 @@ async def session(plan: dict, out_path: str):
                 p.wait(timeout=15)
             except Exception:  # noqa: BLE001
                 p.kill()
-        if garage:
-            garage.stop()
-        shutil.rmtree(data, ignore_errors=True)
+        if not plan.get("keep_data"):  # keep_data: the harness died or a guard fired; clean up by hand (or `attach`)
+            if garage:
+                garage.stop()
+            shutil.rmtree(data, ignore_errors=True)
         res.close()
 
 

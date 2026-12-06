@@ -103,6 +103,44 @@ persistent server at 100,000 records cannot store the agreed peak write rate wit
 agreed delay. If it cannot, the next option to measure is Postgres as the graph store,
 before any split.
 
+## Result of the rerun (spike 0112, 2026-12-06)
+
+Decision 1 is built (specs 0105 to 0111). `docs/spikes/0112-load-on-the-persistent-server.md`
+ran the harness against one persistent server on a local Garage bucket with Postgres and a
+stub model, on a shared 4-core machine.
+
+| | target | persistent server | in-memory server, same harness |
+|---|---|---|---|
+| saves acknowledged per second | 50 | 0.25 to 1.3 at 1 to 8 writers; none completed in 20 s at 32 or more | 14 to 65, none lost |
+| stored within 60 s | every save | no: 1,000 saves took 26 to 28 minutes to drain after the last one | yes at 20 s of peak load, with coalescing on |
+| records | 500,000 | 997 reached; 10,000 and 100,000 not reached in the time budget | not rerun (limit about 8,000) |
+| search and open p95 | under 300 ms | met at 8 clients (52 ms, 38 ms); search 418 ms at 64 clients | not rerun |
+
+What it shows:
+
+- **The single-process fixes work, and the bucket store is now the limit.** One saved fact
+  is about 5 engine commits, 80 objects, 1.8 MB and about 1,235 bucket requests. Coalescing
+  makes no measurable difference on the persistent server because the time goes to serial
+  bucket round trips, not to the worker.
+- **The trigger of Decision 3 has fired.** The persistent server is 40 to 65 times short of
+  the write target at 1,000 records on a loopback bucket; a real bucket is slower (spike
+  0109: 11.6 to 12.3 s for one commit on R2). 100,000 records could not even be seeded.
+- **Two faults on the persistent server, not yet fixed:** a tenant can wedge on
+  `commit not found` (4 of 21 sessions at 8 to 16 writers: every read and write answers 404
+  until a restart, and the jobs are dead-lettered); and `head_moved` reaches the client as
+  409 on thread creation, interview start and upload (no interview completed at 4 or 8
+  concurrent interviewers).
+- **Not explained:** memory rising from under 1 GB to 3.4 to 3.8 GB in the mixed run.
+
+Next, in this order:
+
+1. Fix the two faults (they are correctness, whatever store is chosen).
+2. Measure the two ways out of the write limit side by side: the floor of the bucket
+   store's cost per save (fewer engine commits per write, fewer requests per commit), and
+   Postgres as the graph store for large tenants. The owner then chooses.
+3. Decision 2 (read replicas) waits for that choice: replicas multiply reads, and reads are
+   not the limit.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

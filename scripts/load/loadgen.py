@@ -135,6 +135,8 @@ async def timed(kind: str, coro, ok=lambda r: True):
         if err is None and not ok(r):
             err = "bad_body"
             BAD.setdefault(kind, r.text()[:300])
+        elif err is not None:  # spec 0112: the first body of each failing kind and status (error text only)
+            BAD.setdefault(f"{kind}:{r.status}", r.text()[:300])
         return kind, time.monotonic() - t, err, r
     except Exception as e:  # noqa: BLE001
         return kind, time.monotonic() - t, classify(None, e), None
@@ -256,6 +258,8 @@ class Client:
         except Exception as ex:  # noqa: BLE001
             r, err = None, classify(None, ex)
         self.rec("write_file", time.monotonic() - t, err)
+        if err and r is not None:
+            BAD.setdefault(f"write_file:{r.status}", r.text()[:300])
         if not err:
             if self.stats.recording:
                 self.stats.work[f"file:{r.json().get('work')}"] += 1
@@ -280,7 +284,11 @@ class Client:
         except Exception as ex:  # noqa: BLE001
             r, err = None, classify(None, ex)
         self.rec("write_bulk", time.monotonic() - t, err)
+        if err and r is not None:
+            BAD.setdefault(f"write_bulk:{r.status}", r.text()[:300])
         if not err:
+            if self.stats.recording:
+                self.stats.work[f"bulk:{r.json().get('work')}"] += 1
             who = self.idx % len(self.w.people)
             for tk in toks:
                 self.w.acked.append({"kind": "bulk", "who": who, "tok": tk, "conf": False, "t": time.time()})
@@ -585,6 +593,7 @@ class LagProbe:
 
 async def run_level(w: World, workload: str, clients: int, secs: float, warm: float) -> dict:
     stats = Stats()
+    BAD.clear()
     cs = [Client(w, i, stats) for i in range(clients)]
     started_acks = len(w.acked)
     rss: dict = {}
@@ -634,7 +643,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
 # ----------------------------------------------------------------------------- seeding / verification
 
 
-async def seed(w: World, n: int, concurrency: int = 48, label: str = "", progress=None, step: int = 1000) -> dict:
+async def seed(w: World, n: int, concurrency: int = 48, label: str = "", progress=None, step: int = 1000, budget_s: float | None = None, stop_when=None) -> dict:
     """Writes n knowledge records through chat + save (5 percent confidential), spread over people."""
     started = time.monotonic()
     stats = Stats()
@@ -648,7 +657,7 @@ async def seed(w: World, n: int, concurrency: int = 48, label: str = "", progres
         nonlocal todo, done
         while True:
             async with lock:
-                if todo <= 0:
+                if todo <= 0 or (budget_s is not None and time.monotonic() - started > budget_s) or (stop_when and stop_when()):
                     return
                 todo -= 1
             try:
@@ -660,6 +669,7 @@ async def seed(w: World, n: int, concurrency: int = 48, label: str = "", progres
                 progress(done, time.monotonic() - started, {f"{k}:{e}": v for (k, e), v in stats.errs.items()})
 
     await asyncio.gather(*(worker(c) for c in cs))
+    n = done  # a budget can end the stage early: report what was written
     return {"seeded": n, "secs": round(time.monotonic() - started, 1),
             "per_s": round(n / (time.monotonic() - started), 1),
             "errors": {f"{k}:{e}": v for (k, e), v in stats.errs.items()}}
@@ -745,7 +755,7 @@ async def verify(w: World, concurrency: int = 32, cap: int = 100000) -> dict:
     """Reads back every acknowledged write and checks what each other person may not see."""
     chat = [a for a in w.acked if a["kind"] == "chat" and not a.get("verified")]
     files = [a for a in w.acked if a["kind"] == "file" and not a.get("verified")]
-    ivs = [a for a in w.acked if a["kind"] == "interview" and not a.get("verified")]
+    ivs = [a for a in w.acked if a["kind"] in ("interview", "bulk") and not a.get("verified")]
     fbs: dict = {}
     for a in w.acked:
         if a["kind"] == "feedback":

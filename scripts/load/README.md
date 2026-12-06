@@ -38,3 +38,21 @@ Ports 39500-39599 (stub 39510, server 39511; `KO_LOAD_API_PORT`, `KO_LOAD_STUB_P
 | results | `results/0095-*.jsonl`, the server logs gzipped in `results/0095-logs/` (`first-*` are from the first pass with the earlier queue-wait) |
 
 Files named `...-invalid`, `...-aborted`, `...-disk-stop`, `...attempt1` are runs that were stopped or found unusable; the report says why.
+
+## Spec 0112 additions (the persistent server)
+
+Ports 39500-39599 (Garage S3 39501, RPC 39502, admin 39503, stub 39510, server 39511), database `ko_w112`,
+scratch `/var/tmp/ko-load112` (binaries, data, logs; removed at the end), Garage container `w112-garage`.
+Server logs of the report are gzipped in `results/0112-logs/`.
+
+| what | where |
+|---|---|
+| `"storage": "s3"` (kind `omni`) | `run_matrix.py` `Garage`: starts a fresh Garage (dxflrs/garage:v1.0.1, `--network host`) per session, makes bucket and key, probes conditional writes (`conditional_write_probe` in the `garage` event: Garage does not enforce them, so the server gets `KO_S3_ALLOW_UNCONDITIONAL_POINTER=1`, one server process) and runs `ko-server-omnigraph` on `KO_GRAPH_ROOT=s3://...`; removes the container and its data at the end |
+| `"env"` in a session | extra server variables, e.g. `{"KO_INGEST_COALESCE": "1"}` (coalescing off) or `{"RUST_LOG": "info"}` |
+| level kinds | `snapshot` (RSS, load, free disk, Garage's object and byte count; `"deep": true` also counts engine commits: objects under `__manifest/_versions/`), `restart` (SIGTERM, start on the same data; time to healthz, first search, first ask), `s3mark` / `s3since` (with `"garage_log": "info"`: S3 requests by method and object kind between two marks) |
+| seed level | `"budget_s"` stops a seed stage after that many seconds; a stage also stops when free disk is under 11.5 GB or RSS over 90 percent of `max_rss_mb` |
+| per-level record | `work_values` (the `work` field of save responses: `stored` or `accepted`), `ack_to_readable` (every 4th acknowledged chat save polled by its author once a second: p50, p95, max seconds from acknowledgement to readable, count over 60 s), `queue_wait`, errors by kind (`sse_error:<code>` for an ask stream that carries `event: error`), the first body of every failing kind and status in `bad_body_samples` |
+| guards | free disk under 8 GB or server RSS over 8,192 MB stops the session |
+| `plans112.py` | writes `plan_w112.json` (writers 1, 8, 64, 256; coalescing on and off; persistent and in memory), `plan_iv112.json` (interviews 4 and 8, uploads 8), `plan_size112.json` (sizes, reads, mixed, restart) |
+| `tables112.py` | `python3 -I tables112.py results/0112-*.jsonl` prints every table of the report |
+| results | `results/0112-*.jsonl`, `results/tables-0112.md` |

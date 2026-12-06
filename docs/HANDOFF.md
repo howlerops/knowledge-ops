@@ -137,17 +137,18 @@ shape of the real one (`evals/results/superseded/README.md`).
   replies are deleted in Slack on erasure, and a refusal is reported and retried); the title and address of a connector document deleted
   at its source; claims from connector chunks replaced by an update; and a merge made between an erasure and
   its purge. A rewritten commit keeps its id but the id no longer verifies as a hash.
-- **Large tenants (ADR 0016, proposed).** Measured on one shared machine with a stub model
-  (spikes 0089, 0092-after, 0091, 0095). Persistent store: warm reads make 0 bucket requests
-  up to 100,000 items; a commit costs 215 to 731 requests; one writer per tenant. Whole
-  server, in-memory store, up to 5,020 records: no acknowledged chat save lost at 1 to 256
-  writers, but saves are stored 2 to 6 per second while 25 to 50 are acknowledged, so
-  bursts leave minutes of backlog. Not fixed: interview replies are lost with 4 or more
-  concurrent interviewers; an upload can answer 500 after storing the file; a job inside a
-  dropped request is stranded for 300 s (lost on the in-memory queue); read cost per
-  request grows with the records; dead letters are only logged. The in-memory server holds
-  about 8,000 records in 6 GB. Never measured: the persistent server under HTTP load,
-  10,000 or more records at the API, replicas, AWS S3 or R2.
+- **Large tenants (ADR 0016, accepted; rerun in spike 0112).** The single-process fixes
+  are built (0105 to 0111): on the in-memory server no save, interview reply or upload is
+  lost at 1 to 256 writers and 14 to 65 saves per second are acknowledged. The persistent
+  server on a bucket is the limit: 0.25 to 1.3 saves per second (target 50), about 1,235
+  bucket requests per save, 1,000 saves take about 47 minutes to write and drain, and only
+  997 records were reached. Not fixed on the persistent server: a tenant can wedge on
+  `commit not found` under 8 or more writers (all requests 404 until a restart, jobs
+  dead-lettered); `head_moved` reaches the client as 409 on thread creation, interview
+  start and upload; a second writing process on one tenant gets 404s (spike 0109); memory
+  grows to 3.4 to 3.8 GB in a mixed run, unexplained. Never measured: 10,000 or more
+  records at the API, several replicas, a model with real latency, purge on a real bucket.
+  The in-memory server holds about 8,000 records in 6 GB.
 - **Dev access, customisation, Fly (ADR 0015; specs 0097 to 0104).** Built and tested
   offline: the dev flag and change requests, the CI workflow and its scripts, the signed
   result callback and the canary cookie, customisation items with scopes, the Customise
