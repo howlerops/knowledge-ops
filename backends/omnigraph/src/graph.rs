@@ -281,6 +281,10 @@ pub(crate) struct Graph {
     /// Set (under the gate) once a purge replaced this handle's directory: the handle must not
     /// be used again.
     stale: AtomicBool,
+    /// True from just before a commit's data write until its index row is written: a commit
+    /// that was dropped or failed in between leaves it set, and the next holder of the writer
+    /// lock (or a reader that finds no writer) re-indexes the head (spec 0113).
+    unindexed: AtomicBool,
     /// Serialises writers (shared across handles of one tenant by the store).
     pub write: Arc<tokio::sync::Mutex<()>>,
     cache: Mutex<Cache>,
@@ -400,6 +404,7 @@ impl Graph {
             session: Session::from_defaults(Arc::new(db), SessionSettings::default()),
             gate: Arc::new(tokio::sync::RwLock::new(())),
             stale: AtomicBool::new(false),
+            unindexed: AtomicBool::new(false),
             write,
             cache: Mutex::new(Cache::default()),
             index_too_big: AtomicBool::new(false),
@@ -416,6 +421,31 @@ impl Graph {
 
     pub(crate) fn mark_stale(&self) {
         self.stale.store(true, Ordering::SeqCst);
+    }
+
+    /// Marks that a commit is between its data write and its index write.
+    pub(crate) fn mark_unindexed(&self) {
+        self.unindexed.store(true, Ordering::SeqCst);
+    }
+
+    /// Marks that the commit in flight has its index row.
+    pub(crate) fn mark_indexed(&self) {
+        self.unindexed.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_unindexed(&self) -> bool {
+        self.unindexed.load(Ordering::SeqCst)
+    }
+
+    /// Re-indexes a head left without its index row by a dropped or failed commit. The caller
+    /// holds the tenant's writer lock, so no commit is in flight.
+    pub(crate) async fn heal(&self) -> Result<(), StoreError> {
+        if !self.is_unindexed() {
+            return Ok(());
+        }
+        self.reindex().await?;
+        self.mark_indexed();
+        Ok(())
     }
 
     pub(crate) fn is_stale(&self) -> bool {

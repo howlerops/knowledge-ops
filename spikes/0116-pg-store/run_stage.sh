@@ -37,6 +37,11 @@ if [ "$PART" = all ] || [ "$PART" = writes ]; then
   for W in 8 64; do cell $W 10 --mode update --unconditional; done
   cell 8 10 --mode new
   cell 64 10 --mode new --unconditional --group
+  # callers that wait a random time (up to 2 ms) after a lost race, and the cost of the WAL flush
+  cell 8 10 --mode update --backoff-us 2000
+  cell 64 10 --mode update --backoff-us 2000
+  cell 1 10 --mode update --sync-off
+  cell 8 10 --mode update --unconditional --group --sync-off
   # repeat the key cells
   for REP in 1 2; do cell 8 10 --mode update --run $REP; cell 64 10 --mode update --run $REP; cell 64 10 --mode update --unconditional --group --run $REP; done
   guard; $B reset --seed-commits $C >> $F

@@ -91,9 +91,10 @@ fn stopping_hook() -> CommitHook {
 /// Runs one commit to the hook and drops it there.
 async fn commit_dropped_at_hook(store: &OmnigraphStore, ctx: &TenantCtx) {
     let n = Arc::new(Notify::new());
+    let main = BranchName::main();
     let fut = STOP_AT_HOOK.scope(
         Arc::clone(&n),
-        store.commit(ctx, &BranchName::main(), None, one_node(), meta(1)),
+        store.commit(ctx, &main, None, one_node(), meta(1)),
     );
     tokio::select! {
         r = fut => panic!("the commit must have stopped at the hook: {r:?}"),
@@ -160,7 +161,9 @@ async fn failed_between_the_two_engine_commits_does_not_wedge() {
     let store = open(&b).await;
     let ctx = ctx_of(TenantId::new());
     store.create_graph(&ctx, meta(0)).await.unwrap();
-    store.set_commit_hook(Some(Arc::new(|_| Box::pin(async { Err("boom".to_owned()) }))));
+    store.set_commit_hook(Some(Arc::new(|_| {
+        Box::pin(async { Err("boom".to_owned()) })
+    })));
     let err = store
         .commit(&ctx, &BranchName::main(), None, one_node(), meta(1))
         .await
@@ -220,22 +223,29 @@ async fn sixteen_writers_with_dropped_commits() {
             let (mut acked, mut at_hook) = (Vec::new(), 0usize);
             for (i, (mode, polls)) in plan.into_iter().enumerate() {
                 let m = meta((t * 10 + i as u64) as i64 + 1);
-                let n = Arc::new(Notify::new());
-                let fut = STOP_AT_HOOK.scope(
-                    Arc::clone(&n),
-                    store.commit(&ctx, &BranchName::main(), None, one_node(), m),
-                );
+                let main = BranchName::main();
                 match mode {
-                    0 => acked.push(fut.await.unwrap()),
+                    0 => acked.push(
+                        store
+                            .commit(&ctx, &main, None, one_node(), m)
+                            .await
+                            .unwrap(),
+                    ),
                     1 => {
-                        // Dropped at the hook only if it gets there; the hook cannot let it
-                        // pass, so it always does.
+                        // Stops at the hook, where the test drops it.
+                        let n = Arc::new(Notify::new());
+                        let fut = STOP_AT_HOOK.scope(
+                            Arc::clone(&n),
+                            store.commit(&ctx, &main, None, one_node(), m),
+                        );
                         tokio::select! {
                             r = fut => panic!("must stop at the hook: {r:?}"),
                             () = n.notified() => at_hook += 1,
                         }
                     }
                     _ => {
+                        // Dropped after a seeded number of polls, wherever that falls.
+                        let fut = store.commit(&ctx, &main, None, one_node(), m);
                         let stop = async {
                             for _ in 0..polls {
                                 tokio::task::yield_now().await;
@@ -244,7 +254,7 @@ async fn sixteen_writers_with_dropped_commits() {
                         tokio::select! {
                             biased;
                             () = stop => {}
-                            r = fut => { let _ = r; }
+                            r = fut => { let _ = r.unwrap(); }
                         }
                     }
                 }
@@ -259,7 +269,10 @@ async fn sixteen_writers_with_dropped_commits() {
         at_hook += h;
     }
     store.set_commit_hook(None);
-    assert!(!acked.is_empty() && at_hook > 0, "the seed must exercise both");
+    assert!(
+        !acked.is_empty() && at_hook > 0,
+        "the seed must exercise both"
+    );
 
     for c in &acked {
         assert_eq!(&store.get_commit(&ctx, &c.id).await.unwrap(), c);

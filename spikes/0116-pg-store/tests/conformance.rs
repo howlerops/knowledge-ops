@@ -103,5 +103,9 @@ async fn run(group: usize) {
             .await
             .unwrap();
     }
-    assert!(problems.is_empty(), "conformance problems:\n{}", problems.join("\n"));
+    assert!(
+        problems.is_empty(),
+        "conformance problems:\n{}",
+        problems.join("\n")
+    );
 }

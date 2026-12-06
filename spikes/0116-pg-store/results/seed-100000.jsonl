@@ -1,1 +1,1 @@
-{"analyze_s":0.636,"commits":500,"event":"seed","from":0,"load_end":5.53,"load_start":5.77,"max_ms":281.569,"n":500,"nodes_per_s":7254.098,"p50_ms":16.394,"p95_ms":78.22,"p99_ms":222.547,"secs":13.785,"to":100000}
+{"analyze_s":0.667,"commits":500,"event":"seed","from":0,"load_end":1.61,"load_start":1.79,"max_ms":244.176,"n":500,"nodes_per_s":8005.102,"p50_ms":14.534,"p95_ms":36.746,"p99_ms":228.111,"secs":12.492,"to":100000}

@@ -331,6 +331,17 @@ impl OmnigraphStore {
             let g = self.need(ctx).await?;
             let gate = Arc::clone(&g.gate).read_owned().await;
             if !g.is_stale() {
+                // A commit dropped between its two engine commits left its head without an
+                // index row. With no writer in flight (the lock is free) repair it here, so
+                // reads of the head do not wait for the next write (spec 0113).
+                if g.is_unindexed()
+                    && let Ok(w) = Arc::clone(&g.write).try_lock_owned()
+                {
+                    if let Err(e) = g.heal().await {
+                        tracing::warn!(error = %e, "re-indexing the head of a tenant failed");
+                    }
+                    drop(w);
+                }
                 return Ok(Reading { g, _gate: gate });
             }
         }
@@ -343,6 +354,9 @@ impl OmnigraphStore {
             let g = self.need(ctx).await?;
             let w = Arc::clone(&g.write).lock_owned().await;
             if !g.is_stale() {
+                // The commit before this one may have been dropped or failed between its two
+                // engine commits; its head needs its index row before anyone reads it.
+                g.heal().await?;
                 return Ok(Writing { g, _w: w });
             }
         }
@@ -580,6 +594,7 @@ impl OmnigraphStore {
     }
 
     /// Writes one of our commits to `branch`: data rows, ledger row, then the index row.
+    #[allow(clippy::too_many_arguments)]
     async fn write_commit(
         &self,
         g: &Graph,
@@ -617,6 +632,9 @@ impl OmnigraphStore {
             changed_edges: edges.into_iter().collect(),
         };
         let rows = item_rows(changes)?;
+        // Set before the data write, cleared after the index write: if this future is dropped
+        // or fails in between, the flag stays and the next writer or reader repairs the head.
+        g.mark_unindexed();
         let og = g
             .write(&og_branch(branch), &id, rows, Some((&commit, depth, false)))
             .await?;
@@ -638,6 +656,7 @@ impl OmnigraphStore {
             compacted: false,
         })
         .await?;
+        g.mark_indexed();
         Ok(commit)
     }
 
@@ -809,7 +828,9 @@ impl Store for OmnigraphStore {
         };
         g.create_index_branch().await?;
         let g = Arc::new(g);
-        let root = self.write_commit(&g, ctx, &BranchName::main(), vec![], meta, &[], 0).await?;
+        let root = self
+            .write_commit(&g, ctx, &BranchName::main(), vec![], meta, &[], 0)
+            .await?;
         self.touch(&mut st, tenant, g);
         Ok(root)
     }
@@ -888,8 +909,9 @@ impl Store for OmnigraphStore {
         }
         check_integrity(&g, &og, &changes.changes).await?;
         let depth = g.rec(&head).await?.depth + 1;
-        let commit =
-            self.write_commit(&g, ctx, branch, vec![head], meta, &changes.changes, depth).await?;
+        let commit = self
+            .write_commit(&g, ctx, branch, vec![head], meta, &changes.changes, depth)
+            .await?;
         self.compact_if_due(&g, branch, depth).await;
         Ok(commit)
     }
@@ -954,9 +976,9 @@ impl Store for OmnigraphStore {
         merged.check_integrity()?;
         let changes = changes_from_diff(&ours.diff(&merged));
         let depth = g.rec(&t_head).await?.depth.max(g.rec(&s_head).await?.depth) + 1;
-        let commit =
-            self.write_commit(&g, ctx, target, vec![t_head, s_head], meta, &changes, depth)
-                .await?;
+        let commit = self
+            .write_commit(&g, ctx, target, vec![t_head, s_head], meta, &changes, depth)
+            .await?;
         self.compact_if_due(&g, target, depth).await;
         Ok(MergeOutcome::Merged(commit))
     }

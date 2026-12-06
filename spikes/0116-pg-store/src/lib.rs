@@ -142,20 +142,26 @@ impl Head {
 
 /// SQL: row `a` is visible at the lineage in parameters `$l` (bigint[]) and `$m` (bigint[]).
 fn vis(a: &str, l: u8, m: u8) -> String {
-    format!("{a}.line = ANY(${l}::bigint[]) AND {a}.seq <= (${m}::bigint[])[array_position(${l}::bigint[], {a}.line)]")
+    format!(
+        "{a}.line = ANY(${l}::bigint[]) AND {a}.seq <= (${m}::bigint[])[array_position(${l}::bigint[], {a}.line)]"
+    )
 }
 
-/// SQL: no newer visible version of the same node (`v` is the candidate row).
+/// SQL: `v` is the newest visible version of its node (of any type, so a deletion or a type
+/// change hides older rows). A correlated "newest visible row" probe on the primary key; the
+/// first version of this spike used `NOT EXISTS (newer visible row)`, which the planner turned
+/// into a merge anti-join that is quadratic in the versions of one node (251 ms against 33 ms
+/// for a page that contained a node with 1,000 versions).
 fn node_is_latest(l: u8, m: u8) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.seq > v.seq AND {})",
+        "v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND {} ORDER BY w.seq DESC LIMIT 1)",
         vis("w", l, m)
     )
 }
 
 fn edge_is_latest(l: u8, m: u8) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.seq > v.seq AND {})",
+        "v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND {} ORDER BY w.seq DESC LIMIT 1)",
         vis("w", l, m)
     )
 }
@@ -259,7 +265,8 @@ fn node_from_row(row: &PgRow) -> Result<Node, StoreError> {
     let scopes: Option<serde_json::Value> = row.try_get("scopes").map_err(be)?;
     let props: Props = serde_json::from_value(props.unwrap_or_default()).map_err(be)?;
     let labels: LabelSet = serde_json::from_value(labels.unwrap_or_default()).map_err(be)?;
-    let scopes: BTreeSet<ScopeId> = serde_json::from_value(scopes.unwrap_or_default()).map_err(be)?;
+    let scopes: BTreeSet<ScopeId> =
+        serde_json::from_value(scopes.unwrap_or_default()).map_err(be)?;
     Ok(Node {
         id: NodeId::from_uuid(id),
         ty: TypeName::new(ty.unwrap_or_default()),
@@ -315,8 +322,10 @@ pub struct PgStore {
     cache: Arc<Mutex<HashMap<(Uuid, String), Head>>>,
     /// Group commit for commits without an expected head (0 = off); see `commit_grouped`.
     group_max: usize,
-    groups: Arc<Mutex<HashMap<(Uuid, String), Arc<Group>>>>,
+    groups: Arc<Mutex<GroupMap>>,
 }
+
+type GroupMap = HashMap<(Uuid, String), Arc<Group>>;
 
 type Reply = tokio::sync::oneshot::Sender<Result<Commit, StoreError>>;
 
@@ -386,7 +395,10 @@ impl PgStore {
 
     /// Creates the tables (idempotent).
     pub async fn migrate(&self) -> Result<(), StoreError> {
-        sqlx::raw_sql(SCHEMA).execute(&self.pool).await.map_err(be)?;
+        sqlx::raw_sql(SCHEMA)
+            .execute(&self.pool)
+            .await
+            .map_err(be)?;
         Ok(())
     }
 
@@ -693,7 +705,10 @@ impl PgStore {
                         labels.push(Some(json_text(&n.labels)?));
                         scopes.push(Some(json_text(&n.scopes)?));
                         tok.push(Some(
-                            node_tokens(&n.props).into_iter().collect::<Vec<_>>().join(" "),
+                            node_tokens(&n.props)
+                                .into_iter()
+                                .collect::<Vec<_>>()
+                                .join(" "),
                         ));
                     }
                     None => {
@@ -998,12 +1013,13 @@ impl Store for PgStore {
     async fn create_graph(&self, ctx: &TenantCtx, meta: CommitMeta) -> Result<Commit, StoreError> {
         let tenant = ctx.tenant().as_uuid();
         let mut tx = self.pool.begin().await.map_err(be)?;
-        let inserted = sqlx::query("INSERT INTO graphs (tenant) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await
-            .map_err(be)?
-            .rows_affected();
+        let inserted =
+            sqlx::query("INSERT INTO graphs (tenant) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(tenant)
+                .execute(&mut *tx)
+                .await
+                .map_err(be)?
+                .rows_affected();
         if inserted == 0 {
             return Err(StoreError::GraphExists);
         }
@@ -1291,7 +1307,9 @@ impl Store for PgStore {
             CommitId::new(s_head.id.clone()),
         ];
         let commit = self
-            .write_commit(&mut tx, ctx, target, &t_head, seq, parents, depth, &changes, meta)
+            .write_commit(
+                &mut tx, ctx, target, &t_head, seq, parents, depth, &changes, meta,
+            )
             .await?
             .0;
         tx.commit().await.map_err(be)?;
@@ -1378,7 +1396,9 @@ impl Store for PgStore {
             .await
             .map_err(be)?;
         match row {
-            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => Ok(Some(node_from_row(&r)?)),
+            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => {
+                Ok(Some(node_from_row(&r)?))
+            }
             _ => Ok(None),
         }
     }
@@ -1399,7 +1419,9 @@ impl Store for PgStore {
             .await
             .map_err(be)?;
         match row {
-            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => Ok(Some(edge_from_row(&r)?)),
+            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => {
+                Ok(Some(edge_from_row(&r)?))
+            }
             _ => Ok(None),
         }
     }
@@ -1519,7 +1541,12 @@ impl Store for PgStore {
             up_ids.push(node.id.as_uuid());
             up_seqs.push(seq);
             up_props.push(json_text(&new.props)?);
-            up_tok.push(node_tokens(&new.props).into_iter().collect::<Vec<_>>().join(" "));
+            up_tok.push(
+                node_tokens(&new.props)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
             redacted.insert(CommitId::new(*commit));
             redacted_seqs.push(seq);
         }
@@ -1540,12 +1567,14 @@ impl Store for PgStore {
         .execute(&mut *tx)
         .await
         .map_err(be)?;
-        sqlx::query("UPDATE commits SET redacted = true WHERE tenant = $1 AND seq = ANY($2::bigint[])")
-            .bind(tenant)
-            .bind(&redacted_seqs)
-            .execute(&mut *tx)
-            .await
-            .map_err(be)?;
+        sqlx::query(
+            "UPDATE commits SET redacted = true WHERE tenant = $1 AND seq = ANY($2::bigint[])",
+        )
+        .bind(tenant)
+        .bind(&redacted_seqs)
+        .execute(&mut *tx)
+        .await
+        .map_err(be)?;
         tx.commit().await.map_err(be)?;
         Ok(Purged {
             versions: up_ids.len(),
@@ -1613,7 +1642,10 @@ impl PgStore {
                 meta,
                 reply: tx,
             });
-        if !group.running.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !group
+            .running
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
             let (store, branch, group) = (self.clone(), branch.clone(), Arc::clone(&group));
             tokio::spawn(async move { store.drain_group(branch, group).await });
         }
@@ -1631,7 +1663,11 @@ impl PgStore {
             };
             if batch.is_empty() {
                 group.running.store(false, SeqCst);
-                let empty = group.queue.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                let empty = group
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty();
                 if empty || group.running.swap(true, SeqCst) {
                     return;
                 }
@@ -1690,13 +1726,12 @@ impl PgStore {
         // One sequence value per request, increasing.
         let mut seqs: Vec<i64> = vec![seq0];
         if batch.len() > 1 {
-            let more: Vec<i64> = sqlx::query_scalar(
-                "SELECT nextval('ko_seq') FROM generate_series(1, $1::int)",
-            )
-            .bind(i32::try_from(batch.len() - 1).unwrap_or(i32::MAX))
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(be)?;
+            let more: Vec<i64> =
+                sqlx::query_scalar("SELECT nextval('ko_seq') FROM generate_series(1, $1::int)")
+                    .bind(i32::try_from(batch.len() - 1).unwrap_or(i32::MAX))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(be)?;
             seqs.extend(more);
         }
         for (req, seq) in batch.iter().zip(seqs) {

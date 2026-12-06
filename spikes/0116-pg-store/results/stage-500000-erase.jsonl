@@ -1,0 +1,9 @@
+{"delete_s":0.074,"deleted_rows":0,"event":"reset","total_s":0.813}
+{"event":"erase","marker":"zebrafish100","marker_rows_after_purge":0,"marker_rows_before_purge":500,"n_dead_tup_after":600,"nodes_stored":500000,"purge_commits":105,"purge_s":0.073,"purge_versions":600,"remove":false,"second_purge_s":0.016,"second_purge_versions":0,"targets":100,"vacuum_s":0.085,"versions_each":5,"wal_mib":11.107}
+{"delete_s":0.049,"deleted_rows":608,"event":"reset","total_s":1.817}
+{"event":"erase","marker":"zebrafish1000","marker_rows_after_purge":0,"marker_rows_before_purge":5000,"n_dead_tup_after":6501,"nodes_stored":500000,"purge_commits":905,"purge_s":0.4,"purge_versions":5900,"remove":false,"second_purge_s":0.049,"second_purge_versions":0,"targets":1000,"vacuum_s":2.478,"versions_each":5,"wal_mib":104.001}
+{"delete_s":0.126,"deleted_rows":6008,"event":"reset","total_s":1.709}
+{"event":"erase","marker":"zebrafish7","marker_rows_after_purge":0,"marker_rows_before_purge":500,"n_dead_tup_after":6601,"nodes_stored":500000,"purge_commits":105,"purge_s":0.057,"purge_versions":600,"remove":true,"second_purge_s":0.014,"second_purge_versions":0,"targets":100,"vacuum_s":0.085,"versions_each":5,"wal_mib":7.357}
+{"delete_s":0.072,"deleted_rows":608,"event":"reset","total_s":0.788}
+{"claim_page_after_first":{"max_ms":32.043,"n":20,"p50_ms":13.559,"p95_ms":31.87,"p99_ms":32.043},"event":"hot","get":{"max_ms":6.146,"n":200,"p50_ms":0.191,"p95_ms":0.334,"p99_ms":0.554},"history_50":{"max_ms":1.563,"n":200,"p50_ms":0.491,"p95_ms":0.738,"p99_ms":1.115},"nodes_stored":500000,"updates":1000,"write_s":1.445}
+{"delete_s":0.041,"deleted_rows":2000,"event":"reset","total_s":2.416}

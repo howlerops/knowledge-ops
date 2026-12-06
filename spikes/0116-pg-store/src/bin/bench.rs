@@ -40,11 +40,15 @@ fn tenant_ctx() -> TenantCtx {
 }
 
 fn nid(i: u64) -> NodeId {
-    NodeId::from_uuid(Uuid::from_u128(0x7000_0000_0000_0000_0000_0000_0000_0000 + i as u128))
+    NodeId::from_uuid(Uuid::from_u128(
+        0x7000_0000_0000_0000_0000_0000_0000_0000 + i as u128,
+    ))
 }
 
 fn eid(i: u64) -> EdgeId {
-    EdgeId::from_uuid(Uuid::from_u128(0x8000_0000_0000_0000_0000_0000_0000_0000 + i as u128))
+    EdgeId::from_uuid(Uuid::from_u128(
+        0x8000_0000_0000_0000_0000_0000_0000_0000 + i as u128,
+    ))
 }
 
 fn ty_of(i: u64) -> &'static str {
@@ -97,7 +101,10 @@ fn make_node(i: u64, version: u64) -> Node {
         _ => {
             props.insert("statement".to_owned(), json!(r.words(50)));
             props.insert("source".to_owned(), json!(format!("doc-{}", i / 10)));
-            props.insert("confidence".to_owned(), json!(0.5 + (r.below(50) as f64) / 100.0));
+            props.insert(
+                "confidence".to_owned(),
+                json!(0.5 + (r.below(50) as f64) / 100.0),
+            );
             props.insert("kind".to_owned(), json!("claim"));
         }
     }
@@ -126,7 +133,10 @@ struct Args(Vec<String>);
 impl Args {
     fn get(&self, k: &str) -> Option<String> {
         let key = format!("--{k}");
-        self.0.iter().position(|a| *a == key).and_then(|i| self.0.get(i + 1).cloned())
+        self.0
+            .iter()
+            .position(|a| *a == key)
+            .and_then(|i| self.0.get(i + 1).cloned())
     }
     fn num(&self, k: &str, default: u64) -> u64 {
         self.get(k).and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -179,7 +189,11 @@ async fn main() -> Result<(), StoreError> {
     let args = Args(argv);
     let pool_size = (args.num("writers", 1).max(args.num("readers", 1)) + 6) as u32;
     // Diagnostic only: `--sync-off` sets synchronous_commit=off for this run's sessions.
-    let extra: Vec<(&str, &str)> = if args.flag("sync-off") { vec![("synchronous_commit", "off")] } else { vec![] };
+    let extra: Vec<(&str, &str)> = if args.flag("sync-off") {
+        vec![("synchronous_commit", "off")]
+    } else {
+        vec![]
+    };
     let pool = connect_with(&url(), None, pool_size, &extra).await?;
     let mut store = PgStore::new(pool.clone());
     if args.flag("group") {
@@ -200,9 +214,17 @@ async fn main() -> Result<(), StoreError> {
         "hot" => hot(&store, &ctx, &args).await?,
         "sizes" => sizes(&store).await?,
         "reset" => reset(&store, &args).await?,
+        "mergetest" => mergetest(&store, &ctx, &args).await?,
         "wipe" => {
             // Drops every table of the spike so the next seed is a clean bulk load.
-            for t in ["node_versions", "edge_versions", "commits", "branches", "lines", "graphs"] {
+            for t in [
+                "node_versions",
+                "edge_versions",
+                "commits",
+                "branches",
+                "lines",
+                "graphs",
+            ] {
                 sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {t}")))
                     .execute(&pool)
                     .await
@@ -248,14 +270,19 @@ async fn seed(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreErr
             }
         }
         let t = Instant::now();
-        store.commit(ctx, &main, None, cs, meta(i as i64 + 1)).await?;
+        store
+            .commit(ctx, &main, None, cs, meta(i as i64 + 1))
+            .await?;
         commit_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         commits += 1;
         i = end;
     }
     let secs = start.elapsed().as_secs_f64();
     let t = Instant::now();
-    sqlx::query("ANALYZE").execute(store.pool()).await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    sqlx::query("ANALYZE")
+        .execute(store.pool())
+        .await
+        .map_err(|e| StoreError::Backend(e.to_string()))?;
     println!(
         "{}",
         merge(
@@ -290,8 +317,12 @@ async fn writes(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreE
     let mut tasks = Vec::new();
     for w in 0..writers {
         let (store, ctx, main) = (store.clone(), ctx.clone(), main.clone());
-        let (rows, next_new, attempts, stop) =
-            (rows.clone(), next_new.clone(), attempts.clone(), stop.clone());
+        let (rows, next_new, attempts, stop) = (
+            rows.clone(),
+            next_new.clone(),
+            attempts.clone(),
+            stop.clone(),
+        );
         let (mode, head0) = (mode.clone(), head0.clone());
         tasks.push(tokio::spawn(async move {
             let mut rng = Rng::new(w as u64 + 1 + run * 1000);
@@ -338,7 +369,8 @@ async fn writes(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreE
                         Err(StoreError::HeadMoved { actual, .. }) => {
                             exp = CommitId::new(actual);
                             if backoff_us > 0 {
-                                tokio::time::sleep(Duration::from_micros(rng.below(backoff_us))).await;
+                                tokio::time::sleep(Duration::from_micros(rng.below(backoff_us)))
+                                    .await;
                             }
                             if Instant::now() > deadline + Duration::from_secs(30) {
                                 errors += 1;
@@ -372,7 +404,7 @@ async fn writes(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreE
     println!(
         "{}",
         merge(
-            json!({"event": "writes", "writers": writers, "size": size, "mode": mode, "unconditional": uncond, "sync_off": a.flag("sync-off"), "group": a.flag("group"),
+            json!({"event": "writes", "writers": writers, "size": size, "mode": mode, "unconditional": uncond, "sync_off": a.flag("sync-off"), "group": a.flag("group"), "backoff_us": backoff_us,
                    "nodes_stored": nodes, "secs": r3(elapsed), "commits": lat.len(), "attempts": att,
                    "retries_per_commit": r3((att as f64 - commits) / commits.max(1.0)),
                    "commits_per_s": r3(commits / elapsed), "node_rows_per_s": r3(commits * size as f64 / elapsed),
@@ -384,12 +416,14 @@ async fn writes(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreE
 }
 
 async fn commit_by_depth(store: &PgStore, depth: i32) -> Result<CommitId, StoreError> {
-    let id: String = sqlx::query_scalar("SELECT id FROM commits WHERE tenant = $1 AND depth = $2 ORDER BY seq LIMIT 1")
-        .bind(Uuid::from_u128(TENANT))
-        .bind(depth)
-        .fetch_one(store.pool())
-        .await
-        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    let id: String = sqlx::query_scalar(
+        "SELECT id FROM commits WHERE tenant = $1 AND depth = $2 ORDER BY seq LIMIT 1",
+    )
+    .bind(Uuid::from_u128(TENANT))
+    .bind(depth)
+    .fetch_one(store.pool())
+    .await
+    .map_err(|e| StoreError::Backend(e.to_string()))?;
     Ok(CommitId::new(id))
 }
 
@@ -412,7 +446,8 @@ async fn reads(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
     let returned = Arc::new(AtomicU64::new(0));
     for r in 0..readers {
         let (store, ctx, op) = (store.clone(), ctx.clone(), op.clone());
-        let (head, old, older, returned) = (head.clone(), old.clone(), older.clone(), returned.clone());
+        let (head, old, older, returned) =
+            (head.clone(), old.clone(), older.clone(), returned.clone());
         tasks.push(tokio::spawn(async move {
             let mut rng = Rng::new(r as u64 + 99);
             let mut lat = Vec::new();
@@ -434,23 +469,42 @@ async fn reads(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
                             .get_node(&ctx, &Ref::Commit(head.clone()), nid(rng.below(nodes)))
                             .await?
                             .map_or(0, |_| 1),
-                        "get_branch" => store.get_node(&ctx, &Ref::main(), nid(rng.below(nodes))).await?.map_or(0, |_| 1),
+                        "get_branch" => store
+                            .get_node(&ctx, &Ref::main(), nid(rng.below(nodes)))
+                            .await?
+                            .map_or(0, |_| 1),
                         "old_get" => store
                             .get_node(&ctx, &Ref::Commit(old.clone()), nid(rng.below(old_nodes)))
                             .await?
                             .map_or(0, |_| 1),
                         "older_get" => store
-                            .get_node(&ctx, &Ref::Commit(older.clone()), nid(rng.below(older_nodes)))
+                            .get_node(
+                                &ctx,
+                                &Ref::Commit(older.clone()),
+                                nid(rng.below(older_nodes)),
+                            )
                             .await?
                             .map_or(0, |_| 1),
                         "list_first" => store
-                            .nodes_by_type_page(&ctx, &Ref::Commit(head.clone()), &TypeName::new("Doc"), None, 50)
+                            .nodes_by_type_page(
+                                &ctx,
+                                &Ref::Commit(head.clone()),
+                                &TypeName::new("Doc"),
+                                None,
+                                50,
+                            )
                             .await?
                             .len() as u64,
                         "list_page_mid" => {
                             let after = nid(rng.below(nodes / 10) * 10);
                             store
-                                .nodes_by_type_page(&ctx, &Ref::Commit(head.clone()), &TypeName::new("Doc"), Some(after), 50)
+                                .nodes_by_type_page(
+                                    &ctx,
+                                    &Ref::Commit(head.clone()),
+                                    &TypeName::new("Doc"),
+                                    Some(after),
+                                    50,
+                                )
                                 .await?
                                 .len() as u64
                         }
@@ -459,7 +513,13 @@ async fn reads(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
                             .await?
                             .len() as u64,
                         "old_list_first" => store
-                            .nodes_by_type_page(&ctx, &Ref::Commit(old.clone()), &TypeName::new("Doc"), None, 50)
+                            .nodes_by_type_page(
+                                &ctx,
+                                &Ref::Commit(old.clone()),
+                                &TypeName::new("Doc"),
+                                None,
+                                50,
+                            )
                             .await?
                             .len() as u64,
                         "old_list_all" => store
@@ -467,10 +527,17 @@ async fn reads(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
                             .await?
                             .len() as u64,
                         "history" => store
-                            .node_history(&ctx, &Ref::Commit(head.clone()), nid(rng.below(nodes)), 50)
+                            .node_history(
+                                &ctx,
+                                &Ref::Commit(head.clone()),
+                                nid(rng.below(nodes)),
+                                50,
+                            )
                             .await?
                             .len() as u64,
-                        "log" => store.log(&ctx, &Ref::Commit(head.clone()), 50).await?.len() as u64,
+                        "log" => {
+                            store.log(&ctx, &Ref::Commit(head.clone()), 50).await?.len() as u64
+                        }
                         "search" => {
                             let q = format!("{} {} {}", rng.word(), rng.word(), rng.word());
                             store
@@ -479,7 +546,12 @@ async fn reads(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
                                 .len() as u64
                         }
                         "edges" => store
-                            .edges_from(&ctx, &Ref::Commit(head.clone()), nid(rng.below(nodes / 10) * 10), None)
+                            .edges_from(
+                                &ctx,
+                                &Ref::Commit(head.clone()),
+                                nid(rng.below(nodes / 10) * 10),
+                                None,
+                            )
                             .await?
                             .len() as u64,
                         other => return Err(StoreError::Backend(format!("unknown op {other}"))),
@@ -589,12 +661,10 @@ async fn sizes(store: &PgStore) -> Result<(), StoreError> {
     .fetch_one(store.pool())
     .await
     .map_err(be)?;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT pg_database_size(current_database())",
-    )
-    .fetch_one(store.pool())
-    .await
-    .map_err(be)?;
+    let total: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
+        .fetch_one(store.pool())
+        .await
+        .map_err(be)?;
     println!(
         "{}",
         json!({"event": "sizes", "relations": out, "toast_mib": r3(toast as f64 / 1_048_576.0),
@@ -626,12 +696,17 @@ async fn erase(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
     let marker = format!("zebrafish{}", a.num("run", 0));
     let main = BranchName::main();
     // targets: Claims spread over the graph
-    let ids: Vec<u64> = (0..targets).map(|k| (k * (nodes / targets.max(1)) / 10) * 10 + 2).collect();
+    let ids: Vec<u64> = (0..targets)
+        .map(|k| (k * (nodes / targets.max(1)) / 10) * 10 + 2)
+        .collect();
     for v in 0..versions {
         let mut cs = ChangeSet::new();
         for &i in &ids {
             let mut n = make_node(i, 9_000_000 + v);
-            n.props.insert("statement".to_owned(), json!(format!("{marker} secret {v} of {i}")));
+            n.props.insert(
+                "statement".to_owned(),
+                json!(format!("{marker} secret {v} of {i}")),
+            );
             cs.put_node(n);
         }
         store.commit(ctx, &main, None, cs, meta(0)).await?;
@@ -649,12 +724,14 @@ async fn erase(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
     store.commit(ctx, &main, None, cs, meta(0)).await?;
 
     let count_marker = |m: String| async move {
-        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM node_versions WHERE tenant = $1 AND props::text LIKE $2")
-            .bind(Uuid::from_u128(TENANT))
-            .bind(format!("%{m}%"))
-            .fetch_one(&store.pool().clone())
-            .await
-            .map_err(be)?;
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM node_versions WHERE tenant = $1 AND props::text LIKE $2",
+        )
+        .bind(Uuid::from_u128(TENANT))
+        .bind(format!("%{m}%"))
+        .fetch_one(&store.pool().clone())
+        .await
+        .map_err(be)?;
         Ok::<i64, StoreError>(n)
     };
     let before_rows = count_marker(marker.clone()).await?;
@@ -665,11 +742,18 @@ async fn erase(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
             if remove {
                 Replacement::Remove
             } else {
-                Replacement::Props([("statement".to_owned(), json!("[erased]"))].into_iter().collect())
+                Replacement::Props(
+                    [("statement".to_owned(), json!("[erased]"))]
+                        .into_iter()
+                        .collect(),
+                )
             },
         );
     }
-    sqlx::query("CHECKPOINT").execute(store.pool()).await.map_err(be)?;
+    sqlx::query("CHECKPOINT")
+        .execute(store.pool())
+        .await
+        .map_err(be)?;
     let wal0 = wal_lsn(store).await?;
     let t = Instant::now();
     let done = store.purge_history(ctx, &purge).await?;
@@ -679,13 +763,23 @@ async fn erase(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreEr
     let t = Instant::now();
     let again = store.purge_history(ctx, &purge).await?;
     let again_s = t.elapsed().as_secs_f64();
-    sqlx::query("SELECT pg_stat_force_next_flush()").execute(store.pool()).await.ok();
-    let dead: i64 = sqlx::query_scalar("SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = 'node_versions'")
-        .fetch_one(store.pool())
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(store.pool())
         .await
-        .unwrap_or(-1);
+        .ok();
+    let dead: i64 = sqlx::query_scalar(
+        "SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = 'node_versions'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap_or(-1);
     let t = Instant::now();
-    sqlx::query("VACUUM node_versions").execute(store.pool()).await.map_err(be)?;
+    if !a.flag("no-vacuum") {
+        sqlx::query("VACUUM node_versions")
+            .execute(store.pool())
+            .await
+            .map_err(be)?;
+    }
     let vacuum_s = t.elapsed().as_secs_f64();
     println!(
         "{}",
@@ -719,24 +813,85 @@ async fn reset(store: &PgStore, a: &Args) -> Result<(), StoreError> {
         row.try_get("line").map_err(be)?,
         row.try_get("depth").map_err(be)?,
     );
-    let (lines, maxs): (Vec<i64>, Vec<i64>) = (row.try_get("lin_lines").map_err(be)?, row.try_get("lin_max").map_err(be)?);
+    let (lines, maxs): (Vec<i64>, Vec<i64>) = (
+        row.try_get("lin_lines").map_err(be)?,
+        row.try_get("lin_max").map_err(be)?,
+    );
     let mut deleted = 0u64;
     for table in ["node_versions", "edge_versions", "commits"] {
         let sql = format!("DELETE FROM {table} WHERE tenant = $1 AND seq > $2");
-        deleted += sqlx::query(sqlx::AssertSqlSafe(sql)).bind(tenant).bind(seq).execute(&mut *tx).await.map_err(be)?.rows_affected();
+        deleted += sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(tenant)
+            .bind(seq)
+            .execute(&mut *tx)
+            .await
+            .map_err(be)?
+            .rows_affected();
     }
-    sqlx::query("DELETE FROM lines WHERE tenant = $1 AND line > $2").bind(tenant).bind(seq).execute(&mut *tx).await.map_err(be)?;
-    sqlx::query("UPDATE lines SET tip_seq = $3 WHERE tenant = $1 AND line = $2").bind(tenant).bind(line).bind(seq).execute(&mut *tx).await.map_err(be)?;
+    sqlx::query("DELETE FROM lines WHERE tenant = $1 AND line > $2")
+        .bind(tenant)
+        .bind(seq)
+        .execute(&mut *tx)
+        .await
+        .map_err(be)?;
+    sqlx::query("UPDATE lines SET tip_seq = $3 WHERE tenant = $1 AND line = $2")
+        .bind(tenant)
+        .bind(line)
+        .bind(seq)
+        .execute(&mut *tx)
+        .await
+        .map_err(be)?;
     sqlx::query("UPDATE branches SET head_id = $2, head_seq = $3, head_line = $4, head_depth = $5, lin_lines = $6, lin_max = $7 WHERE tenant = $1 AND name = 'main'")
         .bind(tenant).bind(&id).bind(seq).bind(line).bind(d).bind(&lines).bind(&maxs)
         .execute(&mut *tx).await.map_err(be)?;
     tx.commit().await.map_err(be)?;
     let t_del = t.elapsed().as_secs_f64();
     if !a.flag("no-vacuum") {
-        sqlx::query("VACUUM (ANALYZE) node_versions").execute(store.pool()).await.map_err(be)?;
-        sqlx::query("VACUUM (ANALYZE) edge_versions").execute(store.pool()).await.map_err(be)?;
-        sqlx::query("VACUUM (ANALYZE) commits").execute(store.pool()).await.map_err(be)?;
+        sqlx::query("VACUUM (ANALYZE) node_versions")
+            .execute(store.pool())
+            .await
+            .map_err(be)?;
+        sqlx::query("VACUUM (ANALYZE) edge_versions")
+            .execute(store.pool())
+            .await
+            .map_err(be)?;
+        sqlx::query("VACUUM (ANALYZE) commits")
+            .execute(store.pool())
+            .await
+            .map_err(be)?;
     }
-    println!("{}", json!({"event": "reset", "deleted_rows": deleted, "delete_s": r3(t_del), "total_s": r3(t.elapsed().as_secs_f64())}));
+    println!(
+        "{}",
+        json!({"event": "reset", "deleted_rows": deleted, "delete_s": r3(t_del), "total_s": r3(t.elapsed().as_secs_f64())})
+    );
+    Ok(())
+}
+
+/// `diff` and `merge` are linear in the graph in this prototype (they load whole snapshots):
+/// times of one diff of an old commit against the head, and of one merge of a side branch (one
+/// node changed, forked 50 commits back) into main.
+async fn mergetest(store: &PgStore, ctx: &TenantCtx, a: &Args) -> Result<(), StoreError> {
+    let nodes = a.num("nodes", 100_000);
+    let seed_commits = a.num("seed-commits", nodes / COMMIT_NODES as u64) as i32;
+    let old = commit_by_depth(store, (seed_commits - 50).max(1)).await?;
+    let side = BranchName::new("side").map_err(StoreError::Kernel)?;
+    let t = Instant::now();
+    let d = store.diff(ctx, &Ref::Commit(old.clone()), &Ref::main()).await?;
+    let diff_s = t.elapsed().as_secs_f64();
+    store.create_branch(ctx, &side, &Ref::Commit(old)).await?;
+    let mut cs = ChangeSet::new();
+    cs.put_node(make_node(2, 31_337));
+    store.commit(ctx, &side, None, cs, meta(0)).await?;
+    let t = Instant::now();
+    let out = store
+        .merge(ctx, &side, &BranchName::main(), &[], meta(0))
+        .await?;
+    let merge_s = t.elapsed().as_secs_f64();
+    store.delete_branch(ctx, &side).await?;
+    println!(
+        "{}",
+        json!({"event": "mergetest", "nodes_stored": nodes, "diff_entries": d.entries.len(), "diff_s": r3(diff_s),
+               "merge_s": r3(merge_s), "merge_outcome": format!("{:?}", out).chars().take(30).collect::<String>()})
+    );
     Ok(())
 }

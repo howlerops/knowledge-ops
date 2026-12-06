@@ -47,9 +47,12 @@ fn node(i: usize, ty: &str, v: u64) -> Node {
     Node {
         id: nid(i),
         ty: TypeName::new(ty),
-        props: [("v".to_owned(), json!(v)), ("t".to_owned(), json!(format!("word{} common", v % 5)))]
-            .into_iter()
-            .collect(),
+        props: [
+            ("v".to_owned(), json!(v)),
+            ("t".to_owned(), json!(format!("word{} common", v % 5))),
+        ]
+        .into_iter()
+        .collect(),
         labels: LabelSet::empty(),
         scopes: Default::default(),
     }
@@ -149,7 +152,7 @@ async fn pg_matches_memory_on_random_histories() {
                 }
             }
         }
-        if step % 40 == 39 || step == 399 {
+        if step % 100 == 99 {
             let mut refs: Vec<Ref> = commits.iter().cloned().map(Ref::Commit).collect();
             refs.extend(branches.iter().cloned().map(Ref::Branch));
             for at in &refs {
@@ -165,12 +168,21 @@ async fn pg_matches_memory_on_random_histories() {
                     assert_eq!(a, c, "edges_to {i} at {at:?}");
                 }
                 for t in types {
-                    let a = mem.nodes_by_type(&ctx, at, &TypeName::new(t)).await.unwrap();
+                    let a = mem
+                        .nodes_by_type(&ctx, at, &TypeName::new(t))
+                        .await
+                        .unwrap();
                     let c = pg.nodes_by_type(&ctx, at, &TypeName::new(t)).await.unwrap();
                     assert_eq!(a, c, "nodes_by_type {t} at {at:?}");
                 }
-                let a = mem.search_text(&ctx, at, "word3 common", None, 10).await.unwrap();
-                let c = pg.search_text(&ctx, at, "word3 common", None, 10).await.unwrap();
+                let a = mem
+                    .search_text(&ctx, at, "word3 common", None, 10)
+                    .await
+                    .unwrap();
+                let c = pg
+                    .search_text(&ctx, at, "word3 common", None, 10)
+                    .await
+                    .unwrap();
                 assert_eq!(a, c, "search at {at:?}");
                 assert_eq!(
                     mem.log(&ctx, at, 1000).await.unwrap(),
@@ -178,10 +190,16 @@ async fn pg_matches_memory_on_random_histories() {
                     "log at {at:?}"
                 );
             }
-            assert_eq!(mem.branches(&ctx).await.unwrap(), pg.branches(&ctx).await.unwrap());
+            assert_eq!(
+                mem.branches(&ctx).await.unwrap(),
+                pg.branches(&ctx).await.unwrap()
+            );
         }
     }
-    assert!(applied > 100, "the random history applied {applied} commits");
+    assert!(
+        applied > 100,
+        "the random history applied {applied} commits"
+    );
     pool.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)

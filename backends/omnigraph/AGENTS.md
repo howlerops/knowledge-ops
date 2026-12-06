@@ -257,3 +257,22 @@ by what may be deleted. `scripts/real/s3.sh` and MinIO in CI run the single-writ
   deletes it by number; it is leaked until it has a marker (it has none after its switch). Reads, commits and
   graph creation by two processes at once remain unsupported (the engine's one-writer rule), and a reader that
   has the retired generation open loses it when the winner deletes it. Clocks: see the marker.
+
+## A dropped commit does not wedge the tenant (spec 0113)
+
+- A commit is two engine commits: the data and ledger row on the branch (`Graph::write`), then
+  the index row on `ko/index` (`Graph::index`). A caller that drops its commit future between
+  them (a client that disconnects) left `main` on a head with no index row, and `Graph::rec` of
+  that head failed with `CommitNotFound` for every later commit and every read of the head until
+  a restart (spike 0112, limit 3; reproduced in `tests/commit_wedge.rs`).
+- Fix: `Graph::unindexed` is set just before the data write and cleared after the index write.
+  If it is still set, the head is re-indexed from its ledger row (`Graph::heal`, the same
+  repair `handle` runs on open): by the next `writer()` after taking the lock, and by `reader()`
+  when no writer holds the lock. No bucket layout change; the repair writes the missing `Index`
+  row, as the open-time repair already did.
+- What a caller sees: a dropped commit future leaves the commit either absent (dropped before the
+  data write landed) or present in full (dropped after); the next reader sees one or the other,
+  never a head it cannot read. A commit that returns `Err` from the index step may nonetheless
+  appear later (the data commit cannot be rolled back); a commit that returned `Ok` is readable.
+  Both survive a kill between the steps: the open-time repair covers it.
+- Test hook: `OmnigraphStore::set_commit_hook` (doc-hidden) runs between the two steps.
