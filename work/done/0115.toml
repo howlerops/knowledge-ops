@@ -1,0 +1,6 @@
+id = "0115"
+commit = "0acbb21"
+landed_at = "2026-12-06T14:26:47Z"
+agent = "worker0115"
+tests_passed = 64
+notes = "Spike. Bucket store commit: 56 requests fresh, 108 average; 25 and 43 with three prototype reductions; the target needs every write grouped. Prototype saved as a patch, store source restored"
