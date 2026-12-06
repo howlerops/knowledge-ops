@@ -1,6 +1,6 @@
 # ADR 0016: Scaling a large tenant
 
-- **Status:** proposed (the three decisions at the end are the owner's)
+- **Status:** accepted by the owner on 2026-12-06 (Decision 1 approved; the proposed sizing target confirmed; an R2 bucket is available for the fencing test)
 - **Date:** 2026-12-05
 
 ## Context

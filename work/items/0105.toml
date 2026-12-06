@@ -1,0 +1,9 @@
+id = "0105"
+title = "Interview work and ingest survive lost races; a dropped runner strands nothing"
+spec = "docs/specs/0105-interview-and-ingest-races.md"
+wave = "44"
+kind = "fix"
+depends_on = ["0093", "0095"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md"]
+crates = ["ko-worker"]
+harness = "claude-code-standard"

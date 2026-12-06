@@ -1,0 +1,9 @@
+id = "0106"
+title = "Jobs outlive the request; audit and ask retry lost races; honest acknowledgement"
+spec = "docs/specs/0106-requests-do-not-own-jobs.md"
+wave = "44"
+kind = "fix"
+depends_on = ["0093", "0095"]
+owns = ["crates/api/src/**", "crates/api/tests/**", "crates/api/AGENTS.md", "crates/chat/src/**", "crates/chat/tests/**", "crates/chat/AGENTS.md"]
+crates = ["ko-api", "ko-chat"]
+harness = "claude-code-standard"
