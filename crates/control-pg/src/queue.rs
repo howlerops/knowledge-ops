@@ -71,6 +71,11 @@ pub trait JsonJobQueue: Send + Sync {
     async fn unfinished(&self) -> Result<Vec<QueuedValue>, PgError> {
         Ok(Vec::new())
     }
+    /// Whether `tenant` has a job waiting or leased, live lease or not (spec 0136). The
+    /// default looks through [`JsonJobQueue::unfinished`]; `PgQueue` asks the database.
+    async fn has_unfinished(&self, tenant: TenantId) -> Result<bool, PgError> {
+        Ok(self.unfinished().await?.iter().any(|j| j.tenant == tenant))
+    }
     /// Like [`JsonJobQueue::next`], but only a job of one of `tenants` is leased (spec 0075):
     /// a process that cannot serve a tenant's graph must not take, or count an attempt on,
     /// that tenant's jobs. The default ignores the filter (a queue used by one process only);
@@ -444,5 +449,18 @@ impl JsonJobQueue for PgQueue {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(row_job).collect()
+    }
+
+    /// One `EXISTS` on the `(tenant_id, state)` index (`jobs_tenant_state`, migration 3): it
+    /// reads at most one row of this tenant, so its cost does not follow the queue length.
+    async fn has_unfinished(&self, tenant: TenantId) -> Result<bool, PgError> {
+        let row = sqlx::query(
+            "SELECT EXISTS (SELECT 1 FROM jobs
+                            WHERE tenant_id = $1 AND state IN ('queued', 'leased')) AS found",
+        )
+        .bind(tenant.as_uuid())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.try_get::<bool, _>("found")?)
     }
 }

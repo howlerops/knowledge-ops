@@ -159,6 +159,17 @@ pub trait JobQueue: Send + Sync {
     async fn unfinished(&self) -> Vec<QueuedJob> {
         Vec::new()
     }
+    /// Whether `tenant` has a job waiting or leased (spec 0136): the answer of
+    /// [`JobQueue::unfinished`] for that tenant, without listing every tenant's jobs. The
+    /// default asks `unfinished`; an implementation or wrapper that leaves it there keeps the
+    /// cost of listing the whole queue, so each one overrides or forwards it. A queue that
+    /// cannot answer says no.
+    async fn has_unfinished(&self, tenant: TenantId) -> bool {
+        self.unfinished()
+            .await
+            .iter()
+            .any(|q| q.job.tenant() == tenant)
+    }
     /// Leases the oldest queued job of one of `tenants` and no other (spec 0075). A process
     /// that does not hold a tenant's graph must neither run nor fail that tenant's jobs: they
     /// stay queued, with their attempt count unchanged, for a process that does. The default
@@ -339,5 +350,13 @@ impl JobQueue for MemoryQueue {
             .chain(st.leased.values())
             .cloned()
             .collect()
+    }
+
+    async fn has_unfinished(&self, tenant: TenantId) -> bool {
+        let st = lock(&self.state);
+        st.queued
+            .iter()
+            .chain(st.leased.values())
+            .any(|q| q.job.tenant() == tenant)
     }
 }

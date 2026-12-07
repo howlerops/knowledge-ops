@@ -111,4 +111,8 @@ impl JobQueue for SharedJobQueue {
     async fn unfinished(&self) -> Vec<QueuedJob> {
         self.base.unfinished().await
     }
+
+    async fn has_unfinished(&self, tenant: TenantId) -> bool {
+        self.base.has_unfinished(tenant).await
+    }
 }

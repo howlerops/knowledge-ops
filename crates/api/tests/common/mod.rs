@@ -121,6 +121,9 @@ impl JobQueue for FlakyQueue {
     async fn unfinished(&self) -> Vec<QueuedJob> {
         self.inner.unfinished().await
     }
+    async fn has_unfinished(&self, tenant: ko_kernel::TenantId) -> bool {
+        self.inner.has_unfinished(tenant).await
+    }
 }
 
 /// A scripted judge that agrees with the structural rule: a candidate the detector marked as

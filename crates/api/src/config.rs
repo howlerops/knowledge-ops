@@ -317,6 +317,13 @@ impl JobQueue for PgJobQueue {
             }
         }
     }
+
+    async fn has_unfinished(&self, tenant: TenantId) -> bool {
+        self.inner.has_unfinished(tenant).await.unwrap_or_else(|e| {
+            tracing::error!(error = %e, "job queue unfinished check failed");
+            false
+        })
+    }
 }
 
 // ---------------------------------------------------------------- speech, embeddings, slack
