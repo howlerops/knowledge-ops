@@ -147,7 +147,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0119 | A tenant admin can turn local code mods off | 56 | code | claude-code-standard | landed | 17e8b96 |
 | 0120 | The local mod contract, with no engine | 56 | code | claude-code-standard | landed | 14cd9bd |
 | 0121 | ko-server can run on the Postgres store | 57 | code | claude-code-standard | landed | d93a70d |
-| 0122 | Spike: load on the server with the Postgres store | 58 | spike | claude-code-standard | ready |  |
+| 0122 | Spike: load on the server with the Postgres store | 58 | spike | claude-code-standard | landed | a5a032d |
 
 <!-- adlc:end -->
 
