@@ -1,0 +1,6 @@
+id = "0140"
+commit = "ff18287"
+landed_at = "2026-12-07T16:31:05Z"
+agent = "worker0140"
+tests_passed = 487
+notes = "best_pack reads packs by target (tenant by prop, node/type/goal by nested prop) through the View, clearance and tie-break unchanged; stale_after reads goal packs by target per candidate node. No Pack listing left. Lead emptied LEFT in crates/chat/tests/ask_reads.rs (the pinned listing is gone). Left in ko-packs: Claim/Conflict for Tenant and Type targets, Role in profiles_in. check.sh 0; 487 with the database."
