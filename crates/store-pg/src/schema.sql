@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS node_text (
     PRIMARY KEY (tenant, node_id, seq)
 ) PARTITION BY LIST (tenant);
 CREATE INDEX IF NOT EXISTS node_text_tokens ON node_text USING gin (tokens);
+-- Reads by property value (`nodes_by_prop`): `props @> {"key": value}` (spec 0128). `jsonb_path_ops`
+-- stores one 32-bit hash per (path, scalar) of the props, so a long text is one small entry, not
+-- its words. ON ONLY: on a database with partitions this makes only the parent; `migrate` builds
+-- each partition's index CONCURRENTLY (writers are not blocked) and attaches it. A partition made
+-- later gets its index when it is attached to the parent.
+CREATE INDEX IF NOT EXISTS node_text_props ON ONLY node_text USING gin (props jsonb_path_ops) WITH (fastupdate = off);
 
 CREATE TABLE IF NOT EXISTS edge_versions (
     tenant  uuid    NOT NULL,

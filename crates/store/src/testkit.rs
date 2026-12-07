@@ -2292,6 +2292,341 @@ macro_rules! case {
     };
 }
 
+/// `nodes_by_prop` (spec 0128): equality on string, number and bool, array containment, no
+/// match, a node changed out of matching, deleted, old commits, other branches, a merge, other
+/// tenants, and the values that are refused.
+async fn nodes_by_prop_reads(make: MakeStore) -> R {
+    let (store, ctx) = setup(&make).await?;
+    let other_ctx = ctx_for(TenantId::new());
+    store.create_graph(&other_ctx, meta(0)).await.must()?;
+    let ids = |v: Vec<Node>| v.iter().map(|n| n.id).collect::<Vec<_>>();
+    let ask = |at: Ref, ty: &'static str, key: &'static str, value: Value| {
+        let (store, ctx) = (Arc::clone(&store), ctx.clone());
+        async move {
+            store
+                .nodes_by_prop(&ctx, &at, &TypeName::new(ty), key, &value)
+                .await
+                .map(|v| v.iter().map(|n| n.id).collect::<Vec<_>>())
+                .map_err(|e| format!("nodes_by_prop({key}, {value}): {e:?}"))
+        }
+    };
+
+    let a = node(
+        "Claim",
+        &[
+            ("subject", json!("alice")),
+            ("n", json!(7)),
+            ("ok", json!(true)),
+            ("tags", json!(["x", "y"])),
+        ],
+    );
+    let b = node("Claim", &[("subject", json!("alice")), ("n", json!(8))]);
+    let c = node(
+        "Claim",
+        &[("subject", json!("Alice")), ("ok", json!(false))],
+    );
+    let d = node("Doc", &[("subject", json!("alice"))]);
+    let e = node("Claim", &[("other", json!("alice"))]);
+    let f = node("Claim", &[("subject", json!(["alice", "bob"]))]);
+    let g = node("Claim", &[("subject", json!({"name": "alice"}))]);
+    let c1 = put(&store, &ctx, &main_b(), 1, |s| {
+        for n in [&a, &b, &c, &d, &e, &f, &g] {
+            s.put_node(n.clone());
+        }
+    })
+    .await?;
+    // The same text in another tenant is never returned.
+    let foreign = node("Claim", &[("subject", json!("alice"))]);
+    store
+        .commit(
+            &other_ctx,
+            &main_b(),
+            None,
+            cs(|s| {
+                s.put_node(foreign.clone());
+            }),
+            meta(1),
+        )
+        .await
+        .must()?;
+
+    let mut both = vec![a.id, b.id, f.id];
+    both.sort();
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("alice")).await?,
+        both
+    );
+    ensure_eq!(
+        ids(store
+            .nodes_by_prop(
+                &ctx,
+                &Ref::main(),
+                &TypeName::new("Claim"),
+                "subject",
+                &json!("alice")
+            )
+            .await
+            .must()?),
+        both
+    );
+    ensure_eq!(
+        store
+            .nodes_by_prop(
+                &ctx,
+                &Ref::main(),
+                &TypeName::new("Claim"),
+                "subject",
+                &json!("bob")
+            )
+            .await
+            .must()?,
+        vec![f.clone()]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("Alice")).await?,
+        vec![c.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Doc", "subject", json!("alice")).await?,
+        vec![d.id]
+    );
+    ensure_eq!(ask(Ref::main(), "Claim", "n", json!(7)).await?, vec![a.id]);
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "n", json!("7")).await?,
+        Vec::<NodeId>::new()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "ok", json!(true)).await?,
+        vec![a.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "ok", json!(false)).await?,
+        vec![c.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "tags", json!("y")).await?,
+        vec![a.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "tags", json!("z")).await?,
+        Vec::<NodeId>::new()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("nobody")).await?,
+        Vec::<NodeId>::new()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "missing", json!("alice")).await?,
+        Vec::<NodeId>::new()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Nothing", "subject", json!("alice")).await?,
+        Vec::<NodeId>::new()
+    );
+
+    // Changed out of matching: the newest version decides, the old commit still answers.
+    store
+        .create_branch(&ctx, &br("side")?, &Ref::main())
+        .await
+        .must()?;
+    let b2 = setprop(&b, "subject", json!("carol"));
+    let c2 = put(&store, &ctx, &main_b(), 2, |s| {
+        s.put_node(b2.clone());
+    })
+    .await?;
+    let mut now = vec![a.id, f.id];
+    now.sort();
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("alice")).await?,
+        now
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("carol")).await?,
+        vec![b.id]
+    );
+    ensure_eq!(
+        ask(
+            Ref::Commit(c1.id.clone()),
+            "Claim",
+            "subject",
+            json!("alice")
+        )
+        .await?,
+        both
+    );
+    ensure_eq!(
+        ask(
+            Ref::Commit(c1.id.clone()),
+            "Claim",
+            "subject",
+            json!("carol")
+        )
+        .await?,
+        Vec::<NodeId>::new()
+    );
+    ensure_eq!(
+        ask(
+            Ref::Commit(c2.id.clone()),
+            "Claim",
+            "subject",
+            json!("alice")
+        )
+        .await?,
+        now
+    );
+    // Another branch is unaffected by main's change.
+    ensure_eq!(
+        ask(Ref::Branch(br("side")?), "Claim", "subject", json!("alice")).await?,
+        both
+    );
+
+    // Changed back, then deleted.
+    put(&store, &ctx, &main_b(), 3, |s| {
+        s.put_node(b.clone());
+    })
+    .await?;
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("alice")).await?,
+        both
+    );
+    let c4 = put(&store, &ctx, &main_b(), 4, |s| {
+        s.delete_node(a.id);
+    })
+    .await?;
+    let mut no_a = vec![b.id, f.id];
+    no_a.sort();
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("alice")).await?,
+        no_a
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "tags", json!("x")).await?,
+        Vec::<NodeId>::new()
+    );
+    ensure_eq!(
+        ask(Ref::Commit(c4.id), "Claim", "n", json!(7)).await?,
+        Vec::<NodeId>::new()
+    );
+    ensure_eq!(
+        ask(Ref::Commit(c1.id.clone()), "Claim", "n", json!(7)).await?,
+        vec![a.id]
+    );
+
+    // A type change hides the old type's answer.
+    let b_doc = Node {
+        ty: TypeName::new("Doc"),
+        ..b.clone()
+    };
+    put(&store, &ctx, &main_b(), 5, |s| {
+        s.put_node(b_doc.clone());
+    })
+    .await?;
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("alice")).await?,
+        vec![f.id]
+    );
+    let mut docs = vec![b.id, d.id];
+    docs.sort();
+    ensure_eq!(
+        ask(Ref::main(), "Doc", "subject", json!("alice")).await?,
+        docs
+    );
+
+    // A branch written to, then merged: the merged state answers on the target.
+    let side = br("side")?;
+    let s1 = node("Claim", &[("subject", json!("alice")), ("n", json!(7))]);
+    put(&store, &ctx, &side, 6, |s| {
+        s.put_node(s1.clone());
+        s.put_node(setprop(&c, "subject", json!("dave")));
+    })
+    .await?;
+    let mut on_side = vec![a.id, b.id, f.id, s1.id];
+    on_side.sort();
+    ensure_eq!(
+        ask(
+            Ref::Branch(side.clone()),
+            "Claim",
+            "subject",
+            json!("alice")
+        )
+        .await?,
+        on_side
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("dave")).await?,
+        Vec::<NodeId>::new()
+    );
+    let out = store
+        .merge(&ctx, &side, &main_b(), &[], meta(7))
+        .await
+        .must()?;
+    match out {
+        MergeOutcome::Merged(_) => {}
+        other => return Err(format!("expected Merged, got {other:?}")),
+    }
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("dave")).await?,
+        vec![c.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("Alice")).await?,
+        Vec::<NodeId>::new()
+    );
+    let mut merged_alice = vec![f.id, s1.id];
+    merged_alice.sort();
+    ensure_eq!(
+        ask(Ref::main(), "Claim", "subject", json!("alice")).await?,
+        merged_alice
+    );
+
+    // Another tenant sees only its own node; this one never sees it.
+    let theirs = other_ctx.clone();
+    let got = store
+        .nodes_by_prop(
+            &theirs,
+            &Ref::main(),
+            &TypeName::new("Claim"),
+            "subject",
+            &json!("alice"),
+        )
+        .await
+        .must()?;
+    ensure_eq!(ids(got), vec![foreign.id]);
+    ensure!(
+        !ask(Ref::main(), "Claim", "subject", json!("alice"))
+            .await?
+            .contains(&foreign.id),
+        "another tenant's node was returned"
+    );
+
+    // Values that cannot be asked for.
+    for bad in [json!(null), json!(["alice"]), json!({"a": 1})] {
+        let r = store
+            .nodes_by_prop(&ctx, &Ref::main(), &TypeName::new("Claim"), "subject", &bad)
+            .await;
+        ensure!(
+            matches!(r, Err(StoreError::Unsupported)),
+            "value {bad} should be Unsupported, got {r:?}"
+        );
+    }
+    // A tenant without a graph.
+    let nobody = ctx_for(TenantId::new());
+    let r = store
+        .nodes_by_prop(
+            &nobody,
+            &Ref::main(),
+            &TypeName::new("Claim"),
+            "subject",
+            &json!("x"),
+        )
+        .await;
+    ensure!(
+        matches!(r, Err(StoreError::GraphNotFound)),
+        "no graph: {r:?}"
+    );
+    Ok(())
+}
+
 /// Every conformance case, covering the behaviour rules of spec 0004.
 pub fn cases() -> Vec<Case> {
     vec![
@@ -2320,6 +2655,7 @@ pub fn cases() -> Vec<Case> {
         case!(props_and_fields_roundtrip),
         case!(purge_history_rewrites_old_versions),
         case!(purge_history_remove_leaves_tombstones),
+        case!(nodes_by_prop_reads),
     ]
 }
 

@@ -545,6 +545,41 @@ impl Store for PgStore {
         self.nodes_by_type_page(ctx, at, ty, None, i64::MAX).await
     }
 
+    async fn nodes_by_prop(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        ko_store::check_prop_value(value)?;
+        let h = self.lineage(ctx, at).await?;
+        let exact = serde_json::json!({ key: value });
+        let in_array = serde_json::json!({ key: [value] });
+        let mut tx = self.by_prop_tx().await?;
+        let rows = sqlx::query(AssertSqlSafe(sql::BY_PROP.as_str()))
+            .bind(ctx.tenant().as_uuid())
+            .bind(ty.as_str())
+            .bind(&h.lines)
+            .bind(&h.maxs)
+            .bind(&exact)
+            .bind(&in_array)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(be)?;
+        tx.rollback().await.map_err(be)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let n = crate::rows::node_from_row(r)?;
+            // jsonb equality is numeric (1 = 1.0); the contract is `serde_json` equality.
+            if ko_store::prop_matches(&n.props, key, value) {
+                out.push(n);
+            }
+        }
+        Ok(out)
+    }
+
     async fn edges_from(
         &self,
         ctx: &TenantCtx,

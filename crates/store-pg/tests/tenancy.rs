@@ -228,6 +228,54 @@ async fn two_tenants_with_the_same_ids_never_see_each_other() {
             .all(|n| !n.props["t"].as_str().unwrap().contains("alpha"))
     );
     assert_eq!(docs.len(), 2);
+    // nodes_by_prop (spec 0128): B never finds A's value or A's nodes, and a commit id of A names
+    // nothing for B; A's own read finds its node.
+    for (ty, text) in [
+        ("Doc", "shared alpha onlyalpha"),
+        ("Solo", "onlyalpha solo"),
+    ] {
+        assert!(
+            store
+                .nodes_by_prop(&b, &Ref::main(), &TypeName::new(ty), "t", &json!(text))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        store
+            .nodes_by_prop(
+                &a,
+                &Ref::main(),
+                &TypeName::new("Solo"),
+                "t",
+                &json!("onlyalpha solo")
+            )
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let ids: Vec<_> = store
+        .nodes_by_prop(
+            &b,
+            &Ref::main(),
+            &TypeName::new("Doc"),
+            "t",
+            &json!("shared beta"),
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|n| n.id)
+        .collect();
+    assert_eq!(ids, vec![nid(1)]);
+    assert!(matches!(
+        store
+            .nodes_by_prop(&b, &foreign, &TypeName::new("Doc"), "t", &json!("x"))
+            .await,
+        Err(StoreError::CommitNotFound(_))
+    ));
     // search_text: B never finds A's words or A's node ids.
     assert!(
         store

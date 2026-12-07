@@ -80,6 +80,32 @@ pub trait Store: Send + Sync {
         at: &Ref,
         ty: &TypeName,
     ) -> Result<Vec<Node>, StoreError>;
+    /// Nodes of type `ty` at `at` whose top-level property `key` equals `value`, or, when
+    /// the property is an array, contains `value`. Sorted by node id. Deleted nodes and
+    /// nodes without the property are not returned.
+    ///
+    /// Equality is JSON equality (`serde_json::Value ==`: a string equals the same string, case
+    /// and all; a number equals the same number; no coercion; `1` and `1.0` differ). `value` must
+    /// be a scalar (string, number, bool); an object, an array or null is
+    /// [`StoreError::Unsupported`], checked before the graph is looked up. `node.props` is a
+    /// `BTreeMap<String, serde_json::Value>`.
+    ///
+    /// The default is `nodes_by_type` filtered in memory by [`prop_matches`]; a backend with an
+    /// index overrides it and must give the same answer.
+    async fn nodes_by_prop(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        check_prop_value(value)?;
+        let mut nodes = self.nodes_by_type(ctx, at, ty).await?;
+        nodes.retain(|n| prop_matches(&n.props, key, value));
+        nodes.sort_by_key(|n| n.id);
+        Ok(nodes)
+    }
     async fn edges_from(
         &self,
         ctx: &TenantCtx,
@@ -130,6 +156,25 @@ pub trait Store: Send + Sync {
     /// or write tenant knowledge. `None` by default.
     async fn purge_blocked(&self, _ctx: &TenantCtx) -> Result<Option<PurgeBlock>, StoreError> {
         Ok(None)
+    }
+}
+
+/// `Ok` if `value` may be asked for by [`Store::nodes_by_prop`] (a string, number or bool).
+pub fn check_prop_value(value: &serde_json::Value) -> Result<(), StoreError> {
+    use serde_json::Value;
+    match value {
+        Value::String(_) | Value::Number(_) | Value::Bool(_) => Ok(()),
+        Value::Null | Value::Array(_) | Value::Object(_) => Err(StoreError::Unsupported),
+    }
+}
+
+/// The rule of [`Store::nodes_by_prop`] for one node's props: the property `key` equals `value`
+/// or is an array with an element equal to `value`.
+pub fn prop_matches(props: &ko_kernel::Props, key: &str, value: &serde_json::Value) -> bool {
+    match props.get(key) {
+        Some(serde_json::Value::Array(items)) => items.iter().any(|v| v == value),
+        Some(v) => v == value,
+        None => false,
     }
 }
 

@@ -54,6 +54,21 @@ pub(crate) static BY_TYPE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Nodes of type `$2` whose property equals `$5` (`{"key": value}`) or contains it (`$6`,
+/// `{"key": [value]}`). The candidates come from the GIN index on `props` (every stored version
+/// that matches, of any age); the visibility and newest-version rules are then applied to each
+/// candidate only, as in `SEARCH`, so a version that was replaced, deleted or is not in the
+/// lineage is dropped. The caller re-checks equality on the returned props.
+pub(crate) static BY_PROP: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {NODE_COLS} FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq \
+         WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND {} AND {} \
+         ORDER BY v.node_id",
+        vis("v", 3, 4),
+        node_is_latest(3, 4)
+    )
+});
+
 pub(crate) static SEARCH: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov \

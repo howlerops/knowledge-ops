@@ -100,6 +100,69 @@ impl PgStore {
             .await?;
         sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
         tx.commit().await?;
+        self.index_partitions().await
+    }
+
+    /// Builds the `props` index on every text partition that has none (databases made before
+    /// spec 0128), one partition at a time with `CREATE INDEX CONCURRENTLY`, which lets reads and
+    /// commits go on (a build waits for transactions that are open when it starts, and takes
+    /// time proportional to the partition). A failed earlier build leaves an invalid index; it is
+    /// dropped and rebuilt. Each finished index is attached to the parent index, which becomes
+    /// valid with the last one. Runs outside a transaction, under the same advisory lock.
+    async fn index_partitions(&self) -> Result<(), PgStoreError> {
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(MIGRATE_LOCK)
+            .execute(&mut *conn)
+            .await?;
+        let done = Self::index_partitions_locked(&mut conn).await;
+        let unlock = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(MIGRATE_LOCK)
+            .execute(&mut *conn)
+            .await;
+        done?;
+        unlock?;
+        Ok(())
+    }
+
+    async fn index_partitions_locked(conn: &mut sqlx::PgConnection) -> Result<(), PgStoreError> {
+        let todo: Vec<String> = sqlx::query_scalar(
+            "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid \
+             WHERE i.inhparent = 'node_text'::regclass \
+               AND NOT EXISTS (SELECT 1 FROM pg_index x JOIN pg_inherits ii ON ii.inhrelid = x.indexrelid \
+                               WHERE x.indrelid = c.oid AND x.indisvalid AND ii.inhparent = 'node_text_props'::regclass) \
+             ORDER BY c.relname",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for part in todo {
+            let name = format!("{part}_props");
+            let broken: Option<String> = sqlx::query_scalar(
+                "SELECT x.indexrelid::regclass::text FROM pg_index x JOIN pg_class k ON k.oid = x.indexrelid \
+                 WHERE x.indrelid = $1::regclass AND k.relname = $2",
+            )
+            .bind(&part)
+            .bind(&name)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(old) = broken {
+                // Only an unattached index of this name can be here (the attached ones are
+                // excluded above): a build that failed or was cancelled.
+                sqlx::query(AssertSqlSafe(format!("DROP INDEX CONCURRENTLY {old}")))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            sqlx::query(AssertSqlSafe(format!(
+                "CREATE INDEX CONCURRENTLY {name} ON {part} USING gin (props jsonb_path_ops) WITH (fastupdate = off)"
+            )))
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(AssertSqlSafe(format!(
+                "ALTER INDEX node_text_props ATTACH PARTITION {name}"
+            )))
+            .execute(&mut *conn)
+            .await?;
+        }
         Ok(())
     }
 
@@ -229,6 +292,68 @@ impl PgStore {
             .await
             .map_err(be)?;
         rows.iter().map(rows::node_from_row).collect()
+    }
+
+    /// A transaction for the `nodes_by_prop` query with sequential scans switched off for its
+    /// statements (`SET LOCAL`, gone at its end). The planner prices a GIN probe high until the
+    /// index has been vacuumed (a fresh or small index has no statistics: spec 0128 saw a
+    /// sequential scan of 50,000 rows chosen over an index that finds 10), and a plan that reads
+    /// the whole tenant is never the right one for this query.
+    pub(crate) async fn by_prop_tx(
+        &self,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(be)?;
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .map_err(be)?;
+        Ok(tx)
+    }
+
+    /// The plan of the `nodes_by_prop` query, one line per row. With `generic` the plan Postgres
+    /// keeps for a prepared statement (parameters unknown); otherwise the plan for these values,
+    /// run (`ANALYZE`, with buffer counts). A read-only diagnostic for tests and operators; not
+    /// part of the `Store` contract.
+    #[doc(hidden)]
+    pub async fn explain_nodes_by_prop(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+        generic: bool,
+    ) -> Result<Vec<String>, StoreError> {
+        ko_store::check_prop_value(value)?;
+        let h = self.lineage(ctx, at).await?;
+        let mut tx = self.by_prop_tx().await?;
+        let rows = if generic {
+            let text = format!(
+                "EXPLAIN (GENERIC_PLAN, COSTS OFF) {}",
+                sql::BY_PROP.as_str()
+            );
+            // The simple protocol: the statement has parameters that are never bound.
+            sqlx::raw_sql(AssertSqlSafe(text))
+                .fetch_all(&mut *tx)
+                .await
+                .and_then(|rows| rows.iter().map(|r| r.try_get::<String, _>(0)).collect())
+        } else {
+            let text = format!(
+                "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) {}",
+                sql::BY_PROP.as_str()
+            );
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(text))
+                .bind(ctx.tenant().as_uuid())
+                .bind(ty.as_str())
+                .bind(&h.lines)
+                .bind(&h.maxs)
+                .bind(serde_json::json!({ key: value }))
+                .bind(serde_json::json!({ key: [value] }))
+                .fetch_all(&mut *tx)
+                .await
+        };
+        tx.rollback().await.map_err(be)?;
+        rows.map_err(be)
     }
 
     /// The stored versions of one node visible at `at`, newest first, with the commit that

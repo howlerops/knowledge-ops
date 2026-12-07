@@ -94,6 +94,32 @@ A branch created while it runs and written to at once is not seen; run it again 
   Partition-per-tenant means one table per graph: fine for the large tenants this store is for, not for tens of
   thousands of small ones.
 
+## Reads by property (spec 0128)
+
+- `nodes_by_prop(ctx, at, ty, key, value)`: candidates come from `node_text_props`, a GIN index
+  (`jsonb_path_ops`, `fastupdate = off`) on `node_text.props`, probed with `props @> {key: value} OR props @>
+  {key: [value]}`; each candidate (a stored version, of any age) is then joined to `node_versions` on
+  `(tenant, node_id, seq)` and kept only if it has the type, is not deleted, is visible in the lineage of the
+  ref and is the **newest visible version of its node** (the same two predicates as `BY_TYPE`/`SEARCH`). So it
+  is right at a branch, an old commit, after a merge, after the node changed or was deleted, and after a type
+  change. A version a purge rewrote is re-indexed by the `UPDATE` (the old entry is dead until the scrub's
+  `VACUUM FULL` rewrites the index file), so no ref finds erased text. The rows returned are re-checked with
+  `ko_store::prop_matches` (jsonb equality is numeric: `1 = 1.0`; the contract is `serde_json` equality).
+- Cost follows the stored versions that match, of any age (history of a matching value counts), not the type
+  or the tenant. `fastupdate = off` is deliberate: with the pending list on, every probe reads the whole list
+  (up to `gin_pending_list_limit`, 4 MB) and 5,000 to 50,000 nodes cost 140 to 820 buffers; off, 67 to 89.
+- The planner prices a GIN probe high until the index is vacuumed (it chose a sequential scan of 50,000 rows
+  for 10 matches), so the query runs in a transaction with `SET LOCAL enable_seqscan = off` (`by_prop_tx`).
+- `migrate()`: schema.sql makes the parent index `ON ONLY` (instant), then `index_partitions` builds each
+  partition's index with `CREATE INDEX CONCURRENTLY` (writers are not blocked; an invalid leftover is dropped
+  and rebuilt) and attaches it, under the migrate advisory lock. A partition made later gets its index when it
+  is attached. The index holds 32-bit hashes of (path, scalar), not text; it is in the tenant's partition, so
+  `scrub` rewrites it. `explain_nodes_by_prop` (doc-hidden) shows the plan.
+- Tests: `tests/by_prop.rs` (seeded differential against `MemoryStore` and the type listing at every ref, also
+  after a purge; EXPLAIN and timings at 5,000 and 50,000; migration of a database made with
+  `tests/fixtures/schema_0118.sql`; commits during a build; an ignored 500,000-node measurement in its own
+  database), `tests/erasure_files.rs` (the index finds no erased text; the index file is rewritten by scrub).
+
 ## Group commit
 
 `with_group_commit(true)`: commits without an expected head queue per (tenant, branch); one spawned worker writes

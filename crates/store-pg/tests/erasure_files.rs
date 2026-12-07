@@ -83,6 +83,28 @@ async fn partition(pool: &PgPool, c: &TenantCtx) -> String {
     .unwrap()
 }
 
+/// File path of the partition's index on `props` (the one `nodes_by_prop` reads).
+async fn props_index_file(pool: &PgPool, part: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT pg_relation_filepath(i.indexrelid) FROM pg_index i JOIN pg_class k ON k.oid = i.indexrelid \
+         WHERE i.indrelid = $1::regclass AND k.relname LIKE '%props%' AND i.indisvalid",
+    )
+    .bind(part)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The ids `nodes_by_prop` finds for `statement == text` at `at`.
+async fn by_text(s: &PgStore, c: &TenantCtx, at: &Ref, text: &str) -> Vec<NodeId> {
+    s.nodes_by_prop(c, at, &TypeName::new("Claim"), "statement", &json!(text))
+        .await
+        .unwrap()
+        .iter()
+        .map(|n| n.id)
+        .collect()
+}
+
 async fn checkpoint(pool: &PgPool) -> bool {
     sqlx::raw_sql("CHECKPOINT").execute(pool).await.is_ok()
 }
@@ -195,6 +217,25 @@ async fn scenario(test: &str, pad: usize) {
         "searchable before the purge"
     );
 
+    // The index on props answers by the old text, at every old version, before the purge.
+    let filler = "lorem ipsum ".repeat(pad / 12);
+    let v1 = format!("{filler} the {MARKER} is blue");
+    let v3 = format!("{filler} the {MARKER} is v3");
+    assert_eq!(by_text(store, c, &old, &v1).await, vec![f.target.id]);
+    assert_eq!(by_text(store, c, &old, &v3).await, Vec::<NodeId>::new());
+    let mid = Ref::Commit(store.log(c, &Ref::main(), 10).await.unwrap()[3].id.clone());
+    assert_eq!(by_text(store, c, &mid, &v3).await, vec![f.target.id]);
+    let other_text = format!("{filler} other tenant {MARKER}");
+    assert!(
+        by_text(store, c, &Ref::main(), &other_text)
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        by_text(store, other, &Ref::main(), &other_text).await.len(),
+        1
+    );
+
     // Files, before: only meaningful if this process can read them and the pages were flushed.
     let files = common::Files::open(pool).await;
     let part = partition(pool, c).await;
@@ -219,6 +260,8 @@ async fn scenario(test: &str, pad: usize) {
             false
         }
     };
+    let index_before = props_index_file(pool, &part).await;
+    let other_index_before = props_index_file(pool, &other_part).await;
     let other_path_before: String = sqlx::query_scalar("SELECT pg_relation_filepath($1::regclass)")
         .bind(&other_part)
         .fetch_one(pool)
@@ -248,6 +291,23 @@ async fn scenario(test: &str, pad: usize) {
         1,
         "the other tenant keeps its text"
     );
+    // The index on props no longer finds any erased text, at any ref.
+    for text in [&v1, &v3] {
+        for at in [&old, &mid, &Ref::main()] {
+            assert!(
+                by_text(store, c, at, text).await.is_empty(),
+                "the purged text is still found by property"
+            );
+        }
+    }
+    for at in [&old, &mid, &Ref::main()] {
+        assert_eq!(by_text(store, c, at, "[erased]").await, vec![f.target.id]);
+    }
+    assert_eq!(
+        by_text(store, other, &Ref::main(), &other_text).await.len(),
+        1,
+        "the other tenant is found by its text"
+    );
     assert!(store.scrub_pending(c).await.unwrap());
     if physical {
         let fl = files.as_ref().unwrap();
@@ -264,6 +324,16 @@ async fn scenario(test: &str, pad: usize) {
     println!("scrub: {report:?}");
     assert!(!store.scrub_pending(c).await.unwrap());
     assert_eq!(rows_with(pool, c, MARKER).await, 0);
+    // The scrub rewrote the props index into a new file (the old one, with the dead entries of
+    // the old versions, is gone) and left the other tenant's index where it was.
+    assert_ne!(index_before, props_index_file(pool, &part).await);
+    assert_eq!(
+        other_index_before,
+        props_index_file(pool, &other_part).await
+    );
+    for text in [&v1, &v3] {
+        assert!(by_text(store, c, &Ref::main(), text).await.is_empty());
+    }
     if physical {
         let fl = files.as_ref().unwrap();
         checkpoint(pool).await;

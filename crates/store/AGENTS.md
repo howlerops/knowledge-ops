@@ -101,3 +101,14 @@ implements it.
 - The trait is unchanged. `nodes_by_type` still returns owned `Vec<Node>` (a deep copy of each match). A
   shared-result method would help both backends (see the 0107 report): `nodes_by_type_shared(ctx, at, ty)
   -> Vec<Arc<Node>>` with a default body that wraps `nodes_by_type`.
+
+## Reads by property (spec 0128)
+
+- `Store::nodes_by_prop(ctx, at, ty, key, value) -> Vec<Node>` (sorted by id): nodes of the type whose
+  top-level property equals `value` (`serde_json::Value ==`, no coercion; `1` and `1.0` differ) or is an
+  array holding it. `node.props` is `BTreeMap<String, serde_json::Value>`. `value` must be a string, number
+  or bool; null, array and object are `StoreError::Unsupported` (checked before the graph is looked up).
+- The default body is `nodes_by_type` filtered by `prop_matches`; `check_prop_value` and `prop_matches`
+  are exported so an indexed backend gives the same answer. `MemoryStore` keeps the default (a test store).
+- Conformance case `nodes_by_prop_reads`: kinds of value, array, no match, changed out, deleted, old
+  commit, other branch, type change, merge, other tenant, refused values, tenant without a graph.
