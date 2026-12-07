@@ -154,10 +154,11 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0126 | The scope table is not reloaded on every head move | 61 | code | claude-code-standard | landed | f3fcea1 |
 | 0127 | An ingest job does not read the whole tenant | 61 | code | claude-code-standard | landed | f3fcea1 |
 | 0128 | The store reads nodes of a type by a property value | 62 | code | claude-code-standard | landed | a5eeddf |
-| 0129 | Pack building and pack lookup read by property | 63 | code | claude-code-standard | ready |  |
-| 0130 | The ingest finds people, entities, topics and questions by property | 63 | code | claude-code-standard | ready |  |
-| 0131 | Conflict detection does not list every claim and conflict | 63 | code | claude-code-standard | ready |  |
-| 0132 | Belief updates do not list every conflict | 63 | code | claude-code-standard | ready |  |
+| 0129 | Pack building and pack lookup read by property | 63 | code | claude-code-standard | landed | bc50ea8 |
+| 0130 | The ingest finds people, entities, topics and questions by property | 63 | code | claude-code-standard | landed | bc50ea8 |
+| 0131 | Conflict detection does not list every claim and conflict | 63 | code | claude-code-standard | landed | bc50ea8 |
+| 0132 | Belief updates do not list every conflict | 63 | code | claude-code-standard | landed | bc50ea8 |
+| 0133 | Spike: the cost of a save at size after 0125 to 0132 | 64 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

@@ -1,0 +1,6 @@
+id = "0131"
+commit = "bc50ea8"
+landed_at = "2026-12-07T09:35:02Z"
+agent = "worker0131"
+tests_passed = 52
+notes = "Detection reads claims by subject and conflicts by claim; sweep reads only open conflicts. Left: one Claim listing when the subject has a name (substring match over statements)."

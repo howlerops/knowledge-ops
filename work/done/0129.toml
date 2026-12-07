@@ -1,0 +1,6 @@
+id = "0129"
+commit = "bc50ea8"
+landed_at = "2026-12-07T09:34:57Z"
+agent = "worker0129"
+tests_passed = 30
+notes = "Node and Goal pack selection reads conflicts by claim, Goal packs read claims by subject. Left: every Claim for Node targets (object is nested), Tenant and Type targets, best_pack and stale_after list every Pack."

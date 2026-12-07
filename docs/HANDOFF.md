@@ -158,10 +158,14 @@ shape of the real one (`evals/results/superseded/README.md`).
   per second. Built since, checked by counted store calls and not rerun under load: the
   pack staleness check without a whole-graph diff (0125), the scope table carried over a
   commit of the same process (0126), ingest reading claims by subject and scopes by id
-  (0127; a claim stored without its `about` edge is not seen as a duplicate). Still
-  listing whole types because `Store` has no read by property: candidate claims,
-  conflicts and packs in `ko-packs`; people, entity types, topics and questions in the
-  ingest; `ConflictEngine::detect` and `BeliefEngine`; the ask path's pack lookup. Not
+  (0127), `Store::nodes_by_prop` with a GIN index on Postgres (0128; the bucket store
+  filters a listing), and its callers: packs for a node or goal (0129), claims by subject
+  in the ingest (0130), conflict detection and the sweep (0131), belief evidence (0132).
+  Still listing a whole type: every Claim for a node pack (the object is nested) and for
+  tenant and type packs; every Pack in `best_pack` (each ask) and `stale_after`; people,
+  entities, topics and questions in the ingest (matches fold case and compare all
+  names); every Claim in conflict detection when the subject has a name (substring over
+  statements). Not
   built: the single branch head and the worker's model limiter;
   fast search, whole-type listing, diff and merge at size on Postgres; Helm values for
   `KO_STORE`; one tick or repair across several processes (it can queue twice); a store
