@@ -170,7 +170,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0142 | A text index in ko-index | 71 | code | claude-code-standard | landed | ecfe600 |
 | 0143 | Search goes through the text index | 72 | code | claude-code-standard | landed | c98dcf3 |
 | 0144 | Evals after search moved to the text index | 73 | spike | claude-code-standard | landed | 88b1952 |
-| 0145 | Load rerun with the text index | 74 | spike | claude-code-standard | ready |  |
+| 0145 | Load rerun with the text index | 74 | spike | claude-code-standard | landed | 9f7f403 |
 
 <!-- adlc:end -->
 
