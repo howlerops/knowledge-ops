@@ -1,3 +1,4 @@
 {"event": "start", "storage": "postgres", "env_set": {}, "server_binary_sha": "bd83c1720d1cde32", "cpus": 4, "free_gb": 16.7, "loadavg": 1.50341796875, "rss_mb": 70.5, "session": "S1", "server_kind": "pgstore", "pg": true, "build": "release", "t": "17:00:28"}
 {"event": "ontology", "r": "already has types", "session": "S1", "server_kind": "pgstore", "pg": true, "build": "release", "t": "17:00:28"}
 {"event": "sign_in", "people": 128, "secs": 0.3, "per_person_ms": 2.7, "session": "S1", "server_kind": "pgstore", "pg": true, "build": "release", "t": "17:00:28"}
+{"event": "seed_progress", "records": 4231, "secs": 14.5, "rss_mb": 117.9, "free_gb": 16.7, "loadavg": 1.82958984375, "errors": {}, "queue": "leased=13,queued=981", "cpu_s": 19.1, "db_mb": 113, "session": "S1", "server_kind": "pgstore", "pg": true, "build": "release", "t": "17:00:43"}
