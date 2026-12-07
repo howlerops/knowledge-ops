@@ -38,8 +38,17 @@ fn mark() -> usize {
 /// Requests since `from`, by method.
 fn since(from: usize) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    for (m, _) in REQUESTS.lock().unwrap_or_else(|e| e.into_inner())[from..].iter() {
-        *out.entry(m.clone()).or_default() += 1;
+    for (m, k) in REQUESTS.lock().unwrap_or_else(|e| e.into_inner())[from..].iter() {
+        // A read of the graph manifest is not table data. A handle that holds the writer epoch
+        // (spec 0117: every handle that has committed) learns of another process's commits by
+        // refreshing the manifest (one GET and one LIST) where a handle that has never written
+        // probes it (two HEADs): the same count, a different kind.
+        let kind = if m == "get" && k.contains("/__manifest/") {
+            "manifest get"
+        } else {
+            m.as_str()
+        };
+        *out.entry(kind.to_owned()).or_default() += 1;
     }
     out
 }

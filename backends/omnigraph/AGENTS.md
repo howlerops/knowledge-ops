@@ -298,11 +298,22 @@ found the floor of a commit without changing the store's shape. Three changes ar
     version. `OmnigraphStore::fence_retries` counts the retries (test hook).
   - it **never claimed** (the code before this change, a script): the engine refuses its publish, because
     the rows are at an epoch it does not hold. It cannot slip a commit past the holder.
-  - until this process writes again, its **reads** serve the snapshot it holds (the engine does not probe a
-    held branch). A reader of a tenant another process writes is stale until its own next write is
-    refused. This is the engine's design (`docs/dev/writes.md`, "Writer epoch"); a process that must see
-    another's commits must not write (a handle that has only read has not claimed) or must be a separate
-    deployment. A handle that never writes never claims.
+  - **reads stay fresh.** The engine does not probe a held branch, so a claiming handle would serve the
+    snapshot it holds while another process commits (the first version of this change did: a test showed
+    a handle's `log` missing the other process's last commit). Before spec 0117 every read probed the
+    branch (two HEADs of the next manifest version, spikes 0109 and 0112), so a save made through one
+    server process was visible to a read through another. That is kept: a read that resolves a branch
+    head (`locate` of `Ref::Branch`, `branches`, `commit_at`, `redacted_commits`) or misses a commit
+    record (`Graph::rec`) calls `Graph::refresh_if_idle` (the engine's `Omnigraph::refresh`) on a handle
+    that holds the claim, under the writer lock when it is free (skipped while a write of this process
+    is in flight). Reads pinned to a commit the handle knows still cost 0 requests. A read at a branch
+    costs 2 requests when nothing moved (one GET of the graph manifest and one LIST), the same count as
+    the 2 HEADs of the probe a never-writing handle makes (`tests/read_cost.rs` counts the manifest GET
+    as `manifest get`, not table data) (`tests/write_cost.rs::a_read_costs_what_it_did_before`);
+    the first read after another process's commit reloads the manifest. The write path keeps the
+    reductions. `tests/commit_reductions.rs::a_claiming_handle_reads_what_another_process_committed`
+    pins it: both handles have claimed, one commits, the other sees the head, the node, the type, the
+    commit and the log.
   - if the engine cannot claim (an old storage format) the handle logs it and writes unclaimed, as
     before: the other two changes do not depend on the claim. `write_carrying` also checks that the
     commit it made sits on the head it was made for (`parent_commit_id`), and says so when it does not.

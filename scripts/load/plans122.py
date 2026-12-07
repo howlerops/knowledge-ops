@@ -2,6 +2,7 @@
 """Writes the spec 0122 plans (ko-server on the Postgres store) next to this file.
 
     python3 -I plans122.py                       # plan_w122.json, plan_iv122.json, plan_two122.json
+    python3 -I plans122.py sql ALREADY           # plan_sql122.json: only the SQL probes, on the kept database
     python3 -I plans122.py size LABEL ALREADY TO BUDGET_S CONC [last]
                                                  # plan_size122_LABEL.json: one segment of the size session
 
@@ -94,7 +95,7 @@ LATEST = ("v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant 
 
 def search_sql(words):
     arr = "ARRAY[" + ",".join(f"'{w}'" for w in words) + "]"
-    return (B + "EXPLAIN (ANALYZE, BUFFERS) SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY(" + arr + ")) AS ov "
+    return ("EXPLAIN (ANALYZE, BUFFERS) " + B + "SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY(" + arr + ")) AS ov "
             "FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq "
             "WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND t.tokens && " + arr + " AND " + vis("v") + " AND " + LATEST
             + " ORDER BY ov DESC, v.node_id LIMIT 20")
@@ -105,11 +106,21 @@ def count_sql(where):
             + vis("v") + " AND " + LATEST)
 
 
+def bytype_sql(ty):
+    """The store's `nodes_by_type` for a whole type, with the text join and its row decoding left out (the server
+    decodes them): rows and bytes of props returned. `Tx::start_at` runs this for `Source` at the start of every write."""
+    return (B + "SELECT count(*), coalesce(sum(length(t.props::text)), 0) AS props_bytes FROM b, node_versions v "
+            "LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq "
+            "WHERE v.tenant = '{tenant}'::uuid AND v.ty = '" + ty + "' AND NOT v.deleted AND " + vis("v") + " AND " + LATEST)
+
+
 SQL_LEVEL = {"workload": "sql", "label": "store queries at this size", "statements": [
     {"name": "types", "sql": "SELECT ty, count(*) FROM node_versions WHERE tenant = '{tenant}'::uuid GROUP BY ty ORDER BY 2 DESC LIMIT 12"},
     {"name": "search_selective (one item word)", "sql": search_sql(["widget7"])},
     {"name": "search_broad (marker, recorded, team)", "sql": search_sql(["marker", "recorded", "team"])},
     {"name": "whole type: count of live Claim nodes, newest versions", "sql": count_sql(" AND v.ty = 'Claim'")},
+    {"name": "whole type with props, Source (loaded by every write transaction, graph/src/tx.rs 79): rows, bytes", "sql": bytype_sql("Source")},
+    {"name": "whole type with props, Scope (every write and read, `scopes_at`): rows, bytes", "sql": bytype_sql("Scope")},
     {"name": "all nodes (what diff and merge load): count", "sql": count_sql("")},
 ], "keep": 2600, "timeout": 900}
 
@@ -132,7 +143,11 @@ def size_segment(label, already, to, budget_s, conc, last=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "size":
+    if len(sys.argv) > 1 and sys.argv[1] == "sql":  # plans122.py sql ALREADY: the sql level alone on the kept database of session S1
+        s = sess("S1", [SQL_LEVEL], seed=int(sys.argv[2]), people=16, keep_data=True)
+        s["attach"] = {"already": int(sys.argv[2])}
+        write("plan_sql122.json", [s])
+    elif len(sys.argv) > 1 and sys.argv[1] == "size":
         label, already, to, budget, conc = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6])
         write(f"plan_size122_{label}.json", [size_segment(label, already, to, budget, conc, last=len(sys.argv) > 7 and sys.argv[7] == "last")])
     else:

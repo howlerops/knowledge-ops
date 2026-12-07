@@ -256,6 +256,47 @@ async fn a_handle_that_only_reads_does_not_claim() {
     assert_eq!(raw.claim_branch_writer("main").await.unwrap(), 4);
 }
 
+/// What a reader sees of another process's commit. Both stores have written (so both hold a
+/// claim at some point); `a` commits X; `b` reads. Before spec 0117 every read probed the branch
+/// (two HEADs of the next manifest version) and so saw X; the claim must not take that away, or a
+/// person who saves through one server process and reads through another would not see the save.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claiming_handle_reads_what_another_process_committed() {
+    let b = bucket("fresh-reads");
+    let (a, c) = (open(&b.one).await, open(&b.two).await);
+    let ctx = ctx_of(TenantId::new());
+    a.create_graph(&ctx, meta(0)).await.unwrap();
+    let main = BranchName::main();
+    a.commit(&ctx, &main, None, put(&node()), meta(1))
+        .await
+        .unwrap();
+    c.commit(&ctx, &main, None, put(&node()), meta(2))
+        .await
+        .unwrap();
+    // `c` holds the claim now and has read nothing since. `a` commits X.
+    let x = node();
+    let commit_x = a.commit(&ctx, &main, None, put(&x), meta(3)).await.unwrap();
+    // `c` reads: the head, the node, the type, the commit and the log all show X.
+    assert_eq!(c.resolve(&ctx, &Ref::main()).await.unwrap(), commit_x.id);
+    assert_eq!(
+        c.get_node(&ctx, &Ref::main(), x.id).await.unwrap(),
+        Some(x.clone())
+    );
+    let docs = c
+        .nodes_by_type(&ctx, &Ref::main(), &TypeName::new("Doc"))
+        .await
+        .unwrap();
+    assert!(docs.iter().any(|n| n.id == x.id), "{} docs", docs.len());
+    assert_eq!(c.get_commit(&ctx, &commit_x.id).await.unwrap(), commit_x);
+    assert_eq!(c.log(&ctx, &Ref::main(), 10).await.unwrap()[0], commit_x);
+    // And again the other way round, with a write in between that `c` must recover from.
+    let y = node();
+    let commit_y = c.commit(&ctx, &main, None, put(&y), meta(4)).await.unwrap();
+    assert_eq!(commit_y.parents, vec![commit_x.id.clone()]);
+    assert_eq!(a.get_node(&ctx, &Ref::main(), y.id).await.unwrap(), Some(y));
+    assert_eq!(a.resolve(&ctx, &Ref::main()).await.unwrap(), commit_y.id);
+}
+
 const DELETE_INDEX: &str = "query drop($k: String) { delete Index where key = $k }";
 const ALL_INDEX: &str = "query all() { match { $i: Index } return { $i.key, $i.og, $i.body } }";
 

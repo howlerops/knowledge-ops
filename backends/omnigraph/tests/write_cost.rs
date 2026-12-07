@@ -792,3 +792,91 @@ async fn a_group_commit_costs_about_the_same() {
     // Measured: +2 requests per tenfold group; allow 20 over the whole range.
     assert!(totals[4] <= totals[0] + 20, "{totals:?}");
 }
+
+/// What a read costs, on a handle that holds the writer epoch and on one that never wrote (which
+/// is exactly the read path before spec 0117: the engine probes the branch). Another process's
+/// commit must be seen by the claiming handle, and its reads must not cost more than the
+/// probing handle's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_costs_what_it_did_before() {
+    let _one = SERIAL.lock().await;
+    let sim = SimulatedBucket::with_request_observer(Provider::S3, Some(observe));
+    let (n1, n2, n3) = ("ko-wcost-read-a", "ko-wcost-read-b", "ko-wcost-read-c");
+    let _names = sim.answer_to(&[n1, n2, n3]).unwrap();
+    let open_at = |n: &str| {
+        let root = format!("s3://{n}/kb");
+        async move {
+            OmnigraphStore::open(OmnigraphConfig::new(root))
+                .await
+                .unwrap()
+        }
+    };
+    let (writer, claimer, reader) = (open_at(n1).await, open_at(n2).await, open_at(n3).await);
+    let ctx = ctx_of(TenantId::new());
+    writer.create_graph(&ctx, meta(0)).await.unwrap();
+    let anchor = node("anchor");
+    let mut c = ChangeSet::new();
+    c.put_node(anchor.clone());
+    let main = BranchName::main();
+    writer.commit(&ctx, &main, None, c, meta(1)).await.unwrap();
+    claimer
+        .commit(&ctx, &main, None, change(3, "c", anchor.id), meta(2))
+        .await
+        .unwrap();
+    // `claimer` holds the epoch and has read nothing since; `reader` never wrote.
+    let x = writer
+        .commit(&ctx, &main, None, change(3, "x", anchor.id), meta(3))
+        .await
+        .unwrap();
+    let cost = |from: usize| Cost::of(&log_between(from, mark()));
+    // The first read after another process's commit, then a repeat of it.
+    let mut lines = Vec::new();
+    for (who, store) in [("claimer", &claimer), ("reader", &reader)] {
+        let m = mark();
+        assert_eq!(
+            store.resolve(&ctx, &Ref::main()).await.unwrap(),
+            x.id,
+            "{who}"
+        );
+        let first = cost(m);
+        let m = mark();
+        assert_eq!(
+            store.resolve(&ctx, &Ref::main()).await.unwrap(),
+            x.id,
+            "{who}"
+        );
+        let again = cost(m);
+        let m = mark();
+        store
+            .get_node(&ctx, &Ref::main(), anchor.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let node_read = cost(m);
+        let m = mark();
+        store
+            .get_node(&ctx, &Ref::main(), anchor.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let node_again = cost(m);
+        eprintln!(
+            "READ {who}: resolve after a foreign commit {} | resolve again {} | get_node {} | get_node again {}",
+            first.line(),
+            again.line(),
+            node_read.line(),
+            node_again.line()
+        );
+        lines.push((first.total, again.total, node_read.total, node_again.total));
+    }
+    let (claim, probe) = (lines[0], lines[1]);
+    // A repeated read of the claiming handle costs no more than the probing handle's.
+    assert!(
+        claim.1 <= probe.1 + 2,
+        "claimer {claim:?}, reader {probe:?}"
+    );
+    assert!(
+        claim.3 <= probe.3 + 2,
+        "claimer {claim:?}, reader {probe:?}"
+    );
+}

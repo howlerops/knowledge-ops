@@ -502,7 +502,7 @@ async def session(plan: dict, out_path: str):
                 n = s["seeded"]
             else:
                 s = await loadgen.seed(w, n, concurrency=conc, progress=progress, step=step, budget_s=budget_s,
-                                       stop_when=lambda: free_gb() < MIN_FREE_GB + 3.5 or loadgen.proc_rss_mb(srv.pid) > plan.get("max_rss_mb", 8192) * 0.9
+                                       stop_when=lambda: free_gb() < MIN_FREE_GB + 0.5 or loadgen.proc_rss_mb(srv.pid) > plan.get("max_rss_mb", 8192) * 0.9
                                        or (plan["kind"] == "pgstore" and db_gb_cached() > MAX_DB_GB))
                 n = s["seeded"]
             total_seeded = base_seeded + sum(1 for a in w.acked if a["kind"] in ("chat", "interview"))

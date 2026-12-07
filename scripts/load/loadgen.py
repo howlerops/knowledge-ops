@@ -460,6 +460,23 @@ def proc_rss_mb(pid: int) -> float:
     return 0.0
 
 
+def sched_ns(pid: int) -> tuple:
+    """(on-CPU ns, waiting-for-a-CPU ns) summed over the threads of the process (/proc/<pid>/task/*/schedstat).
+    The second is how long runnable threads waited for a core: the other agents' load on this machine (spec 0122)."""
+    run = wait = 0
+    try:
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            try:
+                a = open(f"/proc/{pid}/task/{tid}/schedstat").read().split()
+                run += int(a[0])
+                wait += int(a[1])
+            except (OSError, ValueError, IndexError):
+                pass
+    except OSError:
+        pass
+    return run, wait
+
+
 def pg_cpu_ticks(db: str) -> int:
     """CPU ticks (user+system) of the Postgres processes that work for the harness' database (spec 0122):
     its backends (process title `postgres: <role> <db> ...`) and the writer processes of the cluster
@@ -499,6 +516,7 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
     act: dict = {}  # spec 0122: pg_stat_activity of the harness' database, sampled once a second (state|wait|event: backend-samples)
     xact0 = psql_scalar(w.pg, "select xact_commit + xact_rollback from pg_stat_database where datname = current_database()") if w.pg else None
     nsamp = 0
+    sched0 = sched_ns(w.pid) if w.pid else (0, 0)
     pgdb = w.pg.rsplit("/", 1)[-1] if w.pg else ""
     pgcpu0 = pg_cpu_ticks(pgdb) if w.pg else 0
     last_cpu = cpu0
@@ -545,6 +563,10 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
         out["threads_over_10pct"] = sum(1 for x in per if x > 10)
         out["threads_over_50pct"] = sum(1 for x in per if x > 50)
         out["top_threads_pct"] = [round(x) for x in per[:8]]
+    if w.pid:
+        s1 = sched_ns(w.pid)
+        out["server_sched"] = {"on_cpu_s": round((s1[0] - sched0[0]) / 1e9, 1), "runnable_waiting_s": round((s1[1] - sched0[1]) / 1e9, 1),
+                               "threads_cpus_equiv": round((s1[0] - sched0[0]) / 1e9 / max(1e-9, time.monotonic() - t_start), 2)}
     if w.pg:
         out["pg_activity_samples"] = nsamp
         out["pg_cpu_pct"] = round((pg_cpu_ticks(pgdb) - pgcpu0) / tick / max(1e-9, time.monotonic() - t_start) * 100.0, 1)

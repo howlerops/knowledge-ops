@@ -602,7 +602,11 @@ impl OmnigraphStore {
     /// The Omnigraph commit that holds the data of `at`, and our commit id for it.
     async fn locate(g: &Graph, at: &Ref) -> Result<(CommitId, String), StoreError> {
         match at {
-            Ref::Branch(b) => g.head(b).await,
+            Ref::Branch(b) => {
+                // The head of a branch is what another process may have moved (spec 0117).
+                g.refresh_if_idle().await?;
+                g.head(b).await
+            }
             Ref::Commit(c) => {
                 let rec = g.rec(c).await?;
                 Ok((rec.commit.id, rec.og))
@@ -974,6 +978,7 @@ impl Store for OmnigraphStore {
 
     async fn branches(&self, ctx: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
         let g = self.reader(ctx).await?;
+        g.refresh_if_idle().await?;
         let mut out = BTreeMap::new();
         for ob in g.og_branches().await? {
             if let Some(name) = our_branch(&ob) {
@@ -1138,6 +1143,7 @@ impl Store for OmnigraphStore {
         at: DateTime<Utc>,
     ) -> Result<Option<CommitId>, StoreError> {
         let g = self.reader(ctx).await?;
+        g.refresh_if_idle().await?;
         let mut cur = Some(g.head(branch).await?.0);
         while let Some(id) = cur {
             let rec = g.rec(&id).await?;
@@ -1239,6 +1245,7 @@ impl Store for OmnigraphStore {
 
     async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
         let g = self.reader(ctx).await?;
+        g.refresh_if_idle().await?;
         let mut out: Vec<CommitId> = g
             .all_recs()
             .await?

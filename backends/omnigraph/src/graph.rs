@@ -495,6 +495,39 @@ impl Graph {
         }
     }
 
+    /// Whether this handle holds the writer epoch of `main`.
+    pub(crate) fn is_claimed(&self) -> bool {
+        self.claimed.load(Ordering::SeqCst)
+    }
+
+    /// Makes a claiming handle see the latest head of `main`. The engine does not probe a held
+    /// branch, so without this a handle that claimed would keep serving the snapshot it holds
+    /// while another process commits (spec 0117 review). `refresh` reads the branch's latest
+    /// manifest and installs it (the engine skips the work when nothing moved); the head hints
+    /// are dropped because they may name an older head. The caller holds the writer lock, so no
+    /// write of this process is between its steps.
+    pub(crate) async fn refresh_held(&self) -> Result<(), StoreError> {
+        if !self.is_claimed() {
+            return Ok(());
+        }
+        self.session.db().refresh().await.map_err(be)?;
+        self.heads().clear();
+        Ok(())
+    }
+
+    /// [`Self::refresh_held`] unless a write of this process is in flight (its lock is taken):
+    /// that write is the newest thing this process knows and a reader should not wait for it.
+    /// The tenant's writer lock is held for the refresh, so no write starts in the middle.
+    pub(crate) async fn refresh_if_idle(&self) -> Result<(), StoreError> {
+        if !self.is_claimed() {
+            return Ok(());
+        }
+        let Ok(_w) = Arc::clone(&self.write).try_lock_owned() else {
+            return Ok(());
+        };
+        self.refresh_held().await
+    }
+
     /// The handle's claim is gone (the engine refused a publish as fenced): forget what was seen
     /// of the heads, so the next head lookup asks the engine, and remember to retry.
     fn lost_claim(&self) {
@@ -724,6 +757,9 @@ impl Graph {
         // The index is a separate branch, and reading a branch the handle is not on costs
         // several requests on object storage. A walk over history asks for one record after
         // another, so a miss loads the whole index in one query when it is small.
+        // A commit this handle does not know may be another process's: a claiming handle looks at
+        // what was committed since before it looks for the record.
+        self.refresh_if_idle().await?;
         if self.load_index().await?
             && let Some(r) = self.cache().recs.get(id)
         {
