@@ -172,9 +172,37 @@ text; reports hold ids and counts.
   and bumps the tenant's epoch, and an insert from a load that started before the call (older epoch) is
   refused. Test `a_purge_drops_what_was_cached_at_the_same_commit_id` fails without it. Also true today:
   no purge names a `Scope` node, so the table would be the same either way.
+- Derived tables (spec 0126): see the next section; the cache is no longer only filled by listing.
 - Limits, plainly: the cache lives in a `Graph` and its clones. A caller that builds a new `Graph` per
   request (the worker does, `runtime.rs graph()`) gets a cold cache each time unless it passes one cache
   with `Graph::with_scope_cache` (use one cache per store only; the key does not name the store). A purge
   run through another `Graph` or another process does not clear this process's cache (safe today for the
   reason above). Concurrent first reads of one commit may each load; the first insert wins.
 - `Graph::scope_cache()`, `ScopeCache::{len, len_for, forget_tenant}` are public for callers and tests.
+
+## The table of a commit this process made (spec 0126)
+
+`cache::derive_table`, `Graph::note_commit`. Counting test first: 50 `put_doc` commits cost 51 extra
+`Scope` listings before the change (the 0124 misses were real), none after.
+
+- After `Tx::commit`, `add_person` and `erase_source` (the commits this crate makes with a change set it
+  holds), the new commit's table is the parent's table with the change set's Scope changes applied, cached
+  under the new commit id. No listing. The parent's table is the one the tx read at start (`base_scopes`,
+  untouched by `ensure_scope`); `add_person` and `erase_source` derive only if the parent's table is
+  already cached (they never load one for this).
+- Why it equals a fresh load: a listing is the id and kind of every node of type `Scope`. Only a put of a
+  `Scope` node, or a put or delete of a node whose id is in the parent's table, can change that set; every
+  such change is applied (put Scope: insert or overwrite; delete or put as another type: remove). The
+  commit is accepted as derived only if the store reports exactly `[parent]` as its parents (a commit is
+  pinned to the head the tx read, so a head that moved is `HeadMoved` and nothing is cached). When the
+  change set cannot be shown equivalent, nothing is cached and the next reader lists: a Scope node that
+  does not decode or whose scope id is not its node id, or one node id written or deleted more than once
+  in one change set (the store's folding order is not relied on).
+- Not derived (one listing at the new head, as before): a merge (two parents), a purge rewrite and its
+  scrub commit, `bootstrap`, a commit by another process or another `Graph` with its own cache, any commit
+  written to the store directly. A cheaper correct check exists with today's trait (`get_commit`: one
+  parent, `changed_nodes` small, then `get_node` for each) but it trusts the store's `changed_nodes`
+  and the parent's cached table across processes; it is not done.
+- Epoch: the tx reads the tenant's epoch before its table; `note_commit` inserts with that epoch, so a
+  `forget_tenant` (purge) between start and commit refuses the entry.
+- `View::scope_table()` is public (tests compare it with a fresh listing).

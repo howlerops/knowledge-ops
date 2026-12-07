@@ -111,3 +111,28 @@ implements it.
   stored before a pause is still answered. A failed call stores nothing, so it can be retried.
 - The worker (`interview_work.rs`) calls both halves and carries no prompt. Tests:
   `tests/session_reply_halves.rs`.
+
+## Ingest cost does not grow with the tenant (spec 0127)
+
+`Extractor::extract_batch` reads, per window, at the pinned head:
+
+- Claims by subject, not by type: `claims_about` = `edges_to(subject, about)` then `get_node` per
+  claim (it keeps only `Claim` nodes whose `subject` is that node). Used by `listed_claims`
+  (the known entities of the request) and by `KnownClaims` (the subjects a claim of the reply
+  lands on, read when first needed, never for an entity this window creates). Cost grows with
+  the claims about those subjects, not with the tenant. A claim has an `about` edge to its
+  subject whenever the subject exists when it is written (`Tx::assert_claim`); a claim written
+  some other way without that edge would not be seen as a duplicate.
+- Scopes by id (only those of the window's sources and the entities it touches), not `records_of::<Scope>`.
+- Open questions are listed only when the window has a question to store.
+- Whole-type listings are read once per type per window (`TypeListings`), also by `resolve_entity`.
+
+Left, because `Store` has no read that would make them independent of tenant size (do not add
+one from here): `nodes_by_type` of `Person` (declared person), of each declared entity's type, of
+every domain type (derived-entity base search), of `Topic`, and of every ontology type in
+`resolve_entity`: all grow with the entities per type; `records_of::<Question>` (open-question
+text comparison; grows with the questions per tenant). A read of nodes by type and name (or a
+name index) would remove the first group; questions need a read by text or an edge from the
+question's target. The steps after extraction (`ConflictEngine::detect` and `sweep`,
+`BeliefEngine`, `PackBuilder`) are in other crates.
+Test: `tests/ingest_independent_of_tenant_size.rs` (counting store, 10 against 2,000 unrelated records).

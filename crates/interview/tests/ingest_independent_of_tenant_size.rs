@@ -179,6 +179,24 @@ impl Store for Logging {
     }
 }
 
+/// The whole-type listings the extraction still makes, none of them avoidable with the
+/// `Store` trait as it is:
+/// - `OntologyType`, `OntologyRelation`: the ontology (grows with the ontology, cached per
+///   commit by `ko_ontology::load`);
+/// - `Company`, `Contract`, `Topic`, `Person`: a name is looked for among the nodes of its type
+///   (the trait has no read by type and name);
+/// - `Question`: the open questions are compared by text before a question is stored (the
+///   trait has no read by text, and a question carries no edge from its target). It is read
+///   only when the window has a question to store.
+const LEFT_LISTINGS: &[&str] = &[
+    "OntologyType",
+    "OntologyRelation",
+    "Company",
+    "Contract",
+    "Topic",
+    "Person",
+    "Question",
+];
 
 fn type_def(name: &str) -> TypeDef {
     TypeDef {
@@ -303,20 +321,22 @@ async fn world(filler: usize) -> World {
     let other = node("Contract", "Unrelated deal");
     let other_id = other.id;
     tx.put_node(other).unwrap();
-    let first = tx.add_source(Record::new(source("Acme pays net 30."))).unwrap();
-    tx.assert_claim(claim(acme_id, "payment_terms", "net 30"), &[first], None, &[])
+    let first = tx
+        .add_source(Record::new(source("Acme pays net 30.")))
         .unwrap();
+    tx.assert_claim(
+        claim(acme_id, "payment_terms", "net 30"),
+        &[first],
+        None,
+        &[],
+    )
+    .unwrap();
     for i in 0..filler {
         let s = tx
             .add_source(Record::new(source(&format!("filler {i}"))))
             .unwrap();
-        tx.assert_claim(
-            claim(other_id, &format!("fact_{i}"), "x"),
-            &[s],
-            None,
-            &[],
-        )
-        .unwrap();
+        tx.assert_claim(claim(other_id, &format!("fact_{i}"), "x"), &[s], None, &[])
+            .unwrap();
         tx.put(Record::new(Question {
             id: QuestionId::new(),
             text: format!("filler question {i}?"),
@@ -373,13 +393,7 @@ async fn run(w: &World) -> (Extracted, Vec<String>) {
     w.store.take();
     let out = w
         .extractor
-        .extract(
-            &w.sys,
-            &BranchName::main(),
-            &[w.source],
-            Cause::Human,
-            ts(),
-        )
+        .extract(&w.sys, &BranchName::main(), &[w.source], Cause::Human, ts())
         .await
         .unwrap();
     (out, w.store.take())
@@ -426,10 +440,7 @@ async fn extraction_reads_the_same_on_a_small_and_a_large_tenant() {
         assert!(calls.iter().all(|c| c != "diff"), "{calls:?}");
         for c in calls {
             if let Some(ty) = c.strip_prefix("nodes_by_type ") {
-                assert!(
-                    ["Company", "Contract", "Topic", "Person"].contains(&ty),
-                    "listing of {ty}: {calls:?}"
-                );
+                assert!(LEFT_LISTINGS.contains(&ty), "listing of {ty}: {calls:?}");
             }
         }
         // And no more than one read of any listing.
@@ -456,14 +467,22 @@ async fn corroboration_and_new_claims_land_as_before_on_a_large_tenant() {
         .unwrap();
     // The stored payment_terms claim is still the only one of its kind about Acme and is
     // linked to the new source; the region claim is new.
-    let about_acme: Vec<_> = claims.iter().filter(|c| c.value.subject == w.acme).collect();
+    let about_acme: Vec<_> = claims
+        .iter()
+        .filter(|c| c.value.subject == w.acme)
+        .collect();
     assert_eq!(about_acme.len(), 2);
     let terms = about_acme
         .iter()
         .find(|c| c.value.predicate == "payment_terms")
         .unwrap();
     let edges = store
-        .edges_from(&w.sys, &Ref::main(), terms.value.id.into(), Some(DERIVED_FROM))
+        .edges_from(
+            &w.sys,
+            &Ref::main(),
+            terms.value.id.into(),
+            Some(DERIVED_FROM),
+        )
         .await
         .unwrap();
     assert!(edges.iter().any(|e| e.to == NodeId::from(w.source)));
