@@ -8,7 +8,7 @@
 ## Files you own
 
 `crates/store-pg/**`. The lead has already added the workspace dependency line and the
-layer entry (`store-pg` in the layer of `graph`, closed). Keep `crates/store-pg/Cargo.toml`
+layer entry (`store-pg` in the layer of `graph`, open). Keep `crates/store-pg/Cargo.toml`
 valid at every moment: other agents build this workspace while you work.
 
 ## Goal

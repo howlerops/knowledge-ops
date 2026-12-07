@@ -17,7 +17,7 @@ LAYERS = [
     {"slack"},
     {"api"},
 ]
-CLOSED = {"control", "connectors", "skills", "control-pg", "slack", "store-pg"}
+CLOSED = {"control", "connectors", "skills", "control-pg", "slack"}
 level = {c: i for i, layer in enumerate(LAYERS) for c in layer}
 root = pathlib.Path(__file__).resolve().parent.parent
 errors = []

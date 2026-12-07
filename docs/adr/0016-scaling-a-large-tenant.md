@@ -182,6 +182,22 @@ for large tenants behind the `Store` trait (spec 0118 first: the crate, conforma
 group commit; then wiring per tenant, search, listing, diff and merge at size, and erasure
 that reaches the files). The write-grouping layer for the bucket store is not built.
 
+**Decision changed (owner, 2026-12-06, later the same day): Postgres becomes the default
+store, not a tier.** If it is the faster store it should be what every tenant gets. So:
+
+- `ko-store-pg` is an open crate (it was first marked closed as a large-tenant tier).
+- The servers default to the Postgres store once it is ready to be the default. Ready
+  means, in this order: the crate (spec 0118); the servers choose the store by
+  configuration with Postgres selectable (next spec); the whole server measured on it
+  with the load harness of 0112 against the sizing target; search, whole-type listing,
+  diff and merge fast enough at size; erasure that reaches the database files, with the
+  operator's part documented. The default is switched by its own spec after those, not
+  before.
+- The bucket store stays as the option for deployments that want a bucket and no
+  database for knowledge; it keeps its reductions (spec 0117). The in-memory store stays
+  for development and tests.
+- Not decided: moving an existing tenant from one store to the other.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
