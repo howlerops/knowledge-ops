@@ -251,6 +251,10 @@ or remote Postgres, a real model at size, erasure at size.
 3. Provide an AWS S3 or R2 bucket for the fencing test, or accept that replicas wait for it.
 4. (New, after 0115 and 0116.) Choose the way past the write limit: the recommendation
    above, the bucket store with a write-grouping layer, or a lower target.
+   Answered 2026-12-06: Postgres, as the default store.
+5. (New, after 0122.) The order of the next work. Proposed: the three limits above the
+   store first (the Source load in every write transaction, then the single branch head,
+   then the worker), and the rest of the readiness list for the Postgres default after.
 
 ## Consequences
 
