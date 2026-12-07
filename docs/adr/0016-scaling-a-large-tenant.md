@@ -242,6 +242,19 @@ which sit in `ko-graph`, `ko-api` and the worker, and is the same work whichever
 the default. Not measured: 10,000 or more records, 5,000 people, several tenants, a tuned
 or remote Postgres, a real model at size, erasure at size.
 
+## After the first fix (spike 0124, 2026-12-07)
+
+Report: `docs/spikes/0124-load-after-the-source-read-fix.md`. Spec 0123 removed the Source
+listing from write transactions. At 7,999 records: a save is acknowledged in 0.04 to
+0.10 s (0.71 s before), 8 writers get 11.2 acknowledgements per second (1.95 before), but
+one save still takes 9.4 s to be stored and the median time to readable at 8 writers is
+132 s (29.9 s before), because saves are accepted faster than the worker finishes them
+(about 2 jobs per second). The costs that grow with the tenant are, in order: the ingest
+job (pack planning by whole-graph diff, whole-type listings in ingest, conflict detection
+and belief), the scope table reloaded after every commit, and the pack lookup in asks.
+Specs 0125 to 0127 remove the parts that the `Store` trait allows; the rest needs a read
+by type and property in the trait (next spec). Each row of 0124 was run once.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

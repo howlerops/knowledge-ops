@@ -151,7 +151,18 @@ shape of the real one (`evals/results/superseded/README.md`).
   under write load and held by the model limiter. The first is fixed in `ko-graph` (0123:
   a write transaction reads a cited source by id at commit, so `UnknownSource` now comes
   from `commit`); it was checked by counting store calls, not rerun under load, and read
-  paths still list whole types (`View::nodes_of_type`). Not built: the other two fixes;
+  paths still list whole types (`View::nodes_of_type`). Rerun after it (spike 0124, 7,999
+  records): a save is acknowledged in 0.04 to 0.10 s (was 0.71 s) and 8 writers get 11
+  acknowledgements per second (was 2), but a save still takes 9 s to be stored and the
+  median time to readable is 132 s at 8 writers, because the worker drains about 2 jobs
+  per second. Built since, checked by counted store calls and not rerun under load: the
+  pack staleness check without a whole-graph diff (0125), the scope table carried over a
+  commit of the same process (0126), ingest reading claims by subject and scopes by id
+  (0127; a claim stored without its `about` edge is not seen as a duplicate). Still
+  listing whole types because `Store` has no read by property: candidate claims,
+  conflicts and packs in `ko-packs`; people, entity types, topics and questions in the
+  ingest; `ConflictEngine::detect` and `BeliefEngine`; the ask path's pack lookup. Not
+  built: the single branch head and the worker's model limiter;
   fast search, whole-type listing, diff and merge at size on Postgres; Helm values for
   `KO_STORE`; one tick or repair across several processes (it can queue twice); a store
   field on `/healthz`; moving a tenant between stores. Open questions: one partition per

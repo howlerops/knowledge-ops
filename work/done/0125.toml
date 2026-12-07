@@ -1,0 +1,6 @@
+id = "0125"
+commit = "f3fcea1"
+landed_at = "2026-12-07T08:08:37Z"
+agent = "worker0125"
+tests_passed = 27
+notes = "Pack staleness check reads the watched nodes at two commits instead of Store::diff; conflicts listed once per plan. Left: listing every Claim, Conflict and Pack (no Store read by property)."
