@@ -33,7 +33,8 @@ timed), `sql` (timed statements through psql, `{tenant}` is the tenant id), `sna
 of the database and of its biggest relations. A workload level with `"split": true` sends every second person
 to the second server. The seeding stage stops when the database passes `KO_LOAD_MAX_DB_GB` (8).
 Spec 0124: a level with `"profile_drain": N` also takes N stack samples while the queue drains after the load
-(`profile_drain` in the record). Same harness, ports 39700-39799 through the KO_LOAD_* variables (`plans124.py`).
+(`profile_drain` in the record). A `settle` level waits `secs` and reports the transaction rate of the idle database
+(`idle_xacts_per_s`), so that the `pg_xacts` of the next write level is not mixed with requests the previous level dropped. Same harness, ports 39700-39799 through the KO_LOAD_* variables (`plans124.py`).
 Kills only the processes it started, by pid. Never prints tokens or keys.
 """
 
@@ -768,6 +769,15 @@ async def session(plan: dict, out_path: str):
                           "ledger": await loadgen.ledger_check(w)})
                 elif kind == "restart":
                     emit({"event": "restart", **(await restart(lv))})
+                elif kind == "settle":  # spec 0124: wait until requests the clients dropped have finished, report the idle transaction rate
+                    xq = "select xact_commit + xact_rollback from pg_stat_database where datname = current_database()"
+                    await asyncio.sleep(max(0.0, lv.get("secs", 30) - 10))
+                    a0, t0 = loadgen.psql_scalar(PG_URL, xq), time.monotonic()
+                    await asyncio.sleep(10)
+                    a1 = loadgen.psql_scalar(PG_URL, xq)
+                    rate = round((int(a1) - int(a0)) / (time.monotonic() - t0), 1) if a0 and a1 and a0.isdigit() and a1.isdigit() else None
+                    emit({"event": "settle", "seed": total_seeded, "idle_xacts_per_s": rate, "loadavg": os.getloadavg()[0], "jobs": pg_jobs(),
+                          "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1)})
                 elif kind == "second_server":
                     emit({"event": "second_server", "on": lv.get("on", True), **(await second_server(lv.get("on", True)))})
                 elif kind == "branch_ops":

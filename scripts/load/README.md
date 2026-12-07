@@ -76,3 +76,18 @@ the one database), scratch `/var/tmp/ko-load122` (binary, data, vault, logs; rem
 | `plans122.py` | `plan_w122.json` (writers 1, 8, 64, 256 for 20 s, 64 and 256 for 120 s), `plan_iv122.json` (interviews 4, 8, 16; uploads 8), `plan_two122.json` (two processes, 64 writers), and `size ...` for the segments of the size session |
 | `tables122.py` | `python3 -I tables122.py results/0122-*.jsonl` prints every table of the report; `results/tables-0122.md` |
 | results | `results/0122-*.jsonl`, server logs gzipped in `results/0122-logs/` |
+
+## Spec 0124 additions (the 0122 size rows again, after spec 0123)
+
+Same harness as 0122 (kind `pgstore`), run with `KO_LOAD_API_PORT=39711 KO_LOAD_API2_PORT=39712 KO_LOAD_STUB_PORT=39710
+KO_LOAD_PG_DB=ko_w124 KO_LOAD_ROOT=/var/tmp/ko-load124` (ports 39700-39799; the defaults of `run_matrix.py` stay 0122's).
+The binary is a private copy: `KO_LOAD_BIN`, default `/var/tmp/ko-load124/ko-server`.
+
+| what | where |
+|---|---|
+| `plans124.py` | `seed LABEL ALREADY TO BUDGET_S` (chat saves only, a progress record every 500 records, then drain and read-back), `measure LABEL ALREADY [profile]` (SQL probes, branch operations, search, open and ask at 8 and 64 clients, then 1, 8 and 64 writers with a `settle` level before each; `profile` adds an 8-writer row with stack samples), `profile LABEL ALREADY`. Every segment's session is `S1` (its data directory is kept and attached); `ALREADY` is the number of `Source` nodes in the database |
+| `settle` level | `{"workload": "settle", "secs": 40}`: waits, then reports `idle_xacts_per_s` (the database's transaction rate when nothing is asked). Without it the `pg_xacts` of a write level include requests that the previous level's clients dropped but the server still serves (the 64-client ask level leaves about 100,000 transactions behind) |
+| `profile_drain` | on a write level: N stack samples (`prof.py`) while the queue drains after the load; record field `profile_drain` |
+| `prof.py` | prints two more tallies after the old ones: innermost frame of any crate, and the first five `ko_` frames in full |
+| `tables124.py` | `python3 -I tables124.py` prints 0122 against 0124 row for row from `results/0122-results-*.jsonl` and `results/0124-*.jsonl`, with the run-to-run spread 0122 itself showed; `results/tables-0124-against-0122.md`. `python3 -I tables122.py results/0124-*.jsonl` prints the 0124 rows alone (`results/tables-0124.md`) |
+| results | `results/0124-seed-{A,B,C}.jsonl`, `results/0124-measure-{1000,6000,8000}.jsonl`, `results/0124-profile-drain-during-seed-C.txt` (stack samples by hand during the drain after seeding), server log gzipped in `results/0124-logs/` |

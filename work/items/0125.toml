@@ -1,0 +1,9 @@
+id = "0125"
+title = "Building a pack does not read the whole tenant"
+spec = "docs/specs/0125-pack-builds-independent-of-tenant-size.md"
+wave = "61"
+kind = "code"
+depends_on = []
+owns = ["crates/packs/src/**", "crates/packs/tests/**", "crates/packs/AGENTS.md"]
+crates = ["ko-packs"]
+harness = "claude-code-standard"

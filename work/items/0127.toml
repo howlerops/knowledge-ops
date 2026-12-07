@@ -1,0 +1,9 @@
+id = "0127"
+title = "An ingest job does not read the whole tenant"
+spec = "docs/specs/0127-ingest-independent-of-tenant-size.md"
+wave = "61"
+kind = "code"
+depends_on = []
+owns = ["crates/interview/src/ingest.rs", "crates/interview/tests/**", "crates/interview/AGENTS.md"]
+crates = ["ko-interview"]
+harness = "claude-code-standard"

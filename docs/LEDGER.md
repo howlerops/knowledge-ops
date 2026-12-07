@@ -149,7 +149,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0121 | ko-server can run on the Postgres store | 57 | code | claude-code-standard | landed | d93a70d |
 | 0122 | Spike: load on the server with the Postgres store | 58 | spike | claude-code-standard | landed | a5a032d |
 | 0123 | A write transaction reads only the sources it uses | 59 | code | claude-code-standard | landed | 9016bb0 |
-| 0124 | Spike: the cost of a save at size after 0123 | 60 | spike | claude-code-standard | ready |  |
+| 0124 | Spike: the cost of a save at size after 0123 | 60 | spike | claude-code-standard | landed | f3da24c |
+| 0125 | Building a pack does not read the whole tenant | 61 | code | claude-code-standard | ready |  |
+| 0126 | The scope table is not reloaded on every head move | 61 | code | claude-code-standard | ready |  |
+| 0127 | An ingest job does not read the whole tenant | 61 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

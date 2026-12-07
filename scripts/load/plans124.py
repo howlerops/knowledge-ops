@@ -3,7 +3,7 @@
 (sessions, write levels, the `sql` level) with the binary of this run.
 
     python3 -I plans124.py seed LABEL ALREADY TO BUDGET_S      # plan_size124_LABEL.json: seed by chat saves only (8 writers)
-    python3 -I plans124.py measure LABEL ALREADY               # plan_measure124_LABEL.json: the rows at the size reached
+    python3 -I plans124.py measure LABEL ALREADY [profile]     # plan_measure124_LABEL.json: the rows at the size reached (+ stack samples)
     python3 -I plans124.py profile LABEL ALREADY               # plan_profile124_LABEL.json: stack samples, 8 writers and the drain
 
 Run with the 0124 environment (ports 39700-39799, database ko_w124, root /var/tmp/ko-load124):
@@ -35,14 +35,17 @@ def seed_plan(label, already, to, budget):
     return seg(label, [{"workload": "seed", "to": to, "concurrency": 8, "mode": "chat", "every": 500, "budget_s": budget}, SNAP], already)
 
 
-def measure_plan(label, already):
+def measure_plan(label, already, profiled=False):
     """Spec item 2 at the size reached: reads first (8 and 64 clients), the store's own queries, branch operations, then the
     write rows (1, 8, 64 writers) with the queue drained before each read-back."""
     lv = [SNAP, p.SQL_LEVEL, {"workload": "branch_ops", "rounds": 2}]
     for wl in ("search", "open", "ask"):
         for c in (8, 64):
             lv.append({"workload": wl, "clients": c, "secs": 20, "warm": 5})
-    lv += [SNAP, p.wlevel(1, 40), p.wlevel(8, 20), p.wlevel(64, 20), SNAP]
+    settle = {"workload": "settle", "secs": 40}  # the asks of the 64-client level run on after it ends (they would count as the save's transactions)
+    lv += [SNAP, settle, p.wlevel(1, 40), settle, p.wlevel(8, 20), settle, p.wlevel(64, 20), SNAP]
+    if profiled:  # spec item 3 at the largest size: 8 writers again, 6 stack samples under load, 8 while the worker drains the queue
+        lv += [settle, p.wlevel(8, 25, profile=6, profile_drain=8, drain=1800), SNAP]
     return seg(label, lv, already)
 
 
@@ -56,6 +59,6 @@ if __name__ == "__main__":
     if k == "seed":
         p.write(f"plan_size124_{label}.json", [seed_plan(label, already, int(sys.argv[4]), float(sys.argv[5]))])
     elif k == "measure":
-        p.write(f"plan_measure124_{label}.json", [measure_plan(label, already)])
+        p.write(f"plan_measure124_{label}.json", [measure_plan(label, already, profiled=len(sys.argv) > 4 and sys.argv[4] == "profile")])
     elif k == "profile":
         p.write(f"plan_profile124_{label}.json", [profile_plan(label, already)])
