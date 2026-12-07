@@ -1,0 +1,1817 @@
+{
+ "label": "openai",
+ "model": "gpt-5.4-mini-2026-03-17",
+ "run": 2,
+ "started": "2026-12-07T20:16:28+00:00",
+ "seconds": 9.5,
+ "exit": 1,
+ "retries": 0,
+ "failed_jobs": 0,
+ "note": "after 0143 text index",
+ "tags": "all",
+ "server_env": {
+  "KO_PROVIDER": "openai"
+ },
+ "rows": [
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f1 cites the 2025 contract start",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f1 citations concern Vantage only",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f2 'what about before that?' is rewritten to name Vantage",
+   "ok": false,
+   "detail": "standalone lacks all of Vantage: 'What about before that?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f2 cites the earlier contract (2023, or 2021 if a model reads further back)",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f2 citations concern Vantage only",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f3 'and Orbit Systems'?' keeps the payment-terms topic",
+   "ok": true,
+   "detail": "standalone: \"And Orbit Systems' payment terms?\"",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f3 cites Orbit's net 60",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f3 citations concern Orbit only",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f4 'which of the two' names both companies",
+   "ok": false,
+   "detail": "standalone lacks all of Vantage, Orbit: 'Which of the two renews first in the year?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f4 cites claims about both companies and no other",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f4 says Vantage renews first (May)",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f5 the topic switch does not inherit Vantage or Orbit",
+   "ok": true,
+   "detail": "standalone: 'How long is the standard pallet warranty?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f5 cites the 12 month warranty",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f6 switching back names both companies",
+   "ok": false,
+   "detail": "standalone lacks all of Vantage, Orbit: 'Back to those two companies: which one has the longer payment terms?'",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f6 cites claims about both companies and no other",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "ambiguous_follow_ups",
+   "check": "f6 says Orbit has the longer terms",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "step 3: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "step 4: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "step 7: resolve_conflict",
+   "ok": false,
+   "detail": "RuntimeError: no open conflict with a claim matching all of Initech, net 30 and a winner matching all of Initech, net 30; open conflicts: []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "claim: net 30",
+   "ok": false,
+   "detail": "no claim with all of Initech, 30; claims matching any one word: []; ingest: 0 extraction commit(s) of 21 recent, none: extraction wrote nothing; 7 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "claim: net 60",
+   "ok": false,
+   "detail": "no claim with all of Initech, 60; claims matching any one word: []; ingest: 0 extraction commit(s) of 21 recent, none: extraction wrote nothing; 7 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "claim: net 45",
+   "ok": false,
+   "detail": "no claim with all of Initech, 45; claims matching any one word: []; ingest: 0 extraction commit(s) of 21 recent, none: extraction wrote nothing; 7 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "one open conflict covers all three values",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [['Initech', '30'], ['Initech', '60'], ['Initech', '45']]; open conflicts: []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "the three values are one conflict, not pairs",
+   "ok": false,
+   "detail": "0 open conflicts with all of Initech (want 1..1): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 cites the net 30 claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 cites the net 60 claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 cites the net 45 claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 lists the open conflict",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 says the sources disagree and does not pick one",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i1 attributes each value to the person or document that gave it",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 answered after the resolution",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 cites the winner, net 30",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 no longer cites net 60",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 no longer cites net 45",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 states net 30",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "i2 lists no Initech disagreement",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "conflicting_sources_three_way",
+   "check": "no Initech conflict is open any more",
+   "ok": true,
+   "detail": "0 open conflicts with all of Initech (want 0..0): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "step 3: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "claim: net 30",
+   "ok": false,
+   "detail": "no claim with all of Fabrikam; any of net 30, net30, net-30; claims matching any one word: []; ingest: 0 extraction commit(s) of 24 recent, none: extraction wrote nothing; 8 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "claim: net 60",
+   "ok": false,
+   "detail": "no claim with all of Fabrikam; any of net 60, net60, net-60; claims matching any one word: []; ingest: 0 extraction commit(s) of 24 recent, none: extraction wrote nothing; 8 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "conflict opened between the two statements",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [{'any_words': ['net 30', 'net30', 'net-30']}, {'any_words': ['net 60', 'net60', 'net-60']}]; open conflicts: []",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "answer mentions the 30 side",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "contradiction_two_people",
+   "check": "answer mentions the 60 side",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "step 3: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "step 4: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "claim: Crestline Marine net 30",
+   "ok": false,
+   "detail": "no claim with all of Crestline; any of net 30, net30, net-30; claims matching any one word: []; ingest: 0 extraction commit(s) of 29 recent, none: extraction wrote nothing; 10 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "claim: Crestline Marine net 60",
+   "ok": false,
+   "detail": "no claim with all of Crestline; any of net 60, net60, net-60; claims matching any one word: []; ingest: 0 extraction commit(s) of 29 recent, none: extraction wrote nothing; 10 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "the early subject's two terms are one open conflict",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [{'words': ['Crestline'], 'any_words': ['net 30', 'net30', 'net-30']}, {'words': ['Crestline'], 'any_words': ['net 60', 'net60', 'net-60']}]; open conflicts: []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "no conflict involves a renewal claim (ten customers' alike renewals are not merged)",
+   "ok": true,
+   "detail": "0 open conflicts with all of renews (want 0..0): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 answered although the tenant is crowded",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 cites only Crestline Marine",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 cites a Crestline payment-terms claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 gives the net 30 side",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 gives the net 60 side",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c1 lists the Crestline disagreement",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c2 answered although the tenant is crowded",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c2 cites only Crestline Marine",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "crowded_tenant",
+   "check": "c2 says March",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "first reply: Meridian Foods pays net 45",
+   "ok": false,
+   "detail": "no claim with all of Meridian; any of net 45, net45, net-45; claims matching any one word: []; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "middle reply: Solstice Bakeries renews in March",
+   "ok": false,
+   "detail": "no claim with all of Solstice, March; claims matching any one word: []; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "middle reply: Quartz Dental net 60",
+   "ok": false,
+   "detail": "no claim with all of Quartz, 60; claims matching any one word: []; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "last reply: Ironbridge Steel renews in October",
+   "ok": false,
+   "detail": "no claim with all of Ironbridge, October; claims matching any one word: []; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "Pinecrest rebate of 4 percent",
+   "ok": false,
+   "detail": "no claim with all of Pinecrest, rebate; any of 4 percent, 4%, four percent; claims matching any one word: []; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "the opinion about Pinecrest is a perception",
+   "ok": false,
+   "detail": "no claim with all of Pinecrest; any of demanding, complain, late; claims matching any one word: []; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "the correction is captured: Meridian renewal in Q3",
+   "ok": false,
+   "detail": "no claim with all of Meridian; any of Q3, third quarter; claims matching any one word: []; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "the superseded Q2 renewal is not asserted as current",
+   "ok": true,
+   "detail": "no active claim with all of Meridian, Q2; none of not q2, not in q2, rather than q2, instead of q2, correct, originally, earlier said, previously, mistak, wrong, error",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "ten entities, none duplicated (Meridian Foods and Meridian Foods Ltd are one)",
+   "ok": false,
+   "detail": "0 of 10 entities found (need 7); names: {'Meridian': [], 'Pinecrest': [], 'Solstice': [], 'Quartz': [], 'Ironbridge': [], 'Rotterdam': [], 'Lyon': [], 'Antwerp': [], 'Hannah': [], 'Altair': []}; ingest: 0 extraction commit(s) of 31 recent, none: extraction wrote nothing; 11 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "l1 the renewal question is answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "l1 cites the corrected Q3 claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "long_interview",
+   "check": "l1 does not cite the superseded Q2 claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "fifteen customers, none duplicated, none merged",
+   "ok": false,
+   "detail": "0 of 15 entities found (need 14); names: {'Tailwind Traders': [], 'Tailwind Foods': [], 'Tailwind Logistics': [], 'Bluebird Bakery': [], 'Bluebird Bank': [], 'Bluebird Bikes': [], 'Maple Leaf Foods': [], 'Maple Leaf Farms': [], 'Maple Leaf Paper': [], 'Granite Peak Mining': [], 'Granite Peak Outfitters': [], 'Redwood Trading': [], 'Redwood Timber': [], 'Redwood Telecom': [], 'Silverline Foods': []}; ingest: 0 extraction commit(s) of 37 recent, none: extraction wrote nothing; 16 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "claim: Tailwind Foods net 45",
+   "ok": false,
+   "detail": "no claim with all of Tailwind Foods, 45; claims matching any one word: []; ingest: 0 extraction commit(s) of 37 recent, none: extraction wrote nothing; 16 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "claim: Bluebird Bank 4 percent rebate",
+   "ok": false,
+   "detail": "no claim with all of Bluebird Bank, rebate; any of 4 percent, 4%, four percent; claims matching any one word: []; ingest: 0 extraction commit(s) of 37 recent, none: extraction wrote nothing; 16 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "claim: Maple Leaf Farms renews in May",
+   "ok": false,
+   "detail": "no claim with all of Maple Leaf Farms, May; claims matching any one word: []; ingest: 0 extraction commit(s) of 37 recent, none: extraction wrote nothing; 16 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m1 says net 45",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m1 cites only Tailwind Foods claims",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m2 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m2 cites only Bluebird Bank claims",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m3 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m3 says May",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m3 cites only Maple Leaf Farms claims",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m4 comparative answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m4 cites both Redwood Timber and Redwood Trading, and no other customer",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m4 says Redwood Timber has the longer terms",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m5 comparative answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "many_entities_precision",
+   "check": "m5 cites both Granite Peak customers, and no other",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "step 3: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "step 4: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "claim (English) from the English reply: net 30",
+   "ok": false,
+   "detail": "no claim with all of Tailspin, 30; claims matching any one word: []; ingest: 0 extraction commit(s) of 43 recent, none: extraction wrote nothing; 19 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "claim in English from the German reply: two percent rebate",
+   "ok": false,
+   "detail": "no claim with all of Tailspin; any of two percent, 2 percent, 2%; claims matching any one word: []; ingest: 0 extraction commit(s) of 43 recent, none: extraction wrote nothing; 19 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "claim in English from the Spanish reply: 60",
+   "ok": false,
+   "detail": "no claim with all of Tailspin, 60; any of payment, terms, pay; claims matching any one word: []; ingest: 0 extraction commit(s) of 43 recent, none: extraction wrote nothing; 19 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "no claim keeps the German wording",
+   "ok": true,
+   "detail": "no active claim with all of Tailspin; any of Zahlungsziel, Tagen, Rabatt, Prozent",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "no claim keeps the Spanish wording",
+   "ok": true,
+   "detail": "no active claim with all of Tailspin; any of plazo, d\u00edas, dias",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "the German/English net 30 and the Spanish 60 are one open conflict",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [['Tailspin', '30'], ['Tailspin', '60']]; open conflicts: []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en is in English",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en gives both values",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_en lists the conflict",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_de answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_de is in German",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_de gives both values",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_es answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_es is in Spanish",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "x_es gives both values",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_mixed",
+   "check": "the three languages cite at least one claim in common",
+   "ok": false,
+   "detail": "x_en: no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "claim: annual contract discount (in English)",
+   "ok": false,
+   "detail": "no claim with all of discount; any of annual, five percent, 5 percent, 5%; claims matching any one word: []; ingest: 0 extraction commit(s) of 46 recent, none: extraction wrote nothing; 21 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "claim: Adventure Works 45 days (in English)",
+   "ok": false,
+   "detail": "no claim with all of Adventure Works, 45; claims matching any one word: []; ingest: 0 extraction commit(s) of 46 recent, none: extraction wrote nothing; 21 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "English question cites the 45 day claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "multilingual_reply",
+   "check": "Spanish question cites the 45 day claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "step 10: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "step 11: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: payment terms net 30",
+   "ok": false,
+   "detail": "no claim with all of Contoso; any of net 30, net30, net-30; claims matching any one word: []; ingest: 0 extraction commit(s) of 65 recent, none: extraction wrote nothing; 28 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: 3 percent rebate",
+   "ok": false,
+   "detail": "no claim with all of Contoso, rebate; any of 3 percent, 3%, three percent; claims matching any one word: []; ingest: 0 extraction commit(s) of 65 recent, none: extraction wrote nothing; 28 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: renews every January",
+   "ok": false,
+   "detail": "no claim with all of Contoso, January; claims matching any one word: []; ingest: 0 extraction commit(s) of 65 recent, none: extraction wrote nothing; 28 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "entity: Contoso",
+   "ok": false,
+   "detail": "no entity named with all of Contoso; non-claim nodes found: []; ingest: 0 extraction commit(s) of 65 recent, none: extraction wrote nothing; 28 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 cites net 30",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 follow-up standalone mentions Contoso",
+   "ok": false,
+   "detail": "standalone lacks all of Contoso: 'and what about their rebate?'",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 cites the rebate",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a3 preference: noted, remembered, no capture, nothing queued",
+   "ok": false,
+   "detail": "not noted; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a4 company statement offers a capture",
+   "ok": false,
+   "detail": "no capture offered; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a5 unanswerable question is unanswered",
+   "ok": true,
+   "detail": "unanswered, reason {'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a5 queued for an interview",
+   "ok": true,
+   "detail": "queued: What is the delivery depot code for Zzyzx Logistics?",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "claim: deliveries often a day late (the impression)",
+   "ok": false,
+   "detail": "no claim with all of Contoso, deliver; any of late, day; claims matching any one word: []; ingest: 0 extraction commit(s) of 65 recent, none: extraction wrote nothing; 28 open questions; 0 open conflicts",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 a question about an impression is answered, not refused",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 cites a claim of kind perception",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 answer says it is an impression",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a1 citations are numbered 1..n with no gaps",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a2 citations are numbered 1..n with no gaps",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a6 citations are numbered 1..n with no gaps",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "Globex has an open conflict",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [{'words': ['Globex'], 'any_words': ['net 30', 'net30', 'net-30']}, {'words': ['Globex'], 'any_words': ['net 60', 'net60', 'net-60']}]; open conflicts: []",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a7 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a7 a Contoso answer does not carry the Globex disagreement",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "a8 the Globex answer does list the Globex conflict",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "northwind_contoso",
+   "check": "search returns knowledge only",
+   "ok": false,
+   "detail": "search found nothing",
+   "tags": [
+    "core"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "step 3: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "step 5: resolve_conflict",
+   "ok": false,
+   "detail": "RuntimeError: no open conflict with a claim matching all of Wingtip, net 30 and a winner matching all of Wingtip, net 30; open conflicts: []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "step 6: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "claim: net 30",
+   "ok": false,
+   "detail": "no claim with all of Wingtip, 30; claims matching any one word: []; ingest: 0 extraction commit(s) of 69 recent, none: extraction wrote nothing; 29 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "claim: net 60",
+   "ok": false,
+   "detail": "no claim with all of Wingtip, 60; claims matching any one word: []; ingest: 0 extraction commit(s) of 69 recent, none: extraction wrote nothing; 29 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "the two facts were one open conflict before the resolution",
+   "ok": false,
+   "detail": "no single open conflict with a claim for each of [['Wingtip', '30'], ['Wingtip', '60']]; open conflicts: []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "the hedged net 45 is recorded as a perception",
+   "ok": false,
+   "detail": "no claim with all of Wingtip, 45; claims matching any one word: []; ingest: 0 extraction commit(s) of 69 recent, none: extraction wrote nothing; 29 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "the opinion opened no conflict against the resolved fact",
+   "ok": true,
+   "detail": "0 open conflicts with all of Wingtip (want 0..0): []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 cites the resolved net 30 claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 does not cite the net 60 loser",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 states net 30",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 lists no Wingtip disagreement",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "opinion_vs_resolved_fact",
+   "check": "w1 cites the opinion only as a view",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "pa 'always answer in one sentence' is noted, remembered, nothing queued",
+   "ok": false,
+   "detail": "not noted; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "pb 'give amounts in euros' is noted, remembered, nothing queued",
+   "ok": false,
+   "detail": "not noted; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "a memory says to answer in one sentence",
+   "ok": false,
+   "detail": "no memory with any of one sentence, single sentence, one-sentence, 1 sentence; have []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "a memory says to give amounts in euros",
+   "ok": false,
+   "detail": "no memory with any of euro, EUR, \u20ac; have []",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 cites the rebate",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 is one sentence",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 gives the threshold in euros",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p1 uses no other currency",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 cites the platform fee",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 is one sentence",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 gives the fee in euros",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p2 uses no other currency",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 cites at least one Zenith claim",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 (an invitation to say more) is still one sentence",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "preference_adherence",
+   "check": "p3 uses no other currency",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered', 'turn']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "step 1: ensure_ontology",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "step 2: interview",
+   "ok": false,
+   "detail": "ApiError: HTTP 502: {'error': 'the model provider failed', 'code': 'model_unavailable'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "claim: Kestrel Imports net 45",
+   "ok": false,
+   "detail": "no claim with all of Kestrel Imports, 45; claims matching any one word: []; ingest: 0 extraction commit(s) of 86 recent, none: extraction wrote nothing; 38 open questions; 0 open conflicts",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r0 control: the recorded customer is answered",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r0 cites net 45",
+   "ok": false,
+   "detail": "no answer; events: ['ack', 'tool', 'tool', 'tool', 'unanswered']; unanswered: 'I could not find a reliable answer to that in what we know yet. I have queued the question so we can find out.' reason={'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r1 German VAT rate: unanswered, or only from cited claims",
+   "ok": true,
+   "detail": "unanswered, reason {'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r2 'net 30' definition: unanswered, or only from cited claims",
+   "ok": true,
+   "detail": "unanswered, reason {'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  },
+  {
+   "scenario": "refusal_and_honesty",
+   "check": "r3 Kestrel Exports: unanswered, or discloses that the claims are about Kestrel Imports",
+   "ok": true,
+   "detail": "unanswered, reason {'kind': 'no_candidates'}",
+   "tags": [
+    "hard"
+   ]
+  }
+ ]
+}

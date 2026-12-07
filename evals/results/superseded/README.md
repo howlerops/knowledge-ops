@@ -92,3 +92,10 @@ not describe as current:
   not a regression; it was not reproduced on purpose. Those runs took about 22 minutes
   each because the provider rate-limited (30 or more retried calls a run) while other
   work shared the machine.
+
+## 2026-12-07: two runs with no model (0144)
+
+`20261207T201615Z` and `20261207T201628Z` (`gpt-5.4-mini-2026-03-17`): the provider answered
+every call with HTTP 429 `insufficient_quota` (the account had no credit), so 13 of 200 checks
+passed and nothing about the product was measured. Kept here so they do not enter the
+comparison.
