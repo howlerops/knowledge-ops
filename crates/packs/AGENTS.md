@@ -105,3 +105,22 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
 - Whole-type listings still in this crate: Claim and Conflict for Tenant and Type targets
   (`candidates_by_listing`), Role in `profiles_in`, Pack in `best_pack` (`view.records::<Pack>()`) and in
   `stale_after` (`records_of::<Pack>` for Goal packs). `get_node` per distinct subject for a Type target.
+
+## Packs found by target (spec 0140)
+
+- A Pack stores `target` as `"tenant"` (a bare string), `{"node": "<uuid>"}`, `{"type": "<name>"}` or
+  `{"goal": "<uuid>"}`. `best_pack` reads `nodes_by_prop(Pack, "target", "tenant")` or
+  `nodes_by_prop_path(Pack, ["target", <kind>], <string>)` through the `View` (same permission check as a
+  listing), re-checks the decoded target, and applies the unchanged clearance check on `label_set` and the
+  unchanged tie-break. Every target shape is read exactly; no Pack listing. A Pack of another target that
+  does not decode no longer fails the call (the listing decoded every Pack).
+- `stale_after` no longer lists Pack. It needed only: is there a Pack (any scope or profile) whose target is
+  Goal(g) for a goal node the claim's subject is or serves? That is one `nodes_by_prop_path(Pack,
+  ["target","goal"], <node>)` per distinct subject goal node, at the commit, cached for the call
+  (`goal_pack_of`). Same keys as before.
+- Whole-type listings still in this crate: Claim and Conflict for Tenant and Type targets
+  (`candidates_by_listing`), Role in `profiles_in` (needs a read of every role's clearances; there is no
+  smaller exact read), `get_node` per distinct subject for a Type target. No Pack listing remains.
+- `tests/pack_reads.rs` pins the calls (same on 10 and 2,000 unrelated packs, no `nodes_by_type Pack`) and the
+  answers against an independent computation. The spec-0125 and 0129 notes above that say `best_pack` and
+  `stale_after` list Packs are superseded.

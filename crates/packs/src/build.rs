@@ -434,7 +434,7 @@ pub async fn best_pack(
 ) -> Result<Option<Authorized<Record<Pack>>>, PackError> {
     let principal = view.principal();
     let mut best: Option<Authorized<Record<Pack>>> = None;
-    for pack in view.records::<Pack>().await? {
+    for pack in packs_of_target(view, target).await? {
         if pack.value.target != *target {
             continue;
         }
@@ -459,6 +459,55 @@ pub async fn best_pack(
         }
     }
     Ok(best)
+}
+
+/// The Packs whose stored `target` is `target`, readable through the view (same permission check
+/// as a listing). A Pack stores its target as `"tenant"`, `{"node": ".."}`, `{"type": ".."}` or
+/// `{"goal": ".."}`: the first is a scalar top-level property, the others a scalar one level
+/// down. Every shape is read exactly; none lists the type. The caller re-checks the decoded
+/// target.
+async fn packs_of_target(
+    view: &View,
+    target: &PackTarget,
+) -> Result<Vec<Authorized<Record<Pack>>>, PackError> {
+    let (path, value) = target_read(target)?;
+    let ty = TypeName::new(Pack::TYPE);
+    let nodes = match path.as_slice() {
+        [key] => view.nodes_by_prop(&ty, key, &value).await?,
+        _ => view.nodes_by_prop_path(&ty, &path, &value).await?,
+    };
+    let mut out = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        out.push(n.try_map(|n| Record::<Pack>::from_node(&n))?);
+    }
+    Ok(out)
+}
+
+/// The property path and scalar a Pack with `target` stores (see [`packs_of_target`]).
+fn target_read(target: &PackTarget) -> Result<(Vec<&'static str>, serde_json::Value), PackError> {
+    let stored = prop_value(target)?;
+    match stored {
+        serde_json::Value::String(_) => Ok((vec!["target"], stored)),
+        serde_json::Value::Object(map) if map.len() == 1 => {
+            let key = match target {
+                PackTarget::Node(_) => "node",
+                PackTarget::Type(_) => "type",
+                PackTarget::Goal(_) => "goal",
+                PackTarget::Tenant => "tenant",
+            };
+            match map.get(key) {
+                Some(v) if v.is_string() => Ok((vec!["target", key], v.clone())),
+                _ => Err(unexpected_target()),
+            }
+        }
+        _ => Err(unexpected_target()),
+    }
+}
+
+fn unexpected_target() -> PackError {
+    PackError::Kernel(ko_kernel::KernelError::Decode(
+        "a pack target stored in a shape this crate does not know".to_owned(),
+    ))
 }
 
 /// Claims for `key` at `at`: active, in scope, within the profile, above the threshold and

@@ -1,12 +1,12 @@
 //! Which packs a commit invalidates.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ko_kernel::{
-    Claim, ClaimObject, Conflict, GoalId, KernelType, LabelSet, NodeId, Pack, PackTarget, Record,
-    SERVES_GOAL, ScopeId, TenantCtx,
+    Claim, ClaimObject, Conflict, GoalId, KernelError, KernelType, LabelSet, NodeId, Pack,
+    PackTarget, Record, SERVES_GOAL, ScopeId, TenantCtx, TypeName,
 };
-use ko_store::{Commit, Ref, Store, get_record, records_of};
+use ko_store::{Commit, Ref, Store, get_record};
 
 use crate::PackError;
 use crate::build::PackBuilder;
@@ -30,14 +30,7 @@ impl PackBuilder {
         let prev = commit.parents.first().map(|p| Ref::Commit(p.clone()));
         let refs: Vec<Ref> = std::iter::once(now.clone()).chain(prev.clone()).collect();
         let profiles = self.profiles_in(store, ctx, &now).await?;
-        let goals: BTreeSet<GoalId> = records_of::<Pack>(store, ctx, &now)
-            .await?
-            .into_iter()
-            .filter_map(|p| match p.value.target {
-                PackTarget::Goal(g) => Some(g),
-                _ => None,
-            })
-            .collect();
+        let mut goal_packs: BTreeMap<NodeId, Option<GoalId>> = BTreeMap::new();
 
         // (claim record, extra labels that must also fit the profile)
         let mut affected: Vec<(Record<Claim>, LabelSet)> = Vec::new();
@@ -71,7 +64,9 @@ impl PackBuilder {
         let mut keys: Vec<PackKey> = Vec::new();
         for (claim, extra) in &affected {
             let labels = claim.labels.union(extra);
-            let targets = self.targets_of(store, ctx, &refs, claim, &goals).await?;
+            let targets = self
+                .targets_of(store, ctx, &now, &refs, claim, &mut goal_packs)
+                .await?;
             let scopes: &BTreeSet<ScopeId> = &claim.scopes;
             for scope in scopes {
                 for target in &targets {
@@ -94,9 +89,10 @@ impl PackBuilder {
         &self,
         store: &dyn Store,
         ctx: &TenantCtx,
+        now: &Ref,
         refs: &[Ref],
         claim: &Record<Claim>,
-        goals: &BTreeSet<GoalId>,
+        goal_packs: &mut BTreeMap<NodeId, Option<GoalId>>,
     ) -> Result<Vec<PackTarget>, PackError> {
         let subject = claim.value.subject;
         let mut targets = vec![PackTarget::Tenant, PackTarget::Node(subject)];
@@ -116,11 +112,51 @@ impl PackBuilder {
                 subject_goals.insert(e.to);
             }
         }
-        for g in goals {
-            if subject_goals.contains(&NodeId::from(*g)) {
-                targets.push(PackTarget::Goal(*g));
+        // A Goal pack exists for the claim's goal nodes only if some pack (any scope or profile)
+        // has `target.goal` equal to the node: one read by nested property per distinct node,
+        // at `now`, remembered for the commit.
+        for node in subject_goals {
+            let found = match goal_packs.get(&node) {
+                Some(found) => *found,
+                None => {
+                    let found = goal_pack_of(store, ctx, now, node).await?;
+                    goal_packs.insert(node, found);
+                    found
+                }
+            };
+            if let Some(g) = found {
+                targets.push(PackTarget::Goal(g));
             }
         }
         Ok(targets)
     }
+}
+
+/// The goal `node` names when some Pack at `at` has it as its Goal target.
+async fn goal_pack_of(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    node: NodeId,
+) -> Result<Option<GoalId>, PackError> {
+    let id = serde_json::to_value(node)
+        .map_err(|e| PackError::Kernel(KernelError::Decode(e.to_string())))?;
+    let nodes = store
+        .nodes_by_prop_path(
+            ctx,
+            at,
+            &TypeName::new(Pack::TYPE),
+            &["target", "goal"],
+            &id,
+        )
+        .await?;
+    for n in &nodes {
+        let pack: Record<Pack> = Record::from_node(n)?;
+        if let PackTarget::Goal(g) = pack.value.target
+            && NodeId::from(g) == node
+        {
+            return Ok(Some(g));
+        }
+    }
+    Ok(None)
 }

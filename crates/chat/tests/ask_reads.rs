@@ -583,11 +583,11 @@ fn show(label: &str, small: &BTreeMap<String, usize>, large: &BTreeMap<String, u
     }
 }
 
-/// The reads that still grow with the tenant (spec 0139), each a whole-type listing: `best_pack`
-/// (`ko-packs`, outside this lane) lists every Pack once per pack target (the seeds, the types the
-/// router named, the tenant), and filters by target in memory. Asserted below so the test
-/// documents it: the number of calls is the same, the rows each returns are not.
-const LEFT: &[&str] = &["nodes_by_type Pack "];
+/// The reads that still grow with the tenant, each a whole-type listing. None since spec 0140:
+/// `best_pack` (`ko-packs`) used to list every Pack once per pack target and now reads the packs
+/// of its target by property. A read added here must be real: the assertions below fail when a
+/// listed read no longer happens or no longer grows.
+const LEFT: &[&str] = &[];
 
 fn rows_of(key: &str) -> usize {
     key.rsplit_once("rows=")
