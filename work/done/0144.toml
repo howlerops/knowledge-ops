@@ -1,0 +1,6 @@
+id = "0144"
+commit = "88b1952"
+landed_at = "2026-12-07T21:09:45Z"
+agent = "worker0144"
+tests_passed = 0
+notes = "glm-5.4 on Z.ai, two full runs after 0143: 163/163 each (earlier three runs: 163, 160, 163). OpenAI gpt-5.4-mini not run: HTTP 429 insufficient_quota (no credit); two empty runs moved to superseded. Small sample; old and new runs are different trees."
