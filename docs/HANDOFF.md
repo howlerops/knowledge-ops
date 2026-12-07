@@ -161,6 +161,17 @@ shape of the real one (`evals/results/superseded/README.md`).
   (0127), `Store::nodes_by_prop` with a GIN index on Postgres (0128; the bucket store
   filters a listing), and its callers: packs for a node or goal (0129), claims by subject
   in the ingest (0130), conflict detection and the sweep (0131), belief evidence (0132).
+- **0133 (load rerun) found those fixes were not in effect in the server**: `ScrubbingStore`
+  (`crates/api/src/main.rs`) left `Store::nodes_by_prop` to the trait default, so every
+  call listed a whole type. Fixed in 0134 (`tests/store_wrapper_forwards.rs` guards it).
+  0133's worker rates (1.4 to 2.6 jobs/s at 2,498 records) therefore do not measure 0125
+  to 0132. Also found: `work_state` reads the whole job queue on every save (0136), and an
+  ask makes 1,430 SQL transactions at 7,066 records (node-by-node reads and
+  authorisation; `best_pack` lists every Pack). The rerun is 0135.
+- **Lesson for specs:** a trait method with a default body is silently skipped by any
+  wrapper that does not forward it. Check the wrappers (`grep "impl Store for"`,
+  `"impl JobQueue for"`) when adding one, and measure on the real server, not only by
+  counting calls on the in-memory store.
   Still listing a whole type: every Claim for a node pack (the object is nested) and for
   tenant and type packs; every Pack in `best_pack` (each ask) and `stale_after`; people,
   entities, topics and questions in the ingest (matches fold case and compare all

@@ -255,6 +255,33 @@ and belief), the scope table reloaded after every commit, and the pack lookup in
 Specs 0125 to 0127 remove the parts that the `Store` trait allows; the rest needs a read
 by type and property in the trait (next spec). Each row of 0124 was run once.
 
+## The fixes were not reaching the server (spike 0133, 2026-12-07)
+
+The rerun after 0125 to 0132 (`docs/spikes/0133-load-after-reads-by-property.md`) did not
+reach its sizes: clean rows at 1,000 and 2,498 records, and rows at 7,066 with 5,333 jobs
+still queued after 41 minutes of draining.
+
+- Accepting a save stayed cheap: 0.03 to 0.2 s, 28 to 31 saves per second with 8 writers.
+- One writer's time to `stored` on an empty queue: 0.48 s at 1,000 and 0.97 s at 2,498
+  (0124: 1.26 s at 1,000). No clean row above that.
+- The worker drained 6.6 jobs per second at 1,000 records and 1.4 to 2.6 at 2,498 and
+  above. Median time to readable with 8 writers: 50 s at 1,000, 101 s at 2,498.
+- Nothing leaked and nothing was lost in 6,405 saves read back.
+
+The cause is a fault, not a limit. The wrapper the server puts around the Postgres store
+(`ScrubbingStore`) did not forward `nodes_by_prop`, so the trait default answered: a
+whole-type listing filtered in memory, now once per subject. The property index had no
+scans from the server; the type index had 216,705. Each of 0129 to 0132 had been checked
+by counting calls on the in-memory store, which cannot see this. Fixed in 0134, with a
+test that fails when the wrapper leaves a `Store` method to its default.
+
+Two more costs the run named: every save reads and decodes every unfinished job of the
+whole deployment to answer "stored or accepted" (0136), and an ask reads and authorises
+node by node (390, 765 and 1,430 SQL transactions at 1,000, 2,498 and 7,066 records).
+
+What this changes: the numbers of 0133 say nothing about 0125 to 0132. The rerun with the
+forward in place is 0135.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

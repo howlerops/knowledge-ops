@@ -160,6 +160,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0132 | Belief updates do not list every conflict | 63 | code | claude-code-standard | landed | bc50ea8 |
 | 0133 | Spike: the cost of a save at size after 0125 to 0132 | 64 | spike | claude-code-standard | landed | 6a5cba9 |
 | 0134 | The server's store wrapper forwards reads by property | 65 | fix | claude-code-standard | landed | 2599de9 |
+| 0135 | Load rerun with reads by property in effect | 66 | spike | claude-code-standard | blocked |  |
 | 0136 | A save does not read the whole queue | 65 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
