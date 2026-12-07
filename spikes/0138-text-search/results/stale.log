@@ -1,2 +1,10 @@
 df_exact whole n=21 {'p50': 324.782, 'p95': 1320.306, 'n': 21} k=8.57 rounds=8.57
 df_exact short n=40 {'p50': 17.721, 'p95': 327.088, 'n': 40} k=1.43 rounds=1.43
+df_from_1pct_sample whole n=25 {'p50': 226.457, 'p95': 1166.52, 'n': 25} k=8.28 rounds=8.28
+df_from_1pct_sample short n=40 {'p50': 19.3, 'p95': 321.779, 'n': 40} k=1.43 rounds=1.43
+df_empty whole n=3 {'p50': 3064.775, 'p95': 3919.556, 'n': 3} k=10.00 rounds=10.00
+df_empty short n=40 {'p50': 21.261, 'p95': 491.104, 'n': 40} k=1.43 rounds=1.43
+df_reversed whole n=1 {'p50': 4912.255, 'p95': 4912.255, 'n': 1} k=8.00 rounds=8.00
+df_reversed short n=40 {'p50': 53.207, 'p95': 790.845, 'n': 40} k=1.43 rounds=1.43
+df_exact_restored whole n=26 {'p50': 222.201, 'p95': 1241.054, 'n': 26} k=8.15 rounds=8.15
+df_exact_restored short n=40 {'p50': 18.525, 'p95': 315.634, 'n': 40} k=1.43 rounds=1.43

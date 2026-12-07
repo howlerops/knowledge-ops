@@ -317,6 +317,30 @@ What grows now, in order:
 3. **An ask reads one node at a time**: about 1,300 transactions per ask, 1.68 s at p50
    with 8 clients at 9,998 records.
 
+## Text search at size (spike 0138, 2026-12-07)
+
+`docs/spikes/0138-text-search-at-size.md`. Postgres alone, one tenant, 10,000 to 500,000
+claims, a template corpus (as the load harness writes) and a varied one (generated, not
+real English), whole statements as queries (what conflict detection sends) and short
+queries (what a person types).
+
+- **Today's search at 500,000 claims takes about 2.6 s** for a whole statement on either
+  corpus (4.6 to 5.0 million buffers per call), and 1.2 to 2.4 s for a short query. The
+  target is 300 ms. It is 65 ms at 10,000 and 534 ms at 100,000 (varied, p50).
+- **The same answer, cheaper** (candidates from the rarest words only, widened until the
+  answer is provably the same; needs a per-tenant word count, which may be stale without
+  changing the answer): 42 / 55 ms at 500,000 on template text, but 0.7 to 1.3 s p50 on
+  varied text. Not enough on its own.
+- **A changed answer** (ignore words in more than 5% of records when the query has rarer
+  ones): 0.53 s p50 / 0.94 s p95 at 500,000 on varied whole statements, and it changes
+  the top 8 for about half of them. Still over the target.
+- `tsvector` with `ts_rank` gives the same answer as today at the same cost.
+- A query made only of common words costs about the same under every candidate.
+
+So "any shared word is a match, ranked by the number of shared words" cannot meet the
+target at 500,000 records in this store, whatever the statement. Two separate things
+follow, and they are item 6 below.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
@@ -330,6 +354,19 @@ What grows now, in order:
 5. (New, after 0122.) The order of the next work. Proposed: the three limits above the
    store first (the Source load in every write transaction, then the single branch head,
    then the worker), and the rest of the readiness list for the Postgres default after.
+
+6. **What search means at size** (new, from 0138). Proposed, in two parts:
+   - *Conflict detection stops sending whole statements to the text search.* It already
+     reads claims by subject and has the embedding index for near meanings; the lexical
+     step would be limited to the statement's few rarest words, or dropped where the
+     index is on. This changes which neighbours are compared and needs its own check
+     that conflicts are still found (the conflict evals).
+   - *The product's search gets a bounded cost*: the exact method above for the ranking
+     it has today, plus a cap on how many candidates one query may read, with the answer
+     marked partial when the cap is hit. The alternative is a separate search index
+     (outside the graph store), which is a larger decision.
+   Until this is decided, the work continues on what does not depend on it (ask reads,
+   0139).
 
 ## Consequences
 

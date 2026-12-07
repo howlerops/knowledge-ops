@@ -38,3 +38,14 @@ for r in sorted(rows, key=lambda r: (r["corpus"], r["size"], r["qkind"], r["limi
     b = [x for x in r["buf_mean_per_query"] if x]
     print(f"| {r['corpus']} | {r['size']} | {r['qkind']} | {r['limit']} | {r['cand']} | {r['n_queries']}{'*' if r['cut_by_deadline'] else ''} | {spread(r, 'p50')} | {spread(r, 'p95')} | {statistics.median(b):.0f} | {o[0]} | {o[1]} | {o[2]} |" if b else
           f"| {r['corpus']} | {r['size']} | {r['qkind']} | {r['limit']} | {r['cand']} | {r['n_queries']}{'*' if r['cut_by_deadline'] else ''} | {spread(r, 'p50')} | {spread(r, 'p95')} | - | {o[0]} | {o[1]} | {o[2]} |")
+
+print("\n### labelled runs\n")
+allrows = [json.loads(l) for l in open("results/bench.jsonl")]
+lab = [r for r in allrows if r.get("label")]
+p3base = {(r["schema"], r["qkind"]): r for r in lab if r["label"] == "p3" and r["cand"] == "base"}
+print("| label | corpus | size | queries | limit | candidate | n | p50 ms (min-max) | p95 ms (min-max) | buffers/query | k mean | overlap vs today (p3 only) | same order |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+for r in lab:
+    b = [x for x in r["buf_mean_per_query"] if x]
+    o = cmp(r, p3base.get((r["schema"], r["qkind"]))) if r["label"] == "p3" and r["cand"] != "base" else ("-", "-", "-")
+    print(f"| {r['label']} | {r['corpus']} | {r['size']} | {r['qkind']} | {r['limit']} | {r['cand']} | {r['n_queries']}{'*' if r['cut_by_deadline'] else ''} | {spread(r,'p50')} | {spread(r,'p95')} | {statistics.median(b) if b else '-'} | {r.get('k_mean','-')} | {o[0]} ({o[1]}) | {o[2]} |")
