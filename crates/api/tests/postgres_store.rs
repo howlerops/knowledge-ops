@@ -103,6 +103,8 @@ struct Server {
     child: Child,
     port: u16,
     log: Arc<Mutex<Vec<String>>>,
+    /// The threads that copy the pipes into `log`; they end when the process closes its output.
+    readers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -121,14 +123,17 @@ impl Drop for Server {
     }
 }
 
-fn collect(log: &Arc<Mutex<Vec<String>>>, pipe: impl std::io::Read + Send + 'static) {
+fn collect(
+    log: &Arc<Mutex<Vec<String>>>,
+    pipe: impl std::io::Read + Send + 'static,
+) -> std::thread::JoinHandle<()> {
     use std::io::BufRead;
     let log = log.clone();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
             log.lock().unwrap().push(line);
         }
-    });
+    })
 }
 
 /// A free loopback port in 21000..22000. Tests of this file run side by side, so each call takes
@@ -205,9 +210,16 @@ fn spawn_server(env: &Env, port: u16) -> Server {
     }
     let mut child = cmd.spawn().unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));
-    collect(&log, child.stdout.take().unwrap());
-    collect(&log, child.stderr.take().unwrap());
-    Server { child, port, log }
+    let readers = vec![
+        collect(&log, child.stdout.take().unwrap()),
+        collect(&log, child.stderr.take().unwrap()),
+    ];
+    Server {
+        child,
+        port,
+        log,
+        readers,
+    }
 }
 
 async fn wait_until_serving(http: &reqwest::Client, server: &mut Server) {
@@ -235,12 +247,10 @@ async fn wait_until_serving(http: &reqwest::Client, server: &mut Server) {
 fn start_expecting_failure(env: &Env) -> (std::process::ExitStatus, String) {
     let mut server = spawn_server(env, free_port(&[]));
     let status = server.child.wait().unwrap();
-    // Let the reader threads see the end of the pipes.
-    for _ in 0..100 {
-        if !server.log_lines().is_empty() {
-            break;
-        }
-        std::thread::yield_now();
+    // Every line the process wrote is in the log once both readers have seen the end of their
+    // pipe (the process is gone, so they do): read it only then.
+    for reader in std::mem::take(&mut server.readers) {
+        reader.join().unwrap();
     }
     (status, server.log_lines().join("\n"))
 }
