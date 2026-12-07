@@ -146,7 +146,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0118 | ko-store-pg: a Store on Postgres (stage 1, the crate) | 56 | code | claude-code-standard | landed | 3269faa |
 | 0119 | A tenant admin can turn local code mods off | 56 | code | claude-code-standard | landed | 17e8b96 |
 | 0120 | The local mod contract, with no engine | 56 | code | claude-code-standard | landed | 14cd9bd |
-| 0121 | ko-server can run on the Postgres store | 57 | code | claude-code-standard | ready |  |
+| 0121 | ko-server can run on the Postgres store | 57 | code | claude-code-standard | landed | d93a70d |
+| 0122 | Spike: load on the server with the Postgres store | 58 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
