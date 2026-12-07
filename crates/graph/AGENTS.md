@@ -230,8 +230,12 @@ text; reports hold ids and counts.
   `search(ctx, query, types, limit)` returns candidate ids, `committed(ctx, commit)` is told of a commit
   to `main` before the commit call returns (failures are the implementation's to log, never ours).
   `Graph::with_text_search(Arc<dyn TextSearch>)`; none by default; `Graph::text_search()` reads it.
-- `View::search` asks it only when the view's commit is the head of `main` now (one `resolve`); any
-  other view (branch, old commit) and any graph without one uses `Store::search_text`. Either way
+- `View::search` asks it when the view was opened at the branch `main` (`Graph::view`/`view_as` with
+  `Ref::main()`), whether or not `main` has moved since: under constant writes a view is almost never
+  at the head, and the store's search is the cost the index removes. The index is at the head, so a
+  node written after the view opened is dropped (not in the view's commit) and one deleted since is
+  not a candidate. Any other view (another branch, a pinned commit) and any graph without one uses
+  `Store::search_text`. Either way
   every candidate is read through `View::node`, so permissions and "missing at this commit" are
   decided there; the widening loop is unchanged.
 - `committed` is called after `note_commit` by exactly the three commits to `main` that note: `Tx`

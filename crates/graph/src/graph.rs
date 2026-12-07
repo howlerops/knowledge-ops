@@ -380,9 +380,10 @@ impl Graph {
 
     /// A read view for `ctx`'s principal, pinned to the commit `at` resolves to now.
     pub async fn view(&self, ctx: &TenantCtx, at: &Ref) -> Result<View, GraphError> {
+        let on_main = opened_at_main(at);
         let at = Ref::Commit(self.store.resolve(ctx, at).await?);
         let principal = self.principal(ctx, &at).await?;
-        self.view_as(ctx, &at, principal).await
+        self.view_at(ctx, &at, principal, on_main).await
     }
 
     /// A read view for an explicit principal (packs, skills acting for an audience).
@@ -392,6 +393,18 @@ impl Graph {
         at: &Ref,
         principal: Principal,
     ) -> Result<View, GraphError> {
+        self.view_at(ctx, at, principal, opened_at_main(at)).await
+    }
+
+    /// `on_main`: the caller asked for the branch `main` (not a pinned commit, not another
+    /// branch), so the view may take search candidates from the text index of `main`.
+    async fn view_at(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        principal: Principal,
+        on_main: bool,
+    ) -> Result<View, GraphError> {
         let commit = self.store.resolve(ctx, at).await?;
         let scopes = self.scopes_at(ctx, &commit).await?;
         Ok(View::new(
@@ -400,6 +413,7 @@ impl Graph {
             commit,
             principal,
             scopes,
+            on_main,
         ))
     }
 
@@ -522,4 +536,9 @@ impl Graph {
     pub fn authorizer(&self) -> &Arc<Authorizer> {
         &self.authorizer
     }
+}
+
+/// Whether `at` names the branch `main` itself.
+fn opened_at_main(at: &Ref) -> bool {
+    matches!(at, Ref::Branch(b) if b.is_main())
 }

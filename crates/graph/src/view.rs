@@ -23,6 +23,8 @@ pub struct View {
     scopes: ScopeTable,
     /// Per-view read memo (see [`View::with_memo`]); `None` unless asked for.
     memo: Option<Mutex<HashMap<NodeId, Option<Authorized<Node>>>>>,
+    /// Opened at the branch `main` (see [`View::search`]).
+    on_main: bool,
 }
 
 impl View {
@@ -32,6 +34,7 @@ impl View {
         commit: CommitId,
         principal: Principal,
         scopes: ScopeTable,
+        on_main: bool,
     ) -> Self {
         Self {
             graph,
@@ -40,6 +43,7 @@ impl View {
             principal,
             scopes,
             memo: None,
+            on_main,
         }
     }
 
@@ -276,11 +280,18 @@ impl View {
 
     /// Filters hits before applying `limit`, so hidden hits never shorten the result.
     ///
-    /// A view opened at the head of `main` of a graph with a text index asks the index for
-    /// candidate ids; every other view (another branch, an old commit, a graph without an
+    /// A view opened at the branch `main` of a graph with a text index asks the index for
+    /// candidate ids; every other view (another branch, a pinned commit, a graph without an
     /// index) uses `Store::search_text`. Either way each candidate is read through
     /// [`View::node`], so what the principal may not read, or what is not in this view's
     /// commit, is dropped.
+    ///
+    /// The index reflects the head of `main` at the time of the search, which may be a few
+    /// commits past this view's when others are writing. That is deliberate: under constant
+    /// writes a view is almost never at the head, and falling back to the store's search then
+    /// would bring back the cost the index removes. The effect is bounded by the view's short
+    /// life: a node changed since the view opened is ranked by its newer text and read at the
+    /// view's commit; one deleted since is not a candidate.
     pub async fn search(
         &self,
         query: &str,
@@ -291,7 +302,7 @@ impl View {
             return Ok(Vec::new());
         }
         let text = match &self.graph.text {
-            Some(t) if self.at_main_head().await? => Some(t.clone()),
+            Some(t) if self.on_main => Some(t.clone()),
             _ => None,
         };
         let mut fetch = limit.max(8);
@@ -322,13 +333,6 @@ impl View {
             }
             fetch = fetch.saturating_mul(2);
         }
-    }
-
-    /// Whether this view's commit is the head of `main` now (the only state a text index
-    /// reflects).
-    async fn at_main_head(&self) -> Result<bool, GraphError> {
-        let head = self.graph.store.resolve(&self.ctx, &Ref::main()).await?;
-        Ok(head == self.commit)
     }
 
     pub fn scope_kind(&self, scope: ScopeId) -> Option<ScopeKind> {

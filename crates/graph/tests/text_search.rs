@@ -205,3 +205,25 @@ async fn commits_to_main_are_announced_and_others_are_not() {
         .clone();
     assert_eq!(announced().last(), Some(&head));
 }
+
+/// Under constant writes a view is almost never at the head of `main`. It still asks the
+/// index (falling back to the store's search then would bring back the cost the index
+/// removes); what was written after the view opened is a candidate that the view's own
+/// commit does not hold, so it is dropped.
+#[tokio::test]
+async fn a_view_of_main_uses_the_index_after_main_has_moved() {
+    let (e, fake) = with_seam().await;
+    let main = BranchName::main();
+    e.put_doc(&e.admin_ctx(), &main, "zebra first", &[], &[])
+        .await;
+    let view = e.graph.view(&e.admin_ctx(), &main_ref()).await.unwrap();
+    e.put_doc(&e.admin_ctx(), &main, "zebra later", &[], &[])
+        .await;
+    fake.searches.store(0, Ordering::SeqCst);
+
+    assert_eq!(
+        titles(&view.search("zebra", None, 10).await.unwrap()),
+        ["zebra first"]
+    );
+    assert!(fake.searches.load(Ordering::SeqCst) >= 1);
+}
