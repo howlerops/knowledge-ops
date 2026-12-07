@@ -1,0 +1,9 @@
+id = "0137"
+title = "Read by a nested property; node packs stop listing every claim"
+spec = "docs/specs/0137-store-read-by-nested-property.md"
+wave = "67"
+kind = "code"
+depends_on = ["0128", "0129", "0134", "0135"]
+owns = ["crates/store/src/**", "crates/store/tests/**", "crates/store/AGENTS.md", "crates/store-pg/src/**", "crates/store-pg/tests/**", "crates/store-pg/AGENTS.md", "crates/packs/src/**", "crates/packs/tests/**", "crates/packs/AGENTS.md", "crates/api/src/main.rs"]
+crates = ["ko-store", "ko-store-pg", "ko-packs", "ko-api"]
+harness = "claude-code-standard"
