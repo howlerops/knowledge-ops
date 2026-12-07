@@ -82,3 +82,26 @@ implements it.
   `resolution.note` to `[erased]` on every conflict whose `resolution.resolved_by` is the person,
   in one commit with `ErasureMark::text`. Winner, status, resolver and time stay. `Question` has
   no typed note (its text is generated), so nothing there is blanked. Idempotent.
+
+## Reads by property (spec 0131)
+
+- `detect` and `sweep` no longer list the Claim and Conflict types. `Run` (detect.rs) reads lazily and caches:
+  claims by id (`ensure_claims`, one `get_node` each, a non-Claim node counts as absent), claims by
+  subject (`claims_about`: `nodes_by_prop(Claim, "subject", <id string>)`), conflicts naming a claim
+  (`ensure_conflicts_of`: `nodes_by_prop(Conflict, "claims", <id string>)`, element match on the array) and
+  open conflicts (`ensure_open_conflicts`: `status` = `"open"` and `"in_review"`). Stored shapes are the serde
+  JSON of the kernel types (ids are UUID strings, `ConflictStatus` is snake_case), so nodes written before
+  this change are found as they are; no prop was added. Pinned by `stored_shape_is_what_the_reads_query`.
+- Predicates are NOT matched by property: `norm(predicate)` (trim, lowercase) is a filter over the claims
+  of the subject, never an index lookup.
+- A conflict merged away in a run is remembered (`merged_away`) so a later read cannot bring it back; a
+  read never overwrites a conflict already edited in the run.
+- The one step that still lists a type: "statements naming the subject" in `gather_candidates` is a
+  case-folded substring test over every statement (`ensure_all_claims`, one `nodes_by_type(Claim)`, only
+  when the subject has a name/title/display_name of 3+ chars). It is not an equality on a stored property,
+  so nothing indexes it. Needs: a store text-contains read, or dropping the source (a behaviour change).
+- `sweep` is by design a pass over every open conflict (called after each ingest window by
+  `ko-interview` settle and by the worker's settle through `close_withdrawn`): its cost grows with the open
+  conflicts and the claims about their subjects, not with the tenant. `close_withdrawn` and `open` still list
+  Conflict through `View::records` (graph crate; authorized reads): left, see the 0131 report.
+- Test: `tests/reads_by_prop.rs` (call log on a 10 vs 2,000 record tenant).

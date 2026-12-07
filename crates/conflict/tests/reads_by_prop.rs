@@ -407,3 +407,40 @@ async fn calls_do_not_grow_with_the_tenant() {
         }
     }
 }
+
+/// The stored JSON the reads query by (pinned: nodes written before this change have it too).
+#[test]
+fn stored_shape_is_what_the_reads_query() {
+    let subject = NodeId::new();
+    let claim = Claim {
+        id: ClaimId::new(),
+        subject,
+        predicate: "terms".into(),
+        object: ClaimObject::Value(json!("net 30")),
+        statement: "Acme pays net 30".into(),
+        kind: ClaimKind::Fact,
+        status: ClaimStatus::Active,
+        belief: LogOdds::ZERO,
+        confidential: false,
+        asserted_at: ts(),
+    };
+    let node = Record::new(claim.clone()).to_node().unwrap();
+    assert_eq!(node.props["subject"], json!(subject.to_string()));
+
+    let conflict = Conflict {
+        id: ConflictId::new(),
+        claims: vec![claim.id, ClaimId::new()],
+        status: ConflictStatus::InReview,
+        owner: None,
+        summary: String::new(),
+        resolution: None,
+        opened_at: ts(),
+    };
+    let node = Record::new(conflict.clone()).to_node().unwrap();
+    assert_eq!(node.props["status"], json!("in_review"));
+    assert_eq!(
+        node.props["claims"][0],
+        json!(claim.id.to_string()),
+        "claims is an array of id strings, matched by element"
+    );
+}
