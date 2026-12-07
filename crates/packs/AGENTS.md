@@ -53,3 +53,17 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
   bare string; empty text is none. A reply with none is asked for once more, then the pack is
   skipped. The request schema has no `required` list on purpose: the model layer retried on the
   echoed shape (8 or 9 schema_violation retries per run). The system prompt states the shape.
+
+## Cost independent of tenant size (spec 0125)
+
+- `plan` decides "current" by comparing the watched nodes (cited claims, listed conflicts, target)
+  by id at `built_from` and at the head (`get_node` twice per watched node, stops at the first
+  difference). It never calls `Store::diff`. Same answer as the diff: a node differs exactly when
+  the diff would list it.
+- `select` lists Conflict once and hands the list to `open_conflicts` (was listed twice).
+- Still growing with the tenant, for lack of a `Store` call (see the report of 0125): the Claim and
+  Conflict listings in `select_with_conflicts` (a read of claims by scope or subject, conflicts by
+  claim); `best_pack` (`view.records::<Pack>()`: a read of packs by target); `stale_after`'s Pack
+  listing for existing Goal packs and its Role listing in `profiles_in`; the per-candidate
+  `get_node` of a Type target. `tests/tenant_size.rs` pins the calls: when one of these goes
+  away, tighten its assertion.

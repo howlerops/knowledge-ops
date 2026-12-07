@@ -12,7 +12,7 @@ use ko_kernel::{
 use ko_policy::{Action, Principal, propagate_labels};
 use ko_store::{ChangeSet, Commit, Ref, StoreError};
 
-use crate::cache::ScopeTable;
+use crate::cache::{ScopeTable, derive_table};
 use crate::error::GraphError;
 use crate::graph::{Graph, LABEL_CONFIDENTIAL};
 use crate::sources::source_key_id;
@@ -86,6 +86,11 @@ pub struct Tx {
     head: CommitId,
     principal: Principal,
     scopes: ScopeTable,
+    /// The table at `head` as read, never changed by this transaction (`scopes` is a copy once
+    /// `ensure_scope` adds one): the commit's table is derived from it.
+    base_scopes: ScopeTable,
+    /// The tenant's cache epoch before `base_scopes` was read.
+    epoch: u64,
     /// Sources added by this transaction. Others are read by id at commit.
     sources: BTreeMap<SourceId, SourceInfo>,
     /// Claims waiting for the labels and scopes of sources read at commit.
@@ -126,6 +131,7 @@ impl Tx {
     ) -> Result<Self, GraphError> {
         let at = Ref::Commit(head.clone());
         let principal = graph.principal(&ctx, &at).await?;
+        let epoch = graph.scope_cache.epoch(ctx.tenant());
         let scopes = graph.scopes_at(&ctx, &head).await?;
         Ok(Self {
             graph,
@@ -133,7 +139,9 @@ impl Tx {
             branch,
             head,
             principal,
+            base_scopes: scopes.clone(),
             scopes,
+            epoch,
             sources: BTreeMap::new(),
             pending_claims: BTreeMap::new(),
             changes: ChangeSet::new(),
@@ -423,7 +431,8 @@ impl Tx {
             derived_from,
             at,
         };
-        Ok(self
+        let derived = derive_table(&self.base_scopes, &self.changes);
+        let commit = self
             .graph
             .store
             .commit(
@@ -433,7 +442,10 @@ impl Tx {
                 self.changes,
                 meta,
             )
-            .await?)
+            .await?;
+        self.graph
+            .note_commit(&self.ctx, self.epoch, &self.head, &commit, derived);
+        Ok(commit)
     }
 
     /// Seals inline sources under their own keys and destroys the keys of shredded ones. Runs

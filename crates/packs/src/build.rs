@@ -15,7 +15,7 @@ use ko_kernel::{
 };
 use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, Purpose};
 use ko_policy::Authorized;
-use ko_store::{Item, Ref, Store, get_record, records_of};
+use ko_store::{Ref, Store, get_record, records_of};
 use serde::Deserialize;
 
 use crate::PackError;
@@ -120,7 +120,8 @@ impl PackBuilder {
         let at = Ref::Commit(head.clone());
         let pack_node = key.pack_id().into();
         let existing = get_record::<Pack>(&*store, ctx, &at, pack_node).await?;
-        let selected = select(&*store, ctx, &at, key, &self.config).await?;
+        let (selected, all_conflicts) =
+            select_with_conflicts(&*store, ctx, &at, key, &self.config).await?;
 
         if selected.is_empty() {
             return Ok(if existing.is_some() {
@@ -130,7 +131,7 @@ impl PackBuilder {
             });
         }
 
-        let conflicts = open_conflicts(&*store, ctx, &at, key, &selected).await?;
+        let conflicts = open_conflicts(all_conflicts, key, &selected);
         let citations: Vec<_> = selected.iter().map(|c| c.value.id).collect();
         let conflict_ids: Vec<_> = conflicts.iter().map(|c| c.value.id).collect();
 
@@ -149,17 +150,18 @@ impl PackBuilder {
                 }
                 _ => {}
             }
-            let diff = store
-                .diff(
-                    ctx,
-                    &Ref::Commit(existing.value.built_from.clone()),
-                    &Ref::Commit(head.clone()),
-                )
-                .await?;
-            let changed = diff
-                .entries
-                .iter()
-                .any(|e| matches!(e.item, Item::Node(n) if watch.contains(&n)));
+            // The watched set is small: compare those nodes at the two commits, by id, instead
+            // of diffing two whole snapshots. A node differs exactly when the diff would list it.
+            let built_from = Ref::Commit(existing.value.built_from.clone());
+            let mut changed = false;
+            for id in &watch {
+                let before = store.get_node(ctx, &built_from, *id).await?;
+                let after = store.get_node(ctx, &at, *id).await?;
+                if before != after {
+                    changed = true;
+                    break;
+                }
+            }
             if !changed {
                 return Ok(Plan::Done(Some(existing.value.clone())));
             }
@@ -468,6 +470,17 @@ pub(crate) async fn select(
     key: &PackKey,
     config: &PackConfig,
 ) -> Result<Vec<Record<Claim>>, PackError> {
+    Ok(select_with_conflicts(store, ctx, at, key, config).await?.0)
+}
+
+/// [`select`], also returning every Conflict at `at` (listed once, for [`open_conflicts`]).
+async fn select_with_conflicts(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    key: &PackKey,
+    config: &PackConfig,
+) -> Result<(Vec<Record<Claim>>, Vec<Record<Conflict>>), PackError> {
     match store.get_node(ctx, at, key.scope.into()).await? {
         Some(n) if n.ty.as_str() == "Scope" => {}
         _ => return Err(PackError::UnknownScope(key.scope)),
@@ -475,9 +488,9 @@ pub(crate) async fn select(
     // Claims in an open conflict carry a lowered belief (each side was marked down by the
     // other). They are ranked by the belief they had before that penalty, so a dispute does
     // not push the subject out of its own pack.
-    let contested: BTreeSet<ClaimId> = records_of::<Conflict>(store, ctx, at)
-        .await?
-        .into_iter()
+    let all_conflicts = records_of::<Conflict>(store, ctx, at).await?;
+    let contested: BTreeSet<ClaimId> = all_conflicts
+        .iter()
         .filter(|c| {
             matches!(
                 c.value.status,
@@ -485,7 +498,7 @@ pub(crate) async fn select(
             ) && c.labels.is_subset(&key.profile)
                 && (c.scopes.is_empty() || c.scopes.contains(&key.scope))
         })
-        .flat_map(|c| c.value.claims.clone())
+        .flat_map(|c| c.value.claims.iter().copied())
         .collect();
     let rank = |c: &Record<Claim>| {
         let v = c.value.belief.value();
@@ -575,21 +588,18 @@ pub(crate) async fn select(
         chosen.insert(c.value.id);
     }
     matched.retain(|c| chosen.contains(&c.value.id));
-    Ok(matched)
+    Ok((matched, all_conflicts))
 }
 
 /// Open or in-review conflicts that involve a selected claim and are visible at `profile`
 /// and `scope`; sorted by id.
-pub(crate) async fn open_conflicts(
-    store: &dyn Store,
-    ctx: &TenantCtx,
-    at: &Ref,
+pub(crate) fn open_conflicts(
+    all_conflicts: Vec<Record<Conflict>>,
     key: &PackKey,
     selected: &[Record<Claim>],
-) -> Result<Vec<Record<Conflict>>, PackError> {
+) -> Vec<Record<Conflict>> {
     let ids: BTreeSet<_> = selected.iter().map(|c| c.value.id).collect();
-    let mut out: Vec<Record<Conflict>> = records_of::<Conflict>(store, ctx, at)
-        .await?
+    let mut out: Vec<Record<Conflict>> = all_conflicts
         .into_iter()
         .filter(|c| {
             matches!(
@@ -601,7 +611,7 @@ pub(crate) async fn open_conflicts(
         })
         .collect();
     out.sort_by_key(|c| c.value.id);
-    Ok(out)
+    out
 }
 
 fn display_name(node: &Node) -> Option<String> {

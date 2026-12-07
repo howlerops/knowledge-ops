@@ -167,6 +167,24 @@ impl Store for Counting {
     }
 }
 
+/// A commit of one new node made on the store itself, outside any `Graph` (no table derived).
+async fn commit_straight(store: &Arc<Counting>, ctx: &TenantCtx) {
+    let head = store.resolve(ctx, &Ref::main()).await.unwrap();
+    let mut cs = ChangeSet::new();
+    cs.put_node(doc("straight", &[], &[]));
+    let meta = CommitMeta {
+        actor: ctx.actor().clone(),
+        cause: Cause::Human,
+        message: "straight".to_owned(),
+        derived_from: Vec::new(),
+        at: ts(),
+    };
+    store
+        .commit(ctx, &BranchName::main(), Some(&head), cs, meta)
+        .await
+        .unwrap();
+}
+
 fn counted() -> (Arc<Counting>, Graph) {
     let store = Arc::new(Counting::default());
     let graph = Graph::new(
@@ -205,9 +223,10 @@ async fn a_hundred_views_and_ten_transactions_at_one_commit_load_scopes_once() {
     }
     assert_eq!(store.loads(e.tenant), after_first, "no further scope load");
 
-    // A new commit is a new key: exactly one more load, then none.
-    e.put_doc(&ctx, &BranchName::main(), "a doc", &[], &[])
-        .await;
+    // A new commit is a new key: exactly one more load, then none. (Spec 0126: a commit made
+    // through a transaction of this process is derived and costs no load, so this commit is
+    // written straight to the store, as another process would.)
+    commit_straight(&store, &ctx).await;
     let loads = store.loads(e.tenant);
     for _ in 0..10 {
         graph.view(&ctx, &Ref::main()).await.unwrap();
@@ -400,4 +419,245 @@ async fn a_transaction_that_adds_a_scope_does_not_change_the_cached_table() {
     assert!(view.scope_kind(id).is_none());
     assert_eq!(store.loads(e.tenant), loads);
     drop(tx);
+}
+
+// ---- spec 0126: the table of a commit made by this process is derived, not listed ----
+
+use std::collections::BTreeMap;
+
+/// The table a graph with an empty cache reads from the store at `commit`.
+async fn fresh_table(
+    store: &Arc<Counting>,
+    ctx: &TenantCtx,
+    commit: &CommitId,
+) -> BTreeMap<ScopeId, ScopeKind> {
+    let graph = Graph::new(
+        store.clone(),
+        Arc::new(Authorizer::new(PolicySet::default_policies())),
+    );
+    let view = graph
+        .view_as(ctx, &Ref::Commit(commit.clone()), Principal::system())
+        .await
+        .unwrap();
+    view.scope_table().clone()
+}
+
+/// The cached graph's table at the head of main equals a fresh load of that commit.
+async fn assert_head_table_is_fresh(store: &Arc<Counting>, graph: &Graph, ctx: &TenantCtx) {
+    let head = store.resolve(ctx, &Ref::main()).await.unwrap();
+    let cached = graph
+        .view_as(ctx, &Ref::Commit(head.clone()), Principal::system())
+        .await
+        .unwrap();
+    assert_eq!(*cached.scope_table(), fresh_table(store, ctx, &head).await);
+}
+
+fn scope_record(id: ScopeId, kind: ScopeKind) -> Record<Scope> {
+    Record::new(Scope {
+        id,
+        kind,
+        name: "s".to_owned(),
+    })
+}
+
+#[tokio::test]
+async fn fifty_commits_by_one_process_list_scopes_at_most_once() {
+    let (store, graph) = counted();
+    let e = bootstrap_on(&graph).await;
+    let ctx = e.admin_ctx();
+    e.put_doc(&ctx, &BranchName::main(), "warm", &[], &[]).await;
+    let loads = store.loads(e.tenant);
+    for i in 0..50 {
+        e.put_doc(&ctx, &BranchName::main(), &format!("doc {i}"), &[], &[])
+            .await;
+        graph.view(&ctx, &Ref::main()).await.unwrap();
+    }
+    assert_eq!(
+        store.loads(e.tenant),
+        loads,
+        "no Scope listing after the first"
+    );
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+}
+
+#[tokio::test]
+async fn every_way_a_commit_changes_scopes_gives_the_fresh_table_without_a_listing() {
+    let (store, graph) = counted();
+    let e = bootstrap_on(&graph).await;
+    let ctx = e.admin_ctx();
+    let main = BranchName::main();
+    e.put_doc(&ctx, &main, "warm", &[], &[]).await;
+    let loads = store.loads(e.tenant);
+    let table_size = |g: &Graph| {
+        let g = g.clone();
+        let ctx = ctx.clone();
+        async move {
+            g.view(&ctx, &Ref::main())
+                .await
+                .unwrap()
+                .scope_table()
+                .len()
+        }
+    };
+    let n0 = table_size(&graph).await;
+
+    // A scope added with `Tx::ensure_scope`.
+    let mut tx = graph.tx(&ctx, &main).await.unwrap();
+    let people = tx
+        .ensure_scope(ScopeKind::People(std::iter::once(e.admin).collect()), "t")
+        .unwrap();
+    tx.commit_at(Cause::Human, "ensure", Vec::new(), ts())
+        .await
+        .unwrap();
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+    assert_eq!(table_size(&graph).await, n0 + 1);
+
+    // A personal scope pair created by `add_person` (a commit made on the store directly).
+    let bob = person("Bob", Some(e.admin));
+    let bob_id = bob.id;
+    graph.add_person(&ctx, bob, &["member"], &[]).await.unwrap();
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+    let v = graph.view(&ctx, &Ref::main()).await.unwrap();
+    assert!(v.scope_for(&ScopeKind::PersonProfile(bob_id)).is_some());
+    assert!(v.scope_for(&ScopeKind::PersonPrivate(bob_id)).is_some());
+    assert_eq!(table_size(&graph).await, n0 + 3);
+
+    // A scope rewritten with another kind (same id), and an unrelated node put beside it.
+    let mut tx = graph.tx(&ctx, &main).await.unwrap();
+    tx.put(scope_record(people, ScopeKind::Entity(NodeId::new())))
+        .unwrap();
+    tx.put_node(doc("beside", &[], &[])).unwrap();
+    tx.commit_at(Cause::Human, "rewrite", Vec::new(), ts())
+        .await
+        .unwrap();
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+    let v = graph.view(&ctx, &Ref::main()).await.unwrap();
+    assert!(matches!(v.scope_kind(people), Some(ScopeKind::Entity(_))));
+
+    // A scope node deleted.
+    let mut tx = graph.tx(&ctx, &main).await.unwrap();
+    tx.delete_node(people.into());
+    tx.commit_at(Cause::Human, "delete", Vec::new(), ts())
+        .await
+        .unwrap();
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+    assert!(
+        graph
+            .view(&ctx, &Ref::main())
+            .await
+            .unwrap()
+            .scope_kind(people)
+            .is_none()
+    );
+
+    // A node with a scope's id put as another type: it is no longer a Scope node.
+    let victim = e.boot.admin_private_scope;
+    let mut other = doc("not a scope", &[], &[]);
+    other.id = victim.into();
+    let mut tx = graph.tx(&ctx, &main).await.unwrap();
+    tx.put_node(other).unwrap();
+    tx.commit_at(Cause::Human, "retype", Vec::new(), ts())
+        .await
+        .unwrap();
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+    assert!(
+        graph
+            .view(&ctx, &Ref::main())
+            .await
+            .unwrap()
+            .scope_kind(victim)
+            .is_none()
+    );
+
+    // Two writes of one scope in one transaction are not derived: one listing, the same table.
+    let again = ScopeId::new();
+    let mut tx = graph.tx(&ctx, &main).await.unwrap();
+    tx.put(scope_record(again, ScopeKind::Entity(NodeId::new())))
+        .unwrap();
+    tx.put(scope_record(again, ScopeKind::Tenant)).unwrap();
+    tx.commit_at(Cause::Human, "twice", Vec::new(), ts())
+        .await
+        .unwrap();
+    let before = store.loads(e.tenant);
+    let v = graph.view(&ctx, &Ref::main()).await.unwrap();
+    assert_eq!(store.loads(e.tenant), before + 1);
+    assert_eq!(v.scope_kind(again), Some(ScopeKind::Tenant));
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+
+    // `loads` counts the listings the fresh graphs above made too; compare only the cached
+    // graph's own: it listed once, for the commit it could not derive.
+    assert_eq!(
+        store.loads(e.tenant) - loads,
+        // one per `fresh_table` call (6) plus the one underived commit
+        6 + 1
+    );
+}
+
+#[tokio::test]
+async fn a_commit_by_a_second_graph_leaves_the_first_with_the_fresh_table() {
+    let (store, graph) = counted();
+    let e = bootstrap_on(&graph).await;
+    let ctx = e.admin_ctx();
+    let main = BranchName::main();
+    graph.view(&ctx, &Ref::main()).await.unwrap();
+    // Another process: its own cache over the same store.
+    let other = Graph::new(
+        store.clone(),
+        Arc::new(Authorizer::new(PolicySet::default_policies())),
+    );
+    let mut tx = other.tx(&ctx, &main).await.unwrap();
+    let sc = tx
+        .ensure_scope(ScopeKind::People(std::iter::once(e.admin).collect()), "t")
+        .unwrap();
+    tx.commit_at(Cause::Human, "elsewhere", Vec::new(), ts())
+        .await
+        .unwrap();
+    let v = graph.view(&ctx, &Ref::main()).await.unwrap();
+    assert!(v.scope_kind(sc).is_some());
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+    // A transaction of the first, started at that head, derives from the table it loaded.
+    let loads = store.loads(e.tenant);
+    e.put_doc(&ctx, &main, "after", &[], &[]).await;
+    assert_eq!(store.loads(e.tenant), loads);
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+}
+
+#[tokio::test]
+async fn a_failed_commit_caches_nothing() {
+    let (store, graph) = counted();
+    let e = bootstrap_on(&graph).await;
+    let ctx = e.admin_ctx();
+    let main = BranchName::main();
+    let old = store.resolve(&ctx, &Ref::main()).await.unwrap();
+    let mut tx = graph.tx_at(&ctx, &main, &old).await.unwrap();
+    // The head moves under the pinned transaction.
+    e.put_doc(&ctx, &main, "first", &[], &[]).await;
+    let cached = graph.scope_cache().len_for(e.tenant);
+    tx.ensure_scope(ScopeKind::People(std::iter::once(e.admin).collect()), "t")
+        .unwrap();
+    assert!(
+        tx.commit_at(Cause::Human, "late", Vec::new(), ts())
+            .await
+            .is_err()
+    );
+    assert_eq!(graph.scope_cache().len_for(e.tenant), cached);
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+}
+
+#[tokio::test]
+async fn a_purge_between_start_and_commit_refuses_the_derived_entry() {
+    let (store, graph) = counted();
+    let e = bootstrap_on(&graph).await;
+    let ctx = e.admin_ctx();
+    let main = BranchName::main();
+    let mut tx = graph.tx(&ctx, &main).await.unwrap();
+    tx.put_node(doc("d", &[], &[])).unwrap();
+    graph.scope_cache().forget_tenant(e.tenant);
+    tx.commit_at(Cause::Human, "across a purge", Vec::new(), ts())
+        .await
+        .unwrap();
+    assert_eq!(graph.scope_cache().len_for(e.tenant), 0);
+    let loads = store.loads(e.tenant);
+    assert_head_table_is_fresh(&store, &graph, &ctx).await;
+    assert!(store.loads(e.tenant) > loads);
 }

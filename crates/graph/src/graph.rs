@@ -15,7 +15,7 @@ use ko_store::{
 };
 use ko_vault::Vault;
 
-use crate::cache::{ScopeCache, ScopeTable};
+use crate::cache::{ScopeCache, ScopeTable, derive_table};
 use crate::error::GraphError;
 use crate::tx::Tx;
 use crate::view::View;
@@ -141,6 +141,37 @@ impl Graph {
             .insert(ctx.tenant(), commit, epoch, Arc::new(loaded)))
     }
 
+    /// Caches the scope table of `commit`, which this process just made by committing `derived`
+    /// (the parent's table with the commit's own Scope changes applied, see
+    /// [`derive_table`]) on top of exactly `parent`. Nothing is cached unless the store reports
+    /// `parent` as the commit's only parent, and the insert is refused if the tenant was
+    /// forgotten since `epoch` was read (a purge).
+    pub(crate) fn note_commit(
+        &self,
+        ctx: &TenantCtx,
+        epoch: u64,
+        parent: &CommitId,
+        commit: &Commit,
+        derived: Option<ScopeTable>,
+    ) {
+        let Some(table) = derived else { return };
+        if commit.parents.as_slice() != std::slice::from_ref(parent) || commit.id == *parent {
+            return;
+        }
+        self.scope_cache
+            .insert(ctx.tenant(), &commit.id, epoch, table);
+    }
+
+    /// For a commit made straight on the store at the head `parent`: the table to derive from,
+    /// if the cache holds it (nothing is loaded for it), and the epoch to insert with.
+    pub(crate) fn parent_table(
+        &self,
+        ctx: &TenantCtx,
+        parent: &CommitId,
+    ) -> (Option<ScopeTable>, u64) {
+        self.scope_cache.get(ctx.tenant(), parent)
+    }
+
     /// Stores Source content sealed under a per-source key from `vault` (see
     /// [`Graph::erase_source`]). Without a vault, sources are stored as given.
     pub fn with_vault(mut self, vault: Vault) -> Self {
@@ -246,8 +277,10 @@ impl Graph {
         {
             return Err(GraphError::UnknownPerson(m));
         }
+        let (parent_table, epoch) = self.parent_table(ctx, &head);
         let mut cs = ChangeSet::new();
         person_changes(&mut cs, &person, &role_ids, teams)?;
+        let derived = parent_table.and_then(|t| derive_table(&t, &cs));
         let meta = CommitMeta {
             actor: ctx.actor().clone(),
             cause: commit_cause(ctx, "add_person"),
@@ -255,10 +288,12 @@ impl Graph {
             derived_from: Vec::new(),
             at: Utc::now(),
         };
-        Ok(self
+        let commit = self
             .store
             .commit(ctx, &BranchName::main(), Some(&head), cs, meta)
-            .await?)
+            .await?;
+        self.note_commit(ctx, epoch, &head, &commit, derived);
+        Ok(commit)
     }
 
     /// Builds the principal for `ctx.actor()` from the graph at `at`.

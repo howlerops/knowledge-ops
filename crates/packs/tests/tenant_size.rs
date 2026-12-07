@@ -1,0 +1,383 @@
+//! Spec 0125: building a pack does not read the whole tenant. Counted, not timed.
+//!
+//! A store wrapper logs every call. The calls `build` makes for a pack that is still current
+//! are the same on a tenant with 10 unrelated records as on one with 2,000, none is a `diff`,
+//! and the only listings are the two this crate still makes (Claim and Conflict, once each).
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use common::*;
+use ko_graph::Graph;
+use ko_kernel::*;
+use ko_models::{ChatResponse, MockChat, Usage};
+use ko_packs::{PackBuilder, PackConfig};
+use ko_policy::{Authorizer, PolicySet};
+use ko_store::{
+    BranchInfo, ChangeSet, Commit, Diff, MemoryStore, MergeOutcome, MergeResolution, Purge, Purged,
+    Ref, SearchHit, Store, StoreError, get_record,
+};
+
+#[derive(Default)]
+struct Logging {
+    inner: MemoryStore,
+    log: Mutex<Vec<String>>,
+}
+
+impl Logging {
+    fn note(&self, s: String) {
+        self.log.lock().unwrap().push(s);
+    }
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.log.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl Store for Logging {
+    async fn create_graph(&self, c: &TenantCtx, m: CommitMeta) -> Result<Commit, StoreError> {
+        self.inner.create_graph(c, m).await
+    }
+    async fn graph_exists(&self, c: &TenantCtx) -> Result<bool, StoreError> {
+        self.inner.graph_exists(c).await
+    }
+    async fn branches(&self, c: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
+        self.inner.branches(c).await
+    }
+    async fn create_branch(
+        &self,
+        c: &TenantCtx,
+        n: &BranchName,
+        f: &Ref,
+    ) -> Result<BranchInfo, StoreError> {
+        self.inner.create_branch(c, n, f).await
+    }
+    async fn delete_branch(&self, c: &TenantCtx, n: &BranchName) -> Result<(), StoreError> {
+        self.inner.delete_branch(c, n).await
+    }
+    async fn resolve(&self, c: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
+        self.note("resolve".into());
+        self.inner.resolve(c, at).await
+    }
+    async fn commit(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        h: Option<&CommitId>,
+        ch: ChangeSet,
+        m: CommitMeta,
+    ) -> Result<Commit, StoreError> {
+        self.note("commit".into());
+        self.inner.commit(c, b, h, ch, m).await
+    }
+    async fn merge(
+        &self,
+        c: &TenantCtx,
+        s: &BranchName,
+        t: &BranchName,
+        r: &[MergeResolution],
+        m: CommitMeta,
+    ) -> Result<MergeOutcome, StoreError> {
+        self.inner.merge(c, s, t, r, m).await
+    }
+    async fn get_commit(&self, c: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {
+        self.note("get_commit".into());
+        self.inner.get_commit(c, id).await
+    }
+    async fn log(&self, c: &TenantCtx, at: &Ref, l: usize) -> Result<Vec<Commit>, StoreError> {
+        self.note("log".into());
+        self.inner.log(c, at, l).await
+    }
+    async fn commit_at(
+        &self,
+        c: &TenantCtx,
+        b: &BranchName,
+        at: DateTime<Utc>,
+    ) -> Result<Option<CommitId>, StoreError> {
+        self.inner.commit_at(c, b, at).await
+    }
+    async fn diff(&self, c: &TenantCtx, f: &Ref, t: &Ref) -> Result<Diff, StoreError> {
+        self.note("diff".into());
+        self.inner.diff(c, f, t).await
+    }
+    async fn get_node(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+    ) -> Result<Option<Node>, StoreError> {
+        self.note("get_node".into());
+        self.inner.get_node(c, at, id).await
+    }
+    async fn get_edge(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        id: EdgeId,
+    ) -> Result<Option<Edge>, StoreError> {
+        self.note("get_edge".into());
+        self.inner.get_edge(c, at, id).await
+    }
+    async fn nodes_by_type(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.note(format!("nodes_by_type {}", ty.as_str()));
+        self.inner.nodes_by_type(c, at, ty).await
+    }
+    async fn edges_from(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.note("edges_from".into());
+        self.inner.edges_from(c, at, n, ty).await
+    }
+    async fn edges_to(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        n: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.note("edges_to".into());
+        self.inner.edges_to(c, at, n, ty).await
+    }
+    async fn search_text(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        q: &str,
+        t: Option<&[TypeName]>,
+        l: usize,
+    ) -> Result<Vec<SearchHit>, StoreError> {
+        self.note("search_text".into());
+        self.inner.search_text(c, at, q, t, l).await
+    }
+    async fn purge_history(&self, c: &TenantCtx, p: &Purge) -> Result<Purged, StoreError> {
+        self.inner.purge_history(c, p).await
+    }
+    async fn redacted_commits(&self, c: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+        self.inner.redacted_commits(c).await
+    }
+}
+
+struct World {
+    t: T,
+    store: Arc<Logging>,
+    scope: ScopeId,
+    target: NodeId,
+    claim: ClaimId,
+    key: ko_packs::PackKey,
+}
+
+/// A tenant with one target node, two claims about it and a built pack, then `filler` unrelated
+/// nodes written after the pack (so the head has moved since `built_from`).
+async fn world(filler: usize) -> World {
+    let store = Arc::new(Logging::default());
+    let graph = Graph::new(
+        store.clone(),
+        Arc::new(Authorizer::new(PolicySet::default_policies())),
+    );
+    let tenant = TenantId::new();
+    let admin = Person {
+        id: PersonId::new(),
+        display_name: "Ada".into(),
+        email: None,
+        manager: None,
+        locale: None,
+    };
+    let admin_id = admin.id;
+    let boot = graph
+        .bootstrap(&ctx_for(tenant, Actor::Person(admin_id)), admin)
+        .await
+        .unwrap();
+    let model = Arc::new(MockChat::new().with_handler(|_| {
+        Ok(ChatResponse {
+            text: String::new(),
+            json: Some(serde_json::json!({ "summary": "Summary [1]" })),
+            usage: Usage::default(),
+            model: "mock".into(),
+        })
+    }));
+    let builder = PackBuilder::new(graph.clone(), model.clone(), PackConfig::default());
+    let t = T {
+        graph,
+        tenant,
+        boot,
+        admin: admin_id,
+        model,
+        builder,
+    };
+    let scope = t.tenant_scope();
+    let target = t.node("Team", "Alpha", &[scope]).await;
+    let (claim, _) = t.claim(target, "alpha one", 0.9, &[], &[scope]).await;
+    let _ = t.claim(target, "alpha two", 0.8, &[], &[scope]).await;
+    let key = t.key(scope, PackTarget::Node(target), &[]);
+    t.builder
+        .build(&t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = t.graph.tx(&t.sys(), &BranchName::main()).await.unwrap();
+    for i in 0..filler {
+        tx.put_node(Node {
+            id: NodeId::new(),
+            ty: TypeName::new("Doc"),
+            props: [("name".to_owned(), serde_json::json!(format!("doc {i}")))].into(),
+            labels: LabelSet::empty(),
+            scopes: [scope].into_iter().collect(),
+        })
+        .unwrap();
+    }
+    tx.commit_at(Cause::Human, "filler", Vec::new(), ts())
+        .await
+        .unwrap();
+    World {
+        t,
+        store,
+        scope,
+        target,
+        claim,
+        key,
+    }
+}
+
+/// The calls of one `build` of the world's pack.
+async fn build_calls(w: &World) -> Vec<String> {
+    w.store.take();
+    w.t.builder
+        .build(&w.t.sys(), &w.key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    w.store.take()
+}
+
+#[tokio::test]
+async fn a_current_pack_costs_the_same_on_a_small_and_a_large_tenant() {
+    let small = world(10).await;
+    let large = world(2_000).await;
+    let (a, b) = (build_calls(&small).await, build_calls(&large).await);
+    assert_eq!(a, b, "same calls on 10 and on 2,000 unrelated records");
+    assert!(!a.iter().any(|c| c == "diff"), "no snapshot diff: {a:?}");
+    // The listings still made (reported as left): every Claim and every Conflict, once each.
+    let listings: Vec<&String> = a
+        .iter()
+        .filter(|c| c.starts_with("nodes_by_type"))
+        .collect();
+    assert_eq!(
+        listings,
+        vec!["nodes_by_type Conflict", "nodes_by_type Claim"],
+        "{a:?}"
+    );
+    // The model was not asked again: the pack was found current.
+    assert_eq!(small.t.model.requests().len(), 1);
+    assert_eq!(large.t.model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_current_pack_is_found_current_and_nothing_is_written() {
+    let w = world(50).await;
+    let head = w.t.head().await;
+    let before = get_record::<Pack>(
+        &*w.t.graph.system_store(&w.t.sys()).unwrap(),
+        &w.t.sys(),
+        &Ref::main(),
+        w.key.pack_id().into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    build_calls(&w).await;
+    assert_eq!(w.t.head().await, head);
+    assert_eq!(w.t.model.requests().len(), 1);
+    let again =
+        w.t.builder
+            .build(&w.t.sys(), &w.key, ts())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(again, before.value);
+}
+
+#[tokio::test]
+async fn a_changed_cited_claim_makes_the_pack_stale() {
+    let w = world(50).await;
+    let store = w.t.graph.system_store(&w.t.sys()).unwrap();
+    let mut rec = get_record::<Claim>(&*store, &w.t.sys(), &Ref::main(), w.claim.into())
+        .await
+        .unwrap()
+        .unwrap();
+    rec.value.belief = LogOdds::from_probability(0.85);
+    w.t.put(rec).await;
+    let calls = build_calls(&w).await;
+    assert!(!calls.iter().any(|c| c == "diff"));
+    assert_eq!(w.t.model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_changed_target_node_makes_the_pack_stale() {
+    let w = world(50).await;
+    let store = w.t.graph.system_store(&w.t.sys()).unwrap();
+    let mut node = store
+        .get_node(&w.t.sys(), &Ref::main(), w.target)
+        .await
+        .unwrap()
+        .unwrap();
+    node.props
+        .insert("name".to_owned(), serde_json::json!("Alpha renamed"));
+    let mut tx = w.t.graph.tx(&w.t.sys(), &BranchName::main()).await.unwrap();
+    tx.put_node(node).unwrap();
+    tx.commit_at(Cause::Human, "rename", Vec::new(), ts())
+        .await
+        .unwrap();
+    let calls = build_calls(&w).await;
+    assert!(!calls.iter().any(|c| c == "diff"));
+    assert_eq!(w.t.model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_changed_listed_conflict_makes_the_pack_stale() {
+    let w = world(50).await;
+    let store = w.t.graph.system_store(&w.t.sys()).unwrap();
+    let claims = ko_store::records_of::<Claim>(&*store, &w.t.sys(), &Ref::main())
+        .await
+        .unwrap();
+    let conflict = Conflict {
+        id: ConflictId::new(),
+        claims: claims.iter().map(|c| c.value.id).collect(),
+        status: ConflictStatus::Open,
+        owner: None,
+        summary: "they disagree".into(),
+        resolution: None,
+        opened_at: ts(),
+    };
+    let cid = conflict.id;
+    w.t.put(Record::new(conflict).with_scope(w.scope)).await;
+    // Listing the conflict changes the pack's open conflicts: rebuilt.
+    build_calls(&w).await;
+    assert_eq!(w.t.model.requests().len(), 2);
+    // Current again.
+    build_calls(&w).await;
+    assert_eq!(w.t.model.requests().len(), 2);
+    // The listed conflict changes while the citations and conflict ids stay the same: rebuilt.
+    let mut rec = get_record::<Conflict>(&*store, &w.t.sys(), &Ref::main(), cid.into())
+        .await
+        .unwrap()
+        .unwrap();
+    rec.value.summary = "they still disagree".into();
+    w.t.put(rec).await;
+    let calls = build_calls(&w).await;
+    assert!(!calls.iter().any(|c| c == "diff"));
+    assert_eq!(w.t.model.requests().len(), 3);
+}

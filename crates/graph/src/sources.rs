@@ -292,10 +292,13 @@ impl Graph {
             derived_from: Vec::new(),
             at: now,
         };
+        let (parent_table, epoch) = self.parent_table(ctx, &head);
+        let derived = parent_table.and_then(|t| crate::cache::derive_table(&t, &changes));
         let commit = self
             .store
             .commit(ctx, &main, Some(&head), changes, meta)
             .await?;
+        self.note_commit(ctx, epoch, &head, &commit, derived);
         Ok(Erasure {
             source: id,
             already_erased: false,

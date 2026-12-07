@@ -206,6 +206,12 @@ impl View {
         self.scopes.get(&scope).cloned()
     }
 
+    /// The whole scope table of this view's commit (what a fresh listing of the commit's
+    /// `Scope` nodes returns).
+    pub fn scope_table(&self) -> &std::collections::BTreeMap<ScopeId, ScopeKind> {
+        &self.scopes
+    }
+
     /// Scope id for a kind, if it exists in this view's commit.
     pub fn scope_for(&self, kind: &ScopeKind) -> Option<ScopeId> {
         self.scopes

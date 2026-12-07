@@ -28,7 +28,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use ko_kernel::{CommitId, ScopeId, ScopeKind, TenantId};
+use ko_kernel::{CommitId, KernelType, NodeId, Record, Scope, ScopeId, ScopeKind, TenantId};
+use ko_store::{Change, ChangeSet};
 
 /// A commit's scope table.
 pub type ScopeTable = Arc<BTreeMap<ScopeId, ScopeKind>>;
@@ -115,6 +116,12 @@ impl ScopeCache {
         (hit, epoch)
     }
 
+    /// The tenant's epoch now (see [`ScopeCache::forget_tenant`]). A caller that derives a table
+    /// from one it read earlier reads the epoch before that read.
+    pub(crate) fn epoch(&self, tenant: TenantId) -> u64 {
+        self.lock().epoch(tenant)
+    }
+
     /// Keeps `table` for `commit` unless the tenant was forgotten since `epoch` was read or an
     /// entry is already there (then that entry is returned, so every caller shares one table).
     pub(crate) fn insert(
@@ -176,4 +183,55 @@ impl ScopeCache {
             .filter(|(t, _)| *t == tenant)
             .count()
     }
+}
+
+/// The scope table of the commit that applying `changes` to a commit with table `base` makes,
+/// or `None` when equality with a fresh listing cannot be shown from the change set alone (the
+/// caller then caches nothing and the next reader lists).
+///
+/// A fresh listing returns the id and kind of every node of type `Scope`. A change set can alter
+/// that set only through a node that is, or becomes, a `Scope` node: a put of a `Scope` node, or
+/// a put or delete of a node whose id is in `base`. Everything else leaves the listing as it was.
+/// A node id touched by more than one change in the set is not derived (the store's order of
+/// folding is not relied on), nor is a `Scope` node that does not decode or whose scope id is
+/// not its node id. With no relevant change the same `Arc` is returned, without a copy.
+pub(crate) fn derive_table(base: &ScopeTable, changes: &ChangeSet) -> Option<ScopeTable> {
+    let scope_ty = Scope::TYPE;
+    let mut touched: BTreeMap<NodeId, usize> = BTreeMap::new();
+    let mut scope_puts: BTreeMap<NodeId, ScopeKind> = BTreeMap::new();
+    for change in &changes.changes {
+        if let Change::PutNode(n) = change
+            && n.ty.as_str() == scope_ty
+        {
+            let rec = Record::<Scope>::from_node(n).ok()?;
+            if NodeId::from(rec.value.id) != n.id {
+                return None;
+            }
+            scope_puts.insert(n.id, rec.value.kind);
+        }
+    }
+    for change in &changes.changes {
+        let id = match change {
+            Change::PutNode(n) => n.id,
+            Change::DeleteNode(id) => *id,
+            _ => continue,
+        };
+        if scope_puts.contains_key(&id) || base.contains_key(&ScopeId::from(id)) {
+            *touched.entry(id).or_insert(0) += 1;
+        }
+    }
+    if touched.is_empty() {
+        return Some(base.clone());
+    }
+    if touched.values().any(|n| *n > 1) {
+        return None;
+    }
+    let mut table: BTreeMap<ScopeId, ScopeKind> = (**base).clone();
+    for id in touched.keys() {
+        table.remove(&ScopeId::from(*id));
+        if let Some(kind) = scope_puts.get(id) {
+            table.insert(ScopeId::from(*id), kind.clone());
+        }
+    }
+    Some(Arc::new(table))
 }

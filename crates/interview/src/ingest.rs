@@ -13,7 +13,7 @@ use ko_belief::{BeliefConfig, BeliefEngine, BeliefError};
 use ko_conflict::{ConflictEngine, ConflictError, DetectConfig};
 use ko_graph::{Graph, GraphError, LABEL_CONFIDENTIAL};
 use ko_kernel::{
-    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, ConflictId,
+    ABOUT, BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, ConflictId,
     DERIVED_FROM, KernelError, KernelType, Label, LabelSet, LogOdds, Node, NodeId, PackId, Person,
     Props, Question, QuestionId, QuestionStatus, Record, SPAWNED_BY, SUPERSEDES, Scope, ScopeId,
     ScopeKind, Source, SourceContent, SourceId, TenantCtx, TypeName,
@@ -689,8 +689,8 @@ impl Extractor {
         // labels can be derived from the sources that mention them. `None` = new node.
         let mut entities: BTreeMap<NodeId, Entity> = BTreeMap::new();
         let mut people: Option<Vec<Node>> = None;
-        // Stored domain entities, read once and only when a name needs them (`resolve_entity`).
-        let mut stored: Option<Vec<Node>> = None;
+        // Every whole-type listing of this window, read once per type at the pinned head.
+        let mut listings = TypeListings::default();
         // Local reference -> entity name, for every proposed entity (also rejected ones), so a
         // claim about an entity that could not be created is attached to a Topic of that name.
         let ref_names: BTreeMap<String, String> = reply
@@ -770,9 +770,7 @@ impl Extractor {
                 refs.insert(entity.reference, *id);
                 continue;
             }
-            let same_type = store
-                .nodes_by_type(ctx, &at, &TypeName::new(entity.ty.clone()))
-                .await?;
+            let same_type = listings.get(store, ctx, &at, &entity.ty).await?;
             let existing = same_type
                 .iter()
                 .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1))
@@ -855,11 +853,8 @@ impl Extractor {
                 .collect();
             let mut base: Option<Node> = None;
             for ty in base_types {
-                for n in store
-                    .nodes_by_type(ctx, &at, &TypeName::new(ty.clone()))
-                    .await?
-                {
-                    let Some(bn) = name_of(&n, "name") else {
+                for n in listings.get(store, ctx, &at, &ty).await?.iter() {
+                    let Some(bn) = name_of(n, "name") else {
                         continue;
                     };
                     if derives_from(&lname, &entity.ty, &norm(bn), &ty)
@@ -867,7 +862,7 @@ impl Extractor {
                             .as_ref()
                             .is_none_or(|b| name_of(b, "name").is_some_and(|x| x.len() < bn.len()))
                     {
-                        base = Some(n);
+                        base = Some(n.clone());
                     }
                 }
             }
@@ -977,17 +972,8 @@ impl Extractor {
         }
 
         // Claims.
-        let mut known: Vec<KnownClaim> = records_of::<Claim>(store, ctx, &at)
-            .await?
-            .into_iter()
-            .filter(|r| r.value.status == ClaimStatus::Active)
-            .map(|r| KnownClaim {
-                id: r.value.id,
-                subject: r.value.subject,
-                predicate: norm(&r.value.predicate),
-                object: r.value.object,
-            })
-            .collect();
+        // The active claims about a subject, read when the subject first comes up.
+        let mut known = KnownClaims::default();
         let mut linked: BTreeSet<(ClaimId, SourceId)> = BTreeSet::new();
         // Indexes (into `loaded`) of the sources whose claims refer to each entity.
         let mut mentions: BTreeMap<NodeId, BTreeSet<usize>> = BTreeMap::new();
@@ -1064,7 +1050,7 @@ impl Extractor {
                 && let Some(hit) = resolve_entity(
                     &claim.subject,
                     &mut entities,
-                    &mut stored,
+                    &mut listings,
                     store,
                     ctx,
                     &at,
@@ -1099,7 +1085,7 @@ impl Extractor {
                     if let Some(hit) = resolve_entity(
                         &wanted,
                         &mut entities,
-                        &mut stored,
+                        &mut listings,
                         store,
                         ctx,
                         &at,
@@ -1163,11 +1149,12 @@ impl Extractor {
                     let id = match created.get(&key).copied() {
                         Some(id) => id,
                         None => {
-                            let existing = store
-                                .nodes_by_type(ctx, &at, &TypeName::new(TOPIC_TYPE))
+                            let existing = listings
+                                .get(store, ctx, &at, TOPIC_TYPE)
                                 .await?
-                                .into_iter()
-                                .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1));
+                                .iter()
+                                .find(|n| name_of(n, "name").is_some_and(|x| norm(x) == key.1))
+                                .cloned();
                             match existing {
                                 Some(n) => {
                                     let id = n.id;
@@ -1242,10 +1229,9 @@ impl Extractor {
             }
 
             // Duplicate: corroborate instead of asserting again.
-            if let Some(existing) = known
-                .iter()
-                .find(|k| k.subject == subject && k.predicate == predicate && k.object == object)
-            {
+            let fresh = entities.get(&subject).is_some_and(|e| e.is_new);
+            known.load(store, ctx, &at, subject, fresh).await?;
+            if let Some(existing) = known.find(subject, &predicate, &object) {
                 let eid = existing.id;
                 let sid = source.id();
                 let already = linked.contains(&(eid, sid))
@@ -1349,18 +1335,31 @@ impl Extractor {
             record.value.status = ClaimStatus::Superseded;
             tx.put(record)?;
             tx.link(SUPERSEDES, id.into(), old.id.into());
-            known.retain(|k| k.id != old.id);
+            known.remove(old.subject, old.id);
             out.superseded.push(old.id);
         }
 
         // Entities: labels are the intersection of the labels of the sources that mention
         // them (all sources of the batch when no claim does), scopes the union. A reused
         // entity's labels only shrink; it is rewritten only if something changed.
-        let scope_kinds: BTreeMap<ScopeId, ScopeKind> = records_of::<Scope>(store, ctx, &at)
-            .await?
-            .into_iter()
-            .map(|r| (r.value.id, r.value.kind))
-            .collect();
+        // Only the scopes of the sources and entities involved, by id.
+        let mut scope_ids: BTreeSet<ScopeId> = BTreeSet::new();
+        if !entities.is_empty() {
+            for i in &window_sources {
+                scope_ids.extend(loaded[*i].record.scopes.iter().copied());
+            }
+            for e in entities.values() {
+                scope_ids.extend(e.node.scopes.iter().copied());
+            }
+        }
+        let mut scope_kinds: BTreeMap<ScopeId, ScopeKind> = BTreeMap::new();
+        for sc in scope_ids {
+            if let Some(node) = store.get_node(ctx, &at, sc.into()).await?
+                && node.ty.as_str() == Scope::TYPE
+            {
+                scope_kinds.insert(sc, Record::<Scope>::from_node(&node)?.value.kind);
+            }
+        }
         let resolved: Vec<KnownEntity> = entities
             .values()
             .filter_map(|e| {
@@ -1455,12 +1454,6 @@ impl Extractor {
         }
 
         // Questions.
-        let mut open_texts: BTreeSet<String> = records_of::<Question>(store, ctx, &at)
-            .await?
-            .into_iter()
-            .filter(|q| q.value.status == QuestionStatus::Open)
-            .map(|q| norm(&q.value.text))
-            .collect();
         let first = &loaded[segments.first().map_or(0, |s| s.source)];
         let mut pending: Vec<(String, Option<NodeId>)> = gaps
             .into_iter()
@@ -1486,6 +1479,17 @@ impl Extractor {
             };
             pending.push((text, target));
         }
+        // The open questions are listed only when there is a question to compare with them.
+        let mut open_texts: BTreeSet<String> = if pending.is_empty() {
+            BTreeSet::new()
+        } else {
+            records_of::<Question>(store, ctx, &at)
+                .await?
+                .into_iter()
+                .filter(|q| q.value.status == QuestionStatus::Open)
+                .map(|q| norm(&q.value.text))
+                .collect()
+        };
         for (text, target) in pending {
             if !open_texts.insert(norm(&text)) {
                 out.skipped
@@ -1532,6 +1536,124 @@ impl Extractor {
     }
 }
 
+/// Whole-type listings of one window, each read once at the pinned head (a listing at a
+/// commit never changes, so reading it again would only cost). The store has no read of the
+/// nodes of a type by name, so a name is looked for in the listing.
+#[derive(Default)]
+struct TypeListings {
+    by_type: BTreeMap<String, Arc<Vec<Node>>>,
+}
+
+impl TypeListings {
+    async fn get(
+        &mut self,
+        store: &dyn Store,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &str,
+    ) -> Result<Arc<Vec<Node>>, IngestError> {
+        if let Some(nodes) = self.by_type.get(ty) {
+            return Ok(Arc::clone(nodes));
+        }
+        let nodes = Arc::new(store.nodes_by_type(ctx, at, &TypeName::new(ty)).await?);
+        self.by_type.insert(ty.to_owned(), Arc::clone(&nodes));
+        Ok(nodes)
+    }
+}
+
+/// The active claims about the subjects a window touches, each subject read when it first
+/// comes up: the claims that have an `about` edge to it, by id. What the old whole-type
+/// listing of Claim gave for that subject, in the same order (by id, then the ones made since).
+#[derive(Default)]
+struct KnownClaims {
+    by_subject: BTreeMap<NodeId, Vec<KnownClaim>>,
+}
+
+impl KnownClaims {
+    /// Reads the active claims about `subject` unless that was done. `fresh`: the subject is
+    /// a node this window creates, which no claim can be about yet.
+    async fn load(
+        &mut self,
+        store: &dyn Store,
+        ctx: &TenantCtx,
+        at: &Ref,
+        subject: NodeId,
+        fresh: bool,
+    ) -> Result<(), IngestError> {
+        if self.by_subject.contains_key(&subject) {
+            return Ok(());
+        }
+        let claims = if fresh {
+            Vec::new()
+        } else {
+            claims_about(store, ctx, at, subject).await?
+        };
+        self.by_subject.insert(
+            subject,
+            claims
+                .into_iter()
+                .filter(|r| r.value.status == ClaimStatus::Active)
+                .map(|r| KnownClaim {
+                    id: r.value.id,
+                    subject: r.value.subject,
+                    predicate: norm(&r.value.predicate),
+                    object: r.value.object,
+                })
+                .collect(),
+        );
+        Ok(())
+    }
+
+    fn find(&self, subject: NodeId, predicate: &str, object: &ClaimObject) -> Option<&KnownClaim> {
+        self.by_subject
+            .get(&subject)?
+            .iter()
+            .find(|k| k.predicate == predicate && k.object == *object)
+    }
+
+    fn push(&mut self, claim: KnownClaim) {
+        self.by_subject
+            .entry(claim.subject)
+            .or_default()
+            .push(claim);
+    }
+
+    fn remove(&mut self, subject: NodeId, id: ClaimId) {
+        if let Some(list) = self.by_subject.get_mut(&subject) {
+            list.retain(|k| k.id != id);
+        }
+    }
+}
+
+/// Every claim whose subject is `subject`, sorted by id: one edge read from the subject, then
+/// one read by id per claim about it (or about it as an object, which is skipped).
+async fn claims_about(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    subject: NodeId,
+) -> Result<Vec<Record<Claim>>, IngestError> {
+    let mut seen = BTreeSet::new();
+    let mut out: Vec<Record<Claim>> = Vec::new();
+    for edge in store.edges_to(ctx, at, subject, Some(ABOUT)).await? {
+        if !seen.insert(edge.from) {
+            continue;
+        }
+        let Some(node) = store.get_node(ctx, at, edge.from).await? else {
+            continue;
+        };
+        if node.ty.as_str() != Claim::TYPE {
+            continue;
+        }
+        let record = Record::<Claim>::from_node(&node)?;
+        if record.value.subject == subject {
+            out.push(record);
+        }
+    }
+    out.sort_by_key(|r| NodeId::from(r.value.id));
+    Ok(out)
+}
+
 /// The entity a name in a claim stands for.
 struct Resolved {
     id: NodeId,
@@ -1551,7 +1673,7 @@ struct Resolved {
 async fn resolve_entity(
     wanted: &str,
     entities: &mut BTreeMap<NodeId, Entity>,
-    stored: &mut Option<Vec<Node>>,
+    listings: &mut TypeListings,
     store: &dyn Store,
     ctx: &TenantCtx,
     at: &Ref,
@@ -1561,23 +1683,20 @@ async fn resolve_entity(
     if wanted.is_empty() {
         return Ok(None);
     }
-    if stored.is_none() {
-        let mut nodes = Vec::new();
-        let types = ontology
-            .types
-            .iter()
-            .map(|t| t.name.clone())
-            .chain(std::iter::once(TOPIC_TYPE.to_owned()));
-        for ty in types {
-            nodes.extend(store.nodes_by_type(ctx, at, &TypeName::new(ty)).await?);
-        }
-        *stored = Some(nodes);
+    let mut stored: Vec<Arc<Vec<Node>>> = Vec::new();
+    let types = ontology
+        .types
+        .iter()
+        .map(|t| t.name.clone())
+        .chain(std::iter::once(TOPIC_TYPE.to_owned()));
+    for ty in types {
+        stored.push(listings.get(store, ctx, at, &ty).await?);
     }
     let mut candidates: Vec<(Node, String, String)> = Vec::new();
     for node in entities
         .values()
         .map(|e| &e.node)
-        .chain(stored.iter().flatten())
+        .chain(stored.iter().flat_map(|nodes| nodes.iter()))
     {
         let Some(name) = name_of(node, "name") else {
             continue;
@@ -1838,14 +1957,18 @@ async fn listed_claims(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut claims: Vec<Record<Claim>> = records_of::<Claim>(store, ctx, at)
-        .await?
-        .into_iter()
-        .filter(|c| {
-            c.value.status == ClaimStatus::Active
-                && ids.iter().any(|(id, _)| *id == c.value.subject)
-        })
-        .collect();
+    let mut claims: Vec<Record<Claim>> = Vec::new();
+    let mut seen_subjects = BTreeSet::new();
+    for (id, _) in &ids {
+        if seen_subjects.insert(*id) {
+            claims.extend(
+                claims_about(store, ctx, at, *id)
+                    .await?
+                    .into_iter()
+                    .filter(|c| c.value.status == ClaimStatus::Active),
+            );
+        }
+    }
     claims.sort_by(|a, b| {
         b.value
             .asserted_at
