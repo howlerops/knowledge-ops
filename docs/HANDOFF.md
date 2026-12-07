@@ -177,6 +177,15 @@ shape of the real one (`evals/results/superseded/README.md`).
 - **0137:** `Store::nodes_by_prop_path` (nested property, same Postgres index); a pack
   for a node no longer lists Claim. Next: text search options measured (spike 0138),
   ask reads (0139), then a load rerun.
+- **0138 (spike):** today's text search takes about 2.6 s per whole-statement query at
+  500,000 claims; no candidate that keeps "any shared word matches" meets 300 ms on
+  varied text. ADR 0016 item 6 is open (what conflict detection sends to search; a
+  bounded cost for the product's search). Nothing is built for it yet.
+- **0139, 0140:** an ask no longer lists conflicts, memories, questions or packs
+  (`View::nodes_by_prop*`, a per-view memo); `best_pack` and `stale_after` read packs by
+  target. `crates/chat/tests/ask_reads.rs` asserts an ask makes the same store calls at
+  20 and 2,000 unrelated records. Left: Tenant and Type packs list Claim and Conflict;
+  `View::search` reads each hit before the permission check. Load rerun: 0141.
 - **Lesson for specs:** a trait method with a default body is silently skipped by any
   wrapper that does not forward it. Check the wrappers (`grep "impl Store for"`,
   `"impl JobQueue for"`) when adding one, and measure on the real server, not only by
