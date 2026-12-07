@@ -67,3 +67,28 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
   listing for existing Goal packs and its Role listing in `profiles_in`; the per-candidate
   `get_node` of a Type target. `tests/tenant_size.rs` pins the calls: when one of these goes
   away, tighten its assertion.
+
+## Reads by property (spec 0129)
+
+- `select` for a Node or Goal target no longer lists Conflict. The claims about the target are found
+  first, then the conflicts that name one of them are read with
+  `nodes_by_prop(Conflict, "claims", <claim id>)`, once per candidate claim (a Conflict's `claims`
+  is a top-level array of id strings, so array containment is the exact test). The result set is
+  the one the listing gave: a conflict naming no candidate claim cannot change a rank or a pack's
+  `open_conflicts`. No migration: nothing new is stored, old and new nodes have the same shape.
+- A Goal target also stops listing Claim: `edges_to(goal, serves_goal)` gives the subjects, and
+  `nodes_by_prop(Claim, "subject", <id>)` their claims (`subject` is a top-level id string).
+- Tenant and Type targets keep the Claim and Conflict listings (they need claims of many subjects;
+  per-claim reads would cost more than one listing). A Node target keeps the Claim listing: a claim
+  whose *object* is the node stores it as `{"object": {"node": "<id>"}}`, nested, which no property
+  read reaches, and `about` edges are not guaranteed for claims written without `assert_claim`.
+  Needed to remove it: a top-level normalised property on Claim (written by `ko-graph`) or a nested
+  key in `nodes_by_prop`.
+- Still listing, for lack of a read: `best_pack` (`View` has no by-property read; ko-graph would need
+  `View::nodes_by_prop`; the pack's `target` is nested, so a top-level `target_key` prop written by
+  `build::write` would also be needed, and packs written before it have none; the pack id cannot
+  be probed because a pack may exist for a profile `profiles()` no longer produces), `stale_after`'s
+  Pack listing (same reason: Goal packs of any scope or profile are looked for) and `profiles_in`'s
+  Role listing. `tests/tenant_size.rs` pins the calls; `tests/read_by_property.rs` pins the answers
+  (Node and Goal selection and conflicts against the Tenant listing path; `best_pack` for every
+  target kind and a retired profile).

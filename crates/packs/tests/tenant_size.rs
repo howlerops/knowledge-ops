@@ -2,7 +2,8 @@
 //!
 //! A store wrapper logs every call. The calls `build` makes for a pack that is still current
 //! are the same on a tenant with 10 unrelated records as on one with 2,000, none is a `diff`,
-//! and the only listings are the two this crate still makes (Claim and Conflict, once each).
+//! and the only listing is the one this crate still makes (Claim, once; spec 0129 took away the
+//! Conflict listing).
 
 #![allow(clippy::unwrap_used)]
 
@@ -131,6 +132,17 @@ impl Store for Logging {
     ) -> Result<Vec<Node>, StoreError> {
         self.note(format!("nodes_by_type {}", ty.as_str()));
         self.inner.nodes_by_type(c, at, ty).await
+    }
+    async fn nodes_by_prop(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.note(format!("nodes_by_prop {} {key}", ty.as_str()));
+        self.inner.nodes_by_prop(c, at, ty, key, value).await
     }
     async fn edges_from(
         &self,
@@ -270,16 +282,18 @@ async fn a_current_pack_costs_the_same_on_a_small_and_a_large_tenant() {
     let (a, b) = (build_calls(&small).await, build_calls(&large).await);
     assert_eq!(a, b, "same calls on 10 and on 2,000 unrelated records");
     assert!(!a.iter().any(|c| c == "diff"), "no snapshot diff: {a:?}");
-    // The listings still made (reported as left): every Claim and every Conflict, once each.
+    // The one listing still made (reported as left): every Claim, once. The Conflict listing is
+    // gone (spec 0129): the conflicts are read by the `claims` property, once per candidate claim.
     let listings: Vec<&String> = a
         .iter()
         .filter(|c| c.starts_with("nodes_by_type"))
         .collect();
-    assert_eq!(
-        listings,
-        vec!["nodes_by_type Conflict", "nodes_by_type Claim"],
-        "{a:?}"
-    );
+    assert_eq!(listings, vec!["nodes_by_type Claim"], "{a:?}");
+    let by_prop: Vec<&String> = a
+        .iter()
+        .filter(|c| c.starts_with("nodes_by_prop"))
+        .collect();
+    assert_eq!(by_prop, vec!["nodes_by_prop Conflict claims"; 2], "{a:?}");
     // The model was not asked again: the pack was found current.
     assert_eq!(small.t.model.requests().len(), 1);
     assert_eq!(large.t.model.requests().len(), 1);
@@ -380,4 +394,101 @@ async fn a_changed_listed_conflict_makes_the_pack_stale() {
     let calls = build_calls(&w).await;
     assert!(!calls.iter().any(|c| c == "diff"));
     assert_eq!(w.t.model.requests().len(), 3);
+}
+
+/// A Goal pack on a tenant that also holds `filler` unrelated claims and conflicts.
+async fn goal_world(filler: usize) -> (World, ko_packs::PackKey) {
+    let w = world(1).await;
+    let scope = w.scope;
+    let goal = GoalId::new();
+    w.t.put(
+        Record::new(Goal {
+            id: goal,
+            kind: GoalKind::Goal,
+            title: "Grow".into(),
+            description: String::new(),
+            parent: None,
+        })
+        .with_scope(scope),
+    )
+    .await;
+    let mut tx = w.t.graph.tx(&w.t.sys(), &BranchName::main()).await.unwrap();
+    tx.link(SERVES_GOAL, w.target, goal.into());
+    tx.commit_at(Cause::Human, "link", Vec::new(), ts())
+        .await
+        .unwrap();
+    let mut tx = w.t.graph.tx(&w.t.sys(), &BranchName::main()).await.unwrap();
+    for i in 0..filler {
+        let claim = Claim {
+            id: ClaimId::new(),
+            subject: NodeId::new(),
+            predicate: "p".into(),
+            object: ClaimObject::Value(serde_json::json!(i)),
+            statement: format!("unrelated {i}"),
+            kind: ClaimKind::Fact,
+            status: ClaimStatus::Active,
+            belief: LogOdds::from_probability(0.9),
+            confidential: false,
+            asserted_at: ts(),
+        };
+        tx.put(Record::new(claim.clone()).with_scope(scope))
+            .unwrap();
+        tx.put(
+            Record::new(Conflict {
+                id: ConflictId::new(),
+                claims: vec![claim.id],
+                status: ConflictStatus::Open,
+                owner: None,
+                summary: "x".into(),
+                resolution: None,
+                opened_at: ts(),
+            })
+            .with_scope(scope),
+        )
+        .unwrap();
+    }
+    tx.commit_at(Cause::Human, "filler", Vec::new(), ts())
+        .await
+        .unwrap();
+    let key = w.t.key(scope, PackTarget::Goal(goal), &[]);
+    w.t.builder
+        .build(&w.t.sys(), &key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    (w, key)
+}
+
+#[tokio::test]
+async fn a_goal_pack_costs_the_same_on_a_small_and_a_large_tenant() {
+    let (small, small_key) = goal_world(10).await;
+    let (large, large_key) = goal_world(2_000).await;
+    let (a, b) = (
+        goal_calls(&small, &small_key).await,
+        goal_calls(&large, &large_key).await,
+    );
+    assert_eq!(a, b, "same calls on 10 and on 2,000 unrelated claims");
+    assert!(!a.iter().any(|c| c == "diff"), "{a:?}");
+    assert!(
+        !a.iter().any(|c| c.starts_with("nodes_by_type")),
+        "no whole-type listing: {a:?}"
+    );
+    assert!(
+        a.contains(&"nodes_by_prop Claim subject".to_owned()),
+        "{a:?}"
+    );
+    assert!(
+        a.contains(&"nodes_by_prop Conflict claims".to_owned()),
+        "{a:?}"
+    );
+}
+
+async fn goal_calls(w: &World, key: &ko_packs::PackKey) -> Vec<String> {
+    w.store.take();
+    w.t.builder
+        .build(&w.t.sys(), key, ts())
+        .await
+        .unwrap()
+        .unwrap();
+    w.store.take()
 }

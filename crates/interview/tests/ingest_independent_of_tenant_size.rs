@@ -4,8 +4,8 @@
 //! with a few unrelated records and on one with many (sources, claims about other subjects,
 //! open questions); the reads must be the same calls, and none of them a `diff` or a listing
 //! of a type that grows with use. The listings that remain are of the entity types the window
-//! names (`Company`, `Contract`, `Topic`, `Person`): the store has no read of the nodes of a
-//! type by name (see `crates/interview/AGENTS.md`, spec 0127).
+//! names (`Company`, `Contract`, `Topic`, `Person`): their names are matched case-folded, which
+//! `nodes_by_prop` (exact equality) cannot do (spec 0130) (see `crates/interview/AGENTS.md`, spec 0127).
 #![allow(clippy::unwrap_used)]
 
 use std::sync::{Arc, Mutex};
@@ -139,6 +139,17 @@ impl Store for Logging {
     ) -> Result<Vec<Node>, StoreError> {
         self.note(format!("nodes_by_type {}", ty.as_str()));
         self.inner.nodes_by_type(c, at, ty).await
+    }
+    async fn nodes_by_prop(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.note(format!("nodes_by_prop {} {key}", ty.as_str()));
+        self.inner.nodes_by_prop(c, at, ty, key, value).await
     }
     async fn edges_from(
         &self,
@@ -404,7 +415,7 @@ fn shape(calls: &[String]) -> Vec<String> {
     calls
         .iter()
         .map(|c| {
-            if c.starts_with("nodes_by_type") {
+            if c.starts_with("nodes_by_type") || c.starts_with("nodes_by_prop") {
                 c.clone()
             } else {
                 c.split(' ').next().unwrap_or("").to_owned()
@@ -453,6 +464,14 @@ async fn extraction_reads_the_same_on_a_small_and_a_large_tenant() {
         distinct.dedup();
         assert_eq!(listings.len(), distinct.len(), "{listings:?}");
     }
+    // Claims are read by their stored `subject` property, never as a listing of the type.
+    for calls in [&calls_small, &calls_large] {
+        assert!(calls.iter().any(|c| c == "nodes_by_prop Claim subject"));
+        assert!(
+            calls.iter().all(|c| c != "nodes_by_type Claim"),
+            "{calls:?}"
+        );
+    }
     // The calls are bounded by the window, not by the tenant: far fewer than the filler.
     assert!(calls_large.len() < 100, "{} calls", calls_large.len());
 }
@@ -492,4 +511,46 @@ async fn corroboration_and_new_claims_land_as_before_on_a_large_tenant() {
         claims.iter().filter(|c| c.value.subject == w.other).count(),
         300
     );
+}
+
+/// Spec 0130: claims are read by the stored `subject` property, so a claim written without an
+/// `about` edge (its subject did not exist when it was stored) is seen as a duplicate. The old
+/// read went through the edge and would have stored the restated claim a second time.
+#[tokio::test]
+async fn a_claim_without_its_about_edge_is_seen_as_a_duplicate() {
+    let w = world(0).await;
+    // The stored shape the read goes by: a flat object with a string `subject`.
+    let stray = claim(w.acme, "region", "EMEA");
+    let stray_id = stray.id;
+    let mut tx = w.graph.tx(&w.sys, &BranchName::main()).await.unwrap();
+    tx.put(Record::new(stray)).unwrap();
+    tx.commit_at(Cause::Human, "stray claim, no about edge", Vec::new(), ts())
+        .await
+        .unwrap();
+    let store: Arc<dyn Store> = w.graph.system_store(&w.sys).unwrap();
+    let node = store
+        .get_node(&w.sys, &Ref::main(), stray_id.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(node.props.get("subject"), Some(&json!(w.acme.to_string())));
+    assert!(
+        store
+            .edges_from(&w.sys, &Ref::main(), stray_id.into(), Some(ABOUT))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let (out, _) = run(&w).await;
+    let claims = records_of::<Claim>(&*store, &w.sys, &Ref::main())
+        .await
+        .unwrap();
+    let regions: Vec<_> = claims
+        .iter()
+        .filter(|c| c.value.subject == w.acme && c.value.predicate == "region")
+        .collect();
+    assert_eq!(regions.len(), 1, "{:?}", out.skipped);
+    assert_eq!(regions[0].value.id, stray_id);
+    assert!(out.claims.contains(&stray_id), "{:?}", out.skipped);
 }

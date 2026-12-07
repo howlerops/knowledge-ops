@@ -13,7 +13,7 @@ use ko_belief::{BeliefConfig, BeliefEngine, BeliefError};
 use ko_conflict::{ConflictEngine, ConflictError, DetectConfig};
 use ko_graph::{Graph, GraphError, LABEL_CONFIDENTIAL};
 use ko_kernel::{
-    ABOUT, BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, ConflictId,
+    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, ConflictId,
     DERIVED_FROM, KernelError, KernelType, Label, LabelSet, LogOdds, Node, NodeId, PackId, Person,
     Props, Question, QuestionId, QuestionStatus, Record, SPAWNED_BY, SUPERSEDES, Scope, ScopeId,
     ScopeKind, Source, SourceContent, SourceId, TenantCtx, TypeName,
@@ -1625,26 +1625,30 @@ impl KnownClaims {
     }
 }
 
-/// Every claim whose subject is `subject`, sorted by id: one edge read from the subject, then
-/// one read by id per claim about it (or about it as an object, which is skipped).
+/// Every claim whose subject is `subject`, sorted by id: one read of the `Claim` nodes whose
+/// stored top-level `subject` property equals the subject (`Store::nodes_by_prop`; a claim
+/// serialises as a flat object, `{"subject": "<uuid>", "predicate": .., "status": "active", ..}`).
+/// This does not depend on the claim's `about` edge, so a claim written without one (its subject
+/// did not exist yet) is seen too.
 async fn claims_about(
     store: &dyn Store,
     ctx: &TenantCtx,
     at: &Ref,
     subject: NodeId,
 ) -> Result<Vec<Record<Claim>>, IngestError> {
-    let mut seen = BTreeSet::new();
+    let subject_value = serde_json::to_value(subject)
+        .map_err(|e| IngestError::Kernel(KernelError::Decode(e.to_string())))?;
+    let nodes = store
+        .nodes_by_prop(
+            ctx,
+            at,
+            &TypeName::new(Claim::TYPE),
+            "subject",
+            &subject_value,
+        )
+        .await?;
     let mut out: Vec<Record<Claim>> = Vec::new();
-    for edge in store.edges_to(ctx, at, subject, Some(ABOUT)).await? {
-        if !seen.insert(edge.from) {
-            continue;
-        }
-        let Some(node) = store.get_node(ctx, at, edge.from).await? else {
-            continue;
-        };
-        if node.ty.as_str() != Claim::TYPE {
-            continue;
-        }
+    for node in nodes {
         let record = Record::<Claim>::from_node(&node)?;
         if record.value.subject == subject {
             out.push(record);

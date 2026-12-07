@@ -1,7 +1,7 @@
 //! Claim selection, summary generation and pack storage.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -10,8 +10,8 @@ use futures::{FutureExt, StreamExt};
 use ko_graph::{Graph, View};
 use ko_kernel::{
     BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, Conflict,
-    ConflictStatus, LabelSet, LogOdds, Node, NodeId, Pack, PackTarget, Record, Role, SERVES_GOAL,
-    TenantCtx, TypeName,
+    ConflictStatus, KernelType, LabelSet, LogOdds, Node, NodeId, Pack, PackTarget, Record, Role,
+    SERVES_GOAL, TenantCtx, TypeName,
 };
 use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, Purpose};
 use ko_policy::Authorized;
@@ -485,84 +485,15 @@ async fn select_with_conflicts(
         Some(n) if n.ty.as_str() == "Scope" => {}
         _ => return Err(PackError::UnknownScope(key.scope)),
     }
-    // Claims in an open conflict carry a lowered belief (each side was marked down by the
-    // other). They are ranked by the belief they had before that penalty, so a dispute does
-    // not push the subject out of its own pack.
-    let all_conflicts = records_of::<Conflict>(store, ctx, at).await?;
-    let contested: BTreeSet<ClaimId> = all_conflicts
-        .iter()
-        .filter(|c| {
-            matches!(
-                c.value.status,
-                ConflictStatus::Open | ConflictStatus::InReview
-            ) && c.labels.is_subset(&key.profile)
-                && (c.scopes.is_empty() || c.scopes.contains(&key.scope))
-        })
-        .flat_map(|c| c.value.claims.iter().copied())
-        .collect();
-    let rank = |c: &Record<Claim>| {
-        let v = c.value.belief.value();
-        if contested.contains(&c.value.id) {
-            v + CONTRADICTION_WEIGHT
-        } else {
-            v
+    let (mut matched, all_conflicts, contested) = match &key.target {
+        PackTarget::Node(_) | PackTarget::Goal(_) => {
+            candidates_of_subject(store, ctx, at, key, config).await?
+        }
+        PackTarget::Tenant | PackTarget::Type(_) => {
+            candidates_by_listing(store, ctx, at, key, config).await?
         }
     };
-    let mut candidates: Vec<Record<Claim>> = records_of::<Claim>(store, ctx, at)
-        .await?
-        .into_iter()
-        .filter(|c| {
-            c.value.status == ClaimStatus::Active
-                && c.scopes.contains(&key.scope)
-                && c.labels.is_subset(&key.profile)
-                && LogOdds::new(rank(c)).probability() >= config.min_probability
-        })
-        .collect();
-
-    let mut types: HashMap<NodeId, Option<TypeName>> = HashMap::new();
-    let mut serves: HashMap<NodeId, bool> = HashMap::new();
-    let mut matched = Vec::with_capacity(candidates.len());
-    for claim in candidates.drain(..) {
-        let subject = claim.value.subject;
-        let hit = match &key.target {
-            PackTarget::Tenant => true,
-            PackTarget::Node(n) => {
-                subject == *n || matches!(&claim.value.object, ClaimObject::Node(o) if o == n)
-            }
-            PackTarget::Type(t) => {
-                let ty = match types.get(&subject) {
-                    Some(ty) => ty.clone(),
-                    None => {
-                        let ty = store.get_node(ctx, at, subject).await?.map(|n| n.ty);
-                        types.insert(subject, ty.clone());
-                        ty
-                    }
-                };
-                ty.as_ref() == Some(t)
-            }
-            PackTarget::Goal(g) => {
-                let goal: NodeId = (*g).into();
-                if subject == goal {
-                    true
-                } else {
-                    match serves.get(&subject) {
-                        Some(v) => *v,
-                        None => {
-                            let edges = store
-                                .edges_from(ctx, at, subject, Some(SERVES_GOAL))
-                                .await?;
-                            let v = edges.iter().any(|e| e.to == goal);
-                            serves.insert(subject, v);
-                            v
-                        }
-                    }
-                }
-            }
-        };
-        if hit {
-            matched.push(claim);
-        }
-    }
+    let rank = |c: &Record<Claim>| rank_of(c, &contested);
     matched.sort_by(|a, b| {
         rank(b)
             .total_cmp(&rank(a))
@@ -589,6 +520,166 @@ async fn select_with_conflicts(
     }
     matched.retain(|c| chosen.contains(&c.value.id));
     Ok((matched, all_conflicts))
+}
+
+/// A claim's belief, with the contradiction penalty added back when it sits in a conflict that
+/// counts (see `contested_in`): a dispute does not push the subject out of its own pack.
+fn rank_of(c: &Record<Claim>, contested: &BTreeSet<ClaimId>) -> f64 {
+    let v = c.value.belief.value();
+    if contested.contains(&c.value.id) {
+        v + CONTRADICTION_WEIGHT
+    } else {
+        v
+    }
+}
+
+/// Claims that sit in an open or in-review conflict visible at the key's profile and scope.
+fn contested_in(conflicts: &[Record<Conflict>], key: &PackKey) -> BTreeSet<ClaimId> {
+    conflicts
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.value.status,
+                ConflictStatus::Open | ConflictStatus::InReview
+            ) && c.labels.is_subset(&key.profile)
+                && (c.scopes.is_empty() || c.scopes.contains(&key.scope))
+        })
+        .flat_map(|c| c.value.claims.iter().copied())
+        .collect()
+}
+
+/// Tenant and Type targets: every Claim and every Conflict is read (one listing each), the
+/// claims that pass the filters are matched to the target one by one. These two targets need
+/// claims about many subjects, so the listing is the cheapest exact read there is.
+async fn candidates_by_listing(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    key: &PackKey,
+    config: &PackConfig,
+) -> Result<(Vec<Record<Claim>>, Vec<Record<Conflict>>, BTreeSet<ClaimId>), PackError> {
+    // Claims in an open conflict carry a lowered belief (each side was marked down by the
+    // other). They are ranked by the belief they had before that penalty.
+    let all_conflicts = records_of::<Conflict>(store, ctx, at).await?;
+    let contested = contested_in(&all_conflicts, key);
+    let mut candidates: Vec<Record<Claim>> = records_of::<Claim>(store, ctx, at)
+        .await?
+        .into_iter()
+        .filter(|c| {
+            c.value.status == ClaimStatus::Active
+                && c.scopes.contains(&key.scope)
+                && c.labels.is_subset(&key.profile)
+                && LogOdds::new(rank_of(c, &contested)).probability() >= config.min_probability
+        })
+        .collect();
+
+    let mut types: HashMap<NodeId, Option<TypeName>> = HashMap::new();
+    let mut matched = Vec::with_capacity(candidates.len());
+    for claim in candidates.drain(..) {
+        let subject = claim.value.subject;
+        let hit = match &key.target {
+            PackTarget::Tenant => true,
+            PackTarget::Type(t) => {
+                let ty = match types.get(&subject) {
+                    Some(ty) => ty.clone(),
+                    None => {
+                        let ty = store.get_node(ctx, at, subject).await?.map(|n| n.ty);
+                        types.insert(subject, ty.clone());
+                        ty
+                    }
+                };
+                ty.as_ref() == Some(t)
+            }
+            // Handled by `candidates_of_subject`.
+            PackTarget::Node(_) | PackTarget::Goal(_) => false,
+        };
+        if hit {
+            matched.push(claim);
+        }
+    }
+    Ok((matched, all_conflicts, contested))
+}
+
+/// Node and Goal targets. The claims about the target are found first (a Goal: `subject` read by
+/// property for the goal and each node with a `serves_goal` edge to it; a Node: the Claim listing,
+/// because a claim's object node sits one level down in `object` and no property read reaches it),
+/// then only the conflicts that name one of those claims are read, each by the `claims` array
+/// property. No Conflict listing. A conflict that names none of the candidate claims cannot change
+/// a rank or a pack, so the result is the one the full listing gave.
+async fn candidates_of_subject(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    key: &PackKey,
+    config: &PackConfig,
+) -> Result<(Vec<Record<Claim>>, Vec<Record<Conflict>>, BTreeSet<ClaimId>), PackError> {
+    let pool: Vec<Record<Claim>> = match &key.target {
+        PackTarget::Goal(g) => {
+            let goal: NodeId = (*g).into();
+            let mut subjects: BTreeSet<NodeId> = BTreeSet::from([goal]);
+            for e in store.edges_to(ctx, at, goal, Some(SERVES_GOAL)).await? {
+                subjects.insert(e.from);
+            }
+            let claim_ty = TypeName::new(Claim::TYPE);
+            let mut pool = Vec::new();
+            for subject in subjects {
+                let nodes = store
+                    .nodes_by_prop(ctx, at, &claim_ty, "subject", &prop_value(&subject)?)
+                    .await?;
+                for node in &nodes {
+                    pool.push(Record::<Claim>::from_node(node)?);
+                }
+            }
+            pool
+        }
+        PackTarget::Node(n) => records_of::<Claim>(store, ctx, at)
+            .await?
+            .into_iter()
+            .filter(|c| {
+                c.value.subject == *n || matches!(&c.value.object, ClaimObject::Node(o) if o == n)
+            })
+            .collect(),
+        PackTarget::Tenant | PackTarget::Type(_) => Vec::new(),
+    };
+    let pool: Vec<Record<Claim>> = pool
+        .into_iter()
+        .filter(|c| {
+            c.value.status == ClaimStatus::Active
+                && c.scopes.contains(&key.scope)
+                && c.labels.is_subset(&key.profile)
+        })
+        .collect();
+
+    let conflict_ty = TypeName::new(Conflict::TYPE);
+    let mut found: BTreeMap<ko_kernel::ConflictId, Record<Conflict>> = BTreeMap::new();
+    for claim in &pool {
+        let nodes = store
+            .nodes_by_prop(
+                ctx,
+                at,
+                &conflict_ty,
+                "claims",
+                &prop_value(&claim.value.id)?,
+            )
+            .await?;
+        for node in &nodes {
+            let rec = Record::<Conflict>::from_node(node)?;
+            found.entry(rec.value.id).or_insert(rec);
+        }
+    }
+    let all_conflicts: Vec<Record<Conflict>> = found.into_values().collect();
+    let contested = contested_in(&all_conflicts, key);
+    let matched = pool
+        .into_iter()
+        .filter(|c| LogOdds::new(rank_of(c, &contested)).probability() >= config.min_probability)
+        .collect();
+    Ok((matched, all_conflicts, contested))
+}
+
+/// The JSON a node's property holds for `id`, as the store has it (ids are plain strings).
+fn prop_value<T: serde::Serialize>(id: &T) -> Result<serde_json::Value, PackError> {
+    serde_json::to_value(id)
+        .map_err(|e| PackError::Kernel(ko_kernel::KernelError::Decode(e.to_string())))
 }
 
 /// Open or in-review conflicts that involve a selected claim and are visible at `profile`

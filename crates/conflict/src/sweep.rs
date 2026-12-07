@@ -201,6 +201,8 @@ pub(crate) async fn sweep(
     let mut run = Run::load(&*store, ctx, Ref::Commit(head.clone()), now).await?;
     let judged_by_model = config.use_model && config.neighbours > 0;
 
+    // The open conflicts, read by `status`; nothing else of the conflict type is read.
+    run.ensure_open_conflicts().await?;
     let mut open: Vec<Conflict> = run
         .conflicts
         .values()
@@ -213,6 +215,7 @@ pub(crate) async fn sweep(
     let mut touched: BTreeSet<ClaimId> = BTreeSet::new();
     let mut jobs: Vec<SweepJob> = Vec::new();
     for conflict in &open {
+        run.ensure_claims(&conflict.claims).await?;
         let sides: Vec<Claim> = conflict
             .claims
             .iter()
@@ -226,9 +229,17 @@ pub(crate) async fn sweep(
         if members.is_empty() {
             continue;
         }
-        let outside: Vec<Claim> = run
-            .claims
-            .values()
+        // The claims about the sides' subjects, one read by `subject` each (id order, as a
+        // listing of every claim gave them).
+        let mut outside_ids: Vec<ClaimId> = Vec::new();
+        for subject in &subjects {
+            outside_ids.extend(run.claims_about(*subject).await?);
+        }
+        outside_ids.sort();
+        outside_ids.dedup();
+        let outside: Vec<Claim> = outside_ids
+            .iter()
+            .filter_map(|id| run.claims.get(id))
             .map(|r| &r.value)
             .filter(|c| {
                 eligible(c)
@@ -326,6 +337,7 @@ pub(crate) async fn sweep(
         }
     }
     for claim in &touched {
+        run.ensure_conflicts_of(*claim).await?;
         if let Some(cid) = run.open_conflict_of(*claim)
             && !before.contains(&(*claim, cid))
         {

@@ -136,3 +136,22 @@ name index) would remove the first group; questions need a read by text or an ed
 question's target. The steps after extraction (`ConflictEngine::detect` and `sweep`,
 `BeliefEngine`, `PackBuilder`) are in other crates.
 Test: `tests/ingest_independent_of_tenant_size.rs` (counting store, 10 against 2,000 unrelated records).
+
+## Reads by property (spec 0130)
+
+- `claims_about` is now `Store::nodes_by_prop(Claim, "subject", "<node uuid>")`, kept to claims whose
+  decoded `subject` is the node, sorted by claim id. A `Claim` node is a flat JSON object (`{"subject":
+  "<uuid string>", "predicate", "object", "statement", "kind", "status": "active", "belief", ..}`; `id`
+  is the node id). It no longer goes through the `about` edge, so a claim written without one is seen
+  (test `a_claim_without_its_about_edge_is_seen_as_a_duplicate`). The 0127 note above about a missing
+  edge no longer applies. Cost: one read, grows with the claims about the subject (indexed on Postgres;
+  `MemoryStore` filters a type listing, which is a test store).
+- Left as whole-type listings, because today's match is not an exact match on a stored property and an
+  exact read would change results: `Person` by `display_name` (`norm` = trim + lowercase),
+  each declared type and every ontology type plus `Topic` by `name` (`norm`, and the 0056/0059 extension
+  and twin rules, which need every name of the type; `ingest.rs` `TypeListings::get`, used by the
+  declared-entity step, the derived-entity base search and `resolve_entity`), and `records_of::<Question>`
+  (open questions compared by `norm(text)`, any target). A stored normalised property (`name_key`) would
+  not be seen on nodes written before it, nor by other writers, and the twin rules still need the whole
+  type, so none was added. What would remove them: a store read by a normalised name (a functional index
+  on `lower(trim(props->>'name'))` and a trait method for it), plus a read of open questions by status.

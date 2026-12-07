@@ -417,8 +417,19 @@ impl BeliefEngine {
 
         // Resolution: the most recent resolved conflict listing this claim decides.
         let mut decisive: Option<(DateTime<Utc>, ConflictId, Option<ClaimId>)> = None;
+        // `Conflict.claims` is stored as a top-level array prop of claim id strings (the id
+        // newtypes serialise transparently as hyphenated UUIDs), so `nodes_by_prop` returns
+        // exactly the conflicts listing this claim, whatever their number elsewhere.
+        let claim_key =
+            serde_json::to_value(claim.id).map_err(|e| KernelError::Decode(e.to_string()))?;
         for node in store
-            .nodes_by_type(ctx, at, &TypeName::new(Conflict::TYPE))
+            .nodes_by_prop(
+                ctx,
+                at,
+                &TypeName::new(Conflict::TYPE),
+                "claims",
+                &claim_key,
+            )
             .await?
         {
             let c = Record::<Conflict>::from_node(&node)?.value;

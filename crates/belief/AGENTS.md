@@ -24,6 +24,12 @@ Read the root `AGENTS.md` first. Specs: `docs/specs/0007-belief-scoring.md` (pur
   (person, area, conflict).
 - `recompute` is one pass over stored beliefs (no fixed point); only changes above 1e-9 are written.
 - Most recent resolved conflict listing a claim decides its resolution; a winner-less latest one means none.
+- Store reads (spec 0132): every read is by id, edge traversal, or `nodes_by_prop(Conflict, "claims", <claim id string>)`
+  (`Conflict.claims` is stored as a top-level JSON array of hyphenated-UUID strings, e.g.
+  `"claims": ["6f1c...", "a2b9..."]`; array containment, so nodes written before need no migration). The
+  `claims.contains` check and status/resolution filter stay in Rust. Nothing lists Claim, Source, Conflict or
+  Person; `ko_ontology::load` still lists the ontology types (cached per commit, grows with the schema).
+  `tests/reads_by_prop.rs` counts calls at 10 and 2,000 filler records.
 
 ## Commands
 

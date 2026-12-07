@@ -8,6 +8,7 @@ use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use ko_graph::Graph;
 use ko_index::EmbeddingIndex;
+use ko_kernel::KernelType;
 use ko_kernel::{
     BranchName, CONTRADICTS, Cause, Claim, ClaimId, CommitMeta, Conflict, ConflictId,
     ConflictStatus, Edge, EdgeId, NodeId, OWNED_BY, PersonId, Question, QuestionId, QuestionStatus,
@@ -153,6 +154,12 @@ fn schema() -> serde_json::Value {
     })
 }
 
+/// The JSON a record stores for `v` (ids and enums are strings), as `nodes_by_prop` compares it.
+pub(crate) fn prop_value<T: serde::Serialize>(v: T) -> Result<serde_json::Value, ConflictError> {
+    serde_json::to_value(v)
+        .map_err(|e| ConflictError::Kernel(ko_kernel::KernelError::Decode(e.to_string())))
+}
+
 fn ordered(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
     if a <= b { (a, b) } else { (b, a) }
 }
@@ -162,8 +169,20 @@ pub(crate) struct Run<'a> {
     pub(crate) ctx: &'a TenantCtx,
     pub(crate) at: Ref,
     pub(crate) now: DateTime<Utc>,
+    /// Claims read so far (a cache of the stored head; nothing in a run changes a claim).
     pub(crate) claims: BTreeMap<ClaimId, Record<Claim>>,
+    /// Ids asked for by id and found missing or not a claim: not asked again.
+    absent_claims: BTreeSet<ClaimId>,
+    /// Claim ids per subject, once the claims of that subject were read.
+    by_subject: BTreeMap<NodeId, Vec<ClaimId>>,
+    /// `true` once every claim was listed (only the lexical candidate source needs it).
+    all_claims: bool,
+    /// Conflicts read so far, with this run's edits. Never overwritten by a later read.
     pub(crate) conflicts: BTreeMap<ConflictId, Record<Conflict>>,
+    /// Claims whose conflicts were read (a conflict names its claims in the `claims` array).
+    conflicts_of: BTreeSet<ClaimId>,
+    /// Conflicts merged away in this run: a later read must not bring them back.
+    merged_away: BTreeSet<ConflictId>,
     touched: BTreeSet<ConflictId>,
     /// Questions made in this run, by the conflict they follow up; written at the end.
     new_questions: BTreeMap<ConflictId, Record<Question>>,
@@ -177,6 +196,122 @@ pub(crate) struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Reads the claims with these ids that are not read yet (one `get_node` each).
+    pub(crate) async fn ensure_claims(&mut self, ids: &[ClaimId]) -> Result<(), ConflictError> {
+        for id in ids {
+            if self.claims.contains_key(id) || self.absent_claims.contains(id) {
+                continue;
+            }
+            let node = self
+                .store
+                .get_node(self.ctx, &self.at, (*id).into())
+                .await?;
+            match node {
+                Some(n) if n.ty.as_str() == Claim::TYPE => {
+                    let rec = Record::<Claim>::from_node(&n)?;
+                    self.claims.insert(*id, rec);
+                }
+                _ => {
+                    self.absent_claims.insert(*id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The ids of every claim whose `subject` is `subject`, sorted (one `nodes_by_prop`).
+    pub(crate) async fn claims_about(
+        &mut self,
+        subject: NodeId,
+    ) -> Result<Vec<ClaimId>, ConflictError> {
+        if let Some(ids) = self.by_subject.get(&subject) {
+            return Ok(ids.clone());
+        }
+        let nodes = self
+            .store
+            .nodes_by_prop(
+                self.ctx,
+                &self.at,
+                &TypeName::new(Claim::TYPE),
+                "subject",
+                &prop_value(subject)?,
+            )
+            .await?;
+        let mut ids = Vec::with_capacity(nodes.len());
+        for node in &nodes {
+            let rec = Record::<Claim>::from_node(node)?;
+            let id = rec.value.id;
+            self.claims.entry(id).or_insert(rec);
+            ids.push(id);
+        }
+        ids.sort();
+        self.by_subject.insert(subject, ids.clone());
+        Ok(ids)
+    }
+
+    /// Lists every claim. Only for the one step that matches text (see `gather_candidates`).
+    async fn ensure_all_claims(&mut self) -> Result<(), ConflictError> {
+        if self.all_claims {
+            return Ok(());
+        }
+        for rec in records_of::<Claim>(self.store, self.ctx, &self.at).await? {
+            self.claims.entry(rec.value.id).or_insert(rec);
+        }
+        self.all_claims = true;
+        Ok(())
+    }
+
+    fn adopt_conflict(&mut self, rec: Record<Conflict>) {
+        let id = rec.value.id;
+        if !self.merged_away.contains(&id) {
+            self.conflicts.entry(id).or_insert(rec);
+        }
+    }
+
+    /// Reads the conflicts that name `claim` (one `nodes_by_prop` on `claims`).
+    pub(crate) async fn ensure_conflicts_of(
+        &mut self,
+        claim: ClaimId,
+    ) -> Result<(), ConflictError> {
+        if !self.conflicts_of.insert(claim) {
+            return Ok(());
+        }
+        let nodes = self
+            .store
+            .nodes_by_prop(
+                self.ctx,
+                &self.at,
+                &TypeName::new(Conflict::TYPE),
+                "claims",
+                &prop_value(claim)?,
+            )
+            .await?;
+        for node in &nodes {
+            self.adopt_conflict(Record::<Conflict>::from_node(node)?);
+        }
+        Ok(())
+    }
+
+    /// Reads the open and in-review conflicts (`status` is stored as `open` / `in_review`).
+    pub(crate) async fn ensure_open_conflicts(&mut self) -> Result<(), ConflictError> {
+        for status in [ConflictStatus::Open, ConflictStatus::InReview] {
+            let nodes = self
+                .store
+                .nodes_by_prop(
+                    self.ctx,
+                    &self.at,
+                    &TypeName::new(Conflict::TYPE),
+                    "status",
+                    &prop_value(&status)?,
+                )
+                .await?;
+            for node in &nodes {
+                self.adopt_conflict(Record::<Conflict>::from_node(node)?);
+            }
+        }
+        Ok(())
+    }
+
     async fn edge_exists(
         &self,
         ty: &str,
@@ -281,6 +416,7 @@ impl Run<'_> {
         let Some(gone_rec) = self.conflicts.remove(&gone) else {
             return Ok(());
         };
+        self.merged_away.insert(gone);
         if let Some(k) = self.conflicts.get_mut(&keep) {
             for c in &gone_rec.value.claims {
                 if !k.value.claims.contains(c) {
@@ -421,12 +557,20 @@ impl Run<'_> {
         else {
             return Ok(());
         };
+        self.ensure_conflicts_of(e).await?;
+        self.ensure_conflicts_of(n).await?;
         match (self.open_conflict_of(e), self.open_conflict_of(n)) {
             (Some(a), Some(b)) if a == b => {
                 self.mark(a);
                 return Ok(());
             }
             (Some(a), Some(b)) => {
+                let sides: Vec<ClaimId> = [a, b]
+                    .iter()
+                    .filter_map(|c| self.conflicts.get(c))
+                    .flat_map(|c| c.value.claims.iter().copied())
+                    .collect();
+                self.ensure_claims(&sides).await?;
                 if self.may_merge(a, b).await? {
                     return self.merge(a, b).await;
                 }
@@ -553,41 +697,71 @@ async fn subject_name(run: &Run<'_>, subject: NodeId) -> Result<Option<String>, 
 /// source (say, a subject with many claims) crowds out the others: same subject, subjects
 /// linked to this one, statements naming this subject, lexical neighbours, and the nearest
 /// claims by meaning when an index is supplied. Everything is read as the system.
-async fn gather_candidates<'a>(
-    run: &Run<'_>,
+/// Whether `c` may be a candidate for `n`: another eligible claim that is not a later new claim.
+fn is_other(c: &Claim, n: &Claim, later: &[ClaimId]) -> bool {
+    c.id != n.id && eligible(c) && !later.contains(&c.id)
+}
+
+async fn gather_candidates(
+    run: &mut Run<'_>,
     n: &Claim,
-    others: &'a [Claim],
-    structural: Vec<ClaimId>,
+    later: &[ClaimId],
     config: &DetectConfig,
     index: Option<&NearIndex>,
-) -> Result<Vec<&'a Claim>, ConflictError> {
-    let by_id: BTreeMap<ClaimId, &Claim> = others.iter().map(|c| (c.id, c)).collect();
+) -> Result<Vec<Claim>, ConflictError> {
     let mut sources: Vec<Vec<ClaimId>> = Vec::new();
 
+    // Same subject: one read by `subject`. The structural verdict (same trimmed,
+    // case-folded predicate, different object) is a filter over these, never a property match.
+    let same_subject: Vec<ClaimId> = {
+        let ids = run.claims_about(n.subject).await?;
+        ids.into_iter()
+            .filter(|id| {
+                run.claims
+                    .get(id)
+                    .is_some_and(|r| is_other(&r.value, n, later))
+            })
+            .collect()
+    };
+    let structural: Vec<ClaimId> = same_subject
+        .iter()
+        .filter(|id| {
+            run.claims
+                .get(id)
+                .is_some_and(|r| structurally_contradict(n, &r.value))
+        })
+        .copied()
+        .collect();
     sources.push(structural);
-    sources.push(
-        others
-            .iter()
-            .filter(|c| c.subject == n.subject)
-            .map(|c| c.id)
-            .collect(),
-    );
+    sources.push(same_subject);
 
+    // Linked subjects (any edge, either direction): one read by `subject` per neighbour.
     let linked = linked_nodes(run, n.subject).await?;
-    sources.push(
-        others
-            .iter()
-            .filter(|c| linked.contains(&c.subject))
-            .map(|c| c.id)
-            .collect(),
-    );
+    let mut about_linked: Vec<ClaimId> = Vec::new();
+    for l in &linked {
+        for id in run.claims_about(*l).await? {
+            if run
+                .claims
+                .get(&id)
+                .is_some_and(|r| is_other(&r.value, n, later))
+            {
+                about_linked.push(id);
+            }
+        }
+    }
+    about_linked.sort();
+    sources.push(about_linked);
 
+    // Statements naming the subject: a case-folded substring test over every statement. It
+    // is not a property match and nothing indexes it, so this step lists the claims.
     if let Some(name) = subject_name(run, n.subject).await? {
         let needle = name.to_lowercase();
+        run.ensure_all_claims().await?;
         sources.push(
-            others
-                .iter()
-                .filter(|c| c.statement.to_lowercase().contains(&needle))
+            run.claims
+                .values()
+                .map(|r| &r.value)
+                .filter(|c| is_other(c, n, later) && c.statement.to_lowercase().contains(&needle))
                 .map(|c| c.id)
                 .collect(),
         );
@@ -604,10 +778,11 @@ async fn gather_candidates<'a>(
             limit,
         )
         .await?;
-    sources.push(hits.into_iter().map(|h| h.node.into()).collect());
+    let ids: Vec<ClaimId> = hits.into_iter().map(|h| h.node.into()).collect();
+    run.ensure_claims(&ids).await?;
+    sources.push(ids);
 
     if let Some((idx, embedder)) = index {
-        // Best effort: a failing index or embedder only loses this source of candidates.
         let near = async {
             let vectors = embedder
                 .embed(std::slice::from_ref(&n.statement))
@@ -620,7 +795,11 @@ async fn gather_candidates<'a>(
         }
         .await;
         match near {
-            Ok(hits) => sources.push(hits.into_iter().map(|(id, _)| id.into()).collect()),
+            Ok(hits) => {
+                let ids: Vec<ClaimId> = hits.into_iter().map(|(id, _)| id.into()).collect();
+                run.ensure_claims(&ids).await?;
+                sources.push(ids);
+            }
             Err(error) => tracing::warn!(
                 purpose = "conflict_check",
                 error,
@@ -629,14 +808,17 @@ async fn gather_candidates<'a>(
         }
     }
 
-    // Structural matches first; the rest take turns, all up to the cap.
-    let mut picked: Vec<&Claim> = Vec::new();
+    let claims = &run.claims;
+    let mut picked: Vec<Claim> = Vec::new();
     let mut seen: BTreeSet<ClaimId> = BTreeSet::new();
-    let mut take = |id: &ClaimId, picked: &mut Vec<&'a Claim>| {
-        if let Some(c) = by_id.get(id)
+    let mut take = |id: &ClaimId, picked: &mut Vec<Claim>| {
+        if let Some(c) = claims
+            .get(id)
+            .map(|r| &r.value)
+            .filter(|c| is_other(c, n, later))
             && seen.insert(*id)
         {
-            picked.push(c);
+            picked.push(c.clone());
         }
     };
     let mut rest = sources.split_off(1);
@@ -737,24 +919,18 @@ impl<'a> Run<'a> {
         at: Ref,
         now: DateTime<Utc>,
     ) -> Result<Run<'a>, ConflictError> {
-        let claims: BTreeMap<ClaimId, Record<Claim>> = records_of::<Claim>(store, ctx, &at)
-            .await?
-            .into_iter()
-            .map(|r| (r.value.id, r))
-            .collect();
-        let conflicts: BTreeMap<ConflictId, Record<Conflict>> =
-            records_of::<Conflict>(store, ctx, &at)
-                .await?
-                .into_iter()
-                .map(|r| (r.value.id, r))
-                .collect();
         Ok(Run {
             store,
             ctx,
             at,
             now,
-            claims,
-            conflicts,
+            claims: BTreeMap::new(),
+            absent_claims: BTreeSet::new(),
+            by_subject: BTreeMap::new(),
+            all_claims: false,
+            conflicts: BTreeMap::new(),
+            conflicts_of: BTreeSet::new(),
+            merged_away: BTreeSet::new(),
             touched: BTreeSet::new(),
             new_questions: BTreeMap::new(),
             drop_nodes: Vec::new(),
@@ -849,6 +1025,8 @@ pub(crate) async fn detect(
 
     // Phase 1 (serial): candidates and prompts. They read only the stored head and the claim
     // map, which the verdicts below never change, so they do not depend on earlier verdicts.
+    run.ensure_claims(&order).await?;
+
     let mut jobs: Vec<Job> = Vec::new();
     for (i, nid) in order.iter().enumerate() {
         let Some(n) = run.claims.get(nid).map(|r| r.value.clone()) else {
@@ -858,36 +1036,32 @@ pub(crate) async fn detect(
             continue;
         }
         let later: &[ClaimId] = &order[i + 1..];
-        let others: Vec<Claim> = run
-            .claims
-            .values()
-            .map(|r| &r.value)
-            .filter(|c| c.id != n.id && eligible(c) && !later.contains(&c.id))
-            .cloned()
-            .collect();
 
         let judged_by_model = config.use_model && config.neighbours > 0;
-        let structural: Vec<ClaimId> = others
-            .iter()
-            .filter(|e| structurally_contradict(&n, e))
-            .map(|e| e.id)
-            .collect();
         if !judged_by_model {
-            // Offline or model-less: the structural rule is the verdict.
+            let same_subject = run.claims_about(n.subject).await?;
+            let structural: Vec<ClaimId> = same_subject
+                .into_iter()
+                .filter(|id| {
+                    run.claims.get(id).is_some_and(|r| {
+                        is_other(&r.value, &n, later) && structurally_contradict(&n, &r.value)
+                    })
+                })
+                .collect();
             for id in structural {
                 run.record_contradiction(n.id, id).await?;
             }
             continue;
         }
 
-        let candidates = gather_candidates(&run, &n, &others, structural, config, index).await?;
+        let candidates = gather_candidates(&mut run, &n, later, config, index).await?;
         if candidates.is_empty() {
             continue;
         }
         jobs.push(Job {
             claim: n.id,
             candidates: candidates.iter().map(|c| c.id).collect(),
-            request: check_request(&n, &candidates),
+            request: check_request(&n, &candidates.iter().collect::<Vec<_>>()),
         });
     }
 
