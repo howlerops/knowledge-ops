@@ -78,6 +78,7 @@ def classify(status: int | None, exc: Exception | None) -> str | None:
 class World:
     def __init__(self, host: str, port: int, stub_port: int, clients: int, token: str, pg: str | None, pid: int | None):
         self.api = aio.Client(host, port, limit=max(clients, 64) + 256)
+        self.api2 = None  # spec 0122: a second server process on the same database
         self.idp = aio.Client("127.0.0.1", stub_port, limit=64)
         self.stub = aio.Client("127.0.0.1", stub_port, limit=8)
         self.admin = ppl.Person("admin", self.api, bearer=token)
@@ -459,6 +460,28 @@ def proc_rss_mb(pid: int) -> float:
     return 0.0
 
 
+def pg_cpu_ticks(db: str) -> int:
+    """CPU ticks (user+system) of the Postgres processes that work for the harness' database (spec 0122):
+    its backends (process title `postgres: <role> <db> ...`) and the writer processes of the cluster
+    (WAL writer, checkpointer, background writer), which serve every database of the instance."""
+    total = 0
+    try:
+        pids = [x for x in os.listdir("/proc") if x.isdigit()]
+    except OSError:
+        return 0
+    for pid in pids:
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+            if not cmd.startswith(b"postgres:"):
+                continue
+            if db.encode() in cmd or b"walwriter" in cmd or b"checkpointer" in cmd or b"background writer" in cmd:
+                f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+                total += int(f[11]) + int(f[12])
+        except OSError:
+            pass
+    return total
+
+
 def psql_scalar(url: str, sql: str) -> str | None:
     try:
         out = subprocess.run(["psql", url, "-tAc", sql], capture_output=True, text=True, timeout=10)
@@ -473,6 +496,11 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
     t_prev = time.monotonic()
     gen0 = time.process_time()
     rss_max, qmax, lagmax, lags, cpu_samples = 0.0, 0, 0.0, [], []
+    act: dict = {}  # spec 0122: pg_stat_activity of the harness' database, sampled once a second (state|wait|event: backend-samples)
+    xact0 = psql_scalar(w.pg, "select xact_commit + xact_rollback from pg_stat_database where datname = current_database()") if w.pg else None
+    nsamp = 0
+    pgdb = w.pg.rsplit("/", 1)[-1] if w.pg else ""
+    pgcpu0 = pg_cpu_ticks(pgdb) if w.pg else 0
     last_cpu = cpu0
     th0 = thread_ticks(w.pid) if w.pid else {}
     t_start = time.monotonic()
@@ -490,6 +518,19 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
             rss_max = max(rss_max, proc_rss_mb(w.pid))
         t_prev = now
         sub += 1
+        if w.pg:
+            try:
+                o = subprocess.run(["psql", w.pg, "-tAc", "select st || '|' || wt || '|' || we || '|' || n from (select coalesce(state,'-') st, "
+                                    "coalesce(wait_event_type,'-') wt, coalesce(wait_event,'-') we, count(*) n from pg_stat_activity "
+                                    "where datname = current_database() and pid <> pg_backend_pid() and backend_type = 'client backend' group by 1, 2, 3) t"],
+                                   capture_output=True, text=True, timeout=10).stdout.splitlines()
+                nsamp += 1
+                for line in o:
+                    st, wt, we, n = line.rsplit("|", 3)
+                    if st != "idle":
+                        act[f"{st}|{wt}|{we}"] = act.get(f"{st}|{wt}|{we}", 0) + int(n)
+            except Exception:  # noqa: BLE001
+                pass
         if w.pg and sub % 2 == 0:
             q = psql_scalar(w.pg, "select count(*) from jobs where state in ('queued','leased')")
             if q and q.isdigit():
@@ -504,6 +545,13 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
         out["threads_over_10pct"] = sum(1 for x in per if x > 10)
         out["threads_over_50pct"] = sum(1 for x in per if x > 50)
         out["top_threads_pct"] = [round(x) for x in per[:8]]
+    if w.pg:
+        out["pg_activity_samples"] = nsamp
+        out["pg_cpu_pct"] = round((pg_cpu_ticks(pgdb) - pgcpu0) / tick / max(1e-9, time.monotonic() - t_start) * 100.0, 1)
+        out["pg_activity"] = dict(sorted(act.items(), key=lambda kv: -kv[1])[:8])
+        x1 = psql_scalar(w.pg, "select xact_commit + xact_rollback from pg_stat_database where datname = current_database()")
+        if xact0 and x1 and xact0.isdigit() and x1.isdigit():
+            out["pg_xacts"] = int(x1) - int(xact0)
     out["server_cpu_avg_pct"] = round(sum(cpu_samples) / len(cpu_samples), 1) if cpu_samples else None
     out["server_cpu_max_pct"] = round(max(cpu_samples), 1) if cpu_samples else None
     out["server_rss_max_mb"] = round(rss_max, 1)

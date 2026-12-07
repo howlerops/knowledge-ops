@@ -56,3 +56,23 @@ Server logs of the report are gzipped in `results/0112-logs/`.
 | `plans112.py` | writes `plan_w112.json` (writers 1, 8, 64, 256; coalescing on and off; persistent and in memory), `plan_iv112.json` (interviews 4 and 8, uploads 8), `plan_size112.json` (sizes, reads, mixed, restart) |
 | `tables112.py` | `python3 -I tables112.py results/0112-*.jsonl` prints every table of the report |
 | results | `results/0112-*.jsonl`, `results/tables-0112.md` |
+
+## Spec 0122 additions (`ko-server` on the Postgres store)
+
+Ports 39600-39699 (stub 39610, server 39611, second server 39612), database `ko_w122` (control plane and graphs in
+the one database), scratch `/var/tmp/ko-load122` (binary, data, vault, logs; removed at the end). The defaults of
+`run_matrix.py` are now these; the 0095 and 0112 plans need `KO_LOAD_API_PORT`, `KO_LOAD_STUB_PORT`, `KO_LOAD_PG_DB`,
+`KO_LOAD_ROOT` and `KO_LOAD_GARAGE_BASE` set to their old values.
+
+| what | where |
+|---|---|
+| `"kind": "pgstore"` | `ko-server` with `KO_STORE=postgres`, `KO_DATABASE_URL` (the harness' database; `KO_STORE_DATABASE_URL` unset, so the same one), `KO_VAULT_DIR` and `KO_MASTER_KEY` (the key is generated once and kept in `master.key` under the session directory, mode 0600, so a restart or an `attach` reads the same vault) |
+| `attach` without `server_pid` | a new server and stub on the kept database and vault (`keep_data`); `already` is the number of records stored. The size session is run as segments this way (`plans122.py size ...`) |
+| `second_server` level | `{"workload": "second_server", "on": true}` starts a second process on the same database (port 39612, own `KO_PUBLIC_URL`); a workload level with `"split": true` sends every second person to it (cookie sessions are in Postgres); `"on": false` stops it. The level record has `cpu_s_delta` for both processes |
+| `branch_ops` level | an ontology proposal (makes a branch), the branch list, the diff and the merge, timed as admin |
+| `sql` level | statements through `psql` with `{tenant}` replaced (EXPLAIN ANALYZE of the store's own queries at the size reached); output kept to a size limit |
+| `snapshot` | also `db_mb`, the biggest relations (table + TOAST + indexes; partitions of `node_text` summed), `deep` adds exact row counts; seed events and seed progress carry `db_mb` |
+| guards | the seeding stage stops when the database passes `KO_LOAD_MAX_DB_GB` (8) as well as on the disk and memory guards of 0112 |
+| `plans122.py` | `plan_w122.json` (writers 1, 8, 64, 256 for 20 s, 64 and 256 for 120 s), `plan_iv122.json` (interviews 4, 8, 16; uploads 8), `plan_two122.json` (two processes, 64 writers), and `size ...` for the segments of the size session |
+| `tables122.py` | `python3 -I tables122.py results/0122-*.jsonl` prints every table of the report; `results/tables-0122.md` |
+| results | `results/0122-*.jsonl`, server logs gzipped in `results/0122-logs/` |

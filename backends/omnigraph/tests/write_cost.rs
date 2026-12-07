@@ -363,6 +363,25 @@ impl Tenant {
     }
 }
 
+/// Commits between compactions: `KO_WRITE_COST_COMPACT`, else the store's default.
+fn cadence() -> usize {
+    std::env::var("KO_WRITE_COST_COMPACT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(OmnigraphConfig::new("s3://unused/kb").compact_every_commits)
+}
+
+/// The most a compacting commit may cost at history 100: measured 238 at the default cadence of
+/// 25 and 513 at 100 (an override of the cadence only gets the wide bound). The tables are
+/// rewritten whole, so it grows with history.
+fn compacting_max() -> usize {
+    if std::env::var_os("KO_WRITE_COST_COMPACT").is_some() {
+        560
+    } else {
+        250
+    }
+}
+
 fn histories() -> Vec<usize> {
     std::env::var("KO_WRITE_COST_HISTORY")
         .ok()
@@ -384,9 +403,10 @@ fn report(history: usize, late: bool, k: usize, m: &Measured) {
     eprintln!("    bytes by area : {:?}", m.all.bytes_by_area);
 }
 
-/// Reaches `target` commits of history, then measures 1, 10 and 100 nodes right after a
-/// compaction ("fresh": the tables have a few fragments) and again 3 commits before the next
-/// one ("late": about 97 fragments since the last compaction).
+/// Reaches `target` commits of history (a multiple of the compaction cadence), then measures 1,
+/// 10 and 100 nodes right after a compaction ("fresh": the tables have a few fragments) and
+/// again 3 commits before the next one ("late": a cadence's worth of fragments since the last
+/// compaction, 96 at a cadence of 100).
 async fn measure_history(
     t: &mut Tenant,
     b: &Bucket,
@@ -403,7 +423,8 @@ async fn measure_history(
         report(target, false, k, &m);
         out.push((false, k, m));
     }
-    while t.commits % 100 != 96 {
+    let cycle = cadence();
+    while t.commits % cycle != cycle - 4 {
         t.grow(1).await;
     }
     for k in [1usize, 10, 100] {
@@ -417,7 +438,7 @@ async fn measure_history(
     report(target, true, 1, &m);
     out.push((true, 0, m));
     // Back to a multiple of 100 for the next size.
-    while !t.commits.is_multiple_of(100) {
+    while !t.commits.is_multiple_of(100) || !t.commits.is_multiple_of(cycle) {
         t.grow(1).await;
     }
     out
@@ -456,26 +477,38 @@ async fn what_a_commit_costs() {
         let rows = measure_history(&mut t, &b, h).await;
         all.push((h, rows));
     }
-    // Margins are wide on purpose: this guards the shape of the cost, not the exact count
-    // (measured on the unchanged store: fresh 56 to 75, late 152, compacting 436 to 464).
+    // Tight on purpose (a regression of 10 requests fails). Measured after spec 0117, history 100
+    // to 5,000: fresh 25 (31 for the first 1-node commit of a run), late 120 to 123, compacting
+    // 513 at history 100 (it also writes the compaction record on `ko/index`; more at larger
+    // history: the tables are rewritten whole). Before: 56, 152, 436 to 464.
     for (h, rows) in &all {
         for (late, k, m) in rows {
             let n = m.all.total;
             match (*late, *k) {
-                (false, _) => assert!(
-                    (20..=100).contains(&n),
-                    "fresh, history {h}, {k} nodes: {n}"
+                (false, 1) => assert!((15..=36).contains(&n), "fresh, history {h}, {k} nodes: {n}"),
+                (false, _) => assert!((15..=30).contains(&n), "fresh, history {h}, {k} nodes: {n}"),
+                (true, 0) => assert!(
+                    (100..=compacting_max() + if *h > 100 { 70 } else { 0 }).contains(&n),
+                    "compacting, history {h}: {n}"
                 ),
-                (true, 0) => assert!((200..=600).contains(&n), "compacting, history {h}: {n}"),
-                (true, _) => assert!((60..=200).contains(&n), "late, history {h}, {k} nodes: {n}"),
+                (true, _) => assert!(
+                    (25..=26 + cadence()).contains(&n),
+                    "late, history {h}, {k} nodes: {n}"
+                ),
             }
             if *k != 0 {
+                // One engine commit on `main`: the Index table is written with the others and
+                // nothing is written on `ko/index` or its branch refs.
+                for table in ["Item table", "Ledger table", "Index table"] {
+                    assert!(m.data.by_area.contains_key(table), "{:?}", m.data.by_area);
+                }
                 assert!(
-                    m.index.by_area.contains_key("Index table"),
+                    !m.all.by_area.contains_key("index-branch manifest")
+                        && !m.all.by_area.contains_key("branch ref"),
                     "{:?}",
-                    m.index.by_area
+                    m.all.by_area
                 );
-                assert!(m.data.total > 0 && m.index.total > 0, "two phases expected");
+                assert_eq!(m.index.total, 0, "no second phase: {:?}", m.index.by_area);
             }
         }
         // Flat in the number of nodes: 10 and 100 nodes cost about the same.
@@ -485,7 +518,7 @@ async fn what_a_commit_costs() {
                 .map(|r| r.2.all.total)
         };
         if let (Some(a), Some(c)) = (at(false, 10), at(false, 100)) {
-            assert!(a.abs_diff(c) <= 10, "10 nodes {a}, 100 nodes {c}");
+            assert!(a.abs_diff(c) <= 5, "10 nodes {a}, 100 nodes {c}");
         }
     }
     // Flat in history: the same shape at every history measured.
@@ -499,7 +532,7 @@ async fn what_a_commit_costs() {
         .collect();
     if let (Some(lo), Some(hi)) = (fresh10.iter().min(), fresh10.iter().max()) {
         assert!(
-            hi - lo <= 12,
+            hi - lo <= 6,
             "fresh 10-node commit varies with history: {fresh10:?}"
         );
     }
@@ -572,16 +605,21 @@ async fn average_cost_over_compaction_cycles() {
     let cycle: usize = std::env::var("KO_WRITE_COST_COMPACT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(100);
+        .unwrap_or(OmnigraphConfig::new("s3://unused/kb").compact_every_commits);
     let history: usize = std::env::var("KO_WRITE_COST_AVG_HISTORY")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(200);
+        .unwrap_or(1000);
     let mut t = open_tenant(&b, |_| {}).await;
     let history = history.div_ceil(cycle) * cycle;
     while t.commits < history {
         t.grow(1).await;
     }
+    let at_history: usize = sizes(&b).await.values().sum();
+    eprintln!(
+        "BUCKET cycle={cycle} after {} commits: stored bytes {at_history}",
+        t.commits
+    );
     let n = cycle * 2;
     let (mut all, mut worst) = (Cost::default(), 0usize);
     let mut data = Cost::default();
@@ -597,15 +635,24 @@ async fn average_cost_over_compaction_cycles() {
         data.total += m.data.total;
     }
     let f = |x: usize| x as f64 / n as f64;
-    // Unchanged store: 107 per commit at cycle 100, 73 at cycle 25, 72 at cycle 10.
-    assert!(
-        (30.0..=200.0).contains(&f(all.total)),
-        "average requests per commit {:.1}",
-        f(all.total)
-    );
+    // Before spec 0117: 107.7 per commit at cycle 100, 73.5 at 25, 72.7 at 10. After: 77.7 at
+    // 100 (history 200), 43 at 25. The default cadence must stay under 50 at history 1,000
+    // (spec 0117); a run with another `KO_WRITE_COST_COMPACT` only prints.
+    if std::env::var_os("KO_WRITE_COST_COMPACT").is_none() {
+        assert!(
+            (30.0..=50.0).contains(&f(all.total)),
+            "average requests per commit {:.1}",
+            f(all.total)
+        );
+    }
     assert!(
         worst >= 100,
         "no compacting commit seen in {n} commits (worst {worst})"
+    );
+    let stored: usize = sizes(&b).await.values().sum();
+    eprintln!(
+        "BUCKET cycle={cycle} commits={} stored bytes {stored}",
+        t.commits
     );
     eprintln!(
         "AVG cycle={cycle} history={history} commits={n}: requests/commit {:.1} (data phase {:.1}), max {worst}, HEAD {:.1} GET {:.1} PUT {:.1} LIST {:.1} CPUT {:.1}, objects/commit {:.1}, bytes/commit {:.0}",

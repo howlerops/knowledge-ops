@@ -1,0 +1,101 @@
+{
+ "sessions": [
+  {
+   "label": "PX8",
+   "server": "/var/tmp/ko-load122/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2,
+     "drain": 900
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ]
+  },
+  {
+   "label": "PX64",
+   "server": "/var/tmp/ko-load122/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 64,
+     "secs": 20,
+     "warm": 2,
+     "drain": 900
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ]
+  },
+  {
+   "label": "PX256",
+   "server": "/var/tmp/ko-load122/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 256,
+     "secs": 20,
+     "warm": 2,
+     "drain": 900
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ]
+  },
+  {
+   "label": "PX8p",
+   "server": "/var/tmp/ko-load122/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2,
+     "drain": 900,
+     "profile": 5
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ]
+  }
+ ]
+}

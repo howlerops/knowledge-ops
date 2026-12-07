@@ -123,7 +123,9 @@ async fn two_processes_alternating_lose_nothing() {
     // none); each of the six later ones finds the epoch taken by the other and is refused once.
     assert_eq!((a.fence_retries(), c.fence_retries()), (3, 3));
 
-    for store in [&a, &c, &open(&b.one).await, &open(&b.two).await] {
+    // `c` wrote last and holds the epoch; fresh handles read the bucket. (`a` serves the snapshot
+    // it held until its own next write is refused: see the next test and AGENTS.md.)
+    for store in [&c, &open(&b.one).await, &open(&b.two).await] {
         let log = store.log(&ctx, &Ref::main(), 1000).await.unwrap();
         let got: Vec<_> = log.iter().map(|x| x.id.clone()).rev().collect();
         let want: Vec<_> = acked.iter().map(|x| x.id.clone()).collect();
@@ -350,12 +352,15 @@ async fn a_bucket_written_before_this_change_opens_reads_and_writes() {
             )
             .await
             .unwrap();
+        // Each delete is an engine commit on `main`; like a compaction it is tagged with the id of
+        // the commit it follows, so the head still maps to our commit.
+        let tag = format!("ko:{}", head.id);
         for (k, _, _) in &on_main {
             let params = [("k".to_owned(), Literal::String(k.clone()))]
                 .into_iter()
                 .collect();
             let dropped = session
-                .mutate_as("main", DELETE_INDEX, "drop", &params, Some("test"))
+                .mutate_as("main", DELETE_INDEX, "drop", &params, Some(&tag))
                 .await
                 .unwrap();
             assert_eq!(dropped.affected_nodes, 1);
@@ -366,7 +371,10 @@ async fn a_bucket_written_before_this_change_opens_reads_and_writes() {
 
     for round in 0..2 {
         let s = open(&root).await;
-        assert_eq!(s.resolve(&ctx, &Ref::main()).await.unwrap(), made[5].id);
+        assert_eq!(
+            s.resolve(&ctx, &Ref::main()).await.unwrap(),
+            made[5 + round as usize].id
+        );
         for c in &made {
             assert_eq!(&s.get_commit(&ctx, &c.id).await.unwrap(), c);
         }

@@ -61,11 +61,14 @@ pub struct OmnigraphConfig {
     /// `docs/spikes/0092-after.md`). The total is this times `max_open_graphs` at most.
     pub cache_budget_bytes: usize,
     /// Compact the tables of `main` (the engine's `optimize`) once a commit on `main` is this
-    /// many commits past the last compaction (default 100; 0 never). It runs inside the commit
+    /// many commits past the last compaction (default 25; 0 never). It runs inside the commit
     /// that crosses the line, under the tenant's writer lock, and a failure is logged, not
     /// returned. Compaction rewrites the tables into a few large files and keeps every old file,
     /// so the bucket holds one more copy of the table per run until the tenant is purged (a
-    /// purge builds a fresh graph and deletes the old one whole).
+    /// purge builds a fresh graph and deletes the old one whole). 25 is what spec 0117 measured
+    /// to be cheapest: 44 requests a commit on average at history 1,000 (54 at 50, 78 at 100,
+    /// 45 at 10, which stores 24% more); the bucket holds 6% more bytes after 1,000 commits than
+    /// at 100 (437 MB against 412 MB, 10-node commits).
     pub compact_every_commits: usize,
 }
 
@@ -126,7 +129,7 @@ impl OmnigraphConfig {
             allow_unconditional_pointer: false,
             abandoned_after: std::time::Duration::from_secs(3600),
             cache_budget_bytes: 256 << 20,
-            compact_every_commits: 100,
+            compact_every_commits: 25,
         }
     }
 }

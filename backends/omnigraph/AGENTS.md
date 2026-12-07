@@ -144,7 +144,7 @@ generation; `src/image.rs` and `src/graph.rs`). Numbers: `docs/spikes/0092-after
 - **Freshness is unchanged:** a read at a branch still asks the engine for the head (two HEAD
   requests; `Graph::head`), so a commit made by another process is noticed and, being unknown, is
   scanned. A read pinned to a commit id (what a `View` does) asks nothing: 0 requests.
-- **Compaction** (`OmnigraphStore::compact`, and every `compact_every_commits` = 100 commits on `main`,
+- **Compaction** (`OmnigraphStore::compact`, and every `compact_every_commits` commits on `main` (default 25 since spec 0117, 100 before),
   0 = never; `Graph::compact_main`): the engine's `optimize` merges the fragments of `Item` and `Ledger`
   (300 fragments after 300 commits become 1). It publishes one more graph commit on `main`, which we tag
   with the actor `ko:<id of the commit it follows>`, so `head()` still maps to our id and the log is
@@ -326,8 +326,26 @@ found the floor of a commit without changing the store's shape. Three changes ar
   (its next commit writes the old head's row to `main`'s table, a redundant copy).
   Costs: the first open of a tenant reads two tables of records (97 requests against 67 for a
   30-commit tenant, spike); the compacting commit is dearer (the `Index` table is compacted now).
-- **Compaction cadence.** `compact_every_commits` defaults to 25 (was 100); see the measurements below.
-- **Numbers** (`tests/write_cost.rs`, 10-node commit): see the table at the end of this section.
+- **Compaction cadence.** `compact_every_commits` defaults to **25** (was 100). Measured with all three
+  changes, 10-node commits, history 1,000, two cycles (`tests/write_cost.rs`, `KO_WRITE_COST_COMPACT=<n>`):
+  100: 77.9 requests a commit; 50: 54.2; 25: 44.4 (max 249); 10: 44.9 (max 189). 25 is the first that
+  meets the spec's 50, and 10 is no cheaper. **Storage:** compaction rewrites the tables whole and
+  deletes nothing, so each run adds a copy; measured bytes in the (simulated) bucket after 1,000
+  commits of 10 nodes: 412 MB at a cadence of 100, 437 MB at 25 (+6%), 511 MB at 10 (+24%); bytes
+  written per commit 495 KB at 100, 555 KB at 25, 741 KB at 10. Most of the stored bytes are the
+  per-commit manifests and fragments, not the compactions. A purge deletes all of it.
+- **Numbers** (`tests/write_cost.rs`, requests per 10-node commit on the engine's simulated bucket):
+
+  | | before | after |
+  |---|---|---|
+  | fresh (just compacted) | 56 | **25** (31 for the first 1-node commit of a run) |
+  | late in the cycle (3 before the next compaction) | 152 (cadence 100) | 46 (cadence 25) |
+  | the compacting commit | 436 to 464 | 238 at history 100 (cadence 25; 513 at cadence 100: the `Index` table is compacted too and the record is also written to `ko/index`) |
+  | average over a cycle, history 1,000 | 107.7 (cadence 100) | 77.9 at cadence 100, **44.4 at 25** |
+
+  The structure of the 25: three tables (`Item`, `Ledger`, `Index`) at 7 requests each plus the
+  graph manifest publish (4). The engine's own per-table cost (two verify HEADs a table) is not ours
+  to remove.
 - **Not done, left out on purpose:** a head cache of our own (above); carrying the compaction record in
   the next commit instead of writing it on `ko/index` (it would lose the record when the process stops
   between the two and costs a restart a second compaction; 0092's compaction tests read it from

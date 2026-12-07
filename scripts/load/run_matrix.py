@@ -24,6 +24,14 @@ server with SIGTERM, start it on the same data, time to first healthz, first sea
 `snapshot` (bucket objects and bytes, server RSS, load, free disk). Seed events carry the same
 numbers. Free disk under 8 GB or server RSS over `max_rss_mb` (default 8192) for three samples
 stops the session.
+Spec 0122 (defaults now: ports 39610 stub, 39611 server, 39612 second server; database ko_w122; root
+/var/tmp/ko-load122; the older plans need the KO_LOAD_* variables): a session with kind "pgstore" runs
+`ko-server` with KO_STORE=postgres (graphs, registry, queue and sessions in one database; the vault master
+key is kept in `master.key` as for "omni"). Level kinds added: `second_server` ({"on": true|false}: a second
+process on the same database, port 39612), `branch_ops` (an ontology proposal, its diff and its merge,
+timed), `sql` (timed statements through psql, `{tenant}` is the tenant id), `snapshot` also reports the size
+of the database and of its biggest relations. A workload level with `"split": true` sends every second person
+to the second server. The seeding stage stops when the database passes `KO_LOAD_MAX_DB_GB` (8).
 Kills only the processes it started, by pid. Never prints tokens or keys.
 """
 
@@ -46,17 +54,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import loadgen  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-API_PORT = int(os.environ.get("KO_LOAD_API_PORT", 39511))
-STUB_PORT = int(os.environ.get("KO_LOAD_STUB_PORT", 39510))
+API_PORT = int(os.environ.get("KO_LOAD_API_PORT", 39611))
+API2_PORT = int(os.environ.get("KO_LOAD_API2_PORT", 39612))  # spec 0122: the second server process
+STUB_PORT = int(os.environ.get("KO_LOAD_STUB_PORT", 39610))
 PG_PORT = int(os.environ.get("KO_LOAD_PG_PORT", 55432))
-PG_DB = os.environ.get("KO_LOAD_PG_DB", "ko_w112")
+PG_DB = os.environ.get("KO_LOAD_PG_DB", "ko_w122")
 PG_URL = f"postgres://ko@127.0.0.1:{PG_PORT}/{PG_DB}"
-ROOT = os.environ.get("KO_LOAD_ROOT", "/var/tmp/ko-load112")
-GARAGE_BASE = int(os.environ.get("KO_LOAD_GARAGE_BASE", 39500))
+ROOT = os.environ.get("KO_LOAD_ROOT", "/var/tmp/ko-load122")
+GARAGE_BASE = int(os.environ.get("KO_LOAD_GARAGE_BASE", 39600))
 GARAGE_IMAGE = "dxflrs/garage:v1.0.1"
 GARAGE_NAME = "w112-garage"
 LOGS = f"{ROOT}/logs"
 MIN_FREE_GB = 8.0  # spec 0112: stop when free disk is under 8 GB for three samples
+MAX_DB_GB = float(os.environ.get("KO_LOAD_MAX_DB_GB", 8.0))  # spec 0122: stop seeding when the database is over this
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -77,6 +87,43 @@ def reset_db():
     base = f"postgres://ko@127.0.0.1:{PG_PORT}/postgres"
     sh("psql", base, "-c", f"DROP DATABASE IF EXISTS {PG_DB} WITH (FORCE)")
     sh("psql", base, "-c", f"CREATE DATABASE {PG_DB}")
+
+
+def db_stats(counts: bool = False) -> dict:
+    """Size of the database, and of its relations grouped by table (partitions of `node_text` summed;
+    table, TOAST and indexes together), in MB (spec 0122). `counts` adds exact row counts."""
+    out: dict = {}
+    try:
+        out["db_mb"] = round(int(psql_one(PG_URL, "select pg_database_size(current_database())")) / 1048576)
+        rows = psql_one(PG_URL, "select c.relname || '|' || pg_total_relation_size(c.oid) from pg_class c "
+                                "where c.relkind in ('r','p') and c.relnamespace = 'public'::regnamespace").splitlines()
+        rel: dict = {}
+        for r in rows:
+            name, _, size = r.partition("|")
+            name = "node_text(partitions)" if name.startswith("node_text_") else name
+            rel[name] = rel.get(name, 0) + int(size)
+        out["relations_mb"] = {k: round(v / 1048576, 1) for k, v in sorted(rel.items(), key=lambda kv: -kv[1])[:10]}
+        if counts:
+            out["rows"] = {t: int(psql_one(PG_URL, f"select count(*) from {t}") or 0) for t in ("commits", "node_versions", "edge_versions")}
+            out["rows"]["node_text"] = int(psql_one(PG_URL, "select count(*) from node_text") or 0)
+            out["rows"]["jobs"] = int(psql_one(PG_URL, "select count(*) from jobs") or 0)
+    except Exception as e:  # noqa: BLE001
+        out["db_stats_error"] = type(e).__name__
+    return out
+
+
+_DBG = [0.0, 0.0]
+
+
+def db_gb_cached(every: float = 15.0) -> float:
+    """Database size in GB, asked at most every `every` seconds (the seeding guard calls it per record)."""
+    if time.monotonic() - _DBG[0] > every:
+        try:
+            _DBG[1] = int(psql_one(PG_URL, "select pg_database_size(current_database())")) / 1e9
+        except Exception:  # noqa: BLE001
+            pass
+        _DBG[0] = time.monotonic()
+    return _DBG[1]
 
 
 def log_counts(path: str, offset: int):
@@ -336,7 +383,7 @@ async def session(plan: dict, out_path: str):
         "RUST_LOG": "warn",
     }
     garage = None
-    if plan["kind"] == "omni":
+    if plan["kind"] in ("omni", "pgstore"):
         # the vault's master key is kept in a file under the data directory (mode 0600) so that an
         # `attach` that starts a new server on kept data uses the same key (a different key makes every
         # read fail with "decryption failed": seen once, see the spike)
@@ -349,7 +396,11 @@ async def session(plan: dict, out_path: str):
             fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as f:
                 f.write(mkey)
-        env.update(KO_DATA_DIR=f"{data}/data", KO_VAULT_DIR=f"{data}/vault", KO_MASTER_KEY=mkey)
+        env.update(KO_VAULT_DIR=f"{data}/vault", KO_MASTER_KEY=mkey)
+        if plan["kind"] == "omni":
+            env["KO_DATA_DIR"] = f"{data}/data"
+        if plan["kind"] == "pgstore":
+            env["KO_STORE"] = "postgres"
         if plan.get("storage") == "s3":
             garage = Garage(f"{data}/garage", plan.get("garage_log", "warn"))
             if attach and penv:
@@ -398,6 +449,7 @@ async def session(plan: dict, out_path: str):
         res.flush()
         print(json.dumps(rec)[:400], flush=True)
 
+    srv2: list = []  # spec 0122: the second ko-server process on the same database (`second_server` level)
     try:
         wd = asyncio.create_task(watchdog(srv, plan.get("max_rss_mb", 8192), emit, asyncio.current_task()))
         w = loadgen.World("127.0.0.1", API_PORT, STUB_PORT, max(l.get("clients", 1) for l in plan["levels"]), token,
@@ -442,6 +494,7 @@ async def session(plan: dict, out_path: str):
                 emit({"event": "seed_progress", "records": total_seeded + done, "secs": round(secs, 1),
                       "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1),
                       "loadavg": os.getloadavg()[0], "errors": errs, "queue": pg_jobs(), "cpu_s": cpu_s(),
+                      **({"db_mb": db_stats()["db_mb"]} if plan["kind"] == "pgstore" else {}),
                       **(garage.stats() if garage and (done % (step * 5) == 0) else {})})
 
             if mode == "interview":
@@ -449,7 +502,8 @@ async def session(plan: dict, out_path: str):
                 n = s["seeded"]
             else:
                 s = await loadgen.seed(w, n, concurrency=conc, progress=progress, step=step, budget_s=budget_s,
-                                       stop_when=lambda: free_gb() < MIN_FREE_GB + 3.5 or loadgen.proc_rss_mb(srv.pid) > plan.get("max_rss_mb", 8192) * 0.9)
+                                       stop_when=lambda: free_gb() < MIN_FREE_GB + 3.5 or loadgen.proc_rss_mb(srv.pid) > plan.get("max_rss_mb", 8192) * 0.9
+                                       or (plan["kind"] == "pgstore" and db_gb_cached() > MAX_DB_GB))
                 n = s["seeded"]
             total_seeded = base_seeded + sum(1 for a in w.acked if a["kind"] in ("chat", "interview"))
             t_q = time.monotonic()
@@ -460,7 +514,8 @@ async def session(plan: dict, out_path: str):
             emit({"event": "seed", "target": to, "mode": mode, "concurrency": conc, **s, "queue_drain_s": round(time.monotonic() - t_q, 1),
                   "queue_idle": idle, "jobs": pg_jobs(), "visible": vis, "verify": v, "log": lc,
                   "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1), "free_gb": round(free_gb(), 1),
-                  "loadavg": os.getloadavg()[0], "cpu_s": cpu_s(), **(garage.stats() if garage else {}), **(garage.deep() if garage else {})})
+                  "loadavg": os.getloadavg()[0], "cpu_s": cpu_s(), **(garage.stats() if garage else {}), **(garage.deep() if garage else {}),
+                  **(db_stats() if plan["kind"] == "pgstore" else {})})
 
         def pg_jobs():
             if not plan.get("pg"):
@@ -504,6 +559,85 @@ async def session(plan: dict, out_path: str):
                         return out
                 await asyncio.sleep(1)
             return out
+
+        def second_env() -> dict:
+            e2 = dict(env)
+            e2.update(KO_BIND=f"127.0.0.1:{API2_PORT}", KO_PUBLIC_URL=f"http://127.0.0.1:{API2_PORT}")
+            return e2
+
+        async def second_server(on: bool) -> dict:
+            if not on:
+                out = {"stopped": bool(srv2)}
+                if srv2:
+                    t = time.monotonic()
+                    srv2[0].send_signal(signal.SIGTERM)
+                    try:
+                        await asyncio.to_thread(srv2[0].wait, 120)
+                    except Exception:  # noqa: BLE001
+                        srv2[0].kill()
+                    out["stop_s"] = round(time.monotonic() - t, 1)
+                    srv2.clear()
+                    w.api2 = None
+                    for pr in w.people:  # everybody back on the first process
+                        pr.client = w.api
+                return out
+            s2 = Srv(binary, second_env(), data, f"{LOGS}/{label}.server2.log")
+            t0 = time.monotonic()
+            s2.start()
+            srv2.append(s2)
+            api2 = loadgen.aio.Client("127.0.0.1", API2_PORT, limit=max(l.get("clients", 1) for l in plan["levels"]) + 320)
+            for _ in range(240):
+                try:
+                    r = await api2.request("GET", "/healthz", timeout=3)
+                    if r.status == 200:
+                        w.api2 = api2
+                        return {"started": True, "healthz_s": round(time.monotonic() - t0, 2), "pid2": s2.pid,
+                                "rss_mb": round(loadgen.proc_rss_mb(s2.pid), 1)}
+                except Exception:  # noqa: BLE001
+                    pass
+                await asyncio.sleep(0.5)
+            return {"started": False}
+
+        async def branch_ops(lv: dict) -> dict:
+            """Times an ontology proposal (makes a branch), the branch list, the diff and the merge, as admin
+            (spec 0122: diff and merge at size). The stub proposes the same type every time, so only the first
+            proposal changes the ontology; the later ones show the cost of the operations on an unchanged diff."""
+            out: dict = {"seed": total_seeded, "rounds": []}
+            for i in range(lv.get("rounds", 1)):
+                rd: dict = {}
+                t = time.monotonic()
+                r = await w.admin.req("POST", "/v1/ontology/proposals", {"transcript": f"We deal with companies {i}.", "slug": f"b{w.run}x{i}"}, timeout=600)
+                rd["propose_s"], rd["propose_status"] = round(time.monotonic() - t, 2), r.status
+                if r.status >= 300:
+                    rd["body"] = r.text()[:200]
+                    out["rounds"].append(rd)
+                    continue
+                br = r.json().get("branch")
+                t = time.monotonic()
+                r = await w.admin.req("GET", "/v1/branches", timeout=600)
+                rd["list_branches_s"], rd["list_branches_status"] = round(time.monotonic() - t, 2), r.status
+                t = time.monotonic()
+                r = await w.admin.req("GET", f"/v1/branches/{br}/diff", timeout=600)
+                rd["diff_s"], rd["diff_status"] = round(time.monotonic() - t, 2), r.status
+                t = time.monotonic()
+                r = await w.admin.req("POST", f"/v1/branches/{br}/merge", {}, timeout=600)
+                rd["merge_s"], rd["merge_status"] = round(time.monotonic() - t, 2), r.status
+                if r.status >= 300:
+                    rd["merge_body"] = r.text()[:200]
+                out["rounds"].append(rd)
+            return out
+
+        async def sql_level(lv: dict) -> dict:
+            """Timed statements through psql (for EXPLAIN of the store's own queries at the size reached);
+            `{tenant}` is replaced by the tenant id; the output is cut to `keep` characters."""
+            tid = psql_one(PG_URL, "select id from tenants limit 1")
+            res = []
+            for st in lv["statements"]:
+                q = st["sql"].replace("{tenant}", tid)
+                t = time.monotonic()
+                p = subprocess.run(["psql", PG_URL, "-tAc", q], capture_output=True, text=True, timeout=lv.get("timeout", 600))
+                res.append({"name": st.get("name"), "secs": round(time.monotonic() - t, 3), "out": (p.stdout + p.stderr)[-lv.get("keep", 1800):]})
+            return {"seed": total_seeded, "results": res}
 
         async def restart(lv: dict) -> dict:
             """Stops the server (SIGTERM, as an orchestrator would), starts it on the same data and
@@ -563,8 +697,18 @@ async def session(plan: dict, out_path: str):
             if lv.get("profile"):
                 prof = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "prof.py"), str(srv.pid), str(lv["profile"])],
                                         stdout=subprocess.PIPE, text=True)
+            split = bool(lv.get("split")) and srv2 and w.api2 is not None
+            if split:  # every second person talks to the second process (cookie sessions are in Postgres)
+                for i, pr in enumerate(w.people):
+                    if i % 2 == 1:
+                        pr.client = w.api2
+            cpu_a = (cpu_s(), loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") if srv2 else None)
             rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5))
             rec["model_latency_s"] = lv.get("latency", 0)
+            if srv2:
+                rec["cpu_s_delta"] = {"server1": round(cpu_s() - cpu_a[0], 1), "server2": round(loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") - cpu_a[1], 1)}
+                rec["rss2_mb"] = round(loadgen.proc_rss_mb(srv2[0].pid), 1)
+            rec["split"] = split
             if prof:
                 rec["profile"] = (await asyncio.to_thread(prof.communicate, None, 120))[0]
             lc, off = log_counts(logp, off)
@@ -601,7 +745,9 @@ async def session(plan: dict, out_path: str):
                 elif kind == "snapshot":
                     emit({"event": "snapshot", "seed": total_seeded, "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1),
                           "loadavg": os.getloadavg()[0], "free_gb": round(free_gb(), 1), "cpu_s": cpu_s(),
-                          "jobs": pg_jobs(), **(garage.stats() if garage else {}), **(garage.deep() if garage and lv.get("deep") else {})})
+                          "jobs": pg_jobs(), **(garage.stats() if garage else {}), **(garage.deep() if garage and lv.get("deep") else {}),
+                          **(db_stats(counts=bool(lv.get("deep"))) if plan["kind"] == "pgstore" else {}),
+                          "rss2_mb": round(loadgen.proc_rss_mb(srv2[0].pid), 1) if srv2 else None})
                 elif kind == "s3mark":
                     marks["s3"] = len(garage.log_lines())
                 elif kind == "s3since":
@@ -614,6 +760,12 @@ async def session(plan: dict, out_path: str):
                           "ledger": await loadgen.ledger_check(w)})
                 elif kind == "restart":
                     emit({"event": "restart", **(await restart(lv))})
+                elif kind == "second_server":
+                    emit({"event": "second_server", "on": lv.get("on", True), **(await second_server(lv.get("on", True)))})
+                elif kind == "branch_ops":
+                    emit({"event": "branch_ops", **(await branch_ops(lv))})
+                elif kind == "sql":
+                    emit({"event": "sql", "label": lv.get("label"), **(await sql_level(lv))})
                 else:
                     await run_one_level(lv)
             except asyncio.CancelledError:
@@ -624,7 +776,7 @@ async def session(plan: dict, out_path: str):
         emit({"event": "end", "rss_mb": round(loadgen.proc_rss_mb(srv.pid), 1),
               "data_mb": round(int(sh("du", "-sm", data).stdout.split()[0]), 1), **(garage.stats() if garage else {})})
     finally:
-        for p in (srv, stub):
+        for p in (*srv2, srv, stub):
             try:
                 p.send_signal(signal.SIGTERM)
                 p.wait(timeout=15)

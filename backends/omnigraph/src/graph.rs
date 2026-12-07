@@ -1493,9 +1493,11 @@ impl Graph {
         Ok(out)
     }
 
-    /// Repairs the global index after a crash between a data commit and its index write.
-    /// Under the per-tenant write lock only the newest commit of a branch can be missing, so
-    /// this checks each branch head and indexes it from its ledger row when absent.
+    /// Repairs the global index after a crash between a data commit and its index write, which
+    /// only commits on branches (and the root commit) still have: the head of `main` has no
+    /// index row by design (spec 0117) and `rec` finds it in its ledger row, so it is found here
+    /// and left alone. Under the per-tenant write lock only the newest commit of a branch can be
+    /// missing, so this checks each branch head and indexes it from its ledger row when absent.
     pub(crate) async fn reindex(&self) -> Result<(), StoreError> {
         for ob in self.og_branches().await? {
             let Some(b) = our_branch(&ob) else { continue };
