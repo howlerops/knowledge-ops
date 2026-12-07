@@ -148,7 +148,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   graph (target 50), 0 at 256 writers, about 2 per second at 8,499 records; nothing lost,
   nothing leaked. The limits are above the store: every write transaction loads every
   Source (`ko-graph` `Tx::start_at`), one branch head per tenant, and the worker starved
-  under write load and held by the model limiter. Not built: the fixes for those three;
+  under write load and held by the model limiter. The first is fixed in `ko-graph` (0123:
+  a write transaction reads a cited source by id at commit, so `UnknownSource` now comes
+  from `commit`); it was checked by counting store calls, not rerun under load, and read
+  paths still list whole types (`View::nodes_of_type`). Not built: the other two fixes;
   fast search, whole-type listing, diff and merge at size on Postgres; Helm values for
   `KO_STORE`; one tick or repair across several processes (it can queue twice); a store
   field on `/healthz`; moving a tenant between stores. Open questions: one partition per
