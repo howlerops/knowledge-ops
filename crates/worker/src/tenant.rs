@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use crate::text_search::TextIndexing;
 use chrono::{DateTime, Utc};
 use ko_answer::{AnswerConfig, AnswerEngine, Outcome, StepSink};
 use ko_belief::{BeliefConfig, BeliefEngine};
@@ -59,6 +60,8 @@ pub struct TenantRuntime {
     meter: Arc<dyn Meter>,
     queue: Arc<dyn JobQueue>,
     indexer: Option<Indexer>,
+    /// The text index, forgotten from in a purge (spec 0143).
+    text: Option<Arc<TextIndexing>>,
     repaired: Arc<Mutex<BTreeSet<SourceId>>>,
     board: InterviewBoard,
     purge_days: u32,
@@ -166,6 +169,7 @@ pub(crate) struct Extras {
     pub board: InterviewBoard,
     pub vault: Option<Arc<ko_vault::Vault>>,
     pub purge_days: u32,
+    pub text: Option<Arc<TextIndexing>>,
 }
 
 /// How often a request's own write is run again when other writers keep moving the head under
@@ -292,6 +296,7 @@ impl TenantRuntime {
             meter,
             queue,
             indexer,
+            text: extras.text,
             repaired: extras.repaired,
             board: extras.board,
             purge_days: extras.purge_days,
@@ -389,12 +394,20 @@ impl TenantRuntime {
         if let Some(indexer) = &self.indexer {
             indexer.forget(&sys, &plan.index_nodes()).await?;
         }
+        // The text index covers every node type: forget every node the erasures rewrote or
+        // deleted, whatever its type. A failure here also retries with nothing written.
+        if let Some(text) = &self.text {
+            self.forget_text(text, &sys, &plan.text_nodes()).await?;
+        }
         // A purge rewrites history under unchanged commit ids: nothing cached for the tenant
         // may outlive it, before or after (`apply_purge` clears the scope cache itself).
         ko_ontology::forget_cached(&sys);
         let applied = self.graph.apply_purge(&sys, plan, now).await;
         ko_ontology::forget_cached(&sys);
         let report = applied?;
+        if let Some(text) = &self.text {
+            self.forget_text_after(text, &sys, &report).await;
+        }
         if report.pending_reason.is_some() {
             tracing::warn!(
                 tenant = %self.tenant.id,
@@ -403,6 +416,67 @@ impl TenantRuntime {
             );
         }
         Ok(report)
+    }
+
+    /// Removes `nodes` from the text index and rewrites its files so no term that only they held
+    /// remains. An index that cannot prove that is cleared (it is rebuilt by the next search),
+    /// so a purge that reports incomplete never leaves old terms behind. Other errors are
+    /// returned: the purge job retries.
+    async fn forget_text(
+        &self,
+        text: &Arc<TextIndexing>,
+        sys: &TenantCtx,
+        nodes: &[NodeId],
+    ) -> Result<(), RuntimeError> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let index = text.index().clone();
+        let tenant = sys.tenant();
+        let purged = text
+            .exclusive(sys, async { index.purge(tenant, nodes).await })
+            .await;
+        match purged {
+            Ok(()) => Ok(()),
+            Err(e) if ko_index::purge_incomplete(&e) => {
+                tracing::warn!(tenant = %tenant, "text index purge incomplete: the index is cleared and rebuilt");
+                Ok(text.clear(sys).await?)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// After the purge rewrote history: the derived nodes it rewrote at the head, and those
+    /// whose old versions it targeted, may still be indexed with their old words (the rewrite
+    /// is a commit of the store's own). They are purged from the index, then read again so the
+    /// index holds their present text. Whatever goes wrong here clears the tenant's index (a
+    /// rebuild is the proof); the purge itself is done and is not retried.
+    async fn forget_text_after(
+        &self,
+        text: &Arc<TextIndexing>,
+        sys: &TenantCtx,
+        report: &PurgeReport,
+    ) {
+        let mut nodes: Vec<NodeId> = report.nodes.clone();
+        nodes.extend(report.scrubbed.iter().copied());
+        nodes.sort();
+        nodes.dedup();
+        if nodes.is_empty() {
+            return;
+        }
+        let done = async {
+            self.forget_text(text, sys, &nodes).await?;
+            text.exclusive(sys, async { text.indexer().refresh(sys, &nodes).await })
+                .await?;
+            Ok::<(), RuntimeError>(())
+        }
+        .await;
+        if done.is_err() {
+            tracing::warn!(tenant = %self.tenant.id, "text index could not be purged after the rewrite: it is cleared and rebuilt");
+            if let Err(e) = text.clear(sys).await {
+                tracing::warn!(tenant = %self.tenant.id, error = %e, "text index could not be cleared");
+            }
+        }
     }
 
     /// Erases a source (see `Graph::erase_source`), then queues `Settle` for the erasure's

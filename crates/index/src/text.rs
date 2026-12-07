@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use ko_kernel::{CommitId, NodeId, TenantId, TypeName};
-use ko_store::StoreError;
 use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::directory::MmapDirectory;
 use tantivy::query::{BooleanQuery, Occur, Query, TermQuery};
@@ -94,18 +93,14 @@ pub trait TextIndex: Send + Sync {
     async fn len(&self, tenant: TenantId) -> Result<usize, IndexError>;
 }
 
-// The engine's errors travel as `IndexError::Store(StoreError::Backend(..))`: `IndexError` is
-// matched exhaustively in other crates, so it gets no new variant here (spec 0142 deviation).
-const PURGE_INCOMPLETE: &str = "text index purge incomplete";
-
 fn text_err(e: impl std::fmt::Display) -> IndexError {
-    IndexError::Store(StoreError::Backend(format!("text index: {e}")))
+    IndexError::Text(e.to_string())
 }
 
 /// Whether `e` is the error of a `purge` that could not remove every file holding old
 /// terms. The caller must then `clear` the tenant and rebuild it.
 pub fn purge_incomplete(e: &IndexError) -> bool {
-    matches!(e, IndexError::Store(StoreError::Backend(m)) if m.starts_with(PURGE_INCOMPLETE))
+    matches!(e, IndexError::TextPurgeIncomplete { .. })
 }
 
 #[derive(Clone, Copy)]
@@ -263,10 +258,9 @@ impl Tenant {
         if failed.is_empty() {
             Ok(())
         } else {
-            Err(IndexError::Store(StoreError::Backend(format!(
-                "{PURGE_INCOMPLETE}: {} index file(s) with old terms could not be removed",
-                failed.len()
-            ))))
+            Err(IndexError::TextPurgeIncomplete {
+                files: failed.len(),
+            })
         }
     }
 

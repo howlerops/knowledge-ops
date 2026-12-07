@@ -362,3 +362,17 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   without listing. Its default body goes through `unfinished()`, so every implementation and
   wrapper must override or forward it, or it silently keeps the cost of listing the whole
   queue. Save paths (`work_state` in `ko-api`) use it; do not put `unfinished()` on a request path.
+
+## Text index (spec 0143, ADR 0017)
+
+- `TextIndexing` (here because this crate sees both `ko-graph` and `ko-index`): implements `ko_graph::TextSearch`
+  over `TextIndexer` + a `TextIndex`. `search` does `catch_up` (one `resolve` when current; the diff after another
+  process's commit; a rebuild when empty) under a per-tenant lock, then searches without it. `committed` applies
+  the commit when the index is at its parent, takes the diff when it is not, and does nothing when the index
+  has no commit yet (the first search builds it). Failures are logged by tenant and error only.
+- `Runtime::with_text_index(index)` turns it on for every graph the runtime builds (`Runtime::in_memory*`
+  do, with an in-memory index). Without it the store's search is used.
+- Erasure: `purge_erased` calls `TextIndex::purge` for `PurgePlan::text_nodes()` before `apply_purge` (an error
+  retries the job), and afterwards for the nodes the purge rewrote (`report.nodes`, `report.scrubbed`), then
+  `refresh`es them. A purge that reports incomplete, or a failure in the second step, clears the tenant's index
+  (rebuilt by the next search). Not covered: a node that holds erased text but that neither the plan nor the purge report lists (the index forgets exactly what the purge identifies; anything the purge itself misses is missed here too).

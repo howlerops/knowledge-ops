@@ -299,6 +299,7 @@ impl Graph {
             .commit(ctx, &main, Some(&head), changes, meta)
             .await?;
         self.note_commit(ctx, epoch, &head, &commit, derived);
+        self.text_committed(ctx, &commit).await;
         Ok(Erasure {
             source: id,
             already_erased: false,

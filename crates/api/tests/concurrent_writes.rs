@@ -481,6 +481,8 @@ async fn a_dropped_request_does_not_drop_its_job() {
     let store = Arc::new(gated::Gated::new());
     let w = Arc::new(World::with_options(WorldOptions {
         store: Some(store.clone()),
+        // The wait below only yields: it cannot wait for the text index's blocking thread.
+        without_text_index: true,
         ..WorldOptions::default()
     }));
     *w.hook.lock().unwrap() = Some(Box::new(model));

@@ -44,7 +44,8 @@ pub use audit::NEXT_CURSOR_HEADER;
 pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
 pub use config::{
     Assembled, Backend, ConfigError, PgJobQueue, assemble, dev_from, env_lookup,
-    erasure_purge_days_from, index_from, reindex_all, slack_config_from, vault_from, with_speech,
+    erasure_purge_days_from, index_from, reindex_all, slack_config_from, text_index_from,
+    vault_from, with_speech,
 };
 pub use custom::{
     CustomError, ENABLE_TYPE, ErasedCustomisation, ITEM_TYPE, Invalid, Item, Kind,

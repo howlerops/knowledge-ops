@@ -32,6 +32,15 @@ pub enum IndexError {
     NotSystem,
     #[error("embedder returned {got} vectors for {expected} texts")]
     EmbeddingCount { expected: usize, got: usize },
+    /// The text index's engine failed (spec 0143; before it travelled as a store error).
+    #[error("text index: {0}")]
+    Text(String),
+    /// A purge of the text index could not remove every file holding old terms: the tenant's
+    /// index must be cleared and rebuilt.
+    #[error(
+        "text index purge incomplete: {files} index file(s) with old terms could not be removed"
+    )]
+    TextPurgeIncomplete { files: usize },
 }
 
 /// Nearest-neighbour index over node embeddings, isolated per tenant.

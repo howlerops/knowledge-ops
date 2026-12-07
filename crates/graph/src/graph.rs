@@ -17,6 +17,7 @@ use ko_vault::Vault;
 
 use crate::cache::{ScopeCache, ScopeTable, derive_table};
 use crate::error::GraphError;
+use crate::text_search::TextSearch;
 use crate::tx::Tx;
 use crate::view::View;
 
@@ -34,6 +35,8 @@ pub struct Graph {
     pub(crate) vault: Option<Vault>,
     /// Scope tables by tenant and commit (spec 0107); clones of the graph share it.
     pub(crate) scope_cache: ScopeCache,
+    /// The text index `View::search` uses at the head of `main` (spec 0143); none by default.
+    pub(crate) text: Option<Arc<dyn TextSearch>>,
 }
 
 /// Result of [`Graph::bootstrap`].
@@ -109,6 +112,27 @@ impl Graph {
             authorizer,
             vault: None,
             scope_cache: ScopeCache::default(),
+            text: None,
+        }
+    }
+
+    /// Searches the head of `main` through `text` instead of `Store::search_text`, and tells it
+    /// about every commit to `main` this graph makes (see [`TextSearch`]). Any other view (a
+    /// branch, an old commit) keeps using the store.
+    pub fn with_text_search(mut self, text: Arc<dyn TextSearch>) -> Self {
+        self.text = Some(text);
+        self
+    }
+
+    /// The text search seam, if one was set.
+    pub fn text_search(&self) -> Option<&Arc<dyn TextSearch>> {
+        self.text.as_ref()
+    }
+
+    /// Tells the text index about a commit to `main` made by this process.
+    pub(crate) async fn text_committed(&self, ctx: &TenantCtx, commit: &Commit) {
+        if let Some(t) = &self.text {
+            t.committed(ctx, commit).await;
         }
     }
 
@@ -293,6 +317,7 @@ impl Graph {
             .commit(ctx, &BranchName::main(), Some(&head), cs, meta)
             .await?;
         self.note_commit(ctx, epoch, &head, &commit, derived);
+        self.text_committed(ctx, &commit).await;
         Ok(commit)
     }
 

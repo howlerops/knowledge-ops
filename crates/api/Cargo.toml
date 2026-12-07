@@ -61,6 +61,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ko-auth = { workspace = true, features = ["testkit"] }
 reqwest = { version = "0.12", default-features = false }
 tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
 http-body-util = "0.1"
 # Paused time, so a request that waits is tested without waiting.
 tokio = { workspace = true, features = ["test-util"] }

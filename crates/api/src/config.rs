@@ -10,6 +10,10 @@
 //! - `KO_EMBEDDINGS_BASE_URL`, `KO_EMBEDDINGS_MODEL`, `KO_EMBEDDINGS_DIMENSIONS`, and the key as
 //!   `KO_EMBEDDINGS_KEY_NAME` (the name of the variable that holds it) or `KO_EMBEDDINGS_API_KEY`:
 //!   turn the semantic index on.
+//! - `KO_INDEX_DIR`: a directory for the text search index (ADR 0017), one subdirectory per tenant,
+//!   created if missing and rebuilt from the graph when absent. Unset: the index lives in memory
+//!   and is rebuilt after a restart. Search is always served through the text index at the head
+//!   of `main`; the directory only decides where it lives.
 //! - `KO_STT_BASE_URL`, `KO_STT_MODEL`, `KO_TTS_BASE_URL`, `KO_TTS_MODEL` (each pair together),
 //!   their keys as `KO_STT_KEY_NAME` / `KO_STT_API_KEY` and `KO_TTS_KEY_NAME` / `KO_TTS_API_KEY`,
 //!   `KO_TTS_VOICE` (default `alloy`) and `KO_STT_SELF_HOSTED` / `KO_TTS_SELF_HOSTED` (`1`):
@@ -374,6 +378,22 @@ pub fn with_speech(
 /// The semantic index and the embedder that fills it.
 pub type IndexParts = (Arc<MemoryIndex>, Arc<dyn Embedder>);
 
+/// The text index from `KO_INDEX_DIR`: on disk under that directory (a subdirectory per tenant),
+/// or in memory when it is unset or empty. The flag says whether it is on disk. The path is never
+/// logged or put in an error.
+pub fn text_index_from(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Arc<dyn ko_index::TextIndex>, bool), ConfigError> {
+    match get("KO_INDEX_DIR").map(|d| d.trim().to_owned()) {
+        Some(dir) if !dir.is_empty() => {
+            let index = ko_index::TantivyTextIndex::open(std::path::Path::new(&dir))
+                .map_err(|_| err("KO_INDEX_DIR cannot be created or opened"))?;
+            Ok((Arc::new(index), true))
+        }
+        _ => Ok((Arc::new(ko_index::TantivyTextIndex::in_memory()), false)),
+    }
+}
+
 /// The embedding index and its embedder from `KO_EMBEDDINGS_*`, or `None` when unset.
 pub fn index_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<IndexParts>, ConfigError> {
     let get = lookup(get);
@@ -553,6 +573,9 @@ pub struct Assembled {
     pub extras: ApiExtras,
     /// The embedding index is on.
     pub indexed: bool,
+    /// Where the text index lives: on disk (`KO_INDEX_DIR`) or in memory. Search always goes
+    /// through it; this is for the start-up log, which never names the path.
+    pub text_index_on_disk: bool,
 }
 
 /// Builds the runtime from the environment (see the module docs). `dev_token` says whether a
@@ -568,6 +591,7 @@ pub async fn assemble(
     let vault = vault_from(get, dev_token, backend.persistent)?;
     let models = with_speech(get, models)?;
     let index = index_from(get)?;
+    let (text_index, text_index_on_disk) = text_index_from(get)?;
     let quotas = Quotas::from_lookup(&get_).map_err(ConfigError)?;
     let slack_config = slack_config_from(get)?;
     let chat_retry = chat_retry_from(get)?;
@@ -648,6 +672,7 @@ pub async fn assemble(
         vault,
         index: index.map(|(i, e)| (i as Arc<dyn ko_index::EmbeddingIndex>, e)),
     })
+    .with_text_index(text_index)
     .with_chat_retry(chat_retry)
     .with_erasure_purge_days(purge_days)
     // Waiting saves of one tenant, scope and label set are ingested together (spec 0111).
@@ -666,6 +691,7 @@ pub async fn assemble(
             dev,
         },
         indexed,
+        text_index_on_disk,
     })
 }
 
@@ -1018,6 +1044,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(!e.0.contains("not-a-key-zzz"));
+    }
+
+    #[test]
+    fn the_text_index_is_in_memory_unless_a_directory_is_given() {
+        let (_, on_disk) = text_index_from(&env(&[])).unwrap();
+        assert!(!on_disk);
+        let (_, on_disk) = text_index_from(&env(&[("KO_INDEX_DIR", "  ")])).unwrap();
+        assert!(!on_disk);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("idx");
+        let (_, on_disk) =
+            text_index_from(&env(&[("KO_INDEX_DIR", path.to_str().unwrap())])).unwrap();
+        assert!(on_disk);
+        assert!(path.is_dir(), "created if missing");
     }
 
     #[test]

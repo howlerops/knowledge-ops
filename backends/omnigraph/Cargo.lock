@@ -4296,6 +4296,7 @@ dependencies = [
 name = "ko-graph"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "ko-kernel",
  "ko-policy",

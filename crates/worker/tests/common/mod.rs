@@ -89,6 +89,9 @@ pub struct Setup {
     pub allowed: Vec<&'static str>,
     pub regulated_actions: Vec<&'static str>,
     pub index: Option<(Arc<dyn EmbeddingIndex>, Arc<dyn Embedder>)>,
+    /// The text index every runtime of the env searches through (spec 0143). `None`: a fresh
+    /// in-memory one per runtime, so a test world has the text index on by default.
+    pub text: Option<Arc<dyn ko_index::TextIndex>>,
 }
 
 /// A connector replaying pages by cursor: the cursor is the index of the next page.
@@ -357,6 +360,7 @@ impl Env {
             vault: Some(self.vault.clone()),
             index: None,
         })
+        .with_text_index(Arc::new(ko_index::TantivyTextIndex::in_memory()))
         .with_chat_retry(instant_retries())
     }
 
@@ -384,6 +388,11 @@ impl Env {
             vault: Some(self.vault.clone()),
             index: setup.index,
         })
+        .with_text_index(
+            setup
+                .text
+                .unwrap_or_else(|| Arc::new(ko_index::TantivyTextIndex::in_memory())),
+        )
         .with_regulated_actions(regulated)
         .with_chat_retry(instant_retries())
     }

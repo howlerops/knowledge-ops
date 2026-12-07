@@ -520,6 +520,7 @@ async fn run() -> Result<(), String> {
         %provider,
         %model,
         store = store_kind.as_str(),
+        text_index = if assembled.text_index_on_disk { "disk" } else { "memory" },
         "ko-server starting"
     );
     // Dev tokens only when KO_DEV_TOKEN is set; sign-in and SCIM are always available.

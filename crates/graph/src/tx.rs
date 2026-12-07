@@ -445,6 +445,9 @@ impl Tx {
             .await?;
         self.graph
             .note_commit(&self.ctx, self.epoch, &self.head, &commit, derived);
+        if is_main {
+            self.graph.text_committed(&self.ctx, &commit).await;
+        }
         Ok(commit)
     }
 

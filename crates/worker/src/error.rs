@@ -127,7 +127,8 @@ wraps!(FilesError; wrapping [Graph, Store];
               EmptyPerception, ContentGone, Transcription, Corrupt]);
 wraps!(ConnectorError; wrapping [Graph, Store];
     terminal [Http, Status, RateLimited, InvalidResponse, Kernel, UnknownScope]);
-wraps!(IndexError; wrapping [Store]; terminal [Model, Kernel, NotSystem, EmbeddingCount]);
+wraps!(IndexError; wrapping [Store]; terminal [Model, Kernel, NotSystem, EmbeddingCount, Text,
+                             TextPurgeIncomplete]);
 wraps!(RuntimeError;
     wrapping [Store, Graph, Ontology, Belief, Conflict, Interview, Ingest, Answer, Connector,
               Skill, Chat, Pack, Files, Index];

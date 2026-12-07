@@ -298,6 +298,20 @@ impl PurgePlan {
     }
 }
 
+impl PurgePlan {
+    /// Every node an erasure rewrote or deleted, of any type: the redacted claims, the removed
+    /// entities, the other blanked nodes, the deleted ones (packs that went with an entity) and
+    /// the erased sources. The text index covers every node type, so it forgets all of them
+    /// (spec 0143). Sorted.
+    pub fn text_nodes(&self) -> Vec<NodeId> {
+        let mut all: BTreeSet<NodeId> = self.claims.union(&self.entities).copied().collect();
+        all.extend(self.blanked.keys().copied());
+        all.extend(self.removed.iter().copied());
+        all.extend(self.sources.keys().copied());
+        all.into_iter().collect()
+    }
+}
+
 fn record_id(erasure: &CommitId) -> NodeId {
     NodeId::from_uuid(Uuid::new_v5(&PURGE_NAMESPACE, erasure.as_str().as_bytes()))
 }

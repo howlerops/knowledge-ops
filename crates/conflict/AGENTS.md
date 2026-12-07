@@ -105,3 +105,16 @@ implements it.
   conflicts and the claims about their subjects, not with the tenant. `close_withdrawn` and `open` still list
   Conflict through `View::records` (graph crate; authorized reads): left, see the 0131 report.
 - Test: `tests/reads_by_prop.rs` (call log on a 10 vs 2,000 record tenant).
+
+## Text index candidates (spec 0143)
+
+- A run on `main` of a graph with a `TextSearch` (`Graph::text_search()`) asks it for the lexical neighbours
+  (types `Claim`, limit `4 * neighbours`, at least 8) instead of `Store::search_text`. Another branch, or a graph
+  without one, uses the store.
+- The "statements naming the subject" step no longer lists every claim when a `TextSearch` is there: it asks
+  for the subject's name (types `Claim`, limit `max(8 * neighbours, 64)`, sorted by id) and applies the same
+  case-folded substring test to those candidates. It can miss what the scan found: a claim that holds the
+  name only inside a longer word (`Ann` in `Anna`), or, when more claims than the limit share a word with the
+  name, those ranked below it. Without a `TextSearch` the old full listing (`ensure_all_claims`) runs.
+- Tests run both ways: the shared world uses an index unless `KO_TEST_NO_TEXT` is set;
+  `tests/text_index.rs` runs both explicitly.

@@ -18,7 +18,7 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true, features = ["v5"] }
+async-trait = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
-async-trait = { workspace = true }

@@ -689,3 +689,11 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
 - `work_state` (every chat and file save) calls `JobQueue::has_unfinished(tenant)`, never
   `unfinished()`. `PgJobQueue` and `SharedJobQueue` forward it; a wrapper that leaves it to the
   default lists every tenant's jobs. A backend error reads as "stored" (false), as before.
+
+## Text index configuration (spec 0143)
+
+- `KO_INDEX_DIR`: directory for the text index, one subdirectory per tenant, created if missing; unset or empty
+  is in memory. `assemble` always attaches one (`Runtime::with_text_index`); `Assembled.text_index_on_disk` and
+  the `text_index = "disk" | "memory"` field of the start-up log say which (never the path). Search at the head
+  of `main` always goes through it. The test world (`tests/common`) has an in-memory one unless
+  `WorldOptions.without_text_index`.

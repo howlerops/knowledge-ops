@@ -275,6 +275,12 @@ impl View {
     }
 
     /// Filters hits before applying `limit`, so hidden hits never shorten the result.
+    ///
+    /// A view opened at the head of `main` of a graph with a text index asks the index for
+    /// candidate ids; every other view (another branch, an old commit, a graph without an
+    /// index) uses `Store::search_text`. Either way each candidate is read through
+    /// [`View::node`], so what the principal may not read, or what is not in this view's
+    /// commit, is dropped.
     pub async fn search(
         &self,
         query: &str,
@@ -284,18 +290,28 @@ impl View {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        let text = match &self.graph.text {
+            Some(t) if self.at_main_head().await? => Some(t.clone()),
+            _ => None,
+        };
         let mut fetch = limit.max(8);
         loop {
-            let hits = self
-                .graph
-                .store
-                .search_text(&self.ctx, &self.at(), query, types, fetch)
-                .await?;
+            let hits: Vec<(NodeId, f32)> = match &text {
+                Some(t) => t.search(&self.ctx, query, types, fetch).await?,
+                None => self
+                    .graph
+                    .store
+                    .search_text(&self.ctx, &self.at(), query, types, fetch)
+                    .await?
+                    .into_iter()
+                    .map(|h| (h.node, h.score))
+                    .collect(),
+            };
             let exhausted = hits.len() < fetch;
             let mut out = Vec::new();
-            for h in hits {
-                if let Some(n) = self.node(h.node).await? {
-                    out.push((n, h.score));
+            for (id, score) in hits {
+                if let Some(n) = self.node(id).await? {
+                    out.push((n, score));
                     if out.len() == limit {
                         return Ok(out);
                     }
@@ -306,6 +322,13 @@ impl View {
             }
             fetch = fetch.saturating_mul(2);
         }
+    }
+
+    /// Whether this view's commit is the head of `main` now (the only state a text index
+    /// reflects).
+    async fn at_main_head(&self) -> Result<bool, GraphError> {
+        let head = self.graph.store.resolve(&self.ctx, &Ref::main()).await?;
+        Ok(head == self.commit)
     }
 
     pub fn scope_kind(&self, scope: ScopeId) -> Option<ScopeKind> {

@@ -23,6 +23,7 @@ use crate::board::InterviewBoard;
 use crate::error::RuntimeError;
 use crate::queue::{JobQueue, MemoryQueue};
 use crate::tenant::{Extras, TenantRuntime};
+use crate::text_search::TextIndexing;
 
 /// Where a tenant's models come from.
 #[async_trait]
@@ -275,6 +276,9 @@ pub struct Runtime {
     scope_cache: ScopeCache,
     /// Most sources of waiting `Ingest` jobs a worker ingests as one job (1: off).
     ingest_coalescing: usize,
+    /// The text index search at the head of `main` goes through (spec 0143); `None`: the
+    /// store's own search.
+    text: Option<Arc<TextIndexing>>,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -311,7 +315,22 @@ impl Runtime {
             job_retry: JobRetry::default(),
             scope_cache: ScopeCache::default(),
             ingest_coalescing: 1,
+            text: None,
         }
+    }
+
+    /// Searches the head of `main` through `index` (ADR 0017, spec 0143) instead of the store's
+    /// search, for every graph this runtime builds: the index is kept current by every commit
+    /// to `main` made through it, catches up after another process's, is rebuilt when empty,
+    /// and forgets erased nodes in a purge. Other branches and old commits keep using the store.
+    pub fn with_text_index(mut self, index: Arc<dyn ko_index::TextIndex>) -> Self {
+        self.text = Some(Arc::new(TextIndexing::new(self.store.clone(), index)));
+        self
+    }
+
+    /// The text index, when the runtime has one.
+    pub fn text_indexing(&self) -> Option<&Arc<TextIndexing>> {
+        self.text.as_ref()
     }
 
     /// The same runtime over another job queue (spec 0111: a test, or a host, that wraps or
@@ -432,6 +451,7 @@ impl Runtime {
             vault: Some(Arc::new(Vault::in_memory())),
             index: None,
         })
+        .with_text_index(Arc::new(ko_index::TantivyTextIndex::in_memory()))
     }
 
     /// All-in-memory runtime whose tenants may choose their own model provider (spec 0038):
@@ -465,6 +485,7 @@ impl Runtime {
             vault: Some(vault),
             index: None,
         })
+        .with_text_index(Arc::new(ko_index::TantivyTextIndex::in_memory()))
     }
 
     /// Registers the tenant, bootstraps its graph with the admin, marks it Active.
@@ -535,6 +556,7 @@ impl Runtime {
                 board: self.interviews.clone(),
                 vault: self.vault.clone(),
                 purge_days: self.purge_days,
+                text: self.text.clone(),
             },
         );
         // Crash repair, once per tenant after start. A failure is logged and tried again on
@@ -612,8 +634,11 @@ impl Runtime {
     fn graph(&self) -> Graph {
         // Every handle shares one scope cache, so a commit's scope table is loaded once however
         // many jobs and requests read it (spec 0107); a fresh cache per call is always cold.
-        let graph = Graph::new(self.store.clone(), self.authorizer.clone())
+        let mut graph = Graph::new(self.store.clone(), self.authorizer.clone())
             .with_scope_cache(self.scope_cache.clone());
+        if let Some(text) = &self.text {
+            graph = graph.with_text_search(text.clone());
+        }
         match &self.vault {
             Some(vault) => graph.with_vault((**vault).clone()),
             None => graph,

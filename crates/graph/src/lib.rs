@@ -6,6 +6,7 @@ mod graph;
 mod mark;
 mod purge;
 mod sources;
+mod text_search;
 mod tx;
 mod view;
 
@@ -20,6 +21,7 @@ pub use purge::{
 pub use sources::{
     ERASED_AT, ERASED_STATEMENT, Erasure, PersonErasure, erased_source_of, source_key_id,
 };
+pub use text_search::TextSearch;
 pub use tx::Tx;
 pub use view::View;
 

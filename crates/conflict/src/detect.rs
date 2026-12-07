@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
-use ko_graph::Graph;
+use ko_graph::{Graph, TextSearch};
 use ko_index::EmbeddingIndex;
 use ko_kernel::KernelType;
 use ko_kernel::{
@@ -169,6 +169,9 @@ pub(crate) struct Run<'a> {
     pub(crate) ctx: &'a TenantCtx,
     pub(crate) at: Ref,
     pub(crate) now: DateTime<Utc>,
+    /// The text index, for a run at the head of `main` (spec 0143): the lexical candidate
+    /// sources ask it for ids instead of the store. `None`: the store's search and listing.
+    pub(crate) text: Option<Arc<dyn TextSearch>>,
     /// Claims read so far (a cache of the stored head; nothing in a run changes a claim).
     pub(crate) claims: BTreeMap<ClaimId, Record<Claim>>,
     /// Ids asked for by id and found missing or not a claim: not asked again.
@@ -702,6 +705,15 @@ fn is_other(c: &Claim, n: &Claim, later: &[ClaimId]) -> bool {
     c.id != n.id && eligible(c) && !later.contains(&c.id)
 }
 
+/// With a text index, the claims asked for to find the statements that name a subject: this
+/// many per neighbour wanted (at least `NAME_MATCH_MIN`), best ranked first. The full scan
+/// this replaces tests every claim; the index returns only claims that share a whole word
+/// with the name, so it can miss a claim whose statement contains the name only inside a
+/// longer word (`Ann` in `Anna`, `Acme` in `AcmeCorp`), and, when more claims than this share
+/// a word with the name, the ones ranked below the limit.
+const NAME_MATCH_PER_NEIGHBOUR: usize = 8;
+const NAME_MATCH_MIN: usize = 64;
+
 async fn gather_candidates(
     run: &mut Run<'_>,
     n: &Claim,
@@ -752,33 +764,76 @@ async fn gather_candidates(
     about_linked.sort();
     sources.push(about_linked);
 
-    // Statements naming the subject: a case-folded substring test over every statement. It
-    // is not a property match and nothing indexes it, so this step lists the claims.
+    // Statements naming the subject: a case-folded substring test over statements. With a text
+    // index, the index is asked for the claims that share a word with the name (ranked, at most
+    // `name_limit`) and the same substring test is applied to those; without one, every claim
+    // is listed and tested. See `NAME_MATCH_PER_NEIGHBOUR` for what the index can miss.
+    let limit = config.neighbours.saturating_mul(4).max(8);
     if let Some(name) = subject_name(run, n.subject).await? {
         let needle = name.to_lowercase();
-        run.ensure_all_claims().await?;
-        sources.push(
-            run.claims
-                .values()
-                .map(|r| &r.value)
-                .filter(|c| is_other(c, n, later) && c.statement.to_lowercase().contains(&needle))
-                .map(|c| c.id)
-                .collect(),
-        );
+        if let Some(text) = run.text.clone() {
+            let name_limit = config
+                .neighbours
+                .saturating_mul(NAME_MATCH_PER_NEIGHBOUR)
+                .max(NAME_MATCH_MIN);
+            let hits = text
+                .search(run.ctx, &name, Some(&[TypeName::new("Claim")]), name_limit)
+                .await?;
+            let mut ids: Vec<ClaimId> = hits.into_iter().map(|(id, _)| id.into()).collect();
+            ids.sort();
+            run.ensure_claims(&ids).await?;
+            sources.push(
+                ids.into_iter()
+                    .filter(|id| {
+                        run.claims.get(id).is_some_and(|r| {
+                            is_other(&r.value, n, later)
+                                && r.value.statement.to_lowercase().contains(&needle)
+                        })
+                    })
+                    .collect(),
+            );
+        } else {
+            run.ensure_all_claims().await?;
+            sources.push(
+                run.claims
+                    .values()
+                    .map(|r| &r.value)
+                    .filter(|c| {
+                        is_other(c, n, later) && c.statement.to_lowercase().contains(&needle)
+                    })
+                    .map(|c| c.id)
+                    .collect(),
+            );
+        }
     }
 
-    let limit = config.neighbours.saturating_mul(4).max(8);
-    let hits = run
-        .store
-        .search_text(
-            run.ctx,
-            &run.at,
-            &n.statement,
-            Some(&[TypeName::new("Claim")]),
-            limit,
-        )
-        .await?;
-    let ids: Vec<ClaimId> = hits.into_iter().map(|h| h.node.into()).collect();
+    let hits: Vec<ko_kernel::NodeId> = match run.text.clone() {
+        Some(text) => text
+            .search(
+                run.ctx,
+                &n.statement,
+                Some(&[TypeName::new("Claim")]),
+                limit,
+            )
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+        None => run
+            .store
+            .search_text(
+                run.ctx,
+                &run.at,
+                &n.statement,
+                Some(&[TypeName::new("Claim")]),
+                limit,
+            )
+            .await?
+            .into_iter()
+            .map(|h| h.node)
+            .collect(),
+    };
+    let ids: Vec<ClaimId> = hits.into_iter().map(Into::into).collect();
     run.ensure_claims(&ids).await?;
     sources.push(ids);
 
@@ -924,6 +979,7 @@ impl<'a> Run<'a> {
             ctx,
             at,
             now,
+            text: None,
             claims: BTreeMap::new(),
             absent_claims: BTreeSet::new(),
             by_subject: BTreeMap::new(),
@@ -1013,6 +1069,8 @@ pub(crate) async fn detect(
     let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
     let at = Ref::Commit(head.clone());
     let mut run = Run::load(&*store, ctx, at, now).await?;
+    // The index reflects `main` only; another branch keeps the store's search.
+    run.text = graph.text_search().filter(|_| branch.is_main()).cloned();
 
     // Distinct new claims, in call order. A new claim is compared with every other eligible
     // claim except new claims that come after it (those compare against it in their turn).

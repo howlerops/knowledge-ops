@@ -223,3 +223,20 @@ text; reports hold ids and counts.
   never shared across principals, commits or tenants. A Source is never memoised (its content is
   opened with a key that can be shredded). Use it for one request, not for a view kept for long:
   an erasure after the read is not seen by a remembered Claim. Off unless asked for.
+
+## Text search seam (spec 0143, ADR 0017)
+
+- `TextSearch` (trait, implemented above this layer: `ko_worker::TextIndexing` over `ko-index`):
+  `search(ctx, query, types, limit)` returns candidate ids, `committed(ctx, commit)` is told of a commit
+  to `main` before the commit call returns (failures are the implementation's to log, never ours).
+  `Graph::with_text_search(Arc<dyn TextSearch>)`; none by default; `Graph::text_search()` reads it.
+- `View::search` asks it only when the view's commit is the head of `main` now (one `resolve`); any
+  other view (branch, old commit) and any graph without one uses `Store::search_text`. Either way
+  every candidate is read through `View::node`, so permissions and "missing at this commit" are
+  decided there; the widening loop is unchanged.
+- `committed` is called after `note_commit` by exactly the three commits to `main` that note: `Tx`
+  (only when the branch is main), `add_person`, `erase_source` (hence `erase_person`). Not called
+  for `bootstrap`, `merge`, the purge's own commits or commits made straight on the store: the
+  index catches up from the head before each search.
+- `PurgePlan::text_nodes()`: every node an erasure rewrote or deleted, of any type (the text index
+  covers every type).

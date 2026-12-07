@@ -8,6 +8,7 @@ mod runtime;
 mod secrets;
 mod tenant;
 mod tenant_models;
+mod text_search;
 mod worker;
 
 pub use error::RuntimeError;
@@ -24,4 +25,5 @@ pub use tenant::{
 pub use tenant_models::{
     Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,
 };
+pub use text_search::TextIndexing;
 pub use worker::{Drain, MAX_COALESCED_SOURCES, Unserved, Worker};

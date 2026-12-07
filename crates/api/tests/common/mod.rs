@@ -85,6 +85,32 @@ pub struct WorldOptions {
     /// The vault (spec 0121); with `vault` true and none given, an in-memory one. Sharing one
     /// between two worlds stands for a vault directory that outlives the process.
     pub vault_given: Option<Arc<ko_vault::Vault>>,
+    /// The text index the runtime searches through (spec 0143); a fresh in-memory one when
+    /// `None`, so the test world has the text index on.
+    pub text_index: Option<Arc<dyn ko_index::TextIndex>>,
+    /// No text index: search goes to the store. For a test that waits by yielding alone
+    /// (`until_unfinished_is_empty`), which cannot wait for the index's blocking thread.
+    pub without_text_index: bool,
+}
+
+trait TextIndexExt {
+    fn with_text_index_unless(self, off: bool, index: Option<Arc<dyn ko_index::TextIndex>>)
+    -> Self;
+}
+
+impl TextIndexExt for Runtime {
+    fn with_text_index_unless(
+        self,
+        off: bool,
+        index: Option<Arc<dyn ko_index::TextIndex>>,
+    ) -> Self {
+        if off {
+            return self;
+        }
+        self.with_text_index(
+            index.unwrap_or_else(|| Arc::new(ko_index::TantivyTextIndex::in_memory())),
+        )
+    }
 }
 
 pub const SLACK_SECRET: &str = "slack-signing-secret-for-tests";
@@ -345,6 +371,8 @@ impl World {
             registry: given_registry,
             queue: given_queue,
             vault_given,
+            text_index,
+            without_text_index,
         } = options;
         let script: Script = Arc::default();
         let queue_script = script.clone();
@@ -452,6 +480,7 @@ impl World {
             vault: vault_given.or_else(|| vault.then(|| Arc::new(ko_vault::Vault::in_memory()))),
             index: None,
         })
+        .with_text_index_unless(without_text_index, text_index)
         .with_job_retry(ko_worker::JobRetry {
             // Tests never sleep between attempts of a failed job.
             base_delay: std::time::Duration::ZERO,

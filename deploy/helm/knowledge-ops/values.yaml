@@ -67,6 +67,10 @@ server:
   # KO_ERASURE_PURGE_DAYS (1 to 365): erased text is removed from stored history within this
   # many days; keep backup retention at or below it. Empty uses the default (30).
   erasurePurgeDays: ""
+  # KO_INDEX_DIR: a directory (on a volume you mount) for the text search index, one
+  # subdirectory per tenant, rebuilt from the graph when absent. Empty keeps the index in
+  # memory (rebuilt after every restart).
+  textIndexDir: ""
   # KO_DEV_TENANT_NAME: display name of the bootstrap tenant. Empty: the slug, capitalised.
   devTenantName: ""
   # The settings below are numbers of seconds. Empty uses the server's default. Pass them with

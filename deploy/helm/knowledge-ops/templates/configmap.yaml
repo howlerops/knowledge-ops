@@ -38,6 +38,9 @@ data:
   {{- with .Values.server.erasurePurgeDays }}
   KO_ERASURE_PURGE_DAYS: {{ . | quote }}
   {{- end }}
+  {{- with .Values.server.textIndexDir }}
+  KO_INDEX_DIR: {{ . | quote }}
+  {{- end }}
   {{- with .Values.server.devTenantName }}
   KO_DEV_TENANT_NAME: {{ . | quote }}
   {{- end }}

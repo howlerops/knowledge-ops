@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ko_conflict::{ConflictEngine, DetectConfig};
-use ko_graph::Graph;
+use ko_graph::{Graph, GraphError, TextSearch};
+use ko_index::{TantivyTextIndex, TextIndex, TextIndexer};
 use ko_kernel::*;
 use ko_models::{ChatRequest, ChatResponse, MockChat, Usage};
 use ko_policy::{Authorizer, PolicySet};
@@ -38,12 +40,79 @@ pub fn no_model() -> DetectConfig {
     }
 }
 
+/// The text index behind the seam, as a host builds it (the real one lives in `ko-worker`,
+/// which this crate cannot depend on): catches up to the head of `main`, then searches.
+pub struct TestText {
+    indexer: TextIndexer,
+    index: Arc<TantivyTextIndex>,
+}
+
+impl TestText {
+    pub fn new(store: Arc<dyn Store>) -> Arc<Self> {
+        let index = Arc::new(TantivyTextIndex::in_memory());
+        Arc::new(Self {
+            indexer: TextIndexer::new(store, index.clone()),
+            index,
+        })
+    }
+    fn sys(ctx: &TenantCtx) -> TenantCtx {
+        TenantCtx::new(ctx.tenant(), ctx.region().clone(), Actor::System)
+    }
+}
+
+#[async_trait]
+impl TextSearch for TestText {
+    async fn search(
+        &self,
+        ctx: &TenantCtx,
+        query: &str,
+        types: Option<&[TypeName]>,
+        limit: usize,
+    ) -> Result<Vec<(NodeId, f32)>, GraphError> {
+        let to_graph = |e: ko_index::IndexError| {
+            GraphError::Store(ko_store::StoreError::Backend(e.to_string()))
+        };
+        self.indexer
+            .catch_up(&Self::sys(ctx))
+            .await
+            .map_err(to_graph)?;
+        self.index
+            .search(ctx.tenant(), query, types, limit)
+            .await
+            .map_err(to_graph)
+    }
+
+    async fn committed(&self, ctx: &TenantCtx, commit: &ko_store::Commit) {
+        // Exactly what a host does: apply the commit the process just made.
+        let sys = Self::sys(ctx);
+        if self.index.commit(ctx.tenant()).await.unwrap().is_none() {
+            return;
+        }
+        self.indexer.apply(&sys, commit).await.unwrap();
+    }
+}
+
+/// Whether worlds search through the text index. On unless `KO_TEST_NO_TEXT` is set, so the
+/// suite can be run both ways (`KO_TEST_NO_TEXT=1 cargo test -p ko-conflict`).
+pub fn text_on() -> bool {
+    std::env::var_os("KO_TEST_NO_TEXT").is_none()
+}
+
 /// A world whose model is the given mock.
 pub async fn world_with(model: MockChat, config: DetectConfig) -> World {
-    let graph = Graph::new(
-        Arc::new(MemoryStore::new()),
+    world_with_text(model, config, text_on()).await
+}
+
+/// A world with or without the text index behind its graph.
+pub async fn world_with_text(model: MockChat, config: DetectConfig, text: bool) -> World {
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    let mut graph = Graph::new(
+        store.clone(),
         Arc::new(Authorizer::new(PolicySet::default_policies())),
     );
+    if text {
+        graph = graph.with_text_search(TestText::new(store));
+    }
     let tenant = TenantId::new();
     let admin = Person {
         id: PersonId::new(),

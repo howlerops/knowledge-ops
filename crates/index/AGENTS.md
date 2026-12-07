@@ -44,3 +44,7 @@ Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
   (diff from the index's commit; rebuild when it has none, the diff cannot be read, or it is over 100,000 nodes).
   `text_doc_of(node)` turns a node into a `TextDoc` (every string in its props, distinct sorted words).
 - Measurement (not in `cargo test`): `cargo run --release -p ko-index --example text_measure -- DIR CORPUS SIZE`.
+- `IndexError::Text(String)` is the engine's error and `IndexError::TextPurgeIncomplete { files }` a purge that left
+  files with old terms (`purge_incomplete(&e)` is true for it): typed since spec 0143, no longer a store error.
+- `TextIndexer::refresh(system ctx, ids)`: re-reads `ids` at the head of `main` and rewrites their documents,
+  keeping the recorded commit (used after an erasure's purge removed live derived nodes from the index).

@@ -139,6 +139,21 @@ impl TextIndexer {
         Ok(CatchUp::Applied(seen))
     }
 
+    /// Reads `ids` again at the head of `main` and writes their current documents (a node that
+    /// is gone, or has no words, is removed), keeping the index's recorded commit. For nodes
+    /// an erasure's purge removed from the index and that still exist. Does nothing for an
+    /// index that has no recorded commit (it is rebuilt before its next search anyway).
+    pub async fn refresh(&self, ctx: &TenantCtx, ids: &[NodeId]) -> Result<usize, IndexError> {
+        Self::system(ctx)?;
+        let Some(at) = self.index.commit(ctx.tenant()).await? else {
+            return Ok(0);
+        };
+        let head = self.store.resolve(ctx, &Ref::main()).await?;
+        let n = self.sync(ctx, ids, &Ref::Commit(head)).await?;
+        self.index.set_commit(ctx.tenant(), at).await?;
+        Ok(n)
+    }
+
     async fn write(
         &self,
         ctx: &TenantCtx,
