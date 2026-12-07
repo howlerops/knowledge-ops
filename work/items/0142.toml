@@ -1,0 +1,9 @@
+id = "0142"
+title = "A text index in ko-index"
+spec = "docs/specs/0142-text-index.md"
+wave = "71"
+kind = "code"
+depends_on = ["0138"]
+owns = ["crates/index/**"]
+crates = ["ko-index"]
+harness = "claude-code-standard"

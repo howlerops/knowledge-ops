@@ -367,6 +367,8 @@ follow, and they are item 6 below.
      (outside the graph store), which is a larger decision.
    Until this is decided, the work continues on what does not depend on it (ask reads,
    0139).
+   Answered 2026-12-07: the most performant option regardless of the refactor. That is
+   the separate search index: ADR 0017.
 
 ## Consequences
 
