@@ -1,0 +1,6 @@
+id = "0142"
+commit = "ecfe600"
+landed_at = "2026-12-07T19:06:25Z"
+agent = "worker0142"
+tests_passed = 487
+notes = "TextIndex trait, TantivyTextIndex (tantivy 0.27.0, MIT; own top-k collector over block-max WAND with the type filter inside), TextIndexer apply/rebuild/catch_up, purge verified by term dictionary and byte scan. At 500,000 claims: p95 17.8 ms single, 43.9 ms with 8 searchers (varied, whole statements, limit 8); worst 52 ms. 41 MB on disk, 14 s build, 9-18 ms per commit. Ties at the cut-off follow index order. Errors carried as StoreError::Backend until 0143. Lead updated backends' lock files. check.sh 0; 487 with the database; omnigraph conformance ok."
