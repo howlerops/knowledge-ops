@@ -1,0 +1,9 @@
+id = "0145"
+title = "Load rerun with the text index"
+spec = "docs/specs/0145-load-with-the-text-index.md"
+wave = "74"
+kind = "spike"
+depends_on = ["0141", "0142", "0143"]
+owns = ["scripts/load/**", "docs/spikes/0145-load-with-the-text-index.md"]
+crates = []
+harness = "claude-code-standard"

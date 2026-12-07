@@ -186,6 +186,19 @@ shape of the real one (`evals/results/superseded/README.md`).
   target. `crates/chat/tests/ask_reads.rs` asserts an ask makes the same store calls at
   20 and 2,000 unrelated records. Left: Tenant and Type packs list Claim and Conflict;
   `View::search` reads each hit before the permission check. Load rerun: 0141.
+- **Search index (ADR 0017, 0142, 0143):** the owner chose the most performant search
+  whatever the refactor. `ko-index` has a tantivy text index (BM25 top-k, one per tenant,
+  derived from the graph, terms only); 500,000 claims: p95 18 ms for a whole-statement
+  query (the store's search: about 2.6 s). `ko_graph::TextSearch` is the seam,
+  `ko_worker::TextIndexing` the implementation; `View::search` and conflict detection use
+  it for views opened at `main`; erasure purges it; `KO_INDEX_DIR` puts it on disk.
+  `Store::search_text` remains for branches and pinned commits. Open: the real-model evals
+  after the ranking change (0144), the load rerun (0145), conflict detection's name match
+  now sees only the top 96 whole-word candidates, the clear-and-rebuild path after an
+  incomplete purge has no test, one API test runs with the index off.
+- **0141:** at 9,999 records the worker did 4.5 jobs per second and an ask took 0.47 s;
+  a new tenant has no table statistics for its first minute, so Postgres does not use the
+  property index until autovacuum analyses (not fixed).
 - **Lesson for specs:** a trait method with a default body is silently skipped by any
   wrapper that does not forward it. Check the wrappers (`grep "impl Store for"`,
   `"impl JobQueue for"`) when adding one, and measure on the real server, not only by
