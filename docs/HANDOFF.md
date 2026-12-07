@@ -254,6 +254,11 @@ shape of the real one (`evals/results/superseded/README.md`).
   rebuild it following `docs/adr/0008-ui-build-notes.md` before it can change the UI.
   No drag and drop, no save-file dialog, no microphone.
 - **Disk**: build with `CARGO_INCREMENTAL=0`; see the ledger log for what to delete.
+- **0145:** with the index on disk the store's text search is gone from Postgres, but
+  saves were accepted at 2 to 5 a second (31 before): the index caught up through
+  `Store::diff` (two whole-tenant loads) and was updated inside each save. Fix: 0146.
+  Lesson: a derived index must be brought up to date from what changed, and off the
+  write path; measure the write path after adding anything to it.
 
 ## Suggested order
 

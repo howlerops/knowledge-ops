@@ -364,6 +364,27 @@ name match (`ensure_all_claims`). A search still costs 116 transactions and an a
 nodes one at a time. A new tenant ran without the property index for its first minute,
 until Postgres analysed its tables.
 
+## With the text index (spike 0145, 2026-12-07)
+
+The index (ADR 0017) removed the store's text search from the statement mix: 0 of about
+7,000 sampled statements, against 59 to 65% in spike 0141. Search and ask got a little
+cheaper (ask p50 0.32 s at 7,999 records; SQL transactions per ask 549).
+
+Saves got worse. Accepted saves fell from 31 a second to 2 to 5, accepting one went from
+0.03 s to 0.5 to 2.8 s, and 10,000 records was not reached in the time allowed. Causes,
+both in how the index is kept in step, not in the index itself:
+
+1. Catching up called `Store::diff`, which loads every node and edge of the tenant twice
+   (41 to 76% of active statements). It ran before every search and whenever a commit's
+   announcement arrived out of order.
+2. The index was updated inside the save, one index commit per store commit, under one
+   lock per tenant.
+
+Spec 0146 fixes both: catch-up reads the log from the index's commit and only the nodes
+those commits changed, and a commit only queues a background catch-up. The third cost,
+unchanged by the index, is that asks and searches read one node at a time (107 SQL
+transactions per search).
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
