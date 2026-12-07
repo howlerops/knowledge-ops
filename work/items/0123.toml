@@ -1,0 +1,9 @@
+id = "0123"
+title = "A write transaction reads only the sources it uses"
+spec = "docs/specs/0123-write-transaction-reads-only-its-sources.md"
+wave = "59"
+kind = "code"
+depends_on = []
+owns = ["crates/graph/src/**", "crates/graph/tests/**", "crates/graph/AGENTS.md"]
+crates = ["ko-graph"]
+harness = "claude-code-standard"
