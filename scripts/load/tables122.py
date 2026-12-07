@@ -129,3 +129,17 @@ print("### Database size at snapshots (MB; relations are table + TOAST + indexes
 for r in rows:
     if r.get("event") == "snapshot" and r.get("db_mb") is not None:
         print(f"- {r['session']} at {r['seed']}: database {r['db_mb']} MB, RSS {r['rss_mb']} MB, free {r['free_gb']} GB, rows {r.get('rows')}, relations {r.get('relations_mb')}")
+print()
+print("### Privacy read-back (every verify of every row: acknowledged writes read back as their author or admin, as a second person, broad searches by five people)")
+nver = nacked = nleak = nmiss = 0
+bad = []
+for r in rows:
+    v = r.get("verify")
+    if isinstance(v, dict) and "leaks" in v:
+        nver += 1
+        nacked += v.get("acked_chat", 0) + v.get("acked_files", 0) + v.get("acked_interviews", 0)
+        nleak += v["leaks"]
+        nmiss += v.get("missing", 0)
+        if v["leaks"]:
+            bad.append(r["session"])
+print(f"- read-backs: {nver}, acknowledged writes read back: {nacked}, leaks: {nleak}, missing: {nmiss}" + (f", sessions with a leak: {sorted(set(bad))}" if bad else ""))

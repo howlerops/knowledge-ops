@@ -15,6 +15,7 @@
      "workload": "seed",
      "to": 1000,
      "concurrency": 8,
+     "mode": "chat",
      "every": 500,
      "budget_s": 3000.0
     },
@@ -41,6 +42,14 @@
       {
        "name": "whole type: count of live Claim nodes, newest versions",
        "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*) FROM b, node_versions v WHERE v.tenant = '{tenant}'::uuid AND NOT v.deleted AND v.ty = 'Claim' AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "whole type with props, Source (loaded by every write transaction, graph/src/tx.rs 79): rows, bytes",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*), coalesce(sum(length(t.props::text)), 0) AS props_bytes FROM b, node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = '{tenant}'::uuid AND v.ty = 'Source' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "whole type with props, Scope (every write and read, `scopes_at`): rows, bytes",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*), coalesce(sum(length(t.props::text)), 0) AS props_bytes FROM b, node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = '{tenant}'::uuid AND v.ty = 'Scope' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
       },
       {
        "name": "all nodes (what diff and merge load): count",

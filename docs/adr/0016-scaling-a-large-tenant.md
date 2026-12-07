@@ -198,6 +198,50 @@ store, not a tier.** If it is the faster store it should be what every tenant ge
   for development and tests.
 - Not decided: moving an existing tenant from one store to the other.
 
+## The whole server on Postgres, measured (spike 0122, 2026-12-07)
+
+Report: `docs/spikes/0122-load-on-the-postgres-store.md`. One `ko-server` with
+`KO_STORE=postgres`, the load harness of 0112, a stub model, Postgres on the same machine.
+
+| | target | in memory (0095) | bucket (0112) | Postgres (0122) |
+|---|---|---|---|---|
+| saves per second at 1 / 8 / 64 / 256 writers | 50 | 10.8 / 49.3 / 24.3 / 23.3 | 0.25 / 1.2 / 0 / 0 | 3.1 to 4.5 / 12.5 to 15.4 / 6.1 to 7.8 / 0 |
+| largest size reached | 500,000 | about 7,800 | 997 | 8,499 |
+| search p95 at 8 / 64 clients | under 300 ms | - | 52 / 418 ms | 47 / 285 ms at 1,000 records; 109 / 624 ms at 8,499 |
+| mixed 90/10 at 256 clients, operations per second | - | - | 0.4 to 0.5 | 10.2 at 1,000; 3.6 at 8,499 |
+| interviews at 4 and 8 at once | all complete | 87 percent lost at 4 | none completed | 95 to 100 percent completed, none lost |
+
+No acknowledged write was lost, nothing leaked across clearances (44 read-backs of 17,167
+writes), no wedge, no 500, a restart under load lost nothing.
+
+The server is about three times short of the target on an empty graph and about 25 times
+short at 8,499 records. The store is not what limits it. In order:
+
+1. **The cost of a save grows with the number of records.** One save takes 0.2 to 0.3 s
+   on an empty graph and about 9 s at 8,617 records. Every write transaction loads every
+   Source (`crates/graph/src/tx.rs`, `Tx::start_at`), and an ask-and-save pair makes 490
+   to 610 SQL transactions. This is in the engines above the store and applies to every
+   store; the bucket store was too slow for it to show.
+2. **One branch head per tenant.** Every interactive write takes the same row lock.
+   Throughput peaks at 8 writers and is zero at 256 (`503 write_busy`). Group commit does
+   not apply to writes that name an expected head. A second server process adds 0 to 40
+   percent.
+3. **The queue and the worker.** The worker is starved while writers write (2.3 jobs per
+   second at 6,009 records), and with a model that takes 1 s it is held to about one job
+   per second by the model limiter (about 11 model calls per save, by arithmetic).
+
+Also seen: memory at 0.14 MB per record (1.2 GB at 8,499; the cause is not isolated); diff
+at 1.9 to 2.0 s at 8,499 records; an ask that is answered 200 and then ends its stream in
+`head_moved`; summaries dropped on a store error with only a log line; a graceful stop
+that takes 25 s under load; `open` answering 404 for 2 to 6 percent of collected ids (as
+in 0112, not investigated).
+
+**What this changes.** The readiness list for making Postgres the default stands, but the
+target is not reached by finishing that list. The next work is on the three limits above,
+which sit in `ko-graph`, `ko-api` and the worker, and is the same work whichever store is
+the default. Not measured: 10,000 or more records, 5,000 people, several tenants, a tuned
+or remote Postgres, a real model at size, erasure at size.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

@@ -2,8 +2,10 @@
 """Writes the spec 0122 plans (ko-server on the Postgres store) next to this file.
 
     python3 -I plans122.py                       # plan_w122.json, plan_iv122.json, plan_two122.json
+    python3 -I plans122.py sizewrites ALREADY    # plan_sizewrites122.json: 1, 8, 64 writers at the size reached
+    python3 -I plans122.py sizediag ALREADY      # plan_sizediag122.json: stack samples at the size reached, 8 and 64 writers
     python3 -I plans122.py sql ALREADY           # plan_sql122.json: only the SQL probes, on the kept database
-    python3 -I plans122.py size LABEL ALREADY TO BUDGET_S CONC [last]
+    python3 -I plans122.py size LABEL ALREADY TO BUDGET_S CONC [last|-] [chat|interview]
                                                  # plan_size122_LABEL.json: one segment of the size session
 
 The binary is a private copy under /var/tmp/ko-load122 (README, "Spec 0122 additions").
@@ -49,6 +51,12 @@ def diag():
     ds = [sess(f"PX{n}", [wlevel(n)]) for n in (8, 64, 256)]
     ds.append(sess("PX8p", [wlevel(8, profile=5)]))
     return ds
+
+
+def latency():
+    """Not asked by the spec: the same write rows with a model that takes 1 s per call (the harness stub), to see the
+    model limiter (`KO_MODEL_MAX_CONCURRENCY`, 8 by default; lanes of spec 0108)."""
+    return [sess(f"PL{n}", [wlevel(n, 30, latency=1, drain=1800)]) for n in (8, 64)]
 
 
 def interviews():
@@ -125,11 +133,11 @@ SQL_LEVEL = {"workload": "sql", "label": "store queries at this size", "statemen
 ], "keep": 2600, "timeout": 900}
 
 
-def size_segment(label, already, to, budget_s, conc, last=False):
+def size_segment(label, already, to, budget_s, conc, last=False, mode="chat"):
     snap = {"workload": "snapshot", "deep": True}
     levels = []
     if to > already:
-        levels += [{"workload": "seed", "to": to, "concurrency": conc, "every": 500 if to <= 3000 else 2500, "budget_s": budget_s}]
+        levels += [{"workload": "seed", "to": to, "concurrency": conc, "mode": mode, "every": 500 if to <= 3000 else (2500 if mode == "chat" else 120), "budget_s": budget_s}]
     levels += [snap, SQL_LEVEL, {"workload": "branch_ops", "rounds": 2}] + reads() + [snap,
                {"workload": "mix", "clients": 256, "secs": 60, "warm": 5, "drain": 1800}, snap]
     if last:
@@ -142,16 +150,42 @@ def size_segment(label, already, to, budget_s, conc, last=False):
     return s
 
 
+def size_writes(already):
+    """On the kept database: the write rows (1, 8, 64 writers, 20 s) at the size reached."""
+    s = sess("S1", [wlevel(1), wlevel(8), wlevel(64), {"workload": "snapshot", "deep": True}], seed=already, people=128,
+             seed_concurrency=8, seed_drain=3600, keep_data=True)
+    s["attach"] = {"already": already}
+    return s
+
+
+def size_diag(already):
+    """On the kept database: stack samples (gdb, `profile`) during search, open, ask and 8 writers at the size reached,
+    then 64 writers (spec item 6, which code the time is in)."""
+    lv = [{"workload": "search", "clients": 64, "secs": 25, "warm": 5, "profile": 6},
+          {"workload": "open", "clients": 64, "secs": 25, "warm": 5, "profile": 4},
+          {"workload": "ask", "clients": 8, "secs": 25, "warm": 5, "profile": 6},
+          wlevel(8, 25, profile=6), wlevel(64, 20), {"workload": "snapshot", "deep": True}]
+    s = sess("S1", lv, seed=already, people=128, seed_concurrency=8, seed_drain=3600, keep_data=True)
+    s["attach"] = {"already": already}
+    return s
+
+
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "sql":  # plans122.py sql ALREADY: the sql level alone on the kept database of session S1
+    if len(sys.argv) > 1 and sys.argv[1] == "sizewrites":
+        write("plan_sizewrites122.json", [size_writes(int(sys.argv[2]))])
+    elif len(sys.argv) > 1 and sys.argv[1] == "sizediag":
+        write("plan_sizediag122.json", [size_diag(int(sys.argv[2]))])
+    elif len(sys.argv) > 1 and sys.argv[1] == "sql":  # plans122.py sql ALREADY: the sql level alone on the kept database of session S1
         s = sess("S1", [SQL_LEVEL], seed=int(sys.argv[2]), people=16, keep_data=True)
         s["attach"] = {"already": int(sys.argv[2])}
         write("plan_sql122.json", [s])
     elif len(sys.argv) > 1 and sys.argv[1] == "size":
         label, already, to, budget, conc = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6])
-        write(f"plan_size122_{label}.json", [size_segment(label, already, to, budget, conc, last=len(sys.argv) > 7 and sys.argv[7] == "last")])
+        write(f"plan_size122_{label}.json", [size_segment(label, already, to, budget, conc, last=len(sys.argv) > 7 and sys.argv[7] == "last",
+                                                       mode=sys.argv[8] if len(sys.argv) > 8 else "chat")])
     else:
         write("plan_w122.json", writes())
         write("plan_iv122.json", interviews())
         write("plan_diag122.json", diag())
+        write("plan_latency122.json", latency())
         write("plan_two122.json", two_servers())

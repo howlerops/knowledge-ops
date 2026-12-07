@@ -17,10 +17,6 @@
      "secs": 20,
      "warm": 2,
      "drain": 900
-    },
-    {
-     "workload": "snapshot",
-     "deep": true
     }
    ]
   },
@@ -41,10 +37,6 @@
      "secs": 20,
      "warm": 2,
      "drain": 900
-    },
-    {
-     "workload": "snapshot",
-     "deep": true
     }
    ]
   },
@@ -65,10 +57,6 @@
      "secs": 20,
      "warm": 2,
      "drain": 900
-    },
-    {
-     "workload": "snapshot",
-     "deep": true
     }
    ]
   },
@@ -90,10 +78,6 @@
      "warm": 2,
      "drain": 900,
      "profile": 5
-    },
-    {
-     "workload": "snapshot",
-     "deep": true
     }
    ]
   }

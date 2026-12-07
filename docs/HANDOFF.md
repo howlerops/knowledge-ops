@@ -137,24 +137,35 @@ shape of the real one (`evals/results/superseded/README.md`).
   replies are deleted in Slack on erasure, and a refusal is reported and retried); the title and address of a connector document deleted
   at its source; claims from connector chunks replaced by an update; and a merge made between an erasure and
   its purge. A rewritten commit keeps its id but the id no longer verifies as a hash.
-- **Large tenants (ADR 0016, accepted; a choice is waiting for the owner).** The
-  single-process fixes are built (0105 to 0111): on the in-memory server no save,
-  interview reply or upload is lost at 1 to 256 writers and 14 to 65 saves per second are
-  acknowledged. The persistent server on a bucket stores about one save per second
-  (target 50; spike 0112, 997 records reached). Fixed since: the `commit not found` wedge
-  (0113) and `head_moved` reaching the client on interviews, uploads and chat writes
-  (0114). Measured since: the bucket store's commit can go from 108 to 43 requests (0115,
-  prototype kept as `docs/spikes/0115-prototype.patch`, not applied), which reaches the
-  target only if every write is grouped; a prototype Postgres store reaches it at the
-  store (0116, `spikes/0116-pg-store`, not part of the workspace) but lacks fast search,
-  whole-type listing, diff and merge at size, and erasure that reaches the files. Not
-  fixed: 409 after retries on conflict resolution, ontology proposals, file share, labels
-  and erase, MCP, Slack and admin erasure routes; an interview start that loses races
-  repeats its model call; a commit whose index step fails can still appear later; a second
-  writing process on one tenant gets 404s (spike 0109); memory grows to 3.4 to 3.8 GB in a
-  mixed run, unexplained. 0113 and 0114 were not rerun under the load harness. Never
-  measured: 10,000 or more records at the API, several replicas, a model with real
-  latency, purge on a real bucket. The in-memory server holds about 8,000 records in 6 GB.
+- **Large tenants (ADR 0016, accepted; Postgres is to become the default store).** The
+  owner decided Postgres becomes the default store, not a tier, once it is ready (the
+  ordered list is in ADR 0016). Built: `ko-store-pg` (0118, open crate), and `ko-server`
+  chooses it with `KO_STORE=postgres` (0121; the default is still `memory`). The bucket
+  store keeps its fixes (0113 wedge) and reductions (0117: a fresh commit is 25 requests,
+  was 56; reads on a handle that has written refresh the manifest, except while a write
+  of the same process is in flight). Interactive writes retry `head_moved` (0114).
+  Measured on Postgres (spike 0122): 12 to 15 saves per second at 8 writers on an empty
+  graph (target 50), 0 at 256 writers, about 2 per second at 8,499 records; nothing lost,
+  nothing leaked. The limits are above the store: every write transaction loads every
+  Source (`ko-graph` `Tx::start_at`), one branch head per tenant, and the worker starved
+  under write load and held by the model limiter. Not built: the fixes for those three;
+  fast search, whole-type listing, diff and merge at size on Postgres; Helm values for
+  `KO_STORE`; one tick or repair across several processes (it can queue twice); a store
+  field on `/healthz`; moving a tenant between stores. Open questions: one partition per
+  tenant does not suit tens of thousands of small tenants; MemoryStore and the bucket
+  store disagree on purge at kept commits; erased text stays in WAL, backups and replicas
+  until the operator removes it. Not fixed: 409 after retries on conflict resolution,
+  ontology proposals, file share, labels and erase, MCP, Slack and admin erasure routes;
+  an ask can answer 200 and end its stream in `head_moved`; summaries are dropped on a
+  store error; an interview start that loses races repeats its model call; memory grows
+  0.14 MB per record, unexplained. Never measured: 10,000 or more records at the API,
+  5,000 people, a real model at size, purge on a real bucket.
+- **Local code mods (ADR 0015 decisions of 2026-12-06).** Built: the tenant switch and
+  the loaded-mods record in `ko-api` (0119), the mod contract and capability gate in
+  `apps/ui/src/mods` (0120; 38 tests pass). Not run: the TSX screens and
+  `tests/mods/ui.test.mjs` (the nsh CLI is not on the build machine), so
+  `STUB_EXAMPLE_MODS` is off. Not built: the client's report of loaded mods, the network
+  relay, the native engine, app home and data mods.
 - **Dev access, customisation, Fly (ADR 0015; specs 0097 to 0104).** Built and tested
   offline: the dev flag and change requests, the CI workflow and its scripts, the signed
   result callback and the canary cookie, customisation items with scopes, the Customise
