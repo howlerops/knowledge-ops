@@ -9,7 +9,7 @@ Each run is the full scenario set against a fresh in-memory server (`python3 eva
 | Provider | Model | Runs | Fully green runs | Checks passed | Core | Hard | Mean time per run | Retries | Failed jobs | Last run |
 |---|---|---|---|---|---|---|---|---|---|---|
 | openai | `gpt-6.2-astra` | 1 | 1 of 1 | 163 of 163 (100.0%) | 33 of 33 (100.0%) | 130 of 130 (100.0%) | 1349 s | 0 | 0 | 2026-12-03 |
-| zai | `glm-5.4` | 3 | 2 of 3 | 486 of 489 (99.4%) | 98 of 99 (99.0%) | 388 of 390 (99.5%) | 1333 s | 100 | 0 | 2026-12-05 |
+| zai | `glm-5.4` | 5 | 4 of 5 | 812 of 815 (99.6%) | 164 of 165 (99.4%) | 648 of 650 (99.7%) | 1410 s | 170 | 0 | 2026-12-07 |
 | openai | `gpt-5.4-mini-2026-03-17` | 3 | 1 of 3 | 487 of 490 (99.4%) | 99 of 99 (100.0%) | 388 of 391 (99.2%) | 576 s | 24 | 0 | 2026-12-03 |
 
 Ordered by share of fully green runs, then checks passed, then speed. `Core` is the three original scenarios (the quick run), `Hard` the scenarios added by spec 0045 (`python3 evals/bench.py --tags hard`); `not run` means no result file contains them yet.
@@ -32,9 +32,9 @@ No check failed in any run.
 
 | Scenario | Check | Failed in |
 |---|---|---|
-| ambiguous_follow_ups | f3 citations concern Orbit only | 1 of 3 runs |
-| ambiguous_follow_ups | f6 cites claims about both companies and no other | 1 of 3 runs |
-| multilingual_reply | claim: annual contract discount (in English) | 1 of 3 runs |
+| ambiguous_follow_ups | f3 citations concern Orbit only | 1 of 5 runs |
+| ambiguous_follow_ups | f6 cites claims about both companies and no other | 1 of 5 runs |
+| multilingual_reply | claim: annual contract discount (in English) | 1 of 5 runs |
 
 ## Hard scenarios: who failed what
 
@@ -45,8 +45,8 @@ No check failed in any run.
 | openai `gpt-5.4-mini-2026-03-17` | f4 'which of the two' names both companies | 1 of 3 runs |
 | openai `gpt-5.4-mini-2026-03-17` | step 1: ensure_ontology | 1 of 3 runs |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | f3 citations concern Orbit only | 1 of 3 runs |
-| zai `glm-5.4` | f6 cites claims about both companies and no other | 1 of 3 runs |
+| zai `glm-5.4` | f3 citations concern Orbit only | 1 of 5 runs |
+| zai `glm-5.4` | f6 cites claims about both companies and no other | 1 of 5 runs |
 
 ### conflicting_sources_three_way
 
@@ -54,7 +54,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ### crowded_tenant
 
@@ -62,7 +62,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ### long_interview
 
@@ -70,7 +70,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ### many_entities_precision
 
@@ -78,7 +78,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | fifteen customers, none duplicated, none merged | 1 of 3 runs |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ### multilingual_mixed
 
@@ -86,7 +86,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ### opinion_vs_resolved_fact
 
@@ -94,7 +94,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ### preference_adherence
 
@@ -102,7 +102,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ### refusal_and_honesty
 
@@ -110,7 +110,7 @@ No check failed in any run.
 |---|---|---|
 | openai `gpt-5.4-mini-2026-03-17` | no check failed in 3 runs | |
 | openai `gpt-6.2-astra` | no check failed in 1 runs | |
-| zai `glm-5.4` | no check failed in 3 runs | |
+| zai `glm-5.4` | no check failed in 5 runs | |
 
 ## Not evaluated
 
