@@ -1,6 +1,6 @@
 //! The answer engine.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
@@ -8,9 +8,9 @@ use std::sync::Arc;
 use ko_graph::{Graph, View};
 use ko_index::{EmbeddingIndex, rrf};
 use ko_kernel::{
-    Actor, BranchName, Cause, Claim, ClaimId, Conflict, ConflictStatus, DERIVED_FROM, Node, NodeId,
-    Pack, PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record, ScopeKind,
-    TenantCtx, TypeName,
+    Actor, BranchName, Cause, Claim, ClaimId, Conflict, ConflictStatus, DERIVED_FROM, KernelType,
+    Node, NodeId, Pack, PackId, PackTarget, Person, Question, QuestionId, QuestionStatus, Record,
+    ScopeKind, TenantCtx, TypeName,
 };
 use ko_models::ModelSet;
 use ko_packs::best_pack;
@@ -428,12 +428,12 @@ impl AnswerEngine {
             return Err(AnswerError::EmptyQuestion);
         }
         let view = match access {
-            Access::Asker => self.graph.view(ctx, &Ref::main()).await?,
-            Access::Member => {
-                self.graph
-                    .view_as(ctx, &Ref::main(), public_principal())
-                    .await?
-            }
+            Access::Asker => self.graph.view(ctx, &Ref::main()).await?.with_memo(),
+            Access::Member => self
+                .graph
+                .view_as(ctx, &Ref::main(), public_principal())
+                .await?
+                .with_memo(),
         };
         let first_name = match access {
             Access::Asker => self.first_name(ctx, &view).await?,
@@ -605,33 +605,8 @@ impl AnswerEngine {
         // a side was already collected: the subject's disagreement must not depend on what
         // packs or the walk happened to reach. Any other open conflict with a collected side
         // is kept apart, only to be reported if the answer ends up citing one of its sides.
-        let mut conflicts: Vec<Conflict> = Vec::new();
-        let mut unrelated: Vec<Conflict> = Vec::new();
-        for c in view.records::<Conflict>().await? {
-            if c.value.status != ConflictStatus::Open {
-                continue;
-            }
-            let c = c.value.clone();
-            let mut related = false;
-            for id in &c.claims {
-                let subject = match walker.claims.get(id) {
-                    Some(cand) => Some(cand.claim.subject),
-                    None => view
-                        .record::<Claim>((*id).into())
-                        .await?
-                        .map(|rec| rec.value.subject),
-                };
-                if subject.is_some_and(|s| seed_focus.contains(&s)) {
-                    related = true;
-                    break;
-                }
-            }
-            if related {
-                conflicts.push(c);
-            } else if c.claims.iter().any(|id| walker.claims.contains_key(id)) {
-                unrelated.push(c);
-            }
-        }
+        let (conflicts, unrelated) =
+            open_conflicts_near(&view, &walker.claims, &seed_focus).await?;
         for c in &conflicts {
             let mut sides = Vec::new();
             for id in &c.claims {
@@ -996,7 +971,10 @@ impl AnswerEngine {
     ) -> Result<QuestionId, AnswerError> {
         let sys = ctx.with_actor(Actor::System);
         let sys_view = self.graph.view(&sys, &Ref::main()).await?;
-        let existing = sys_view.records::<Question>().await?;
+        // Only the Questions with this exact text (one by-property read), not every Question.
+        let existing = sys_view
+            .records_by_prop::<Question>("text", &json_of(&text)?)
+            .await?;
         if let Some(q) = existing.iter().find(|q| {
             q.value.text == text
                 && matches!(q.value.status, QuestionStatus::Open | QuestionStatus::Asked)
@@ -1007,7 +985,8 @@ impl AnswerEngine {
         }
         let derived =
             QuestionId::from_uuid(uuid::Uuid::new_v5(&QUESTION_NAMESPACE, text.as_bytes()));
-        let id = if existing.iter().any(|q| q.value.id == derived) {
+        // The derived id is taken by any Question (any text): read that one node by id.
+        let id = if sys_view.record::<Question>(derived.into()).await?.is_some() {
             QuestionId::new()
         } else {
             derived
@@ -1040,6 +1019,79 @@ impl AnswerEngine {
         .await?;
         Ok(id)
     }
+}
+
+/// The JSON a record stores for `v` (ids and enums are strings), as the by-property reads compare.
+fn json_of<T: serde::Serialize + ?Sized>(v: &T) -> Result<serde_json::Value, AnswerError> {
+    serde_json::to_value(v)
+        .map_err(|e| AnswerError::Kernel(ko_kernel::KernelError::Decode(e.to_string())))
+}
+
+/// The open conflicts that bear on the question, without listing the tenant's conflicts
+/// (spec 0139). Returns `(related, unrelated)` in conflict id order:
+///
+/// - related: a side is a claim the view shows whose subject is in `seed_focus`;
+/// - unrelated: not related, but a side is a claim the walk collected (`walked`).
+///
+/// A conflict is one of these only if it names a claim the view shows that either has a subject
+/// in `seed_focus` or was collected, so the conflicts are read by the `claims` property, once per
+/// such claim, instead of every conflict of the tenant being listed and its claims read. The
+/// claims are the walk's (bounded by the packs and the walk's limits) and the claims about the
+/// seeds (one by-`subject` read per seed, at most `max_seeds`); neither grows with the number of
+/// unrelated records. Everything goes through the asker's view: a claim or conflict the asker may
+/// not read is missing, as before.
+async fn open_conflicts_near(
+    view: &View,
+    walked: &BTreeMap<ClaimId, crate::walk::Cand>,
+    seed_focus: &[NodeId],
+) -> Result<(Vec<Conflict>, Vec<Conflict>), AnswerError> {
+    let mut near: BTreeSet<ClaimId> = walked.keys().copied().collect();
+    for subject in seed_focus {
+        for node in view
+            .nodes_by_prop(&TypeName::new(Claim::TYPE), "subject", &json_of(subject)?)
+            .await?
+        {
+            if let Some(c) = crate::walk::claim_of(&node)? {
+                near.insert(c.id);
+            }
+        }
+    }
+    let mut open: BTreeMap<ko_kernel::ConflictId, Conflict> = BTreeMap::new();
+    for claim in near {
+        for rec in view
+            .records_by_prop::<Conflict>("claims", &json_of(&claim)?)
+            .await?
+        {
+            if rec.value.status == ConflictStatus::Open {
+                open.entry(rec.value.id)
+                    .or_insert_with(|| rec.value.clone());
+            }
+        }
+    }
+    let mut conflicts: Vec<Conflict> = Vec::new();
+    let mut unrelated: Vec<Conflict> = Vec::new();
+    for c in open.into_values() {
+        let mut related = false;
+        for id in &c.claims {
+            let subject = match walked.get(id) {
+                Some(cand) => Some(cand.claim.subject),
+                None => view
+                    .record::<Claim>((*id).into())
+                    .await?
+                    .map(|rec| rec.value.subject),
+            };
+            if subject.is_some_and(|s| seed_focus.contains(&s)) {
+                related = true;
+                break;
+            }
+        }
+        if related {
+            conflicts.push(c);
+        } else if c.claims.iter().any(|id| walked.contains_key(id)) {
+            unrelated.push(c);
+        }
+    }
+    Ok((conflicts, unrelated))
 }
 
 const QUESTION_NAMESPACE: uuid::Uuid =

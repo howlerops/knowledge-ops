@@ -166,3 +166,24 @@ implements it.
   call. A lone capitalised word in a German text is not read as a name (nouns are capitalised).
 - `AskContext.last_subjects` is new (`#[serde(default)]`; build contexts with `..Default`).
 - Tests: `tests/follow_up.rs` (scripted router counts its calls).
+
+## Reads that do not grow with the tenant (spec 0139)
+
+- The ask's view is `with_memo()` (per ask: one commit, one principal). Measured on a tenant of 20
+  and of 2,000 unrelated records (`crates/chat/tests/ask_reads.rs`): one answered ask made 66 vs 858
+  `get_node Claim` (each with a `resolve`, the erased-claim check) and listed every Conflict, every
+  Memory and (unanswered) every Question; now the same calls at both sizes.
+- Conflicts (`open_conflicts_near`): not a listing of every conflict with each side read. The open
+  conflicts are those naming a claim the walk collected or a claim about a seed (by `claims`, one
+  by-property read per claim; by `subject`, one per seed), classified as before (related: a side's
+  subject is a seed; unrelated: a side was collected), in conflict id order. A claim or conflict the
+  asker may not read is missing, as before. Cost grows with the claims of the seed entities, not with
+  the tenant.
+- `queue_question` reads the Questions with the same text (`records_by_prop`, `text`) and the
+  derived id by id, not every Question.
+- Left, bounded by config: `context.focus` (`MAX_FOCUS` 12 in the chat), vector hits and search hits
+  (`max_seeds * 4` readable), the walk (`max_expansions`), pack citations. Left, grows with the
+  tenant: `best_pack` (`ko-packs`) lists every Pack once per pack target; `View::search` reads each
+  hit before dropping the unreadable ones, so many matching unreadable nodes (other people's turns)
+  cost one read each until `limit` readable hits are found; `redact_erased` costs a `resolve` per
+  Claim read (`ko-graph`, `graph.rs`).

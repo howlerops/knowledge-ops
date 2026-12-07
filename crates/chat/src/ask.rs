@@ -196,9 +196,16 @@ impl ChatEngine {
         if self.config.memories_in_context == 0 || !self.memory_on(user, person).await? {
             return Ok(Vec::new());
         }
+        // Only this person's Memory nodes (one by-property read on `person`), not every
+        // memory of the tenant; the view still shows only what the asker may read.
         let mut memories: Vec<Memory> = Vec::new();
         for n in user
-            .nodes_of_type(&ko_kernel::TypeName::new(Memory::TYPE))
+            .nodes_by_prop(
+                &ko_kernel::TypeName::new(Memory::TYPE),
+                "person",
+                &serde_json::to_value(person)
+                    .map_err(|e| ko_kernel::KernelError::Decode(e.to_string()))?,
+            )
             .await?
         {
             let m = record_of::<Memory>(&n)?.value;

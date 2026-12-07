@@ -81,3 +81,16 @@ same layer as `skills` and `connectors`.
   wraps only the commit of a turn, capture, thread or memory write, never a model call, so a retry
   is cheap and repeats nothing visible. A closure given to `retry` must read the head itself on
   every call and must be safe to run again.
+
+## Reads that do not grow with the tenant (spec 0139)
+
+- `relevant_memories` and `memories_in` read the person's Memory nodes with one `nodes_by_prop` on
+  `person` through the asker's view (same set as listing every Memory and keeping `person ==`;
+  other people's memories were unreadable anyway). `begin` gives its view a memo (one read-then-write,
+  pinned to one commit and one principal), so a node `store_turn` looks at twice is read once.
+- Test: `tests/ask_reads.rs` counts every store call of an answered and of an unanswered ask on a
+  tenant of 20 and of 2,000 unrelated records and asserts they are equal except `nodes_by_type Pack`
+  (`best_pack`, `ko-packs`), which it asserts still grows. See `crates/answer/AGENTS.md`.
+- Bounded by the thread or by config, left: `turns_of` and the per-turn `node` in `prepare` (turns
+  of this thread), `restrictions` (citations and pack citations), the topic counters (cited
+  subjects). `popular_subjects` and the erase paths list a whole type by design (not on the ask).

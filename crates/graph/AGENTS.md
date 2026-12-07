@@ -206,3 +206,20 @@ text; reports hold ids and counts.
 - Epoch: the tx reads the tenant's epoch before its table; `note_commit` inserts with that epoch, so a
   `forget_tenant` (purge) between start and commit refuses the entry.
 - `View::scope_table()` is public (tests compare it with a fresh listing).
+
+## By-property reads and a per-view memo (spec 0139)
+
+- `View::nodes_by_prop(ty, key, value)`, `nodes_by_prop_path(ty, path, value)` and
+  `records_by_prop::<T>(key, value)` are `nodes_of_type` restricted to the nodes whose STORED
+  property matches (`Store::nodes_by_prop` / `nodes_by_prop_path`, an index on a backend that has
+  one), sorted by node id. Every node goes through the same `present` as `nodes_of_type`: an
+  unreadable node is missing, a Source is opened, a Claim is redacted if erased. The match is on
+  the stored node, so a redacted Claim is still found by its stored `subject` but not by its
+  blanked `object`. A non-scalar value is `StoreError::Unsupported`. Tests:
+  `tests/view_by_prop.rs` (equal to the hand-filtered listing for member, lead and admin; nothing
+  unreadable returned).
+- `View::with_memo()` makes the view read each node once (`node` and the by-property reads fill it).
+  The memo is in the `View`, which is fixed to one commit and one principal, so it is per request,
+  never shared across principals, commits or tenants. A Source is never memoised (its content is
+  opened with a key that can be shredded). Use it for one request, not for a view kept for long:
+  an erasure after the read is not seen by a remembered Claim. Off unless asked for.

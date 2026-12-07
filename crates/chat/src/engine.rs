@@ -132,7 +132,9 @@ impl ChatEngine {
         actor: Actor,
     ) -> Result<(View, Tx), ChatError> {
         let sys = sys_ctx(ctx);
-        let view = self.graph.view(&sys, &Ref::main()).await?;
+        // A memo for this one read-then-write: a node the turn or capture looks at twice is read
+        // once (the view is pinned to one commit and one principal, and dies with the call).
+        let view = self.graph.view(&sys, &Ref::main()).await?.with_memo();
         let tx = self
             .graph
             .tx_on_behalf_at(&sys, &BranchName::main(), actor, view.commit())

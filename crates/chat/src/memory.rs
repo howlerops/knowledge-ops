@@ -287,7 +287,13 @@ impl ChatEngine {
     /// `person`'s memories as `view` shows them, oldest first.
     async fn memories_in(&self, view: &View, person: PersonId) -> Result<Vec<Memory>, ChatError> {
         let mut out = Vec::new();
-        for n in view.nodes_of_type(&TypeName::new(Memory::TYPE)).await? {
+        // One by-property read on `person`, not a listing of every memory of the tenant.
+        let who = serde_json::to_value(person)
+            .map_err(|e| ko_kernel::KernelError::Decode(e.to_string()))?;
+        for n in view
+            .nodes_by_prop(&TypeName::new(Memory::TYPE), "person", &who)
+            .await?
+        {
             let m = record_of::<Memory>(&n)?.value;
             if m.person == person {
                 out.push(m);

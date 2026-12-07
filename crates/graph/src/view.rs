@@ -1,5 +1,8 @@
 //! Read views: every result passes through the authorizer.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use ko_kernel::{
     Claim, CommitId, Edge, KernelType, Node, NodeId, Record, ScopeId, ScopeKind,
     Source as KernelSource, TenantCtx, TypeName,
@@ -18,6 +21,8 @@ pub struct View {
     commit: CommitId,
     principal: Principal,
     scopes: ScopeTable,
+    /// Per-view read memo (see [`View::with_memo`]); `None` unless asked for.
+    memo: Option<Mutex<HashMap<NodeId, Option<Authorized<Node>>>>>,
 }
 
 impl View {
@@ -34,6 +39,36 @@ impl View {
             commit,
             principal,
             scopes,
+            memo: None,
+        }
+    }
+
+    /// Makes this view remember what `node` (and the by-property reads) return, so one node is
+    /// read from the store once per view. For one request: a view is fixed at one commit and one
+    /// principal, and the memo lives and dies with it, so it is never shared across principals,
+    /// commits or tenants, and it holds only what `present` already let this principal read. A
+    /// Source is never remembered (its content is opened with a key that can be shredded). Not
+    /// for a view kept for long: an erasure after the read is not seen by a remembered Claim.
+    pub fn with_memo(mut self) -> Self {
+        self.memo = Some(Mutex::new(HashMap::new()));
+        self
+    }
+
+    fn remembered(&self, id: NodeId) -> Option<Option<Authorized<Node>>> {
+        let memo = self.memo.as_ref()?;
+        memo.lock().ok()?.get(&id).cloned()
+    }
+
+    fn remember(&self, id: NodeId, read: &Option<Authorized<Node>>) {
+        let Some(memo) = &self.memo else { return };
+        if read
+            .as_ref()
+            .is_some_and(|n| n.ty.as_str() == KernelSource::TYPE)
+        {
+            return;
+        }
+        if let Ok(mut m) = memo.lock() {
+            m.insert(id, read.clone());
         }
     }
 
@@ -77,11 +112,16 @@ impl View {
 
     /// `None` when the node does not exist OR the principal may not read it (no existence leak).
     pub async fn node(&self, id: NodeId) -> Result<Option<Authorized<Node>>, GraphError> {
-        let node = self.graph.store.get_node(&self.ctx, &self.at(), id).await?;
-        match node {
-            Some(n) => self.present(n).await,
-            None => Ok(None),
+        if let Some(read) = self.remembered(id) {
+            return Ok(read);
         }
+        let node = self.graph.store.get_node(&self.ctx, &self.at(), id).await?;
+        let read = match node {
+            Some(n) => self.present(n).await?,
+            None => None,
+        };
+        self.remember(id, &read);
+        Ok(read)
     }
 
     pub async fn record<T: KernelType>(
@@ -114,6 +154,72 @@ impl View {
         let mut out = Vec::with_capacity(nodes.len());
         for n in nodes {
             if let Some(n) = self.present(n).await? {
+                out.push(n);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The nodes of type `ty` whose top-level property `key` equals `value` (or, for an array
+    /// property, contains it), readable by this view's principal: exactly `nodes_of_type(ty)`
+    /// restricted to the nodes whose STORED property matches, sorted by node id, but read with
+    /// `Store::nodes_by_prop` (an index on a backend that has one) instead of a listing of the
+    /// type. Every node goes through the same `present` as `nodes_of_type`, so an unreadable
+    /// node is missing, never an error. `value` must be a scalar (`StoreError::Unsupported`
+    /// otherwise). The match is on the stored node: a Claim's `statement` or `object` blanked
+    /// by an erasure is matched by what is stored, not by the blanked text.
+    pub async fn nodes_by_prop(
+        &self,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Authorized<Node>>, GraphError> {
+        let nodes = self
+            .graph
+            .store
+            .nodes_by_prop(&self.ctx, &self.at(), ty, key, value)
+            .await?;
+        self.present_all(nodes).await
+    }
+
+    /// [`View::nodes_by_prop`] on a nested property: `path` is object keys from the top of the
+    /// props (`["object", "node"]`), as `Store::nodes_by_prop_path`.
+    pub async fn nodes_by_prop_path(
+        &self,
+        ty: &TypeName,
+        path: &[&str],
+        value: &serde_json::Value,
+    ) -> Result<Vec<Authorized<Node>>, GraphError> {
+        let nodes = self
+            .graph
+            .store
+            .nodes_by_prop_path(&self.ctx, &self.at(), ty, path, value)
+            .await?;
+        self.present_all(nodes).await
+    }
+
+    /// [`View::nodes_by_prop`], decoded as `T` (like [`View::records`]).
+    pub async fn records_by_prop<T: KernelType>(
+        &self,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Authorized<Record<T>>>, GraphError> {
+        let nodes = self
+            .nodes_by_prop(&TypeName::new(T::TYPE), key, value)
+            .await?;
+        let mut out = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            out.push(n.try_map(|n| Record::<T>::from_node(&n))?);
+        }
+        Ok(out)
+    }
+
+    async fn present_all(&self, nodes: Vec<Node>) -> Result<Vec<Authorized<Node>>, GraphError> {
+        let mut out = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            let id = n.id;
+            if let Some(n) = self.present(n).await? {
+                self.remember(id, &Some(n.clone()));
                 out.push(n);
             }
         }
