@@ -121,3 +121,11 @@ Ports 39700-39799 (`KO_LOAD_API_PORT=39711 KO_LOAD_API2_PORT=39712 KO_LOAD_STUB_
 with `sys.path` pointing at this directory when using `python3 -I` from another one. `ALREADY` is the real number of `Source` nodes: `select count(distinct node_id) from node_versions where ty='Source'`
 (the measure rows add saves). `pgclassify141.py FILE...` sorts a `pg_stat_activity` sample (`time|age|statement` lines) into statement kinds. Results: `results/0141-*.jsonl`, `results/0141-notes-pg-activity-*.txt`,
 `results/0141-profile-drain-during-seed-10000.txt`, server logs gzipped in `results/0141-logs/`.
+
+## Spec 0145 additions (the 0141 rows again, with the on-disk text index of ADR 0017)
+
+Ports 39500-39599 (`KO_LOAD_API_PORT=39511 KO_LOAD_API2_PORT=39512 KO_LOAD_STUB_PORT=39510 KO_LOAD_PG_DB=ko_w145 KO_LOAD_ROOT=/var/tmp/ko-load145 KO_LOAD_BIN=/var/tmp/ko-load145/ko-server`).
+`plans145.py` is `plans141.py` with `KO_INDEX_DIR=/var/tmp/ko-load145/index` in every session's environment and the kinds `seed`, `measure`, `check` (seed, wait for the analyse, 8 writers, property-index counters),
+`restart` (stop, start, time the first search and ask), `reduced` (reads, 1 writer, 8 writers sampled, one restart: a larger size when the budget is short) and `diag LABEL ALREADY disk|memory`
+(8 writers with stack samples, with or without `KO_INDEX_DIR`). `sampler145.sh FILE STOPFILE DB PORT` samples `pg_stat_activity` every 0.3 s for the whole run (600 characters per statement);
+`pgclassify145.py FILE [FROM TO]` sorts a window of it (HH:MM:SS) into kinds, including the two full-snapshot loads of `PgStore::diff`; `tables145.py` prints `results/0145-*.jsonl` (`results/tables-0145.md`).
