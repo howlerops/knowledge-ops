@@ -144,7 +144,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0116 | Spike: Postgres as the graph store, measured | 54 | spike | claude-code-standard | landed | 92cf9aa |
 | 0117 | The bucket store commits with fewer requests | 56 | code | claude-code-standard | ready |  |
 | 0118 | ko-store-pg: a Store on Postgres (stage 1, the crate) | 56 | code | claude-code-standard | ready |  |
-| 0119 | A tenant admin can turn local code mods off | 56 | code | claude-code-standard | ready |  |
+| 0119 | A tenant admin can turn local code mods off | 56 | code | claude-code-standard | landed | 17e8b96 |
 | 0120 | The local mod contract, with no engine | 56 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->

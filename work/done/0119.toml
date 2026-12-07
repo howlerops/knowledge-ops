@@ -1,0 +1,6 @@
+id = "0119"
+commit = "17e8b96"
+landed_at = "2026-12-07T00:00:24Z"
+agent = "worker0119"
+tests_passed = 285
+notes = "Tenant setting local_mods (allowed or off), admin change audited, load reports audited and listed per tenant; value also on GET /v1/me. Client policy, not enforcement"
