@@ -158,9 +158,31 @@ download tickets (a ticket issued by one process redeems, once, on another; only
 stored) and the job queue (a job is leased by one process at a time, so it runs once; a job whose
 process died is taken again when its lease ends, and that counts as a failed attempt). The lease is
 30 seconds unless `KO_JOB_LEASE_SECS` (30 to 86400) says otherwise; a running job renews its lease
-every third of that (spec 0111), so the lease need not outlast the job. Migrations are safe to start together. What is **not** shared is each tenant's graph,
-its files and its search index: a tenant's graph is opened by one process (above), so the processes
-are not interchangeable replicas of one tenant.
+every third of that (spec 0111), so the lease need not outlast the job. Migrations are safe to start together. With the in-memory or the Omnigraph store what is **not**
+shared is each tenant's graph, its files and its search index: a tenant's graph is opened by one
+process (above), so the processes are not interchangeable replicas of one tenant.
+
+**`ko-server` on Postgres (spec 0121, `KO_STORE=postgres`).** The graphs are in the database too
+(`ko-store-pg`), so what a restart keeps is: every graph (chat saves, interviews, uploaded files'
+records, the ledger), the tenant registry, the job queue (a job queued before a stop runs after the
+start), cookie sessions and download tickets. What it does not keep: the embedding index (it is
+rebuilt at every start), the dev bearer token table (made again from `KO_DEV_TOKEN`), and a vault
+that is not on a volume (`KO_VAULT_DIR` must survive the restart, or sealed sources cannot be
+read). Several `ko-server` processes may serve **one tenant** on one database: writes go through the
+store's per-branch lock, so no acknowledged write is lost, and a job is leased by one process at a
+time. Residual: each process queues its own scheduled tick for every tenant, so a scheduled skill
+can be queued twice in a tick interval, and the start-up crash repair of two processes starting at
+once may queue the ingest of the same uningested source twice. Both are idempotent in what they
+store, not in what they cost. The store is not the default: set `KO_STORE=postgres`.
+
+**Erasure on Postgres.** The purge rewrites the erased text in the database and scrubs the tenant's
+text partition (`VACUUM FULL`) so the old tuples leave the data files; it cannot do that while a
+session, prepared transaction, replication slot or replica holds a snapshot older than the purge.
+Then the server tries the scrub again after 0.5 s and 1 s, and if it still cannot finish it logs the
+counts (never text), leaves the erasure `pending` (never `done`, no dead-lettered job) and the purge
+check queues it again every tick once the erasure is more than an hour old. Keep long transactions
+away from this database. WAL, backups and replicas keep the text until their retention ends: see
+`crates/store-pg/AGENTS.md`, "What the crate cannot do".
 
 A process only leases the jobs of tenants it can serve: the registered tenants whose graph its store
 holds (for `ko-server`, the graphs in its own memory; for a persistent host, every tenant whose data
@@ -261,6 +283,8 @@ and the server says nothing is configured (HTTP 501) rather than guessing.
 | Variable | Default | Helm key | Meaning |
 |---|---|---|---|
 | `KO_DATABASE_URL` | unset | `postgres.enabled`, Secret key `postgres.urlKey` | Postgres connection URL. Moves the tenant registry, the usage meter, cookie sessions and the job queue into Postgres; migrations run at start. Unset: the backend's own registry (`tenants.json` on the omnigraph server, memory on `ko-server`), an in-memory meter and queue, memory sessions. A Secret value. Tested against a real Postgres 16: the suite run with `KO_TEST_DATABASE_URL` (204 tests), two server processes sharing one database (spec 0070), a session across a restart (spec 0083), and inside a kind cluster in CI (spec 0084). |
+| `KO_STORE` | `memory` (until a later spec changes the default) | not in the chart yet | Where `ko-server` keeps the graphs: `memory` (lost at exit) or `postgres` (spec 0121). Anything else is a start error. `ko-server-omnigraph` does not read it. With `postgres`: `KO_DATABASE_URL` is required (registry, queue, sessions must outlive the process like the graphs), `KO_STORE_DATABASE_URL` is optional, the vault must be durable (`KO_VAULT_DIR` and `KO_MASTER_KEY`) for uploads and erasure, group commit is on, tables are created at start, and `KO_EXIT_WHEN_IDLE_SECONDS` is accepted. The start log says `store="postgres"`, never the URL. |
+| `KO_STORE_DATABASE_URL` | the value of `KO_DATABASE_URL` | not in the chart yet | Postgres URL for the graphs when `KO_STORE=postgres`, if they should live in another database than the control plane. A Secret value, never logged. The role needs CREATE on its schema (one partition table is made per tenant) and, for the scrub to see every blocking session, `pg_read_all_stats`. |
 | `KO_VAULT_DIR` | unset | `vault.dir` | Directory for sealed blobs and secrets. Must be given together with `KO_MASTER_KEY`. Put it on a persistent volume (the chart's default is `/data/vault`). |
 | `KO_MASTER_KEY` | unset | `vault.enabled`, Secret key `vault.masterKeyKey` | Base64 of 32 random bytes (`openssl rand -base64 32`), the local key that wraps every per-source key and secret. A Secret value. Losing it makes stored secrets and sealed sources unreadable. A cloud KMS replaces it in production; that is not built. |
 | `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET` | unset | `oidc.*`, Secret key `oidc.clientSecretKey` | OpenID Connect sign-in. All three, plus `KO_PUBLIC_URL`, turn it on. The client secret is a Secret value. An issuer whose certificate comes from a private CA is trusted by setting `SSL_CERT_FILE` to that CA's PEM file for the server (run that way against Dex); plain http is accepted only for a loopback issuer. After the provider rotates its signing key the server fetches the new one on demand, at most once every 30 seconds: a sign-in inside that window is refused with a readable message and works on retry. |
@@ -348,7 +372,7 @@ in compose); the chart and the compose file never hold a value.
 | Variable | Default | Helm key | Meaning |
 |---|---|---|---|
 | `KO_SHUTDOWN_GRACE_SECONDS` | `25` (0 to 600) | `server.shutdownGraceSeconds` | How long a stop (SIGTERM, SIGINT) waits for requests in flight and running jobs, then exits 0. The chart refuses to render unless `terminationGracePeriodSeconds` is at least this plus 10 (default 45 against 25), so Kubernetes does not kill the pod mid-stop. |
-| `KO_EXIT_WHEN_IDLE_SECONDS` | unset = never (1 to 86400) | `server.exitWhenIdleSeconds` | Exit 0 after this long with no request, job or due duty. **Leave unset on Kubernetes**: the StatefulSet restarts a pod that exits, so it would only restart. It is for a platform that stops an exited Machine (`docs/DEPLOY-FLY.md`). `ko-server` (memory graphs) refuses it. |
+| `KO_EXIT_WHEN_IDLE_SECONDS` | unset = never (1 to 86400) | `server.exitWhenIdleSeconds` | Exit 0 after this long with no request, job or due duty. **Leave unset on Kubernetes**: the StatefulSet restarts a pod that exits, so it would only restart. It is for a platform that stops an exited Machine (`docs/DEPLOY-FLY.md`). `ko-server` refuses it with `KO_STORE=memory` (memory graphs would be lost) and accepts it with `KO_STORE=postgres`. |
 | `KO_WAKE_INTERVAL_SECONDS` | unset (1 to 604800) | `server.wakeIntervalSeconds` | The period of an outside cron that calls `/healthz` to start a stopped process. Work due sooner keeps the process up; work due later waits for the wake. |
 | `KO_TICK_SECS` | `900` (0, or 30 to 86400) | `server.tickSeconds` | Seconds between the scheduled ticks queued for each tenant the process serves: scheduled skills, connector syncs (every tick), the purge retry, the popular pack refresh. `0` is off. A tick with nothing due makes no model call. With connectors, set it at least as high as `KO_WAKE_INTERVAL_SECONDS` if the process should sleep between wakes. Set with `--set-string`, so `0` is not read as unset. |
 | `KO_JOB_POLL_SECS` | `5` (1 to 3600) | `server.jobPollSeconds` | Seconds between background drains of the job queue. |

@@ -677,7 +677,7 @@ impl OmnigraphStore {
                 .await?;
             g.remember(&Rec {
                 og: og.clone(),
-                ..rec
+                ..rec.clone()
             });
             og
         } else {

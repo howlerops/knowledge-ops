@@ -77,6 +77,14 @@ pub struct WorldOptions {
     pub slack_api: Option<url::Url>,
     /// The store under the runtime (spec 0085); an in-memory one when `None`.
     pub store: Option<Arc<dyn ko_store::Store>>,
+    /// The tenant registry (spec 0121); a memory one when `None`. Sharing one between two worlds
+    /// stands for a registry that outlives the process.
+    pub registry: Option<Arc<dyn ko_control::TenantRegistry>>,
+    /// The job queue (spec 0121); a memory queue (that can be told to refuse) when `None`.
+    pub queue: Option<Arc<dyn JobQueue>>,
+    /// The vault (spec 0121); with `vault` true and none given, an in-memory one. Sharing one
+    /// between two worlds stands for a vault directory that outlives the process.
+    pub vault_given: Option<Arc<ko_vault::Vault>>,
 }
 
 pub const SLACK_SECRET: &str = "slack-signing-secret-for-tests";
@@ -331,6 +339,9 @@ impl World {
             manual_worker,
             slack_api,
             store,
+            registry: given_registry,
+            queue: given_queue,
+            vault_given,
         } = options;
         let script: Script = Arc::default();
         let queue_script = script.clone();
@@ -392,7 +403,8 @@ impl World {
             }
             default_reply(req)
         }));
-        let registry = Arc::new(MemoryRegistry::new());
+        let registry: Arc<dyn ko_control::TenantRegistry> =
+            given_registry.unwrap_or_else(|| Arc::new(MemoryRegistry::new()));
         let clock_base = std::time::Instant::now();
         let clock_offset: Arc<Mutex<std::time::Duration>> = Arc::default();
         let offset = clock_offset.clone();
@@ -420,9 +432,11 @@ impl World {
             registry,
             meter: Arc::new(MemoryMeter::new()),
             models: Arc::new(models),
-            queue: Arc::new(FlakyQueue {
-                inner: MemoryQueue::new(),
-                down: queue_down.clone(),
+            queue: given_queue.unwrap_or_else(|| {
+                Arc::new(FlakyQueue {
+                    inner: MemoryQueue::new(),
+                    down: queue_down.clone(),
+                })
             }),
             policies: PolicySet::default_policies(),
             connectors: if connectors.is_empty() {
@@ -432,8 +446,14 @@ impl World {
             },
             actions: ko_skills::ActionRegistry::new(),
             allowed_actions: Default::default(),
-            vault: vault.then(|| Arc::new(ko_vault::Vault::in_memory())),
+            vault: vault_given.or_else(|| vault.then(|| Arc::new(ko_vault::Vault::in_memory()))),
             index: None,
+        })
+        .with_job_retry(ko_worker::JobRetry {
+            // Tests never sleep between attempts of a failed job.
+            base_delay: std::time::Duration::ZERO,
+            max_delay: std::time::Duration::ZERO,
+            ..ko_worker::JobRetry::default()
         })
         .with_chat_retry(ko_worker::ChatRetry {
             // Tests never sleep: retries are instant and the jitter is seeded.
@@ -584,7 +604,7 @@ impl World {
         (id, token)
     }
 
-    async fn set_company_ontology(&self, f: &Fixture) {
+    pub async fn set_company_ontology(&self, f: &Fixture) {
         use ko_kernel::{Actor, BranchName, Cause, CommitMeta};
         use ko_ontology::{Ontology, PropDef, PropKind, TypeDef};
         use ko_store::Ref;

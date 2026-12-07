@@ -67,7 +67,8 @@ Env: `KO_BIND` (127.0.0.1:8080), `KO_DEV_TENANT` (dev), `KO_DEV_ADMIN_EMAIL`
   exists but is not `Active` (a crash between registry create and bootstrap) is an error, not
   repaired. `DevBootstrap` hides the token in `Debug`. The tenant's display name is `KO_DEV_TENANT_NAME` if
   set, else the slug with its first letter capitalised (spec 0037; `DevBootstrap` is unchanged).
-- `ko-server` (`main.rs`) is these two plus the in-memory runtime. The persistent server is
+- `ko-server` (`main.rs`) is these two plus the runtime, over the in-memory store or (`KO_STORE=postgres`,
+  spec 0121, below) Postgres. The other persistent server is
   `ko-server-omnigraph` in `backends/omnigraph` (it needs `KO_DATA_DIR`). Both hold
   `background_work()` across the start-up `reindex_all` and end with
   `Runtime::shutdown_timeout(5 s)`, so a stuck blocking task cannot keep the process past the
@@ -641,3 +642,40 @@ Source: `src/local_mods.rs`, tests `tests/local_mods.rs`.
   Setting the value it already has writes nothing. An unreadable stored value reads as `off`.
 - The report check reads the setting once; a flip between the read and the write can store one
   report after `off` was set. The report is advisory data from the client either way.
+
+## `ko-server` on the Postgres store (spec 0121, ADR 0016 "Decision changed")
+
+All of it is in `src/main.rs` (the binary; `config.rs`/`serve.rs` are unchanged apart from comments, and
+`lib.rs` exports nothing new). `tests/postgres_store.rs` includes `main.rs` with `#[path]` so the in-process
+tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_shared`.
+
+- **Variables.** `KO_STORE` = `memory` (unset or blank means this, for now) or `postgres`; any other value is
+  a start error naming both. `postgres`: the store is `ko_store_pg::PgStore` on `KO_STORE_DATABASE_URL`, else
+  `KO_DATABASE_URL`; neither is a start error, and `KO_DATABASE_URL` is required in any case (a registry or queue
+  in memory would give every start a new tenant id and strand the graph). Group commit on; `migrate` at start.
+  Errors and logs name the variable, never the URL. The start log has `store="postgres"` (no `/healthz` field:
+  `routes.rs` is not this spec's). `Backend.persistent` is true: no vault configured means no vault (upload and
+  erasure answer 501), as for Omnigraph; give `KO_VAULT_DIR` + `KO_MASTER_KEY` on a volume.
+- **What assumed the graph dies with the process.** (1) `dev_bootstrap_in_memory` rebuilt an empty graph for a
+  registered tenant: with Postgres `dev_bootstrap_shared` calls the strict `dev_bootstrap` (a registered tenant
+  with no graph is an error, never papered over) and waits, bounded, for another process that is creating the
+  tenant (slug taken, or `Provisioning`). A restart reuses tenant and admin (found by email): no duplicates.
+  (2) The `KO_EXIT_WHEN_IDLE_SECONDS` refusal is for `memory` only; with Postgres everything the idle exit would
+  lose is rebuilt (embedding index: `reindex_all` at every start) or durable (registry, queue, sessions,
+  tickets, graphs). (3) The queue: `assemble` already puts it in Postgres with `KO_DATABASE_URL`; the start
+  drain (`spawn_drain`'s first tick) runs jobs queued before a stop. (4) `TickScheduler`: every process serves
+  every tenant, see the doc comment (a duplicate scheduled-skill run is possible; not fixed here).
+  (5) `Runtime::repair` (worker) runs once per process per tenant: two processes starting together may queue the
+  same uningested source twice (not fixed here: worker). Not changed: `reindex_all`, `served_tenants`.
+- **Erasure.** `ScrubbingStore` wraps `PgStore` built `with_auto_scrub(false)`: `purge_history` rewrites the
+  rows, then runs `scrub` itself, again after 0.5 s and 1 s if its report is not `complete`. Still incomplete: a
+  `warn` with the counts and `Err(StoreError::Unsupported)`. `ko-graph` turns that into "pending" (nothing recorded
+  as purged), the job completes (no failed attempt: three of those in under a second would dead-letter it), the
+  erase response and `GET /v1/admin/erasures` say `pending`, and `purge_tick` queues the purge again every tick
+  once the erasure is over an hour old; the retry rewrites 0 rows and finishes the scrub. A scrub that errors
+  (lock timeout, database trouble) is returned as it is: the job fails and the queue retries it.
+  Test: `an_erasure_stays_pending_while_a_snapshot_holds_the_text_and_finishes_after` (a real open snapshot).
+- **Tests** (`tests/postgres_store.rs`, need `KO_TEST_DATABASE_URL`, each makes two schemas and drops them):
+  restart (chat save, interview, upload; the upload's job runs after the start), two starts at once, erasure,
+  and 16 writers on two real `ko-server` processes. `tests/common` gained `WorldOptions::{registry, queue,
+  vault_given}` (a registry, queue and vault that outlive a world) and a zero job-retry wait.

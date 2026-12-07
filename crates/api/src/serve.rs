@@ -317,6 +317,13 @@ struct TickState {
 /// process leases only its own tenants' ticks (`next_for`). If two processes did serve the same
 /// tenant, both could pass the check at once and queue two ticks; a tick is idempotent, so the
 /// cost is one extra pass over the tenant, not a pile.
+///
+/// On a store every process shares (`KO_STORE=postgres`, spec 0121) every process serves every
+/// tenant, so this case is the normal one: each queues a tick per interval unless it sees one
+/// unfinished in the shared queue. Two processes that look at the same moment both queue one;
+/// the second tick can queue a scheduled skill that the first already queued and has not yet
+/// run. The cost is a duplicate run of a skill, bounded by one per interval and process; closing
+/// it needs a claim in the queue (`ko-worker` or `ko-control-pg`), not here.
 pub struct TickScheduler {
     runtime: Runtime,
     interval: Duration,
@@ -946,7 +953,8 @@ pub async fn dev_bootstrap(
 /// (the same person id every time, see [`admin_id`]), so a cookie session or a download ticket
 /// made by one process names the same admin on another. Nothing is copied between processes:
 /// each still holds its own graph (spec 0070). A host with persistent graphs must use
-/// [`dev_bootstrap`], where a missing graph is an error.
+/// [`dev_bootstrap`], where a missing graph is an error: `ko-server` with `KO_STORE=postgres`
+/// (spec 0121) does, because there the graph outlives the process with the tenant.
 pub async fn dev_bootstrap_in_memory(
     runtime: &Runtime,
     cfg: &DevBootstrap,

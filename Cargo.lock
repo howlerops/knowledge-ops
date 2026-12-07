@@ -1817,6 +1817,7 @@ dependencies = [
  "ko-skills",
  "ko-slack",
  "ko-store",
+ "ko-store-pg",
  "ko-vault",
  "ko-voice",
  "ko-worker",
