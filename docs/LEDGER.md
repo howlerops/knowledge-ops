@@ -164,6 +164,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0136 | A save does not read the whole queue | 65 | fix | claude-code-standard | landed | e87c0e3 |
 | 0137 | Read by a nested property; node packs stop listing every claim | 67 | code | claude-code-standard | landed | b081c9e |
 | 0138 | Text search at size: options measured | 67 | spike | claude-code-standard | ready |  |
+| 0139 | An ask's store reads do not grow with the tenant | 68 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

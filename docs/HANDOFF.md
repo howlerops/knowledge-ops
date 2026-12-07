@@ -174,6 +174,9 @@ shape of the real one (`evals/results/superseded/README.md`).
   growing with the tenant. On top: `search_text` in conflict detection (any shared word
   matches, `crates/store-pg/src/sql.rs` `SEARCH`), the Claim listing in
   `PackBuilder::select_with_conflicts`, and asks reading node by node.
+- **0137:** `Store::nodes_by_prop_path` (nested property, same Postgres index); a pack
+  for a node no longer lists Claim. Next: text search options measured (spike 0138),
+  ask reads (0139), then a load rerun.
 - **Lesson for specs:** a trait method with a default body is silently skipped by any
   wrapper that does not forward it. Check the wrappers (`grep "impl Store for"`,
   `"impl JobQueue for"`) when adding one, and measure on the real server, not only by
