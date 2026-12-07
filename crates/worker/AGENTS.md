@@ -355,3 +355,10 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - `Runtime::with_queue(queue)` swaps the job queue of a runtime clone (jobs in the old queue stay).
 - Servers: `ko_api::assemble` calls `with_ingest_coalescing(KO_INGEST_COALESCE, default
   MAX_COALESCED_SOURCES)`. The library default stays 1.
+
+## Per-tenant queue question (spec 0136)
+
+- `JobQueue::has_unfinished(tenant)` answers "does this tenant have a queued or leased job"
+  without listing. Its default body goes through `unfinished()`, so every implementation and
+  wrapper must override or forward it, or it silently keeps the cost of listing the whole
+  queue. Save paths (`work_state` in `ko-api`) use it; do not put `unfinished()` on a request path.

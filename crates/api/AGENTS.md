@@ -683,3 +683,9 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   restart (chat save, interview, upload; the upload's job runs after the start), two starts at once, erasure,
   and 16 writers on two real `ko-server` processes. `tests/common` gained `WorldOptions::{registry, queue,
   vault_given}` (a registry, queue and vault that outlive a world) and a zero job-retry wait.
+
+## Queue questions on request paths (spec 0136)
+
+- `work_state` (every chat and file save) calls `JobQueue::has_unfinished(tenant)`, never
+  `unfinished()`. `PgJobQueue` and `SharedJobQueue` forward it; a wrapper that leaves it to the
+  default lists every tenant's jobs. A backend error reads as "stored" (false), as before.

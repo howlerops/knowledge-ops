@@ -67,6 +67,9 @@ impl JobQueue for BeatQueue {
     async fn unfinished(&self) -> Vec<QueuedJob> {
         self.inner.unfinished().await
     }
+    async fn has_unfinished(&self, tenant: TenantId) -> bool {
+        self.inner.has_unfinished(tenant).await
+    }
     fn abandon(&self, id: u64) {
         self.inner.abandon(id);
     }

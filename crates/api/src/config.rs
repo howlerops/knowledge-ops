@@ -768,6 +768,64 @@ mod tests {
         }
     }
 
+    /// A backend that answers `has_unfinished` itself and counts the lists it is asked for.
+    #[derive(Default)]
+    struct Counting {
+        lists: std::sync::atomic::AtomicUsize,
+        asked: Mutex<Vec<TenantId>>,
+        busy: Mutex<Option<TenantId>>,
+        broken: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl JsonJobQueue for Counting {
+        async fn enqueue(&self, _t: TenantId, _j: Value) -> Result<u64, PgError> {
+            Ok(0)
+        }
+        async fn next(&self) -> Result<Option<QueuedValue>, PgError> {
+            Ok(None)
+        }
+        async fn done(&self, _id: u64) -> Result<(), PgError> {
+            Ok(())
+        }
+        async fn failed(&self, _id: u64, _e: String) -> Result<(), PgError> {
+            Ok(())
+        }
+        async fn dead(&self) -> Result<Vec<(QueuedValue, String)>, PgError> {
+            Ok(Vec::new())
+        }
+        async fn pending(&self) -> Result<usize, PgError> {
+            Ok(0)
+        }
+        async fn unfinished(&self) -> Result<Vec<QueuedValue>, PgError> {
+            self.lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+        async fn has_unfinished(&self, tenant: TenantId) -> Result<bool, PgError> {
+            self.asked.lock().unwrap().push(tenant);
+            if *self.broken.lock().unwrap() {
+                return Err(PgError::Corrupt("unreachable".to_owned()));
+            }
+            Ok(*self.busy.lock().unwrap() == Some(tenant))
+        }
+    }
+
+    /// Spec 0136: the adapter hands the question to the backend (a wrapper that left it to
+    /// the default would list every tenant's jobs), and a backend that cannot answer says no.
+    #[tokio::test]
+    async fn the_queue_adapter_forwards_has_unfinished_without_listing() {
+        let backend = Arc::new(Counting::default());
+        let queue = PgJobQueue::new(backend.clone());
+        let (mine, other) = (TenantId::new(), TenantId::new());
+        *backend.busy.lock().unwrap() = Some(mine);
+        assert!(queue.has_unfinished(mine).await);
+        assert!(!queue.has_unfinished(other).await);
+        assert_eq!(*backend.asked.lock().unwrap(), vec![mine, other]);
+        *backend.broken.lock().unwrap() = true;
+        assert!(!queue.has_unfinished(mine).await);
+        assert_eq!(backend.lists.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn the_queue_adapter_lists_unfinished_jobs_and_skips_unreadable_ones() {
         let fake = Arc::new(Fake::default());

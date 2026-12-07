@@ -266,3 +266,84 @@ async fn one_tenant_never_sees_anothers_jobs() {
     assert_eq!(q.pending_for(b).await.unwrap(), 0);
     db.cleanup().await;
 }
+
+/// Spec 0136: `has_unfinished` is true for a tenant with a queued or a leased job, false with
+/// only dead ones (or none), and false when only another tenant has jobs.
+#[tokio::test]
+async fn has_unfinished_is_per_tenant() {
+    let Some(db) = TestDb::migrated("has_unfinished_is_per_tenant").await else {
+        return;
+    };
+    let q = PgQueue::new(db.pool.clone());
+    let (mine, other) = (TenantId::new(), TenantId::new());
+    assert!(!q.has_unfinished(mine).await.unwrap());
+
+    q.enqueue(other, job(0)).await.unwrap();
+    assert!(
+        !q.has_unfinished(mine).await.unwrap(),
+        "only another tenant"
+    );
+    assert!(q.has_unfinished(other).await.unwrap());
+
+    let id = q.enqueue(mine, job(1)).await.unwrap();
+    assert!(q.has_unfinished(mine).await.unwrap(), "queued");
+    // Lease both (other's first, FIFO): mine is leased now.
+    q.next().await.unwrap().unwrap();
+    assert_eq!(q.next().await.unwrap().unwrap().id, id);
+    assert!(q.has_unfinished(mine).await.unwrap(), "leased");
+
+    // Fail it to the limit: dead-lettered, so no longer unfinished.
+    for _ in 0..MAX_ATTEMPTS {
+        q.failed(id, "boom".into()).await.unwrap();
+        if q.has_unfinished(mine).await.unwrap() {
+            assert_eq!(q.next_for(&[mine]).await.unwrap().unwrap().id, id);
+        }
+    }
+    assert_eq!(q.dead_for(mine).await.unwrap().len(), 1);
+    assert!(!q.has_unfinished(mine).await.unwrap(), "dead");
+
+    // Done jobs are deleted.
+    let id = q.enqueue(mine, job(2)).await.unwrap();
+    assert!(q.has_unfinished(mine).await.unwrap());
+    q.done(id).await.unwrap();
+    assert!(!q.has_unfinished(mine).await.unwrap(), "done");
+    db.cleanup().await;
+}
+
+/// Spec 0136: the plan for the per-tenant question reads the `(tenant_id, state)` index and
+/// never scans the table, whatever other tenants have queued.
+#[tokio::test]
+async fn has_unfinished_plan_uses_the_tenant_index() {
+    let Some(db) = TestDb::migrated("has_unfinished_plan_uses_the_tenant_index").await else {
+        return;
+    };
+    // 20,000 queued jobs of other tenants (500 tenants), one job of ours.
+    sqlx::query(
+        "INSERT INTO jobs (tenant_id, payload)
+         SELECT ('00000000-0000-4000-8000-' || lpad((n % 500)::text, 12, '0'))::uuid, '{}'::jsonb
+         FROM generate_series(1, 20000) n",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mine = TenantId::new();
+    PgQueue::new(db.pool.clone())
+        .enqueue(mine, job(0))
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE jobs").execute(&db.pool).await.unwrap();
+
+    let literal = format!(
+        "EXPLAIN SELECT EXISTS (SELECT 1 FROM jobs WHERE tenant_id = '{}' AND state IN ('queued', 'leased'))",
+        mine.as_uuid()
+    );
+    let rows: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(literal))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    let plan: String = rows.into_iter().map(|r| r.0 + "\n").collect();
+    eprintln!("{plan}");
+    assert!(plan.contains("Index"), "{plan}");
+    assert!(!plan.contains("Seq Scan"), "{plan}");
+    db.cleanup().await;
+}

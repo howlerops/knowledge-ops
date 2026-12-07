@@ -64,3 +64,9 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
 - `Cargo.toml` gained `tokio = { workspace = true }` (for `Handle::try_current` and `spawn`).
 - Tests: `tests/lease.rs` (gated by `KO_TEST_DATABASE_URL` like the others; lease aging is done
   with SQL on `lease_expires_at`, no sleeping).
+
+## `has_unfinished` (spec 0136)
+
+- `JsonJobQueue::has_unfinished(tenant)` is one `SELECT EXISTS` on `jobs (tenant_id, state)`
+  (`jobs_tenant_state`, migration 3: an index-only scan, no new index needed). The default body
+  lists via `unfinished()`; override it in every queue that can answer cheaply.

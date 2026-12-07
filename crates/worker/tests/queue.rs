@@ -67,3 +67,36 @@ async fn queue_fifo_retry_and_dead_letter() {
     shared.enqueue(gaps()).await.unwrap();
     assert_eq!(q.pending().await, 1);
 }
+
+/// Spec 0136: `has_unfinished` is the tenant's slice of `unfinished`: queued and leased count,
+/// done and dead do not, and another tenant's jobs are not seen.
+#[tokio::test]
+async fn has_unfinished_answers_for_one_tenant() {
+    let q = MemoryQueue::new();
+    let (mine, other) = (TenantId::new(), TenantId::new());
+    assert!(!q.has_unfinished(mine).await);
+    q.enqueue(Job::FindGaps { tenant: other }).await.unwrap();
+    assert!(
+        !q.has_unfinished(mine).await,
+        "only another tenant has jobs"
+    );
+    assert!(q.has_unfinished(other).await);
+
+    let id = q.enqueue(Job::FindGaps { tenant: mine }).await.unwrap();
+    assert!(q.has_unfinished(mine).await, "queued");
+    q.next().await.unwrap(); // other's job
+    let leased = q.next().await.unwrap();
+    assert_eq!(leased.id, id);
+    assert!(q.has_unfinished(mine).await, "leased");
+    q.done(id).await;
+    assert!(!q.has_unfinished(mine).await, "done");
+
+    let id = q.enqueue(Job::FindGaps { tenant: mine }).await.unwrap();
+    for _ in 0..3 {
+        let j = q.next().await.unwrap();
+        assert_eq!(j.id, id);
+        q.failed(id, "boom".into()).await;
+    }
+    assert_eq!(q.dead().await.len(), 1);
+    assert!(!q.has_unfinished(mine).await, "dead");
+}

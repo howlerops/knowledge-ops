@@ -116,3 +116,65 @@ impl JobQueue for SharedJobQueue {
         self.base.has_unfinished(tenant).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ko_control_pg::PgError;
+    use serde_json::Value;
+
+    use super::*;
+
+    /// Answers `has_unfinished` for one tenant and counts the lists it is asked for.
+    struct Counting {
+        lists: AtomicUsize,
+        busy: TenantId,
+    }
+
+    #[async_trait]
+    impl JsonJobQueue for Counting {
+        async fn enqueue(&self, _t: TenantId, _j: Value) -> Result<u64, PgError> {
+            Ok(0)
+        }
+        async fn next(&self) -> Result<Option<QueuedValue>, PgError> {
+            Ok(None)
+        }
+        async fn done(&self, _id: u64) -> Result<(), PgError> {
+            Ok(())
+        }
+        async fn failed(&self, _id: u64, _e: String) -> Result<(), PgError> {
+            Ok(())
+        }
+        async fn dead(&self) -> Result<Vec<(QueuedValue, String)>, PgError> {
+            Ok(Vec::new())
+        }
+        async fn pending(&self) -> Result<usize, PgError> {
+            Ok(0)
+        }
+        async fn unfinished(&self) -> Result<Vec<QueuedValue>, PgError> {
+            self.lists.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+        async fn has_unfinished(&self, tenant: TenantId) -> Result<bool, PgError> {
+            Ok(tenant == self.busy)
+        }
+    }
+
+    /// Spec 0136: the shared queue forwards the per-tenant question; it must not fall back to
+    /// listing every tenant's jobs.
+    #[tokio::test]
+    async fn has_unfinished_is_forwarded_not_answered_from_a_list() {
+        let busy = TenantId::new();
+        let backend = Arc::new(Counting {
+            lists: AtomicUsize::new(0),
+            busy,
+        });
+        let queue = SharedJobQueue::new(backend.clone());
+        assert!(queue.has_unfinished(busy).await);
+        assert!(!queue.has_unfinished(TenantId::new()).await);
+        assert_eq!(backend.lists.load(Ordering::SeqCst), 0);
+    }
+}
