@@ -1,0 +1,9 @@
+id = "0121"
+title = "ko-server can run on the Postgres store"
+spec = "docs/specs/0121-server-on-the-postgres-store.md"
+wave = "57"
+kind = "code"
+depends_on = ["0118"]
+owns = ["crates/api/src/main.rs", "crates/api/src/config.rs", "crates/api/src/serve.rs", "crates/api/Cargo.toml", "crates/api/tests/**", "crates/api/AGENTS.md", "docs/DEPLOY.md", "deploy/.env.example"]
+crates = ["ko-api"]
+harness = "claude-code-standard"
