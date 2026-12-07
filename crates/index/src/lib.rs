@@ -6,6 +6,8 @@
 mod indexer;
 mod memory;
 mod rrf;
+mod text;
+mod text_indexer;
 
 use async_trait::async_trait;
 use ko_kernel::{KernelError, NodeId, TenantId};
@@ -15,6 +17,8 @@ use ko_store::StoreError;
 pub use indexer::Indexer;
 pub use memory::MemoryIndex;
 pub use rrf::rrf;
+pub use text::{TantivyTextIndex, TextDoc, TextIndex, purge_incomplete, text_tokens};
+pub use text_indexer::{CatchUp, TextIndexer, text_doc_of};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {

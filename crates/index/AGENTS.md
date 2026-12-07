@@ -22,3 +22,25 @@ Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
 - `Indexer::forget(system ctx, ids)` removes the vectors of the given nodes whatever the graph says
   (the redacted claims and removed entities of an erasure's purge). Idempotent, unknown ids ignored,
   `NotSystem` otherwise. Vectors are derived from erased text, so they go with it.
+
+## Text index (spec 0142, ADR 0017)
+
+- `TextIndex` / `TantivyTextIndex` (tantivy 0.27, one index per tenant, `in_memory()` or `open(dir)` with a
+  subdirectory per tenant id). The index holds node ids, node types and terms, never text (not stored).
+- Words: the store's rule (lower-cased alphanumeric, cut before lower-casing), cut by the crate itself
+  before the text reaches tantivy (whitespace tokenizer), no stemming, no stop words. Query: OR of the distinct
+  words, BM25, top-k with the scorer's own pruning (block-max WAND) through a custom collector that also
+  applies the type filter inside the callback.
+- A search sees exactly the state of the last `set_commit` (`purge` also commits, keeping the recorded commit).
+  The recorded commit is tantivy's commit payload, so it is atomic with the data.
+- Ties: results are ordered by score then node id, but which of several nodes with exactly the kth score
+  makes the cut depends on index order. Scores can differ slightly between histories (deleted documents count
+  in BM25 statistics until merged); compare ranks, not scores.
+- `purge` = delete, commit, wait for background merges, merge every segment, garbage-collect; `purge_incomplete(&err)`
+  is true if a file could not be removed (caller clears and rebuilds). Engine errors are `IndexError::Store(StoreError::Backend)`
+  because `IndexError` is matched exhaustively in ko-worker. Blocking tantivy work runs in `spawn_blocking`.
+- `TextIndexer` (system ctx, `NotSystem` otherwise): `apply` (nodes at the commit, then `set_commit`),
+  `rebuild` (clear, read every node the log of the head of `main` touched, `set_commit(head)`), `catch_up`
+  (diff from the index's commit; rebuild when it has none, the diff cannot be read, or it is over 100,000 nodes).
+  `text_doc_of(node)` turns a node into a `TextDoc` (every string in its props, distinct sorted words).
+- Measurement (not in `cargo test`): `cargo run --release -p ko-index --example text_measure -- DIR CORPUS SIZE`.
