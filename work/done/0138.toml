@@ -1,0 +1,6 @@
+id = "0138"
+commit = "e67e8f5"
+landed_at = "2026-12-07T15:55:34Z"
+agent = "worker0138"
+tests_passed = 0
+notes = "Postgres only, 10k/100k/500k claims, template and varied (generated) corpora. Today 2.6 s per whole-statement search at 500k. Exact same-answer method: 42/55 ms template, 0.7-1.3 s p50 varied. Cap 5%: 0.53/0.94 s, changes top 8 for half. tsvector no gain. Thin rows at 500k (few queries finished); real English, concurrency, limit 32 vs today not measured."
