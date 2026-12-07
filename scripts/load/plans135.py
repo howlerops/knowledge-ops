@@ -23,6 +23,16 @@ if __name__ == "__main__":
         p.write(f"plan_size135_{label}.json", [q.seed_plan(label, already, int(sys.argv[4]), float(sys.argv[5]))])
     elif k == "measure":
         p.write(f"plan_measure135_{label}.json", [r.measure_plan(label, already, profiled=len(sys.argv) > 4 and sys.argv[4] == "profile")])
+    elif k == "reduced":  # the largest size when the budget does not allow the full set: reads, 1 writer, 8 writers with stack samples (no 64 writers, no unsampled 8-writer row)
+        S = r.SETTLE
+        lv = [q.SNAP, r.sql_level(), r.IDX_SNAP, {"workload": "branch_ops", "rounds": 1}]
+        for wl in ("search", "open", "ask"):
+            for c in (8, 64):
+                lv.append({"workload": wl, "clients": c, "secs": 20, "warm": 5, **({"profile": 6} if (wl, c) == ("ask", 8) else {})})
+                if wl == "ask":
+                    lv.append(r.SETTLE_SHORT)
+        lv += [q.SNAP, S, p.wlevel(1, 40), S, p.wlevel(8, 25, profile=6, profile_drain=8, drain=1800), q.SNAP, r.IDX_SNAP]
+        p.write(f"plan_reduced135_{label}.json", [q.seg(label, lv, already)])
     elif k == "check":
         lv = [{"workload": "seed", "to": int(sys.argv[4]), "concurrency": 8, "mode": "chat", "every": 100, "budget_s": float(sys.argv[5])},
               r.IDX_SNAP, r.sql_level(), r.IDX_SNAP, q.SNAP]
