@@ -1,0 +1,9 @@
+id = "0147"
+title = "Load rerun after the index catch-up fix"
+spec = "docs/specs/0147-load-after-the-index-catch-up-fix.md"
+wave = "76"
+kind = "spike"
+depends_on = ["0145", "0146"]
+owns = ["scripts/load/**", "docs/spikes/0147-load-after-the-index-catch-up-fix.md"]
+crates = []
+harness = "claude-code-standard"
