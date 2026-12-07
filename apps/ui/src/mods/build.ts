@@ -9,6 +9,7 @@ export const LOCAL_MODS_AVAILABLE = true;
 
 /**
  * There is no engine yet, so the app lists the two hand-written example mods (`examples.ts`) through the
- * stub engine. Set to `false` when the native module lands and the engine finds mods in the app home.
+ * stub engine when this is `true`. It is `false` in the repository: the screens have not run in a built
+ * app yet (the nsh CLI was not available when spec 0120 was built), so no example mod is offered to people.
  */
-export const STUB_EXAMPLE_MODS = true;
+export const STUB_EXAMPLE_MODS = false;
