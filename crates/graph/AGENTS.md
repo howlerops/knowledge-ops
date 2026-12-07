@@ -20,9 +20,14 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0008-graph.md`.
   authorized by themselves (endpoints must exist; the store enforces integrity).
 - `Tx::commit` on `main`: Agent/Skill actors and ontology (`OntologyType`/`OntologyRelation`)
   puts or deletes are `BranchRequired` unless the principal is system. Empty tx is `EmptyCommit`.
-- `assert_claim` is sync: sources are preloaded at `tx()`; `about`/`asserted_by` edges to
-  nodes whose existence needs a store read are resolved at commit (missing subject/object
-  are skipped, a missing asserting person is `UnknownPerson`).
+- `assert_claim` is sync (spec 0123): a write transaction lists no type at start. A claim whose
+  sources were all added in the same tx is built at once (policy and scope errors from
+  `assert_claim`, as before). A claim citing any other source is held and built at commit, after
+  reading each such source once by id at the tx's head (`UnknownSource`, and the policy and
+  `UnknownScope` errors that depend on the sources' labels or scopes, arrive from `commit`; explicit
+  scopes are still checked in `assert_claim`). `about`/`asserted_by` edges to nodes whose existence
+  needs a store read are resolved at commit (missing subject/object are skipped, a missing asserting
+  person is `UnknownPerson`).
 - `Authorized<T>` is only produced by `Authorizer`; never fabricate one here.
 - `system_store` is the only raw store handle and requires `Actor::System`.
 - Person nodes carry no scopes (tenant-visible); personal data lives in the person's

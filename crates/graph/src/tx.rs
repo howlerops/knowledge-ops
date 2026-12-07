@@ -17,6 +17,43 @@ use crate::error::GraphError;
 use crate::graph::{Graph, LABEL_CONFIDENTIAL};
 use crate::sources::source_key_id;
 
+fn claim_object_node(claim: &Claim) -> Option<NodeId> {
+    match &claim.object {
+        ClaimObject::Node(n) => Some(*n),
+        ClaimObject::Value(_) => None,
+    }
+}
+
+/// The claim record with the labels and scopes it inherits from its sources.
+fn claim_record(
+    claim: Claim,
+    sources: &[&SourceInfo],
+    scopes: &[ScopeId],
+    known: &ScopeTable,
+) -> Result<Record<Claim>, GraphError> {
+    let mut src_scopes = BTreeSet::new();
+    for (_, sc) in sources {
+        src_scopes.extend(sc.iter().copied());
+    }
+    let mut labels = propagate_labels(sources.iter().map(|(l, _)| l));
+    if claim.confidential {
+        labels.insert(Label::new(LABEL_CONFIDENTIAL)?);
+    }
+    let claim_scopes: BTreeSet<ScopeId> = if scopes.is_empty() {
+        src_scopes
+    } else {
+        scopes.iter().copied().collect()
+    };
+    if let Some(missing) = claim_scopes.iter().find(|s| !known.contains_key(s)) {
+        return Err(GraphError::UnknownScope(*missing));
+    }
+    Ok(Record {
+        value: claim,
+        labels,
+        scopes: claim_scopes,
+    })
+}
+
 const ONTOLOGY_TYPES: &[&str] = &["OntologyType", "OntologyRelation"];
 
 /// An edge whose endpoint can only be checked against the store at commit time.
@@ -28,6 +65,19 @@ struct Deferred {
     required_person: Option<PersonId>,
 }
 
+/// Labels and scopes of a cited source.
+type SourceInfo = (LabelSet, BTreeSet<ScopeId>);
+
+/// A claim citing at least one source this transaction did not add. The labels and scopes of
+/// those sources are read by id at commit (`assert_claim` is synchronous).
+struct PendingClaim {
+    claim: Claim,
+    sources: Vec<SourceId>,
+    /// What the transaction itself knew of its added sources when the claim was asserted.
+    local: BTreeMap<SourceId, SourceInfo>,
+    scopes: Vec<ScopeId>,
+}
+
 /// A governed write against the branch head read at creation.
 pub struct Tx {
     graph: Graph,
@@ -36,7 +86,10 @@ pub struct Tx {
     head: CommitId,
     principal: Principal,
     scopes: ScopeTable,
-    sources: BTreeMap<SourceId, (LabelSet, BTreeSet<ScopeId>)>,
+    /// Sources added by this transaction. Others are read by id at commit.
+    sources: BTreeMap<SourceId, SourceInfo>,
+    /// Claims waiting for the labels and scopes of sources read at commit.
+    pending_claims: BTreeMap<NodeId, PendingClaim>,
     changes: ChangeSet,
     put_ids: BTreeSet<NodeId>,
     ontology_put: bool,
@@ -74,13 +127,6 @@ impl Tx {
         let at = Ref::Commit(head.clone());
         let principal = graph.principal(&ctx, &at).await?;
         let scopes = graph.scopes_at(&ctx, &head).await?;
-        let sources = graph
-            .store
-            .nodes_by_type(&ctx, &at, &ko_kernel::TypeName::new(Source::TYPE))
-            .await?
-            .into_iter()
-            .map(|n| (n.id.into(), (n.labels, n.scopes)))
-            .collect();
         Ok(Self {
             graph,
             ctx,
@@ -88,7 +134,8 @@ impl Tx {
             head,
             principal,
             scopes,
-            sources,
+            sources: BTreeMap::new(),
+            pending_claims: BTreeMap::new(),
             changes: ChangeSet::new(),
             put_ids: BTreeSet::new(),
             ontology_put: false,
@@ -118,6 +165,7 @@ impl Tx {
         }
         self.put_ids.insert(node.id);
         self.pending_seal.remove(&node.id);
+        self.pending_claims.remove(&node.id);
         if self.graph.vault.is_some() && node.ty.as_str() == Source::TYPE {
             match Record::<Source>::from_node(&node)?.value.content {
                 SourceContent::Inline { .. } => {
@@ -145,6 +193,7 @@ impl Tx {
     /// Deletion is authorized (`Write` on the stored node) at commit time.
     pub fn delete_node(&mut self, id: NodeId) -> &mut Self {
         self.pending_seal.remove(&id);
+        self.pending_claims.remove(&id);
         self.deleted.push(id);
         self.changes.delete_node(id);
         self
@@ -186,37 +235,43 @@ impl Tx {
         asserted_by: Option<PersonId>,
         scopes: &[ScopeId],
     ) -> Result<ClaimId, GraphError> {
-        let mut src_labels = Vec::with_capacity(sources.len());
-        let mut src_scopes = BTreeSet::new();
-        for s in sources {
-            let (l, sc) = self.sources.get(s).ok_or(GraphError::UnknownSource(*s))?;
-            src_labels.push(l);
-            src_scopes.extend(sc.iter().copied());
-        }
-        let mut labels = propagate_labels(src_labels);
-        if claim.confidential {
-            labels.insert(Label::new(LABEL_CONFIDENTIAL)?);
-        }
-        let claim_scopes: BTreeSet<ScopeId> = if scopes.is_empty() {
-            src_scopes
-        } else {
-            scopes.iter().copied().collect()
-        };
-        if let Some(missing) = claim_scopes.iter().find(|s| !self.scopes.contains_key(s)) {
-            return Err(GraphError::UnknownScope(*missing));
-        }
         let id = claim.id;
         let node_id: NodeId = id.into();
-        let subject = claim.subject;
-        let object_node = match &claim.object {
-            ClaimObject::Node(n) => Some(*n),
-            ClaimObject::Value(_) => None,
-        };
-        let record = Record {
-            value: claim,
-            labels,
-            scopes: claim_scopes.clone(),
-        };
+        if sources.iter().any(|s| !self.sources.contains_key(s)) {
+            // A cited source this transaction did not add: its labels and scopes are read by
+            // id at commit. Explicit scopes can be checked now.
+            if let Some(missing) = scopes.iter().find(|s| !self.scopes.contains_key(s)) {
+                return Err(GraphError::UnknownScope(*missing));
+            }
+            let local = sources
+                .iter()
+                .filter_map(|s| self.sources.get(s).map(|i| (*s, i.clone())))
+                .collect();
+            let subject = claim.subject;
+            let object_node = match &claim.object {
+                ClaimObject::Node(n) => Some(*n),
+                ClaimObject::Value(_) => None,
+            };
+            self.put_ids.insert(node_id);
+            self.pending_claims.insert(
+                node_id,
+                PendingClaim {
+                    claim,
+                    sources: sources.to_vec(),
+                    local,
+                    scopes: scopes.to_vec(),
+                },
+            );
+            for s in sources {
+                self.link(DERIVED_FROM, node_id, (*s).into());
+            }
+            self.defer_claim_edges(node_id, subject, object_node, asserted_by);
+            return Ok(id);
+        }
+        let infos: Vec<&SourceInfo> = sources.iter().filter_map(|s| self.sources.get(s)).collect();
+        let record = claim_record(claim, &infos, scopes, &self.scopes)?;
+        let (subject, object_node) = (record.value.subject, claim_object_node(&record.value));
+        let claim_scopes = record.scopes.clone();
         self.put(record)?;
         for s in sources {
             self.link(DERIVED_FROM, node_id, (*s).into());
@@ -224,6 +279,17 @@ impl Tx {
         for sc in &claim_scopes {
             self.link(IN_SCOPE, node_id, (*sc).into());
         }
+        self.defer_claim_edges(node_id, subject, object_node, asserted_by);
+        Ok(id)
+    }
+
+    fn defer_claim_edges(
+        &mut self,
+        node_id: NodeId,
+        subject: NodeId,
+        object_node: Option<NodeId>,
+        asserted_by: Option<PersonId>,
+    ) {
         if let Some(p) = asserted_by {
             self.deferred.push(Deferred {
                 ty: ASSERTED_BY,
@@ -240,11 +306,43 @@ impl Tx {
                 required_person: None,
             });
         }
-        Ok(id)
     }
 
+    /// Reads each source cited by a pending claim once, by id, at the head, then writes the
+    /// claims with the labels and scopes they would have had at `assert_claim` time.
+    async fn resolve_pending_claims(&mut self) -> Result<(), GraphError> {
+        let head_ref = Ref::Commit(self.head.clone());
+        let mut fetched: BTreeMap<SourceId, SourceInfo> = BTreeMap::new();
+        for (node_id, p) in std::mem::take(&mut self.pending_claims) {
+            let mut infos: Vec<SourceInfo> = Vec::with_capacity(p.sources.len());
+            for s in &p.sources {
+                if let Some(i) = p.local.get(s).or_else(|| fetched.get(s)) {
+                    infos.push(i.clone());
+                    continue;
+                }
+                let node = self
+                    .graph
+                    .store
+                    .get_node(&self.ctx, &head_ref, (*s).into())
+                    .await?
+                    .filter(|n| n.ty.as_str() == Source::TYPE)
+                    .ok_or(GraphError::UnknownSource(*s))?;
+                let info = (node.labels, node.scopes);
+                fetched.insert(*s, info.clone());
+                infos.push(info);
+            }
+            let refs: Vec<&SourceInfo> = infos.iter().collect();
+            let record = claim_record(p.claim, &refs, &p.scopes, &self.scopes)?;
+            let claim_scopes = record.scopes.clone();
+            self.put(record)?;
+            for sc in &claim_scopes {
+                self.link(IN_SCOPE, node_id, (*sc).into());
+            }
+        }
+        Ok(())
+    }
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.pending_seal.is_empty()
+        self.changes.is_empty() && self.pending_seal.is_empty() && self.pending_claims.is_empty()
     }
 
     /// Commits with optimistic concurrency against the head read at `tx()` time.
@@ -269,6 +367,7 @@ impl Tx {
         if self.is_empty() {
             return Err(StoreError::EmptyCommit.into());
         }
+        self.resolve_pending_claims().await?;
         let head_ref = Ref::Commit(self.head.clone());
         let is_main = self.branch.is_main();
         let actor = self.on_behalf.as_ref().unwrap_or(self.ctx.actor()).clone();

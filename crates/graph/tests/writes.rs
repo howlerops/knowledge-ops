@@ -311,17 +311,23 @@ async fn assert_claim_unknown_source() {
     let subject = e.put_doc(&e.admin_ctx(), &main, "subject", &[], &[]).await;
     let mut tx = e.graph.tx(&e.admin_ctx(), &main).await.unwrap();
     let ghost = SourceId::new();
+    // Spec 0123: a source this transaction did not add is looked up at commit, by id.
+    tx.assert_claim(
+        claim(subject, ClaimObject::Value(serde_json::json!(1)), false),
+        &[ghost],
+        None,
+        &[],
+    )
+    .unwrap();
+    let head = e.graph.view(&e.admin_ctx(), &main_ref()).await.unwrap();
     let err = tx
-        .assert_claim(
-            claim(subject, ClaimObject::Value(serde_json::json!(1)), false),
-            &[ghost],
-            None,
-            &[],
-        )
-        .err()
-        .unwrap();
+        .commit_at(Cause::Human, "c", vec![], ts())
+        .await
+        .unwrap_err();
     assert!(matches!(err, GraphError::UnknownSource(s) if s == ghost));
-    assert!(tx.is_empty());
+    // Nothing was committed.
+    let after = e.graph.view(&e.admin_ctx(), &main_ref()).await.unwrap();
+    assert_eq!(head.commit(), after.commit());
 }
 
 #[tokio::test]
