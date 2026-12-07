@@ -634,9 +634,16 @@ async def session(plan: dict, out_path: str):
             """Timed statements through psql (for EXPLAIN of the store's own queries at the size reached);
             `{tenant}` is replaced by the tenant id; the output is cut to `keep` characters."""
             tid = psql_one(PG_URL, "select id from tenants limit 1")
+            subj = {}  # spec 0133: `{subject}` and `{subject_top}` (a Claim's `subject` value: an arbitrary one, the most claimed one), picked outside the timing
+            if any("{subject" in st["sql"] for st in lv["statements"]):
+                base = f"select props->>'subject' from node_text where tenant = '{tid}'::uuid and props ? 'subject' "
+                subj["{subject}"] = psql_one(PG_URL, base + "limit 1")
+                subj["{subject_top}"] = psql_one(PG_URL, base + "group by 1 order by count(*) desc limit 1")
             res = []
             for st in lv["statements"]:
                 q = st["sql"].replace("{tenant}", tid)
+                for k_, v_ in subj.items():
+                    q = q.replace(k_, v_ or "")
                 t = time.monotonic()
                 p = subprocess.run(["psql", PG_URL, "-tAc", q], capture_output=True, text=True, timeout=lv.get("timeout", 600))
                 res.append({"name": st.get("name"), "secs": round(time.monotonic() - t, 3), "out": (p.stdout + p.stderr)[-lv.get("keep", 1800):]})
