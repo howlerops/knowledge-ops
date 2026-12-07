@@ -1,0 +1,9 @@
+id = "0131"
+title = "Conflict detection does not list every claim and conflict"
+spec = "docs/specs/0131-conflict-detection-reads-by-property.md"
+wave = "63"
+kind = "code"
+depends_on = ["0128"]
+owns = ["crates/conflict/src/**", "crates/conflict/tests/**", "crates/conflict/AGENTS.md"]
+crates = ["ko-conflict"]
+harness = "claude-code-standard"

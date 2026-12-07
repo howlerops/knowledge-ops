@@ -1,0 +1,9 @@
+id = "0129"
+title = "Pack building and pack lookup read by property"
+spec = "docs/specs/0129-packs-read-by-property.md"
+wave = "63"
+kind = "code"
+depends_on = ["0128"]
+owns = ["crates/packs/src/**", "crates/packs/tests/**", "crates/packs/AGENTS.md"]
+crates = ["ko-packs"]
+harness = "claude-code-standard"
