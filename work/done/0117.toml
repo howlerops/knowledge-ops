@@ -1,0 +1,6 @@
+id = "0117"
+commit = "d3b90f9"
+landed_at = "2026-12-07T02:23:16Z"
+agent = "worker0117"
+tests_passed = 75
+notes = "Claim, one engine commit on main, compaction every 25: fresh commit 25 bucket requests (was 56), average 44 (was 108). Reads on a claiming handle refresh the manifest so another process's commits are seen; not while a local write is in flight."
