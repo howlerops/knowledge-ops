@@ -162,7 +162,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0134 | The server's store wrapper forwards reads by property | 65 | fix | claude-code-standard | landed | 2599de9 |
 | 0135 | Load rerun with reads by property in effect | 66 | spike | claude-code-standard | landed | 9326418 |
 | 0136 | A save does not read the whole queue | 65 | fix | claude-code-standard | landed | e87c0e3 |
-| 0137 | Read by a nested property; node packs stop listing every claim | 67 | code | claude-code-standard | ready |  |
+| 0137 | Read by a nested property; node packs stop listing every claim | 67 | code | claude-code-standard | landed | b081c9e |
 | 0138 | Text search at size: options measured | 67 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->

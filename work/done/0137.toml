@@ -1,0 +1,6 @@
+id = "0137"
+commit = "b081c9e"
+landed_at = "2026-12-07T14:55:30Z"
+agent = "worker0137"
+tests_passed = 487
+notes = "Store::nodes_by_prop_path (default filters a listing; PgStore answers from the existing GIN index by nested containment, 89 buffers at 50,000 claims; conformance case on memory, Postgres, bucket store). ScrubbingStore forwards it. Node packs read claims by subject and by object node; no Claim listing. One test tightened (tenant_size). Malformed-data edge cases recorded in crates/packs/AGENTS.md. Left in ko-packs: Tenant/Type listings, Role, Pack in best_pack and stale_after. check.sh 0; 487 with the database; omnigraph conformance ok."
