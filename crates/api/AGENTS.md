@@ -667,6 +667,10 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   every tenant, see the doc comment (a duplicate scheduled-skill run is possible; not fixed here).
   (5) `Runtime::repair` (worker) runs once per process per tenant: two processes starting together may queue the
   same uningested source twice (not fixed here: worker). Not changed: `reindex_all`, `served_tenants`.
+- **`ScrubbingStore` forwards every `Store` method** (0134). A method left to the trait default still
+  answers correctly but never reaches the inner store's own implementation: `nodes_by_prop` was left out
+  and the server listed whole types (load run 0133). `tests/store_wrapper_forwards.rs` compares the trait
+  with the wrapper and fails on a missing name. When `Store` gains a method, add it here.
 - **Erasure.** `ScrubbingStore` wraps `PgStore` built `with_auto_scrub(false)`: `purge_history` rewrites the
   rows, then runs `scrub` itself, again after 0.5 s and 1 s if its report is not `complete`. Still incomplete: a
   `warn` with the counts and `Err(StoreError::Unsupported)`. `ko-graph` turns that into "pending" (nothing recorded

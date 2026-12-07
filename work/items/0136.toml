@@ -1,0 +1,9 @@
+id = "0136"
+title = "A save does not read the whole queue"
+spec = "docs/specs/0136-save-does-not-read-the-whole-queue.md"
+wave = "65"
+kind = "fix"
+depends_on = ["0133"]
+owns = ["crates/worker/src/queue.rs", "crates/worker/src/tenant.rs", "crates/worker/src/tenant/erasures.rs", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/control-pg/src/**", "crates/control-pg/tests/**", "crates/control-pg/AGENTS.md", "crates/api/src/routes.rs", "crates/api/src/config.rs", "crates/api/src/shared_queue.rs", "crates/api/src/idle.rs", "crates/api/src/serve.rs", "crates/api/src/admin.rs", "crates/api/tests/**", "crates/api/AGENTS.md"]
+crates = ["ko-worker", "ko-control-pg", "ko-api"]
+harness = "claude-code-standard"

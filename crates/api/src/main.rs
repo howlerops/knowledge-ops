@@ -254,6 +254,18 @@ impl Store for ScrubbingStore {
     ) -> Result<Vec<Node>, StoreError> {
         self.inner.nodes_by_type(c, at, ty).await
     }
+    // Forwarded, not left to the trait default: the default lists the whole type and filters in
+    // memory, which hides the inner store's index (tests/store_wrapper_forwards.rs).
+    async fn nodes_by_prop(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.inner.nodes_by_prop(c, at, ty, key, value).await
+    }
     async fn edges_from(
         &self,
         c: &TenantCtx,

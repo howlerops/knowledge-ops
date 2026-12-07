@@ -158,7 +158,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0130 | The ingest finds people, entities, topics and questions by property | 63 | code | claude-code-standard | landed | bc50ea8 |
 | 0131 | Conflict detection does not list every claim and conflict | 63 | code | claude-code-standard | landed | bc50ea8 |
 | 0132 | Belief updates do not list every conflict | 63 | code | claude-code-standard | landed | bc50ea8 |
-| 0133 | Spike: the cost of a save at size after 0125 to 0132 | 64 | spike | claude-code-standard | ready |  |
+| 0133 | Spike: the cost of a save at size after 0125 to 0132 | 64 | spike | claude-code-standard | landed | 6a5cba9 |
+| 0134 | The server's store wrapper forwards reads by property | 65 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
