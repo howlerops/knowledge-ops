@@ -113,3 +113,11 @@ KO_LOAD_BIN=/var/tmp/ko-load135/ko-server`). Same harness as 0133. `plans135.py`
 the `pg_stat_user_indexes` counters and the SQL probes: step 1 of the spec); `reduced LABEL ALREADY` (reads, 1 writer, 8 writers with stack samples; for the largest size when the
 budget is short). `tables135.py` prints every row of `results/0135-*.jsonl` (`results/tables-0135.md`). The `ALREADY` argument must be the real number of `Source` nodes: the measure
 rows add saves that the harness does not count (0135 gave 1,000 when 2,032 were stored, so its "2,500" segment is 3,625 records; the tables say the real count). Server logs: `results/0135-logs/`.
+
+## Spec 0141 additions (the 0135 rows again, after specs 0137, 0139 and 0140)
+
+Ports 39700-39799 (`KO_LOAD_API_PORT=39711 KO_LOAD_API2_PORT=39712 KO_LOAD_STUB_PORT=39710 KO_LOAD_PG_DB=ko_w141 KO_LOAD_ROOT=/var/tmp/ko-load141 KO_LOAD_BIN=/var/tmp/ko-load141/ko-server`).
+`plans141.py` is `plans135.py` with these names (`seed`, `measure`, `check`, `reduced`); `tables141.py` prints `results/0141-*.jsonl` (`results/tables-0141.md`). Run `plans141.py`
+with `sys.path` pointing at this directory when using `python3 -I` from another one. `ALREADY` is the real number of `Source` nodes: `select count(distinct node_id) from node_versions where ty='Source'`
+(the measure rows add saves). `pgclassify141.py FILE...` sorts a `pg_stat_activity` sample (`time|age|statement` lines) into statement kinds. Results: `results/0141-*.jsonl`, `results/0141-notes-pg-activity-*.txt`,
+`results/0141-profile-drain-during-seed-10000.txt`, server logs gzipped in `results/0141-logs/`.

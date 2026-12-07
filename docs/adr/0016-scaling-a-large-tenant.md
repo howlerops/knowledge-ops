@@ -341,6 +341,29 @@ So "any shared word is a match, ranked by the number of shared words" cannot mee
 target at 500,000 records in this store, whatever the statement. Two separate things
 follow, and they are item 6 below.
 
+## After the ask and pack reads (spike 0141, 2026-12-07)
+
+`docs/spikes/0141-load-after-ask-and-pack-reads.md`, after 0137, 0139 and 0140. Same
+method as 0135; every row once.
+
+| Records | 1 writer, time to `stored` | Saves accepted per s (8 writers) | Worker, jobs per s | Readable p50 / p95 | Ask p50 (8 clients) | SQL transactions per ask |
+|---|---|---|---|---|---|---|
+| 1,069 | 0.30 s | 33.8 | 17.8 | 36 / 44 s | 0.18 s | 272 |
+| 2,500 | 0.44 s | 34.4 | 13.1 | 40 / 50 s | 0.26 s | 373 |
+| 5,999 | 0.84 s | 32.3 | 7.9 | 47 / 71 s | 0.41 s | 577 |
+| 9,999 | 1.31 s | 31.0 | 4.5 | 107 / 145 s | 0.47 s | 600 |
+
+Against 0135 at about 10,000 records: the worker 3.0 then, 4.5 now; ask p50 1.68 s then,
+0.47 s now; transactions per ask about 1,300 then, 600 now. "Stored within 60 s" now holds
+to about 2,500 records. 11,898 saves read back: none lost, none leaked.
+
+The text search of conflict detection is 59 to 65% of the worker's active statements and
+grows in line with the claim count (41 ms at 1,069 records, 451 ms at 9,999). Whole-type
+listings fell from 23% to 6%; the one left is the Claim listing in conflict detection's
+name match (`ensure_all_claims`). A search still costs 116 transactions and an ask reads
+nodes one at a time. A new tenant ran without the property index for its first minute,
+until Postgres analysed its tables.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
