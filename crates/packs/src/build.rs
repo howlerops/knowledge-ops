@@ -601,8 +601,8 @@ async fn candidates_by_listing(
 }
 
 /// Node and Goal targets. The claims about the target are found first (a Goal: `subject` read by
-/// property for the goal and each node with a `serves_goal` edge to it; a Node: the Claim listing,
-/// because a claim's object node sits one level down in `object` and no property read reaches it),
+/// property for the goal and each node with a `serves_goal` edge to it; a Node: `subject` by
+/// property and `object.node` by nested property, joined by claim id),
 /// then only the conflicts that name one of those claims are read, each by the `claims` array
 /// property. No Conflict listing. A conflict that names none of the candidate claims cannot change
 /// a rank or a pack, so the result is the one the full listing gave.
@@ -632,13 +632,30 @@ async fn candidates_of_subject(
             }
             pool
         }
-        PackTarget::Node(n) => records_of::<Claim>(store, ctx, at)
-            .await?
-            .into_iter()
-            .filter(|c| {
-                c.value.subject == *n || matches!(&c.value.object, ClaimObject::Node(o) if o == n)
-            })
-            .collect(),
+        PackTarget::Node(n) => {
+            // Claims about the node (`subject`, a top-level id string) and claims that name it as
+            // their object (`{"object": {"node": "<id>"}}`, one level down): two indexed reads,
+            // joined by claim id. A claim that does both is one claim.
+            let claim_ty = TypeName::new(Claim::TYPE);
+            let id = prop_value(n)?;
+            let about = store
+                .nodes_by_prop(ctx, at, &claim_ty, "subject", &id)
+                .await?;
+            let naming = store
+                .nodes_by_prop_path(ctx, at, &claim_ty, &["object", "node"], &id)
+                .await?;
+            let mut pool: BTreeMap<ClaimId, Record<Claim>> = BTreeMap::new();
+            for node in about.iter().chain(naming.iter()) {
+                let rec = Record::<Claim>::from_node(node)?;
+                pool.entry(rec.value.id).or_insert(rec);
+            }
+            pool.into_values()
+                .filter(|c| {
+                    c.value.subject == *n
+                        || matches!(&c.value.object, ClaimObject::Node(o) if o == n)
+                })
+                .collect()
+        }
         PackTarget::Tenant | PackTarget::Type(_) => Vec::new(),
     };
     let pool: Vec<Record<Claim>> = pool

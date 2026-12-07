@@ -553,10 +553,24 @@ impl Store for PgStore {
         key: &str,
         value: &serde_json::Value,
     ) -> Result<Vec<Node>, StoreError> {
+        self.nodes_by_prop_path(ctx, at, ty, &[key], value).await
+    }
+
+    /// The same statement as `nodes_by_prop` (`BY_PROP`), probed with the nested containment
+    /// `props @> {"a": {"b": value}}` or `{"a": {"b": [value]}}`: the GIN `jsonb_path_ops` index
+    /// holds hashes of whole paths, so a nested probe is as selective as a top-level one.
+    async fn nodes_by_prop_path(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        path: &[&str],
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        ko_store::check_prop_path(path)?;
         ko_store::check_prop_value(value)?;
         let h = self.lineage(ctx, at).await?;
-        let exact = serde_json::json!({ key: value });
-        let in_array = serde_json::json!({ key: [value] });
+        let (exact, in_array) = crate::nested_probes(path, value);
         let mut tx = self.by_prop_tx().await?;
         let rows = sqlx::query(AssertSqlSafe(sql::BY_PROP.as_str()))
             .bind(ctx.tenant().as_uuid())
@@ -573,7 +587,7 @@ impl Store for PgStore {
         for r in &rows {
             let n = crate::rows::node_from_row(r)?;
             // jsonb equality is numeric (1 = 1.0); the contract is `serde_json` equality.
-            if ko_store::prop_matches(&n.props, key, value) {
+            if ko_store::prop_path_matches(&n.props, path, value) {
                 out.push(n);
             }
         }

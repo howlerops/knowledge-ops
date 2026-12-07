@@ -68,6 +68,20 @@ pub struct PgStore {
     pub(crate) auto_scrub: bool,
 }
 
+/// The two containment probes for a value at `path`: the value itself, and an array holding it.
+/// `["a", "b"]` and `v` give `{"a":{"b":v}}` and `{"a":{"b":[v]}}`.
+pub(crate) fn nested_probes(
+    path: &[&str],
+    value: &serde_json::Value,
+) -> (serde_json::Value, serde_json::Value) {
+    let wrap = |leaf: serde_json::Value| {
+        path.iter()
+            .rev()
+            .fold(leaf, |inner, key| serde_json::json!({ *key: inner }))
+    };
+    (wrap(value.clone()), wrap(serde_json::json!([value])))
+}
+
 impl PgStore {
     /// Connects a pool (16 connections) to `url`. The tables are not created: call `migrate`.
     pub async fn connect(url: &str) -> Result<Self, PgStoreError> {
@@ -324,8 +338,25 @@ impl PgStore {
         value: &serde_json::Value,
         generic: bool,
     ) -> Result<Vec<String>, StoreError> {
+        self.explain_nodes_by_prop_path(ctx, at, ty, &[key], value, generic)
+            .await
+    }
+
+    /// [`PgStore::explain_nodes_by_prop`] for a path into the properties (spec 0137).
+    #[doc(hidden)]
+    pub async fn explain_nodes_by_prop_path(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        path: &[&str],
+        value: &serde_json::Value,
+        generic: bool,
+    ) -> Result<Vec<String>, StoreError> {
+        ko_store::check_prop_path(path)?;
         ko_store::check_prop_value(value)?;
         let h = self.lineage(ctx, at).await?;
+        let (exact, in_array) = nested_probes(path, value);
         let mut tx = self.by_prop_tx().await?;
         let rows = if generic {
             let text = format!(
@@ -347,8 +378,8 @@ impl PgStore {
                 .bind(ty.as_str())
                 .bind(&h.lines)
                 .bind(&h.maxs)
-                .bind(serde_json::json!({ key: value }))
-                .bind(serde_json::json!({ key: [value] }))
+                .bind(exact)
+                .bind(in_array)
                 .fetch_all(&mut *tx)
                 .await
         };

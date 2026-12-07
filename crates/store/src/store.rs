@@ -106,6 +106,34 @@ pub trait Store: Send + Sync {
         nodes.sort_by_key(|n| n.id);
         Ok(nodes)
     }
+    /// Nodes of type `ty` at `at` whose property at `path` equals `value`, or, when the value at
+    /// the path is an array, contains `value` (spec 0137). `path` is a list of object keys from
+    /// the top of the props: `["object", "node"]` reads `props.object.node`. Every step before
+    /// the last must be an object (a path is never walked through an array); a node whose value
+    /// at the path is missing, or whose path runs through a non-object, does not match.
+    ///
+    /// The other rules are those of [`Store::nodes_by_prop`]: scalar `value` only (otherwise
+    /// [`StoreError::Unsupported`], checked before the graph is looked up), JSON equality, sorted
+    /// by node id, deleted nodes out. A path of one key gives exactly `nodes_by_prop`'s answer; an
+    /// empty path is [`StoreError::Unsupported`].
+    ///
+    /// The default is `nodes_by_type` filtered in memory by [`prop_path_matches`]; a backend with
+    /// an index overrides it and must give the same answer.
+    async fn nodes_by_prop_path(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        path: &[&str],
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        check_prop_path(path)?;
+        check_prop_value(value)?;
+        let mut nodes = self.nodes_by_type(ctx, at, ty).await?;
+        nodes.retain(|n| prop_path_matches(&n.props, path, value));
+        nodes.sort_by_key(|n| n.id);
+        Ok(nodes)
+    }
     async fn edges_from(
         &self,
         ctx: &TenantCtx,
@@ -175,6 +203,44 @@ pub fn prop_matches(props: &ko_kernel::Props, key: &str, value: &serde_json::Val
         Some(serde_json::Value::Array(items)) => items.iter().any(|v| v == value),
         Some(v) => v == value,
         None => false,
+    }
+}
+
+/// `Ok` if `path` may be asked for by [`Store::nodes_by_prop_path`] (at least one key).
+pub fn check_prop_path(path: &[&str]) -> Result<(), StoreError> {
+    if path.is_empty() {
+        Err(StoreError::Unsupported)
+    } else {
+        Ok(())
+    }
+}
+
+/// The rule of [`Store::nodes_by_prop_path`] for one node's props: the value at `path` (object
+/// keys only) equals `value` or is an array with an element equal to `value`. An empty path
+/// matches nothing.
+pub fn prop_path_matches(
+    props: &ko_kernel::Props,
+    path: &[&str],
+    value: &serde_json::Value,
+) -> bool {
+    let Some((first, rest)) = path.split_first() else {
+        return false;
+    };
+    let Some(mut cur) = props.get(*first) else {
+        return false;
+    };
+    for key in rest {
+        match cur {
+            serde_json::Value::Object(m) => match m.get(*key) {
+                Some(v) => cur = v,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    match cur {
+        serde_json::Value::Array(items) => items.iter().any(|v| v == value),
+        v => v == value,
     }
 }
 

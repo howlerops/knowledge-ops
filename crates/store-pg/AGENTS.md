@@ -152,3 +152,15 @@ fails alone. Tests: `tests/group_commit.rs`, `tests/durability.rs`.
 `crates/control-pg`). Each test makes a schema and drops it. The file-level erasure checks also need the test
 process to read the server's data directory (true for the local test server) and `CHECKPOINT` rights; when
 either is missing they print `SKIPPED the file checks` and the SQL-level checks still run.
+
+## Reads by a nested property (spec 0137)
+
+- `nodes_by_prop_path` is the one implementation; `nodes_by_prop` calls it with a one-key path. Same statement
+  (`BY_PROP`), same index: the two probes are the nested objects `{"a":{"b":v}}` and `{"a":{"b":[v]}}` (`nested_probes`
+  in `lib.rs`), because `jsonb_path_ops` hashes whole paths, so a nested containment is as selective as a top-level
+  one. Rows are re-checked with `ko_store::prop_path_matches`. No new index, no migration.
+- Plan at 50,000 Claim nodes with 10 matching `object.node` (`tests/by_prop_path.rs`): Bitmap Heap Scan on the
+  tenant's partition through a BitmapOr of two Bitmap Index Scans on `node_text_<uuid>_props_idx`, then a nested loop
+  into `node_versions` by primary key; no Seq Scan, in the custom and the generic plan. Shared buffers 67 at 5,000
+  and 89 at 50,000 non-matching nodes; medians about 0.9 ms and 1.4 ms. `explain_nodes_by_prop_path` (doc-hidden)
+  shows the plan.

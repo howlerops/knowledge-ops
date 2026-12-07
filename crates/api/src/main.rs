@@ -266,6 +266,17 @@ impl Store for ScrubbingStore {
     ) -> Result<Vec<Node>, StoreError> {
         self.inner.nodes_by_prop(c, at, ty, key, value).await
     }
+    // Forwarded for the same reason as `nodes_by_prop`: the default lists the whole type.
+    async fn nodes_by_prop_path(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        path: &[&str],
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.inner.nodes_by_prop_path(c, at, ty, path, value).await
+    }
     async fn edges_from(
         &self,
         c: &TenantCtx,

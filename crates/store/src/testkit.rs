@@ -2627,6 +2627,268 @@ async fn nodes_by_prop_reads(make: MakeStore) -> R {
     Ok(())
 }
 
+/// `nodes_by_prop_path` (spec 0137): a nested hit and miss, an array at the leaf, a path through
+/// a non-object or an array, a one-key path equal to `nodes_by_prop`, a node edited out of
+/// matching, a deleted node, an old commit, another tenant, and the inputs that are refused.
+async fn nodes_by_prop_path_reads(make: MakeStore) -> R {
+    let (store, ctx) = setup(&make).await?;
+    let other_ctx = ctx_for(TenantId::new());
+    store.create_graph(&other_ctx, meta(0)).await.must()?;
+    let ask = |at: Ref, ty: &'static str, path: &'static [&'static str], value: Value| {
+        let (store, ctx) = (Arc::clone(&store), ctx.clone());
+        async move {
+            store
+                .nodes_by_prop_path(&ctx, &at, &TypeName::new(ty), path, &value)
+                .await
+                .map(|v| v.iter().map(|n| n.id).collect::<Vec<_>>())
+                .map_err(|e| format!("nodes_by_prop_path({path:?}, {value}): {e:?}"))
+        }
+    };
+    let none = Vec::<NodeId>::new;
+    let sorted = |mut v: Vec<NodeId>| {
+        v.sort();
+        v
+    };
+
+    let a = node(
+        "Claim",
+        &[("object", json!({"node": "n1"})), ("subject", json!("s"))],
+    );
+    let b = node("Claim", &[("object", json!({"node": "n2"}))]);
+    let c = node("Claim", &[("object", json!({"value": {"node": "n1"}}))]);
+    let d = node("Claim", &[("object", json!({"node": ["n1", "n3"]}))]);
+    let e = node("Claim", &[("object", json!("n1"))]);
+    let f = node("Claim", &[("object", json!([{"node": "n1"}]))]);
+    let g = node(
+        "Claim",
+        &[("object", json!({"node": 5, "deep": {"x": {"y": true}}}))],
+    );
+    let h = node("Doc", &[("object", json!({"node": "n1"}))]);
+    let i = node("Claim", &[("object", json!({"node": "n1"}))]);
+    let c1 = put(&store, &ctx, &main_b(), 1, |s| {
+        for n in [&a, &b, &c, &d, &e, &f, &g, &h, &i] {
+            s.put_node(n.clone());
+        }
+    })
+    .await?;
+    let foreign = node("Claim", &[("object", json!({"node": "n1"}))]);
+    store
+        .commit(
+            &other_ctx,
+            &main_b(),
+            None,
+            cs(|s| {
+                s.put_node(foreign.clone());
+            }),
+            meta(1),
+        )
+        .await
+        .must()?;
+
+    let obj_node: &[&str] = &["object", "node"];
+    // Nested hit: an exact value and an array holding it.
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("n1")).await?,
+        sorted(vec![a.id, d.id, i.id])
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("n3")).await?,
+        vec![d.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("n2")).await?,
+        vec![b.id]
+    );
+    // Types, kinds of value and misses.
+    ensure_eq!(
+        ask(Ref::main(), "Doc", obj_node, json!("n1")).await?,
+        vec![h.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!(5)).await?,
+        vec![g.id]
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("5")).await?,
+        none()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("zz")).await?,
+        none()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", &["object", "nope"], json!("n1")).await?,
+        none()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", &["nope", "node"], json!("n1")).await?,
+        none()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Nothing", obj_node, json!("n1")).await?,
+        none()
+    );
+    // Three keys deep, a bool leaf.
+    ensure_eq!(
+        ask(
+            Ref::main(),
+            "Claim",
+            &["object", "deep", "x", "y"],
+            json!(true)
+        )
+        .await?,
+        vec![g.id]
+    );
+    // A path through a non-object (string, array) or one that ends on an object: no match.
+    ensure_eq!(
+        ask(Ref::main(), "Claim", &["object", "node", "x"], json!("n1")).await?,
+        none()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", &["subject", "node"], json!("s")).await?,
+        none()
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", &["object", "deep"], json!("n1")).await?,
+        none()
+    );
+    // `e` (a string at `object`) and `f` (an array of objects) are never walked through.
+    ensure!(
+        !ask(Ref::main(), "Claim", obj_node, json!("n1"))
+            .await?
+            .contains(&e.id)
+            && !ask(Ref::main(), "Claim", obj_node, json!("n1"))
+                .await?
+                .contains(&f.id),
+        "walked through a non-object"
+    );
+    // A leaf that is a nested value's own `node` is not the top-level `object.node`.
+    ensure!(
+        !ask(Ref::main(), "Claim", obj_node, json!("n1"))
+            .await?
+            .contains(&c.id),
+        "matched object.value.node"
+    );
+    // A one-key path is `nodes_by_prop`.
+    for (key, value) in [
+        ("subject", json!("s")),
+        ("object", json!("n1")),
+        ("nope", json!("s")),
+    ] {
+        let by_path = store
+            .nodes_by_prop_path(&ctx, &Ref::main(), &TypeName::new("Claim"), &[key], &value)
+            .await
+            .must()?;
+        let by_prop = store
+            .nodes_by_prop(&ctx, &Ref::main(), &TypeName::new("Claim"), key, &value)
+            .await
+            .must()?;
+        ensure_eq!(by_path, by_prop);
+    }
+
+    // Edited out of matching: the newest version decides; the old commit still answers.
+    let i2 = setprop(&i, "object", json!({"node": "n9"}));
+    let c2 = put(&store, &ctx, &main_b(), 2, |s| {
+        s.put_node(i2.clone());
+    })
+    .await?;
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("n1")).await?,
+        sorted(vec![a.id, d.id])
+    );
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("n9")).await?,
+        vec![i.id]
+    );
+    ensure_eq!(
+        ask(Ref::Commit(c1.id.clone()), "Claim", obj_node, json!("n1")).await?,
+        sorted(vec![a.id, d.id, i.id])
+    );
+    ensure_eq!(
+        ask(Ref::Commit(c1.id.clone()), "Claim", obj_node, json!("n9")).await?,
+        none()
+    );
+    ensure_eq!(
+        ask(Ref::Commit(c2.id.clone()), "Claim", obj_node, json!("n9")).await?,
+        vec![i.id]
+    );
+
+    // Deleted.
+    put(&store, &ctx, &main_b(), 3, |s| {
+        s.delete_node(a.id);
+    })
+    .await?;
+    ensure_eq!(
+        ask(Ref::main(), "Claim", obj_node, json!("n1")).await?,
+        vec![d.id]
+    );
+    ensure_eq!(
+        ask(Ref::Commit(c1.id), "Claim", obj_node, json!("n1")).await?,
+        sorted(vec![a.id, d.id, i.id])
+    );
+
+    // Another tenant sees only its own node; this one never sees it.
+    let got = store
+        .nodes_by_prop_path(
+            &other_ctx,
+            &Ref::main(),
+            &TypeName::new("Claim"),
+            obj_node,
+            &json!("n1"),
+        )
+        .await
+        .must()?;
+    ensure_eq!(
+        got.iter().map(|n| n.id).collect::<Vec<_>>(),
+        vec![foreign.id]
+    );
+    ensure!(
+        !ask(Ref::main(), "Claim", obj_node, json!("n1"))
+            .await?
+            .contains(&foreign.id),
+        "another tenant's node was returned"
+    );
+
+    // Inputs that are refused, before the graph is looked up.
+    for bad in [json!(null), json!(["n1"]), json!({"a": 1})] {
+        let r = store
+            .nodes_by_prop_path(&ctx, &Ref::main(), &TypeName::new("Claim"), obj_node, &bad)
+            .await;
+        ensure!(
+            matches!(r, Err(StoreError::Unsupported)),
+            "value {bad}: {r:?}"
+        );
+    }
+    let r = store
+        .nodes_by_prop_path(
+            &ctx,
+            &Ref::main(),
+            &TypeName::new("Claim"),
+            &[],
+            &json!("n1"),
+        )
+        .await;
+    ensure!(
+        matches!(r, Err(StoreError::Unsupported)),
+        "empty path: {r:?}"
+    );
+    let nobody = ctx_for(TenantId::new());
+    let r = store
+        .nodes_by_prop_path(
+            &nobody,
+            &Ref::main(),
+            &TypeName::new("Claim"),
+            obj_node,
+            &json!("x"),
+        )
+        .await;
+    ensure!(
+        matches!(r, Err(StoreError::GraphNotFound)),
+        "no graph: {r:?}"
+    );
+    Ok(())
+}
+
 /// Every conformance case, covering the behaviour rules of spec 0004.
 pub fn cases() -> Vec<Case> {
     vec![
@@ -2656,6 +2918,7 @@ pub fn cases() -> Vec<Case> {
         case!(purge_history_rewrites_old_versions),
         case!(purge_history_remove_leaves_tombstones),
         case!(nodes_by_prop_reads),
+        case!(nodes_by_prop_path_reads),
     ]
 }
 

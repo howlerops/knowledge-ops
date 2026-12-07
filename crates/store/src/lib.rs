@@ -12,7 +12,10 @@ mod types;
 pub mod testkit;
 
 pub use memory::MemoryStore;
-pub use store::{SearchHit, Store, check_prop_value, get_record, prop_matches, records_of};
+pub use store::{
+    SearchHit, Store, check_prop_path, check_prop_value, get_record, prop_matches,
+    prop_path_matches, records_of,
+};
 pub use types::{
     BranchInfo, Change, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeConflict,
     MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged, Ref, Replacement, StoreError,

@@ -79,11 +79,7 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
 - A Goal target also stops listing Claim: `edges_to(goal, serves_goal)` gives the subjects, and
   `nodes_by_prop(Claim, "subject", <id>)` their claims (`subject` is a top-level id string).
 - Tenant and Type targets keep the Claim and Conflict listings (they need claims of many subjects;
-  per-claim reads would cost more than one listing). A Node target keeps the Claim listing: a claim
-  whose *object* is the node stores it as `{"object": {"node": "<id>"}}`, nested, which no property
-  read reaches, and `about` edges are not guaranteed for claims written without `assert_claim`.
-  Needed to remove it: a top-level normalised property on Claim (written by `ko-graph`) or a nested
-  key in `nodes_by_prop`.
+  per-claim reads would cost more than one listing). A Node target no longer lists Claim (spec 0137, below).
 - Still listing, for lack of a read: `best_pack` (`View` has no by-property read; ko-graph would need
   `View::nodes_by_prop`; the pack's `target` is nested, so a top-level `target_key` prop written by
   `build::write` would also be needed, and packs written before it have none; the pack id cannot
@@ -92,3 +88,20 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
   Role listing. `tests/tenant_size.rs` pins the calls; `tests/read_by_property.rs` pins the answers
   (Node and Goal selection and conflicts against the Tenant listing path; `best_pack` for every
   target kind and a retired profile).
+
+## Node packs read claims by subject and by object (spec 0137)
+
+- A Node target's claims are `nodes_by_prop(Claim, "subject", <id>)` plus
+  `nodes_by_prop_path(Claim, ["object", "node"], <id>)`, joined by claim id (a claim that is both counts once) and
+  re-checked on the decoded claim (`subject == n` or `object` is `Node(n)`), then filtered as before. `{"object":
+  {"value": ..}}` never matches, whatever the value holds. No Claim listing for a Node pack; the sort is total
+  (rank, asserted_at, id), so the order of reading does not matter. `tests/node_selection.rs` computes the expected
+  selection and cut independently; `tests/tenant_size.rs` pins the calls (same on 10 and 2,000 unrelated claims,
+  no `nodes_by_type`).
+- Differences from the listing, for malformed data only: a Claim node that cannot be decoded and does not name the
+  target no longer fails the pack (the listing failed on any undecodable claim in the tenant); an id stored in a
+  non-canonical spelling (upper case) is not found by the index although it decodes to the same id (the writers here
+  always write the canonical form).
+- Whole-type listings still in this crate: Claim and Conflict for Tenant and Type targets
+  (`candidates_by_listing`), Role in `profiles_in`, Pack in `best_pack` (`view.records::<Pack>()`) and in
+  `stale_after` (`records_of::<Pack>` for Goal packs). `get_node` per distinct subject for a Type target.

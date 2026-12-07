@@ -112,3 +112,17 @@ implements it.
   are exported so an indexed backend gives the same answer. `MemoryStore` keeps the default (a test store).
 - Conformance case `nodes_by_prop_reads`: kinds of value, array, no match, changed out, deleted, old
   commit, other branch, type change, merge, other tenant, refused values, tenant without a graph.
+
+## Reads by a nested property (spec 0137)
+
+- `Store::nodes_by_prop_path(ctx, at, ty, path: &[&str], value)`: the rules of `nodes_by_prop` for the value at a
+  path of object keys (`["object", "node"]` is `props.object.node`): equals `value` or is an array holding it.
+  Intermediate steps must be objects (never walked through an array or a string); a one-key path is exactly
+  `nodes_by_prop`; an empty path and a non-scalar value are `StoreError::Unsupported`, before the graph is looked up.
+- The default body is `nodes_by_type` filtered by `prop_path_matches` (exported with `check_prop_path`).
+  `MemoryStore` and the bucket store keep it. Backends that wrap or implement `Store` in product code
+  (`ScrubbingStore` in `ko-api`, `OmnigraphStore`, `SlateGraph`) must forward or accept the default; the
+  wrapper test `crates/api/tests/store_wrapper_forwards.rs` guards `ScrubbingStore`.
+- Conformance case `nodes_by_prop_path_reads`: nested hit and miss, array at the leaf, a path through a non-object
+  or array, `object.value.node` not matching `object.node`, one key equal to `nodes_by_prop`, edited out of
+  matching, deleted, old commit, other tenant, refused inputs.

@@ -2,8 +2,8 @@
 //!
 //! A store wrapper logs every call. The calls `build` makes for a pack that is still current
 //! are the same on a tenant with 10 unrelated records as on one with 2,000, none is a `diff`,
-//! and the only listing is the one this crate still makes (Claim, once; spec 0129 took away the
-//! Conflict listing).
+//! and none is a whole-type listing (spec 0129 took away the Conflict listing, spec 0137 the Claim
+//! listing).
 
 #![allow(clippy::unwrap_used)]
 
@@ -144,6 +144,21 @@ impl Store for Logging {
         self.note(format!("nodes_by_prop {} {key}", ty.as_str()));
         self.inner.nodes_by_prop(c, at, ty, key, value).await
     }
+    async fn nodes_by_prop_path(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        path: &[&str],
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.note(format!(
+            "nodes_by_prop_path {} {}",
+            ty.as_str(),
+            path.join(".")
+        ));
+        self.inner.nodes_by_prop_path(c, at, ty, path, value).await
+    }
     async fn edges_from(
         &self,
         c: &TenantCtx,
@@ -282,18 +297,27 @@ async fn a_current_pack_costs_the_same_on_a_small_and_a_large_tenant() {
     let (a, b) = (build_calls(&small).await, build_calls(&large).await);
     assert_eq!(a, b, "same calls on 10 and on 2,000 unrelated records");
     assert!(!a.iter().any(|c| c == "diff"), "no snapshot diff: {a:?}");
-    // The one listing still made (reported as left): every Claim, once. The Conflict listing is
-    // gone (spec 0129): the conflicts are read by the `claims` property, once per candidate claim.
-    let listings: Vec<&String> = a
-        .iter()
-        .filter(|c| c.starts_with("nodes_by_type"))
-        .collect();
-    assert_eq!(listings, vec!["nodes_by_type Claim"], "{a:?}");
-    let by_prop: Vec<&String> = a
+    // Spec 0137: no listing at all. The claims about the node come from `subject`, the claims
+    // naming it as object from `object.node`, the conflicts from the `claims` property, once per
+    // candidate claim (two here).
+    assert!(
+        !a.iter().any(|c| c.starts_with("nodes_by_type")),
+        "no whole-type listing: {a:?}"
+    );
+    let reads: Vec<&String> = a
         .iter()
         .filter(|c| c.starts_with("nodes_by_prop"))
         .collect();
-    assert_eq!(by_prop, vec!["nodes_by_prop Conflict claims"; 2], "{a:?}");
+    assert_eq!(
+        reads,
+        vec![
+            "nodes_by_prop Claim subject",
+            "nodes_by_prop_path Claim object.node",
+            "nodes_by_prop Conflict claims",
+            "nodes_by_prop Conflict claims",
+        ],
+        "{a:?}"
+    );
     // The model was not asked again: the pack was found current.
     assert_eq!(small.t.model.requests().len(), 1);
     assert_eq!(large.t.model.requests().len(), 1);
@@ -491,4 +515,48 @@ async fn goal_calls(w: &World, key: &ko_packs::PackKey) -> Vec<String> {
         .unwrap()
         .unwrap();
     w.store.take()
+}
+
+/// Spec 0137: planning a pack for a node reads claims by subject and by object node, so it makes
+/// the same calls whether the tenant holds 10 or 2,000 claims that have nothing to do with it,
+/// and none is a listing of Claim (or of anything).
+#[tokio::test]
+async fn a_node_pack_makes_the_same_calls_with_10_and_2000_unrelated_claims() {
+    async fn with_claims(n: usize) -> Vec<String> {
+        let w = world(1).await;
+        let mut tx = w.t.graph.tx(&w.t.sys(), &BranchName::main()).await.unwrap();
+        for i in 0..n {
+            let claim = Claim {
+                id: ClaimId::new(),
+                subject: NodeId::new(),
+                predicate: "p".into(),
+                // Half of them name some other node as object: nested, but not this node.
+                object: if i % 2 == 0 {
+                    ClaimObject::Node(NodeId::new())
+                } else {
+                    ClaimObject::Value(serde_json::json!(i))
+                },
+                statement: format!("unrelated {i}"),
+                kind: ClaimKind::Fact,
+                status: ClaimStatus::Active,
+                belief: LogOdds::from_probability(0.9),
+                confidential: false,
+                asserted_at: ts(),
+            };
+            tx.put(Record::new(claim).with_scope(w.scope)).unwrap();
+        }
+        tx.commit_at(Cause::Human, "filler", Vec::new(), ts())
+            .await
+            .unwrap();
+        build_calls(&w).await
+    }
+    let (a, b) = (with_claims(10).await, with_claims(2_000).await);
+    assert_eq!(a, b, "same calls on 10 and on 2,000 unrelated claims");
+    assert!(
+        !a.iter().any(|c| c.starts_with("nodes_by_type")),
+        "no whole-type listing: {a:?}"
+    );
+    assert!(!a.iter().any(|c| c == "diff"), "{a:?}");
+    assert!(a.contains(&"nodes_by_prop Claim subject".to_owned()));
+    assert!(a.contains(&"nodes_by_prop_path Claim object.node".to_owned()));
 }
