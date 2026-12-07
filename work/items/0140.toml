@@ -1,0 +1,9 @@
+id = "0140"
+title = "Finding a pack does not list every pack"
+spec = "docs/specs/0140-best-pack-reads-by-target.md"
+wave = "69"
+kind = "code"
+depends_on = ["0137", "0139"]
+owns = ["crates/packs/src/**", "crates/packs/tests/**", "crates/packs/AGENTS.md"]
+crates = ["ko-packs"]
+harness = "claude-code-standard"

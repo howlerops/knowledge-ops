@@ -1,0 +1,6 @@
+id = "0139"
+commit = "37be222"
+landed_at = "2026-12-07T16:15:32Z"
+agent = "worker0139"
+tests_passed = 487
+notes = "View::nodes_by_prop, nodes_by_prop_path, records_by_prop (same present() check), opt-in per-view memo (never Sources). Answer engine reads open conflicts near the ask's claims instead of listing all; queue_question reads by text; chat reads memories by person. Counting test crates/chat/tests/ask_reads.rs: same calls at 20 and 2,000 unrelated records except best_pack's Pack listing (ko-packs, left). Also left: View::search reads each hit before the permission check. check.sh 0; 487 with the database."
