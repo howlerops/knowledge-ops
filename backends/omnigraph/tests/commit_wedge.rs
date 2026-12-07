@@ -331,7 +331,10 @@ async fn dropped_between_the_two_engine_commits_on_a_branch_does_not_wedge() {
     commit_dropped_at_hook_on(&store, &ctx, &topic).await;
     store.set_commit_hook(None);
 
-    let head = store.resolve(&ctx, &Ref::Branch(topic.clone())).await.unwrap();
+    let head = store
+        .resolve(&ctx, &Ref::Branch(topic.clone()))
+        .await
+        .unwrap();
     assert_eq!(store.get_commit(&ctx, &head).await.unwrap().id, head);
     let next = store
         .commit(&ctx, &topic, None, one_node(), meta(2))
@@ -360,13 +363,19 @@ async fn dropped_on_a_branch_then_a_kill_leaves_a_usable_tenant() {
         commit_dropped_at_hook_on(&store, &ctx, &topic).await;
         store.set_commit_hook(None);
         // Reads with no writer in flight repair it too.
-        let head = store.resolve(&ctx, &Ref::Branch(topic.clone())).await.unwrap();
+        let head = store
+            .resolve(&ctx, &Ref::Branch(topic.clone()))
+            .await
+            .unwrap();
         assert_eq!(store.get_commit(&ctx, &head).await.unwrap().id, head);
         head
     };
     let store = open(&b).await;
     assert_eq!(
-        store.resolve(&ctx, &Ref::Branch(topic.clone())).await.unwrap(),
+        store
+            .resolve(&ctx, &Ref::Branch(topic.clone()))
+            .await
+            .unwrap(),
         head
     );
     assert_eq!(store.get_commit(&ctx, &head).await.unwrap().id, head);

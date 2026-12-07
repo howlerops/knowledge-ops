@@ -305,11 +305,7 @@ async fn a_bucket_written_before_this_change_opens_reads_and_writes() {
         made.push(s.create_graph(&ctx, meta(0)).await.unwrap());
         for i in 1..=5 {
             let n = node();
-            made.push(
-                s.commit(&ctx, &main, None, put(&n), meta(i))
-                    .await
-                    .unwrap(),
-            );
+            made.push(s.commit(&ctx, &main, None, put(&n), meta(i)).await.unwrap());
             nodes.push(n);
         }
         // A branch with a commit of its own, written on the two-commit path as before.
@@ -392,11 +388,7 @@ async fn a_bucket_written_before_this_change_opens_reads_and_writes() {
     // The topic branch merges into main on the old layout too.
     let s = open(&root).await;
     let br = BranchName::new("topic").unwrap();
-    match s
-        .merge(&ctx, &br, &main, &[], meta(20))
-        .await
-        .unwrap()
-    {
+    match s.merge(&ctx, &br, &main, &[], meta(20)).await.unwrap() {
         MergeOutcome::Merged(_) | MergeOutcome::FastForward(_) => {}
         other => panic!("{other:?}"),
     }

@@ -66,7 +66,12 @@ async fn has_row(session: &Session, branch: &str, commit: &Commit) -> bool {
         .into_iter()
         .collect();
     let r = session
-        .query(ReadTarget::Branch(branch.to_owned()), ONE_INDEX, "one", &params)
+        .query(
+            ReadTarget::Branch(branch.to_owned()),
+            ONE_INDEX,
+            "one",
+            &params,
+        )
         .await
         .unwrap();
     let v = r.to_rust_json().unwrap();
