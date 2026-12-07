@@ -1,0 +1,6 @@
+id = "0143"
+commit = "c98dcf3"
+landed_at = "2026-12-07T20:14:32Z"
+agent = "worker0143"
+tests_passed = 495
+notes = "ko_graph::TextSearch seam; ko_worker::TextIndexing over the tantivy index (catch-up under a per-tenant lock, commits applied as they happen); View::search uses it for views opened at main (lead changed the worker's 'only at the head' rule: under constant writes that fell back to the store), conflict detection's lexical and name steps use it on main; erasure purges it before and after the store purge; KO_INDEX_DIR. Name step now top 96 whole-word candidates instead of a substring scan of every claim (can miss, test pins it). One API test opts out of the index (yield-only wait). Evals are live-model and were not run. check.sh 0; 495 with the database; omnigraph conformance ok."
