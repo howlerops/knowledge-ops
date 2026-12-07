@@ -1,0 +1,9 @@
+id = "0138"
+title = "Text search at size: options measured"
+spec = "docs/specs/0138-text-search-at-size.md"
+wave = "67"
+kind = "spike"
+depends_on = ["0135"]
+owns = ["spikes/0138-text-search/**", "docs/spikes/0138-text-search-at-size.md"]
+crates = []
+harness = "claude-code-standard"
