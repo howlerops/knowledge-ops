@@ -282,6 +282,41 @@ node by node (390, 765 and 1,430 SQL transactions at 1,000, 2,498 and 7,066 reco
 What this changes: the numbers of 0133 say nothing about 0125 to 0132. The rerun with the
 forward in place is 0135.
 
+## With the fixes in effect (spike 0135, 2026-12-07)
+
+After 0134 and 0136 (`docs/spikes/0135-load-with-the-forward-in-place.md`; Postgres, stub
+model, one process). The property index is now used by the server (693,200 scans).
+
+| Records | 1 writer, time to `stored` | 8 writers, saves accepted per s | Worker, jobs per s | Readable p50 / p95, 8 writers |
+|---|---|---|---|---|
+| 1,000 | 0.32 s | 29.7 | 13.4 | 38 / 50 s |
+| 3,625 | 0.78 s | 29.1 | 6.6 | 61 / 86 s |
+| 5,998 | 1.04 s | 27.3 | 4.7 | 74 / 111 s |
+| 9,998 | 1.67 s | 28.4 | 3.0 | 105 / 180 s |
+
+Against 0124 at about 8,000 records: time to `stored` 9.4 s then, 1.67 s now at 9,998; the
+worker about 2 jobs per second then, 3.0 now at a larger size. 10,796 saves read back:
+none lost, none leaked.
+
+Against the target: saves are accepted at 27 to 30 per second (target 50); "stored within
+60 s" holds only at 1,000 records; search and open meet 300 ms at 8 clients at every size,
+and at 64 clients search is 0.48 to 0.54 s from 3,625 records up. The worker's rate fell
+4.5 times for 10 times the records, so the cost of a save still grows with the tenant.
+500,000 records was not measured.
+
+What grows now, in order:
+
+1. **The text search inside conflict detection** (two thirds of the active statements at
+   9,998 records). The store's search matches any shared word, so a common word matches
+   every claim: one call read 255,803 buffers and took 153 ms. The same statement is the
+   product's search, which went from 49 ms to 446 ms for a broad query. The stub model's
+   text shares a template, which makes this worse than real text would; common words
+   still match everything in real text.
+2. **Whole-type listings left in the worker** (a quarter): the Claim listing when a pack
+   is planned for a node.
+3. **An ask reads one node at a time**: about 1,300 transactions per ask, 1.68 s at p50
+   with 8 clients at 9,998 records.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

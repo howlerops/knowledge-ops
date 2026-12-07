@@ -105,3 +105,11 @@ KO_LOAD_BIN=/var/tmp/ko-load133/ko-server`). Same harness as 0124 (kind `pgstore
 | write level with `"no_wait": true` | used for a database whose queue cannot be drained in the budget: the level ends when the load ends (acknowledged rate and reads are valid, readable time, drain and read-back are not) |
 | `tables133.py` | `python3 -I tables133.py` prints 0122, 0124 and 0133 row for row from `results/0122-*`, `results/0124-*`, `results/0133-*` (`results/tables-0133-against-0124-0122.md`); `python3 -I tables122.py results/0133-*.jsonl` prints the 0133 rows alone (`results/tables-0133.md`) |
 | results | `results/0133-seed-{A,B}.jsonl`, `0133-measure-1000.jsonl`, `0133-mid-2500.jsonl` (seed to 2,498 and the measure rows in one session), `0133-measure-7000-backlog.jsonl` (7,066 records, queue not drained), `0133-notes-seed-B-drain-polls.txt` (polls by hand), `0133-profile-drain-during-seed-B*.txt` (stack samples by hand during the drain), `0133-logs/` |
+
+## Spec 0135 additions (the 0133 rows again, with the forward and 0136 in the tree)
+
+Ports 39900-39999 (`KO_LOAD_API_PORT=39911 KO_LOAD_API2_PORT=39912 KO_LOAD_STUB_PORT=39910 KO_LOAD_PG_DB=ko_w135 KO_LOAD_ROOT=/var/tmp/ko-load135
+KO_LOAD_BIN=/var/tmp/ko-load135/ko-server`). Same harness as 0133. `plans135.py`: `seed`, `measure` as `plans133.py`; `check LABEL ALREADY TO BUDGET_S` (seed, then
+the `pg_stat_user_indexes` counters and the SQL probes: step 1 of the spec); `reduced LABEL ALREADY` (reads, 1 writer, 8 writers with stack samples; for the largest size when the
+budget is short). `tables135.py` prints every row of `results/0135-*.jsonl` (`results/tables-0135.md`). The `ALREADY` argument must be the real number of `Source` nodes: the measure
+rows add saves that the harness does not count (0135 gave 1,000 when 2,032 were stored, so its "2,500" segment is 3,625 records; the tables say the real count). Server logs: `results/0135-logs/`.
