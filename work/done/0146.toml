@@ -1,0 +1,6 @@
+id = "0146"
+commit = "a076b65"
+landed_at = "2026-12-07T23:43:33Z"
+agent = "worker0146"
+tests_passed = 500
+notes = "Catch-up walks the first-parent log from head to the index's commit and reads only changed nodes; committed() queues one background catch-up per tenant; Runtime::shutdown awaits them (lead wired serve.rs and the re-export). One unrelated purge test failed once in the shared database and passed alone."

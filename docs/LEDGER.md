@@ -171,8 +171,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0143 | Search goes through the text index | 72 | code | claude-code-standard | landed | c98dcf3 |
 | 0144 | Evals after search moved to the text index | 73 | spike | claude-code-standard | landed | 88b1952 |
 | 0145 | Load rerun with the text index | 74 | spike | claude-code-standard | landed | 9f7f403 |
-| 0146 | The text index catches up from the log, off the save path | 75 | fix | claude-code-standard | ready |  |
-| 0147 | Load rerun after the index catch-up fix | 76 | spike | claude-code-standard | blocked |  |
+| 0146 | The text index catches up from the log, off the save path | 75 | fix | claude-code-standard | landed | a076b65 |
+| 0147 | Load rerun after the index catch-up fix | 76 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
