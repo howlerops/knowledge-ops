@@ -1,0 +1,283 @@
+{
+ "sessions": [
+  {
+   "label": "S1",
+   "server": "/var/tmp/ko-load133/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 128,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "seed",
+     "to": 2500,
+     "concurrency": 8,
+     "mode": "chat",
+     "every": 500,
+     "budget_s": 600
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "sql",
+     "label": "store queries at this size",
+     "statements": [
+      {
+       "name": "types",
+       "sql": "SELECT ty, count(*) FROM node_versions WHERE tenant = '{tenant}'::uuid GROUP BY ty ORDER BY 2 DESC LIMIT 12"
+      },
+      {
+       "name": "search_selective (one item word)",
+       "sql": "EXPLAIN (ANALYZE, BUFFERS) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY(ARRAY['widget7'])) AS ov FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND t.tokens && ARRAY['widget7'] AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY ov DESC, v.node_id LIMIT 20"
+      },
+      {
+       "name": "search_broad (marker, recorded, team)",
+       "sql": "EXPLAIN (ANALYZE, BUFFERS) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY(ARRAY['marker','recorded','team'])) AS ov FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND t.tokens && ARRAY['marker','recorded','team'] AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY ov DESC, v.node_id LIMIT 20"
+      },
+      {
+       "name": "whole type: count of live Claim nodes, newest versions",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*) FROM b, node_versions v WHERE v.tenant = '{tenant}'::uuid AND NOT v.deleted AND v.ty = 'Claim' AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "whole type with props, Source (loaded by every write transaction, graph/src/tx.rs 79): rows, bytes",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*), coalesce(sum(length(t.props::text)), 0) AS props_bytes FROM b, node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = '{tenant}'::uuid AND v.ty = 'Source' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "whole type with props, Scope (every write and read, `scopes_at`): rows, bytes",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*), coalesce(sum(length(t.props::text)), 0) AS props_bytes FROM b, node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = '{tenant}'::uuid AND v.ty = 'Scope' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "all nodes (what diff and merge load): count",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*) FROM b, node_versions v WHERE v.tenant = '{tenant}'::uuid AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "nodes_by_prop: indexes exist and are valid (definition)",
+       "sql": "SELECT count(*) || ' partition indexes, definition: ' || min(indexdef) FROM pg_indexes WHERE indexname LIKE '%node_text_props%'"
+      },
+      {
+       "name": "nodes_by_prop: indexes valid",
+       "sql": "SELECT count(*) FILTER (WHERE i.indisvalid) || ' valid of ' || count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname LIKE '%node_text_props%'"
+      },
+      {
+       "name": "nodes_by_prop: EXPLAIN ANALYZE of the store's statement, a subject, enable_seqscan off",
+       "sql": "SET enable_seqscan = off; EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND (t.props @> '{\"subject\": \"{subject}\"}'::jsonb OR t.props @> '{\"subject\": [\"{subject}\"]}'::jsonb) AND v.ty = 'Claim' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id"
+      },
+      {
+       "name": "nodes_by_prop: same, the most claimed subject",
+       "sql": "SET enable_seqscan = off; EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND (t.props @> '{\"subject\": \"{subject_top}\"}'::jsonb OR t.props @> '{\"subject\": [\"{subject_top}\"]}'::jsonb) AND v.ty = 'Claim' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id"
+      }
+     ],
+     "keep": 6000,
+     "timeout": 900
+    },
+    {
+     "workload": "sql",
+     "label": "node_text_props scans so far",
+     "statements": [
+      {
+       "name": "pg_stat_user_indexes (this database, since stats reset)",
+       "sql": "SELECT 'props_idx scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || '; node_versions_ty scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname = 'node_versions_ty'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname = 'node_versions_ty'),0) FROM pg_stat_user_indexes"
+      }
+     ]
+    },
+    {
+     "workload": "branch_ops",
+     "rounds": 2
+    },
+    {
+     "workload": "search",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "ask",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "settle",
+     "secs": 40
+    },
+    {
+     "workload": "write_chat",
+     "clients": 1,
+     "secs": 40,
+     "warm": 2,
+     "drain": 900
+    },
+    {
+     "workload": "settle",
+     "secs": 40
+    },
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2,
+     "drain": 900
+    },
+    {
+     "workload": "settle",
+     "secs": 40
+    },
+    {
+     "workload": "write_chat",
+     "clients": 64,
+     "secs": 20,
+     "warm": 2,
+     "drain": 900
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "sql",
+     "label": "node_text_props scans so far",
+     "statements": [
+      {
+       "name": "pg_stat_user_indexes (this database, since stats reset)",
+       "sql": "SELECT 'props_idx scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || '; node_versions_ty scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname = 'node_versions_ty'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname = 'node_versions_ty'),0) FROM pg_stat_user_indexes"
+      }
+     ]
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "secs": 25,
+     "warm": 3,
+     "profile": 6
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "secs": 25,
+     "warm": 2,
+     "drain": 1800,
+     "profile": 6,
+     "profile_drain": 8
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "sql",
+     "label": "node_text_props scans so far",
+     "statements": [
+      {
+       "name": "pg_stat_user_indexes (this database, since stats reset)",
+       "sql": "SELECT 'props_idx scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || '; node_versions_ty scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname = 'node_versions_ty'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname = 'node_versions_ty'),0) FROM pg_stat_user_indexes"
+      }
+     ]
+    },
+    {
+     "workload": "sql",
+     "label": "store queries at this size",
+     "statements": [
+      {
+       "name": "types",
+       "sql": "SELECT ty, count(*) FROM node_versions WHERE tenant = '{tenant}'::uuid GROUP BY ty ORDER BY 2 DESC LIMIT 12"
+      },
+      {
+       "name": "search_selective (one item word)",
+       "sql": "EXPLAIN (ANALYZE, BUFFERS) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY(ARRAY['widget7'])) AS ov FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND t.tokens && ARRAY['widget7'] AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY ov DESC, v.node_id LIMIT 20"
+      },
+      {
+       "name": "search_broad (marker, recorded, team)",
+       "sql": "EXPLAIN (ANALYZE, BUFFERS) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY(ARRAY['marker','recorded','team'])) AS ov FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND t.tokens && ARRAY['marker','recorded','team'] AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY ov DESC, v.node_id LIMIT 20"
+      },
+      {
+       "name": "whole type: count of live Claim nodes, newest versions",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*) FROM b, node_versions v WHERE v.tenant = '{tenant}'::uuid AND NOT v.deleted AND v.ty = 'Claim' AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "whole type with props, Source (loaded by every write transaction, graph/src/tx.rs 79): rows, bytes",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*), coalesce(sum(length(t.props::text)), 0) AS props_bytes FROM b, node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = '{tenant}'::uuid AND v.ty = 'Source' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "whole type with props, Scope (every write and read, `scopes_at`): rows, bytes",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*), coalesce(sum(length(t.props::text)), 0) AS props_bytes FROM b, node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = '{tenant}'::uuid AND v.ty = 'Scope' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "all nodes (what diff and merge load): count",
+       "sql": "WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT count(*) FROM b, node_versions v WHERE v.tenant = '{tenant}'::uuid AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1)"
+      },
+      {
+       "name": "nodes_by_prop: indexes exist and are valid (definition)",
+       "sql": "SELECT count(*) || ' partition indexes, definition: ' || min(indexdef) FROM pg_indexes WHERE indexname LIKE '%node_text_props%'"
+      },
+      {
+       "name": "nodes_by_prop: indexes valid",
+       "sql": "SELECT count(*) FILTER (WHERE i.indisvalid) || ' valid of ' || count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname LIKE '%node_text_props%'"
+      },
+      {
+       "name": "nodes_by_prop: EXPLAIN ANALYZE of the store's statement, a subject, enable_seqscan off",
+       "sql": "SET enable_seqscan = off; EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND (t.props @> '{\"subject\": \"{subject}\"}'::jsonb OR t.props @> '{\"subject\": [\"{subject}\"]}'::jsonb) AND v.ty = 'Claim' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id"
+      },
+      {
+       "name": "nodes_by_prop: same, the most claimed subject",
+       "sql": "SET enable_seqscan = off; EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) WITH b AS (SELECT lin_lines l, lin_max m FROM branches WHERE tenant = '{tenant}'::uuid AND name = 'main') SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM b, node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = '{tenant}'::uuid AND v.tenant = '{tenant}'::uuid AND (t.props @> '{\"subject\": \"{subject_top}\"}'::jsonb OR t.props @> '{\"subject\": [\"{subject_top}\"]}'::jsonb) AND v.ty = 'Claim' AND NOT v.deleted AND v.line = ANY(b.l) AND v.seq <= b.m[array_position(b.l, v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY(b.l) AND w.seq <= b.m[array_position(b.l, w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id"
+      }
+     ],
+     "keep": 6000,
+     "timeout": 900
+    }
+   ],
+   "seed_concurrency": 8,
+   "seed_drain": 3600,
+   "keep_data": true
+  }
+ ]
+}

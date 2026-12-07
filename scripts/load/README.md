@@ -91,3 +91,17 @@ The binary is a private copy: `KO_LOAD_BIN`, default `/var/tmp/ko-load124/ko-ser
 | `prof.py` | prints two more tallies after the old ones: innermost frame of any crate, and the first five `ko_` frames in full |
 | `tables124.py` | `python3 -I tables124.py` prints 0122 against 0124 row for row from `results/0122-results-*.jsonl` and `results/0124-*.jsonl`, with the run-to-run spread 0122 itself showed; `results/tables-0124-against-0122.md`. `python3 -I tables122.py results/0124-*.jsonl` prints the 0124 rows alone (`results/tables-0124.md`) |
 | results | `results/0124-seed-{A,B,C}.jsonl`, `results/0124-measure-{1000,6000,8000}.jsonl`, `results/0124-profile-drain-during-seed-C.txt` (stack samples by hand during the drain after seeding), server log gzipped in `results/0124-logs/` |
+
+## Spec 0133 additions (the 0124 rows again, after specs 0125 to 0132)
+
+Ports 39800-39899 (`KO_LOAD_API_PORT=39811 KO_LOAD_API2_PORT=39812 KO_LOAD_STUB_PORT=39810 KO_LOAD_PG_DB=ko_w133 KO_LOAD_ROOT=/var/tmp/ko-load133
+KO_LOAD_BIN=/var/tmp/ko-load133/ko-server`). Same harness as 0124 (kind `pgstore`); the server log of a session is overwritten by the next session's
+(`logs/S1.server.log`), copy it before the next segment.
+
+| what | where |
+|---|---|
+| `plans133.py` | `seed LABEL ALREADY TO BUDGET_S` and `measure LABEL ALREADY [profile]` as `plans124.py`, plus: a settle after each ask level, an 8-client ask level with stack samples (`"profile": 6` works on any level, not only writes), and three `nodes_by_prop` probes in the `sql` level (index definition and validity; `EXPLAIN (ANALYZE, BUFFERS)` of the store's statement with `enable_seqscan` off for a Claim `subject`, an arbitrary one and the most claimed one) and `IDX_SNAP` (`pg_stat_user_indexes`: scans of the `node_text` `props` index and of `node_versions_ty`, the index of whole-type listings) |
+| `sql` level placeholders | `{subject}` and `{subject_top}` (run_matrix.py `sql_level`): a Claim's `subject` value, picked before the timing |
+| write level with `"no_wait": true` | used for a database whose queue cannot be drained in the budget: the level ends when the load ends (acknowledged rate and reads are valid, readable time, drain and read-back are not) |
+| `tables133.py` | `python3 -I tables133.py` prints 0122, 0124 and 0133 row for row from `results/0122-*`, `results/0124-*`, `results/0133-*` (`results/tables-0133-against-0124-0122.md`); `python3 -I tables122.py results/0133-*.jsonl` prints the 0133 rows alone (`results/tables-0133.md`) |
+| results | `results/0133-seed-{A,B}.jsonl`, `0133-measure-1000.jsonl`, `0133-mid-2500.jsonl` (seed to 2,498 and the measure rows in one session), `0133-measure-7000-backlog.jsonl` (7,066 records, queue not drained), `0133-notes-seed-B-drain-polls.txt` (polls by hand), `0133-profile-drain-during-seed-B*.txt` (stack samples by hand during the drain), `0133-logs/` |
