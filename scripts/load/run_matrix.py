@@ -32,6 +32,8 @@ process on the same database, port 39612), `branch_ops` (an ontology proposal, i
 timed), `sql` (timed statements through psql, `{tenant}` is the tenant id), `snapshot` also reports the size
 of the database and of its biggest relations. A workload level with `"split": true` sends every second person
 to the second server. The seeding stage stops when the database passes `KO_LOAD_MAX_DB_GB` (8).
+Spec 0124: a level with `"profile_drain": N` also takes N stack samples while the queue drains after the load
+(`profile_drain` in the record). Same harness, ports 39700-39799 through the KO_LOAD_* variables (`plans124.py`).
 Kills only the processes it started, by pid. Never prints tokens or keys.
 """
 
@@ -721,7 +723,13 @@ async def session(plan: dict, out_path: str):
                 await w.stub.request("POST", "/_config", {"latency": 0})
                 return
             if len(w.acked) > before:
+                dprof = None
+                if lv.get("profile_drain"):  # spec 0124: stack samples of the server while the worker drains the queue
+                    dprof = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "prof.py"), str(srv.pid), str(lv["profile_drain"])],
+                                             stdout=subprocess.PIPE, text=True)
                 rec["queue_wait"] = await wait_idle(lv.get("drain", 600))
+                if dprof:
+                    rec["profile_drain"] = (await asyncio.to_thread(dprof.communicate, None, 180))[0]
                 rec["ack_to_readable"] = await w.probe.finish(60)
                 rec["jobs_after_wait"] = pg_jobs()
                 rec["visible"] = await loadgen.wait_visible(w, timeout=30)

@@ -1,0 +1,32 @@
+{
+ "sessions": [
+  {
+   "label": "S1",
+   "server": "/var/tmp/ko-load124/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 128,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "seed",
+     "to": 1000,
+     "concurrency": 8,
+     "mode": "chat",
+     "every": 500,
+     "budget_s": 3000.0
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ],
+   "seed_concurrency": 8,
+   "seed_drain": 3600,
+   "keep_data": true
+  }
+ ]
+}
