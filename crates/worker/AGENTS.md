@@ -366,13 +366,24 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 ## Text index (spec 0143, ADR 0017)
 
 - `TextIndexing` (here because this crate sees both `ko-graph` and `ko-index`): implements `ko_graph::TextSearch`
-  over `TextIndexer` + a `TextIndex`. `search` does `catch_up` (one `resolve` when current; the diff after another
-  process's commit; a rebuild when empty) under a per-tenant lock, then searches without it. `committed` applies
-  the commit when the index is at its parent, takes the diff when it is not, and does nothing when the index
-  has no commit yet (the first search builds it). Failures are logged by tenant and error only.
+  over `TextIndexer` + a `TextIndex`. `search` does `catch_up` (one `resolve` when current; the commits since the index's own, read from the log;
+  a rebuild when empty) under a per-tenant lock, then searches without it. Failures are logged by tenant and error only.
 - `Runtime::with_text_index(index)` turns it on for every graph the runtime builds (`Runtime::in_memory*`
   do, with an in-memory index). Without it the store's search is used.
 - Erasure: `purge_erased` calls `TextIndex::purge` for `PurgePlan::text_nodes()` before `apply_purge` (an error
   retries the job), and afterwards for the nodes the purge rewrote (`report.nodes`, `report.scrubbed`), then
   `refresh`es them. A purge that reports incomplete, or a failure in the second step, clears the tenant's index
   (rebuilt by the next search). Not covered: a node that holds erased text but that neither the plan nor the purge report lists (the index forgets exactly what the purge identifies; anything the purge itself misses is missed here too).
+
+## Index catch-up off the save path (spec 0146)
+
+- `TextIndexing::committed` does no store read, no index write and takes no lock. It makes sure one background
+  task is queued for the tenant (`Pending.queued`) and spawns it on the current tokio runtime (no runtime: nothing,
+  the next search catches up). The task waits for the tenant's lock, clears `queued`, does nothing if the index has no
+  recorded commit (first search builds it), else runs `catch_up`. Commits announced while one catch-up runs queue at most
+  one more. `search` still catches up under the lock first, so it sees every commit that returned before it.
+- `stats()` (`TextIndexStats { current, applied, rebuilt, nodes }`) counts every catch-up, search or background;
+  debug log per catch-up (tenant, outcome, count), info for a rebuild. `settle()` waits for zero queued or running tasks.
+- `Runtime::shutdown()` awaits `settle` (the runtime had no shutdown hook). The host must call it when it stops.
+- Tests: `tests/text_catch_up.rs` (a `Gated` index holds writes on a `watch` channel; no sleeps). A test that wants the
+  index at head right after a commit must `settle()` first.

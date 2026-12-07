@@ -248,6 +248,13 @@ pub async fn serve_with_settings(
             task.abort();
         }
     }
+    // Background work the runtime started (text index catch-ups, spec 0146) ends before the
+    // process does. A catch-up cut off here is redone by the next search.
+    let _ = tokio::time::timeout(
+        remaining(settings.grace).max(Duration::from_secs(2)),
+        runtime.shutdown(),
+    )
+    .await;
     outcome
 }
 

@@ -41,10 +41,34 @@ Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
   because `IndexError` is matched exhaustively in ko-worker. Blocking tantivy work runs in `spawn_blocking`.
 - `TextIndexer` (system ctx, `NotSystem` otherwise): `apply` (nodes at the commit, then `set_commit`),
   `rebuild` (clear, read every node the log of the head of `main` touched, `set_commit(head)`), `catch_up`
-  (diff from the index's commit; rebuild when it has none, the diff cannot be read, or it is over 100,000 nodes).
+  (spec 0146, below).
   `text_doc_of(node)` turns a node into a `TextDoc` (every string in its props, distinct sorted words).
 - Measurement (not in `cargo test`): `cargo run --release -p ko-index --example text_measure -- DIR CORPUS SIZE`.
 - `IndexError::Text(String)` is the engine's error and `IndexError::TextPurgeIncomplete { files }` a purge that left
   files with old terms (`purge_incomplete(&e)` is true for it): typed since spec 0143, no longer a store error.
 - `TextIndexer::refresh(system ctx, ids)`: re-reads `ids` at the head of `main` and rewrites their documents,
   keeping the recorded commit (used after an erasure's purge removed live derived nodes from the index).
+
+## Catching up from the log (spec 0146)
+
+- `TextIndexer::catch_up` never calls `Store::diff` (it loaded the whole tenant twice on Postgres). It resolves the
+  head; no index commit -> rebuild; at head -> `Current`. Otherwise it reads `Store::log` at the head in windows of
+  64, 512, 4,096 and 32,768 commits, walks the first-parent chain from the head to the index's commit by commit id,
+  unites their `changed_nodes`, reads those nodes at the head (`get_node`, one by one, in `sync`) and writes them
+  (gone or wordless -> removed), then records the head. `Applied(n)` is the number of distinct nodes read.
+- Why the first-parent chain and not "every commit newer than the index's": a commit's `changed_nodes` is relative to
+  its first parent (a merge commit's is what the merge brought into the target, deletions included: both stores build
+  it from `ours.diff(merged)`). The union along that chain is exactly the difference. `MemoryStore::log` follows first
+  parents only; `PgStore::log` lists every ancestor ordered by commit sequence, including side-branch commits made
+  before the index's commit that a later fast-forward brought in, so "everything after the index's commit in the log"
+  can miss them. The chain walk cannot. If the index's commit is not on the chain (a fast-forward from a branch that
+  had merged `main` in), not in the largest window, the union is over `CATCH_UP_LIMIT`, or the log fails -> rebuild.
+- `rebuild` unites every `changed_nodes` of the log of the head (capped at 1,000,000 commits). With a first-parent log
+  that is complete for the same reason; with Postgres's log it is a superset. A history over 1,000,000 commits would be
+  cut: not handled here.
+- tantivy's `couldn't find segment in SegmentManager` (warn, `segment_manager.rs` `end_merge`): a background merge
+  finished after the segments it merged had left the manager. Our upsert is delete-then-add, so small segments whose
+  documents are all deleted are dropped by a later commit (`remove_empty_segments`) while a merge over them runs; the
+  merge's result is then discarded and the live segments are untouched. It does not change what a search sees. Read
+  from the tantivy 0.27 source, not reproduced here. Not removed: stopping it means waiting for merges around every
+  commit (the search path) or replacing tantivy's merge policy; the level was not lowered.

@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use ko_kernel::{Actor, Node, NodeId, TenantCtx};
-use ko_store::{Commit, Item, ItemValue, Ref, Store};
+use ko_kernel::{Actor, CommitId, Node, NodeId, TenantCtx};
+use ko_store::{Commit, Ref, Store};
 
 use crate::{IndexError, TextDoc, TextIndex, text_tokens};
 
@@ -10,6 +10,10 @@ const HISTORY_LIMIT: usize = 1_000_000;
 const BATCH: usize = 5_000;
 /// A catch-up over more changed nodes than this is a rebuild instead.
 const CATCH_UP_LIMIT: usize = 100_000;
+/// The log is read in windows of this many commits, times `WINDOW_GROWTH` each time, up to `WINDOW_MAX`.
+const WINDOW_START: usize = 64;
+const WINDOW_GROWTH: usize = 8;
+const WINDOW_MAX: usize = 32_768;
 
 fn collect_strings(v: &serde_json::Value, out: &mut BTreeSet<String>) {
     match v {
@@ -100,9 +104,18 @@ impl TextIndexer {
         Ok(n)
     }
 
-    /// Brings the index to the head of `main`: nothing if it is there, the store's diff
-    /// from the index's commit if it has one, a rebuild if it has none, if the diff cannot
-    /// be read, or if the diff is longer than is worth applying.
+    /// Brings the index to the head of `main` without ever asking the store for a diff: nothing
+    /// if it is there; a rebuild if it has no commit; otherwise the changed nodes of the commits
+    /// newer than the index's commit, read at the head. Those commits come from `Store::log` at
+    /// the head, newest first, in windows of 64, 512, 4,096 and 32,768 commits until one holds
+    /// the index's commit. Cost follows what changed, not the size of the tenant.
+    ///
+    /// Only a chain of first parents from the head to the index's commit is trusted: a commit's
+    /// `changed_nodes` is relative to its first parent (a merge commit's is what the merge
+    /// brought into the target), so their union along that chain is exactly the difference. A
+    /// log that also lists merged-in side commits (Postgres, ordered by commit sequence) is
+    /// searched by id. If the index's commit is not on that chain, or not in the largest window,
+    /// or the union is over `CATCH_UP_LIMIT`, or the log cannot be read, the index is rebuilt.
     pub async fn catch_up(&self, ctx: &TenantCtx) -> Result<CatchUp, IndexError> {
         Self::system(ctx)?;
         let head = self.store.resolve(ctx, &Ref::main()).await?;
@@ -112,31 +125,51 @@ impl TextIndexer {
         if from == head {
             return Ok(CatchUp::Current);
         }
-        let diff = match self
-            .store
-            .diff(ctx, &Ref::Commit(from), &Ref::Commit(head.clone()))
-            .await
-        {
-            Ok(d) if d.entries.len() <= CATCH_UP_LIMIT => d,
-            _ => return Ok(CatchUp::Rebuilt(self.rebuild(ctx).await?)),
+        let Some(ids) = self.changed_since(ctx, &head, &from).await else {
+            return Ok(CatchUp::Rebuilt(self.rebuild(ctx).await?));
         };
-        let mut remove: Vec<NodeId> = Vec::new();
-        let mut upsert: Vec<TextDoc> = Vec::new();
-        let mut seen = 0;
-        for e in diff.entries {
-            let Item::Node(id) = e.item else { continue };
-            seen += 1;
-            match e.after {
-                Some(ItemValue::Node(n)) => match text_doc_of(&n) {
-                    Some(d) => upsert.push(d),
-                    None => remove.push(id),
-                },
-                _ => remove.push(id),
-            }
-        }
-        self.write(ctx, remove, upsert).await?;
+        let at = Ref::Commit(head.clone());
+        self.sync(ctx, &ids, &at).await?;
+        let seen = ids.len();
         self.index.set_commit(ctx.tenant(), head).await?;
         Ok(CatchUp::Applied(seen))
+    }
+
+    /// The nodes changed by the commits after `from` on the first-parent chain of `head`, or
+    /// `None` when that cannot be told cheaply and safely (see `catch_up`).
+    async fn changed_since(
+        &self,
+        ctx: &TenantCtx,
+        head: &CommitId,
+        from: &CommitId,
+    ) -> Option<Vec<NodeId>> {
+        let at = Ref::Commit(head.clone());
+        let mut window = WINDOW_START;
+        loop {
+            let log = self.store.log(ctx, &at, window).await.ok()?;
+            let by_id: HashMap<&CommitId, &Commit> = log.iter().map(|c| (&c.id, c)).collect();
+            let mut ids: BTreeSet<NodeId> = BTreeSet::new();
+            let mut cur = head;
+            loop {
+                if cur == from {
+                    return Some(ids.into_iter().collect());
+                }
+                let Some(commit) = by_id.get(cur) else { break };
+                ids.extend(commit.changed_nodes.iter().copied());
+                if ids.len() > CATCH_UP_LIMIT {
+                    return None;
+                }
+                match commit.parents.first() {
+                    Some(parent) => cur = parent,
+                    None => return None,
+                }
+            }
+            // Not found in this window. A short log is the whole history: nothing to widen to.
+            if log.len() < window || window >= WINDOW_MAX {
+                return None;
+            }
+            window = (window * WINDOW_GROWTH).min(WINDOW_MAX);
+        }
     }
 
     /// Reads `ids` again at the head of `main` and writes their current documents (a node that

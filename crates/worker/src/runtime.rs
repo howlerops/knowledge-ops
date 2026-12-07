@@ -333,6 +333,15 @@ impl Runtime {
         self.text.as_ref()
     }
 
+    /// Waits for the work this runtime started in the background: the text index's queued and
+    /// running catch-ups (spec 0146). A host calls it when it stops, after it stopped accepting
+    /// requests, so no catch-up task outlives it. Nothing else here runs detached.
+    pub async fn shutdown(&self) {
+        if let Some(text) = &self.text {
+            text.settle().await;
+        }
+    }
+
     /// The same runtime over another job queue (spec 0111: a test, or a host, that wraps or
     /// replaces the queue; jobs already in the old queue stay there).
     pub fn with_queue(mut self, queue: Arc<dyn JobQueue>) -> Self {

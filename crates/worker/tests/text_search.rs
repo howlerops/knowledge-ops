@@ -136,9 +136,12 @@ async fn found(graph: &Graph, tenant: TenantId, who: PersonId, q: &str) -> Vec<N
 async fn a_commit_by_this_process_is_searchable_at_once() {
     let store = Arc::new(MemoryStore::new());
     let index = counting();
-    let graph = graph_over(&store, index.clone());
+    let dyn_store: Arc<dyn Store> = store.clone();
+    let indexing = Arc::new(TextIndexing::new(dyn_store, index.clone()));
+    let graph = Graph::new(store.clone(), authorizer()).with_text_search(indexing.clone());
     let (tenant, admin) = bootstrap(&graph).await;
-    // The first search builds the index; later commits are applied by the commit itself.
+    // The first search builds the index; later commits are caught up in the background
+    // (spec 0146), and a search sees them whether or not that has finished.
     assert!(found(&graph, tenant, admin, "anything").await.is_empty());
     let clears = index.clears.load(Ordering::SeqCst);
     let id = put_doc(&graph, tenant, admin, "quokkaphant roams", &[]).await;
@@ -146,7 +149,9 @@ async fn a_commit_by_this_process_is_searchable_at_once() {
         .resolve(&ctx(tenant, Actor::System), &Ref::main())
         .await
         .unwrap();
-    // Applied before the commit call returned: the index is at the head with no search yet.
+    // Not applied by the commit call any more (spec 0146); once the background catch-up has
+    // settled the index is at the head with no search yet.
+    indexing.settle().await;
     assert_eq!(index.commit(tenant).await.unwrap(), Some(head));
     assert_eq!(found(&graph, tenant, admin, "quokkaphant").await, vec![id]);
     assert_eq!(index.clears.load(Ordering::SeqCst), clears, "no rebuild");
