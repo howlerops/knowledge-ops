@@ -1,0 +1,9 @@
+id = "0148"
+title = "Read many nodes in one store call"
+spec = "docs/specs/0148-read-many-nodes-at-once.md"
+wave = "77"
+kind = "code"
+depends_on = ["0146"]
+owns = ["crates/store/**", "crates/store-pg/**", "crates/graph/src/view.rs", "crates/graph/tests/view_get_nodes.rs", "crates/graph/AGENTS.md", "crates/index/**", "crates/api/src/main.rs", "backends/omnigraph/**", "backends/slate/**"]
+crates = ["ko-store", "ko-store-pg", "ko-graph", "ko-index", "ko-api"]
+harness = "claude-code-standard"
