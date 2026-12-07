@@ -166,7 +166,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0138 | Text search at size: options measured | 67 | spike | claude-code-standard | landed | e67e8f5 |
 | 0139 | An ask's store reads do not grow with the tenant | 68 | code | claude-code-standard | landed | 37be222 |
 | 0140 | Finding a pack does not list every pack | 69 | code | claude-code-standard | landed | ff18287 |
-| 0141 | Load rerun after ask and pack reads | 70 | spike | claude-code-standard | ready |  |
+| 0141 | Load rerun after ask and pack reads | 70 | spike | claude-code-standard | landed | 8a1be21 |
 | 0142 | A text index in ko-index | 71 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
