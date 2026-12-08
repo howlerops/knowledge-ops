@@ -3,6 +3,7 @@
 //! `detect` runs as the system and records contradictions between claims; `resolve` and
 //! `open` act as a person and go through the graph's authorizer.
 
+mod carry;
 mod detect;
 mod erase;
 mod error;
@@ -17,7 +18,7 @@ use ko_graph::{Graph, View};
 use ko_index::EmbeddingIndex;
 use ko_kernel::{
     BranchName, Claim, ClaimId, ClaimKind, ClaimStatus, Conflict, ConflictId, ConflictStatus,
-    QuestionId, Record, TenantCtx,
+    QuestionId, Record, TenantCtx, TenantId,
 };
 use ko_models::{ChatModel, Embedder};
 use ko_policy::Authorized;
@@ -79,6 +80,8 @@ pub struct ConflictEngine {
     index: Option<detect::NearIndex>,
     retries: sweep::Retries,
     per_claim_reads: bool,
+    carry: carry::Carry,
+    per_subject_reads: bool,
 }
 
 impl ConflictEngine {
@@ -90,6 +93,8 @@ impl ConflictEngine {
             index: None,
             retries: sweep::Retries::default(),
             per_claim_reads: false,
+            carry: carry::Carry::default(),
+            per_subject_reads: false,
         }
     }
 
@@ -114,6 +119,27 @@ impl ConflictEngine {
         self
     }
 
+    /// Reads the claims about every linked subject in every run, as before spec 0161, instead of
+    /// from the ids kept between runs. The results are the same; only the number of reads
+    /// differs. For tests that compare the two paths.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_per_subject_claim_reads(mut self) -> Self {
+        self.per_subject_reads = true;
+        self
+    }
+
+    /// Drops what the engine keeps for `tenant` between runs (the ids of the claims of the
+    /// subjects it has read). Call it when the tenant's data is purged; it is read again by
+    /// the next run.
+    pub fn forget_tenant(&self, tenant: TenantId) {
+        self.carry.forget_tenant(tenant);
+    }
+
+    fn carry(&self) -> Option<&carry::Carry> {
+        (!self.per_subject_reads).then_some(&self.carry)
+    }
+
     /// Compares each new claim with existing active claims on `branch` and records what it
     /// finds in one commit. `ctx` must be a system ctx.
     pub async fn detect(
@@ -131,6 +157,7 @@ impl ConflictEngine {
                 index: self.index.as_ref(),
                 retries: &self.retries,
                 per_claim_reads: self.per_claim_reads,
+                carry: self.carry(),
             },
             ctx,
             branch,
@@ -196,6 +223,7 @@ impl ConflictEngine {
                 index: self.index.as_ref(),
                 retries: &self.retries,
                 per_claim_reads: self.per_claim_reads,
+                carry: self.carry(),
             },
             ctx,
             branch,

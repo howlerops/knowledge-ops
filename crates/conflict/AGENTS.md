@@ -137,3 +137,32 @@ implements it.
   `tests/common/logging.rs` is the logging store.
 - Cost: with many open conflicts the one status read returns all of them (it grows with the open conflicts, not with
   the claims); `sweep` already does that by design.
+
+## Claims of a subject are read once, not per group (spec 0161)
+
+- Why a group read 728 times: the conflict check of a new claim reads `Claim` by `subject` for the claim's own
+  subject (needed: those records are the same-subject candidates) and for every node linked to it by any edge
+  (`linked_nodes`). The nodes linked to a subject are mostly not subjects of anything: the sources and the claims
+  made about it (edges from them) and the other entities. On the 0161 test tenant (60 subjects, 40 links each, 14 new
+  claims) the 14 claims have 728 linked nodes between them, 622 of them subjects with claims (the rest are the claim
+  nodes, which have none), 166 distinct; a run caches per subject, but each group is its own run (`detect`), so
+  nothing was shared between groups. Of what such a read returns, only the first ids of the sorted eligible ones can
+  be picked: `neighbours` (12) candidates in all, shared with the other sources.
+- `carry.rs`: the engine keeps, per tenant, ids only: subject to its claims with one flag (eligible: active fact),
+  and the set of nodes known to be the subject of no claim. A run takes it out (`Run::attach`), brings it to its head
+  from the log (`Kept::advance`: the nodes the commits since changed, one `get_nodes` at the head and one at the old
+  head; a claim is taken out and put under its subject; a node absent at the old head and present now is a new node,
+  so a subject without claims), uses it for the linked subjects, and puts it back before `finish` (`Run::release`; a
+  failed run drops it). A head the log cannot connect (a merge, a gap over 64 commits, over 256 nodes, a claim that does
+  not decode) starts the memory again. A subject not known is read by `subject` and then known.
+- Only the first `2 * neighbours` ids of the linked claims (sorted, eligible, not the new claim, not later new claims)
+  are read as records, in one `get_nodes`: the round robin passes at most `neighbours` positions that pick and as many
+  that are already picked. The same-subject read of the new claim's own subject stays (one per distinct subject).
+- Caps per tenant: 50,000 subjects with claims, 200,000 claims, 500,000 known-empty nodes; past them the rest is read
+  per subject as before. `ConflictEngine::forget_tenant(tenant)` drops it: the worker's purge must call it next to
+  `packs.forget_tenant` (a purge rewrites history under unchanged commit ids, so the log cannot see it).
+- Assumption: no claim names a node that did not exist at the time a claim naming it was committed (a dangling
+  subject). A node created later than the memory's head is taken as a subject without claims.
+- `ConflictEngine::with_per_subject_claim_reads()` (doc(hidden)) keeps the old path (every linked subject read in every
+  run). Test: `tests/claims_of_subject_once.rs` (equivalence on 8 seeds x 4 runs with retracted, superseded and moved
+  claims, then sweep; read counts of a warm group; log gap; `forget_tenant`).

@@ -406,6 +406,8 @@ impl TenantRuntime {
         ko_ontology::forget_cached(&sys);
         // The pack builder carries the tenant's open conflicts (ids) from job to job (spec 0156).
         self.packs.forget_tenant(self.tenant.id);
+        // So does conflict detection, for the claims of a subject (spec 0161).
+        self.conflicts.forget_tenant(self.tenant.id);
         let report = applied?;
         if let Some(text) = &self.text {
             self.forget_text_after(text, &sys, &report).await;

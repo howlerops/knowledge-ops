@@ -21,6 +21,7 @@ use crate::sweep::Retries;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::carry::{Carry, Kept};
 use crate::{ConflictError, DetectConfig, Detection, Relation, eligible, structurally_contradict};
 
 const JOB: &str = "conflict-detect";
@@ -184,6 +185,9 @@ pub(crate) struct Run<'a> {
     by_subject: BTreeMap<NodeId, Vec<ClaimId>>,
     /// `true` once every claim was listed (only the lexical candidate source needs it).
     all_claims: bool,
+    /// The claim ids of the subjects read in earlier runs of the engine, at this run's head
+    /// (spec 0161). `None`: every subject is read in this run (the path before 0161).
+    carried: Option<Kept>,
     /// Conflicts read so far, with this run's edits. Never overwritten by a later read.
     pub(crate) conflicts: BTreeMap<ConflictId, Record<Conflict>>,
     /// Claims whose conflicts were read (a conflict names its claims in the `claims` array).
@@ -259,8 +263,66 @@ impl Run<'_> {
             ids.push(id);
         }
         ids.sort();
+        if let Some(kept) = &mut self.carried {
+            let flags = ids
+                .iter()
+                .filter_map(|id| self.claims.get(id).map(|r| (*id, eligible(&r.value))))
+                .collect();
+            kept.track(subject, flags);
+        }
         self.by_subject.insert(subject, ids.clone());
         Ok(ids)
+    }
+
+    /// Makes the run use what earlier runs learned about the claims of subjects: takes the
+    /// tenant's memory out of `carry` and brings it to this run's head. A memory the log cannot
+    /// bring forward is dropped and a fresh one started.
+    pub(crate) async fn attach(&mut self, carry: Option<&Carry>) -> Result<(), ConflictError> {
+        let (Some(carry), Ref::Commit(head)) = (carry, &self.at) else {
+            return Ok(());
+        };
+        let head = head.clone();
+        let mut kept = carry
+            .take(self.ctx.tenant())
+            .unwrap_or_else(|| Kept::new(head.clone()));
+        if !kept.head_is(&head) && !kept.advance(self.store, self.ctx, &head).await? {
+            kept = Kept::new(head);
+        }
+        self.carried = Some(kept);
+        Ok(())
+    }
+
+    /// Gives the memory back to the engine (a run that fails drops it instead).
+    pub(crate) fn release(&mut self, carry: Option<&Carry>) {
+        if let (Some(carry), Some(kept)) = (carry, self.carried.take()) {
+            carry.put(self.ctx.tenant(), kept);
+        }
+    }
+
+    /// Reads the claims with these ids that are not read yet, in one `get_nodes`.
+    async fn ensure_claims_bulk(&mut self, ids: &[ClaimId]) -> Result<(), ConflictError> {
+        let want: Vec<ClaimId> = ids
+            .iter()
+            .filter(|id| !self.claims.contains_key(id) && !self.absent_claims.contains(id))
+            .copied()
+            .collect();
+        if want.is_empty() {
+            return Ok(());
+        }
+        let nodes: Vec<NodeId> = want.iter().map(|id| (*id).into()).collect();
+        let found = self.store.get_nodes(self.ctx, &self.at, &nodes).await?;
+        for (id, node) in want.iter().zip(found) {
+            match node {
+                Some(n) if n.ty.as_str() == Claim::TYPE => {
+                    let rec = Record::<Claim>::from_node(&n)?;
+                    self.claims.insert(*id, rec);
+                }
+                _ => {
+                    self.absent_claims.insert(*id);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Lists every claim. Only for the one step that matches text (see `gather_candidates`).
@@ -780,10 +842,28 @@ async fn gather_candidates(
     sources.push(structural);
     sources.push(same_subject);
 
-    // Linked subjects (any edge, either direction): one read by `subject` per neighbour.
+    // Linked subjects (any edge, either direction). A subject the engine already knows (from an
+    // earlier run, brought to this head) is answered from the kept ids; any other is read by
+    // `subject`. Only the first `2 * neighbours` of the sorted eligible ids can be picked (each
+    // position the round-robin passes is a pick or a claim another source picked, and at most
+    // `neighbours` are picked), so only those records are read, in one `get_nodes`.
     let linked = linked_nodes(run, n.subject).await?;
     let mut about_linked: Vec<ClaimId> = Vec::new();
     for l in &linked {
+        let known = run
+            .carried
+            .as_ref()
+            .filter(|_| !run.by_subject.contains_key(l))
+            .and_then(|k| k.claims_of(*l));
+        if let Some(known) = known {
+            about_linked.extend(
+                known
+                    .iter()
+                    .filter(|(id, eligible)| **eligible && **id != n.id && !later.contains(id))
+                    .map(|(id, _)| *id),
+            );
+            continue;
+        }
         for id in run.claims_about(*l).await? {
             if run
                 .claims
@@ -795,6 +875,10 @@ async fn gather_candidates(
         }
     }
     about_linked.sort();
+    if run.carried.is_some() {
+        about_linked.truncate(config.neighbours.saturating_mul(2));
+        run.ensure_claims_bulk(&about_linked).await?;
+    }
     sources.push(about_linked);
 
     // Statements naming the subject: a case-folded substring test over statements. With a text
@@ -941,6 +1025,9 @@ pub(crate) struct Setup<'a> {
     /// Read the conflicts naming each claim one claim at a time, never from the open set (the
     /// path before spec 0156, kept so a test can compare the two).
     pub per_claim_reads: bool,
+    /// What earlier runs learned about the claims of subjects (spec 0161); `None`: read every
+    /// subject in every run, as before.
+    pub carry: Option<&'a Carry>,
 }
 
 /// The conflict-check request for `n` against `candidates` (numbered from 0).
@@ -1020,6 +1107,7 @@ impl<'a> Run<'a> {
             absent_claims: BTreeSet::new(),
             by_subject: BTreeMap::new(),
             all_claims: false,
+            carried: None,
             conflicts: BTreeMap::new(),
             conflicts_of: BTreeSet::new(),
             per_claim_reads: 0,
@@ -1104,12 +1192,14 @@ pub(crate) async fn detect(
         index,
         retries,
         per_claim_reads,
+        carry,
     } = setup;
     let store = graph.system_store(ctx)?;
     let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
     let at = Ref::Commit(head.clone());
     let mut run = Run::load(&*store, ctx, at, now).await?;
     run.only_per_claim = per_claim_reads;
+    run.attach(carry).await?;
     // The index reflects `main` only; another branch keeps the store's search.
     run.text = graph.text_search().filter(|_| branch.is_main()).cloned();
 
@@ -1203,6 +1293,7 @@ pub(crate) async fn detect(
         }
     }
 
+    run.release(carry);
     run.finish(
         branch,
         &head,
