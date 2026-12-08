@@ -522,6 +522,9 @@ because a real model changes what the wait is, Remember jobs and a group's model
 run several at once under the model limiter; the usage meter written once per job.
 50 saves a second still needs pack refresh off the group's path (owner decision).
 
+Pack freshness was put to the owner on 2026-12-08 and answered: packs are refreshed on
+a delay with a 60 second bound (ADR 0018, spec 0164).
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
