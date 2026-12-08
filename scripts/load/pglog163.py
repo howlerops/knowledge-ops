@@ -82,12 +82,7 @@ def main(acct, pglog, as_json=False):
             continue
         i = wins[k][2]
         sql = norm(m.group(4))
-        key = sql[:110]
-        if sql.startswith("WITH cand AS MATERIALIZED"):
-            det = r["detail"]
-            mt = re.search(r"\$2 = '([^']*)'", det)
-            mk = re.search(r"\$5 = '\{\"(\w+)\"", det)
-            key = "by_prop ty=%s key=%s" % (mt.group(1) if mt else "?", mk.group(1) if mk else "?")
+        key = key_of(sql, r["detail"])
         per[i][key][0] += 1
         per[i][key][1] += ms
         seen[i][(sql, r["detail"])] += 1
