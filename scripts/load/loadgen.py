@@ -242,10 +242,11 @@ class Client:
                 wk = None
             if self.stats.recording:
                 self.stats.work[f"chat:{wk}"] += 1
-            self.w.acked.append({"kind": "chat", "who": self.idx % len(self.w.people), "tok": tok,
+            self.w.acked.append({"kind": "chat", "who": self.idx % len(self.w.people), "tok": tok, "cid": cap["id"],
                                  "conf": confidential, "t": time.time()})
             if not confidential:
                 self.w.probe.offer(tok, self.idx % len(self.w.people))
+        await self.pace("KO_LOAD_CHAT_RATE", "KO_LOAD_CHAT_N")  # spec 0169: the mixed row's chat writers
 
     # -- spec 0151: save only. The captures were made before the timed window (`precreate`), so the row times the save request alone.
     async def precreate_one(self, confidential: bool = False):
@@ -261,6 +262,25 @@ class Client:
             self.w.precap.setdefault(self.idx, []).append((tok, cap["id"], confidential))
             return True
         return False
+
+    async def pace(self, env_name: str, n_name: str = "KO_LOAD_PACE_N"):
+        """Spec 0169: open-loop pacing. env_name = saves a second over all `n` writers (n = $KO_LOAD_PACE_N, default 8); each writer keeps its own schedule (interval n/rate) so that the achieved
+        rate does not drift with the server's latency. Returns after sleeping to this writer's next slot; a writer more than 1 s behind its schedule restarts it."""
+        rate = float(os.environ.get(env_name, "0") or 0)
+        if rate <= 0:
+            return
+        n = int(os.environ.get(n_name, "8"))
+        iv = n / rate
+        now = time.monotonic()
+        nxt = getattr(self, "_next", None)
+        if nxt is None:
+            nxt = now + iv * (self.idx % n) / n
+        nxt += iv
+        if nxt < now - 1.0:
+            nxt = now
+        self._next = nxt
+        if nxt > now:
+            await asyncio.sleep(nxt - now)
 
     async def write_save(self):
         q = self.w.precap.get(self.idx)
@@ -280,10 +300,11 @@ class Client:
                 wk = None
             if self.stats.recording:
                 self.stats.work[f"chat:{wk}"] += 1
-            self.w.acked.append({"kind": "chat", "who": self.idx % len(self.w.people), "tok": tok,
+            self.w.acked.append({"kind": "chat", "who": self.idx % len(self.w.people), "tok": tok, "cid": cid,
                                  "conf": conf, "t": time.time()})
             if not conf:
                 self.w.probe.offer(tok, self.idx % len(self.w.people))
+        await self.pace("KO_LOAD_SAVE_RATE")  # spec 0169
         gap = float(os.environ.get("KO_LOAD_SAVE_GAP", "0") or 0)  # spec 0166: seconds a writer waits after each save (a throttled save-only row); 0 = as fast as the server accepts
         if gap > 0:
             await asyncio.sleep(gap)
@@ -463,6 +484,7 @@ WORKLOADS = {
     "ask": [("ask", 1)],
     "write_chat": [("write_chat", 1)],
     "write_save": [("write_save", 1)],
+    "chat_and_ask": [("write_chat", 1)],  # spec 0169: client index < KO_LOAD_MIX_WRITERS (8) writes through chat (paced by KO_LOAD_CHAT_RATE), the others ask
     "write_file": [("write_file", 1)],
     "write_bulk": [("write_bulk", 1)],
     "write_interview_long": [("write_interview_long", 1)],
@@ -478,6 +500,8 @@ async def client_loop(c: Client, workload: str, until: float, rng: random.Random
     ops, weights = zip(*WORKLOADS[workload])
     while time.monotonic() < until:
         name = rng.choices(ops, weights)[0]
+        if workload == "chat_and_ask":
+            name = "write_chat" if c.idx < int(os.environ.get("KO_LOAD_MIX_WRITERS", "8")) else "ask"
         try:
             fn = getattr(c, name)
             if name == "write_chat":
@@ -775,6 +799,9 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
     pre_info = None
     if workload == "write_save":
         pre_info = await precreate(w, clients, pre)
+        _ps = float(os.environ.get("KO_LOAD_PRE_SETTLE", "0") or 0)  # spec 0169: wait after the captures are made, so the refreshes the captures' commits made due have run before the window
+        if _ps > 0:
+            await asyncio.sleep(_ps)
     cs = [Client(w, i, stats) for i in range(clients)]
     started_acks = len(w.acked)
     rss: dict = {}

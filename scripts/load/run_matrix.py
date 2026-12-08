@@ -852,6 +852,10 @@ async def session(plan: dict, out_path: str):
                 open(pausefile, "w").close()
             rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5), pre=lv.get("pre", 0), pairs=lv.get("pairs", 0), pair_gap=lv.get("pair_gap", 6.0))
             rec["t_load_end"] = time.strftime("%H:%M:%S")  # spec 0151
+            rec["t_load_end_epoch"] = time.time()  # spec 0169
+            with open(out_path + ".acks.jsonl", "a") as _af:  # spec 0169: every acknowledged save of the level (token, capture id, epoch time)
+                for _a in w.acked[before:]:
+                    _af.write(json.dumps({k: _a.get(k) for k in ("kind", "tok", "cid", "t", "conf")}) + "\n")
             rec["model_latency_s"] = lv.get("latency", 0)
             if srv2:
                 rec["cpu_s_delta"] = {"server1": round(cpu_s() - cpu_a[0], 1), "server2": round(loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") - cpu_a[1], 1)}
