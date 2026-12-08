@@ -5,6 +5,8 @@
 
 use std::sync::LazyLock;
 
+use uuid::Uuid;
+
 /// SQL: row `a` is visible at the lineage in parameters `l` and `m`.
 pub(crate) fn vis(a: &str, l: u8, m: u8) -> String {
     format!(
@@ -64,19 +66,34 @@ pub(crate) static BY_TYPE: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Nodes of type `$2` whose property equals `$5` (`{"key": value}`) or contains it (`$6`,
-/// `{"key": [value]}`). The candidates come from the GIN index on `props` (every stored version
-/// that matches, of any age); the visibility and newest-version rules are then applied to each
-/// candidate only, as in `SEARCH`, so a version that was replaced, deleted or is not in the
-/// lineage is dropped. The caller re-checks equality on the returned props.
-pub(crate) static BY_PROP: LazyLock<String> = LazyLock::new(|| {
+/// `{"key": [value]}`), of the tenant `$1` whose text partition is `tenant`'s (spec 0149).
+///
+/// The candidates come first, alone, from the GIN index on `props` (every stored version that
+/// matches, of any age): a materialised CTE, which the planner cannot merge into the rest or
+/// reorder. Each candidate is then probed by its primary key `(tenant, node_id, seq)` in
+/// `node_versions` through a `LATERAL` subquery with `LIMIT 1` (a fence the planner does not pull
+/// up), where the type, deletion, visibility and newest-version rules are applied to that one
+/// row, as in `SEARCH`. So no plan of this text starts from the rows of the type.
+///
+/// The candidate scan names the tenant's own partition, and tests the tenant with `IS NOT
+/// DISTINCT FROM` (the filter, not an index condition). With `tenant = $1` the planner, with no
+/// statistics on the partition (`props` has none by design; a fresh tenant has none at all),
+/// adds a bitmap scan of the primary key on the tenant to the GIN probe, which reads the
+/// whole tenant's index entries. The partition name is made from a `Uuid` (hex digits only).
+/// The caller re-checks equality on the returned props.
+pub(crate) fn by_prop(tenant: Uuid) -> String {
     format!(
-        "SELECT {NODE_COLS} FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq \
-         WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND {} AND {} \
-         ORDER BY v.node_id",
+        "WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM {} t \
+         WHERE t.tenant IS NOT DISTINCT FROM $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb)) \
+         SELECT r.node_id, r.deleted, r.ty, t.props, r.labels, r.scopes FROM cand t \
+         CROSS JOIN LATERAL (SELECT v.node_id, v.deleted, v.ty, v.labels, v.scopes FROM node_versions v \
+         WHERE v.tenant = $1 AND v.node_id = t.node_id AND v.seq = t.seq AND v.ty = $2 AND NOT v.deleted AND {} AND {} LIMIT 1) r \
+         ORDER BY r.node_id",
+        crate::purge::partition_name(tenant),
         vis("v", 3, 4),
         node_is_latest(3, 4)
     )
-});
+}
 
 pub(crate) static SEARCH: LazyLock<String> = LazyLock::new(|| {
     format!(

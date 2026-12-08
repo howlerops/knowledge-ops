@@ -108,8 +108,18 @@ A branch created while it runs and written to at once is not seen; run it again 
 - Cost follows the stored versions that match, of any age (history of a matching value counts), not the type
   or the tenant. `fastupdate = off` is deliberate: with the pending list on, every probe reads the whole list
   (up to `gin_pending_list_limit`, 4 MB) and 5,000 to 50,000 nodes cost 140 to 820 buffers; off, 67 to 89.
-- The planner prices a GIN probe high until the index is vacuumed (it chose a sequential scan of 50,000 rows
-  for 10 matches), so the query runs in a transaction with `SET LOCAL enable_seqscan = off` (`by_prop_tx`).
+- Statement shape (spec 0149): `sql::by_prop(tenant)` is a materialised CTE of candidates from the tenant's own
+  partition (`node_text_<uuid>`, named from the `Uuid`; the tenant is tested with `IS NOT DISTINCT FROM $1`, a
+  filter), then a `LATERAL ... LIMIT 1` probe of `node_versions` by primary key for each candidate, where type,
+  deletion, visibility and newest-version are applied. No plan of it starts from the rows of the type. Why not
+  `t.tenant = $1`: `props` has no statistics by design and a fresh tenant has none at all, so the planner adds a
+  bitmap scan of the partition's primary key on the tenant to the GIN probe: rows and buffers grow with the tenant
+  (5,030 rows, 209 buffers at 5,000 claims; 20,030 and 659 at 20,000, custom and generic plan alike). The old
+  statement (a join the planner could start from the type) did the same without statistics. There is no planner
+  setting in product code any more (`SET LOCAL enable_seqscan = off` is gone; the new shape does not need it).
+- Measured (`tests/by_prop_plans.rs`, 10 matches, 5,000 and 20,000 claims, custom and generic plan, with and
+  without `ANALYZE`, `object.node` too): 67 to 70 shared buffers, about 30 rows, no Seq Scan, at both sizes.
+  `get_nodes` (`GET_NODES`) the same check: 60 buffers, 20 rows, both sizes, all settings.
 - `migrate()`: schema.sql makes the parent index `ON ONLY` (instant), then `index_partitions` builds each
   partition's index with `CREATE INDEX CONCURRENTLY` (writers are not blocked; an invalid leftover is dropped
   and rebuilt) and attaches it, under the migrate advisory lock. A partition made later gets its index when it

@@ -612,18 +612,16 @@ impl Store for PgStore {
         ko_store::check_prop_value(value)?;
         let h = self.lineage(ctx, at).await?;
         let (exact, in_array) = crate::nested_probes(path, value);
-        let mut tx = self.by_prop_tx().await?;
-        let rows = sqlx::query(AssertSqlSafe(sql::BY_PROP.as_str()))
+        let rows = sqlx::query(AssertSqlSafe(sql::by_prop(ctx.tenant().as_uuid())))
             .bind(ctx.tenant().as_uuid())
             .bind(ty.as_str())
             .bind(&h.lines)
             .bind(&h.maxs)
             .bind(&exact)
             .bind(&in_array)
-            .fetch_all(&mut *tx)
+            .fetch_all(&self.pool)
             .await
             .map_err(be)?;
-        tx.rollback().await.map_err(be)?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {
             let n = crate::rows::node_from_row(r)?;

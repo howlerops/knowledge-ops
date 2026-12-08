@@ -6,7 +6,7 @@ use ko_kernel::{
     Claim, ClaimObject, Conflict, GoalId, KernelError, KernelType, LabelSet, NodeId, Pack,
     PackTarget, Record, SERVES_GOAL, ScopeId, TenantCtx, TypeName,
 };
-use ko_store::{Commit, Ref, Store, get_record};
+use ko_store::{Commit, Ref, Store};
 
 use crate::PackError;
 use crate::build::PackBuilder;
@@ -32,27 +32,55 @@ impl PackBuilder {
         let profiles = self.profiles_in(store, ctx, &now).await?;
         let mut goal_packs: BTreeMap<NodeId, Option<GoalId>> = BTreeMap::new();
 
+        // The changed nodes at the commit and at its parent, one read each (spec 0150).
+        let changed: Vec<NodeId> = commit.changed_nodes.clone();
+        let mut versions: Vec<Vec<Option<ko_kernel::Node>>> = Vec::new();
+        for r in &refs {
+            versions.push(store.get_nodes(ctx, r, &changed).await?);
+        }
+        // The claims of the changed conflicts, read the same way: the first ref that has one.
+        let mut conflicts: Vec<Option<Record<Conflict>>> = Vec::new();
+        let mut wanted: BTreeSet<NodeId> = BTreeSet::new();
+        for i in 0..changed.len() {
+            for per_ref in &versions {
+                let conflict = match &per_ref[i] {
+                    Some(node) if node.ty.as_str() == Conflict::TYPE => {
+                        Some(Record::<Conflict>::from_node(node)?)
+                    }
+                    _ => None,
+                };
+                if let Some(c) = &conflict {
+                    wanted.extend(c.value.claims.iter().map(|c| NodeId::from(*c)));
+                }
+                conflicts.push(conflict);
+            }
+        }
+        let wanted: Vec<NodeId> = wanted.into_iter().collect();
+        let mut claim_nodes: BTreeMap<NodeId, ko_kernel::Node> = BTreeMap::new();
+        for r in &refs {
+            for (id, node) in wanted.iter().zip(store.get_nodes(ctx, r, &wanted).await?) {
+                if let Some(node) = node {
+                    claim_nodes.entry(*id).or_insert(node);
+                }
+            }
+        }
+
         // (claim record, extra labels that must also fit the profile)
         let mut affected: Vec<(Record<Claim>, LabelSet)> = Vec::new();
-        for id in &commit.changed_nodes {
-            for r in &refs {
-                let Some(node) = store.get_node(ctx, r, *id).await? else {
-                    continue;
-                };
+        for (i, _id) in changed.iter().enumerate() {
+            for (j, per_ref) in versions.iter().enumerate() {
+                let Some(node) = &per_ref[i] else { continue };
                 match node.ty.as_str() {
                     t if t == Claim::TYPE => {
-                        affected.push((Record::from_node(&node)?, LabelSet::empty()));
+                        affected.push((Record::from_node(node)?, LabelSet::empty()));
                     }
                     t if t == Conflict::TYPE => {
-                        let conflict: Record<Conflict> = Record::from_node(&node)?;
+                        let Some(conflict) = &conflicts[i * refs.len() + j] else {
+                            continue;
+                        };
                         for cid in &conflict.value.claims {
-                            for r2 in &refs {
-                                if let Some(c) =
-                                    get_record::<Claim>(store, ctx, r2, (*cid).into()).await?
-                                {
-                                    affected.push((c, conflict.labels.clone()));
-                                    break;
-                                }
+                            if let Some(c) = claim_nodes.get(&NodeId::from(*cid)) {
+                                affected.push((Record::from_node(c)?, conflict.labels.clone()));
                             }
                         }
                     }
@@ -61,11 +89,28 @@ impl PackBuilder {
             }
         }
 
+        // The type of each subject, at the commit or else at its parent, one read each.
+        let subjects: Vec<NodeId> = affected
+            .iter()
+            .map(|(c, _)| c.value.subject)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut types: BTreeMap<NodeId, TypeName> = BTreeMap::new();
+        for r in &refs {
+            for (id, node) in subjects.iter().zip(store.get_nodes(ctx, r, &subjects).await?) {
+                if let Some(node) = node {
+                    types.entry(*id).or_insert(node.ty);
+                }
+            }
+        }
+        let mut serving: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+
         let mut keys: Vec<PackKey> = Vec::new();
         for (claim, extra) in &affected {
             let labels = claim.labels.union(extra);
             let targets = self
-                .targets_of(store, ctx, &now, &refs, claim, &mut goal_packs)
+                .targets_of(store, ctx, &now, &refs, claim, &types, &mut serving, &mut goal_packs)
                 .await?;
             let scopes: &BTreeSet<ScopeId> = &claim.scopes;
             for scope in scopes {
@@ -85,6 +130,7 @@ impl PackBuilder {
         Ok(keys)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn targets_of(
         &self,
         store: &dyn Store,
@@ -92,6 +138,8 @@ impl PackBuilder {
         now: &Ref,
         refs: &[Ref],
         claim: &Record<Claim>,
+        types: &BTreeMap<NodeId, TypeName>,
+        serving: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
         goal_packs: &mut BTreeMap<NodeId, Option<GoalId>>,
     ) -> Result<Vec<PackTarget>, PackError> {
         let subject = claim.value.subject;
@@ -99,19 +147,21 @@ impl PackBuilder {
         if let ClaimObject::Node(o) = &claim.value.object {
             targets.push(PackTarget::Node(*o));
         }
-        for r in refs {
-            if let Some(node) = store.get_node(ctx, r, subject).await? {
-                targets.push(PackTarget::Type(node.ty.clone()));
-                break;
+        if let Some(ty) = types.get(&subject) {
+            targets.push(PackTarget::Type(ty.clone()));
+        }
+        if !serving.contains_key(&subject) {
+            let mut goals: BTreeSet<NodeId> = BTreeSet::new();
+            for r in refs {
+                for e in store.edges_from(ctx, r, subject, Some(SERVES_GOAL)).await? {
+                    goals.insert(e.to);
+                }
             }
+            serving.insert(subject, goals);
         }
         let mut subject_goals: BTreeSet<NodeId> = BTreeSet::new();
         subject_goals.insert(subject);
-        for r in refs {
-            for e in store.edges_from(ctx, r, subject, Some(SERVES_GOAL)).await? {
-                subject_goals.insert(e.to);
-            }
-        }
+        subject_goals.extend(serving.get(&subject).into_iter().flatten().copied());
         // A Goal pack exists for the claim's goal nodes only if some pack (any scope or profile)
         // has `target.goal` equal to the node: one read by nested property per distinct node,
         // at `now`, remembered for the commit.

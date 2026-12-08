@@ -2,16 +2,16 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use ko_graph::{Graph, View};
 use ko_kernel::{
-    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, Conflict,
+    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, CommitId, Conflict,
     ConflictStatus, KernelType, LabelSet, LogOdds, Node, NodeId, Pack, PackTarget, Record, Role,
-    SERVES_GOAL, TenantCtx, TypeName,
+    SERVES_GOAL, TenantCtx, TenantId, TypeName,
 };
 use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, Purpose};
 use ko_policy::Authorized;
@@ -19,6 +19,8 @@ use ko_store::{Ref, Store, get_record, records_of};
 use serde::Deserialize;
 
 use crate::PackError;
+use crate::delta::changed_since;
+use crate::incremental::select_incremental;
 use crate::key::{PackConfig, PackKey, target_key};
 
 const SYSTEM_PROMPT: &str = "You write short, factual summaries of what an organisation knows \
@@ -43,6 +45,8 @@ pub struct PackBuilder {
     pub(crate) graph: Graph,
     model: Arc<dyn ChatModel>,
     pub(crate) config: PackConfig,
+    /// The profiles last read for each tenant, with the commit they were read at (spec 0150).
+    profiles: Mutex<BTreeMap<TenantId, (CommitId, Vec<LabelSet>)>>,
 }
 
 impl PackBuilder {
@@ -51,6 +55,7 @@ impl PackBuilder {
             graph,
             model,
             config,
+            profiles: Mutex::default(),
         }
     }
 
@@ -61,13 +66,36 @@ impl PackBuilder {
         self.profiles_in(&*store, ctx, at).await
     }
 
+    /// The profiles at `at`. Roles change rarely, so the profiles last read for the tenant are
+    /// kept with the commit they were read at; at a later commit they stand when none of the
+    /// nodes changed in between is a Role (read from the log, in proportion to the change), and
+    /// the Roles are listed again when one is, or when the log cannot say (spec 0150). The
+    /// answer is always the one a listing at `at` would give.
     pub(crate) async fn profiles_in(
         &self,
         store: &dyn Store,
         ctx: &TenantCtx,
         at: &Ref,
     ) -> Result<Vec<LabelSet>, PackError> {
-        let mut sets: Vec<LabelSet> = records_of::<Role>(store, ctx, at)
+        let head = store.resolve(ctx, at).await?;
+        let kept = self
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ctx.tenant())
+            .cloned();
+        if let Some((since, sets)) = kept {
+            if since == head {
+                return Ok(sets);
+            }
+            if let Some(changed) = changed_since(store, ctx, &head, &since).await?
+                && !roles_among(store, ctx, &head, &since, &changed).await?
+            {
+                self.keep_profiles(ctx, head, &sets);
+                return Ok(sets);
+            }
+        }
+        let mut sets: Vec<LabelSet> = records_of::<Role>(store, ctx, &Ref::Commit(head.clone()))
             .await?
             .into_iter()
             .map(|r| r.value.clearances)
@@ -78,7 +106,15 @@ impl PackBuilder {
         let mut out = vec![LabelSet::empty()];
         out.extend(sets);
         out.truncate(self.config.max_profiles);
+        self.keep_profiles(ctx, head, &out);
         Ok(out)
+    }
+
+    fn keep_profiles(&self, ctx: &TenantCtx, head: CommitId, sets: &[LabelSet]) {
+        self.profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(ctx.tenant(), (head, sets.to_vec()));
     }
 
     /// The claims a pack for `key` would cite, best first.
@@ -120,8 +156,19 @@ impl PackBuilder {
         let at = Ref::Commit(head.clone());
         let pack_node = key.pack_id().into();
         let existing = get_record::<Pack>(&*store, ctx, &at, pack_node).await?;
-        let (selected, all_conflicts) =
-            select_with_conflicts(&*store, ctx, &at, key, &self.config).await?;
+        // A Tenant or Type pack that exists is made current from what changed since it was
+        // built; the others, and any case the log cannot settle, read as a build always did.
+        let incremental = match &existing {
+            Some(existing) => {
+                select_incremental(&*store, ctx, &at, &head, key, &self.config, &existing.value)
+                    .await?
+            }
+            None => None,
+        };
+        let (selected, all_conflicts) = match incremental {
+            Some(read) => read,
+            None => select_with_conflicts(&*store, ctx, &at, key, &self.config).await?,
+        };
 
         if selected.is_empty() {
             return Ok(if existing.is_some() {
@@ -153,16 +200,10 @@ impl PackBuilder {
             // The watched set is small: compare those nodes at the two commits, by id, instead
             // of diffing two whole snapshots. A node differs exactly when the diff would list it.
             let built_from = Ref::Commit(existing.value.built_from.clone());
-            let mut changed = false;
-            for id in &watch {
-                let before = store.get_node(ctx, &built_from, *id).await?;
-                let after = store.get_node(ctx, &at, *id).await?;
-                if before != after {
-                    changed = true;
-                    break;
-                }
-            }
-            if !changed {
+            let watch: Vec<NodeId> = watch.into_iter().collect();
+            let before = store.get_nodes(ctx, &built_from, &watch).await?;
+            let after = store.get_nodes(ctx, &at, &watch).await?;
+            if before == after {
                 return Ok(Plan::Done(Some(existing.value.clone())));
             }
         }
@@ -534,7 +575,7 @@ async fn select_with_conflicts(
         Some(n) if n.ty.as_str() == "Scope" => {}
         _ => return Err(PackError::UnknownScope(key.scope)),
     }
-    let (mut matched, all_conflicts, contested) = match &key.target {
+    let (matched, all_conflicts, contested) = match &key.target {
         PackTarget::Node(_) | PackTarget::Goal(_) => {
             candidates_of_subject(store, ctx, at, key, config).await?
         }
@@ -542,13 +583,38 @@ async fn select_with_conflicts(
             candidates_by_listing(store, ctx, at, key, config).await?
         }
     };
-    let rank = |c: &Record<Claim>| rank_of(c, &contested);
-    matched.sort_by(|a, b| {
-        rank(b)
-            .total_cmp(&rank(a))
-            .then_with(|| b.value.asserted_at.cmp(&a.value.asserted_at))
-            .then_with(|| a.value.id.cmp(&b.value.id))
-    });
+    Ok((choose(matched, &contested, config), all_conflicts))
+}
+
+/// How two claims sort in a pack: stronger rank first, then the later assertion, then the
+/// smaller id.
+pub(crate) fn pack_order(
+    a: &Record<Claim>,
+    rank_a: f64,
+    b: &Record<Claim>,
+    rank_b: f64,
+) -> Ordering {
+    rank_b
+        .total_cmp(&rank_a)
+        .then_with(|| b.value.asserted_at.cmp(&a.value.asserted_at))
+        .then_with(|| a.value.id.cmp(&b.value.id))
+}
+
+/// What a claim is "about" for the one-per-subject-and-predicate rule.
+pub(crate) fn claim_key(c: &Record<Claim>) -> (NodeId, String) {
+    (c.value.subject, c.value.predicate.trim().to_lowercase())
+}
+
+/// The claims a pack cites out of the `matched` ones (active, in scope, within the profile and
+/// above the threshold): ranked, each subject's strongest claim per predicate first, then the
+/// rest of the room by rank, at most `max_claims`; in rank order.
+pub(crate) fn choose(
+    mut matched: Vec<Record<Claim>>,
+    contested: &BTreeSet<ClaimId>,
+    config: &PackConfig,
+) -> Vec<Record<Claim>> {
+    let rank = |c: &Record<Claim>| rank_of(c, contested);
+    matched.sort_by(|a, b| pack_order(a, rank(a), b, rank(b)));
     // Each subject keeps at least its strongest claim per predicate, however many stronger
     // claims about other subjects there are; the rest of the room is filled by rank.
     let mut seen: BTreeSet<(NodeId, String)> = BTreeSet::new();
@@ -557,7 +623,7 @@ async fn select_with_conflicts(
         if chosen.len() >= config.max_claims {
             break;
         }
-        if seen.insert((c.value.subject, c.value.predicate.trim().to_lowercase())) {
+        if seen.insert(claim_key(c)) {
             chosen.insert(c.value.id);
         }
     }
@@ -568,12 +634,12 @@ async fn select_with_conflicts(
         chosen.insert(c.value.id);
     }
     matched.retain(|c| chosen.contains(&c.value.id));
-    Ok((matched, all_conflicts))
+    matched
 }
 
 /// A claim's belief, with the contradiction penalty added back when it sits in a conflict that
 /// counts (see `contested_in`): a dispute does not push the subject out of its own pack.
-fn rank_of(c: &Record<Claim>, contested: &BTreeSet<ClaimId>) -> f64 {
+pub(crate) fn rank_of(c: &Record<Claim>, contested: &BTreeSet<ClaimId>) -> f64 {
     let v = c.value.belief.value();
     if contested.contains(&c.value.id) {
         v + CONTRADICTION_WEIGHT
@@ -583,7 +649,7 @@ fn rank_of(c: &Record<Claim>, contested: &BTreeSet<ClaimId>) -> f64 {
 }
 
 /// Claims that sit in an open or in-review conflict visible at the key's profile and scope.
-fn contested_in(conflicts: &[Record<Conflict>], key: &PackKey) -> BTreeSet<ClaimId> {
+pub(crate) fn contested_in(conflicts: &[Record<Conflict>], key: &PackKey) -> BTreeSet<ClaimId> {
     conflicts
         .iter()
         .filter(|c| {
@@ -622,22 +688,30 @@ async fn candidates_by_listing(
         })
         .collect();
 
-    let mut types: HashMap<NodeId, Option<TypeName>> = HashMap::new();
+    // The type of each subject, one batched read for the distinct subjects of the candidates.
+    let types: HashMap<NodeId, Option<TypeName>> = match &key.target {
+        PackTarget::Type(_) => {
+            let subjects: Vec<NodeId> = candidates
+                .iter()
+                .map(|c| c.value.subject)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let nodes = store.get_nodes(ctx, at, &subjects).await?;
+            subjects
+                .into_iter()
+                .zip(nodes)
+                .map(|(id, node)| (id, node.map(|n| n.ty)))
+                .collect()
+        }
+        _ => HashMap::new(),
+    };
     let mut matched = Vec::with_capacity(candidates.len());
     for claim in candidates.drain(..) {
-        let subject = claim.value.subject;
         let hit = match &key.target {
             PackTarget::Tenant => true,
             PackTarget::Type(t) => {
-                let ty = match types.get(&subject) {
-                    Some(ty) => ty.clone(),
-                    None => {
-                        let ty = store.get_node(ctx, at, subject).await?.map(|n| n.ty);
-                        types.insert(subject, ty.clone());
-                        ty
-                    }
-                };
-                ty.as_ref() == Some(t)
+                types.get(&claim.value.subject).and_then(Option::as_ref) == Some(t)
             }
             // Handled by `candidates_of_subject`.
             PackTarget::Node(_) | PackTarget::Goal(_) => false,
@@ -743,7 +817,7 @@ async fn candidates_of_subject(
 }
 
 /// The JSON a node's property holds for `id`, as the store has it (ids are plain strings).
-fn prop_value<T: serde::Serialize>(id: &T) -> Result<serde_json::Value, PackError> {
+pub(crate) fn prop_value<T: serde::Serialize>(id: &T) -> Result<serde_json::Value, PackError> {
     serde_json::to_value(id)
         .map_err(|e| PackError::Kernel(ko_kernel::KernelError::Decode(e.to_string())))
 }
@@ -841,4 +915,24 @@ fn render_prompt(target: &str, claims: &[Record<Claim>], conflicts: &[Record<Con
          choosing a side. Reply as JSON with a single field \"summary\".",
     );
     p
+}
+
+/// Whether any of `ids` is a Role at `head` or was at `since`.
+async fn roles_among(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    head: &CommitId,
+    since: &CommitId,
+    ids: &[NodeId],
+) -> Result<bool, PackError> {
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    for at in [Ref::Commit(head.clone()), Ref::Commit(since.clone())] {
+        let nodes = store.get_nodes(ctx, &at, ids).await?;
+        if nodes.iter().flatten().any(|n| n.ty.as_str() == Role::TYPE) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

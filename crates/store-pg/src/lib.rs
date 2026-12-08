@@ -68,6 +68,17 @@ pub struct PgStore {
     pub(crate) auto_scrub: bool,
 }
 
+/// The text of a statement the store runs for this tenant, for tests and operators that measure
+/// its plan (`"by_prop"` or `"get_nodes"`). Not part of the `Store` contract.
+#[doc(hidden)]
+pub fn statement_text(name: &str, tenant: Uuid) -> Option<String> {
+    match name {
+        "by_prop" => Some(sql::by_prop(tenant)),
+        "get_nodes" => Some(sql::GET_NODES.clone()),
+        _ => None,
+    }
+}
+
 /// The two containment probes for a value at `path`: the value itself, and an array holding it.
 /// `["a", "b"]` and `v` give `{"a":{"b":v}}` and `{"a":{"b":[v]}}`.
 pub(crate) fn nested_probes(
@@ -308,22 +319,6 @@ impl PgStore {
         rows.iter().map(rows::node_from_row).collect()
     }
 
-    /// A transaction for the `nodes_by_prop` query with sequential scans switched off for its
-    /// statements (`SET LOCAL`, gone at its end). The planner prices a GIN probe high until the
-    /// index has been vacuumed (a fresh or small index has no statistics: spec 0128 saw a
-    /// sequential scan of 50,000 rows chosen over an index that finds 10), and a plan that reads
-    /// the whole tenant is never the right one for this query.
-    pub(crate) async fn by_prop_tx(
-        &self,
-    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StoreError> {
-        let mut tx = self.pool.begin().await.map_err(be)?;
-        sqlx::query("SET LOCAL enable_seqscan = off")
-            .execute(&mut *tx)
-            .await
-            .map_err(be)?;
-        Ok(tx)
-    }
-
     /// The plan of the `nodes_by_prop` query, one line per row. With `generic` the plan Postgres
     /// keeps for a prepared statement (parameters unknown); otherwise the plan for these values,
     /// run (`ANALYZE`, with buffer counts). A read-only diagnostic for tests and operators; not
@@ -357,22 +352,16 @@ impl PgStore {
         ko_store::check_prop_value(value)?;
         let h = self.lineage(ctx, at).await?;
         let (exact, in_array) = nested_probes(path, value);
-        let mut tx = self.by_prop_tx().await?;
+        let by_prop = sql::by_prop(ctx.tenant().as_uuid());
         let rows = if generic {
-            let text = format!(
-                "EXPLAIN (GENERIC_PLAN, COSTS OFF) {}",
-                sql::BY_PROP.as_str()
-            );
+            let text = format!("EXPLAIN (GENERIC_PLAN, COSTS OFF) {by_prop}");
             // The simple protocol: the statement has parameters that are never bound.
             sqlx::raw_sql(AssertSqlSafe(text))
-                .fetch_all(&mut *tx)
+                .fetch_all(&self.pool)
                 .await
                 .and_then(|rows| rows.iter().map(|r| r.try_get::<String, _>(0)).collect())
         } else {
-            let text = format!(
-                "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) {}",
-                sql::BY_PROP.as_str()
-            );
+            let text = format!("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) {by_prop}");
             sqlx::query_scalar::<_, String>(AssertSqlSafe(text))
                 .bind(ctx.tenant().as_uuid())
                 .bind(ty.as_str())
@@ -380,10 +369,9 @@ impl PgStore {
                 .bind(&h.maxs)
                 .bind(exact)
                 .bind(in_array)
-                .fetch_all(&mut *tx)
+                .fetch_all(&self.pool)
                 .await
         };
-        tx.rollback().await.map_err(be)?;
         rows.map_err(be)
     }
 
