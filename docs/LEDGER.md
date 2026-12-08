@@ -180,8 +180,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0152 | A Fly deployment on the Postgres store, deployed from GitHub | 80 | tooling | claude-code-standard | landed | 9abfddc |
 | 0153 | More than one worker lane per tenant | 81 | spike | claude-code-standard | landed | 305a102 |
 | 0154 | Where one worker job waits, and fewer commits per group | 82 | spike | claude-code-standard | landed | 226b185 |
-| 0155 | A worker job asks the store a repeated question once | 83 | fix | claude-code-standard | ready |  |
-| 0156 | Conflicts naming a claim are not read one claim at a time | 83 | fix | claude-code-standard | ready |  |
+| 0155 | A worker job asks the store a repeated question once | 83 | fix | claude-code-standard | landed | df7e471 |
+| 0156 | Conflicts naming a claim are not read one claim at a time | 83 | fix | claude-code-standard | landed | df7e471 |
 
 <!-- adlc:end -->
 
