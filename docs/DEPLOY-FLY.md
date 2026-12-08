@@ -13,13 +13,136 @@ nothing needs it, and is started by the next request.
 Read `docs/DEPLOY.md` first (images, environment variables, what is not production-ready) and
 `docs/HANDOFF.md` (one process per tenant graph).
 
+## First deployment
+
+`ko-server` on the Postgres store (`KO_STORE=postgres`), the text index and the vault on a Fly
+volume, deployed from GitHub by a workflow you start by hand. Configuration: `deploy/fly/fly.toml`,
+image: `deploy/fly/Dockerfile.server`, workflow: `.github/workflows/deploy-fly.yml`. Spec 0152.
+
+> **None of this was run against Fly.** No Fly tool was installed and no Fly API was called when
+> it was written. Every Fly setting, flag and command below that was not checked is marked
+> **UNVERIFIED**; run `fly config validate -c deploy/fly/fly.toml` and read Fly's current docs
+> before trusting them. `scripts/check_fly.sh` checks only what can be checked without Fly.
+
+**One Machine, on purpose.** A tenant's files and text index belong to one process
+(`docs/HANDOFF.md`: one process per tenant graph). Neither the config nor the workflow scales the
+count (the workflow passes `--ha=false`, **UNVERIFIED**). Do not run `fly scale count 2`, do not add
+regions, do not point two apps at one volume.
+
+**What the server needs at start with `KO_STORE=postgres`** (read from `crates/api/src/main.rs` and
+`config.rs`; it exits with a message naming the variable otherwise):
+
+| Needed | Why |
+|---|---|
+| `KO_DATABASE_URL` (secret) | Required: the registry, the job queue and the sessions must outlive the process as the graphs do. The graphs use the same URL unless `KO_STORE_DATABASE_URL` is set. |
+| `KO_VAULT_DIR` and `KO_MASTER_KEY` (secret), both | `fly.toml` sets the directory on the volume. Without them the server still starts with a dev token, but stores sources unsealed and erasure is unavailable. Setting only one is a start error. |
+| `ANTHROPIC_API_KEY` (secret), or `KO_PROVIDER=openai` with `KO_MODEL` | The server will not start without a model provider key. |
+| `KO_DEV_TOKEN` (secret) **or** `KO_OIDC_ISSUER` | Neither set is a start error. |
+| `KO_EXIT_WHEN_IDLE_SECONDS` | Accepted with `postgres` (refused with `memory`). `fly.toml` sets 300. |
+
+`fly.toml` leaves `KO_WAKE_INTERVAL_SECONDS` unset: that setting promises an outside cron
+(`deploy/fly/wake.sh`) that nothing here schedules. Unset, a known future duty (an erasure's purge
+retry) keeps the Machine up instead of sleeping past it. Section 5 explains the cron if you add it.
+
+### Steps
+
+Run steps 1 to 4 on your own machine, with your own `flyctl` and your own Fly login. Replace `<app>`
+and `<region>` throughout; the app name is global on Fly.
+
+1. **Create the app and the volume** (one region, one Machine). **UNVERIFIED** commands:
+
+       fly apps create <app>
+       fly volumes create ko_data --region <region> --size 3 --app <app>
+
+   In `deploy/fly/fly.toml` set `app` and `primary_region` to the same values (or leave them and
+   give the workflow the `app` and `region` inputs; the volume must still be in that region).
+   Commit that change if you edit the file.
+2. **Get a Postgres.** Any Postgres 16 that is reachable from the Machine and **up when it
+   starts**: Fly's own managed Postgres, or a hosted Postgres elsewhere. This document does not
+   choose one. It must not scale to zero with the app (section 7). The role in `KO_DATABASE_URL`
+   needs (`docs/DEPLOY.md` section 6, `KO_STORE_DATABASE_URL`): `CREATE` on its schema (migrations
+   run at start, and one partition table is made per tenant), `pg_read_all_stats` so the erasure
+   scrub sees every blocking session, and the right to run `VACUUM FULL` on the tables it owns. Use
+   TLS if the database is not on Fly's private network. Keep long transactions away from it
+   (`docs/DEPLOY.md`, "Erasure on Postgres"). Backups and replicas keep erased text until their
+   retention ends: keep it at or below `KO_ERASURE_PURGE_DAYS` (30).
+3. **Set the app's secrets**, on your machine, values from your own secret store. These go to Fly
+   only; they are not in any file, not in GitHub:
+
+       fly secrets set --app <app> --stage \
+         KO_DATABASE_URL='<postgres url with user and password>' \
+         KO_MASTER_KEY='<output of: openssl rand -base64 32>' \
+         ANTHROPIC_API_KEY='<your provider key>' \
+         KO_DEV_TOKEN='<a long random bearer token for the admin>'
+
+   Required: `KO_DATABASE_URL`, `KO_MASTER_KEY`, `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY` plus
+   `KO_PROVIDER=openai` and `KO_MODEL` in `fly.toml`), and one of `KO_DEV_TOKEN` or sign-in.
+   Keep the master key somewhere safe: losing it makes the vault unreadable. Optional, by name:
+   `KO_OIDC_CLIENT_SECRET` (with `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID` and `KO_PUBLIC_URL` as plain
+   `[env]` entries in `fly.toml`; `KO_PUBLIC_URL` must be `https://<app>.fly.dev`),
+   `KO_STORE_DATABASE_URL` (graphs in another database), `AWS_ACCESS_KEY_ID` and
+   `AWS_SECRET_ACCESS_KEY` (only with a bucket, which `ko-server` on Postgres does not use unless
+   you add one for other features), `KO_SLACK_SIGNING_SECRET` and `KO_SLACK_BOT_TOKEN`,
+   `KO_EMBEDDINGS_API_KEY`. `--stage` stores them without deploying (**UNVERIFIED** flag
+   behaviour); they are applied by the first deploy.
+4. **Create a deploy token and add it to GitHub.** **UNVERIFIED** command:
+
+       fly tokens create deploy -a <app>
+
+   Copy the output and add it as a repository secret named `FLY_API_TOKEN` (repository Settings,
+   Secrets and variables, Actions, New repository secret). The token is scoped to this one app;
+   never paste it anywhere else. The workflow stops with a clear message if the secret is missing.
+5. **Run the workflow.** Actions, `deploy-fly`, Run workflow, on the branch that holds your
+   `fly.toml`. Inputs: `app` (required), `region` (optional), `flyctl_version` (optional). It
+   checks out the repository, installs `flyctl`, runs
+
+       flyctl deploy --remote-only --ha=false --app <app> \
+         --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server
+
+   (Fly's builder builds the image: the first build compiles the server and takes a long time;
+   nothing is built on the runner), then calls `https://<app>.fly.dev/healthz` for about five
+   minutes and fails if it never answers. It never deploys on a push or on a schedule.
+6. **Check it.** `fly status -a <app>` shows one Machine; `fly logs -a <app>` shows
+   `store="postgres"` at start; call the API with your `KO_DEV_TOKEN`. Leave it alone for
+   `KO_EXIT_WHEN_IDLE_SECONDS` (300) and `fly status` shows it stopped; the next request starts it
+   (section 8 for the cost).
+
+### What the workflow does about secrets, and about flyctl
+
+- `FLY_API_TOKEN` is read only by the deploy step, from the repository secret. The workflow has
+  `contents: read` and nothing else, and prints no secret. A fork's pull request cannot start it.
+- It installs `flyctl` from Fly's install script (`https://fly.io/install.sh`) instead of a
+  third-party action. The other workflows in this repository pin actions by tag (`@v4`), not by
+  commit SHA, and no SHA for `superfly/flyctl-actions` could be looked up offline, so none was
+  invented. **UNVERIFIED:** the script URL, its version argument, and that it is not pinned: the
+  script is fetched at run time. To pin, set the `flyctl_version` input, or replace that step with
+  `superfly/flyctl-actions/setup-flyctl` pinned to a commit SHA you looked up yourself.
+- The image is built from `deploy/fly/Dockerfile.server`, a copy of `deploy/docker/Dockerfile.server`
+  plus the entrypoint that fixes the volume's owner (section 10 explains why). No CI job builds it;
+  `images.yml` builds only `deploy/docker/Dockerfile.server`. The first build is the workflow's own.
+  `scripts/check_fly.sh` fails if the two files' base image digests differ.
+
+### First deployment: not verified
+
+- Every command above that starts with `fly` or `flyctl`, and the flags `--remote-only`, `--ha=false`,
+  `--dockerfile`, `--primary-region`, `--stage`.
+- Which directory Fly's remote builder uses as the build context with `--config` and `--dockerfile`
+  given from the repository root (the Dockerfile needs the repository root).
+- `kill_timeout`, `auto_stop_machines = "off"`, `[[restart]]`, `[deploy] strategy = "rolling"` for
+  one Machine with a volume, the VM size, and whether a root-owned volume is the cause that the
+  entrypoint fixes.
+- That the first health check passes while the Machine runs its start-up passes, and that Fly's
+  private network reaches your Postgres.
+
 ## 1. What this is, and what it is not
 
 - **One Machine, one writer.** A tenant's graph, files and index belong to one process
   (`docs/HANDOFF.md`). A second Machine for the same volume or bucket is not supported: do not run
   `fly scale count 2`, do not add regions, do not run two apps on one bucket.
-- **The persistent server only.** `ko-server` keeps everything in memory and loses it at exit; it
-  refuses `KO_EXIT_WHEN_IDLE_SECONDS`.
+- **A persistent server only.** `ko-server` with the default `KO_STORE=memory` keeps everything in
+  memory and loses it at exit; it refuses `KO_EXIT_WHEN_IDLE_SECONDS`. With `KO_STORE=postgres`
+  (the default deployment, `deploy/fly/fly.toml`, "First deployment" below) or as
+  `ko-server-omnigraph` (`deploy/fly/fly.omnigraph.toml`, section 10) it is accepted.
 - **Postgres is not optional for a useful deployment** (section 7). It needs its own always-on
   home; it does not scale to zero with the server.
 - **The first request after a stop is slow** (section 8): the Machine starts, the server starts,
@@ -308,7 +431,11 @@ there (Garage does not enforce conditional writes, section 11).
 Not run: any of it on Fly; a purge retry across a stop; SIGTERM while a job is
 running (the job's lease and re-offer on Postgres is `ko-control-pg`'s tested behaviour).
 
-## 10. Steps
+## 10. Steps (Omnigraph variant)
+
+These steps are for `deploy/fly/fly.omnigraph.toml` (`ko-server-omnigraph`, graphs on the volume),
+which the deploy workflow does not use. Replace `fly.toml` with `fly.omnigraph.toml` in them. The
+default deployment is "First deployment" below.
 
 All **UNVERIFIED** against Fly; they are the documented flow as known.
 

@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1
+#
+# ko-server for Fly on the Postgres store (spec 0152): deploy/docker/Dockerfile.server plus the
+# root-then-drop entrypoint of deploy/fly/entrypoint.sh.
+#
+# Why a copy and not `FROM` the other image: Fly's remote builder builds one Dockerfile from the
+# repository root and has no local image to start from. So this file repeats the build and runtime
+# stages of deploy/docker/Dockerfile.server; scripts/check_fly.sh fails if the two base image
+# digests drift apart. Keep the two files in step when either changes.
+#
+# Why the entrypoint: a Fly volume is mounted owned by root (UNVERIFIED but a documented common
+# problem) and the server runs as uid 10001, so it could not write the vault or the index under
+# /data. The entrypoint fixes the owner of /data once, then drops to 10001 with setpriv, which
+# replaces the process so SIGTERM reaches the server itself.
+#
+# NOT BUILT here (no docker build was run when this was written). CI does not build this file:
+# .github/workflows/images.yml builds deploy/docker/Dockerfile.server only. The first build is the
+# deploy-fly workflow's remote build.
+#
+# No secret is baked in.
+
+ARG RUST_IMAGE=rust:1.100-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86
+ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# The web UI is not built in this image: the API alone is served.
+ARG UI_DIR=deploy/docker/no-ui
+
+# ---------------------------------------------------------------- build
+FROM ${RUST_IMAGE} AS build
+ENV RUSTUP_TOOLCHAIN=stable
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target \
+    cargo build --locked --release -p ko-api --bin ko-server \
+ && install -D -m 0755 /src/target/release/ko-server /out/ko-server
+
+# ---------------------------------------------------------------- runtime
+FROM ${RUNTIME_IMAGE} AS runtime
+ARG UI_DIR
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl util-linux \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 ko \
+ && useradd --system --uid 10001 --gid ko --no-create-home --shell /usr/sbin/nologin ko
+
+COPY --from=build /out/ko-server /usr/local/bin/ko-server
+COPY --chmod=0555 deploy/docker/entrypoint.sh /usr/local/bin/ko-entrypoint
+COPY --chmod=0555 deploy/docker/healthcheck.sh /usr/local/bin/ko-healthcheck
+COPY --chmod=0555 deploy/fly/entrypoint.sh /usr/local/bin/ko-fly-entrypoint
+COPY ${UI_DIR}/ /opt/ko/ui/
+
+ENV KO_BIND=0.0.0.0:8080 \
+    RUST_LOG=info
+
+# Starts as root on purpose: ko-fly-entrypoint drops to 10001. Fly ignores HEALTHCHECK; the check
+# is in fly.toml.
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/ko-fly-entrypoint"]
+CMD ["/usr/local/bin/ko-server"]
