@@ -1,0 +1,9 @@
+id = "0153"
+title = "More than one worker lane per tenant"
+spec = "docs/specs/0153-more-than-one-worker-lane.md"
+wave = "81"
+kind = "spike"
+depends_on = ["0151"]
+owns = ["docs/spikes/0153-more-than-one-worker-lane.md", "spikes/0153-worker-lanes/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"
