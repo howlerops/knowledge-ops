@@ -1,0 +1,9 @@
+id = "0161"
+title = "Conflict detection does not read a subject's claims again for every group"
+spec = "docs/specs/0161-claims-of-a-subject-once.md"
+wave = "86"
+kind = "fix"
+depends_on = ["0156", "0159"]
+owns = ["crates/conflict/**"]
+crates = ["ko-conflict"]
+harness = "claude-code-standard"
