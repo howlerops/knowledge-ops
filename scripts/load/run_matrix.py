@@ -858,6 +858,7 @@ async def session(plan: dict, out_path: str):
             rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5), pre=lv.get("pre", 0), pairs=lv.get("pairs", 0), pair_gap=lv.get("pair_gap", 6.0))
             rec["t_load_end"] = time.strftime("%H:%M:%S")  # spec 0151
             rec["t_load_end_epoch"] = time.time()  # spec 0169
+            w.t_load_end = rec["t_load_end_epoch"]  # spec 0171: a later "settle" level can wait until a number of seconds after the load
             with open(out_path + ".acks.jsonl", "a") as _af:  # spec 0169: every acknowledged save of the level (token, capture id, epoch time)
                 for _a in w.acked[before:]:
                     _af.write(json.dumps({k: _a.get(k) for k in ("kind", "tok", "cid", "t", "conf")}) + "\n")
@@ -936,6 +937,8 @@ async def session(plan: dict, out_path: str):
                 elif kind == "settle":  # spec 0124: wait until requests the clients dropped have finished, report the idle transaction rate
                     xq = "select xact_commit + xact_rollback from pg_stat_database where datname = current_database()"
                     await asyncio.sleep(max(0.0, lv.get("secs", 30) - 10))
+                    if lv.get("after_load_s") and getattr(w, "t_load_end", None):  # spec 0171: until this many seconds after the writers stopped
+                        await asyncio.sleep(max(0.0, w.t_load_end + lv["after_load_s"] - 10 - time.time()))
                     a0, t0 = loadgen.psql_scalar(PG_URL, xq), time.monotonic()
                     await asyncio.sleep(10)
                     a1 = loadgen.psql_scalar(PG_URL, xq)
