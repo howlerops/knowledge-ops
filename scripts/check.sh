@@ -14,4 +14,5 @@ python3 scripts/adlc ledger --check
 python3 -m unittest discover -s scripts/tests
 python3 evals/run.py --self-test
 sh deploy/docker/test_healthcheck.sh
+bash scripts/check_fly.sh
 python3 evals/compare.py --check

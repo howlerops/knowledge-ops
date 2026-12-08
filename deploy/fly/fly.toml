@@ -21,11 +21,11 @@
 
 # CHANGE: the app name is global on Fly. The workflow overrides it with its `app` input.
 # (UNVERIFIED naming rules.)
-app = "knowledge-ops-example"
+app = "knowledge-ops"
 # CHANGE: one region. The volume lives in it, and so does the Machine. Several regions would be
 # several writers' homes, which this deployment does not use. The workflow's optional `region`
 # input overrides it.
-primary_region = "ams"
+primary_region = "iad"
 
 # The signal and the wait before Fly kills the process. They must agree with the app:
 #   KO_SHUTDOWN_GRACE_SECONDS (25 below) < kill_timeout (30 s), so the app always gets to exit 0
