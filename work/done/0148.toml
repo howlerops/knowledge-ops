@@ -1,0 +1,6 @@
+id = "0148"
+commit = "94284cf"
+landed_at = "2026-12-08T01:37:00Z"
+agent = "worker0148"
+tests_passed = 502
+notes = "Store::get_nodes (one statement on Postgres), View::nodes, search and index sync read through it. Ask-path loops left for a later item (listed in the worker's report)."

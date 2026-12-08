@@ -173,7 +173,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0145 | Load rerun with the text index | 74 | spike | claude-code-standard | landed | 9f7f403 |
 | 0146 | The text index catches up from the log, off the save path | 75 | fix | claude-code-standard | landed | a076b65 |
 | 0147 | Load rerun after the index catch-up fix | 76 | spike | claude-code-standard | landed | fac7d4a |
-| 0148 | Read many nodes in one store call | 77 | code | claude-code-standard | ready |  |
+| 0148 | Read many nodes in one store call | 77 | code | claude-code-standard | landed | 94284cf |
+| 0149 | The by-property read costs what it matches, under any plan | 78 | fix | claude-code-standard | ready |  |
+| 0150 | A save's jobs do not list a whole type | 78 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
