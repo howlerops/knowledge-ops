@@ -626,6 +626,11 @@ async def session(plan: dict, out_path: str):
                         out["queued0_s"] = round(time.monotonic() - t, 1)
                         out["t_queued0"] = time.strftime("%H:%M:%S")
                         out["leased_at_queued0"] = leased
+                    if os.environ.get("KO_LOAD_STOP_AT_CLAIMS") and "claims_s" in out:  # spec 0169: a control row with the pack refresh held for an hour: done when every ingest and Remember job is
+                        out["idle"] = True
+                        out["idle_s"] = None
+                        out["stopped_at_claims"] = True
+                        return out
                     if queued == 0 and leased == 0:
                         out["idle"] = True
                         out["idle_s"] = round(time.monotonic() - t, 1)

@@ -135,7 +135,9 @@ def analyze(d, name):
         out["queue_at_load_end"] = {"queued": int(near[1]), "leased": int(near[2]), "other": int(near[3]), "refresh": int(near[4]), "dt": round(near[0] - t_end, 1)}
         during = [r for r in q if r[0] <= t_end]
         out["queue_max_during"] = int(max(r[1] for r in during)) if during else None
-        out["queue_trace"] = [(round(r[0] - during[0][0]), int(r[1])) for r in during[::1]] if during else []
+        a0 = min((a["t"] for a in jl(f"{d}/{name}.jsonl.acks.jsonl")), default=during[0][0] if during else 0) if os.path.exists(f"{d}/{name}.jsonl.acks.jsonl") else (during[0][0] if during else 0)
+        out["queue_trace"] = [(round(r[0] - a0), int(r[1])) for r in during]
+        out["first_save_epoch"] = a0
         out["queue_last"] = int(q[-1][1])
     # log
     c, rebuilds, moved = log_stats(f"{d}/{name}.server.log.gz")

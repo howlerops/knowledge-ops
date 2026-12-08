@@ -1,0 +1,23 @@
+tid 25264 merge_thread_0: 0.34 cores
+tid 25189 tokio-rt-worker: 0.18 cores
+tid 25188 tokio-rt-worker: 0.15 cores
+tid 25191 tokio-rt-worker: 0.14 cores
+tid 25190 tokio-rt-worker: 0.12 cores
+tid 25263 segment_updater: 0.01 cores
+Thread 13 (Thread 0x7fcc7d1fa6c0 (LWP 25264) "merge_thread_0"):
+#0  0x00005623f329ff23 in <tantivy_fst::raw::registry::Registry>::entry ()
+#1  0x00005623f32a56c0 in <tantivy_fst::raw::build::Builder<&mut tantivy_common::writer::CountingWriter<alloc::io::buffered::bufwriter::BufWriter<alloc::boxed::Box<dyn tantivy_common::writer::TerminatingWrite + core::marker::Send + core::marker::Sync>>>>>::compile ()
+#2  0x00005623f32a5587 in <tantivy_fst::raw::build::Builder<&mut tantivy_common::writer::CountingWriter<alloc::io::buffered::bufwriter::BufWriter<alloc::boxed::Box<dyn tantivy_common::writer::TerminatingWrite + core::marker::Send + core::marker::Sync>>>>>::compile_from ()
+#3  0x00005623f32a02bf in <tantivy::termdict::fst_termdict::termdict::TermDictionaryBuilder<&mut tantivy_common::writer::CountingWriter<alloc::io::buffered::bufwriter::BufWriter<alloc::boxed::Box<dyn tantivy_common::writer::TerminatingWrite + core::marker::Send + core::marker::Sync>>>>>::insert_key ()
+#4  0x00005623f334bf36 in <tantivy::postings::serializer::FieldSerializer<alloc::io::buffered::bufwriter::BufWriter<alloc::boxed::Box<dyn tantivy_common::writer::TerminatingWrite + core::marker::Send + core::marker::Sync>>>>::new_term ()
+#5  0x00005623f3393a62 in <tantivy::index::inverted_index_plugin::InvertedIndexPlugin as tantivy::plugin::SegmentPlugin>::merge ()
+#6  0x00005623f335e8f4 in <tantivy::indexer::merger::IndexMerger>::write ()
+#7  0x00005623f3301450 in <rayon_core::job::HeapJob<rayon_core::spawn::spawn_job<<tantivy::indexer::segment_updater::SegmentUpdater>::start_merge::{closure#0}>::{closure#0}> as rayon_core::job::Job>::execute ()
+#8  0x00005623f33a6398 in <rayon_core::registry::WorkerThread>::wait_until_cold ()
+#9  0x00005623f33a5a3b in <rayon_core::registry::ThreadBuilder>::run ()
+#10 0x00005623f33a859a in std::sys::backtrace::__rust_begin_short_backtrace::<<rayon_core::registry::DefaultSpawn as rayon_core::registry::ThreadSpawn>::spawn::{closure#0}, ()> ()
+#11 0x00005623f33a27bd in <std::thread::lifecycle::spawn_unchecked<<rayon_core::registry::DefaultSpawn as rayon_core::registry::ThreadSpawn>::spawn::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0} ()
+#12 0x00005623f3c1376f in <std::sys::thread::unix::Thread>::new::thread_start ()
+#13 0x00007fcc7dc9cb64 in start_thread (arg=<optimized out>) at ./nptl/pthread_create.c:447
+#14 0x00007fcc7dd29e8c in clone3 () at ../sysdeps/unix/sysv/linux/x86_64/clone3.S:78
+

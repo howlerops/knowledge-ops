@@ -5,10 +5,10 @@
 # Extra environment: PGLOG=1 (statement log for the row), NOPROBE=1.
 R=/var/tmp/ko-load169
 HERE=$(dirname "$0")
-KIND=$1; NAME=$2; RATE=$3
+KIND=$1; NAME=$2; RATE=$3; EXTRA=${4:-}   # EXTRA: more server variables as JSON members, e.g. "\"KO_PACK_REFRESH_DELAY_SECS\":\"3600\""
 rm -f $R/res/acct-$NAME.jsonl $R/res/acct-$NAME.jsonl.fresh $R/res/$NAME.jsonl.acks.jsonl
 case $KIND in
   rate)  export KO_LOAD_SAVE_RATE=$RATE KO_LOAD_PACE_N=8 ;;
   mixed) export KO_LOAD_CHAT_RATE=$RATE KO_LOAD_CHAT_N=8 KO_LOAD_MIX_WRITERS=8 ;;
 esac
-$HERE/run_row.sh live $NAME ko-server-acct new $KIND "{\"KO_ACCT_FILE\":\"$R/res/acct-$NAME.jsonl\"}"
+$HERE/run_row.sh live $NAME ko-server-acct new $KIND "{\"KO_ACCT_FILE\":\"$R/res/acct-$NAME.jsonl\"${EXTRA:+,$EXTRA}}"

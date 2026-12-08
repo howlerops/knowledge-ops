@@ -295,6 +295,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   the worker is behind (0168), and the text index is rebuilt whole again and again
   while writers are active (0167). A held backlog is a clean number and hides what
   concurrent writers do; run a live keep-up row with every change.
+- **0167 to 0169:** the text index is no longer rebuilt whole under writers (0167) and a
+  due pack refresh is the tenant's next job (0168). Spike 0169: the worker keeps up only to
+  about 1.8 saves a second live, because the refresh loses the head race to the saves and
+  holds the lane 90 to 97 s; the 60 second pack bound is not kept. Spec 0170 is the fix.
 
 ## Suggested order
 

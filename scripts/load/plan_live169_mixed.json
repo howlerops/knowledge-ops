@@ -1,0 +1,43 @@
+{
+ "sessions": [
+  {
+   "label": "S1",
+   "server": "/var/tmp/ko-load169/ko-server-acct",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 10000,
+   "people": 128,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "chat_and_ask",
+     "clients": 16,
+     "secs": 60,
+     "warm": 2,
+     "drain": 1800
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ],
+   "env": {
+    "KO_INDEX_DIR": "/var/tmp/ko-load169/index",
+    "RUST_LOG": "warn,ko_worker::worker=debug,ko_worker::text_search=debug",
+    "KO_ACCT_FILE": "/var/tmp/ko-load169/res/acct-rmix.jsonl"
+   },
+   "seed_concurrency": 8,
+   "seed_drain": 3600,
+   "keep_data": true,
+   "attach": {
+    "already": 10000
+   }
+  }
+ ]
+}

@@ -1,0 +1,401 @@
+diff --git a/crates/api/src/main.rs b/crates/api/src/main.rs
+index 4474fbd..a657e32 100644
+--- a/crates/api/src/main.rs
++++ b/crates/api/src/main.rs
+@@ -568,13 +568,48 @@ async fn run() -> Result<(), String> {
+     .map_err(|e| format!("server error on {bind}: {e}"))
+ }
+ 
++/// SPIKE 0159 (temporary): feeds the driver's per-statement events to the job accounting.
++struct SqlAcct;
++struct SqlVisit {
++    summary: String,
++    secs: f64,
++}
++impl tracing::field::Visit for SqlVisit {
++    fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
++        if f.name() == "summary" {
++            self.summary = v.to_owned();
++        }
++    }
++    fn record_f64(&mut self, f: &tracing::field::Field, v: f64) {
++        if f.name() == "elapsed_secs" {
++            self.secs = v;
++        }
++    }
++    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
++}
++impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SqlAcct {
++    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
++        let mut v = SqlVisit { summary: String::new(), secs: 0.0 };
++        event.record(&mut v);
++        ko_kernel::spike_acct::sql_event(&v.summary, v.secs);
++    }
++}
++
+ fn main() -> ExitCode {
+-    tracing_subscriber::fmt()
+-        .with_env_filter(
+-            tracing_subscriber::EnvFilter::try_from_default_env()
+-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+-        )
+-        .init();
++    ko_kernel::spike_acct::init();
++    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
++        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
++    if ko_kernel::spike_acct::enabled() {
++        use tracing_subscriber::Layer;
++        use tracing_subscriber::layer::SubscriberExt;
++        use tracing_subscriber::util::SubscriberInitExt;
++        tracing_subscriber::registry()
++            .with(tracing_subscriber::fmt::layer().with_filter(filter))
++            .with(SqlAcct.with_filter(tracing_subscriber::filter::filter_fn(|m| m.target() == "sqlx::query")))
++            .init();
++    } else {
++        tracing_subscriber::fmt().with_env_filter(filter).init();
++    }
+     let runtime = match tokio::runtime::Builder::new_multi_thread()
+         .enable_all()
+         .build()
+diff --git a/crates/chat/src/memory.rs b/crates/chat/src/memory.rs
+index b46171c..fa20ac7 100644
+--- a/crates/chat/src/memory.rs
++++ b/crates/chat/src/memory.rs
+@@ -731,6 +731,7 @@ impl ChatEngine {
+             Err(e) => return fail_all(turns.len(), &e),
+         };
+         let read_at = sys.commit().clone();
++        let spike_reads = ko_kernel::spike_acct::step("rg_reads");
+         // The turns that need the curator, by person in order of first appearance.
+         let mut chains: Vec<Chain> = Vec::new();
+         for (index, (turn, now)) in turns.iter().enumerate() {
+@@ -761,8 +762,13 @@ impl ChatEngine {
+             }
+         }
+ 
++        drop(spike_reads);
+         // The model calls: every chain at once.
++        ko_kernel::spike_acct::note_group(turns.len(), chains.len());
++        let spike_calls = ko_kernel::spike_acct::step("rg_calls");
+         let called = futures::future::join_all(chains.iter().map(|c| self.call_chain(c))).await;
++        drop(spike_calls);
++        let _spike_writes = ko_kernel::spike_acct::step("rg_writes");
+ 
+         // The writes, person by person.
+         let mut trusted: Vec<CommitId> = vec![read_at];
+diff --git a/crates/interview/src/ingest.rs b/crates/interview/src/ingest.rs
+index 9098f7c..978bbaa 100644
+--- a/crates/interview/src/ingest.rs
++++ b/crates/interview/src/ingest.rs
+@@ -2409,19 +2409,23 @@ impl Pipeline {
+         now: DateTime<Utc>,
+     ) -> Result<IngestReport, IngestError> {
+         let main = BranchName::main();
++        let step = ko_kernel::spike_acct::step("extract");
+         let extracted = self
+             .extractor
+             .extract(ctx, &main, sources, cause, now)
+             .await?;
++        drop(step);
+         let mut commits: Vec<Commit> = extracted.commits.clone();
+         let mut conflicts = Vec::new();
+         let mut follow_up_questions = extracted.questions.clone();
+ 
+         if !extracted.claims.is_empty() {
++            let step = ko_kernel::spike_acct::step("detect");
+             let detection = self
+                 .conflicts
+                 .detect(ctx, &main, &extracted.claims, now)
+                 .await?;
++            drop(step);
+             conflicts = detection.conflicts;
+             for q in detection.questions {
+                 if !follow_up_questions.contains(&q) {
+@@ -2466,14 +2470,19 @@ impl Pipeline {
+     ) -> Result<(usize, usize), IngestError> {
+         let main = BranchName::main();
+         let mut to_score: BTreeSet<ClaimId> = claims.iter().copied().collect();
++        let step = ko_kernel::spike_acct::step("affected_by");
+         for c in commits {
+             to_score.extend(self.beliefs.affected_by(ctx, c).await?);
+         }
++        drop(step);
+         let mut all: Vec<Commit> = commits.to_vec();
+         // A claim the pairwise checks left outside an open conflict about its subject joins
+         // it here (spec 0063). A failed sweep costs nothing that was stored: it is logged and
+         // the next settle pass tries again.
+-        match self.conflicts.sweep(ctx, &main, now).await {
++        let step = ko_kernel::spike_acct::step("sweep");
++        let swept = self.conflicts.sweep(ctx, &main, now).await;
++        drop(step);
++        match swept {
+             Ok(sweep) => {
+                 for commit in sweep.commits {
+                     to_score.extend(self.beliefs.affected_by(ctx, &commit).await?);
+@@ -2487,6 +2496,7 @@ impl Pipeline {
+         let mut beliefs_updated = 0;
+         if !to_score.is_empty() {
+             let ids: Vec<ClaimId> = to_score.into_iter().collect();
++            let _step = ko_kernel::spike_acct::step("beliefs");
+             let recomputed = self.beliefs.recompute(ctx, &main, &ids, now).await?;
+             if let Some(commit) = recomputed.commit {
+                 // Only claims are written by a recompute.
+@@ -2499,6 +2509,7 @@ impl Pipeline {
+         }
+         // One refresh for all the commits: a pack several of them made stale is summarised
+         // once, and the summaries run concurrently.
++        let _step = ko_kernel::spike_acct::step("packs");
+         let refreshed: BTreeSet<PackId> = self
+             .packs
+             .refresh_many(ctx, &all, now)
+diff --git a/crates/kernel/src/lib.rs b/crates/kernel/src/lib.rs
+index 4490c32..37d4f23 100644
+--- a/crates/kernel/src/lib.rs
++++ b/crates/kernel/src/lib.rs
+@@ -8,6 +8,7 @@ pub mod graph;
+ pub mod ids;
+ pub mod label;
+ pub mod ledger;
++pub mod spike_acct;
+ pub mod types;
+ 
+ pub use belief::*;
+diff --git a/crates/models/src/resilient.rs b/crates/models/src/resilient.rs
+index 3d11d4c..03c5d8c 100644
+--- a/crates/models/src/resilient.rs
++++ b/crates/models/src/resilient.rs
+@@ -770,8 +770,8 @@ impl ChatModel for ResilientChat {
+             if let Some(keys) = &remind {
+                 sent.messages.push(reminder(keys));
+             }
+-            let permit = self.limiter.acquire_in(&self.tenant, lane).await;
+-            let outcome = self.inner.chat(sent).await;
++            let permit = ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Limiter, self.limiter.acquire_in(&self.tenant, lane)).await;
++            let outcome = ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Model, self.inner.chat(sent)).await;
+             match &outcome {
+                 Err(e) if rate_limited(e) => self.limiter.rate_limited(permit.epoch),
+                 Ok(_) => self.limiter.succeeded(),
+diff --git a/crates/store-pg/src/group.rs b/crates/store-pg/src/group.rs
+index b188183..efd255d 100644
+--- a/crates/store-pg/src/group.rs
++++ b/crates/store-pg/src/group.rs
+@@ -201,7 +201,7 @@ impl PgStore {
+                 Err(e) => return Err(e),
+             }
+         }
+-        tx.commit().await.map_err(be)?;
++        ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Commit, tx.commit()).await.map_err(be)?;
+         for h in &heads {
+             self.cache_put(tenant, h);
+         }
+diff --git a/crates/store-pg/src/store_impl.rs b/crates/store-pg/src/store_impl.rs
+index 0668d87..f34634d 100644
+--- a/crates/store-pg/src/store_impl.rs
++++ b/crates/store-pg/src/store_impl.rs
+@@ -323,6 +323,9 @@ impl Store for PgStore {
+         // A job read scope forgets this branch's head when the attempt returns, whatever it
+         // returns (and when it is cancelled).
+         let _moved = job_reads::head_guard(ctx.tenant(), branch.as_str());
++        let spike_msg = meta.message.clone();
++        let spike_t0 = std::time::Instant::now();
++        let spike_r: Result<Commit, StoreError> = async {
+         if expected_head.is_none() && self.group_on {
+             return self.commit_grouped(ctx, branch, changes, meta).await;
+         }
+@@ -347,7 +350,7 @@ impl Store for PgStore {
+             }
+         }
+         let typed_text = self.has_ty_column().await.map_err(be)?;
+-        let mut tx = self.pool.begin().await.map_err(be)?;
++        let mut tx = ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Sql, self.pool.begin()).await.map_err(be)?;
+         let (head, seq) = self.lock_branch(&mut tx, tenant, branch).await?;
+         if changes.is_empty() {
+             return Err(StoreError::EmptyCommit);
+@@ -373,9 +376,13 @@ impl Store for PgStore {
+             typed_text,
+         )
+         .await?;
+-        tx.commit().await.map_err(be)?;
++        ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Commit, tx.commit()).await.map_err(be)?;
+         self.cache_put(tenant, &written.head);
+         Ok(written.commit)
++        }
++        .await;
++        ko_kernel::spike_acct::note_commit(&spike_msg, spike_t0, matches!(spike_r, Err(StoreError::HeadMoved { .. })));
++        spike_r
+     }
+ 
+     async fn merge(
+diff --git a/crates/vault/src/vault.rs b/crates/vault/src/vault.rs
+index 2613b85..67e7290 100644
+--- a/crates/vault/src/vault.rs
++++ b/crates/vault/src/vault.rs
+@@ -167,6 +167,7 @@ impl Vault {
+         key_id: &str,
+         plaintext: &[u8],
+     ) -> Result<Sealed, VaultError> {
++        let _acct = ko_kernel::spike_acct::span(ko_kernel::spike_acct::Cat::Vault);
+         check_name(key_id)?;
+         if self.is_shredded(tenant, key_id).await? {
+             return Err(VaultError::Shredded);
+@@ -198,6 +199,7 @@ impl Vault {
+         key_id: &str,
+         sealed: &Sealed,
+     ) -> Result<Option<Vec<u8>>, VaultError> {
++        let _acct = ko_kernel::spike_acct::span(ko_kernel::spike_acct::Cat::Vault);
+         check_name(key_id)?;
+         if sealed.alg != ALG {
+             return Err(VaultError::UnsupportedAlg);
+diff --git a/crates/worker/src/tenant.rs b/crates/worker/src/tenant.rs
+index e24d20b..3c93ff4 100644
+--- a/crates/worker/src/tenant.rs
++++ b/crates/worker/src/tenant.rs
+@@ -383,6 +383,7 @@ impl TenantRuntime {
+     /// nothing without an index. A failing index or embedder is logged (never its text) and
+     /// ignored: it must not fail ingest, an answer or an erasure; `Job::Reindex` repairs it.
+     pub(crate) async fn index_since(&self, before: &CommitId) {
++        let _acct = ko_kernel::spike_acct::step("index_since");
+         let Some(indexer) = &self.indexer else {
+             return;
+         };
+diff --git a/crates/worker/src/text_search.rs b/crates/worker/src/text_search.rs
+index 55f31e9..3414bc0 100644
+--- a/crates/worker/src/text_search.rs
++++ b/crates/worker/src/text_search.rs
+@@ -235,6 +235,7 @@ impl TextSearch for TextIndexing {
+         types: Option<&[TypeName]>,
+         limit: usize,
+     ) -> Result<Vec<(NodeId, f32)>, GraphError> {
++        let _acct = ko_kernel::spike_acct::span(ko_kernel::spike_acct::Cat::Index);
+         self.catch_up(ctx).await.map_err(|e| graph_err(&e))?;
+         self.inner
+             .index
+diff --git a/crates/worker/src/worker.rs b/crates/worker/src/worker.rs
+index babc259..9efef61 100644
+--- a/crates/worker/src/worker.rs
++++ b/crates/worker/src/worker.rs
+@@ -250,6 +250,19 @@ impl Worker {
+     /// fails under the rules above, so one bad source never dead-letters the others. Jobs that
+     /// already failed once are never coalesced, so a bad source cannot spoil a group again.
+     pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
++        ko_kernel::spike_acct::begin();
++        let ran = self.run_once_inner(now).await;
++        ko_kernel::spike_acct::finish(ran);
++        ran
++    }
++
++    async fn run_once_inner(&self, now: DateTime<Utc>) -> bool {
++        // SPIKE 0153/0159 (temporary): while the file named by KO_WORKER_PAUSE_FILE exists no job is taken (an identical backlog for every row).
++        if let Ok(path) = std::env::var("KO_WORKER_PAUSE_FILE")
++            && std::path::Path::new(&path).exists()
++        {
++            return false;
++        }
+         let queue = self.runtime.queue().clone();
+         let lanes = self.runtime.lanes();
+         let served = self.runtime.served_tenants().await;
+@@ -271,6 +284,10 @@ impl Worker {
+         let lane = lanes.enter(tenant).await;
+         self.join_waiting(&queue, tenant, &mut held).await;
+         self.join_remember(&queue, tenant, &mut held).await;
++        ko_kernel::spike_acct::set_kind(
++            held.first().map_or("?", |h| h.job.kind()),
++            held.iter().map(|h| match &h.job { Job::Ingest { sources, .. } => sources.len(), _ => 1 }).sum(),
++        );
+ 
+         if matches!(
+             held.first(),
+@@ -979,10 +996,13 @@ pub(crate) async fn run_ingest(
+         now,
+     )
+     .await;
++    let mark_step = ko_kernel::spike_acct::step("mark_ingested");
+     if let Err(e) = rt.mark_ingested(sources, now).await {
+         // Only repair relies on the marker; the ingest itself is done.
+         tracing::warn!(%tenant, error = %e, "could not mark sources ingested");
+     }
++    drop(mark_step);
++    let _trig = ko_kernel::spike_acct::step("trigger_since");
+     trigger_since(rt, sys, &before).await
+ }
+ 
+@@ -1029,10 +1049,14 @@ pub(crate) async fn run_pack_refresh(
+     // then reads as newer than the pack (`built_at`), which the answer path relies on.
+     let built_at = now - chrono::Duration::milliseconds(1);
+     let own = |c: &Commit| matches!(&c.meta.cause, Cause::System { job } if job == PACKS_JOB);
++    let spike_t0 = std::time::Instant::now();
++    let spike_step = ko_kernel::spike_acct::step("refresh_packs");
++    let mut spike_commits: Vec<Commit> = Vec::new();
+     let refreshed = match since {
+         Some(mut commits) => {
+             commits.reverse();
+             commits.retain(|c| !own(c));
++            spike_commits = commits.clone();
+             rt.packs
+                 .refresh_many_report(sys, &commits, built_at)
+                 .await?
+@@ -1045,9 +1069,15 @@ pub(crate) async fn run_pack_refresh(
+             let mut commits = scanned;
+             commits.reverse();
+             commits.retain(|c| !own(c));
++            spike_commits = commits.clone();
+             rt.packs.refresh_all_report(sys, &commits, built_at).await?
+         }
+     };
++    drop(spike_step);
++    let spike_done = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
++    let spike_wall = spike_t0.elapsed().as_micros() as u64;
++    let _spike_probe = ko_kernel::spike_acct::step("fresh_probe");
++    spike_fresh(rt, sys, &spike_commits, spike_done, spike_wall).await;
+     tracing::info!(
+         tenant = %rt.tenant.id,
+         packs = refreshed.packs.len(),
+@@ -1197,3 +1227,48 @@ async fn refresh_popular(
+     }
+     Ok(())
+ }
++
++
++/// SPIKE 0169 (temporary): for a delayed pack refresh, the time of the save that made each stale pack stale. Walks the covered commits oldest first; the time of a commit's save is
++/// the earliest `captured_at` of the sources it derives from (the last one seen when a commit names none, the commit's own time before any); a pack's is that of the first commit
++/// whose `stale_after` names it. One line to KO_ACCT_FILE.fresh with the time the refresh finished.
++async fn spike_fresh(rt: &TenantRuntime, sys: &TenantCtx, commits: &[Commit], t_done_us: i64, wall_us: u64) {
++    if !ko_kernel::spike_acct::fresh_enabled() {
++        return;
++    }
++    let p0 = std::time::Instant::now();
++    let Ok(store) = rt.graph.system_store(sys) else { return };
++    let mut first: BTreeMap<String, i64> = BTreeMap::new();
++    let mut cur: Option<i64> = None;
++    for c in commits {
++        if !c.meta.derived_from.is_empty() && c.meta.message != "save chat capture" {
++            let ids: Vec<NodeId> = c.meta.derived_from.iter().map(|s| NodeId::from(*s)).collect();
++            if let Ok(nodes) = store.get_nodes(sys, &Ref::main(), &ids).await {
++                let m = nodes
++                    .into_iter()
++                    .flatten()
++                    .filter_map(|n| ko_kernel::Record::<ko_kernel::Source>::from_node(&n).ok())
++                    .map(|r| r.value.captured_at.timestamp_micros())
++                    .min();
++                if m.is_some() {
++                    cur = m;
++                }
++            }
++        }
++        let save_us = cur.unwrap_or_else(|| c.meta.at.timestamp_micros());
++        if let Ok(keys) = rt.packs.stale_after(sys, c).await {
++            for k in keys {
++                first.entry(format!("{:?}|{:?}|{:?}", k.scope, k.target, k.profile)).or_insert(save_us);
++            }
++        }
++    }
++    let stale: Vec<String> = first.values().map(|v| v.to_string()).collect();
++    ko_kernel::spike_acct::fresh_line(&format!(
++        "{{\"t_done_us\":{},\"commits\":{},\"refresh_us\":{},\"probe_us\":{},\"stale\":[{}]}}\n",
++        t_done_us,
++        commits.len(),
++        wall_us,
++        p0.elapsed().as_micros(),
++        stale.join(",")
++    ));
++}

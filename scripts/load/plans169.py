@@ -59,7 +59,8 @@ def live(row, already):
         lv += [ws(8, int(os.environ.get("KO_KEEPUP_PRE", "130")), 60, **({"profile": int(os.environ["KO_KEEPUP_PROFILE"])} if os.environ.get("KO_KEEPUP_PROFILE") else {})), q.SNAP]  # KO_KEEPUP_PROFILE=N: N gdb stack samples (prof.py) of the server from the start of the level
     elif row == "rate":  # spec 0169: 8 save-only writers, open-loop paced at KO_LOAD_SAVE_RATE saves a second in all (env of the harness), 120 s; captures made first: rate * 135 / 8 a writer
         rate = float(os.environ["KO_LOAD_SAVE_RATE"])
-        lv += [ws(8, int(rate * 135 / 8) + 4, 120), q.SNAP]
+        secs = int(os.environ.get("KO_RATE_SECS", "120"))
+        lv += [ws(8, int(rate * (secs + 15) / 8) + 4, secs), q.SNAP]
     elif row == "mixed":  # spec 0169 step 5: 8 chat writers (save and Remember, paced by KO_LOAD_CHAT_RATE) beside 8 ask clients, 60 s
         lv += [{"workload": "chat_and_ask", "clients": 16, "secs": 60, "warm": 2, "drain": 1800}, q.SNAP]
     elif row == "askdelay":  # spec 0169: an ask while the pack refresh is held

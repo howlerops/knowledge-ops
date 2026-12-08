@@ -586,6 +586,29 @@ backlog (1,260 saves, one lane), server default delay 30 s.
 Pack freshness was put to the owner on 2026-12-08 and answered: packs are refreshed on
 a delay with a 60 second bound (ADR 0018, spec 0164).
 
+## Live writers after the index and refresh-order fixes (spike 0169, 2026-12-08)
+
+`docs/spikes/0169-live-writers-and-pack-bound.md`. 8 save-only writers for 120 s on a
+tenant of 10,000 records, stub model, server defaults (pack delay 30 s).
+
+- **Whole index rebuilds are gone** (0167): 0 in 20 rows; 0166 had 28 in 63 s.
+- **The worker still does not keep up, and the pack refresh is now why.** It keeps up
+  at about 1.8 saves a second and falls behind from 2.3 up (queue 595 at the end of
+  7.5 a second, five runs alike). The refresh is leased on time but loses the head
+  race to the saves 11 to 20 times; each rerun plans and summarises every stale pack
+  again (3,126 summary calls before one pack was written), and the tenant's lane is
+  held for 90 to 97 s. With the refresh held back the worker keeps up at 7.5 a second
+  (queue 1 at the end) and falls behind at 13.2, where ingest jobs lose the head race
+  (490 reruns, four jobs gave up after 100).
+- **ADR 0018's 60 second bound is not kept**: 73 to 100 % of packs over 60 s from 2.3
+  saves a second up; held at 1.8 in one run of two. In the held backlog it holds at
+  model latency 0 (max 52 s) and not at 0.2 s (up to 257 s): the refresh is leased only
+  after the older ingest jobs; the worker's reading is one clock value per drain pass
+  (untested).
+- Held backlog unchanged from 0166: 27.9 to 29.9 s claims at latency 0, 222 s at 0.2 s.
+- Next: a refresh that survives the head race and a clock read per lease (spec 0170);
+  then the ingest head race above about 13 saves a second.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
