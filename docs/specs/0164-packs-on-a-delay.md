@@ -1,7 +1,7 @@
 # 0164: Packs are refreshed on a delay
 
 - **Wave:** 90
-- **Crates:** `ko-worker`, `ko-packs`, `ko-answer`, `ko-api`, `ko-control-pg`
+- **Crates:** `ko-worker`, `ko-interview`, `ko-packs`, `ko-answer`, `ko-api`, `ko-control-pg`
 - **Depends on:** 0158, 0162, 0165
 - **Plan reference:** ADR 0018; ADR 0016
 
@@ -14,6 +14,8 @@ runs after a delay and rebuilds what became stale since the last one.
 
 - `crates/worker/src/**` except `text_search.rs`, `crates/worker/tests/**`, `crates/worker/AGENTS.md`
 - `crates/packs/src/**`, `crates/packs/tests/**`, `crates/packs/AGENTS.md`
+- `crates/interview/src/**`, `crates/interview/tests/**`, `crates/interview/AGENTS.md` (the ingest pipeline
+  calls the pack refresh; it needs a way to leave it out, additive, default unchanged)
 - `crates/answer/src/**`, `crates/answer/tests/**`, `crates/answer/AGENTS.md`
 - `crates/api/src/**`, `crates/api/tests/**`
 - `crates/control-pg/src/**`, `crates/control-pg/tests/**`, `crates/control-pg/migrations/**`
