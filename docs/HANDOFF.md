@@ -299,6 +299,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   due pack refresh is the tenant's next job (0168). Spike 0169: the worker keeps up only to
   about 1.8 saves a second live, because the refresh loses the head race to the saves and
   holds the lane 90 to 97 s; the 60 second pack bound is not kept. Spec 0170 is the fix.
+- **0170, 0171:** a pack refresh no longer starts over when saves land during it (0170).
+  Spike 0171: the worker keeps up to 10 saves a second live (was 1.8) and the 60 second pack
+  bound holds to that rate, with an instant stub model. Next limit: ingest jobs lose the head
+  to the API's save commits and redo their work (spec 0172). No live row at 0.2 s yet.
 
 ## Suggested order
 

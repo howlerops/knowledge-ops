@@ -609,6 +609,32 @@ tenant of 10,000 records, stub model, server defaults (pack delay 30 s).
 - Next: a refresh that survives the head race and a clock read per lease (spec 0170);
   then the ingest head race above about 13 saves a second.
 
+## Live writers after the refresh fix (spike 0171, 2026-12-08)
+
+`docs/spikes/0171-live-writers-after-refresh-fix.md`. The 0169 rows again after spec 0170
+(a lost refresh commit re-plans only packs whose cited claims changed; the clock is read
+per lease). Stub model at latency 0 in every live row.
+
+- **The worker keeps up to 10 saves a second** (9.5 and 9.7 acknowledged, two runs),
+  against about 1.8. 12.5 kept up in one run of two; 15 and 25 do not.
+- **ADR 0018's 60 second bound holds to 10 saves a second** (pack freshness max 41 s);
+  it fails from 15 up and in the second 12.5 run.
+- One refresh holds the lane 1.6 to 8.8 s (was 90 to 97 s), makes one planning pass,
+  re-plans no pack, loses 0 to 3 commits. Packs written behind were caught up by the
+  next refresh in all 14 rows read.
+- Held backlog: 25.7 to 26.8 s claims at latency 0. At 0.2 s the refresh is now leased
+  when due (30 to 31 s), and the row is slower for it (244 and 263 s claims against
+  222): three to four refreshes of about 13 s each run ahead of the backlog. The lane
+  costs about 190 ms a save at 0.2 s, a ceiling near 5 saves a second (computed).
+- Mixed row (chat writers with 8 ask clients): keeps up at 6.7 saves a second, not at
+  10.9; ask p50 0.35 s, p95 0.50 s.
+- **Next limit: the ingest job loses the head to the API's own save commits.** Only
+  those commits move the head under it. Reruns: 211 at 7.5 a second, 636 at 15 (jobs
+  giving up after 100). Lost attempts are at least 77 s of 140 s of busy lane at 15 a
+  second, and 7,500 of 9,150 conflict-check calls are repeats. Spec 0172.
+- Not measured: any live row at 0.2 s or with a real model; why a due refresh was not
+  promoted at 25 a second; why acknowledged rate is under target from 10 up.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

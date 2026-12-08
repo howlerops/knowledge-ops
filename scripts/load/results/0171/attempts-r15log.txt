@@ -1,0 +1,21 @@
+stretch 16.19 s, 100 lost attempts: 44877 statements, 3.27 s inside Postgres; per lost attempt 448.8 statements, 32.7 ms in Postgres
+commits written in the stretch, by message:
+    212  save chat capture
+connections by statements: [('19385', 2435), ('19391', 2426), ('19425', 2425), ('19422', 2423), ('19382', 2419), ('19427', 2414)]
+-- by runs a lost attempt
+ 107.20 runs     2.92 ms  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_
+  93.84 runs     1.18 ms  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $n AND v.from_id = $n AND NOT v.deleted AND ($n::te
+  65.36 runs     7.20 ms  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $n AND v.to_id = $n AND NOT v.deleted AND ($n::text
+  55.90 runs     0.44 ms  SELECT head_id FROM branches WHERE tenant = $n AND name = $n
+  42.00 runs     1.51 ms  INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($n, $n, $n, $n)
+  39.00 runs    16.19 ms  WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM node_text_01a2579f47247253a8ce9bbf794fde6b t WHERE t.tenant IS NOT DISTINCT
+   6.24 runs     0.04 ms  SELECT settings FROM tenant_model_settings WHERE tenant_id = $n
+   5.31 runs     0.17 ms  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domain ORDER BY d.ord) FROM tenant_
+   4.12 runs     0.20 ms  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($n::uuid[]) AS u(id) CROSS JOIN LATERAL (SELECT * FROM node_versi
+   3.12 runs     0.04 ms  BEGIN
+   3.12 runs     0.73 ms  COMMIT
+   3.12 runs     0.49 ms  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $n AND c.line = ANY($n::bigint[]) AND c.seq <= ($n::b
+   2.12 runs     0.14 ms  UPDATE sessions SET last_seen = $n WHERE digest = $n AND expires_at > $n AND last_seen > $n RETURNING tenant_id, person_id, created_at, last
+   2.12 runs     0.05 ms  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('?') AS newseq, set_config('?', '
+   2.12 runs     0.05 ms  UPDATE lines SET tip_seq = $n WHERE tenant = $n AND line = $n AND tip_seq = $n
+   2.12 runs     0.08 ms  INSERT INTO commits (tenant, seq, id, parents, meta, at, line, depth, lin_lines, lin_max, changed_nodes, changed_edges) VALUES ($n, $n, $n, 

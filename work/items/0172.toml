@@ -1,0 +1,9 @@
+id = "0172"
+title = "An ingest job that does not redo its work when a save lands"
+spec = "docs/specs/0172-ingest-survives-saves.md"
+wave = "96"
+kind = "code"
+depends_on = ["0170", "0171"]
+owns = ["crates/interview/src/**", "crates/interview/tests/**", "crates/interview/AGENTS.md", "crates/conflict/src/**", "crates/conflict/tests/**", "crates/conflict/AGENTS.md", "crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md"]
+crates = ["ko-interview", "ko-conflict", "ko-worker"]
+harness = "claude-code-standard"

@@ -45,21 +45,24 @@ def acct(dirname, name):
 
 
 def stub_max(dirname, name):
-    """Spike 0171: the stub's calls by kind, the largest of each over the file. 0169 read the last sample, which comes after the harness's /_config reset and shows zeros."""
-    out = {}
+    """Spike 0171: the stub's calls by kind over the held level. The harness resets the stub's counters at the start of the level (and the leftover refresh of the seed makes calls before it), so the
+    file is cut where a counter falls and the last piece is taken, at its largest. 0169 read the last sample, which is after a reset at the end of the row and shows zeros."""
     f = os.path.join(dirname, "stub-" + name + ".txt")
     if not os.path.exists(f):
-        return out
+        return {}
+    cur, prev = {}, {}
     for line in open(f):
         try:
             _, js = line.split(" ", 1)
-            c = json.loads(js).get("calls") or {}
+            c = {k: v for k, v in (json.loads(js).get("calls") or {}).items() if isinstance(v, (int, float))}
         except Exception:
             continue
+        if any(c.get(k, 0) < v for k, v in prev.items()):
+            cur = {}
         for k, v in c.items():
-            if isinstance(v, (int, float)):
-                out[k] = max(out.get(k, 0), v)
-    return out
+            cur[k] = max(cur.get(k, 0), v)
+        prev = c
+    return cur
 
 
 def level(path):

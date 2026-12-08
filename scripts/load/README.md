@@ -152,3 +152,17 @@ Ports 39800-39899 (`KO_LOAD_API_PORT=39811 KO_LOAD_API2_PORT=39812 KO_LOAD_STUB_
 | `sampler151.sh FILE STOPFILE DB PORT` | every 0.3 s one psql call: active statements with their wait event (`A`), the last statement of connections idle in transaction (`T`), and the count of connections by state and wait event (`C`) |
 | `pgclassify151.py FILE [FROM TO]`, `windows151.py SAMPLES RESULTS...` | the first sorts a window into statement kinds, wait events and connection counts; the second cuts the sampler file by the marks above and prints one row per read level, write load, drain and seed drain |
 | results | `results/0151-*.jsonl`, `results/tables-0151.md`, `results/windows-0151.md`, `results/0151-notes-*`, `results/0151-logs/` |
+
+## Spec 0171 additions (live writers after the refresh fix)
+
+Ports 39900-39999, database `ko_w171`, scratch `/var/tmp/ko-load171` (removed at the end). Harness as 0169 (`spikes/0171-load/`: `port.py` patch with the refresh lines, `run_seed.sh`, `run_row.sh`, `run_live.sh`, `run_all.sh`, `batch.sh`).
+
+| file | what |
+|---|---|
+| `plans171.py`, `plan_*171*.json` | the 0169 plans; `KO_TAIL_S=90` adds a `settle` level that waits until 90 s after the writers stop (`after_load_s`, `run_matrix.py`) |
+| `live171.py`, `table171.py` | one live row from its files; the keep-up and freshness tables |
+| `refresh171.py`, `table171b.py` | per pack-refresh job: lane time (lease to requeue or done of the queue trigger log), lost commits, re-planned packs, summary calls (from `acct-NAME.jsonl.refresh`) |
+| `behind171.py`, `behind171_end.sql` | packs behind when written (commits between `built_from` and the head they were committed on) and behind at the end of a row |
+| `race171.py`, `attempts171.py` | the ingest head race from the server log; one statement-logged stretch (statements and commits by message) |
+| `heldtable171.py` | the held table, with the model-call column read from the stub's samples cut at the harness's reset |
+| `summ171.sh` | every table and the small per-row files into `results/0171/` |
