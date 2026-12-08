@@ -52,6 +52,25 @@ STATE = {
 }
 
 
+def track(kind: str, delta: int) -> None:
+    """Spec 0163: seconds spent with n model calls in flight (all kinds: `hist_s`; the memory kind: `hist_memory_s`), time-weighted, since the last reset."""
+    now = time.perf_counter()
+    last = STATE.get("_t_last")
+    if last is not None:
+        dt = now - last
+        STATE.setdefault("hist_s", {})
+        k = str(STATE["inflight"])
+        STATE["hist_s"][k] = STATE["hist_s"].get(k, 0.0) + dt
+        m = STATE.setdefault("_mem", 0)
+        if m:
+            STATE.setdefault("hist_memory_s", {})
+            STATE["hist_memory_s"][str(m)] = STATE["hist_memory_s"].get(str(m), 0.0) + dt
+    STATE["_t_last"] = now
+    if kind == "memory":
+        STATE["_mem"] = STATE.get("_mem", 0) + delta
+    STATE["inflight"] += delta
+
+
 def terms(question: str) -> list[str]:
     words = re.split(r"[^0-9A-Za-z]+", question)
     return [w.lower() for w in words if len(w) >= 3 and w.lower() not in STOP]
@@ -264,7 +283,7 @@ async def main(args):
             return oidc(method, path, body, issuer)
         if path == "/_stats":
             return 200, {"content-type": "application/json"}, json.dumps(
-                {k: STATE[k] for k in ("calls", "inflight", "peak", "latency", "jitter", "other_sets", "busy_s") if k in STATE}).encode()
+                {k: STATE[k] for k in ("calls", "inflight", "peak", "latency", "jitter", "other_sets", "busy_s", "hist_s", "hist_memory_s") if k in STATE}).encode()
         if path == "/_config" and method == "POST":
             cfg = json.loads(body or b"{}")
             for k in ("latency", "jitter", "status_override"):
@@ -272,6 +291,7 @@ async def main(args):
                     STATE[k] = cfg[k]
             if cfg.get("reset"):
                 STATE["calls"], STATE["peak"], STATE["busy_s"] = {}, STATE["inflight"], {}
+                STATE["hist_s"], STATE["hist_memory_s"] = {}, {}
             return 200, {}, b"ok"
         if path.endswith("/chat/completions") and method == "POST":
             req = json.loads(body)
@@ -282,7 +302,7 @@ async def main(args):
                 key = ",".join(required_of(req)) or "(no schema)"
                 STATE["other_sets"][key] = STATE["other_sets"].get(key, 0) + 1
             STATE["calls"][kind] = STATE["calls"].get(kind, 0) + 1
-            STATE["inflight"] += 1
+            track(kind, 1)
             STATE["peak"] = max(STATE["peak"], STATE["inflight"])
             try:
                 delay = STATE["latency"] + (STATE["jitter"] * secrets.randbelow(1000) / 1000.0)
@@ -301,7 +321,7 @@ async def main(args):
                 STATE["busy_s"][kind] = STATE["busy_s"].get(kind, 0.0) + (time.perf_counter() - _t0)
                 return 200, {"content-type": "application/json"}, body_out
             finally:
-                STATE["inflight"] -= 1
+                track(kind, -1)
         return 404, {}, b"not found"
 
     server = await aio.serve(handler, "127.0.0.1", args.port)
