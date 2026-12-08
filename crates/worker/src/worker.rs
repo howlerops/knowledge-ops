@@ -177,6 +177,7 @@ impl Drop for Group {
 pub struct Worker {
     runtime: Runtime,
     max_coalesced: Option<usize>,
+    read_scopes: bool,
 }
 
 impl Worker {
@@ -184,7 +185,16 @@ impl Worker {
         Self {
             runtime,
             max_coalesced: None,
+            read_scopes: true,
         }
+    }
+
+    /// Whether each attempt of a job runs in a read scope (`ko_store::job_reads`, spec 0155):
+    /// a question the job puts to the store twice is asked once. On by default; `false` is for
+    /// measuring the cost of the repeats and for switching the memory off in an incident.
+    pub fn with_read_scopes(mut self, on: bool) -> Self {
+        self.read_scopes = on;
+        self
     }
 
     /// The most sources of one tenant's waiting `Ingest` jobs that are ingested as one job
@@ -430,7 +440,16 @@ impl Worker {
         loop {
             // Every model call of a job is in the background lane, so asks are not queued
             // behind it (spec 0108). The marker does not cross a spawn: wrap inside one.
-            match ko_models::background(self.handle(job.clone(), now)).await {
+            // One read scope for each attempt (spec 0155): a rerun after a lost head race starts
+            // empty, so it reads the head the winner left.
+            let attempt = async {
+                if self.read_scopes && uses_read_scope(job) {
+                    ko_store::job_reads::scope(self.handle(job.clone(), now)).await
+                } else {
+                    self.handle(job.clone(), now).await
+                }
+            };
+            match ko_models::background(attempt).await {
                 Err(e) if e.is_head_moved() && lost < limit => {
                     lost += 1;
                     tracing::debug!(tenant = %job.tenant(), kind = job.kind(), lost, "head moved: running the job again");
@@ -666,6 +685,17 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+/// Whether a job runs inside a read scope (`ko_store::job_reads`, spec 0155): a job that asks
+/// the store the same question again and again does; erasure (`Settle`, which follows an
+/// erasure commit and may purge) and purge jobs must read what the store holds now, and the two
+/// whole-graph scans (`Reindex`, `Repair`) read each thing once, so a scope would only copy it.
+pub fn uses_read_scope(job: &Job) -> bool {
+    !matches!(
+        job,
+        Job::Settle { .. } | Job::PurgeErased { .. } | Job::Reindex { .. } | Job::Repair { .. }
+    )
 }
 
 /// The sources of the held `Ingest` jobs as one job: in queue order, each source once.

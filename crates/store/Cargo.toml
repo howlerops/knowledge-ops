@@ -20,9 +20,10 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 # Persistent maps: a commit shares all unchanged structure with its parent (spec 0094).
 im = "15.1.0"
+# The task-local of `job_reads`.
+tokio = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 uuid = { workspace = true }
 
 [features]

@@ -23,16 +23,16 @@
 //! Every give-up path is the old read, so the pack is the one the full listing gives.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
 
 use ko_kernel::{
-    Claim, ClaimStatus, Conflict, KernelType, LogOdds, Node, NodeId, Pack, PackTarget, Record,
-    TenantCtx, TypeName,
+    Claim, ClaimId, ClaimStatus, Conflict, KernelType, LogOdds, Node, NodeId, Pack, PackTarget,
+    Record, TenantCtx, TypeName,
 };
 use ko_store::{Ref, Store};
 
 use crate::PackError;
-use crate::build::{ConflictsAt, choose, claim_key, contested_in, pack_order, prop_value, rank_of};
+use crate::build::{choose, claim_key, contested_in, pack_order, prop_value, rank_of};
+use crate::conflicts::{ConflictReader, conflicts_naming_claim};
 use crate::delta::changed_since;
 use crate::key::{PackConfig, PackKey};
 
@@ -49,7 +49,7 @@ pub(crate) async fn select_incremental(
     key: &PackKey,
     config: &PackConfig,
     existing: &Pack,
-    memo: &Mutex<ConflictsAt>,
+    reader: &ConflictReader,
 ) -> Result<Option<Selection>, PackError> {
     let wanted_type: Option<&TypeName> = match &key.target {
         PackTarget::Tenant => None,
@@ -160,13 +160,8 @@ pub(crate) async fn select_incremental(
                 && c.labels.is_subset(&key.profile)
         })
         .collect();
-    let mut found: BTreeMap<ko_kernel::ConflictId, Record<Conflict>> = BTreeMap::new();
-    for claim in &live {
-        for rec in conflicts_at_head(store, ctx, at, head, claim, memo).await? {
-            found.entry(rec.value.id).or_insert(rec);
-        }
-    }
-    let all_conflicts: Vec<Record<Conflict>> = found.into_values().collect();
+    let live_ids: Vec<ClaimId> = live.iter().map(|c| c.value.id).collect();
+    let all_conflicts: Vec<Record<Conflict>> = reader.naming(store, ctx, head, &live_ids).await?;
     let contested = contested_in(&all_conflicts, key);
     let mut matched: Vec<Record<Claim>> = live
         .into_iter()
@@ -247,35 +242,6 @@ async fn read_claims(
     Ok(())
 }
 
-/// The conflicts at the commit `head` that name `claim`, from the memo when this builder read them
-/// at that head already.
-async fn conflicts_at_head(
-    store: &dyn Store,
-    ctx: &TenantCtx,
-    at: &Ref,
-    head: &ko_kernel::CommitId,
-    claim: &Record<Claim>,
-    memo: &Mutex<ConflictsAt>,
-) -> Result<Vec<Record<Conflict>>, PackError> {
-    let id = NodeId::from(claim.value.id);
-    {
-        let mut m = memo.lock().unwrap_or_else(|e| e.into_inner());
-        if m.head.as_ref() != Some(head) {
-            m.head = Some(head.clone());
-            m.by_claim.clear();
-        }
-        if let Some(found) = m.by_claim.get(&id) {
-            return Ok(found.clone());
-        }
-    }
-    let found = conflicts_naming(store, ctx, at, claim).await?;
-    let mut m = memo.lock().unwrap_or_else(|e| e.into_inner());
-    if m.head.as_ref() == Some(head) {
-        m.by_claim.insert(id, found.clone());
-    }
-    Ok(found)
-}
-
 /// The conflicts at `at` that name `claim`.
 async fn conflicts_naming(
     store: &dyn Store,
@@ -283,18 +249,5 @@ async fn conflicts_naming(
     at: &Ref,
     claim: &Record<Claim>,
 ) -> Result<Vec<Record<Conflict>>, PackError> {
-    let nodes = store
-        .nodes_by_prop(
-            ctx,
-            at,
-            &TypeName::new(Conflict::TYPE),
-            "claims",
-            &prop_value(&claim.value.id)?,
-        )
-        .await?;
-    let mut out = Vec::with_capacity(nodes.len());
-    for node in &nodes {
-        out.push(Record::<Conflict>::from_node(node)?);
-    }
-    Ok(out)
+    conflicts_naming_claim(store, ctx, at, claim.value.id).await
 }

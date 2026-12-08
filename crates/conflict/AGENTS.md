@@ -118,3 +118,22 @@ implements it.
   name, those ranked below it. Without a `TextSearch` the old full listing (`ensure_all_claims`) runs.
 - Tests run both ways: the shared world uses an index unless `KO_TEST_NO_TEXT` is set;
   `tests/text_index.rs` runs both explicitly.
+
+## Conflicts naming a claim are read once (spec 0156)
+
+- `Run::ensure_conflicts_of` reads the first `PER_CLAIM_READS` (2) claims of a run one at a time
+  (one `nodes_by_prop(Conflict, "claims", ..)` each, no dearer than the alternative); the third
+  claim makes it read the open and in-review conflicts once (`ensure_open_conflicts`, two `status`
+  reads), and from then on no claim needs a read. Why that is the same: `open_conflict_of` only looks at
+  open and in-review conflicts, so the resolved and dismissed ones the per-claim read also returned were
+  never looked at; all reads are at the run's one head; `adopt_conflict` never overwrites an edited conflict
+  and `merged_away` still keeps a merged-away one out. `sweep` reads the open conflicts first, so its
+  `ensure_conflicts_of` calls cost nothing.
+- Before: one read per distinct claim touched (51 for 20 new claims, 71 for 40 in `tests/conflicts_read_once.rs`);
+  after: 4 (2 per-claim, 2 status) for any number of new claims. Not carried between `detect` and `sweep`
+  (different heads, 2 reads each).
+- `ConflictEngine::with_per_claim_conflict_reads()` (doc(hidden)) keeps the old path callable; `tests/conflicts_read_once.rs`
+  compares both on generated tenants (8 seeds: conflicts of all four statuses, several naming one claim) and counts.
+  `tests/common/logging.rs` is the logging store.
+- Cost: with many open conflicts the one status read returns all of them (it grows with the open conflicts, not with
+  the claims); `sweep` already does that by design.

@@ -26,6 +26,7 @@ mod ident;
 mod lineage;
 mod purge;
 mod rows;
+mod scoped;
 mod sql;
 mod store_impl;
 mod write;
@@ -35,7 +36,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use ko_kernel::{CommitId, Node, NodeId, TenantCtx, TypeName};
-use ko_store::{Ref, StoreError};
+use ko_store::{Ref, StoreError, job_reads};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
@@ -249,8 +250,23 @@ impl PgStore {
         }
     }
 
-    /// The commit a ref names, with its lineage.
+    /// The commit a ref names, with its lineage. Inside a job read scope (spec 0155) a branch
+    /// head is read once, until a commit attempt made in the scope on that branch returns.
     pub async fn lineage(&self, ctx: &TenantCtx, at: &Ref) -> Result<Head, StoreError> {
+        match at {
+            Ref::Branch(b) => {
+                job_reads::head_memo(ctx.tenant(), b.as_str(), || self.lineage_fresh(ctx, at)).await
+            }
+            Ref::Commit(_) => self.lineage_fresh(ctx, at).await,
+        }
+    }
+
+    /// [`PgStore::lineage`] that never answers from a scope: for a write that names a branch.
+    pub(crate) async fn lineage_fresh(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+    ) -> Result<Head, StoreError> {
         let tenant = ctx.tenant().as_uuid();
         match at {
             Ref::Branch(b) => {
@@ -306,6 +322,17 @@ impl PgStore {
         limit: i64,
     ) -> Result<Vec<Node>, StoreError> {
         let h = self.lineage(ctx, at).await?;
+        self.nodes_by_type_at(ctx, &h, ty, after, limit).await
+    }
+
+    pub(crate) async fn nodes_by_type_at(
+        &self,
+        ctx: &TenantCtx,
+        h: &Head,
+        ty: &TypeName,
+        after: Option<NodeId>,
+        limit: i64,
+    ) -> Result<Vec<Node>, StoreError> {
         let rows = sqlx::query(AssertSqlSafe(sql::BY_TYPE.as_str()))
             .bind(ctx.tenant().as_uuid())
             .bind(ty.as_str())

@@ -5,6 +5,7 @@
 //! subset of the profile and that live in the pack's scope ever reach the model.
 
 mod build;
+mod conflicts;
 mod delta;
 mod incremental;
 mod key;

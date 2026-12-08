@@ -78,6 +78,7 @@ pub struct ConflictEngine {
     config: DetectConfig,
     index: Option<detect::NearIndex>,
     retries: sweep::Retries,
+    per_claim_reads: bool,
 }
 
 impl ConflictEngine {
@@ -88,6 +89,7 @@ impl ConflictEngine {
             config,
             index: None,
             retries: sweep::Retries::default(),
+            per_claim_reads: false,
         }
     }
 
@@ -99,6 +101,16 @@ impl ConflictEngine {
         embedder: Arc<dyn Embedder>,
     ) -> Self {
         self.index = Some((index, embedder));
+        self
+    }
+
+    /// Reads the conflicts naming each claim one claim at a time, as before spec 0156, instead
+    /// of from the open conflicts read once. The results are the same; only the number of reads
+    /// differs. For tests that compare the two paths.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_per_claim_conflict_reads(mut self) -> Self {
+        self.per_claim_reads = true;
         self
     }
 
@@ -118,6 +130,7 @@ impl ConflictEngine {
                 config: &self.config,
                 index: self.index.as_ref(),
                 retries: &self.retries,
+                per_claim_reads: self.per_claim_reads,
             },
             ctx,
             branch,
@@ -182,6 +195,7 @@ impl ConflictEngine {
                 config: &self.config,
                 index: self.index.as_ref(),
                 retries: &self.retries,
+                per_claim_reads: self.per_claim_reads,
             },
             ctx,
             branch,

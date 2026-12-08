@@ -26,4 +26,4 @@ pub use tenant_models::{
     Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,
 };
 pub use text_search::{TextIndexStats, TextIndexing};
-pub use worker::{Drain, MAX_COALESCED_SOURCES, Unserved, Worker};
+pub use worker::{Drain, MAX_COALESCED_SOURCES, Unserved, Worker, uses_read_scope};

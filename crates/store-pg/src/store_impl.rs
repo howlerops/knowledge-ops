@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use ko_kernel::{
     BranchName, CommitId, CommitMeta, Edge, EdgeId, Node, NodeId, TenantCtx, TypeName,
 };
+use ko_store::job_reads;
 use ko_store::merge::{Merge, three_way};
 use ko_store::snapshot::{Snapshot, changes_from_diff};
 use ko_store::{
@@ -19,6 +20,7 @@ use crate::error::be;
 use crate::ident::{commit_id, tokens};
 use crate::lineage::{Head, all_commits, ancestors};
 use crate::rows::{commit_from_row, edge_from_row, node_from_row};
+use crate::scoped::{edges_bytes, key, nodes_bytes, opt_edge_bytes, opt_node_bytes, scoped};
 use crate::write::write_commit;
 use crate::{PgStore, purge, sql};
 
@@ -103,16 +105,37 @@ impl PgStore {
         text: &str,
     ) -> Result<Vec<Edge>, StoreError> {
         let h = self.lineage(ctx, at).await?;
-        let rows = sqlx::query(AssertSqlSafe(text))
-            .bind(ctx.tenant().as_uuid())
-            .bind(node.as_uuid())
-            .bind(&h.lines)
-            .bind(&h.maxs)
-            .bind(ty)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(be)?;
-        rows.iter().map(edge_from_row).collect()
+        let k = key(|| {
+            format!(
+                "e{}|{}|{}|{}",
+                if text == sql::EDGES_FROM.as_str() {
+                    "f"
+                } else {
+                    "t"
+                },
+                h.id,
+                node.as_uuid(),
+                ty.map_or_else(|| "-".to_owned(), |t| format!("+{t}")),
+            )
+        });
+        scoped(
+            ctx,
+            k,
+            |v: &Vec<Edge>| edges_bytes(v),
+            || async {
+                let rows = sqlx::query(AssertSqlSafe(text))
+                    .bind(ctx.tenant().as_uuid())
+                    .bind(node.as_uuid())
+                    .bind(&h.lines)
+                    .bind(&h.maxs)
+                    .bind(ty)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(be)?;
+                rows.iter().map(edge_from_row).collect()
+            },
+        )
+        .await
     }
 }
 
@@ -206,6 +229,7 @@ impl Store for PgStore {
     ) -> Result<BranchInfo, StoreError> {
         self.require_graph(ctx).await?;
         let tenant = ctx.tenant().as_uuid();
+        let _moved = job_reads::head_guard(ctx.tenant(), name.as_str());
         let exists: i64 =
             sqlx::query_scalar("SELECT count(*) FROM branches WHERE tenant = $1 AND name = $2")
                 .bind(tenant)
@@ -216,7 +240,7 @@ impl Store for PgStore {
         if exists > 0 {
             return Err(StoreError::BranchExists(name.to_string()));
         }
-        let head = self.lineage(ctx, from).await?;
+        let head = self.lineage_fresh(ctx, from).await?;
         let n = sqlx::query(INSERT_BRANCH)
             .bind(tenant)
             .bind(name.as_str())
@@ -244,6 +268,7 @@ impl Store for PgStore {
         if name.is_main() {
             return Err(StoreError::ProtectedBranch(name.to_string()));
         }
+        let _moved = job_reads::head_guard(ctx.tenant(), name.as_str());
         let n = sqlx::query("DELETE FROM branches WHERE tenant = $1 AND name = $2")
             .bind(ctx.tenant().as_uuid())
             .bind(name.as_str())
@@ -260,6 +285,10 @@ impl Store for PgStore {
     async fn resolve(&self, ctx: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
         let tenant = ctx.tenant().as_uuid();
         match at {
+            // In a job read scope the head is the one the scope remembers.
+            Ref::Branch(_) if job_reads::is_active() => {
+                Ok(CommitId::new(self.lineage(ctx, at).await?.id))
+            }
             Ref::Branch(b) => {
                 let id: Option<String> = sqlx::query_scalar(
                     "SELECT head_id FROM branches WHERE tenant = $1 AND name = $2",
@@ -289,6 +318,9 @@ impl Store for PgStore {
         meta: CommitMeta,
     ) -> Result<Commit, StoreError> {
         let tenant = ctx.tenant().as_uuid();
+        // A job read scope forgets this branch's head when the attempt returns, whatever it
+        // returns (and when it is cancelled).
+        let _moved = job_reads::head_guard(ctx.tenant(), branch.as_str());
         if expected_head.is_none() && self.group_on {
             return self.commit_grouped(ctx, branch, changes, meta).await;
         }
@@ -351,7 +383,10 @@ impl Store for PgStore {
         meta: CommitMeta,
     ) -> Result<MergeOutcome, StoreError> {
         let tenant = ctx.tenant().as_uuid();
-        let s_head = self.lineage(ctx, &Ref::Branch(source.clone())).await?;
+        let _moved = job_reads::head_guard(ctx.tenant(), target.as_str());
+        let s_head = self
+            .lineage_fresh(ctx, &Ref::Branch(source.clone()))
+            .await?;
         let mut tx = self.pool.begin().await.map_err(be)?;
         let (t_head, seq) = self.lock_branch(&mut tx, tenant, target).await?;
         let commits = all_commits(&mut tx, tenant).await?;
@@ -500,20 +535,24 @@ impl Store for PgStore {
         id: NodeId,
     ) -> Result<Option<Node>, StoreError> {
         let h = self.lineage(ctx, at).await?;
-        let row = sqlx::query(AssertSqlSafe(sql::GET_NODE.as_str()))
-            .bind(ctx.tenant().as_uuid())
-            .bind(id.as_uuid())
-            .bind(&h.lines)
-            .bind(&h.maxs)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(be)?;
-        match row {
-            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => {
-                Ok(Some(node_from_row(&r)?))
+        let k = key(|| format!("n|{}|{}", h.id, id.as_uuid()));
+        scoped(ctx, k, opt_node_bytes, || async {
+            let row = sqlx::query(AssertSqlSafe(sql::GET_NODE.as_str()))
+                .bind(ctx.tenant().as_uuid())
+                .bind(id.as_uuid())
+                .bind(&h.lines)
+                .bind(&h.maxs)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(be)?;
+            match row {
+                Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => {
+                    Ok(Some(node_from_row(&r)?))
+                }
+                _ => Ok(None),
             }
-            _ => Ok(None),
-        }
+        })
+        .await
     }
 
     /// One statement (`GET_NODES`) per chunk of [`GET_NODES_CHUNK`] distinct ids, after the
@@ -531,8 +570,25 @@ impl Store for PgStore {
         let mut distinct: Vec<Uuid> = ids.iter().map(|i| i.as_uuid()).collect();
         distinct.sort_unstable();
         distinct.dedup();
-        let mut found: HashMap<Uuid, Node> = HashMap::with_capacity(distinct.len());
-        for chunk in distinct.chunks(GET_NODES_CHUNK) {
+        // Inside a job read scope an id read before is not read again (the same answer
+        // `get_node` remembers, so the two share it).
+        let tenant = ctx.tenant();
+        let ticket = job_reads::ticket(tenant);
+        let mut found: HashMap<Uuid, Option<Node>> = HashMap::with_capacity(distinct.len());
+        if ticket.is_some() {
+            distinct.retain(|u| {
+                match job_reads::recall::<Option<Node>>(tenant, &format!("n|{}|{u}", h.id)) {
+                    Some(n) => {
+                        found.insert(*u, n);
+                        false
+                    }
+                    None => true,
+                }
+            });
+        }
+        let read = distinct.clone();
+        let mut fetched: HashMap<Uuid, Node> = HashMap::with_capacity(read.len());
+        for chunk in read.chunks(GET_NODES_CHUNK) {
             let rows = sqlx::query(AssertSqlSafe(sql::GET_NODES.as_str()))
                 .bind(ctx.tenant().as_uuid())
                 .bind(chunk)
@@ -544,13 +600,26 @@ impl Store for PgStore {
             for r in &rows {
                 if !r.try_get::<bool, _>("deleted").map_err(be)? {
                     let n = node_from_row(r)?;
-                    found.insert(n.id.as_uuid(), n);
+                    fetched.insert(n.id.as_uuid(), n);
                 }
             }
         }
+        for u in read {
+            let n = fetched.remove(&u);
+            if let Some(ticket) = ticket {
+                job_reads::remember(
+                    ticket,
+                    tenant,
+                    format!("n|{}|{u}", h.id),
+                    &n,
+                    opt_node_bytes(&n),
+                );
+            }
+            found.insert(u, n);
+        }
         Ok(ids
             .iter()
-            .map(|i| found.get(&i.as_uuid()).cloned())
+            .map(|i| found.get(&i.as_uuid()).cloned().flatten())
             .collect())
     }
 
@@ -561,20 +630,24 @@ impl Store for PgStore {
         id: EdgeId,
     ) -> Result<Option<Edge>, StoreError> {
         let h = self.lineage(ctx, at).await?;
-        let row = sqlx::query(AssertSqlSafe(sql::GET_EDGE.as_str()))
-            .bind(ctx.tenant().as_uuid())
-            .bind(id.as_uuid())
-            .bind(&h.lines)
-            .bind(&h.maxs)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(be)?;
-        match row {
-            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => {
-                Ok(Some(edge_from_row(&r)?))
+        let k = key(|| format!("g|{}|{}", h.id, id.as_uuid()));
+        scoped(ctx, k, opt_edge_bytes, || async {
+            let row = sqlx::query(AssertSqlSafe(sql::GET_EDGE.as_str()))
+                .bind(ctx.tenant().as_uuid())
+                .bind(id.as_uuid())
+                .bind(&h.lines)
+                .bind(&h.maxs)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(be)?;
+            match row {
+                Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => {
+                    Ok(Some(edge_from_row(&r)?))
+                }
+                _ => Ok(None),
             }
-            _ => Ok(None),
-        }
+        })
+        .await
     }
 
     async fn nodes_by_type(
@@ -583,7 +656,15 @@ impl Store for PgStore {
         at: &Ref,
         ty: &TypeName,
     ) -> Result<Vec<Node>, StoreError> {
-        self.nodes_by_type_page(ctx, at, ty, None, i64::MAX).await
+        let h = self.lineage(ctx, at).await?;
+        let k = key(|| format!("t|{}|{}", h.id, ty.as_str()));
+        scoped(
+            ctx,
+            k,
+            |v: &Vec<Node>| nodes_bytes(v),
+            || self.nodes_by_type_at(ctx, &h, ty, None, i64::MAX),
+        )
+        .await
     }
 
     async fn nodes_by_prop(
@@ -611,26 +692,43 @@ impl Store for PgStore {
         ko_store::check_prop_path(path)?;
         ko_store::check_prop_value(value)?;
         let h = self.lineage(ctx, at).await?;
-        let (exact, in_array) = crate::nested_probes(path, value);
-        let rows = sqlx::query(AssertSqlSafe(sql::by_prop(ctx.tenant().as_uuid())))
-            .bind(ctx.tenant().as_uuid())
-            .bind(ty.as_str())
-            .bind(&h.lines)
-            .bind(&h.maxs)
-            .bind(&exact)
-            .bind(&in_array)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(be)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for r in &rows {
-            let n = crate::rows::node_from_row(r)?;
-            // jsonb equality is numeric (1 = 1.0); the contract is `serde_json` equality.
-            if ko_store::prop_path_matches(&n.props, path, value) {
-                out.push(n);
-            }
-        }
-        Ok(out)
+        let k = key(|| {
+            format!(
+                "p|{}|{}|{}|{}",
+                h.id,
+                ty.as_str(),
+                serde_json::Value::from(path.to_vec()),
+                value
+            )
+        });
+        scoped(
+            ctx,
+            k,
+            |v: &Vec<Node>| nodes_bytes(v),
+            || async {
+                let (exact, in_array) = crate::nested_probes(path, value);
+                let rows = sqlx::query(AssertSqlSafe(sql::by_prop(ctx.tenant().as_uuid())))
+                    .bind(ctx.tenant().as_uuid())
+                    .bind(ty.as_str())
+                    .bind(&h.lines)
+                    .bind(&h.maxs)
+                    .bind(&exact)
+                    .bind(&in_array)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(be)?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    let n = crate::rows::node_from_row(r)?;
+                    // jsonb equality is numeric (1 = 1.0); the contract is `serde_json` equality.
+                    if ko_store::prop_path_matches(&n.props, path, value) {
+                        out.push(n);
+                    }
+                }
+                Ok(out)
+            },
+        )
+        .await
     }
 
     async fn edges_from(
@@ -690,6 +788,9 @@ impl Store for PgStore {
     }
 
     async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
+        // Every job read scope in this process drops what it holds once the purge is over (or
+        // failed half way: some rows may be rewritten).
+        let _mark = job_reads::PurgeMark(ctx.tenant());
         let done = self.purge_rows(ctx, purge).await?;
         if self.auto_scrub {
             let report = self.scrub(ctx).await?;

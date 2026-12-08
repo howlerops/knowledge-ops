@@ -164,6 +164,10 @@ fn ordered(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+/// Claims of one run whose conflicts are read one claim at a time before the open conflicts are
+/// read once instead (two reads: `open` and `in_review`).
+pub(crate) const PER_CLAIM_READS: usize = 2;
+
 pub(crate) struct Run<'a> {
     pub(crate) store: &'a dyn Store,
     pub(crate) ctx: &'a TenantCtx,
@@ -184,6 +188,13 @@ pub(crate) struct Run<'a> {
     pub(crate) conflicts: BTreeMap<ConflictId, Record<Conflict>>,
     /// Claims whose conflicts were read (a conflict names its claims in the `claims` array).
     conflicts_of: BTreeSet<ClaimId>,
+    /// `ensure_conflicts_of` reads made one claim at a time in this run.
+    pub(crate) per_claim_reads: usize,
+    /// `true` once every open and in-review conflict was read (`ensure_open_conflicts`): the
+    /// conflicts naming a claim that matter to a run (the open ones) are all in `conflicts`.
+    open_read: bool,
+    /// Never answer from the open set (the reference path of spec 0156).
+    pub(crate) only_per_claim: bool,
     /// Conflicts merged away in this run: a later read must not bring them back.
     merged_away: BTreeSet<ConflictId>,
     touched: BTreeSet<ConflictId>,
@@ -271,14 +282,32 @@ impl Run<'_> {
         }
     }
 
-    /// Reads the conflicts that name `claim` (one `nodes_by_prop` on `claims`).
+    /// Makes the conflicts that name `claim` known to the run (`open_conflict_of` looks at open
+    /// and in-review ones only).
+    ///
+    /// The first [`PER_CLAIM_READS`] claims of a run are read one at a time (one `nodes_by_prop`
+    /// on `claims` each: no dearer than the two status reads that would replace them). A later
+    /// claim is answered by reading the open and in-review conflicts once (`status`, two reads),
+    /// after which no claim needs a read: a conflict that names a claim and is open is in that
+    /// set, and the resolved and dismissed ones the per-claim read also returned are never
+    /// looked at (`open_conflict_of`). The reads are at the run's one head, so the set is the
+    /// one a per-claim read would give; edits made in the run are never overwritten.
     pub(crate) async fn ensure_conflicts_of(
         &mut self,
         claim: ClaimId,
     ) -> Result<(), ConflictError> {
+        if !self.only_per_claim {
+            if self.open_read {
+                return Ok(());
+            }
+            if self.per_claim_reads >= PER_CLAIM_READS {
+                return self.ensure_open_conflicts().await;
+            }
+        }
         if !self.conflicts_of.insert(claim) {
             return Ok(());
         }
+        self.per_claim_reads += 1;
         let nodes = self
             .store
             .nodes_by_prop(
@@ -297,6 +326,10 @@ impl Run<'_> {
 
     /// Reads the open and in-review conflicts (`status` is stored as `open` / `in_review`).
     pub(crate) async fn ensure_open_conflicts(&mut self) -> Result<(), ConflictError> {
+        if self.open_read {
+            return Ok(());
+        }
+        self.open_read = true;
         for status in [ConflictStatus::Open, ConflictStatus::InReview] {
             let nodes = self
                 .store
@@ -905,6 +938,9 @@ pub(crate) struct Setup<'a> {
     pub config: &'a DetectConfig,
     pub index: Option<&'a NearIndex>,
     pub retries: &'a Retries,
+    /// Read the conflicts naming each claim one claim at a time, never from the open set (the
+    /// path before spec 0156, kept so a test can compare the two).
+    pub per_claim_reads: bool,
 }
 
 /// The conflict-check request for `n` against `candidates` (numbered from 0).
@@ -986,6 +1022,9 @@ impl<'a> Run<'a> {
             all_claims: false,
             conflicts: BTreeMap::new(),
             conflicts_of: BTreeSet::new(),
+            per_claim_reads: 0,
+            open_read: false,
+            only_per_claim: false,
             merged_away: BTreeSet::new(),
             touched: BTreeSet::new(),
             new_questions: BTreeMap::new(),
@@ -1064,11 +1103,13 @@ pub(crate) async fn detect(
         config,
         index,
         retries,
+        per_claim_reads,
     } = setup;
     let store = graph.system_store(ctx)?;
     let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
     let at = Ref::Commit(head.clone());
     let mut run = Run::load(&*store, ctx, at, now).await?;
+    run.only_per_claim = per_claim_reads;
     // The index reflects `main` only; another branch keeps the store's search.
     run.text = graph.text_search().filter(|_| branch.is_main()).cloned();
 

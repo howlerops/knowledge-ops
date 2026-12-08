@@ -3,11 +3,15 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ko_kernel::{Actor, Cause, CommitMeta, Region, TenantCtx, TenantId};
 use ko_store_pg::PgStore;
 use sqlx::PgPool;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 /// A private schema in the test database, so tests run side by side without seeing each other.
 pub struct TestDb {
@@ -178,4 +182,88 @@ pub fn scan_dir(dir: &Path, needle: &str) -> usize {
         }
     }
     found
+}
+
+// A counting TCP relay (as `get_nodes.rs` has: statements are counted at the wire).
+/// Relays connections to `target`, counting statements the client runs. Returns the relay's
+/// port and the counter.
+pub async fn relay(target: (String, u16)) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&count);
+    tokio::spawn(async move {
+        loop {
+            let Ok((client, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(server) = TcpStream::connect((target.0.as_str(), target.1)).await else {
+                return;
+            };
+            let (mut cr, mut cw) = client.into_split();
+            let (mut sr, mut sw) = server.into_split();
+            let counter = Arc::clone(&counter);
+            tokio::spawn(async move {
+                // Client to server: the startup message has no tag byte; every later message is
+                // a tag byte and a 4-byte length (which counts itself).
+                let mut head = [0u8; 4];
+                if cr.read_exact(&mut head).await.is_err() {
+                    return;
+                }
+                let len = u32::from_be_bytes(head) as usize;
+                let mut rest = vec![0u8; len.saturating_sub(4)];
+                if cr.read_exact(&mut rest).await.is_err() {
+                    return;
+                }
+                let _ = sw.write_all(&head).await;
+                let _ = sw.write_all(&rest).await;
+                loop {
+                    let mut tag = [0u8; 1];
+                    if cr.read_exact(&mut tag).await.is_err() {
+                        return;
+                    }
+                    let mut lenb = [0u8; 4];
+                    if cr.read_exact(&mut lenb).await.is_err() {
+                        return;
+                    }
+                    let n = u32::from_be_bytes(lenb) as usize;
+                    let mut body = vec![0u8; n.saturating_sub(4)];
+                    if cr.read_exact(&mut body).await.is_err() {
+                        return;
+                    }
+                    if tag[0] == b'E' || tag[0] == b'Q' {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if sw.write_all(&tag).await.is_err()
+                        || sw.write_all(&lenb).await.is_err()
+                        || sw.write_all(&body).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut sr, &mut cw).await;
+            });
+        }
+    });
+    (port, count)
+}
+
+/// A migrated store on `db`'s schema whose connections go through a counting relay.
+pub async fn counted_store(db: &TestDb) -> (PgStore, Arc<AtomicUsize>) {
+    let opts = PgConnectOptions::from_str(&db.url).unwrap();
+    let target = (opts.get_host().to_owned(), opts.get_port());
+    let (port, count) = relay(target).await;
+    let via = opts
+        .host("127.0.0.1")
+        .port(port)
+        .ssl_mode(PgSslMode::Disable)
+        .options([("search_path", db.schema.as_str())]);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(via)
+        .await
+        .unwrap();
+    (PgStore::from_pool(pool), count)
 }

@@ -171,6 +171,7 @@ pub(crate) async fn sweep(
         config,
         index,
         retries,
+        per_claim_reads,
     } = setup;
     let store = graph.system_store(ctx)?;
     let tenant = ctx.tenant();
@@ -186,6 +187,7 @@ pub(crate) async fn sweep(
                 config,
                 index,
                 retries,
+                per_claim_reads,
             },
             ctx,
             branch,
@@ -199,6 +201,7 @@ pub(crate) async fn sweep(
 
     let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
     let mut run = Run::load(&*store, ctx, Ref::Commit(head.clone()), now).await?;
+    run.only_per_claim = per_claim_reads;
     let judged_by_model = config.use_model && config.neighbours > 0;
 
     // The open conflicts, read by `status`; nothing else of the conflict type is read.

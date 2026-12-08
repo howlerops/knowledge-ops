@@ -38,5 +38,8 @@ uuid = { workspace = true, features = ["v5"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+ko-store-pg = { workspace = true }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
+tokio = { workspace = true, features = ["net", "io-util"] }
 tempfile = "3"
 tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }

@@ -19,6 +19,7 @@ use ko_store::{Ref, Store, get_record, records_of};
 use serde::Deserialize;
 
 use crate::PackError;
+use crate::conflicts::{ConflictReader, conflicts_naming_claim};
 use crate::delta::changed_since;
 use crate::incremental::select_incremental;
 use crate::key::{PackConfig, PackKey, target_key};
@@ -45,17 +46,8 @@ pub struct PackBuilder {
     pub(crate) graph: Graph,
     model: Arc<dyn ChatModel>,
     pub(crate) config: PackConfig,
-    /// The conflicts that name a claim, as read at one head (spec 0150): the plans of one refresh
-    /// read at the same head, and the Tenant and Type packs of several profiles name the same
-    /// claims.
-    conflicts: Mutex<ConflictsAt>,
-}
-
-/// The head the conflicts were read at, and what was read for each claim there.
-#[derive(Default)]
-pub(crate) struct ConflictsAt {
-    pub(crate) head: Option<CommitId>,
-    pub(crate) by_claim: HashMap<NodeId, Vec<Record<Conflict>>>,
+    /// The open conflicts of each tenant, read once and carried from pack to pack (spec 0156).
+    conflicts: ConflictReader,
 }
 
 /// The profiles last read for each tenant (and `max_profiles`), with the commit they were read
@@ -72,8 +64,24 @@ impl PackBuilder {
             graph,
             model,
             config,
-            conflicts: Mutex::default(),
+            conflicts: ConflictReader::default(),
         }
+    }
+
+    /// Reads the conflicts naming each candidate claim one claim at a time, as before spec 0156,
+    /// instead of from the open conflicts read once. The packs are the same; only the number of
+    /// reads differs. For tests that compare the two paths.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_per_claim_conflict_reads(mut self) -> Self {
+        self.conflicts = ConflictReader::per_claim_only();
+        self
+    }
+
+    /// Drops what this builder keeps for `tenant` (its open conflicts). Nothing erasable is
+    /// kept (ids only), but a host that purges a tenant may call this as well.
+    pub fn forget_tenant(&self, tenant: TenantId) {
+        self.conflicts.forget_tenant(tenant);
     }
 
     /// Clearance profiles to build for: the empty set plus each distinct non-empty
@@ -196,7 +204,17 @@ impl PackBuilder {
         };
         let (selected, all_conflicts) = match incremental {
             Some(read) => read,
-            None => select_with_conflicts(&*store, ctx, &at, key, &self.config).await?,
+            None => {
+                select_with_conflicts(
+                    &*store,
+                    ctx,
+                    &at,
+                    key,
+                    &self.config,
+                    Some((&self.conflicts, &head)),
+                )
+                .await?
+            }
         };
 
         if selected.is_empty() {
@@ -590,7 +608,9 @@ pub(crate) async fn select(
     key: &PackKey,
     config: &PackConfig,
 ) -> Result<Vec<Record<Claim>>, PackError> {
-    Ok(select_with_conflicts(store, ctx, at, key, config).await?.0)
+    Ok(select_with_conflicts(store, ctx, at, key, config, None)
+        .await?
+        .0)
 }
 
 /// [`select`], also returning every Conflict at `at` (listed once, for [`open_conflicts`]).
@@ -600,6 +620,7 @@ async fn select_with_conflicts(
     at: &Ref,
     key: &PackKey,
     config: &PackConfig,
+    reader: Option<(&ConflictReader, &CommitId)>,
 ) -> Result<(Vec<Record<Claim>>, Vec<Record<Conflict>>), PackError> {
     match store.get_node(ctx, at, key.scope.into()).await? {
         Some(n) if n.ty.as_str() == "Scope" => {}
@@ -607,7 +628,7 @@ async fn select_with_conflicts(
     }
     let (matched, all_conflicts, contested) = match &key.target {
         PackTarget::Node(_) | PackTarget::Goal(_) => {
-            candidates_of_subject(store, ctx, at, key, config).await?
+            candidates_of_subject(store, ctx, at, key, config, reader).await?
         }
         PackTarget::Tenant | PackTarget::Type(_) => {
             candidates_by_listing(store, ctx, at, key, config).await?
@@ -765,6 +786,7 @@ async fn candidates_of_subject(
     at: &Ref,
     key: &PackKey,
     config: &PackConfig,
+    reader: Option<(&ConflictReader, &CommitId)>,
 ) -> Result<(Vec<Record<Claim>>, Vec<Record<Conflict>>, BTreeSet<ClaimId>), PackError> {
     let pool: Vec<Record<Claim>> = match &key.target {
         PackTarget::Goal(g) => {
@@ -820,24 +842,21 @@ async fn candidates_of_subject(
         })
         .collect();
 
-    let conflict_ty = TypeName::new(Conflict::TYPE);
-    let mut found: BTreeMap<ko_kernel::ConflictId, Record<Conflict>> = BTreeMap::new();
-    for claim in &pool {
-        let nodes = store
-            .nodes_by_prop(
-                ctx,
-                at,
-                &conflict_ty,
-                "claims",
-                &prop_value(&claim.value.id)?,
-            )
-            .await?;
-        for node in &nodes {
-            let rec = Record::<Conflict>::from_node(node)?;
-            found.entry(rec.value.id).or_insert(rec);
+    // The conflicts that name a candidate claim: from the open conflicts kept for the job when a
+    // reader is given (spec 0156), else one `claims` read per claim (the reference).
+    let ids: Vec<ClaimId> = pool.iter().map(|c| c.value.id).collect();
+    let all_conflicts: Vec<Record<Conflict>> = match reader {
+        Some((reader, head)) => reader.naming(store, ctx, head, &ids).await?,
+        None => {
+            let mut found: BTreeMap<ko_kernel::ConflictId, Record<Conflict>> = BTreeMap::new();
+            for id in &ids {
+                for rec in conflicts_naming_claim(store, ctx, at, *id).await? {
+                    found.entry(rec.value.id).or_insert(rec);
+                }
+            }
+            found.into_values().collect()
         }
-    }
-    let all_conflicts: Vec<Record<Conflict>> = found.into_values().collect();
+    };
     let contested = contested_in(&all_conflicts, key);
     let matched = pool
         .into_iter()

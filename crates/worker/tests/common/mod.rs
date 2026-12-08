@@ -411,6 +411,12 @@ impl Env {
     }
 
     pub async fn tenant_with(&self, slug: &str, regulated: bool) -> T {
+        self.tenant_on(slug, regulated, &*self.store).await
+    }
+
+    /// Like [`Env::tenant_with`] when the runtime is over a store other than `self.store`
+    /// (the ontology is written to `store`).
+    pub async fn tenant_on(&self, slug: &str, regulated: bool, store: &dyn Store) -> T {
         let admin = admin_person("Ada");
         let admin_id = admin.id;
         let tenant = self
@@ -433,7 +439,7 @@ impl Env {
             rt,
             admin: admin_id,
         };
-        t.set_ontology(&*self.store, vec![company()]).await;
+        t.set_ontology(store, vec![company()]).await;
         t
     }
 

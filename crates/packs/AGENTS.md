@@ -161,3 +161,30 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
 - Left, named: the first build of a Tenant or Type pack, and the fallbacks above, list every Claim and Conflict
   (`candidates_by_listing`); `select_claims` always does (it is the reference). Roles are listed once per process
   start and after a Role changes.
+
+## The open conflicts are read once per job (spec 0156)
+
+- `conflicts.rs`, `ConflictReader` (one per `PackBuilder`, so one per job): the candidate claims of a pack are
+  matched to conflicts from the tenant's open and in-review conflicts (two `status` reads), not by one `claims`
+  read per claim (about 50 a pack). Choice (spec Behaviour 2): the status reads, not the Conflict listing. Only open
+  and in-review conflicts can change a pack (`contested_in`, `open_conflicts` skip the rest), so resolved and dismissed
+  ones, which the per-claim read also returned, are inert; the listing would read them all (they only grow).
+  Cost: the first read returns every open and in-review conflict of the tenant, once per job.
+  Measured (debug build, in-memory store, `tests/conflicts_read_once.rs`): 1,000 open conflicts, first pack 44 ms
+  against 119 ms per claim; the Postgres cost is not measured here.
+- Kept: ids only (conflict to its claims, claim to its conflicts) and the head; the records come from one `get_nodes`
+  at the head, so no text is held. At a later head the set is brought up to date from the log (`delta::changed_since`):
+  every changed node is read at the head and dropped, then put back if it is an open or in-review conflict. When the
+  log cannot say (not among the last 64 first parents, a merge, over 256 nodes) the set is read again.
+- Per-claim fallbacks (the old read): a pack with at most `SMALL_POOL` (2) candidate claims (two statements are no dearer than
+  two status reads, and `tenant_size.rs` pins them); a tenant with more than `MAX_OPEN_CONFLICTS` (5,000) open conflicts or
+  one that does not decode (it stays per claim for the builder's life); `select_claims` and `select` (the reference).
+  The cap is a judgement: the per-claim path costs about 50 statements (11 ms at 0.23 ms, spike 0154) a pack and
+  a job builds some 13 packs, so the one read must stay under about 150 ms, which 5,000 rows keeps with room.
+- Tenancy: the set is per tenant inside the builder, never used for another tenant; `PackBuilder::forget_tenant`
+  drops it. A builder is a job's, so nothing outlives the job; the host's purge need not call anything.
+- `incremental.rs` still reads `conflicts_naming` at `built_from` for a full pack's changed cited claims (a read at an old
+  commit, per changed claim); left.
+- `PackBuilder::with_per_claim_conflict_reads()` (doc(hidden)) keeps the old path for the tests. Before and after, for one
+  Node pack of 50 claims (38 candidates): 38 reads of `claims`, then 0 plus 2 `status` reads; for the eight packs of a
+  job, 8 x 38 before, 2 reads in all after (`the_set_is_carried_from_one_pack_to_the_next`).
