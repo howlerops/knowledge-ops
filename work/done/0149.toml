@@ -1,0 +1,6 @@
+id = "0149"
+commit = "9a81c5b"
+landed_at = "2026-12-08T02:44:48Z"
+agent = "worker0149"
+tests_passed = 507
+notes = "Without table statistics the old statement read every Claim version; the new one takes candidates from the property index first (materialised), then probes versions by key. Growth on an analysed long-running tenant (0147) not reproduced."

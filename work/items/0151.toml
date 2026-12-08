@@ -1,0 +1,9 @@
+id = "0151"
+title = "Load rerun after batch reads, the by-property statement and pack updates"
+spec = "docs/specs/0151-load-after-worker-reads.md"
+wave = "79"
+kind = "spike"
+depends_on = ["0147", "0148", "0149", "0150"]
+owns = ["scripts/load/**", "docs/spikes/0151-load-after-worker-reads.md"]
+crates = []
+harness = "claude-code-standard"
