@@ -192,8 +192,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0164 | Packs are refreshed on a delay | 90 | code | claude-code-standard | landed | fda4ff9 |
 | 0165 | The kept sets of packs and conflict detection outlive a job | 89 | fix | claude-code-standard | landed | 03cff2e |
 | 0166 | The held backlog after delayed packs and lasting kept sets | 91 | spike | claude-code-standard | landed | b209337 |
-| 0167 | The text index is not rebuilt whole while writers are active | 92 | fix | claude-code-standard | ready |  |
-| 0168 | A pack refresh that is due does not wait behind the queue | 92 | fix | claude-code-standard | ready |  |
+| 0167 | The text index is not rebuilt whole while writers are active | 92 | fix | claude-code-standard | landed | 9e4e524 |
+| 0168 | A pack refresh that is due does not wait behind the queue | 92 | fix | claude-code-standard | landed | 9e4e524 |
+| 0169 | Live writers and the pack bound after 0167 and 0168 | 93 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
