@@ -1,8 +1,8 @@
 # 0164: Packs are refreshed on a delay
 
-- **Wave:** 89
+- **Wave:** 90
 - **Crates:** `ko-worker`, `ko-packs`, `ko-answer`, `ko-api`, `ko-control-pg`
-- **Depends on:** 0158, 0162
+- **Depends on:** 0158, 0162, 0165
 - **Plan reference:** ADR 0018; ADR 0016
 
 ## Goal

@@ -522,6 +522,39 @@ because a real model changes what the wait is, Remember jobs and a group's model
 run several at once under the model limiter; the usage meter written once per job.
 50 saves a second still needs pack refresh off the group's path (owner decision).
 
+## After the lookup fixes and grouped Remember jobs (spike 0163, 2026-12-08)
+
+`docs/spikes/0163-load-after-lookups-and-remember.md`. Specs 0160 to 0162 landed; same
+held backlog (1,260 saves, one lane).
+
+| | 0159 | Now |
+|---|---|---|
+| Time to empty, model latency 0 (s) | 100.0, 99.9 | 61.9, 59.8 |
+| Saves stored per second, latency 0 | 12.6 | 20.4, 21.1 |
+| Time to empty, 0.2 s a model call (s) | 490.5 | 322.5, 328.6 |
+| Saves stored per second, 0.2 s | 2.6 | 3.9, 3.8 |
+| Postgres CPU over the drain, latency 0 (s) | 68.2 | 32.0 |
+| Ask p50 at 8 clients (s) | 0.414 | 0.325 |
+| Queue empty after a 20 s burst, 8 chat writers (s) | 61 | 39 |
+
+- Nothing lost, leaked or failed; 30 of 30 pairs found once. Ask is back to 0151's at
+  8 clients; at 64 it is 18% above 0151 (one run).
+- **The kept sets of 0156 and 0161 do not outlive a job.** `Runtime::tenant` builds a
+  new `TenantRuntime`, with a new `PackBuilder` and `ConflictEngine`, for every job, so
+  the by-subject reads did not fall (729 a group); half of them ask for a subject an
+  earlier group read. The gain in this run is 0160's cheaper statement. Spec 0165.
+- At 0.2 s a group waits 1.45 s of 2.19 s on the model, in three waves (1 extraction,
+  14 conflict calls, 28 pack calls); the limiter never waited. Remember groups ran one
+  call chain per person and the backlog has 8 people, so a group of 8 jobs held 3.4
+  people: with 60 people a group took 357 ms instead of 840.
+- Remember wrote nothing in these rows (the stub adds no memory): 0162's write side is
+  covered by its tests only.
+- The first six groups after a start run 1.3 to 1.7 times slower inside Postgres with
+  the same statements; cause unknown, not the buffer cache.
+- One lane is 2.4 times from 50 saves a second at latency 0 and 13 times at 0.2 s.
+  Packs off the save's path (ADR 0018) is the largest step at both; at 0.2 s it is not
+  enough, and bigger groups or more lanes come back into question.
+
 Pack freshness was put to the owner on 2026-12-08 and answered: packs are refreshed on
 a delay with a 60 second bound (ADR 0018, spec 0164).
 

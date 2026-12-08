@@ -285,6 +285,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   found; 0160). With a 0.2 s model the same backlog takes 490 s and the wait is model
   calls made one at a time, not the database: measure with latency before tuning SQL
   further.
+- **0160 to 0163:** backlog 100 s to 61 s at latency 0, 490 s to 325 s at 0.2 s. A cache
+  that "lives in the builder" lives for one job: `Runtime::tenant` builds the tenant's
+  engines per job (found by measuring, not by the unit tests, which use one engine).
+  Check lifetimes against the worker, not against the crate's own tests.
 
 ## Suggested order
 
