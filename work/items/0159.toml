@@ -1,0 +1,9 @@
+id = "0159"
+title = "The held backlog and the load rows after 0155 to 0158"
+spec = "docs/specs/0159-load-after-job-reads.md"
+wave = "85"
+kind = "spike"
+depends_on = ["0155", "0156", "0157", "0158"]
+owns = ["docs/spikes/0159-load-after-job-reads.md", "spikes/0159-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

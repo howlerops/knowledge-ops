@@ -1,0 +1,6 @@
+id = "0157"
+commit = "3c53ce6"
+landed_at = "2026-12-08T09:51:24Z"
+agent = "worker0157"
+tests_passed = 616
+notes = "node_text gets a type column and a typed GIN index (backfilled at migrate); by-property reads narrowed by type; Remember reads memories once when the head did not move"
