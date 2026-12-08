@@ -264,17 +264,18 @@ async def main(args):
             return oidc(method, path, body, issuer)
         if path == "/_stats":
             return 200, {"content-type": "application/json"}, json.dumps(
-                {k: STATE[k] for k in ("calls", "inflight", "peak", "latency", "jitter", "other_sets") if k in STATE}).encode()
+                {k: STATE[k] for k in ("calls", "inflight", "peak", "latency", "jitter", "other_sets", "busy_s") if k in STATE}).encode()
         if path == "/_config" and method == "POST":
             cfg = json.loads(body or b"{}")
             for k in ("latency", "jitter", "status_override"):
                 if k in cfg:
                     STATE[k] = cfg[k]
             if cfg.get("reset"):
-                STATE["calls"], STATE["peak"] = {}, STATE["inflight"]
+                STATE["calls"], STATE["peak"], STATE["busy_s"] = {}, STATE["inflight"], {}
             return 200, {}, b"ok"
         if path.endswith("/chat/completions") and method == "POST":
             req = json.loads(body)
+            _t0 = time.perf_counter()  # spec 0154: seconds the stub itself spent on a call (parse, reply, encode), by kind
             kind = kind_of(required_of(req))
             if kind == "other":
                 STATE.setdefault("other_sets", {})
@@ -295,7 +296,10 @@ async def main(args):
                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
                                     "finish_reason": "stop"}],
                        "usage": {"prompt_tokens": 400, "completion_tokens": 80}}
-                return 200, {"content-type": "application/json"}, json.dumps(out).encode()
+                body_out = json.dumps(out).encode()
+                STATE.setdefault("busy_s", {})
+                STATE["busy_s"][kind] = STATE["busy_s"].get(kind, 0.0) + (time.perf_counter() - _t0)
+                return 200, {"content-type": "application/json"}, body_out
             finally:
                 STATE["inflight"] -= 1
         return 404, {}, b"not found"

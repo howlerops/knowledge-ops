@@ -1,0 +1,1053 @@
+diff --git a/crates/api/src/main.rs b/crates/api/src/main.rs
+index 4474fbd..80f70f8 100644
+--- a/crates/api/src/main.rs
++++ b/crates/api/src/main.rs
+@@ -276,6 +276,16 @@ impl Store for ScrubbingStore {
+     ) -> Result<Vec<Node>, StoreError> {
+         self.inner.nodes_by_prop(c, at, ty, key, value).await
+     }
++    async fn nodes_by_prop_any(
++        &self,
++        c: &TenantCtx,
++        at: &Ref,
++        ty: &TypeName,
++        key: &str,
++        values: &[serde_json::Value],
++    ) -> Result<Vec<Node>, StoreError> {
++        self.inner.nodes_by_prop_any(c, at, ty, key, values).await
++    }
+     // Forwarded for the same reason as `nodes_by_prop`: the default lists the whole type.
+     async fn nodes_by_prop_path(
+         &self,
+@@ -568,13 +578,48 @@ async fn run() -> Result<(), String> {
+     .map_err(|e| format!("server error on {bind}: {e}"))
+ }
+ 
++/// SPIKE 0154 (temporary): feeds the driver's per-statement events to the job accounting.
++struct SqlAcct;
++struct SqlVisit {
++    summary: String,
++    secs: f64,
++}
++impl tracing::field::Visit for SqlVisit {
++    fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
++        if f.name() == "summary" {
++            self.summary = v.to_owned();
++        }
++    }
++    fn record_f64(&mut self, f: &tracing::field::Field, v: f64) {
++        if f.name() == "elapsed_secs" {
++            self.secs = v;
++        }
++    }
++    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
++}
++impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SqlAcct {
++    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
++        let mut v = SqlVisit { summary: String::new(), secs: 0.0 };
++        event.record(&mut v);
++        ko_kernel::spike_acct::sql_event(&v.summary, v.secs);
++    }
++}
++
+ fn main() -> ExitCode {
+-    tracing_subscriber::fmt()
+-        .with_env_filter(
+-            tracing_subscriber::EnvFilter::try_from_default_env()
+-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+-        )
+-        .init();
++    ko_kernel::spike_acct::init();
++    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
++        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
++    if ko_kernel::spike_acct::enabled() {
++        use tracing_subscriber::Layer;
++        use tracing_subscriber::layer::SubscriberExt;
++        use tracing_subscriber::util::SubscriberInitExt;
++        tracing_subscriber::registry()
++            .with(tracing_subscriber::fmt::layer().with_filter(filter))
++            .with(SqlAcct.with_filter(tracing_subscriber::filter::filter_fn(|m| m.target() == "sqlx::query")))
++            .init();
++    } else {
++        tracing_subscriber::fmt().with_env_filter(filter).init();
++    }
+     let runtime = match tokio::runtime::Builder::new_multi_thread()
+         .enable_all()
+         .build()
+diff --git a/crates/interview/src/ingest.rs b/crates/interview/src/ingest.rs
+index 97fe447..ef31827 100644
+--- a/crates/interview/src/ingest.rs
++++ b/crates/interview/src/ingest.rs
+@@ -2394,19 +2394,23 @@ impl Pipeline {
+         now: DateTime<Utc>,
+     ) -> Result<IngestReport, IngestError> {
+         let main = BranchName::main();
++        let step = ko_kernel::spike_acct::step("extract");
+         let extracted = self
+             .extractor
+             .extract(ctx, &main, sources, cause, now)
+             .await?;
++        drop(step);
+         let mut commits: Vec<Commit> = extracted.commits.clone();
+         let mut conflicts = Vec::new();
+         let mut follow_up_questions = extracted.questions.clone();
+ 
+         if !extracted.claims.is_empty() {
++            let step = ko_kernel::spike_acct::step("detect");
+             let detection = self
+                 .conflicts
+                 .detect(ctx, &main, &extracted.claims, now)
+                 .await?;
++            drop(step);
+             conflicts = detection.conflicts;
+             for q in detection.questions {
+                 if !follow_up_questions.contains(&q) {
+@@ -2450,14 +2454,19 @@ impl Pipeline {
+     ) -> Result<(usize, usize), IngestError> {
+         let main = BranchName::main();
+         let mut to_score: BTreeSet<ClaimId> = claims.iter().copied().collect();
++        let step = ko_kernel::spike_acct::step("affected_by");
+         for c in commits {
+             to_score.extend(self.beliefs.affected_by(ctx, c).await?);
+         }
++        drop(step);
+         let mut all: Vec<Commit> = commits.to_vec();
+         // A claim the pairwise checks left outside an open conflict about its subject joins
+         // it here (spec 0063). A failed sweep costs nothing that was stored: it is logged and
+         // the next settle pass tries again.
+-        match self.conflicts.sweep(ctx, &main, now).await {
++        let step = ko_kernel::spike_acct::step("sweep");
++        let swept = self.conflicts.sweep(ctx, &main, now).await;
++        drop(step);
++        match swept {
+             Ok(sweep) => {
+                 for commit in sweep.commits {
+                     to_score.extend(self.beliefs.affected_by(ctx, &commit).await?);
+@@ -2471,6 +2480,7 @@ impl Pipeline {
+         let mut beliefs_updated = 0;
+         if !to_score.is_empty() {
+             let ids: Vec<ClaimId> = to_score.into_iter().collect();
++            let _step = ko_kernel::spike_acct::step("beliefs");
+             let recomputed = self.beliefs.recompute(ctx, &main, &ids, now).await?;
+             if let Some(commit) = recomputed.commit {
+                 // Only claims are written by a recompute.
+@@ -2480,6 +2490,7 @@ impl Pipeline {
+         }
+         // One refresh for all the commits: a pack several of them made stale is summarised
+         // once, and the summaries run concurrently.
++        let _step = ko_kernel::spike_acct::step("packs");
+         let refreshed: BTreeSet<PackId> = self
+             .packs
+             .refresh_many(ctx, &all, now)
+diff --git a/crates/kernel/src/lib.rs b/crates/kernel/src/lib.rs
+index 4490c32..cc03b2e 100644
+--- a/crates/kernel/src/lib.rs
++++ b/crates/kernel/src/lib.rs
+@@ -8,6 +8,8 @@ pub mod graph;
+ pub mod ids;
+ pub mod label;
+ pub mod ledger;
++pub mod spike_acct;
++pub mod spike_memo;
+ pub mod types;
+ 
+ pub use belief::*;
+diff --git a/crates/models/src/resilient.rs b/crates/models/src/resilient.rs
+index 3d11d4c..03c5d8c 100644
+--- a/crates/models/src/resilient.rs
++++ b/crates/models/src/resilient.rs
+@@ -770,8 +770,8 @@ impl ChatModel for ResilientChat {
+             if let Some(keys) = &remind {
+                 sent.messages.push(reminder(keys));
+             }
+-            let permit = self.limiter.acquire_in(&self.tenant, lane).await;
+-            let outcome = self.inner.chat(sent).await;
++            let permit = ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Limiter, self.limiter.acquire_in(&self.tenant, lane)).await;
++            let outcome = ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Model, self.inner.chat(sent)).await;
+             match &outcome {
+                 Err(e) if rate_limited(e) => self.limiter.rate_limited(permit.epoch),
+                 Ok(_) => self.limiter.succeeded(),
+diff --git a/crates/packs/src/build.rs b/crates/packs/src/build.rs
+index 764db56..324e0d7 100644
+--- a/crates/packs/src/build.rs
++++ b/crates/packs/src/build.rs
+@@ -369,6 +369,59 @@ impl PackBuilder {
+             .collect()
+             .await;
+ 
++        if std::env::var_os("KO_PROTO_ONE_PACK_COMMIT").is_some_and(|v| v == "1") {
++            // SPIKE 0154 prototype A (temporary): the packs of one refresh are written in ONE commit
++            // ("build packs") instead of one commit each.
++            let mut out = Vec::new();
++            let mut tx = None;
++            for ((key, plan), reply) in keys.iter().zip(plans).zip(replies) {
++                match (plan, reply) {
++                    (Plan::Done(pack), _) => out.extend(pack),
++                    (Plan::DeleteEmpty, _) => {
++                        if tx.is_none() {
++                            tx = Some(self.graph.tx(ctx, &BranchName::main()).await?);
++                        }
++                        if let Some(t) = tx.as_mut() {
++                            t.delete_node(key.pack_id().into());
++                        }
++                    }
++                    (Plan::Summarise(pending), Some(Ok(reply))) => {
++                        let pack = Pack {
++                            id: key.pack_id(),
++                            scope: key.scope,
++                            target: key.target.clone(),
++                            label_set: key.profile.clone(),
++                            summary: reply.summary,
++                            citations: pending.citations,
++                            open_conflicts: pending.conflict_ids,
++                            built_at: now,
++                            built_from: pending.head,
++                        };
++                        let record = Record::new(pack.clone())
++                            .with_labels(key.profile.clone())
++                            .with_scope(key.scope);
++                        if tx.is_none() {
++                            tx = Some(self.graph.tx(ctx, &BranchName::main()).await?);
++                        }
++                        if let Some(t) = tx.as_mut() {
++                            t.put(record)?;
++                        }
++                        out.push(pack);
++                    }
++                    (Plan::Summarise(_), Some(Err(e))) => {
++                        if let Some(pack) = skip_model_error(key, Err(e))? {
++                            out.push(pack);
++                        }
++                    }
++                    (Plan::Summarise(_), None) => {}
++                }
++            }
++            if let Some(t) = tx {
++                t.commit_at(packs_cause(), "build packs", Vec::new(), now)
++                    .await?;
++            }
++            return Ok(out);
++        }
+         let mut out = Vec::new();
+         for ((key, plan), reply) in keys.iter().zip(plans).zip(replies) {
+             let built = match (plan, reply) {
+@@ -822,20 +875,35 @@ async fn candidates_of_subject(
+ 
+     let conflict_ty = TypeName::new(Conflict::TYPE);
+     let mut found: BTreeMap<ko_kernel::ConflictId, Record<Conflict>> = BTreeMap::new();
+-    for claim in &pool {
++    if std::env::var_os("KO_PROTO_BATCH_BYPROP").is_some_and(|v| v == "1") {
++        // SPIKE 0154 prototype C (temporary): the conflicts that name any claim of the pool, in one read, not one read for each claim.
++        let values = pool
++            .iter()
++            .map(|c| prop_value(&c.value.id))
++            .collect::<Result<Vec<_>, _>>()?;
+         let nodes = store
+-            .nodes_by_prop(
+-                ctx,
+-                at,
+-                &conflict_ty,
+-                "claims",
+-                &prop_value(&claim.value.id)?,
+-            )
++            .nodes_by_prop_any(ctx, at, &conflict_ty, "claims", &values)
+             .await?;
+         for node in &nodes {
+             let rec = Record::<Conflict>::from_node(node)?;
+             found.entry(rec.value.id).or_insert(rec);
+         }
++    } else {
++        for claim in &pool {
++            let nodes = store
++                .nodes_by_prop(
++                    ctx,
++                    at,
++                    &conflict_ty,
++                    "claims",
++                    &prop_value(&claim.value.id)?,
++                )
++                .await?;
++            for node in &nodes {
++                let rec = Record::<Conflict>::from_node(node)?;
++                found.entry(rec.value.id).or_insert(rec);
++            }
++        }
+     }
+     let all_conflicts: Vec<Record<Conflict>> = found.into_values().collect();
+     let contested = contested_in(&all_conflicts, key);
+diff --git a/crates/store-pg/src/lib.rs b/crates/store-pg/src/lib.rs
+index 2d9f5e1..9aa6934 100644
+--- a/crates/store-pg/src/lib.rs
++++ b/crates/store-pg/src/lib.rs
+@@ -26,6 +26,7 @@ mod ident;
+ mod lineage;
+ mod purge;
+ mod rows;
++mod spike_memo;
+ mod sql;
+ mod store_impl;
+ mod write;
+@@ -254,6 +255,9 @@ impl PgStore {
+         let tenant = ctx.tenant().as_uuid();
+         match at {
+             Ref::Branch(b) => {
++                if let Some(h) = spike_memo::head_get(tenant, b.as_str()) {
++                    return Ok(h);
++                }
+                 let row = sqlx::query(
+                     "SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branches WHERE tenant = $1 AND name = $2",
+                 )
+@@ -263,7 +267,11 @@ impl PgStore {
+                 .await
+                 .map_err(be)?;
+                 match row {
+-                    Some(r) => Head::from_row(&r),
++                    Some(r) => {
++                        let h = Head::from_row(&r)?;
++                        spike_memo::head_put(tenant, b.as_str(), &h);
++                        Ok(h)
++                    }
+                     None => Err(self
+                         .not_found(tenant, StoreError::BranchNotFound(b.to_string()))
+                         .await),
+diff --git a/crates/store-pg/src/sql.rs b/crates/store-pg/src/sql.rs
+index 81cc82d..addb841 100644
+--- a/crates/store-pg/src/sql.rs
++++ b/crates/store-pg/src/sql.rs
+@@ -95,6 +95,12 @@ pub(crate) fn by_prop(tenant: Uuid) -> String {
+     )
+ }
+ 
++/// SPIKE 0154 prototype C (temporary): `by_prop` for a list of values at once (`$5` and `$6` are arrays of the two probes).
++pub(crate) fn by_prop_any(tenant: Uuid) -> String {
++    by_prop(tenant)
++        .replace("t.props @> $5::jsonb OR t.props @> $6::jsonb", "t.props @> ANY($5::jsonb[]) OR t.props @> ANY($6::jsonb[])")
++}
++
+ pub(crate) static SEARCH: LazyLock<String> = LazyLock::new(|| {
+     format!(
+         "SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov \
+diff --git a/crates/store-pg/src/store_impl.rs b/crates/store-pg/src/store_impl.rs
+index ea43103..4075521 100644
+--- a/crates/store-pg/src/store_impl.rs
++++ b/crates/store-pg/src/store_impl.rs
+@@ -103,6 +103,10 @@ impl PgStore {
+         text: &str,
+     ) -> Result<Vec<Edge>, StoreError> {
+         let h = self.lineage(ctx, at).await?;
++        let key = format!("edges|{:?}|{}|{}|{:?}|{}", ctx, h.id, node.as_uuid(), ty, text.len());
++        if let Some(crate::spike_memo::Val::Edges(v)) = crate::spike_memo::get(&key) {
++            return Ok(v);
++        }
+         let rows = sqlx::query(AssertSqlSafe(text))
+             .bind(ctx.tenant().as_uuid())
+             .bind(node.as_uuid())
+@@ -112,7 +116,11 @@ impl PgStore {
+             .fetch_all(&self.pool)
+             .await
+             .map_err(be)?;
+-        rows.iter().map(edge_from_row).collect()
++        let out: Result<Vec<Edge>, StoreError> = rows.iter().map(edge_from_row).collect();
++        if let Ok(v) = &out {
++            crate::spike_memo::put(key, crate::spike_memo::Val::Edges(v.clone()));
++        }
++        out
+     }
+ }
+ 
+@@ -261,6 +269,9 @@ impl Store for PgStore {
+         let tenant = ctx.tenant().as_uuid();
+         match at {
+             Ref::Branch(b) => {
++                if let Some(h) = crate::spike_memo::head_get(tenant, b.as_str()) {
++                    return Ok(CommitId::new(h.id));
++                }
+                 let id: Option<String> = sqlx::query_scalar(
+                     "SELECT head_id FROM branches WHERE tenant = $1 AND name = $2",
+                 )
+@@ -288,6 +299,9 @@ impl Store for PgStore {
+         changes: ChangeSet,
+         meta: CommitMeta,
+     ) -> Result<Commit, StoreError> {
++        let spike_msg = meta.message.clone();
++        let spike_t0 = std::time::Instant::now();
++        let spike_r: Result<Commit, StoreError> = async {
+         let tenant = ctx.tenant().as_uuid();
+         if expected_head.is_none() && self.group_on {
+             return self.commit_grouped(ctx, branch, changes, meta).await;
+@@ -312,7 +326,7 @@ impl Store for PgStore {
+                 });
+             }
+         }
+-        let mut tx = self.pool.begin().await.map_err(be)?;
++        let mut tx = ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Sql, self.pool.begin()).await.map_err(be)?;
+         let (head, seq) = self.lock_branch(&mut tx, tenant, branch).await?;
+         if changes.is_empty() {
+             return Err(StoreError::EmptyCommit);
+@@ -337,9 +351,14 @@ impl Store for PgStore {
+             meta,
+         )
+         .await?;
+-        tx.commit().await.map_err(be)?;
++        ko_kernel::spike_acct::timed(ko_kernel::spike_acct::Cat::Commit, tx.commit()).await.map_err(be)?;
+         self.cache_put(tenant, &written.head);
+         Ok(written.commit)
++        }
++        .await;
++        ko_kernel::spike_acct::note_commit(&spike_msg, spike_t0, matches!(spike_r, Err(StoreError::HeadMoved { .. })));
++        ko_kernel::spike_memo::invalidate();
++        spike_r
+     }
+ 
+     async fn merge(
+@@ -500,6 +519,10 @@ impl Store for PgStore {
+         id: NodeId,
+     ) -> Result<Option<Node>, StoreError> {
+         let h = self.lineage(ctx, at).await?;
++        let key = format!("node|{:?}|{}|{}", ctx, h.id, id.as_uuid());
++        if let Some(crate::spike_memo::Val::Node(v)) = crate::spike_memo::get(&key) {
++            return Ok(v);
++        }
+         let row = sqlx::query(AssertSqlSafe(sql::GET_NODE.as_str()))
+             .bind(ctx.tenant().as_uuid())
+             .bind(id.as_uuid())
+@@ -508,12 +531,12 @@ impl Store for PgStore {
+             .fetch_optional(&self.pool)
+             .await
+             .map_err(be)?;
+-        match row {
+-            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => {
+-                Ok(Some(node_from_row(&r)?))
+-            }
+-            _ => Ok(None),
+-        }
++        let out = match row {
++            Some(r) if !r.try_get::<bool, _>("deleted").map_err(be)? => Some(node_from_row(&r)?),
++            _ => None,
++        };
++        crate::spike_memo::put(key, crate::spike_memo::Val::Node(out.clone()));
++        Ok(out)
+     }
+ 
+     /// One statement (`GET_NODES`) per chunk of [`GET_NODES_CHUNK`] distinct ids, after the
+@@ -612,6 +635,11 @@ impl Store for PgStore {
+         ko_store::check_prop_value(value)?;
+         let h = self.lineage(ctx, at).await?;
+         let (exact, in_array) = crate::nested_probes(path, value);
++        let key = format!("prop|{:?}|{}|{}|{}|{}", ctx, h.id, ty.as_str(), exact, in_array);
++        if let Some(crate::spike_memo::Val::Nodes(v)) = crate::spike_memo::get(&key) {
++            // the match test below is applied to the stored result again, as for a fresh read
++            return Ok(v);
++        }
+         let rows = sqlx::query(AssertSqlSafe(sql::by_prop(ctx.tenant().as_uuid())))
+             .bind(ctx.tenant().as_uuid())
+             .bind(ty.as_str())
+@@ -630,9 +658,49 @@ impl Store for PgStore {
+                 out.push(n);
+             }
+         }
++        crate::spike_memo::put(key, crate::spike_memo::Val::Nodes(out.clone()));
+         Ok(out)
+     }
+ 
++    async fn nodes_by_prop_any(
++        &self,
++        ctx: &TenantCtx,
++        at: &Ref,
++        ty: &TypeName,
++        key: &str,
++        values: &[serde_json::Value],
++    ) -> Result<Vec<Node>, StoreError> {
++        for v in values {
++            ko_store::check_prop_value(v)?;
++        }
++        if values.is_empty() {
++            return Ok(Vec::new());
++        }
++        let h = self.lineage(ctx, at).await?;
++        let mut found: std::collections::BTreeMap<NodeId, Node> = std::collections::BTreeMap::new();
++        for chunk in values.chunks(256) {
++            let (exact, in_array): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
++                chunk.iter().map(|v| crate::nested_probes(&[key], v)).unzip();
++            let rows = sqlx::query(AssertSqlSafe(sql::by_prop_any(ctx.tenant().as_uuid())))
++                .bind(ctx.tenant().as_uuid())
++                .bind(ty.as_str())
++                .bind(&h.lines)
++                .bind(&h.maxs)
++                .bind(&exact)
++                .bind(&in_array)
++                .fetch_all(&self.pool)
++                .await
++                .map_err(be)?;
++            for r in &rows {
++                let n = crate::rows::node_from_row(r)?;
++                if chunk.iter().any(|v| ko_store::prop_path_matches(&n.props, &[key], v)) {
++                    found.entry(n.id).or_insert(n);
++                }
++            }
++        }
++        Ok(found.into_values().collect())
++    }
++
+     async fn edges_from(
+         &self,
+         ctx: &TenantCtx,
+@@ -690,6 +758,7 @@ impl Store for PgStore {
+     }
+ 
+     async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
++        ko_kernel::spike_memo::invalidate();
+         let done = self.purge_rows(ctx, purge).await?;
+         if self.auto_scrub {
+             let report = self.scrub(ctx).await?;
+diff --git a/crates/store/src/store.rs b/crates/store/src/store.rs
+index 762f7bb..20f25d4 100644
+--- a/crates/store/src/store.rs
++++ b/crates/store/src/store.rs
+@@ -153,6 +153,24 @@ pub trait Store: Send + Sync {
+         nodes.sort_by_key(|n| n.id);
+         Ok(nodes)
+     }
++    /// SPIKE 0154 prototype C (temporary): the nodes of type `ty` whose property `key` equals (or, for an array, contains) ANY of `values`, each
++    /// once, sorted by node id. The default asks `nodes_by_prop` once for each value; a backend can answer with one statement.
++    async fn nodes_by_prop_any(
++        &self,
++        ctx: &TenantCtx,
++        at: &Ref,
++        ty: &TypeName,
++        key: &str,
++        values: &[serde_json::Value],
++    ) -> Result<Vec<Node>, StoreError> {
++        let mut found: std::collections::BTreeMap<NodeId, Node> = std::collections::BTreeMap::new();
++        for v in values {
++            for n in self.nodes_by_prop(ctx, at, ty, key, v).await? {
++                found.entry(n.id).or_insert(n);
++            }
++        }
++        Ok(found.into_values().collect())
++    }
+     async fn edges_from(
+         &self,
+         ctx: &TenantCtx,
+diff --git a/crates/vault/src/vault.rs b/crates/vault/src/vault.rs
+index 2613b85..67e7290 100644
+--- a/crates/vault/src/vault.rs
++++ b/crates/vault/src/vault.rs
+@@ -167,6 +167,7 @@ impl Vault {
+         key_id: &str,
+         plaintext: &[u8],
+     ) -> Result<Sealed, VaultError> {
++        let _acct = ko_kernel::spike_acct::span(ko_kernel::spike_acct::Cat::Vault);
+         check_name(key_id)?;
+         if self.is_shredded(tenant, key_id).await? {
+             return Err(VaultError::Shredded);
+@@ -198,6 +199,7 @@ impl Vault {
+         key_id: &str,
+         sealed: &Sealed,
+     ) -> Result<Option<Vec<u8>>, VaultError> {
++        let _acct = ko_kernel::spike_acct::span(ko_kernel::spike_acct::Cat::Vault);
+         check_name(key_id)?;
+         if sealed.alg != ALG {
+             return Err(VaultError::UnsupportedAlg);
+diff --git a/crates/worker/src/tenant.rs b/crates/worker/src/tenant.rs
+index 61d7378..611669a 100644
+--- a/crates/worker/src/tenant.rs
++++ b/crates/worker/src/tenant.rs
+@@ -340,6 +340,7 @@ impl TenantRuntime {
+     /// nothing without an index. A failing index or embedder is logged (never its text) and
+     /// ignored: it must not fail ingest, an answer or an erasure; `Job::Reindex` repairs it.
+     pub(crate) async fn index_since(&self, before: &CommitId) {
++        let _acct = ko_kernel::spike_acct::step("index_since");
+         let Some(indexer) = &self.indexer else {
+             return;
+         };
+diff --git a/crates/worker/src/text_search.rs b/crates/worker/src/text_search.rs
+index c026268..1a30806 100644
+--- a/crates/worker/src/text_search.rs
++++ b/crates/worker/src/text_search.rs
+@@ -230,6 +230,7 @@ impl TextSearch for TextIndexing {
+         types: Option<&[TypeName]>,
+         limit: usize,
+     ) -> Result<Vec<(NodeId, f32)>, GraphError> {
++        let _acct = ko_kernel::spike_acct::span(ko_kernel::spike_acct::Cat::Index);
+         self.catch_up(ctx).await.map_err(|e| graph_err(&e))?;
+         self.inner
+             .index
+diff --git a/crates/worker/src/worker.rs b/crates/worker/src/worker.rs
+index 9eaec94..4f42ede 100644
+--- a/crates/worker/src/worker.rs
++++ b/crates/worker/src/worker.rs
+@@ -218,6 +218,21 @@ impl Worker {
+     /// fails under the rules above, so one bad source never dead-letters the others. Jobs that
+     /// already failed once are never coalesced, so a bad source cannot spoil a group again.
+     pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
++        ko_kernel::spike_acct::begin();
++        ko_kernel::spike_memo::enter();
++        let ran = self.run_once_inner(now).await;
++        ko_kernel::spike_memo::leave();
++        ko_kernel::spike_acct::finish(ran);
++        ran
++    }
++
++    async fn run_once_inner(&self, now: DateTime<Utc>) -> bool {
++        // SPIKE 0153/0154 (temporary): while the file named by KO_WORKER_PAUSE_FILE exists no job is taken (an identical backlog for every row).
++        if let Ok(path) = std::env::var("KO_WORKER_PAUSE_FILE")
++            && std::path::Path::new(&path).exists()
++        {
++            return false;
++        }
+         let queue = self.runtime.queue().clone();
+         let lanes = self.runtime.lanes();
+         let served = self.runtime.served_tenants().await;
+@@ -238,6 +253,10 @@ impl Worker {
+         let mut held = Group(vec![Held::new(&queue, first)]);
+         let lane = lanes.enter(tenant).await;
+         self.join_waiting(&queue, tenant, &mut held).await;
++        ko_kernel::spike_acct::set_kind(
++            held.first().map_or("?", |h| h.job.kind()),
++            held.iter().map(|h| match &h.job { Job::Ingest { sources, .. } => sources.len(), _ => 1 }).sum(),
++        );
+ 
+         if let [only] = held.as_mut_slice() {
+             let outcome = self.run_in_lane(&only.job, now).await;
+@@ -710,7 +729,7 @@ pub(crate) async fn run_ingest(
+     now: DateTime<Utc>,
+ ) -> Result<(), RuntimeError> {
+     let before = head(rt, sys).await?;
+-    let ingested = rt.pipeline.ingest(sys, sources, cause, now).await;
++    let ingested = { let _s = ko_kernel::spike_acct::step("pipeline"); rt.pipeline.ingest(sys, sources, cause, now).await };
+     // Commits made before a failure are indexed too; a retry resumes after them.
+     rt.index_since(&before).await;
+     let report = ingested?;
+@@ -735,10 +754,13 @@ pub(crate) async fn run_ingest(
+         now,
+     )
+     .await;
++    let mark_step = ko_kernel::spike_acct::step("mark_ingested");
+     if let Err(e) = rt.mark_ingested(sources, now).await {
+         // Only repair relies on the marker; the ingest itself is done.
+         tracing::warn!(%tenant, error = %e, "could not mark sources ingested");
+     }
++    drop(mark_step);
++    let _trig = ko_kernel::spike_acct::step("trigger_since");
+     trigger_since(rt, sys, &before).await
+ }
+ 
+diff --git a/crates/kernel/src/spike_acct.rs b/crates/kernel/src/spike_acct.rs
+new file mode 100644
+index 0000000..b347302
+--- /dev/null
++++ b/crates/kernel/src/spike_acct.rs
+@@ -0,0 +1,296 @@
++//! SPIKE 0154 (temporary, never landed): where one worker job's wall time goes.
++//!
++//! Enabled by `KO_ACCT_FILE` (one JSON line per job is appended to that file). One job runs at a
++//! time (one lane), so a global record of the job in progress is enough. Callers record
++//! intervals of a category (`Cat`); at the end of the job the wall time is cut into
++//! non-overlapping parts: at every instant the category with the lowest number among the
++//! intervals that cover it gets the instant, instants covered by none are "other" (CPU of the
++//! server, scheduling, pool waits, anything not instrumented). Sums of the raw durations (which
++//! may overlap) are reported beside the parts.
++use std::collections::BTreeMap;
++use std::fs::OpenOptions;
++use std::future::Future;
++use std::io::Write;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Mutex, MutexGuard, OnceLock};
++use std::time::Instant;
++
++#[derive(Clone, Copy)]
++pub enum Cat {
++    Commit = 0,
++    Sql = 1,
++    Queue = 2,
++    Limiter = 3,
++    Model = 4,
++    Index = 5,
++    Vault = 6,
++    Write = 7,
++}
++const N: usize = 8;
++const NAMES: [&str; N] = ["commit", "sql", "queue", "limiter", "model", "index", "vault", "write"];
++
++static ON: AtomicBool = AtomicBool::new(false);
++static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
++
++struct Iv {
++    cat: usize,
++    a: Instant,
++    b: Instant,
++    key: Option<String>,
++}
++struct Step {
++    name: &'static str,
++    a: Instant,
++    b: Instant,
++}
++#[derive(Default)]
++struct Cmt {
++    n: u64,
++    us: u64,
++    moved: u64,
++}
++struct Job {
++    t0: Instant,
++    cpu0: u64,
++    kind: String,
++    sources: usize,
++    ivs: Vec<Iv>,
++    steps: Vec<Step>,
++    stmts: BTreeMap<String, (u64, u64)>,
++    commits: BTreeMap<String, Cmt>,
++}
++static JOB: Mutex<Option<Job>> = Mutex::new(None);
++
++fn job() -> MutexGuard<'static, Option<Job>> {
++    JOB.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// Turns the accounting on when `KO_ACCT_FILE` names a file. Call once at start.
++pub fn init() {
++    let f = std::env::var("KO_ACCT_FILE").ok().and_then(|p| OpenOptions::new().create(true).append(true).open(p).ok());
++    let on = f.is_some();
++    let _ = FILE.set(f.map(Mutex::new));
++    ON.store(on, Ordering::Relaxed);
++}
++
++pub fn enabled() -> bool {
++    ON.load(Ordering::Relaxed)
++}
++
++fn cpu_ticks() -> u64 {
++    // utime + stime of the process, in clock ticks (100 a second).
++    let Ok(s) = std::fs::read_to_string("/proc/self/stat") else { return 0 };
++    let Some(rest) = s.rsplit_once(')').map(|x| x.1) else { return 0 };
++    let f: Vec<&str> = rest.split_whitespace().collect();
++    let g = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
++    g(11) + g(12)
++}
++
++/// A job (one `run_once`) starts now.
++pub fn begin() {
++    if !enabled() {
++        return;
++    }
++    *job() = Some(Job {
++        t0: Instant::now(),
++        cpu0: cpu_ticks(),
++        kind: String::new(),
++        sources: 0,
++        ivs: Vec::new(),
++        steps: Vec::new(),
++        stmts: BTreeMap::new(),
++        commits: BTreeMap::new(),
++    });
++}
++
++pub fn set_kind(kind: &str, sources: usize) {
++    if let Some(j) = job().as_mut() {
++        j.kind = kind.to_owned();
++        j.sources = sources;
++    }
++}
++
++pub fn record(cat: Cat, a: Instant, b: Instant) {
++    if !enabled() {
++        return;
++    }
++    if let Some(j) = job().as_mut() {
++        j.ivs.push(Iv { cat: cat as usize, a, b, key: None });
++    }
++}
++
++/// A SQL statement the driver reports finished, `secs` ago started; `queue` when it touches the job queue.
++pub fn sql_event(summary: &str, secs: f64) {
++    if !enabled() {
++        return;
++    }
++    let b = Instant::now();
++    let a = b.checked_sub(std::time::Duration::from_secs_f64(secs)).unwrap_or(b);
++    let queue = summary.contains(" jobs");
++    if let Some(j) = job().as_mut() {
++        let key: String = summary.chars().take(90).collect();
++        j.ivs.push(Iv { cat: if queue { Cat::Queue as usize } else { Cat::Sql as usize }, a, b, key: Some(key.clone()) });
++        let e = j.stmts.entry(key).or_default();
++        e.0 += 1;
++        e.1 += (secs * 1e6) as u64;
++    }
++}
++
++/// A store commit call (the whole `Store::commit`) ended: by message, with whether it lost the head race.
++pub fn note_commit(message: &str, a: Instant, moved: bool) {
++    if !enabled() {
++        return;
++    }
++    let b = Instant::now();
++    if let Some(j) = job().as_mut() {
++        j.ivs.push(Iv { cat: Cat::Write as usize, a, b, key: None });
++        let e = j.commits.entry(message.to_owned()).or_default();
++        e.n += 1;
++        e.us += b.duration_since(a).as_micros() as u64;
++        if moved {
++            e.moved += 1;
++        }
++    }
++}
++
++pub struct Span {
++    cat: Option<Cat>,
++    name: &'static str,
++    a: Instant,
++}
++impl Drop for Span {
++    fn drop(&mut self) {
++        let b = Instant::now();
++        match self.cat {
++            Some(c) => record(c, self.a, b),
++            None => {
++                if enabled()
++                    && let Some(j) = job().as_mut()
++                {
++                    j.steps.push(Step { name: self.name, a: self.a, b });
++                }
++            }
++        }
++    }
++}
++/// A step of the job (flat, not nested): reported with its own wall time and parts.
++pub fn step(name: &'static str) -> Span {
++    Span { cat: None, name, a: Instant::now() }
++}
++pub fn span(cat: Cat) -> Span {
++    Span { cat: Some(cat), name: "", a: Instant::now() }
++}
++/// Runs `f`, recording its wall time as `cat`.
++pub async fn timed<T>(cat: Cat, f: impl Future<Output = T>) -> T {
++    let _s = span(cat);
++    f.await
++}
++
++fn parts(a: Instant, b: Instant, ivs: &[Iv]) -> ([u64; N], u64, [u64; N], [u64; N]) {
++    // Sweep over the interval ends clipped to [a, b].
++    let mut ev: Vec<(Instant, i32, usize)> = Vec::new();
++    let mut sums = [0u64; N];
++    let mut counts = [0u64; N];
++    for iv in ivs {
++        let (s, e) = (iv.a.max(a), iv.b.min(b));
++        if e <= s {
++            continue;
++        }
++        ev.push((s, 1, iv.cat));
++        ev.push((e, -1, iv.cat));
++        sums[iv.cat] += e.duration_since(s).as_micros() as u64;
++        counts[iv.cat] += 1;
++    }
++    ev.sort_by_key(|x| (x.0, x.1));
++    let mut active = [0i32; N];
++    let mut out = [0u64; N];
++    let mut other = 0u64;
++    let mut at = a;
++    for (t, d, c) in ev {
++        if t > at {
++            let us = t.duration_since(at).as_micros() as u64;
++            match active.iter().position(|n| *n > 0) {
++                Some(i) => out[i] += us,
++                None => other += us,
++            }
++            at = t;
++        }
++        active[c] += d;
++    }
++    if b > at {
++        other += b.duration_since(at).as_micros() as u64;
++    }
++    (out, other, sums, counts)
++}
++
++fn arr(v: &[u64; N]) -> String {
++    let items: Vec<String> = (0..N).map(|i| format!("\"{}\":{}", NAMES[i], v[i])).collect();
++    format!("{{{}}}", items.join(","))
++}
++
++/// The job ended; `ran` is whether `run_once` took a job (an idle poll is reported as kind "idle").
++pub fn finish(ran: bool) {
++    if !enabled() {
++        return;
++    }
++    let Some(j) = job().take() else { return };
++    let b = Instant::now();
++    let wall = b.duration_since(j.t0).as_micros() as u64;
++    let cpu_us = cpu_ticks().saturating_sub(j.cpu0) * 10_000;
++    let (p, other, sums, counts) = parts(j.t0, b, &j.ivs);
++    let mut steps = Vec::new();
++    for s in &j.steps {
++        let (sp, so, ss, sc) = parts(s.a, s.b, &j.ivs);
++        let mut sk: BTreeMap<&str, u64> = BTreeMap::new();
++        for iv in &j.ivs {
++            if let Some(k) = &iv.key
++                && iv.b > s.a
++                && iv.b <= s.b
++            {
++                *sk.entry(k.as_str()).or_default() += 1;
++            }
++        }
++        let skv: Vec<String> = sk.iter().map(|(k, v)| format!("{}:{}", serde_json::Value::String((*k).to_owned()), v)).collect();
++        steps.push(format!(
++            "{{\"name\":\"{}\",\"wall\":{},\"parts\":{},\"other\":{},\"sum\":{},\"n\":{},\"stmts\":{{{}}}}}",
++            s.name,
++            s.b.duration_since(s.a).as_micros(),
++            arr(&sp),
++            so,
++            arr(&ss),
++            arr(&sc),
++            skv.join(",")
++        ));
++    }
++    let stmts: Vec<String> = j
++        .stmts
++        .iter()
++        .map(|(k, v)| format!("{}:[{},{}]", serde_json::Value::String(k.clone()), v.0, v.1))
++        .collect();
++    let commits: Vec<String> = j
++        .commits
++        .iter()
++        .map(|(k, v)| format!("{}:[{},{},{}]", serde_json::Value::String(k.clone()), v.n, v.us, v.moved))
++        .collect();
++    let kind = if ran { j.kind.as_str() } else { "idle" };
++    let line = format!(
++        "{{\"kind\":{},\"sources\":{},\"t_end\":{},\"wall\":{},\"cpu_us\":{},\"parts\":{},\"other\":{},\"sum\":{},\"n\":{},\"steps\":[{}],\"stmts\":{{{}}},\"commits\":{{{}}}}}\n",
++        serde_json::Value::String(kind.to_owned()),
++        j.sources,
++        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros()),
++        wall,
++        cpu_us,
++        arr(&p),
++        other,
++        arr(&sums),
++        arr(&counts),
++        steps.join(","),
++        stmts.join(","),
++        commits.join(",")
++    );
++    if let Some(Some(f)) = FILE.get()
++        && let Ok(mut f) = f.lock()
++    {
++        let _ = f.write_all(line.as_bytes());
++    }
++}
+diff --git a/crates/kernel/src/spike_memo.rs b/crates/kernel/src/spike_memo.rs
+new file mode 100644
+index 0000000..fedfcc0
+--- /dev/null
++++ b/crates/kernel/src/spike_memo.rs
+@@ -0,0 +1,37 @@
++//! SPIKE 0154 prototype B (temporary, never landed): a switch for the store's per-job read memo.
++//! `KO_PROTO_MEMO=1` turns the prototype on; the worker calls `enter` before a job and `leave` after, and
++//! each call starts a new epoch (the memo is emptied). Outside a job (`active() == false`) the store does not memoise.
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++
++static ACTIVE: AtomicUsize = AtomicUsize::new(0);
++static EPOCH: AtomicU64 = AtomicU64::new(1);
++static ON: OnceLock<bool> = OnceLock::new();
++
++fn on() -> bool {
++    *ON.get_or_init(|| std::env::var("KO_PROTO_MEMO").is_ok_and(|v| v == "1"))
++}
++pub fn enter() {
++    if on() {
++        EPOCH.fetch_add(1, Ordering::SeqCst);
++        ACTIVE.fetch_add(1, Ordering::SeqCst);
++    }
++}
++pub fn leave() {
++    if on() {
++        ACTIVE.fetch_sub(1, Ordering::SeqCst);
++        EPOCH.fetch_add(1, Ordering::SeqCst);
++    }
++}
++pub fn active() -> bool {
++    on() && ACTIVE.load(Ordering::Relaxed) > 0
++}
++pub fn epoch() -> u64 {
++    EPOCH.load(Ordering::SeqCst)
++}
++/// Something wrote or rewrote history: forget everything now.
++pub fn invalidate() {
++    if on() {
++        EPOCH.fetch_add(1, Ordering::SeqCst);
++    }
++}
+diff --git a/crates/store-pg/src/spike_memo.rs b/crates/store-pg/src/spike_memo.rs
+new file mode 100644
+index 0000000..3ba41ce
+--- /dev/null
++++ b/crates/store-pg/src/spike_memo.rs
+@@ -0,0 +1,67 @@
++//! SPIKE 0154 prototype B (temporary): reads pinned to one commit are immutable, so while a worker job runs the store keeps what it read
++//! (by statement kind, commit and arguments) and answers the same read again from memory; the head of a branch is kept until something commits.
++use std::collections::HashMap;
++use std::sync::Mutex;
++
++use ko_kernel::{Edge, Node};
++
++use crate::lineage::Head;
++
++#[derive(Clone)]
++pub(crate) enum Val {
++    Nodes(Vec<Node>),
++    Node(Option<Node>),
++    NodesOpt(Vec<Option<Node>>),
++    Edges(Vec<Edge>),
++    Edge(Option<Edge>),
++}
++
++#[derive(Default)]
++struct Memo {
++    epoch: u64,
++    vals: HashMap<String, Val>,
++    heads: HashMap<(uuid::Uuid, String), Head>,
++}
++static MEMO: Mutex<Option<Memo>> = Mutex::new(None);
++
++fn with<T>(f: impl FnOnce(&mut Memo) -> T) -> T {
++    let mut g = MEMO.lock().unwrap_or_else(|e| e.into_inner());
++    let m = g.get_or_insert_with(Memo::default);
++    let e = ko_kernel::spike_memo::epoch();
++    if m.epoch != e {
++        m.vals.clear();
++        m.heads.clear();
++        m.epoch = e;
++    }
++    f(m)
++}
++
++pub(crate) fn get(key: &str) -> Option<Val> {
++    if !ko_kernel::spike_memo::active() {
++        return None;
++    }
++    with(|m| m.vals.get(key).cloned())
++}
++pub(crate) fn put(key: String, v: Val) {
++    if ko_kernel::spike_memo::active() {
++        with(|m| {
++            if m.vals.len() > 200_000 {
++                m.vals.clear();
++            }
++            m.vals.insert(key, v);
++        });
++    }
++}
++pub(crate) fn head_get(tenant: uuid::Uuid, branch: &str) -> Option<Head> {
++    if !ko_kernel::spike_memo::active() {
++        return None;
++    }
++    with(|m| m.heads.get(&(tenant, branch.to_owned())).cloned())
++}
++pub(crate) fn head_put(tenant: uuid::Uuid, branch: &str, h: &Head) {
++    if ko_kernel::spike_memo::active() {
++        with(|m| {
++            m.heads.insert((tenant, branch.to_owned()), h.clone());
++        });
++    }
++}

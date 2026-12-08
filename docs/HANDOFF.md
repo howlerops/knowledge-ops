@@ -274,6 +274,11 @@ shape of the real one (`evals/results/superseded/README.md`).
   database core: the next gain is inside one job (commits per group, round trips,
   rerun of the lost step only), not beside it. The prototype is
   `spikes/0153-worker-lanes/lanes.patch`.
+- **0154:** one job waits on about 3,570 small statements a group, a third of them exact
+  repeats and 60% per-claim conflict reads; commits are 1%. Remembering repeats within
+  a job gave 1.4 times, with one pack commit 1.63 times (prototype,
+  `spikes/0154-job-time/proto.patch`). Batching the conflict reads as `@> ANY` was
+  slower: do not retry that shape. The target is saves, two jobs each.
 
 ## Suggested order
 

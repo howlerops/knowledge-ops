@@ -455,6 +455,38 @@ less waiting: fewer commits per coalesced group, fewer round trips per job, and 
 of the step that lost instead of the whole job. Lanes come back only after that, keyed
 by subject if at all, and not before a run with model latency.
 
+## Where one job waits (spike 0154, 2026-12-08)
+
+`docs/spikes/0154-where-one-job-waits.md`. Same held backlog as 0153 (1,260 saves, 2,520
+jobs, one lane, stub model). Read "50 saves a second" as saves: a save is two jobs
+(Ingest, Remember), so the target is 100 jobs a second; 0153's table is in jobs.
+
+- A coalesced ingest group (13.8 saves, 1.2 s) sends about 3,570 SQL statements one
+  after another: 64% of its time. Commits are 1.1% (31 a group, fsync 0.44 ms here).
+  30% is server compute and pool waits. Text index 3%.
+- 34% of a group's statements are exact repeats within the job (the branch head is read
+  165 times). 60% are per-claim "conflicts naming this claim" reads, about 50 per pack.
+- A Remember job is 20 ms, 15 of them one by-property read of memories by person,
+  asked twice.
+
+| Prototype (not landed) | Time to empty (s), two runs | Saves per second |
+|---|---|---|
+| Baseline | 142, 130 | 8.9, 9.7 |
+| One commit for a group's packs | 133, 142 | no change |
+| Repeats within a job remembered | 95, 100 | 13.3, 12.6 |
+| Both | 88, 79 | 14.4, 15.9 |
+| Conflict reads as one `@> ANY` statement | 203, 202 (paired baseline 149) | slower |
+
+Nothing lost, leaked or failed in any row; 30 of 30 planted pairs found once.
+
+Decision (lead), in order: (1) reads repeated within a job are answered once, and the
+head is resolved once per job; (2) open conflicts are read once per head and matched in
+memory, instead of once per claim; (3) Remember's by-person read; (4) one commit for a
+group's packs. Estimated together: 22 to 25 saves a second on one lane, not measured.
+50 needs pack refresh off the group's path, which changes how fresh a pack is and
+needs the owner; and a run with model latency, where the model limiter is expected to
+become the wait (44 model calls a group).
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
