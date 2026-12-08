@@ -136,3 +136,19 @@ Ports 39700-39799 (`KO_LOAD_API_PORT=39711 KO_LOAD_API2_PORT=39712 KO_LOAD_STUB_
 `plans147.py`, `tables147.py`, `pgclassify147.py`, `sampler147.sh` are the 0145 files with these names; every session also gets `RUST_LOG=warn,ko_worker::text_search=debug`, which logs one
 "text index catch-up" line (`outcome` current / applied / rebuilt, `count` nodes) per catch-up (about 12 MB per 8 minutes under load). The server log is appended across segments, not overwritten:
 tally it with differences. Results: `results/0147-*.jsonl`, `results/tables-0147.md`, `results/0147-notes-*`, `results/0147-logs/`.
+
+## Spec 0151 additions (the 0147 rows again, after specs 0148 to 0150: batch node reads, the by-property statement, pack updates)
+
+Ports 39800-39899 (`KO_LOAD_API_PORT=39811 KO_LOAD_API2_PORT=39812 KO_LOAD_STUB_PORT=39810 KO_LOAD_PG_DB=ko_w151 KO_LOAD_ROOT=/var/tmp/ko-load151 KO_LOAD_BIN=/var/tmp/ko-load151/ko-server`).
+`plans151.py`, `tables151.py`, `pgclassify151.py`, `sampler151.sh` are the 0147 files with these names, and every session still gets `RUST_LOG=warn,ko_worker::text_search=debug` and `KO_INDEX_DIR`.
+
+| what | where |
+|---|---|
+| `plans151.py measure LABEL ALREADY [saves\|profile]` | the 0147 measure rows plus 16 and 32 writers (`write_chat`), the by-property statement as the server runs it now (`byprop_now`, a `PREPARE` with the server's parameter types and `EXECUTE`, custom plan and forced generic plan; the text is a copy of `ko_store_pg::sql::by_prop` and must be checked against `pg_stat_activity`), a snapshot of the database's connections by state and wait event; `saves` adds save-only rows, `profile` adds stack samples of 32 writers (chat and save, and save only) and of 8 writers |
+| `plans151.py extra LABEL ALREADY` | stack samples of 8 search clients and 8 ask clients, then two restarts |
+| `write_save` workload (`loadgen.py`) | `{"workload": "write_save", "clients": N, "pre": K}`: before the timed window each of N clients makes K captures (a chat ask each, not timed, `precreate` in the level record), then saves them as fast as the server accepts. Times the save request alone; when a client runs out it idles and `work` counts `save_only:exhausted` (the rate is then a lower bound) |
+| `sql` level placeholders | `{tenant_simple}` (tenant id without dashes: the partition name), `{lines}` and `{maxs}` (the lineage of `main`, as `bigint[]` literals: the server's `$3` and `$4`) |
+| wall-clock marks | level records carry `t_load_end`; `queue_wait` and the seed's `queue_idle` carry `t_from`, `t_queued0`, `t_idle` (HH:MM:SS, the clock of the sampler) |
+| `sampler151.sh FILE STOPFILE DB PORT` | every 0.3 s one psql call: active statements with their wait event (`A`), the last statement of connections idle in transaction (`T`), and the count of connections by state and wait event (`C`) |
+| `pgclassify151.py FILE [FROM TO]`, `windows151.py SAMPLES RESULTS...` | the first sorts a window into statement kinds, wait events and connection counts; the second cuts the sampler file by the marks above and prints one row per read level, write load, drain and seed drain |
+| results | `results/0151-*.jsonl`, `results/tables-0151.md`, `results/windows-0151.md`, `results/0151-notes-*`, `results/0151-logs/` |
