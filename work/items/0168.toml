@@ -1,0 +1,9 @@
+id = "0168"
+title = "A pack refresh that is due does not wait behind the queue"
+spec = "docs/specs/0168-a-due-pack-refresh-goes-first.md"
+wave = "92"
+kind = "fix"
+depends_on = ["0164", "0166"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/control-pg/**", "crates/api/src/**", "crates/api/tests/**"]
+crates = ["ko-worker", "ko-control-pg", "ko-api"]
+harness = "claude-code-standard"

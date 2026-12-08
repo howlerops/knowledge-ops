@@ -191,7 +191,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0163 | The held backlog after 0160 to 0162, with and without model latency | 88 | spike | claude-code-standard | landed | d3668ec |
 | 0164 | Packs are refreshed on a delay | 90 | code | claude-code-standard | landed | fda4ff9 |
 | 0165 | The kept sets of packs and conflict detection outlive a job | 89 | fix | claude-code-standard | landed | 03cff2e |
-| 0166 | The held backlog after delayed packs and lasting kept sets | 91 | spike | claude-code-standard | ready |  |
+| 0166 | The held backlog after delayed packs and lasting kept sets | 91 | spike | claude-code-standard | landed | b209337 |
+| 0167 | The text index is not rebuilt whole while writers are active | 92 | fix | claude-code-standard | ready |  |
+| 0168 | A pack refresh that is due does not wait behind the queue | 92 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
