@@ -29,10 +29,12 @@ def load(path):
     return out
 
 
-def lags(refreshes):
+def lags(refreshes, release_us=None):
+    """Seconds from the save to the refresh that made the pack fresh; with `release_us` (epoch microseconds) from the later of the save and that moment: the held backlog's
+    worker was let go at `release_us`, so the time before it is the harness's pause, not the worker being behind."""
     allv = []
     for r in refreshes:
-        allv += [(r["t_done_us"] - s) / 1e6 for s in r["stale"]]
+        allv += [(r["t_done_us"] - (s if release_us is None else max(s, release_us))) / 1e6 for s in r["stale"]]
     return allv
 
 
@@ -45,12 +47,17 @@ def summary(allv):
 
 if __name__ == "__main__":
     rs = load(sys.argv[1])
+    rel = None
+    if "--release" in sys.argv:
+        rel = int(float(sys.argv[sys.argv.index("--release") + 1]) * 1e6)
     rs.sort(key=lambda r: r["t_done_us"])
     t0 = rs[0]["t_done_us"] if rs else 0
     if "--json" in sys.argv:
-        print(json.dumps(summary(lags(rs))))
+        print(json.dumps({"from_save": summary(lags(rs)), "from_release": summary(lags(rs, rel)) if rel else None}))
         sys.exit(0)
     for i, r in enumerate(rs):
         v = [(r["t_done_us"] - s) / 1e6 for s in r["stale"]]
         print(f"refresh {i + 1}: done at +{(r['t_done_us'] - t0) / 1e6:6.1f} s, {r['commits']} commits, {len(v)} packs, refresh {r['refresh_us'] / 1e3:7.0f} ms (probe {r['probe_us'] / 1e3:.0f} ms), lag p50 {pct(v, 50):.1f} max {max(v):.1f} s" if v else f"refresh {i + 1}: {r['commits']} commits, no packs")
-    print(json.dumps(summary(lags(rs))))
+    print("from the save:   ", json.dumps(summary(lags(rs))))
+    if rel:
+        print("from the release:", json.dumps(summary(lags(rs, rel))))
