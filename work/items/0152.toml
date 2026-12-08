@@ -1,0 +1,9 @@
+id = "0152"
+title = "A Fly deployment on the Postgres store, deployed from GitHub"
+spec = "docs/specs/0152-fly-deployment-on-postgres.md"
+wave = "80"
+kind = "tooling"
+depends_on = ["0103", "0121", "0143"]
+owns = ["deploy/fly/**", ".github/workflows/deploy-fly.yml", "docs/DEPLOY-FLY.md", "scripts/check_fly.sh"]
+crates = []
+harness = "claude-code-standard"
