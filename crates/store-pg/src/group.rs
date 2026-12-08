@@ -143,6 +143,7 @@ impl PgStore {
             return Ok(());
         };
         let tenant = first.ctx.tenant().as_uuid();
+        let typed_text = self.has_ty_column().await.map_err(be)?;
         let mut tx = self.pool.begin().await.map_err(be)?;
         let (mut head, seq0) = match self.lock_branch(&mut tx, tenant, branch).await {
             Ok(x) => x,
@@ -185,6 +186,7 @@ impl PgStore {
                 head.depth + 1,
                 &req.changes.changes,
                 req.meta.clone(),
+                typed_text,
             )
             .await
             {

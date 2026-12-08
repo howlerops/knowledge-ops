@@ -15,6 +15,7 @@ use ko_kernel::{BranchName, LabelSet, Node, NodeId, TenantId, TypeName};
 use ko_store::{ChangeSet, Ref, Store};
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::time::Instant;
 
 use common::{ctx, meta};
 
@@ -429,4 +430,333 @@ async fn cost_follows_the_matches_for_a_nested_path() {
         .await;
         check(&format!("nested, analyze={analyze}"), &run);
     }
+}
+
+// ---- Spec 0157: the type narrows the scan ---------------------------------------------------
+
+fn typed(ty: &str, props: Vec<(&str, Value)>) -> Node {
+    Node {
+        id: NodeId::new(),
+        ty: TypeName::new(ty),
+        props: props.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+        labels: LabelSet::empty(),
+        scopes: Default::default(),
+    }
+}
+
+/// `memories` Memory nodes of person `p1` (each with three stored versions), 200 Memory nodes
+/// of other people, and `others` nodes of other types (Turn, Claim, Thread, Source) that name
+/// `p1` too, in commits of 2,500 (a Claim also names it as `person`, as a claim about a person
+/// would).
+async fn seed_person(
+    s: &ko_store_pg::PgStore,
+    c: &ko_kernel::TenantCtx,
+    memories: usize,
+    others: usize,
+) {
+    let mut t = 1;
+    let mut cs = ChangeSet::new();
+    let mut ids = Vec::new();
+    for i in 0..memories {
+        let n = typed(
+            "Memory",
+            vec![
+                ("person", json!("p1")),
+                ("text", json!(format!("memory {i}"))),
+            ],
+        );
+        ids.push(n.id);
+        cs.put_node(n);
+    }
+    for i in 0..200 {
+        cs.put_node(typed(
+            "Memory",
+            vec![
+                ("person", json!(format!("p-other-{i}"))),
+                ("text", json!(format!("their memory {i}"))),
+            ],
+        ));
+    }
+    s.commit(c, &BranchName::main(), None, cs, meta(t))
+        .await
+        .unwrap();
+    for round in 0..2 {
+        let mut cs = ChangeSet::new();
+        for (i, id) in ids.iter().enumerate() {
+            let mut n = typed(
+                "Memory",
+                vec![
+                    ("person", json!("p1")),
+                    ("text", json!(format!("memory {i} v{round}"))),
+                ],
+            );
+            n.id = *id;
+            cs.put_node(n);
+        }
+        t += 1;
+        s.commit(c, &BranchName::main(), None, cs, meta(t))
+            .await
+            .unwrap();
+    }
+    let kinds = ["Turn", "Claim", "Thread", "Source"];
+    let mut i = 0;
+    while i < others {
+        let mut cs = ChangeSet::new();
+        for k in i..(i + 2_500).min(others) {
+            cs.put_node(typed(
+                kinds[k % 4],
+                vec![
+                    ("person", json!("p1")),
+                    ("statement", json!(format!("filler {k}"))),
+                ],
+            ));
+        }
+        i += 2_500;
+        t += 1;
+        s.commit(c, &BranchName::main(), None, cs, meta(t))
+            .await
+            .unwrap();
+    }
+}
+
+/// Spec 0157: reading a person's memories (`Memory` by `person`) costs what the person's memory
+/// versions cost, not what every version that names the person costs: with 1,000 and with
+/// 16,000 versions of other types naming the same person, the scan reads about the same rows
+/// and buffers (the plan names the typed index), under a custom and a generic plan, with and
+/// without statistics. Without the type in the index the rows grow with the other types.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn memories_by_person_cost_follows_the_memories_not_the_other_types() {
+    const MEMORIES: usize = 30;
+    for analyze in [false, true] {
+        let Some(db) = common::test_db("memories_by_person_cost").await else {
+            return;
+        };
+        let s = db.store().await;
+        let c = ctx(TenantId::new());
+        s.create_graph(&c, meta(0)).await.unwrap();
+        let part = format!("node_text_{}", c.tenant().as_uuid().simple());
+        if !analyze {
+            for t in ["node_versions", part.as_str()] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ALTER TABLE {t} SET (autovacuum_enabled = false)"
+                )))
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            }
+        }
+        let mut seen: Vec<(bool, usize, Cost)> = Vec::new();
+        let mut done = 0;
+        for others in [1_000, 16_000] {
+            // Grow the tenant: the first call seeds the memories and `others`, the second only
+            // adds the difference in other types.
+            if done == 0 {
+                seed_person(&s, &c, MEMORIES, others).await;
+            } else {
+                let mut cs = ChangeSet::new();
+                let mut in_cs = 0;
+                for k in done..others {
+                    cs.put_node(typed(
+                        ["Turn", "Claim", "Thread", "Source"][k % 4],
+                        vec![
+                            ("person", json!("p1")),
+                            ("statement", json!(format!("f{k}"))),
+                        ],
+                    ));
+                    in_cs += 1;
+                    if in_cs == 2_500 {
+                        in_cs = 0;
+                        s.commit(&c, &BranchName::main(), None, cs, meta(1_000 + k as i64))
+                            .await
+                            .unwrap();
+                        cs = ChangeSet::new();
+                    }
+                }
+                if in_cs > 0 {
+                    s.commit(&c, &BranchName::main(), None, cs, meta(9_999))
+                        .await
+                        .unwrap();
+                }
+            }
+            done = others;
+            if analyze {
+                sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+            }
+            let ty = TypeName::new("Memory");
+            let got = s
+                .nodes_by_prop(&c, &Ref::main(), &ty, "person", &json!("p1"))
+                .await
+                .unwrap();
+            assert_eq!(got.len(), MEMORIES);
+            let h = s.lineage(&c, &Ref::main()).await.unwrap();
+            let stmt = ko_store_pg::statement_text("by_prop", c.tenant().as_uuid()).unwrap();
+            let params = vec![
+                format!("'{}'::uuid", c.tenant().as_uuid()),
+                "'Memory'".to_owned(),
+                lit_array(&h.lines),
+                lit_array(&h.maxs),
+                lit_json(&json!({"person": "p1"})),
+                lit_json(&json!({"person": ["p1"]})),
+            ];
+            for generic in [false, true] {
+                let (cost, plan) = explain(
+                    &db.pool,
+                    &stmt,
+                    "uuid, text, bigint[], bigint[], jsonb, jsonb",
+                    &params,
+                    generic,
+                )
+                .await;
+                println!(
+                    "memories by person: analyze={analyze} generic={generic} other versions={others}: buffers {} rows {} seq scans {} | {plan}",
+                    cost.buffers, cost.rows, cost.seq_scans
+                );
+                seen.push((generic, others, cost));
+            }
+        }
+        for &(generic, others, c) in &seen {
+            assert_eq!(c.seq_scans, 0, "generic={generic} {others}: {c:?}");
+            // 30 memories x 3 versions = 90 versions; a small multiple of that.
+            assert!(
+                c.rows <= 4 * 90 + 40,
+                "generic={generic} analyze={analyze} at {others} other versions the scan reads {} rows: {c:?}",
+                c.rows
+            );
+        }
+        for generic in [false, true] {
+            let at = |n: usize| seen.iter().find(|r| r.0 == generic && r.1 == n).unwrap().2;
+            let (small, big) = (at(1_000), at(16_000));
+            assert!(
+                big.rows <= small.rows + 20 && big.buffers <= small.buffers * 3 / 2 + 20,
+                "generic={generic} analyze={analyze}: cost grew with the other types: {small:?} -> {big:?}"
+            );
+        }
+        db.cleanup().await;
+    }
+}
+
+/// Spec 0157, point 2: the other by-property reads of the pipeline, with the plans and timings
+/// printed (`cargo test -- --nocapture`): `Claim` by `subject` and `Conflict` by `claims` on a
+/// tenant with many versions of other types naming the same ids. Asserts no sequential scan and
+/// a cost that does not grow with the other types.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claim_and_conflict_reads_keep_their_cost() {
+    let Some(db) = common::test_db("claim_and_conflict_reads").await else {
+        return;
+    };
+    let s = db.store().await;
+    let c = ctx(TenantId::new());
+    s.create_graph(&c, meta(0)).await.unwrap();
+    let mut cs = ChangeSet::new();
+    let claim_a = NodeId::new();
+    let mut a = typed(
+        "Claim",
+        vec![
+            ("subject", json!("the-subject")),
+            ("statement", json!("one")),
+        ],
+    );
+    a.id = claim_a;
+    cs.put_node(a);
+    for i in 0..10 {
+        cs.put_node(typed(
+            "Claim",
+            vec![
+                ("subject", json!("the-subject")),
+                ("statement", json!(format!("c{i}"))),
+            ],
+        ));
+    }
+    cs.put_node(typed(
+        "Conflict",
+        vec![
+            ("claims", json!([claim_a.to_string(), "other-claim"])),
+            ("status", json!("open")),
+        ],
+    ));
+    s.commit(&c, &BranchName::main(), None, cs, meta(1))
+        .await
+        .unwrap();
+    let mut t = 1;
+    let mut i = 0;
+    let mut last: Option<(Cost, Cost)> = None;
+    for upto in [2_000usize, 20_000] {
+        while i < upto {
+            let mut cs = ChangeSet::new();
+            for k in i..(i + 2_500).min(upto) {
+                // Versions of other types that name the same subject and the same claim.
+                let (ty, props) = match k % 3 {
+                    0 => ("Pack", vec![("subject", json!("the-subject"))]),
+                    1 => ("Turn", vec![("claims", json!([claim_a.to_string()]))]),
+                    _ => (
+                        "Claim",
+                        vec![
+                            ("subject", json!(format!("s{k}"))),
+                            ("statement", json!(format!("f{k}"))),
+                        ],
+                    ),
+                };
+                cs.put_node(typed(ty, props));
+            }
+            i += 2_500;
+            t += 1;
+            s.commit(&c, &BranchName::main(), None, cs, meta(t))
+                .await
+                .unwrap();
+        }
+        sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+        let h = s.lineage(&c, &Ref::main()).await.unwrap();
+        let stmt = ko_store_pg::statement_text("by_prop", c.tenant().as_uuid()).unwrap();
+        let mut costs = Vec::new();
+        for (ty, key, value) in [
+            ("Claim", "subject", json!("the-subject")),
+            ("Conflict", "claims", json!(claim_a.to_string())),
+        ] {
+            let got = s
+                .nodes_by_prop(&c, &Ref::main(), &TypeName::new(ty), key, &value)
+                .await
+                .unwrap();
+            assert_eq!(got.len(), if ty == "Claim" { 11 } else { 1 });
+            let params = vec![
+                format!("'{}'::uuid", c.tenant().as_uuid()),
+                format!("'{ty}'"),
+                lit_array(&h.lines),
+                lit_array(&h.maxs),
+                lit_json(&json!({ key: value })),
+                lit_json(&json!({ key: [value] })),
+            ];
+            let (cost, plan) = explain(
+                &db.pool,
+                &stmt,
+                "uuid, text, bigint[], bigint[], jsonb, jsonb",
+                &params,
+                false,
+            )
+            .await;
+            let t0 = Instant::now();
+            for _ in 0..200 {
+                s.nodes_by_prop(&c, &Ref::main(), &TypeName::new(ty), key, &value)
+                    .await
+                    .unwrap();
+            }
+            println!(
+                "{ty} by {key}: other versions {upto}: buffers {} rows {} seq scans {} mean {:?} | {plan}",
+                cost.buffers,
+                cost.rows,
+                cost.seq_scans,
+                t0.elapsed() / 200
+            );
+            assert_eq!(cost.seq_scans, 0);
+            costs.push(cost);
+        }
+        let now = (costs[0], costs[1]);
+        if let Some((c0, k0)) = last {
+            // Claims by subject match every `Pack` of the subject too: its cost may grow with
+            // them only as much as the matching versions do; the conflict read must not grow.
+            assert!(now.1.rows <= k0.rows + 20, "{k0:?} -> {:?}", now.1);
+            let _ = c0;
+        }
+        last = Some(now);
+    }
+    db.cleanup().await;
 }

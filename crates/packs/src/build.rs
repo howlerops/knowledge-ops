@@ -7,15 +7,15 @@ use std::sync::{Arc, LazyLock, Mutex};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
-use ko_graph::{Graph, View};
+use ko_graph::{Graph, GraphError, View};
 use ko_kernel::{
     BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, CommitId, Conflict,
     ConflictStatus, KernelType, LabelSet, LogOdds, Node, NodeId, Pack, PackTarget, Record, Role,
-    SERVES_GOAL, TenantCtx, TenantId, TypeName,
+    SERVES_GOAL, ScopeId, TenantCtx, TenantId, TypeName,
 };
 use ko_models::{ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, ModelError, Purpose};
 use ko_policy::Authorized;
-use ko_store::{Ref, Store, get_record, records_of};
+use ko_store::{Ref, Store, StoreError, get_record, records_of};
 use serde::Deserialize;
 
 use crate::PackError;
@@ -181,6 +181,17 @@ impl PackBuilder {
     async fn plan(&self, ctx: &TenantCtx, key: &PackKey) -> Result<Plan, PackError> {
         let store = self.graph.system_store(ctx)?;
         let head = store.resolve(ctx, &Ref::main()).await?;
+        self.plan_at(ctx, key, head).await
+    }
+
+    /// [`PackBuilder::plan`] against the head `head` (resolved by the caller, once for a group).
+    async fn plan_at(
+        &self,
+        ctx: &TenantCtx,
+        key: &PackKey,
+        head: CommitId,
+    ) -> Result<Plan, PackError> {
+        let store = self.graph.system_store(ctx)?;
         let at = Ref::Commit(head.clone());
         let pack_node = key.pack_id().into();
         let existing = get_record::<Pack>(&*store, ctx, &at, pack_node).await?;
@@ -350,21 +361,50 @@ impl PackBuilder {
     /// each once (in the order of the first commit that makes it stale), built against the
     /// head as it is now. A pack that several commits made stale is summarised once, from the
     /// latest state, instead of once per commit.
+    ///
+    /// All packs are planned against one head and written in **one commit** pinned to that head
+    /// (spec 0158): a reader sees none or all of them, and a crash before the commit leaves no
+    /// partial packs. If the head moved meanwhile (`HeadMoved`), the keys are planned again at
+    /// the new head; a pack whose request (the prompt: cited claims, listed conflicts, target),
+    /// citations and listed conflicts are identical to the one already summarised keeps that
+    /// answer (also a failed one), so only the packs the other writer touched are summarised
+    /// again. That re-plan is also why a pack is never written with a claim the head it commits
+    /// on no longer has. At most [`MAX_COMMIT_ATTEMPTS`] attempts; then the `HeadMoved` error is
+    /// returned (the caller's job runs again, as when a single pack's commit lost the race).
     pub async fn refresh_many(
         &self,
         ctx: &TenantCtx,
         commits: &[ko_store::Commit],
         now: DateTime<Utc>,
     ) -> Result<Vec<Pack>, PackError> {
-        let mut keys: Vec<PackKey> = Vec::new();
-        let mut seen = BTreeSet::new();
-        for commit in commits {
-            for key in self.stale_after(ctx, commit).await? {
-                if seen.insert(key.sort_key()) {
-                    keys.push(key);
-                }
+        let keys = self.stale_keys(ctx, commits).await?;
+        let store = self.graph.system_store(ctx)?;
+        let mut kept: BTreeMap<SortKey, Built> = BTreeMap::new();
+        let mut attempt = 1;
+        loop {
+            let head = store.resolve(ctx, &Ref::main()).await?;
+            let mut plans = Vec::with_capacity(keys.len());
+            for key in &keys {
+                plans.push(self.plan_at(ctx, key, head.clone()).await?);
+            }
+            let outcomes = self.summarise_all(&keys, plans, &mut kept).await?;
+            match self.commit_group(ctx, &head, &keys, &outcomes, now).await {
+                Err(e) if is_head_moved(&e) && attempt < MAX_COMMIT_ATTEMPTS => attempt += 1,
+                other => return other,
             }
         }
+    }
+
+    /// The old way, one commit per pack in key order, for the test that compares it with
+    /// [`PackBuilder::refresh_many`] (same packs, same prompts). Not for production use.
+    #[doc(hidden)]
+    pub async fn refresh_many_one_commit_each(
+        &self,
+        ctx: &TenantCtx,
+        commits: &[ko_store::Commit],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Pack>, PackError> {
+        let keys = self.stale_keys(ctx, commits).await?;
         let mut plans = Vec::with_capacity(keys.len());
         for key in &keys {
             plans.push(self.plan(ctx, key).await?);
@@ -403,6 +443,203 @@ impl PackBuilder {
             }
         }
         Ok(out)
+    }
+
+    /// The stale keys of `commits`, each once, in the order of the first commit naming it.
+    async fn stale_keys(
+        &self,
+        ctx: &TenantCtx,
+        commits: &[ko_store::Commit],
+    ) -> Result<Vec<PackKey>, PackError> {
+        let mut keys: Vec<PackKey> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for commit in commits {
+            for key in self.stale_after(ctx, commit).await? {
+                if seen.insert(key.sort_key()) {
+                    keys.push(key);
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Runs the summary calls the plans need (concurrently, at most
+    /// [`MAX_CONCURRENT_SUMMARIES`] in flight), except where `kept` holds the answer to an
+    /// identical request. A model error is logged and becomes `Skipped`; any other error is
+    /// returned. `kept` is replaced by what this round used.
+    async fn summarise_all(
+        &self,
+        keys: &[PackKey],
+        plans: Vec<Plan>,
+        kept: &mut BTreeMap<SortKey, Built>,
+    ) -> Result<Vec<Outcome>, PackError> {
+        let model = &*self.model;
+        let before = &*kept;
+        let calls: Vec<BoxFuture<'_, Option<Result<SummaryReply, PackError>>>> = keys
+            .iter()
+            .zip(&plans)
+            .map(|(key, plan)| {
+                let known = match plan {
+                    Plan::Summarise(p) => before
+                        .get(&key.sort_key())
+                        .is_some_and(|b| b.same_inputs(p)),
+                    _ => true,
+                };
+                async move {
+                    match plan {
+                        Plan::Summarise(p) if !known => {
+                            Some(summarise(model, p.request.clone()).await)
+                        }
+                        _ => None,
+                    }
+                }
+                .boxed()
+            })
+            .collect();
+        let replies: Vec<Option<Result<SummaryReply, PackError>>> = futures::stream::iter(calls)
+            .buffered(MAX_CONCURRENT_SUMMARIES)
+            .collect()
+            .await;
+
+        let mut next = BTreeMap::new();
+        let mut out = Vec::with_capacity(plans.len());
+        for ((key, plan), reply) in keys.iter().zip(plans).zip(replies) {
+            out.push(match (plan, reply) {
+                (Plan::Done(pack), _) => Outcome::Unchanged(pack),
+                (Plan::DeleteEmpty, _) => Outcome::Delete,
+                (Plan::Summarise(pending), reply) => {
+                    let answer = match reply {
+                        Some(Ok(r)) => Answer::Summary(r.summary),
+                        Some(Err(e)) => {
+                            skip_model_error(key, Err(e))?;
+                            Answer::Skipped
+                        }
+                        None => kept
+                            .remove(&key.sort_key())
+                            .map_or(Answer::Skipped, |b| b.answer),
+                    };
+                    next.insert(
+                        key.sort_key(),
+                        Built {
+                            request: pending.request.clone(),
+                            citations: pending.citations.clone(),
+                            conflict_ids: pending.conflict_ids.clone(),
+                            answer: answer.clone(),
+                        },
+                    );
+                    match answer {
+                        Answer::Summary(summary) => Outcome::Write(pending, summary),
+                        Answer::Skipped => Outcome::Unchanged(None),
+                    }
+                }
+            });
+        }
+        *kept = next;
+        Ok(out)
+    }
+
+    /// Writes every pack of `outcomes` in one commit pinned to `head`. Nothing is committed
+    /// when there is nothing to write.
+    async fn commit_group(
+        &self,
+        ctx: &TenantCtx,
+        head: &CommitId,
+        keys: &[PackKey],
+        outcomes: &[Outcome],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Pack>, PackError> {
+        let mut tx = self.graph.tx_at(ctx, &BranchName::main(), head).await?;
+        let mut packs = Vec::new();
+        let (mut puts, mut deletes) = (0usize, 0usize);
+        for (key, outcome) in keys.iter().zip(outcomes) {
+            match outcome {
+                Outcome::Unchanged(Some(pack)) => packs.push(pack.clone()),
+                Outcome::Unchanged(None) => {}
+                Outcome::Delete => {
+                    tx.delete_node(key.pack_id().into());
+                    deletes += 1;
+                }
+                Outcome::Write(pending, summary) => {
+                    let pack = pack_of(key, pending, summary.clone(), now);
+                    tx.put(
+                        Record::new(pack.clone())
+                            .with_labels(key.profile.clone())
+                            .with_scope(key.scope),
+                    )?;
+                    puts += 1;
+                    packs.push(pack);
+                }
+            }
+        }
+        if puts + deletes > 0 {
+            let message = match (puts, deletes) {
+                (_, 0) => "build packs",
+                (0, _) => "delete empty packs",
+                _ => "build and delete packs",
+            };
+            tx.commit_at(packs_cause(), message, Vec::new(), now)
+                .await?;
+        }
+        Ok(packs)
+    }
+}
+
+/// A key's sort key (`PackKey` has no `Ord`).
+type SortKey = (ScopeId, String, String);
+
+/// Most commit attempts of one refresh: the first, and a re-plan after each move of the head.
+pub const MAX_COMMIT_ATTEMPTS: usize = 4;
+
+fn is_head_moved(e: &PackError) -> bool {
+    matches!(
+        e,
+        PackError::Graph(GraphError::Store(StoreError::HeadMoved { .. }))
+            | PackError::Store(StoreError::HeadMoved { .. })
+    )
+}
+
+/// What a refresh decided for one key, before the commit.
+enum Outcome {
+    /// Nothing to write: the pack that stands (if any), or a summary that could not be had.
+    Unchanged(Option<Pack>),
+    Delete,
+    Write(Pending, String),
+}
+
+#[derive(Clone)]
+enum Answer {
+    Summary(String),
+    /// The model could not give a summary (logged when it happened).
+    Skipped,
+}
+
+/// What a summary was built from and what the model answered, kept across a re-plan.
+struct Built {
+    request: ChatRequest,
+    citations: Vec<ClaimId>,
+    conflict_ids: Vec<ko_kernel::ConflictId>,
+    answer: Answer,
+}
+
+impl Built {
+    fn same_inputs(&self, p: &Pending) -> bool {
+        self.request == p.request
+            && self.citations == p.citations
+            && self.conflict_ids == p.conflict_ids
+    }
+}
+
+fn pack_of(key: &PackKey, pending: &Pending, summary: String, now: DateTime<Utc>) -> Pack {
+    Pack {
+        id: key.pack_id(),
+        scope: key.scope,
+        target: key.target.clone(),
+        label_set: key.profile.clone(),
+        summary,
+        citations: pending.citations.clone(),
+        open_conflicts: pending.conflict_ids.clone(),
+        built_at: now,
+        built_from: pending.head.clone(),
     }
 }
 

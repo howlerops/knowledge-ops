@@ -67,6 +67,9 @@ pub struct PgStore {
     pub(crate) groups: Arc<Mutex<group::GroupMap>>,
     /// Whether `purge_history` runs `scrub` itself (default on).
     pub(crate) auto_scrub: bool,
+    /// True once `node_text.ty` is known to exist (spec 0157): a store started before `migrate`
+    /// has run writes the text rows without it (and reads still find them, see `sql::by_prop`).
+    ty_column: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The text of a statement the store runs for this tenant, for tests and operators that measure
@@ -114,7 +117,27 @@ impl PgStore {
             group_on: false,
             groups: Arc::default(),
             auto_scrub: true,
+            ty_column: Arc::default(),
         }
+    }
+
+    /// Whether `node_text` has the `ty` column, asked of the database until it has (then never
+    /// again: a column is not removed).
+    pub(crate) async fn has_ty_column(&self) -> Result<bool, sqlx::Error> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.ty_column.load(Relaxed) {
+            return Ok(true);
+        }
+        let there: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('node_text') \
+             AND attname = 'ty' AND NOT attisdropped)",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if there {
+            self.ty_column.store(true, Relaxed);
+        }
+        Ok(there)
     }
 
     /// Creates the tables (idempotent, safe to run from several processes at once).
@@ -126,6 +149,8 @@ impl PgStore {
             .await?;
         sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
         tx.commit().await?;
+        self.ty_column
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.index_partitions().await
     }
 
@@ -152,17 +177,47 @@ impl PgStore {
     }
 
     async fn index_partitions_locked(conn: &mut sqlx::PgConnection) -> Result<(), PgStoreError> {
+        // Spec 0157: the typed index needs `node_text.ty` of every old row first, so the index is
+        // built once over the right keys (a partition with a valid typed index was filled before).
+        Self::build_missing(
+            conn,
+            "node_text_typed",
+            "typed",
+            "gin ((node_text_key(ty, props)) jsonb_path_ops) WITH (fastupdate = off)",
+            true,
+        )
+        .await?;
+        Self::build_missing(
+            conn,
+            "node_text_props",
+            "props",
+            "gin (props jsonb_path_ops) WITH (fastupdate = off)",
+            false,
+        )
+        .await
+    }
+
+    /// For every text partition with no valid index attached to `parent`: (optionally fills in
+    /// `ty`, then) builds `{partition}_{suffix}` concurrently and attaches it.
+    async fn build_missing(
+        conn: &mut sqlx::PgConnection,
+        parent: &str,
+        suffix: &str,
+        definition: &str,
+        backfill_ty: bool,
+    ) -> Result<(), PgStoreError> {
         let todo: Vec<String> = sqlx::query_scalar(
             "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid \
              WHERE i.inhparent = 'node_text'::regclass \
                AND NOT EXISTS (SELECT 1 FROM pg_index x JOIN pg_inherits ii ON ii.inhrelid = x.indexrelid \
-                               WHERE x.indrelid = c.oid AND x.indisvalid AND ii.inhparent = 'node_text_props'::regclass) \
+                               WHERE x.indrelid = c.oid AND x.indisvalid AND ii.inhparent = $1::regclass) \
              ORDER BY c.relname",
         )
+        .bind(parent)
         .fetch_all(&mut *conn)
         .await?;
         for part in todo {
-            let name = format!("{part}_props");
+            let name = format!("{part}_{suffix}");
             let broken: Option<String> = sqlx::query_scalar(
                 "SELECT x.indexrelid::regclass::text FROM pg_index x JOIN pg_class k ON k.oid = x.indexrelid \
                  WHERE x.indrelid = $1::regclass AND k.relname = $2",
@@ -178,18 +233,49 @@ impl PgStore {
                     .execute(&mut *conn)
                     .await?;
             }
+            if backfill_ty {
+                Self::backfill_ty(conn, &part).await?;
+            }
             sqlx::query(AssertSqlSafe(format!(
-                "CREATE INDEX CONCURRENTLY {name} ON {part} USING gin (props jsonb_path_ops) WITH (fastupdate = off)"
+                "CREATE INDEX CONCURRENTLY {name} ON {part} USING {definition}"
             )))
             .execute(&mut *conn)
             .await?;
             sqlx::query(AssertSqlSafe(format!(
-                "ALTER INDEX node_text_props ATTACH PARTITION {name}"
+                "ALTER INDEX {parent} ATTACH PARTITION {name}"
             )))
             .execute(&mut *conn)
             .await?;
         }
         Ok(())
+    }
+
+    /// Fills `node_text.ty` from `node_versions.ty` for a partition, 10,000 rows to a statement
+    /// (each its own short transaction: commits and reads go on between them), walking the
+    /// primary key so the cost is linear in the partition. A row already filled is not written.
+    async fn backfill_ty(conn: &mut sqlx::PgConnection, part: &str) -> Result<(), PgStoreError> {
+        let step = format!(
+            "WITH b AS (SELECT t.tenant, t.node_id, t.seq, v.ty FROM {part} t \
+               JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq \
+               WHERE (t.tenant, t.node_id, t.seq) > ($1, $2, $3) ORDER BY t.tenant, t.node_id, t.seq LIMIT 10000), \
+             u AS (UPDATE {part} p SET ty = b.ty FROM b \
+               WHERE p.tenant = b.tenant AND p.node_id = b.node_id AND p.seq = b.seq AND p.ty IS DISTINCT FROM b.ty) \
+             SELECT tenant, node_id, seq FROM b ORDER BY tenant DESC, node_id DESC, seq DESC LIMIT 1"
+        );
+        let mut at = (uuid::Uuid::nil(), uuid::Uuid::nil(), 0_i64);
+        loop {
+            let last: Option<(uuid::Uuid, uuid::Uuid, i64)> =
+                sqlx::query_as(AssertSqlSafe(step.as_str()))
+                    .bind(at.0)
+                    .bind(at.1)
+                    .bind(at.2)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            match last {
+                Some(l) => at = l,
+                None => return Ok(()),
+            }
+        }
     }
 
     /// Group commit: commits made without an expected head are written several to a

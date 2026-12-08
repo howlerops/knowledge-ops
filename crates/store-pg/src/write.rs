@@ -32,6 +32,7 @@ pub(crate) async fn write_commit(
     depth: i32,
     changes: &[Change],
     meta: CommitMeta,
+    typed_text: bool,
 ) -> Result<Written, StoreError> {
     let tenant = ctx.tenant().as_uuid();
     // Final state of every id the commit touches: the last change to an id wins.
@@ -136,20 +137,24 @@ pub(crate) async fn write_commit(
                 }
             }
         }
-        sqlx::query(sql::INSERT_NODES)
-            .bind(tenant)
-            .bind(seq)
-            .bind(line)
-            .bind(ids)
-            .bind(del)
-            .bind(ty)
-            .bind(props)
-            .bind(labels)
-            .bind(scopes)
-            .bind(tok)
-            .execute(&mut *tx)
-            .await
-            .map_err(be)?;
+        sqlx::query(if typed_text {
+            sql::INSERT_NODES
+        } else {
+            sql::INSERT_NODES_UNTYPED
+        })
+        .bind(tenant)
+        .bind(seq)
+        .bind(line)
+        .bind(ids)
+        .bind(del)
+        .bind(ty)
+        .bind(props)
+        .bind(labels)
+        .bind(scopes)
+        .bind(tok)
+        .execute(&mut *tx)
+        .await
+        .map_err(be)?;
     }
     if !fedges.is_empty() {
         let mut ids = Vec::new();

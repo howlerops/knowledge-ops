@@ -344,6 +344,7 @@ impl Store for PgStore {
                 });
             }
         }
+        let typed_text = self.has_ty_column().await.map_err(be)?;
         let mut tx = self.pool.begin().await.map_err(be)?;
         let (head, seq) = self.lock_branch(&mut tx, tenant, branch).await?;
         if changes.is_empty() {
@@ -367,6 +368,7 @@ impl Store for PgStore {
             head.depth + 1,
             &changes.changes,
             meta,
+            typed_text,
         )
         .await?;
         tx.commit().await.map_err(be)?;
@@ -387,6 +389,7 @@ impl Store for PgStore {
         let s_head = self
             .lineage_fresh(ctx, &Ref::Branch(source.clone()))
             .await?;
+        let typed_text = self.has_ty_column().await.map_err(be)?;
         let mut tx = self.pool.begin().await.map_err(be)?;
         let (t_head, seq) = self.lock_branch(&mut tx, tenant, target).await?;
         let commits = all_commits(&mut tx, tenant).await?;
@@ -456,6 +459,7 @@ impl Store for PgStore {
             depth,
             &changes,
             meta,
+            typed_text,
         )
         .await?;
         tx.commit().await.map_err(be)?;

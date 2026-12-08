@@ -80,11 +80,22 @@ pub(crate) static BY_TYPE: LazyLock<String> = LazyLock::new(|| {
 /// statistics on the partition (`props` has none by design; a fresh tenant has none at all),
 /// adds a bitmap scan of the primary key on the tenant to the GIN probe, which reads the
 /// whole tenant's index entries. The partition name is made from a `Uuid` (hex digits only).
+///
+/// Spec 0157: the candidates are looked up in the typed index (`node_text_typed`, over
+/// `node_text_key(ty, props)` = `{"t": type, "p": props}`), so the versions of other types that
+/// carry the same value are not read at all. The probes are built here from `$2`, `$5` and
+/// `$6`. The two `NULL` probes find a version whose `ty` is not filled in (written by a build
+/// from before the column, or not yet reached by `migrate`'s backfill): they are the same index,
+/// find nothing once every row has its type, and the `LATERAL` below still tests the type.
 /// The caller re-checks equality on the returned props.
 pub(crate) fn by_prop(tenant: Uuid) -> String {
     format!(
         "WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM {} t \
-         WHERE t.tenant IS NOT DISTINCT FROM $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb)) \
+         WHERE t.tenant IS NOT DISTINCT FROM $1 AND (\
+           node_text_key(t.ty, t.props) @> node_text_key($2::text, $5::jsonb) \
+           OR node_text_key(t.ty, t.props) @> node_text_key($2::text, $6::jsonb) \
+           OR node_text_key(t.ty, t.props) @> node_text_key(NULL::text, $5::jsonb) \
+           OR node_text_key(t.ty, t.props) @> node_text_key(NULL::text, $6::jsonb))) \
          SELECT r.node_id, r.deleted, r.ty, t.props, r.labels, r.scopes FROM cand t \
          CROSS JOIN LATERAL (SELECT v.node_id, v.deleted, v.ty, v.labels, v.scopes FROM node_versions v \
          WHERE v.tenant = $1 AND v.node_id = t.node_id AND v.seq = t.seq AND v.ty = $2 AND NOT v.deleted AND {} AND {} LIMIT 1) r \
@@ -174,6 +185,15 @@ pub(crate) static INTEGRITY_EDGES_AT: LazyLock<String> = LazyLock::new(|| {
 
 /// One statement writes the structure rows and, for live nodes, the text rows.
 pub(crate) const INSERT_NODES: &str = "\
+WITH src AS (SELECT * FROM unnest($4::uuid[], $5::bool[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[]) \
+             AS s(id, del, ty, props, labels, scopes, tok)), \
+nv AS (INSERT INTO node_versions (tenant, node_id, seq, line, deleted, ty, labels, scopes) \
+       SELECT $1::uuid, id, $2::bigint, $3::bigint, del, ty, labels::jsonb, scopes::jsonb FROM src) \
+INSERT INTO node_text (tenant, node_id, seq, props, tokens, ty) \
+SELECT $1::uuid, id, $2::bigint, props::jsonb, string_to_array(tok, ' '), ty FROM src WHERE NOT del";
+
+/// `INSERT_NODES` for a database that `migrate` has not reached yet (no `node_text.ty`).
+pub(crate) const INSERT_NODES_UNTYPED: &str = "\
 WITH src AS (SELECT * FROM unnest($4::uuid[], $5::bool[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[]) \
              AS s(id, del, ty, props, labels, scopes, tok)), \
 nv AS (INSERT INTO node_versions (tenant, node_id, seq, line, deleted, ty, labels, scopes) \

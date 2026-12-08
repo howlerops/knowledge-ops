@@ -83,6 +83,9 @@ CREATE TABLE IF NOT EXISTS node_text (
     tokens  text[] NOT NULL,
     PRIMARY KEY (tenant, node_id, seq)
 ) PARTITION BY LIST (tenant);
+-- The type of the version (a copy of `node_versions.ty`, immutable per version), spec 0157. Rows
+-- written before it have NULL until `migrate` fills them in; a read also looks for NULL.
+ALTER TABLE node_text ADD COLUMN IF NOT EXISTS ty text;
 CREATE INDEX IF NOT EXISTS node_text_tokens ON node_text USING gin (tokens);
 -- Reads by property value (`nodes_by_prop`): `props @> {"key": value}` (spec 0128). `jsonb_path_ops`
 -- stores one 32-bit hash per (path, scalar) of the props, so a long text is one small entry, not
@@ -90,6 +93,15 @@ CREATE INDEX IF NOT EXISTS node_text_tokens ON node_text USING gin (tokens);
 -- each partition's index CONCURRENTLY (writers are not blocked) and attaches it. A partition made
 -- later gets its index when it is attached to the parent.
 CREATE INDEX IF NOT EXISTS node_text_props ON ONLY node_text USING gin (props jsonb_path_ops) WITH (fastupdate = off);
+
+-- Spec 0157: the same, with the type in the key, so a read by property and type scans only the
+-- versions of that type that carry the value. `node_text_key` is the document the index is over,
+-- `{"t": type, "p": props}`; a probe is `{"t": type, "p": {key: value}}` and, because
+-- `jsonb_path_ops` hashes whole paths, it is one entry for the type and one for the value, found
+-- together in one index scan. IMMUTABLE is true: it only builds a value from its two arguments.
+CREATE OR REPLACE FUNCTION node_text_key(ty text, props jsonb) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT jsonb_build_object('t', ty, 'p', props) $$;
+CREATE INDEX IF NOT EXISTS node_text_typed ON ONLY node_text USING gin ((node_text_key(ty, props)) jsonb_path_ops) WITH (fastupdate = off);
 
 CREATE TABLE IF NOT EXISTS edge_versions (
     tenant  uuid    NOT NULL,

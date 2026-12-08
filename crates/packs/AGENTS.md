@@ -42,7 +42,8 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
 - `refresh`/`refresh_many` plan every stale key first (reads at one head, skips unchanged packs),
   run the summary calls concurrently (at most `MAX_CONCURRENT_SUMMARIES` = 8 in flight, results in
   key order), then write the packs one at a time in key order. A model error skips only its pack.
-  `refresh_many` takes several commits and builds each stale pack once; ingest uses it.
+  `refresh_many` takes several commits and builds each stale pack once; ingest uses it. (Since spec 0158 the writes are
+  one commit, see the end of this file.)
 - `build` is plan, summarise, write for one key; the single-key path and the batch share them.
 - Futures are boxed and collected before `buffered` (see `ko-conflict`'s AGENTS.md for why).
 
@@ -188,3 +189,24 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
 - `PackBuilder::with_per_claim_conflict_reads()` (doc(hidden)) keeps the old path for the tests. Before and after, for one
   Node pack of 50 claims (38 candidates): 38 reads of `claims`, then 0 plus 2 `status` reads; for the eight packs of a
   job, 8 x 38 before, 2 reads in all after (`the_set_is_carried_from_one_pack_to_the_next`).
+
+## The packs of one refresh are one commit (spec 0158)
+
+- `refresh_many` (so `refresh`) plans every stale key against one head, runs the summaries (as before, 8 in flight), and
+  writes every new pack and every delete-empty in **one transaction pinned to that head** (`Graph::tx_at`,
+  `commit_group`): one commit per refresh instead of one per pack (about 28 of a group's 31 commits). A refresh with
+  nothing to write commits nothing. A reader sees none or all of a refresh's packs; a crash before the commit leaves none.
+- Does any pack read another pack? No. `plan` reads claims, conflicts, the target node, Roles (profiles) and the pack's own
+  previous version; plans were already all made before the first write, so a later pack never saw an earlier one's
+  commit. The packs are the same as the one-commit-each path's (`tests/one_commit.rs`, four seeds, packs and prompts).
+- If the head moved before the commit (`HeadMoved`), the keys are planned again at the new head, at most
+  `MAX_COMMIT_ATTEMPTS` (4) attempts, then the `HeadMoved` error is returned and the caller's job runs again. A re-plan
+  reuses a summary (or a model failure, which is not asked again) when the new request (prompt: cited claims, conflicts,
+  target), the citations and the listed conflicts are identical; the others are summarised again. Packs written carry
+  the new head as `built_from`. Because every attempt plans from the head it commits on, a claim retracted, superseded or
+  erased in between is never in a written pack (before: the unpinned `tx()` started after the plan, so a pack built from
+  the old head could be written on the new one).
+- Model errors are logged and skip their pack when the summaries come back (before the commit), not at each write; any
+  other error fails the refresh before anything is written.
+- `refresh_many_one_commit_each` (doc-hidden) is the old path, for the equivalence test only. `build` (one key) still
+  commits on its own.
