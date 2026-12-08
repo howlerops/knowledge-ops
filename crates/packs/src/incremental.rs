@@ -23,15 +23,16 @@
 //! Every give-up path is the old read, so the pack is the one the full listing gives.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use ko_kernel::{
-    Claim, ClaimStatus, Conflict, KernelType, LogOdds, Node, NodeId, Pack,
-    PackTarget, Record, TenantCtx, TypeName,
+    Claim, ClaimStatus, Conflict, KernelType, LogOdds, Node, NodeId, Pack, PackTarget, Record,
+    TenantCtx, TypeName,
 };
 use ko_store::{Ref, Store};
 
 use crate::PackError;
-use crate::build::{choose, claim_key, contested_in, pack_order, prop_value, rank_of};
+use crate::build::{ConflictsAt, choose, claim_key, contested_in, pack_order, prop_value, rank_of};
 use crate::delta::changed_since;
 use crate::key::{PackConfig, PackKey};
 
@@ -39,6 +40,7 @@ type Selection = (Vec<Record<Claim>>, Vec<Record<Conflict>>);
 
 /// The selection a full read would give for `key` at `at` (the commit `head`), or `None` when
 /// it cannot be made exactly from `existing` and what changed since it was built.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn select_incremental(
     store: &dyn Store,
     ctx: &TenantCtx,
@@ -47,6 +49,7 @@ pub(crate) async fn select_incremental(
     key: &PackKey,
     config: &PackConfig,
     existing: &Pack,
+    memo: &Mutex<ConflictsAt>,
 ) -> Result<Option<Selection>, PackError> {
     let wanted_type: Option<&TypeName> = match &key.target {
         PackTarget::Tenant => None,
@@ -91,9 +94,20 @@ pub(crate) async fn select_incremental(
 
     // The claims that decide: cited, changed, and about a changed node of the Type.
     let mut pool: BTreeMap<NodeId, Record<Claim>> = BTreeMap::new();
-    let mut ids: BTreeSet<NodeId> = existing.citations.iter().map(|c| NodeId::from(*c)).collect();
+    let mut ids: BTreeSet<NodeId> = existing
+        .citations
+        .iter()
+        .map(|c| NodeId::from(*c))
+        .collect();
     ids.extend(changed_claims.iter().copied());
-    read_claims(store, ctx, at, &ids.into_iter().collect::<Vec<_>>(), &mut pool).await?;
+    read_claims(
+        store,
+        ctx,
+        at,
+        &ids.into_iter().collect::<Vec<_>>(),
+        &mut pool,
+    )
+    .await?;
     for id in typed.iter().collect::<BTreeSet<_>>() {
         for node in store
             .nodes_by_prop(
@@ -148,7 +162,7 @@ pub(crate) async fn select_incremental(
         .collect();
     let mut found: BTreeMap<ko_kernel::ConflictId, Record<Conflict>> = BTreeMap::new();
     for claim in &live {
-        for rec in conflicts_naming(store, ctx, at, claim).await? {
+        for rec in conflicts_at_head(store, ctx, at, head, claim, memo).await? {
             found.entry(rec.value.id).or_insert(rec);
         }
     }
@@ -199,7 +213,10 @@ pub(crate) async fn select_incremental(
             let was = conflicts_naming(store, ctx, &since, before).await?;
             let was_contested = contested_in(&was, key).contains(&before.value.id);
             let rank_before = {
-                let set: BTreeSet<_> = was_contested.then_some(before.value.id).into_iter().collect();
+                let set: BTreeSet<_> = was_contested
+                    .then_some(before.value.id)
+                    .into_iter()
+                    .collect();
                 rank_of(before, &set)
             };
             let rank_now = rank_of(now, &contested);
@@ -228,6 +245,35 @@ async fn read_claims(
         }
     }
     Ok(())
+}
+
+/// The conflicts at the commit `head` that name `claim`, from the memo when this builder read them
+/// at that head already.
+async fn conflicts_at_head(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    head: &ko_kernel::CommitId,
+    claim: &Record<Claim>,
+    memo: &Mutex<ConflictsAt>,
+) -> Result<Vec<Record<Conflict>>, PackError> {
+    let id = NodeId::from(claim.value.id);
+    {
+        let mut m = memo.lock().unwrap_or_else(|e| e.into_inner());
+        if m.head.as_ref() != Some(head) {
+            m.head = Some(head.clone());
+            m.by_claim.clear();
+        }
+        if let Some(found) = m.by_claim.get(&id) {
+            return Ok(found.clone());
+        }
+    }
+    let found = conflicts_naming(store, ctx, at, claim).await?;
+    let mut m = memo.lock().unwrap_or_else(|e| e.into_inner());
+    if m.head.as_ref() == Some(head) {
+        m.by_claim.insert(id, found.clone());
+    }
+    Ok(found)
 }
 
 /// The conflicts at `at` that name `claim`.

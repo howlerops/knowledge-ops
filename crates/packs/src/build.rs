@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
@@ -45,9 +45,26 @@ pub struct PackBuilder {
     pub(crate) graph: Graph,
     model: Arc<dyn ChatModel>,
     pub(crate) config: PackConfig,
-    /// The profiles last read for each tenant, with the commit they were read at (spec 0150).
-    profiles: Mutex<BTreeMap<TenantId, (CommitId, Vec<LabelSet>)>>,
+    /// The conflicts that name a claim, as read at one head (spec 0150): the plans of one refresh
+    /// read at the same head, and the Tenant and Type packs of several profiles name the same
+    /// claims.
+    conflicts: Mutex<ConflictsAt>,
 }
+
+/// The head the conflicts were read at, and what was read for each claim there.
+#[derive(Default)]
+pub(crate) struct ConflictsAt {
+    pub(crate) head: Option<CommitId>,
+    pub(crate) by_claim: HashMap<NodeId, Vec<Record<Conflict>>>,
+}
+
+/// The profiles last read for each tenant (and `max_profiles`), with the commit they were read
+/// at (spec 0150). A job builds its own `PackBuilder`, so what is kept lives here. It is only
+/// ever used after the store has shown that no Role changed since the commit it names.
+type KeptProfiles = Mutex<BTreeMap<(TenantId, usize), (CommitId, Vec<LabelSet>)>>;
+static KEPT_PROFILES: LazyLock<KeptProfiles> = LazyLock::new(KeptProfiles::default);
+/// Tenants whose profiles are kept at most; past it the memo is dropped and refilled.
+const KEPT_TENANTS: usize = 4096;
 
 impl PackBuilder {
     pub fn new(graph: Graph, model: Arc<dyn ChatModel>, config: PackConfig) -> Self {
@@ -55,7 +72,7 @@ impl PackBuilder {
             graph,
             model,
             config,
-            profiles: Mutex::default(),
+            conflicts: Mutex::default(),
         }
     }
 
@@ -78,11 +95,10 @@ impl PackBuilder {
         at: &Ref,
     ) -> Result<Vec<LabelSet>, PackError> {
         let head = store.resolve(ctx, at).await?;
-        let kept = self
-            .profiles
+        let kept = KEPT_PROFILES
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&ctx.tenant())
+            .get(&(ctx.tenant(), self.config.max_profiles))
             .cloned();
         if let Some((since, sets)) = kept {
             if since == head {
@@ -111,10 +127,14 @@ impl PackBuilder {
     }
 
     fn keep_profiles(&self, ctx: &TenantCtx, head: CommitId, sets: &[LabelSet]) {
-        self.profiles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(ctx.tenant(), (head, sets.to_vec()));
+        let mut kept = KEPT_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= KEPT_TENANTS {
+            kept.clear();
+        }
+        kept.insert(
+            (ctx.tenant(), self.config.max_profiles),
+            (head, sets.to_vec()),
+        );
     }
 
     /// The claims a pack for `key` would cite, best first.
@@ -160,8 +180,17 @@ impl PackBuilder {
         // built; the others, and any case the log cannot settle, read as a build always did.
         let incremental = match &existing {
             Some(existing) => {
-                select_incremental(&*store, ctx, &at, &head, key, &self.config, &existing.value)
-                    .await?
+                select_incremental(
+                    &*store,
+                    ctx,
+                    &at,
+                    &head,
+                    key,
+                    &self.config,
+                    &existing.value,
+                    &self.conflicts,
+                )
+                .await?
             }
             None => None,
         };
@@ -506,8 +535,9 @@ pub async fn best_pack(
 /// as a listing). A Pack stores its target as `"tenant"`, `{"node": ".."}`, `{"type": ".."}` or
 /// `{"goal": ".."}`: the first is a scalar top-level property, the others a scalar one level
 /// down. Every shape is read exactly; none lists the type. The caller re-checks the decoded
-/// target.
-async fn packs_of_target(
+/// target. Public since spec 0150 (the worker's tick reads the packs of the popular subjects
+/// by target instead of listing every pack).
+pub async fn packs_of_target(
     view: &View,
     target: &PackTarget,
 ) -> Result<Vec<Authorized<Record<Pack>>>, PackError> {

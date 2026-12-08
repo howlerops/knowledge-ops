@@ -98,7 +98,10 @@ impl PackBuilder {
             .collect();
         let mut types: BTreeMap<NodeId, TypeName> = BTreeMap::new();
         for r in &refs {
-            for (id, node) in subjects.iter().zip(store.get_nodes(ctx, r, &subjects).await?) {
+            for (id, node) in subjects
+                .iter()
+                .zip(store.get_nodes(ctx, r, &subjects).await?)
+            {
                 if let Some(node) = node {
                     types.entry(*id).or_insert(node.ty);
                 }
@@ -110,7 +113,16 @@ impl PackBuilder {
         for (claim, extra) in &affected {
             let labels = claim.labels.union(extra);
             let targets = self
-                .targets_of(store, ctx, &now, &refs, claim, &types, &mut serving, &mut goal_packs)
+                .targets_of(
+                    store,
+                    ctx,
+                    &now,
+                    &refs,
+                    claim,
+                    &types,
+                    &mut serving,
+                    &mut goal_packs,
+                )
                 .await?;
             let scopes: &BTreeSet<ScopeId> = &claim.scopes;
             for scope in scopes {
@@ -150,18 +162,22 @@ impl PackBuilder {
         if let Some(ty) = types.get(&subject) {
             targets.push(PackTarget::Type(ty.clone()));
         }
-        if !serving.contains_key(&subject) {
-            let mut goals: BTreeSet<NodeId> = BTreeSet::new();
-            for r in refs {
-                for e in store.edges_from(ctx, r, subject, Some(SERVES_GOAL)).await? {
-                    goals.insert(e.to);
+        let serves = match serving.get(&subject) {
+            Some(goals) => goals.clone(),
+            None => {
+                let mut goals: BTreeSet<NodeId> = BTreeSet::new();
+                for r in refs {
+                    for e in store.edges_from(ctx, r, subject, Some(SERVES_GOAL)).await? {
+                        goals.insert(e.to);
+                    }
                 }
+                serving.insert(subject, goals.clone());
+                goals
             }
-            serving.insert(subject, goals);
-        }
+        };
         let mut subject_goals: BTreeSet<NodeId> = BTreeSet::new();
         subject_goals.insert(subject);
-        subject_goals.extend(serving.get(&subject).into_iter().flatten().copied());
+        subject_goals.extend(serves);
         // A Goal pack exists for the claim's goal nodes only if some pack (any scope or profile)
         // has `target.goal` equal to the node: one read by nested property per distinct node,
         // at `now`, remembered for the commit.

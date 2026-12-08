@@ -269,7 +269,7 @@ impl Saved {
     fn total(&self) -> usize {
         self.calls.len()
     }
-    /// Every whole-type listing, `job | call | times | caller`.
+    /// Every whole-type listing: (job, call, caller) and how often.
     fn listings(&self) -> BTreeMap<(String, String, String), usize> {
         let mut out = BTreeMap::new();
         for (job, c) in &self.calls {
@@ -282,10 +282,14 @@ impl Saved {
     }
 }
 
-/// A tenant of `n` saved sources, each with a Company and a claim about it; every fifth
-/// subject has a second claim and an open conflict between the two; three Roles besides the
-/// built-in ones. Written straight to the graph, then one save is run to warm the packs.
-async fn tenant_of(n: usize) -> (Env, T, Arc<Counting>) {
+/// Open conflicts in every tenant, whatever its size: the conflict sweep (`ko-conflict`, out of
+/// this spec's lane) reads once per open conflict, so a tenant that grows in conflicts grows its
+/// cost. See `the_sweep_reads_per_open_conflict_by_property_and_lists_nothing`.
+const OPEN_CONFLICTS: usize = 5;
+
+/// A tenant of `n` saved sources, each with a Company and a claim about it; the first
+/// `open_conflicts` subjects have a second claim and an open conflict between the two. Written straight to the graph, then one save is run to warm the packs.
+async fn tenant_of(n: usize, open_conflicts: usize) -> (Env, T, Arc<Counting>) {
     let mut e = env();
     let counting = Counting::new(e.store.clone());
     e.rt = e.runtime_over(counting.clone(), Setup::default());
@@ -335,7 +339,7 @@ async fn tenant_of(n: usize) -> (Env, T, Arc<Counting>) {
             let first = tx
                 .assert_claim(claim("terms", "net30"), &[sid], None, &[scope])
                 .unwrap();
-            if i % 5 == 0 {
+            if *i < open_conflicts {
                 let second = tx
                     .assert_claim(claim("terms", "net60"), &[sid], None, &[scope])
                     .unwrap();
@@ -407,25 +411,90 @@ async fn save(
     Saved { calls }
 }
 
+/// What the jobs of one save list from a whole type, besides Claim, Conflict and Role (spec
+/// 0150, rule 2c): left in place, each named here with the code that makes it.
+///
+/// * `Company`: `ko_interview::ingest::TypeListings`, the extractor reads every entity of the
+///   type a claim's subject may be, to match a name (one listing per extracted type; this grows
+///   with the entities of that type).
+/// * `OntologyType`, `OntologyRelation`: the ontology tables, `ko_ontology::storage::load`, read
+///   by the extractor and the belief engine; as large as the ontology, not as the tenant's data.
+/// * `Scope`: `ko_graph::graph::load_scopes`, the scope table when a transaction starts; as large
+///   as the people and groups of the tenant.
+/// * `Skill`: `ko_skills::engine::SkillEngine::triggered_by`, the skills a commit may trigger,
+///   once per commit; as large as the tenant's skills.
+const NAMED: [&str; 5] = [
+    "Company",
+    "OntologyRelation",
+    "OntologyType",
+    "Scope",
+    "Skill",
+];
+
+fn listed_types(saved: &Saved) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for ((_, call, _), n) in saved.listings() {
+        let ty = call.trim_start_matches("nodes_by_type ").to_owned();
+        *out.entry(ty).or_default() += n;
+    }
+    out
+}
+
 #[tokio::test]
-async fn the_table_of_what_one_save_lists() {
+async fn a_saves_jobs_list_no_growing_type() {
+    let mut runs = Vec::new();
     for n in [50usize, 400] {
-        let (e, t, counting) = tenant_of(n).await;
+        let (e, t, counting) = tenant_of(n, OPEN_CONFLICTS).await;
         let worker = Worker::new(e.rt.clone());
         let saved = save(&e, &t, &worker, "Acme pays net 45", "net45", &counting).await;
-        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-        let mut per: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-        for (job, c) in &saved.calls {
-            *kinds.entry(job.clone()).or_default() += 1;
-            *per.entry((job.clone(), c.what.clone(), c.caller.clone()))
-                .or_default() += 1;
+        let listed = listed_types(&saved);
+        println!(
+            "{n} sources: {} store calls, whole-type listings {listed:?}",
+            saved.total()
+        );
+        for ty in ["Claim", "Conflict", "Role"] {
+            assert!(
+                !listed.contains_key(ty),
+                "{n} sources: a save's jobs listed every {ty}: {:?}",
+                saved.listings()
+            );
         }
-        println!("=== {n} sources: {} store calls; per job {kinds:?}", saved.total());
-        for ((job, caller_what, caller), times) in saved.listings() {
-            println!("LISTING {n} | {job} | {caller_what} | x{times} | {caller}");
+        // Whatever else is listed is named above, and listed as often at both sizes.
+        for ty in listed.keys() {
+            assert!(
+                NAMED.contains(&ty.as_str()),
+                "{n} sources: an unnamed listing of {ty}: {:?}",
+                saved.listings()
+            );
         }
-        for ((job, what, caller), times) in &per {
-            println!("CALL {n} | {job} | {what} | x{times} | {caller}");
-        }
+        runs.push((saved.total(), listed));
     }
+    assert_eq!(runs[0].1, runs[1].1, "the same listings at 50 and at 400");
+    let (small, large) = (runs[0].0 as f64, runs[1].0 as f64);
+    assert!(
+        (large - small).abs() / small.max(large) < 0.2,
+        "store calls per save: {small} at 50 sources, {large} at 400"
+    );
+}
+
+/// The conflict sweep (`ko_conflict::ConflictEngine::sweep`, run by the ingest chain's settle,
+/// out of this spec's lane) reads the claims of every open conflict on every save. It does so by
+/// property, never by listing a type, but it makes the cost of a save grow with the tenant's
+/// open conflicts. Named here, not hidden: the calls per save at 5 and at 40 open conflicts.
+#[tokio::test]
+async fn the_sweep_reads_per_open_conflict_by_property_and_lists_nothing() {
+    let mut totals = Vec::new();
+    for open in [5usize, 40] {
+        let (e, t, counting) = tenant_of(60, open).await;
+        let worker = Worker::new(e.rt.clone());
+        let saved = save(&e, &t, &worker, "Acme pays net 45", "net45", &counting).await;
+        let listed = listed_types(&saved);
+        for ty in ["Claim", "Conflict", "Role"] {
+            assert!(!listed.contains_key(ty), "{open} open conflicts: {ty}");
+        }
+        println!("{open} open conflicts: {} store calls", saved.total());
+        totals.push(saved.total());
+    }
+    // Linear in the open conflicts (about three calls each), not worse.
+    assert!(totals[1] <= totals[0] + 35 * 6, "{totals:?}");
 }

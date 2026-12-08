@@ -124,3 +124,40 @@ Read the root `AGENTS.md` first. Spec: `docs/specs/0013-packs.md`.
 - `tests/pack_reads.rs` pins the calls (same on 10 and 2,000 unrelated packs, no `nodes_by_type Pack`) and the
   answers against an independent computation. The spec-0125 and 0129 notes above that say `best_pack` and
   `stale_after` list Packs are superseded.
+
+## A save's jobs do not list a whole type (spec 0150)
+
+**Freshness promise: unchanged.** A Tenant, Type, Node or Goal pack is rebuilt whenever `stale_after` names it, on the
+same triggers and at the same moments as before (ingest, settle, `refresh`, `refresh_many`, `build`). No pack is rebuilt
+less often, no rebuild is deferred to a tick, and no reader sees an older pack than before. What changed is how a
+rebuild reads, not when it happens. (Option 2b of the spec, "rebuild at most once per period", was not taken: the
+existing test `refresh_rebuilds_stale_packs` pins a Tenant and a Type pack rebuilt by every `refresh`, and the ingest
+chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
+
+- **Tenant and Type packs that exist are made current from what changed** (`incremental.rs`, used by `plan` when the pack
+  exists; the first build, and every case it cannot settle, still reads as before through `candidates_by_listing`).
+  The claims that decide are the ones the pack cites, the ones that changed since `built_from` (the log from the head
+  back to `built_from`, `delta.rs`; the claims of a changed conflict count; for a Type pack, the claims about a changed
+  node of the type), and the claims with the same subject and predicate as a changed claim. `choose` (the unchanged rank,
+  one-per-predicate and cap rules, shared with the listing) runs over exactly those. Conflicts are read by the
+  `claims` property for those claims, once per head (`PackBuilder.conflicts`), never listed.
+- It gives up (reads as before) when: `built_from` is not among the last 64 first parents of the head, a commit on the
+  way is a merge, more than 256 nodes changed, or the pack was full (`citations.len() >= max_claims`) and a cited claim
+  is gone, no longer eligible, moved to another subject or predicate, or sorts later than it did (then a claim that was
+  cut by the cap might come in). A pack that was not full cited every eligible claim, so the claims read are all there
+  are. The result is the selection the listing gives, and the open conflicts the pack lists are the same;
+  `tests/incremental_select.rs` checks that under 240 random changes (six seeds, caps 3 to 40, retypes, conflicts
+  opened and closed, relabels, retractions) against `select_claims` and a listing of every conflict, and counts the
+  calls: none is a Claim or Conflict listing, and they are the same on 30 and on 600 subjects. About one build in
+  seven fell back to the listing in that run.
+- **`profiles_in` no longer lists Roles on every call.** The profiles last read for a tenant are kept (process-wide, keyed
+  by tenant and `max_profiles`) with the commit they were read at; at a later commit they stand when the log shows that
+  no Role was among the nodes changed since (read at both commits); otherwise, or when the log cannot say, Roles are
+  listed. The first call after a process start lists once.
+- `stale_after` and the build read the nodes of a commit with `Store::get_nodes` (changed nodes at the commit and its
+  parent, the claims of changed conflicts, the subjects' types, the cited and watched claims), not one by one.
+  `candidates_by_listing` reads the subject types of a Type target in one `get_nodes`.
+- `packs_of_target(view, target)` is public (was private): the packs of one target, read by property through the view.
+- Left, named: the first build of a Tenant or Type pack, and the fallbacks above, list every Claim and Conflict
+  (`candidates_by_listing`); `select_claims` always does (it is the reference). Roles are listed once per process
+  start and after a Role changes.

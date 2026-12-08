@@ -387,3 +387,21 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - `Runtime::shutdown()` awaits `settle` (the runtime had no shutdown hook). The host must call it when it stops.
 - Tests: `tests/text_catch_up.rs` (a `Gated` index holds writes on a `watch` channel; no sleeps). A test that wants the
   index at head right after a commit must `settle()` first.
+
+## What a save's jobs read (spec 0150)
+
+- `tests/save_reads.rs` runs one more save's jobs (`Ingest`, run to the end) on a tenant of 50 and one of 400 sources over a
+  counting store: no whole-type listing of Claim, Conflict or Role, the same whole-type listings at both sizes, and the
+  number of store calls within 20% (283 and 283 at the time of writing; 321 and 1,021 before). The listings that remain
+  are named in the test (`NAMED`): Company (`ko_interview::ingest::TypeListings`), OntologyType and OntologyRelation
+  (`ko_ontology::storage::load`), Scope (`ko_graph::graph::load_scopes`), Skill (`ko_skills` `triggered_by`). All are
+  outside this crate.
+- The conflict sweep (`ko-conflict`, run by `Pipeline::settle_commits`) reads the claims of every open conflict on every
+  save, by property: about three calls per open conflict (`the_sweep_reads_per_open_conflict_by_property_and_lists_nothing`).
+  It makes a save's cost grow with the tenant's open conflicts. Not fixable here.
+- `refresh_popular` (the tick) reads the packs of each popular subject by target (`ko_packs::packs_of_target`), not
+  every Pack.
+- `Runtime::tenant` builds a new `TenantRuntime` (and with it a new `PackBuilder`) for every job; anything a builder keeps
+  lasts one job. The profile memo in `ko-packs` is process-wide for that reason.
+- `TenantRuntime::repair` lists every Source (`nodes_by_type Source`) and reads each one's marker and edges; it runs once
+  per tenant per process start and on `Job::Repair`, not per save. Left in place.

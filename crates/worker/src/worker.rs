@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ko_chat::ChatError;
 use ko_control::Metric;
 use ko_files::{FilesError, Placement};
-use ko_kernel::{BranchName, Cause, ClaimId, NodeId, Pack, PackTarget, TenantCtx, TenantId};
+use ko_kernel::{BranchName, Cause, ClaimId, NodeId, PackTarget, TenantCtx, TenantId};
 use ko_packs::PackKey;
 use ko_skills::{SkillError, TriggerEvent};
 use ko_store::{Commit, Ref};
@@ -853,11 +853,13 @@ async fn refresh_popular(
     }
     let cutoff = now - chrono::Duration::hours(PACK_MAX_AGE_HOURS);
     let view = rt.graph.view(sys, &Ref::main()).await?;
-    let packs = view.records::<Pack>().await?;
     for (subject, _) in popular {
+        // The packs of this subject, read by target (spec 0150), not by listing every pack.
+        let target = PackTarget::Node(subject);
+        let packs = ko_packs::packs_of_target(&view, &target).await?;
         let stale: Vec<PackKey> = packs
             .iter()
-            .filter(|p| p.value.target == PackTarget::Node(subject) && p.value.built_at < cutoff)
+            .filter(|p| p.value.target == target && p.value.built_at < cutoff)
             .map(|p| PackKey {
                 scope: p.value.scope,
                 target: p.value.target.clone(),
