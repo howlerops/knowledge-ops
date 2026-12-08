@@ -259,6 +259,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   `Store::diff` (two whole-tenant loads) and was updated inside each save. Fix: 0146.
   Lesson: a derived index must be brought up to date from what changed, and off the
   write path; measure the write path after adding anything to it.
+- **0146, 0147:** the index catches up from the log and off the save path. At 10,000
+  records: 27 to 32 saves a second accepted, worker 13 jobs a second (4.5 before the
+  index), ask 0.37 s. Next: by-property plan and type listings in the worker, batch node
+  reads (0148), the 30 a second save ceiling.
 
 ## Suggested order
 

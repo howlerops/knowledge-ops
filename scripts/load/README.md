@@ -129,3 +129,10 @@ Ports 39500-39599 (`KO_LOAD_API_PORT=39511 KO_LOAD_API2_PORT=39512 KO_LOAD_STUB_
 `restart` (stop, start, time the first search and ask), `reduced` (reads, 1 writer, 8 writers sampled, one restart: a larger size when the budget is short) and `diag LABEL ALREADY disk|memory`
 (8 writers with stack samples, with or without `KO_INDEX_DIR`). `sampler145.sh FILE STOPFILE DB PORT` samples `pg_stat_activity` every 0.3 s for the whole run (600 characters per statement);
 `pgclassify145.py FILE [FROM TO]` sorts a window of it (HH:MM:SS) into kinds, including the two full-snapshot loads of `PgStore::diff`; `tables145.py` prints `results/0145-*.jsonl` (`results/tables-0145.md`).
+
+## Spec 0147 additions (the 0145 rows again, after the index catch-up fix of spec 0146)
+
+Ports 39700-39799 (`KO_LOAD_API_PORT=39711 KO_LOAD_API2_PORT=39712 KO_LOAD_STUB_PORT=39710 KO_LOAD_PG_DB=ko_w147 KO_LOAD_ROOT=/var/tmp/ko-load147 KO_LOAD_BIN=/var/tmp/ko-load147/ko-server`).
+`plans147.py`, `tables147.py`, `pgclassify147.py`, `sampler147.sh` are the 0145 files with these names; every session also gets `RUST_LOG=warn,ko_worker::text_search=debug`, which logs one
+"text index catch-up" line (`outcome` current / applied / rebuilt, `count` nodes) per catch-up (about 12 MB per 8 minutes under load). The server log is appended across segments, not overwritten:
+tally it with differences. Results: `results/0147-*.jsonl`, `results/tables-0147.md`, `results/0147-notes-*`, `results/0147-logs/`.

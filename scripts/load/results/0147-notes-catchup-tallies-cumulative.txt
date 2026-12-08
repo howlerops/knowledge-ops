@@ -1,0 +1,9 @@
+seg-check-300.log {'rebuilt': 1, 'current': 5211, 'applied': 1021} nodes {'rebuilt': 392, 'current': 0, 'applied': 11647}
+seg-measure-1000.log {'rebuilt': 1, 'current': 49311, 'applied': 2984} nodes {'rebuilt': 392, 'current': 0, 'applied': 24922}
+seg-seed-2500.log {'rebuilt': 1, 'current': 50235, 'applied': 3145} nodes {'rebuilt': 392, 'current': 0, 'applied': 26682}
+seg-measure-2500.log {'rebuilt': 1, 'current': 86352, 'applied': 5040} nodes {'rebuilt': 392, 'current': 0, 'applied': 40493}
+seg-seed-6000.log {'rebuilt': 1, 'current': 95386, 'applied': 7228} nodes {'rebuilt': 392, 'current': 0, 'applied': 63559}
+seg-measure-6000.log {'rebuilt': 1, 'current': 131245, 'applied': 9659} nodes {'rebuilt': 392, 'current': 0, 'applied': 84213}
+seg-seed-10000.log {'rebuilt': 1, 'current': 139673, 'applied': 11740} nodes {'rebuilt': 392, 'current': 0, 'applied': 105352}
+seg-measure-10000.log {'rebuilt': 1, 'current': 175930, 'applied': 14180} nodes {'rebuilt': 392, 'current': 0, 'applied': 126067}
+seg-restart-12000.log {'rebuilt': 1, 'current': 175966, 'applied': 14180} nodes {'rebuilt': 392, 'current': 0, 'applied': 126067}

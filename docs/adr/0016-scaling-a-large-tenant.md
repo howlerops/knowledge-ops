@@ -385,6 +385,21 @@ those commits changed, and a commit only queues a background catch-up. The third
 unchanged by the index, is that asks and searches read one node at a time (107 SQL
 transactions per search).
 
+## After the index catch-up fix (spike 0147, 2026-12-08)
+
+With 0146, at 1,084 / 2,500 / 6,000 / 10,000 records: accepted saves 31 / 36 / 34 / 27 a
+second with 8 writers (0145: 2 to 5); worker 33 / 26 / 19 / 13 jobs a second (0141 at
+10,000: 4.5); readable p50 25 / 31 / 33 / 39 s; ask p50 0.16 / 0.24 / 0.32 / 0.37 s;
+search p95 at 64 clients 0.12 / 0.22 / 0.48 / 0.41 s. No whole-tenant load and no store
+text search in 5,818 sampled statements. A restart at 11,958 records answered its first
+search in 0.03 s with the index reopened, not rebuilt.
+
+Still short of the target: 27 to 36 saves a second against 50, the worker at a quarter
+of 50 at 10,000, search over 300 ms at 64 clients. Next costs: the worker's reads by
+property and whole-type listings (75% of drain statements; the by-property plan reads
+every Claim version row); search and ask reading one node at a time (spec 0148); a save
+ceiling near 30 a second that is the same at every size and worse with 64 writers.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
