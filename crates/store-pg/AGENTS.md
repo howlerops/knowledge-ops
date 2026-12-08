@@ -241,3 +241,65 @@ either is missing they print `SKIPPED the file checks` and the SQL-level checks 
   with and without statistics. `Claim` by `subject` and `Conflict` by `claims` with other types naming the same values:
   87-93 and 27-31 buffers, flat from 2,000 to 20,000. The by-property read of the earlier tests: 83-86 buffers (was 67-70).
   `tests/by_prop_typed.rs`: migrating a database from before the column, a NULL `ty` still found.
+
+## The by-property read costs per call what it did before 0157 (spec 0160)
+
+Spec 0157 made the narrow read (`Claim` by `subject`, `Pack` by `target`, `Conflict` by `claims`: 790 reads in a group of 14 saves)
+about 1.7 times dearer per call to fix the wide one (`Memory` by `person`). This section replaces the statement and index
+description of the 0157 section above (what 0157 found about the cause of the wide read still holds).
+
+- **Cause, measured** (`ko_w160*`, 110,603 text rows, `Claim` by `subject` 68 rows, the pipeline's shapes; in Postgres, planning plus
+  execution, 300 calls in one session): 0157 `0.63 -> 1.06 ms` (most claimed subject), `0.56 -> 0.98` (median), `Pack` by `target`
+  `0.24 -> 0.43`, `Conflict` by `claims` `0.20 -> 0.38`. Not the buffers (703 against 727) and not the number of rows. Three
+  things, in the order of their weight on a small read:
+  1. **Planning, 0.10-0.19 ms before, 0.26-0.36 after.** The statement is prepared once per connection (sqlx) but planned on every
+     call: `pg_prepared_statements` shows 0 generic and 30 custom plans after 30 calls, for the old statement too, because the
+     custom plan (the lineage arrays have one element) is estimated 0.1 percent cheaper than the generic one, so `plan_cache_mode =
+     auto` never adopts the generic plan. What 0157 added to planning: four probes whose keys are built in SQL by a SQL function
+     (`node_text_key`) that the planner tries to inline for each of them, and the expression index.
+  2. **The recheck of the bitmap heap scan: +0.1 to 0.2 ms for 78 rows.** A GIN `jsonb_path_ops` index is lossy, so every candidate
+     is rechecked by evaluating the index expression: `node_text_key(ty, props)` is a SQL function (not inlined, because it is
+     declared IMMUTABLE over a STABLE `jsonb_build_object`), a call through the SQL-function executor for every candidate. The
+     index scans themselves cost the same as before (0.012 ms; 3 buffers each) once the type is part of the path.
+  3. **A generic plan with 10 to 15 times the cost and a parallel Gather.** `node_text_key` has the default cost 100, and the
+     planner multiplies it by the estimated rows: the generic plan (and the custom plan when its statistics are missing) chose a
+     parallel bitmap heap scan: 3.2 to 3.7 ms a call, against 0.34 for the old statement on the same data. (`ALTER FUNCTION ...
+     COST 1` alone took it to 0.87 ms.) The custom plan was spared only by the statistics below.
+  - **Statistics of the expression index held text.** `ANALYZE` makes statistics for an index over an expression, with a
+    most-common-values list: `pg_stats` showed whole `{"t": ..., "p": props}` documents. That is the leak spec 0149's rule
+    (statistics off on `props` and `tokens`) exists to prevent, and a purge cannot reach `pg_statistic`. `REINDEX CONCURRENTLY`
+    copies the statistics, and `SET STATISTICS 0` after the fact does not remove them: only a new index does.
+- **What was changed.**
+  1. A read starts on the **narrow statement** (`sql::by_prop_narrow`): the text of the statement before 0157
+     (`by_prop_pre0157`, kept doc-hidden for comparison) with `LEFT JOIN LATERAL`, so that a candidate the type test rejects
+     comes back as a row without a `node_id`. Same plan nodes, same buffers (`tests/by_prop_cost.rs`, custom and generic, with and
+     without statistics). The caller counts the rows (the candidates the index produced) and the rows with a node (`matches`).
+  2. A (tenant, type, key path) with at least 128 candidates, at least 4 times its matches, is marked **wide** (`shape.rs`): its
+     next reads use the typed statement (`sql::by_prop`, `statement_text("by_prop")`) for five minutes, then one call is a trial on
+     the narrow statement again (the mark is renewed or cleared by what that call sees). So `Memory` by `person` pays the old
+     statement's cost once per process, tenant and key (22.9 ms in the spike's tenant, 10 ms in the measurement tenant, 48,885
+     buffers at 16,000 other versions), then 0.4 ms. The state is a hash table of at most 4,096 marks keyed by a 64-bit hash (a
+     collision can only change which statement a read uses). Both statements return the same rows; a wrong choice costs time and
+     nothing else (`the_three_statements_return_the_same_rows_at_every_ref`).
+  3. **The typed index is `jsonb_set('{}'::jsonb, ARRAY[coalesce(ty, '')], props)`** (`sql::TYPED_KEY`, `schema.sql`): the props under
+     the type, `{"Claim": props}`, with no SQL function. A probe `{"Claim": {"subject": v}}` is one hashed entry, not an entry for
+     the type with a posting list as long as the type. The recheck is one built-in call; there is nothing to inline. A NULL type is
+     under `""`; the statement's two probes under `""` still find it (`tests/by_prop_typed.rs`: a NULL `ty` is found).
+  4. The statistics of that index are switched off before it is attached (`build_missing`: build, `SET STATISTICS 0`, look in
+     `pg_stats`, drop and rebuild if an `ANALYZE` got there first, three tries then an error) and in `create_partition` (the index
+     `ATTACH PARTITION` makes), so no `ANALYZE` ever sees it. `tests/by_prop_cost.rs`: no index has a row in `pg_stats`.
+  5. `node_text_key` is kept, with `COST 1`, for the 0157 index until `migrate` drops it.
+- **Migration** (online, restartable, under the migrate lock): in `migrate`'s transaction `set_aside_typed_index_0157` renames the
+  0157 parent index and its partition indexes (`old0157_<oid>`; instant); `schema.sql` makes the new parent `node_text_typed`
+  `ON ONLY`; `build_missing` builds each partition's `{partition}_typed` `CONCURRENTLY` (no `ty` backfill unless a row has none:
+  a scan of the partition, not an update of every row), switches its statistics off and attaches it; when the new parent is valid
+  `drop_typed_index_0157` drops the old one (`lock_timeout` 10 s; if it cannot lock every partition, or fails, it logs and the next
+  `migrate` tries again; the old index stays and costs a write per node version meanwhile). Reads of a process on 0157 code keep
+  using the old index until it is dropped, then run a sequential scan until it restarts: restart the processes together. **Cost on the
+  110,603-row table: 0.36 s** (0157's backfill took 7.2 s and made the table 60 percent bigger; this one writes no heap row); the
+  typed index goes from 6,720 kB to 6,576 kB; no statistics row is left. A fresh database builds nothing. `DROP INDEX` of a
+  partitioned index locks every partition: with thousands of tenants it needs `max_locks_per_transaction` above the partition count.
+- **Writes** keep the same three GIN indexes (`tokens`, `props`, typed), the typed one over a built-in call instead of a SQL-function
+  call: not more per node version. (`node_text_props` is still read by the narrow statement, so it stays.)
+- **Plans** are checked in `tests/by_prop_cost.rs` (narrow against `by_prop_pre0157`; the wide statement's buffers do not grow with the
+  other types, 556 at 1,000 and at 8,000) and in 0157's own tests, which run on `statement_text("by_prop")`, the wide statement.

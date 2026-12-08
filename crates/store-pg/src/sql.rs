@@ -65,12 +65,29 @@ pub(crate) static BY_TYPE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Nodes of type `$2` whose property equals `$5` (`{"key": value}`) or contains it (`$6`,
-/// `{"key": [value]}`), of the tenant `$1` whose text partition is `tenant`'s (spec 0149).
+/// The expression `node_text_typed` is over (spec 0160): the props of a version under its type,
+/// `{"<type>": props}` (a version with no type under `""`). `jsonb_path_ops` hashes whole paths,
+/// so the type is part of every entry: a probe `{"Claim": {"subject": v}}` is one entry whose
+/// posting list holds only the versions of that type that carry the value, and no entry has a
+/// posting list as long as a type. Built-in functions only (`jsonb_set` is immutable), so the
+/// recheck of a bitmap scan is one call per candidate and the planner has no SQL function to
+/// inline. `schema.sql` and `migrate` spell the same text; a unit test compares them.
+pub(crate) const TYPED_KEY: &str = "jsonb_set('{}'::jsonb, ARRAY[coalesce(ty, '')], props)";
+
+/// The same expression for the alias `t` of the statements below.
+fn typed_key_of_t() -> String {
+    TYPED_KEY
+        .replace("coalesce(ty,", "coalesce(t.ty,")
+        .replace(", props)", ", t.props)")
+}
+
+/// The pre-0157 statement, kept to compare against (spec 0160): nodes of type `$2` whose property
+/// equals `$5` (`{"key": value}`) or contains it (`$6`, `{"key": [value]}`), of the tenant `$1`
+/// whose text partition is `tenant`'s (spec 0149).
 ///
 /// The candidates come first, alone, from the GIN index on `props` (every stored version that
-/// matches, of any age): a materialised CTE, which the planner cannot merge into the rest or
-/// reorder. Each candidate is then probed by its primary key `(tenant, node_id, seq)` in
+/// matches, of any age and any type): a materialised CTE, which the planner cannot merge into the
+/// rest or reorder. Each candidate is then probed by its primary key `(tenant, node_id, seq)` in
 /// `node_versions` through a `LATERAL` subquery with `LIMIT 1` (a fence the planner does not pull
 /// up), where the type, deletion, visibility and newest-version rules are applied to that one
 /// row, as in `SEARCH`. So no plan of this text starts from the rows of the type.
@@ -80,22 +97,62 @@ pub(crate) static BY_TYPE: LazyLock<String> = LazyLock::new(|| {
 /// statistics on the partition (`props` has none by design; a fresh tenant has none at all),
 /// adds a bitmap scan of the primary key on the tenant to the GIN probe, which reads the
 /// whole tenant's index entries. The partition name is made from a `Uuid` (hex digits only).
-///
-/// Spec 0157: the candidates are looked up in the typed index (`node_text_typed`, over
-/// `node_text_key(ty, props)` = `{"t": type, "p": props}`), so the versions of other types that
-/// carry the same value are not read at all. The probes are built here from `$2`, `$5` and
-/// `$6`. The two `NULL` probes find a version whose `ty` is not filled in (written by a build
-/// from before the column, or not yet reached by `migrate`'s backfill): they are the same index,
-/// find nothing once every row has its type, and the `LATERAL` below still tests the type.
 /// The caller re-checks equality on the returned props.
+pub(crate) fn by_prop_pre0157(tenant: Uuid) -> String {
+    format!(
+        "WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM {} t \
+         WHERE t.tenant IS NOT DISTINCT FROM $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb)) \
+         SELECT r.node_id, r.deleted, r.ty, t.props, r.labels, r.scopes FROM cand t \
+         CROSS JOIN LATERAL (SELECT v.node_id, v.deleted, v.ty, v.labels, v.scopes FROM node_versions v \
+         WHERE v.tenant = $1 AND v.node_id = t.node_id AND v.seq = t.seq AND v.ty = $2 AND NOT v.deleted AND {} AND {} LIMIT 1) r \
+         ORDER BY r.node_id",
+        crate::purge::partition_name(tenant),
+        vis("v", 3, 4),
+        node_is_latest(3, 4)
+    )
+}
+
+/// Spec 0160: the statement of a read whose value is named by few versions of other types (a
+/// claim's subject, a pack's target: most reads of the pipeline). The text of
+/// [`by_prop_pre0157`] with two changes that leave the plan as it is (same nodes, same buffers):
+/// the lateral join is a `LEFT JOIN`, and a candidate the probe rejects comes back as a row with
+/// no `node_id` and no props, so the caller counts every candidate the index produced
+/// (`PgStore::nodes_by_prop_path` uses the count to see that a (type, key) is wide and switches
+/// it to [`by_prop`]). Every row with a `node_id` is what [`by_prop_pre0157`] returns.
+pub(crate) fn by_prop_narrow(tenant: Uuid) -> String {
+    format!(
+        "WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM {} t \
+         WHERE t.tenant IS NOT DISTINCT FROM $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb)) \
+         SELECT r.node_id, r.deleted, r.ty, CASE WHEN r.node_id IS NULL THEN NULL ELSE t.props END AS props, r.labels, r.scopes FROM cand t \
+         LEFT JOIN LATERAL (SELECT v.node_id, v.deleted, v.ty, v.labels, v.scopes FROM node_versions v \
+         WHERE v.tenant = $1 AND v.node_id = t.node_id AND v.seq = t.seq AND v.ty = $2 AND NOT v.deleted AND {} AND {} LIMIT 1) r ON true \
+         ORDER BY r.node_id",
+        crate::purge::partition_name(tenant),
+        vis("v", 3, 4),
+        node_is_latest(3, 4)
+    )
+}
+
+/// Spec 0157, 0160: the statement of a read whose value is named by many versions of other types
+/// (`Memory` by `person`: 3,250 versions of other types in the spike). Same shape as
+/// [`by_prop_pre0157`], but the candidates are looked up in the typed index (`node_text_typed`,
+/// over [`TYPED_KEY`]), probed with `{"<type>": {key: value}}` and the array form, built in SQL
+/// from `$2`, `$5` and `$6` (the six parameters and their types are those of the other
+/// statements), so the versions of other types that carry the same value are not read at all.
+/// Two more probes under `""` find a version whose `ty` is NULL (written by a build from before
+/// the column, or not reached by `migrate`'s backfill): the same index, nothing found once every
+/// row has its type, and the `LATERAL` below still tests the type. It costs 0.1 to 0.2 ms more a
+/// call than [`by_prop_narrow`] when the value is narrow (the recheck rebuilds the key of every
+/// candidate; the statement has more to plan), which is why a read uses it only for a wide one.
 pub(crate) fn by_prop(tenant: Uuid) -> String {
+    let key = typed_key_of_t();
     format!(
         "WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM {} t \
          WHERE t.tenant IS NOT DISTINCT FROM $1 AND (\
-           node_text_key(t.ty, t.props) @> node_text_key($2::text, $5::jsonb) \
-           OR node_text_key(t.ty, t.props) @> node_text_key($2::text, $6::jsonb) \
-           OR node_text_key(t.ty, t.props) @> node_text_key(NULL::text, $5::jsonb) \
-           OR node_text_key(t.ty, t.props) @> node_text_key(NULL::text, $6::jsonb))) \
+           {key} @> jsonb_build_object($2::text, $5::jsonb) \
+           OR {key} @> jsonb_build_object($2::text, $6::jsonb) \
+           OR {key} @> jsonb_build_object(''::text, $5::jsonb) \
+           OR {key} @> jsonb_build_object(''::text, $6::jsonb))) \
          SELECT r.node_id, r.deleted, r.ty, t.props, r.labels, r.scopes FROM cand t \
          CROSS JOIN LATERAL (SELECT v.node_id, v.deleted, v.ty, v.labels, v.scopes FROM node_versions v \
          WHERE v.tenant = $1 AND v.node_id = t.node_id AND v.seq = t.seq AND v.ty = $2 AND NOT v.deleted AND {} AND {} LIMIT 1) r \
@@ -225,3 +282,37 @@ pub(crate) const PURGE_ROWS: &str = "SELECT t.node_id, t.seq, v.ty, t.props, v.l
 pub(crate) const PURGE_UPDATE: &str = "UPDATE node_text t SET props = s.props::jsonb, tokens = string_to_array(s.tok, ' ') \
     FROM unnest($2::uuid[], $3::bigint[], $4::text[], $5::text[]) AS s(id, seq, props, tok) \
     WHERE t.tenant = $1 AND t.node_id = s.id AND t.seq = s.seq";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_typed_key_is_spelled_the_same_in_schema_and_statements() {
+        assert!(
+            include_str!("schema.sql").contains(TYPED_KEY),
+            "schema.sql must index {TYPED_KEY}"
+        );
+        let text = by_prop(Uuid::from_u128(1));
+        assert!(
+            text.contains("jsonb_set('{}'::jsonb, ARRAY[coalesce(t.ty, '')], t.props)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_narrow_statement_is_the_old_one_with_a_left_join() {
+        let t = Uuid::from_u128(7);
+        let old = by_prop_pre0157(t);
+        let narrow = by_prop_narrow(t);
+        assert_eq!(
+            narrow,
+            old.replace(
+                "SELECT r.node_id, r.deleted, r.ty, t.props, r.labels",
+                "SELECT r.node_id, r.deleted, r.ty, CASE WHEN r.node_id IS NULL THEN NULL ELSE t.props END AS props, r.labels"
+            )
+            .replace("CROSS JOIN LATERAL", "LEFT JOIN LATERAL")
+            .replace("LIMIT 1) r ORDER BY", "LIMIT 1) r ON true ORDER BY")
+        );
+    }
+}

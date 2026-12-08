@@ -94,14 +94,19 @@ CREATE INDEX IF NOT EXISTS node_text_tokens ON node_text USING gin (tokens);
 -- later gets its index when it is attached to the parent.
 CREATE INDEX IF NOT EXISTS node_text_props ON ONLY node_text USING gin (props jsonb_path_ops) WITH (fastupdate = off);
 
--- Spec 0157: the same, with the type in the key, so a read by property and type scans only the
--- versions of that type that carry the value. `node_text_key` is the document the index is over,
--- `{"t": type, "p": props}`; a probe is `{"t": type, "p": {key: value}}` and, because
--- `jsonb_path_ops` hashes whole paths, it is one entry for the type and one for the value, found
--- together in one index scan. IMMUTABLE is true: it only builds a value from its two arguments.
+-- Spec 0157, 0160: the same, with the type in the key, so a read by property and type scans only the
+-- versions of that type that carry the value. The key is `{"<type>": props}` (a NULL type under `""`):
+-- `jsonb_path_ops` hashes whole paths, so a probe `{"Claim": {"subject": v}}` is one entry, whose
+-- posting list holds the versions of that type with the value. Built-in functions only (`jsonb_set`
+-- is immutable). `sql::TYPED_KEY` spells the same text (a unit test compares them). Its statistics are
+-- switched off by `migrate` and `create_graph` (a most-common-values list would copy text into
+-- `pg_statistic`), like those of `props` and `tokens`.
+-- Spec 0157 had this index over `node_text_key(ty, props)` = `{"t": type, "p": props}` (a SQL function
+-- the planner could not inline, with a posting list per type, and statistics): `migrate` replaces it
+-- (renamed first, dropped when the new one is built). The function stays for the old index until then.
 CREATE OR REPLACE FUNCTION node_text_key(ty text, props jsonb) RETURNS jsonb
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT jsonb_build_object('t', ty, 'p', props) $$;
-CREATE INDEX IF NOT EXISTS node_text_typed ON ONLY node_text USING gin ((node_text_key(ty, props)) jsonb_path_ops) WITH (fastupdate = off);
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE COST 1 AS $$ SELECT jsonb_build_object('t', ty, 'p', props) $$;
+CREATE INDEX IF NOT EXISTS node_text_typed ON ONLY node_text USING gin ((jsonb_set('{}'::jsonb, ARRAY[coalesce(ty, '')], props)) jsonb_path_ops) WITH (fastupdate = off);
 
 CREATE TABLE IF NOT EXISTS edge_versions (
     tenant  uuid    NOT NULL,

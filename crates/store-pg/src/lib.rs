@@ -27,6 +27,7 @@ mod lineage;
 mod purge;
 mod rows;
 mod scoped;
+mod shape;
 mod sql;
 mod store_impl;
 mod write;
@@ -70,14 +71,21 @@ pub struct PgStore {
     /// True once `node_text.ty` is known to exist (spec 0157): a store started before `migrate`
     /// has run writes the text rows without it (and reads still find them, see `sql::by_prop`).
     ty_column: Arc<std::sync::atomic::AtomicBool>,
+    /// Which by-property statement each (tenant, type, key) uses (spec 0160).
+    shapes: Arc<shape::Shapes>,
 }
 
 /// The text of a statement the store runs for this tenant, for tests and operators that measure
-/// its plan (`"by_prop"` or `"get_nodes"`). Not part of the `Store` contract.
+/// its plan (`"by_prop"`, `"by_prop_narrow"`, `"by_prop_pre0157"` or `"get_nodes"`). `"by_prop"` is
+/// the statement of a wide read (typed index), `"by_prop_narrow"` the one a read starts with
+/// (spec 0160) and `"by_prop_pre0157"` the statement before spec 0157, for comparison. Not part
+/// of the `Store` contract.
 #[doc(hidden)]
 pub fn statement_text(name: &str, tenant: Uuid) -> Option<String> {
     match name {
         "by_prop" => Some(sql::by_prop(tenant)),
+        "by_prop_narrow" => Some(sql::by_prop_narrow(tenant)),
+        "by_prop_pre0157" => Some(sql::by_prop_pre0157(tenant)),
         "get_nodes" => Some(sql::GET_NODES.clone()),
         _ => None,
     }
@@ -118,6 +126,30 @@ impl PgStore {
             groups: Arc::default(),
             auto_scrub: true,
             ty_column: Arc::default(),
+            shapes: Arc::default(),
+        }
+    }
+
+    /// How long a (type, key) stays on the wide by-property statement before a call tries the
+    /// narrow one again (default five minutes). For tests.
+    #[doc(hidden)]
+    pub fn with_wide_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.shapes = Arc::new(shape::Shapes::new(ttl));
+        self
+    }
+
+    /// `"narrow"` or `"wide"`: the by-property statement the next read of `ty` by `path` uses
+    /// (spec 0160). For tests and operators.
+    #[doc(hidden)]
+    pub fn by_prop_statement(&self, ctx: &TenantCtx, ty: &TypeName, path: &[&str]) -> &'static str {
+        match self.shapes.pick(
+            ctx.tenant().as_uuid(),
+            ty.as_str(),
+            path,
+            std::time::Instant::now(),
+        ) {
+            shape::Statement::Narrow => "narrow",
+            shape::Statement::Wide => "wide",
         }
     }
 
@@ -147,6 +179,7 @@ impl PgStore {
             .bind(MIGRATE_LOCK)
             .execute(&mut *tx)
             .await?;
+        Self::set_aside_typed_index_0157(&mut tx).await?;
         sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
         tx.commit().await?;
         self.ty_column
@@ -179,14 +212,19 @@ impl PgStore {
     async fn index_partitions_locked(conn: &mut sqlx::PgConnection) -> Result<(), PgStoreError> {
         // Spec 0157: the typed index needs `node_text.ty` of every old row first, so the index is
         // built once over the right keys (a partition with a valid typed index was filled before).
+        // Spec 0160: its statistics are switched off before it is attached.
         Self::build_missing(
             conn,
             "node_text_typed",
             "typed",
-            "gin ((node_text_key(ty, props)) jsonb_path_ops) WITH (fastupdate = off)",
+            &format!(
+                "gin (({}) jsonb_path_ops) WITH (fastupdate = off)",
+                sql::TYPED_KEY
+            ),
             true,
         )
         .await?;
+        Self::drop_typed_index_0157(conn).await;
         Self::build_missing(
             conn,
             "node_text_props",
@@ -197,22 +235,103 @@ impl PgStore {
         .await
     }
 
+    /// Spec 0160: the typed index of spec 0157 (over `node_text_key(ty, props)`) has another key
+    /// and statistics that copy text, so it is replaced. This renames it (and its partitions'
+    /// indexes) so that `schema.sql` can make the new parent index under the name `node_text_typed`,
+    /// and reads keep using the old partition indexes (the old statement is not in this build,
+    /// but another process may run it) until the new ones are built. Nothing to do when there is
+    /// no such index. Runs in the transaction of `migrate`, which holds the migrate lock.
+    async fn set_aside_typed_index_0157(tx: &mut sqlx::PgConnection) -> Result<(), PgStoreError> {
+        let old: Option<i64> = sqlx::query_scalar(
+            "SELECT c.oid::int8 FROM pg_class c WHERE c.oid = to_regclass('node_text_typed') \
+               AND pg_get_indexdef(c.oid) LIKE '%node_text_key(%'",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(parent) = old else {
+            return Ok(());
+        };
+        let children: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT c.oid::int8, c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid \
+             WHERE i.inhparent = $1::oid::regclass",
+        )
+        .bind(parent)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (oid, name) in children {
+            sqlx::query(AssertSqlSafe(format!(
+                "ALTER INDEX {name} RENAME TO old0157_{oid}"
+            )))
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER INDEX node_text_typed RENAME TO old0157_{parent}"
+        )))
+        .execute(&mut *tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Drops the typed index of spec 0157 once the new one is valid on every partition (the new
+    /// parent index is valid then). A statement that waits for the locks on every partition has
+    /// 10 seconds; if it cannot get them, or fails for any other reason, the old index stays (it
+    /// costs a write per node version and nothing else) and the next `migrate` tries again.
+    async fn drop_typed_index_0157(conn: &mut sqlx::PgConnection) {
+        let ready: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('node_text_typed')",
+        )
+        .fetch_optional(&mut *conn)
+        .await;
+        if !matches!(ready, Ok(Some(true))) {
+            return;
+        }
+        let old: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT x.indexrelid::regclass::text FROM pg_index x WHERE x.indrelid = to_regclass('node_text') \
+               AND pg_get_indexdef(x.indexrelid) LIKE '%node_text_key(%'",
+        )
+        .fetch_all(&mut *conn)
+        .await;
+        for name in old.unwrap_or_default() {
+            let done = async {
+                sqlx::query("SET lock_timeout = '10s'")
+                    .execute(&mut *conn)
+                    .await?;
+                let r = sqlx::query(AssertSqlSafe(format!("DROP INDEX {name}")))
+                    .execute(&mut *conn)
+                    .await;
+                sqlx::query("RESET lock_timeout")
+                    .execute(&mut *conn)
+                    .await?;
+                r.map(|_| ())
+            }
+            .await;
+            if let Err(e) = done {
+                tracing::warn!(index = %name, error = %e, "the typed index of spec 0157 was not dropped; the next migrate tries again");
+            }
+        }
+    }
+
     /// For every text partition with no valid index attached to `parent`: (optionally fills in
-    /// `ty`, then) builds `{partition}_{suffix}` concurrently and attaches it.
+    /// `ty`, then) builds `{partition}_{suffix}` concurrently and attaches it. For the typed index
+    /// (`typed`) the statistics of the index's expression are switched off before it is attached,
+    /// and a build that an `ANALYZE` reached first (its most-common-values list would hold text,
+    /// out of reach of a purge) is dropped and built again.
     async fn build_missing(
         conn: &mut sqlx::PgConnection,
         parent: &str,
         suffix: &str,
         definition: &str,
-        backfill_ty: bool,
+        typed: bool,
     ) -> Result<(), PgStoreError> {
         let todo: Vec<String> = sqlx::query_scalar(
             "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid \
-             WHERE i.inhparent = 'node_text'::regclass \
+             WHERE i.inhparent = $1::regclass \
                AND NOT EXISTS (SELECT 1 FROM pg_index x JOIN pg_inherits ii ON ii.inhrelid = x.indexrelid \
-                               WHERE x.indrelid = c.oid AND x.indisvalid AND ii.inhparent = $1::regclass) \
+                               WHERE x.indrelid = c.oid AND x.indisvalid AND ii.inhparent = $2::regclass) \
              ORDER BY c.relname",
         )
+        .bind("node_text")
         .bind(parent)
         .fetch_all(&mut *conn)
         .await?;
@@ -233,14 +352,35 @@ impl PgStore {
                     .execute(&mut *conn)
                     .await?;
             }
-            if backfill_ty {
+            if typed && Self::has_untyped_rows(conn, &part).await? {
                 Self::backfill_ty(conn, &part).await?;
             }
-            sqlx::query(AssertSqlSafe(format!(
-                "CREATE INDEX CONCURRENTLY {name} ON {part} USING {definition}"
-            )))
-            .execute(&mut *conn)
-            .await?;
+            for attempt in 0..3 {
+                sqlx::query(AssertSqlSafe(format!(
+                    "CREATE INDEX CONCURRENTLY {name} ON {part} USING {definition}"
+                )))
+                .execute(&mut *conn)
+                .await?;
+                if !typed {
+                    break;
+                }
+                sqlx::query(AssertSqlSafe(format!(
+                    "ALTER INDEX {name} ALTER COLUMN 1 SET STATISTICS 0"
+                )))
+                .execute(&mut *conn)
+                .await?;
+                if !Self::index_has_statistics(conn, &name).await? {
+                    break;
+                }
+                if attempt == 2 {
+                    return Err(PgStoreError::Store(StoreError::Backend(format!(
+                        "statistics of {name} keep being made before they can be switched off"
+                    ))));
+                }
+                sqlx::query(AssertSqlSafe(format!("DROP INDEX CONCURRENTLY {name}")))
+                    .execute(&mut *conn)
+                    .await?;
+            }
             sqlx::query(AssertSqlSafe(format!(
                 "ALTER INDEX {parent} ATTACH PARTITION {name}"
             )))
@@ -248,6 +388,33 @@ impl PgStore {
             .await?;
         }
         Ok(())
+    }
+
+    /// Whether a partition has a row whose `ty` is not filled in.
+    async fn has_untyped_rows(
+        conn: &mut sqlx::PgConnection,
+        part: &str,
+    ) -> Result<bool, PgStoreError> {
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {part} WHERE ty IS NULL)"
+        )))
+        .fetch_one(&mut *conn)
+        .await?)
+    }
+
+    /// Whether `ANALYZE` has made statistics for the index (the view shows them to its owner).
+    async fn index_has_statistics(
+        conn: &mut sqlx::PgConnection,
+        index: &str,
+    ) -> Result<bool, PgStoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stats s JOIN pg_class c ON c.relname = s.tablename \
+               JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = s.schemaname \
+               WHERE c.oid = $1::regclass)",
+        )
+        .bind(index)
+        .fetch_one(&mut *conn)
+        .await?)
     }
 
     /// Fills `node_text.ty` from `node_versions.ty` for a partition, 10,000 rows to a statement
@@ -465,7 +632,16 @@ impl PgStore {
         ko_store::check_prop_value(value)?;
         let h = self.lineage(ctx, at).await?;
         let (exact, in_array) = nested_probes(path, value);
-        let by_prop = sql::by_prop(ctx.tenant().as_uuid());
+        // The statement the next read of this (type, key) would run.
+        let by_prop = match self.shapes.pick(
+            ctx.tenant().as_uuid(),
+            ty.as_str(),
+            path,
+            std::time::Instant::now(),
+        ) {
+            shape::Statement::Narrow => sql::by_prop_narrow(ctx.tenant().as_uuid()),
+            shape::Statement::Wide => sql::by_prop(ctx.tenant().as_uuid()),
+        };
         let rows = if generic {
             let text = format!("EXPLAIN (GENERIC_PLAN, COSTS OFF) {by_prop}");
             // The simple protocol: the statement has parameters that are never bound.

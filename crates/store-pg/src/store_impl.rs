@@ -1,6 +1,7 @@
 //! `impl Store for PgStore`.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use ko_kernel::{
@@ -21,6 +22,7 @@ use crate::ident::{commit_id, tokens};
 use crate::lineage::{Head, all_commits, ancestors};
 use crate::rows::{commit_from_row, edge_from_row, node_from_row};
 use crate::scoped::{edges_bytes, key, nodes_bytes, opt_edge_bytes, opt_node_bytes, scoped};
+use crate::shape::Statement;
 use crate::write::write_commit;
 use crate::{PgStore, purge, sql};
 
@@ -711,8 +713,14 @@ impl Store for PgStore {
             |v: &Vec<Node>| nodes_bytes(v),
             || async {
                 let (exact, in_array) = crate::nested_probes(path, value);
-                let rows = sqlx::query(AssertSqlSafe(sql::by_prop(ctx.tenant().as_uuid())))
-                    .bind(ctx.tenant().as_uuid())
+                let tenant = ctx.tenant().as_uuid();
+                let which = self.shapes.pick(tenant, ty.as_str(), path, Instant::now());
+                let text = match which {
+                    Statement::Narrow => sql::by_prop_narrow(tenant),
+                    Statement::Wide => sql::by_prop(tenant),
+                };
+                let rows = sqlx::query(AssertSqlSafe(text))
+                    .bind(tenant)
                     .bind(ty.as_str())
                     .bind(&h.lines)
                     .bind(&h.maxs)
@@ -722,12 +730,30 @@ impl Store for PgStore {
                     .await
                     .map_err(be)?;
                 let mut out = Vec::with_capacity(rows.len());
+                let mut matches = 0;
                 for r in &rows {
+                    // The narrow statement also returns a row, with no node, for each candidate the
+                    // index produced that is not a visible node of the type.
+                    let id: Option<Uuid> = r.try_get("node_id").map_err(be)?;
+                    if id.is_none() {
+                        continue;
+                    }
+                    matches += 1;
                     let n = crate::rows::node_from_row(r)?;
                     // jsonb equality is numeric (1 = 1.0); the contract is `serde_json` equality.
                     if ko_store::prop_path_matches(&n.props, path, value) {
                         out.push(n);
                     }
+                }
+                if which == Statement::Narrow {
+                    self.shapes.saw(
+                        tenant,
+                        ty.as_str(),
+                        path,
+                        rows.len(),
+                        matches,
+                        Instant::now(),
+                    );
                 }
                 Ok(out)
             },

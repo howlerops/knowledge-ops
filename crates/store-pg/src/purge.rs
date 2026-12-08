@@ -34,8 +34,9 @@ pub(crate) fn partition_name(tenant: Uuid) -> String {
 
 /// Creates the tenant's partition of `node_text` inside the transaction that creates the graph.
 /// The table is made apart and attached, which takes a lock on `node_text` that does not block
-/// reads of the other tenants. Statistics on the text columns are switched off: the planner's
-/// most-common-values lists would copy text into `pg_statistic`, where a purge cannot reach it.
+/// reads of the other tenants. Statistics on the text columns (and on the typed index's key) are
+/// switched off: the planner's most-common-values lists would copy text into `pg_statistic`,
+/// where a purge cannot reach it.
 pub(crate) async fn create_partition(
     tx: &mut PgConnection,
     tenant: Uuid,
@@ -56,6 +57,25 @@ pub(crate) async fn create_partition(
             .execute(&mut *tx)
             .await
             .map_err(be)?;
+    }
+    // Attaching made this partition's index of every index of the parent. The typed one is over
+    // an expression, which gets statistics of its own: switch them off here, before any `ANALYZE`
+    // can see the partition (spec 0160).
+    let typed: Vec<String> = sqlx::query_scalar(
+        "SELECT i.indexrelid::regclass::text FROM pg_index i JOIN pg_inherits h ON h.inhrelid = i.indexrelid \
+         WHERE i.indrelid = $1::regclass AND h.inhparent = to_regclass('node_text_typed')",
+    )
+    .bind(&name)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(be)?;
+    for index in typed {
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER INDEX {index} ALTER COLUMN 1 SET STATISTICS 0"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(be)?;
     }
     Ok(())
 }
