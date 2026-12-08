@@ -340,6 +340,7 @@ impl TenantRuntime {
             tenant: self.tenant.id,
             after: before.clone(),
             due: now + delay,
+            generation: 0,
         };
         self.queue.enqueue_once(job).await?;
         Ok(())

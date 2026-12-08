@@ -508,6 +508,14 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - `run_pack_refresh` reads the commits since `after` (`REFRESH_SCANS`), and rebuilds what is stale in one
   `refresh_many_report` commit. A pack the model gave no summary for stays and the job fails with `PacksNotBuilt`;
   the third failure queues a successor with the same `after`, so the due fact is never dropped.
+- Back-off (lead review of 0164): `Job::PackRefresh.generation` (serde default 0). When the failure is `PacksNotBuilt`
+  the successor is generation + 1, due `now + max(delay, 30 s) * 2^generation`, at most 1 h. After generation 5
+  (`MAX_REFRESH_GENERATION`) has used its attempts there is no successor: an error log with the tenant and the packs
+  left stale, and the job dead-letters. Any other failure (store, queue) queues a successor of the same generation due
+  one delay on, forever: infrastructure trouble never loses the fact that packs are due. A successor has the kind word
+  `pack_refresh_retry`, so a save's `enqueue_once` (kind `pack_refresh`) never finds it waiting: a save during a
+  back-off gets its own generation 0 refresh due by its own time, and the retry is neither pulled forward nor reset.
+  Bad pack bound: 6 generations x 3 attempts x 2 model calls = 36 calls, then nothing until a later save or tick.
 - Erasure and retraction (`Settle`, `Detect`) are untouched and rebuild at once at any delay. `PackRefresh` is not in
   `uses_read_scope`: it must see commits made since it was queued.
 - `work_state` and `finish_jobs` ignore a job still held (`has_unfinished_due`), else a save would read as "accepted"

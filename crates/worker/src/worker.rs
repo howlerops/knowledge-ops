@@ -527,7 +527,7 @@ impl Worker {
             Err(e) => {
                 tracing::warn!(job = id, attempts, error = %e, "job failed");
                 let failures = attempts + 1;
-                if failures >= MAX_ATTEMPTS && self.reschedule_pack_refresh(job, now).await {
+                if failures >= MAX_ATTEMPTS && self.reschedule_pack_refresh(job, &e, now).await {
                     // The refresh failed for good, but the packs are still due: a job of the
                     // same coverage waits for its turn, so the fact is not lost with this one.
                     queue.done(id).await;
@@ -568,24 +568,63 @@ impl Worker {
         }
     }
 
-    /// For a `PackRefresh` that is about to be dead-lettered: queues its successor (same
-    /// `after`, due one delay from `now`) and says whether it did. A dead job would lose the
-    /// fact that packs are due; a successor never does. Any other job, or a queue that refuses,
-    /// gives `false` and the job is dead-lettered as usual (a refusing queue could not have
-    /// kept the dead record either).
-    async fn reschedule_pack_refresh(&self, job: &Job, now: DateTime<Utc>) -> bool {
-        let Job::PackRefresh { tenant, after, .. } = job else {
+    /// For a `PackRefresh` that is about to be dead-lettered: queues its successor and says
+    /// whether it did. A dead job would lose the fact that packs are due; a successor does not.
+    ///
+    /// When the model skipped packs (`PacksNotBuilt`) the successor is the next generation and
+    /// backs off: due `now + max(delay, 30 s) * 2^generation`, at most an hour. After
+    /// [`MAX_REFRESH_GENERATION`] it stops: no successor, an error log with the tenant and the
+    /// number of packs left stale, and the job is dead-lettered where dead jobs are seen. The
+    /// packs stay stale until a later save or tick touches them, as the inline path left them.
+    /// Any other failure (store, queue) is infrastructure: the successor keeps the generation and
+    /// is due one delay from `now`, however many times that happens, so the fact is not lost.
+    /// Any other job, or a queue that refuses, gives `false` and the job is dead-lettered as usual
+    /// (a refusing queue could not have kept the dead record either).
+    async fn reschedule_pack_refresh(
+        &self,
+        job: &Job,
+        error: &RuntimeError,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let Job::PackRefresh {
+            tenant,
+            after,
+            generation,
+            ..
+        } = job
+        else {
             return false;
         };
         let delay = chrono::Duration::from_std(self.runtime.pack_refresh_delay())
             .unwrap_or_else(|_| chrono::Duration::hours(1));
+        let (generation, due) = match error {
+            RuntimeError::PacksNotBuilt(left) => {
+                if *generation >= MAX_REFRESH_GENERATION {
+                    tracing::error!(
+                        tenant = %tenant,
+                        packs_left_stale = *left,
+                        generation = *generation,
+                        "pack refresh given up: the model keeps giving no summary; the packs stay stale until a later save or tick touches them"
+                    );
+                    return false;
+                }
+                let base = delay.max(chrono::Duration::seconds(30));
+                let wait = base
+                    .checked_mul(1 << (*generation).min(16))
+                    .unwrap_or_else(|| chrono::Duration::hours(1))
+                    .min(chrono::Duration::hours(1));
+                (*generation + 1, now + wait)
+            }
+            _ => (*generation, now + delay),
+        };
         // Not `enqueue_once`: a refresh waiting now may start later than this one's coverage.
         self.runtime
             .queue()
             .enqueue(Job::PackRefresh {
                 tenant: *tenant,
                 after: after.clone(),
-                due: now + delay,
+                due,
+                generation,
             })
             .await
             .is_ok()
@@ -1020,6 +1059,10 @@ pub(crate) async fn run_pack_refresh(
     }
     Ok(())
 }
+
+/// How many times a refresh the model could not finish is queued again, backing off each time
+/// (spec 0164): generations 0 to this one run, then it is given up on.
+pub const MAX_REFRESH_GENERATION: u32 = 5;
 
 /// The `job` of the cause the pack builder commits under (`ko-packs`: `Cause::System`).
 const PACKS_JOB: &str = "packs";

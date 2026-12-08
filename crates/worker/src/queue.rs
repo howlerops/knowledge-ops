@@ -100,10 +100,18 @@ pub enum Job {
     /// the queue row, so it survives a restart, and a retry (or a successor, after the third
     /// failure) carries it unchanged. `due` is when it may first run: the queue holds the job
     /// until then (`Job::not_before`). Carries no text. Idempotent.
+    ///
+    /// `generation` counts the backed-off successors of a refresh the model could not finish: 0
+    /// for one a save made, +1 for each successor (spec 0164, review). It defaults to 0 so a job
+    /// queued before it existed still decodes. A successor is a different kind word
+    /// (`pack_refresh_retry`), so a save's own `enqueue_once` never finds it waiting and is not
+    /// held behind its back-off.
     PackRefresh {
         tenant: TenantId,
         after: CommitId,
         due: DateTime<Utc>,
+        #[serde(default)]
+        generation: u32,
     },
 }
 
@@ -142,7 +150,8 @@ impl Job {
             Job::ExtractFile { .. } => "extract_file",
             Job::InterviewWork { .. } => "interview_work",
             Job::PurgeErased { .. } => "purge_erased",
-            Job::PackRefresh { .. } => "pack_refresh",
+            Job::PackRefresh { generation: 0, .. } => "pack_refresh",
+            Job::PackRefresh { .. } => "pack_refresh_retry",
         }
     }
 

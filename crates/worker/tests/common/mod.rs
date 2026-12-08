@@ -965,6 +965,8 @@ pub struct CountingStore {
     scope_loads: Mutex<BTreeMap<TenantId, usize>>,
     /// While true, every commit waits for ever (a job that hangs).
     pub hang: std::sync::atomic::AtomicBool,
+    /// While true, a commit the pack builder makes fails with a backend error (store trouble).
+    pub fail_pack_commits: std::sync::atomic::AtomicBool,
 }
 
 impl CountingStore {
@@ -974,6 +976,7 @@ impl CountingStore {
             commits: Mutex::default(),
             scope_loads: Mutex::default(),
             hang: std::sync::atomic::AtomicBool::new(false),
+            fail_pack_commits: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1048,6 +1051,11 @@ impl Store for CountingStore {
     ) -> Result<Commit, StoreError> {
         if self.hang.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
+        }
+        if self.fail_pack_commits.load(Ordering::SeqCst)
+            && matches!(&m.cause, Cause::System { job } if job == "packs")
+        {
+            return Err(StoreError::Backend("the store is down".into()));
         }
         let message = m.message.clone();
         let commit = self.inner.commit(c, b, h, ch, m).await?;

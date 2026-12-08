@@ -39,6 +39,9 @@ struct Summaries {
     calls: AtomicUsize,
     in_flight: AtomicUsize,
     prompts: Mutex<Vec<String>>,
+    /// A summary prompt that starts with this is refused (the one pack the model never gives).
+    refuse: Mutex<Option<String>>,
+    refused: AtomicUsize,
 }
 
 impl Summaries {
@@ -52,7 +55,18 @@ impl Summaries {
             calls: AtomicUsize::new(0),
             in_flight: AtomicUsize::new(0),
             prompts: Mutex::default(),
+            refuse: Mutex::default(),
+            refused: AtomicUsize::new(0),
         })
+    }
+
+    /// From now on the model gives no summary for prompts that start with `prefix`.
+    fn refuse_prompts_starting(&self, prefix: &str) {
+        *self.refuse.lock().unwrap() = Some(prefix.to_owned());
+    }
+
+    fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
     }
 
     fn calls(&self) -> usize {
@@ -101,6 +115,11 @@ impl ChatModel for Summaries {
         let _ = self.inner.chat(request.clone()).await;
         let prompt = request.messages[0].content.clone();
         self.prompts.lock().unwrap().push(prompt.clone());
+        let refuse = self.refuse.lock().unwrap().clone();
+        if refuse.is_some_and(|p| prompt.starts_with(&p)) {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            return Err(ModelError::Scripted("this pack is refused".into()));
+        }
         if self.held.load(Ordering::SeqCst) {
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             self.permits.acquire().await.unwrap().forget();
@@ -188,7 +207,8 @@ impl World {
             })
             .await
             .unwrap();
-        self.befores.lock().unwrap().push(self.head().await);
+        let head = self.head().await;
+        self.befores.lock().unwrap().push(head);
         self.worker.run_until_idle(now).await;
         src
     }
@@ -254,6 +274,7 @@ async fn the_refresh_is_a_job_kind_with_a_time_and_off_the_read_scope() {
         tenant: TenantId::new(),
         after: CommitId::new("ab"),
         due: ts(),
+        generation: 0,
     };
     assert_eq!(job.kind(), "pack_refresh");
     assert_eq!(job.not_before(), Some(ts()));
@@ -282,6 +303,7 @@ async fn a_save_stores_its_claims_builds_no_pack_and_leaves_one_refresh_due_afte
             tenant: w.t.id(),
             after: before,
             due: at(DELAY as i64),
+            generation: 0,
         }
     );
     assert_eq!(w.e.queue.pending().await, 1);
@@ -362,6 +384,7 @@ async fn three_groups_before_the_due_time_make_one_job_due_from_the_first_and_on
                 tenant: delayed.t.id(),
                 after: delayed.before(0),
                 due: at(DELAY as i64),
+                generation: 0,
             }
         );
     }
@@ -523,6 +546,7 @@ async fn a_refresh_that_keeps_failing_is_never_lost() {
             tenant: w.t.id(),
             after: before,
             due: at(2 * DELAY as i64),
+            generation: 1,
         }
     );
     assert_eq!(jobs[0].attempts, 0);
@@ -551,6 +575,7 @@ async fn a_refresh_that_lost_its_starting_commit_checks_every_pack() {
             tenant: w.t.id(),
             after: CommitId::new("00"),
             due: at(41),
+            generation: 0,
         })
         .await
         .unwrap();
@@ -697,6 +722,7 @@ fn refresh(tenant: TenantId, due: DateTime<Utc>) -> Job {
         tenant,
         after: CommitId::new("ab"),
         due,
+        generation: 0,
     }
 }
 
@@ -750,4 +776,184 @@ async fn enqueue_once_adds_one_waiting_job_per_tenant_and_kind_and_ignores_a_lea
     let next = q.enqueue_once(refresh(a, at(60))).await.unwrap();
     assert!(matches!(next, Enqueued::Added(id) if id != first.id()));
     assert_eq!(q.pending().await, 2);
+}
+
+// ---- A pack the model keeps refusing backs off and is given up on (review of 0164) ----
+
+/// The pack of the whole organisation: its prompt starts with this.
+/// The summary step asks the model twice for a pack it refuses (one try and one retry).
+const CALLS_PER_ATTEMPT: usize = 2;
+
+const TENANT_PACK: &str = "Summarise what is known about the whole organisation";
+
+fn waiting_refresh(jobs: &[QueuedJob]) -> (DateTime<Utc>, u32) {
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    match &jobs[0].job {
+        Job::PackRefresh {
+            due, generation, ..
+        } => (*due, *generation),
+        other => panic!("not a refresh: {other:?}"),
+    }
+}
+
+async fn tenant_pack_is_missing(w: &World) -> bool {
+    w.t.all::<Pack>()
+        .await
+        .iter()
+        .all(|p| p.value.target != PackTarget::Tenant)
+}
+
+#[tokio::test]
+async fn a_pack_the_model_always_refuses_backs_off_doubling_and_is_given_up_on_once() {
+    let w = world(DELAY).await;
+    w.model.refuse_prompts_starting(TENANT_PACK);
+    w.save("payment_terms", "Acme pays net 30", at(0)).await;
+
+    // Generation 0 runs at its time: the other packs are built by it, the refused one is not,
+    // the job fails three times (the queue's attempts) and a successor waits, one back-off on.
+    let mut now = DELAY as i64;
+    assert_eq!(w.worker.run_until_idle(at(now)).await, 3);
+    let built = w.t.all::<Pack>().await.len();
+    assert!(built > 0 && tenant_pack_is_missing(&w).await);
+    assert_eq!(w.model.refused(), CALLS_PER_ATTEMPT * 3);
+    assert_eq!(
+        w.model.calls(),
+        built + CALLS_PER_ATTEMPT * 3,
+        "each other pack was built once"
+    );
+
+    // The successors: generation g is due `30 * 2^(g-1)` after the one before it failed.
+    let mut dues = Vec::new();
+    for g in 1..=5u32 {
+        let (due, generation) = waiting_refresh(&w.refresh_jobs().await);
+        assert_eq!(generation, g);
+        dues.push(due - at(now));
+        assert_eq!(
+            w.worker
+                .run_until_idle(due - chrono::Duration::seconds(1))
+                .await,
+            0
+        );
+        now = (due - at(0)).num_seconds();
+        assert_eq!(w.worker.run_until_idle(at(now)).await, 3);
+    }
+    let secs: Vec<i64> = dues.iter().map(|d| d.num_seconds()).collect();
+    assert_eq!(secs, vec![30, 60, 120, 240, 480]);
+
+    // Generation 5 used its attempts: nothing waits, the job is dead-lettered, once.
+    assert!(w.refresh_jobs().await.is_empty());
+    let dead = w.e.queue.dead().await;
+    assert_eq!(dead.len(), 1, "{dead:?}");
+    assert!(matches!(
+        dead[0].0.job,
+        Job::PackRefresh { generation: 5, .. }
+    ));
+    // 6 generations of 3 attempts, `CALLS_PER_ATTEMPT` model calls each for the refused pack:
+    // 36 in all, not 8,600 a day.
+    assert_eq!(w.model.refused(), CALLS_PER_ATTEMPT * 18);
+    assert_eq!(w.model.calls(), built + CALLS_PER_ATTEMPT * 18);
+    // And it stays given up on, however much later.
+    assert_eq!(w.worker.run_until_idle(at(now + 100_000)).await, 0);
+    assert_eq!(w.model.refused(), CALLS_PER_ATTEMPT * 18);
+    assert!(tenant_pack_is_missing(&w).await);
+}
+
+#[tokio::test]
+async fn the_back_off_is_floored_at_thirty_seconds_and_capped_at_an_hour() {
+    // A one-second delay still backs off by 30 s.
+    let w = world(1).await;
+    w.model.refuse_prompts_starting(TENANT_PACK);
+    w.save("payment_terms", "Acme pays net 30", at(0)).await;
+    assert_eq!(w.worker.run_until_idle(at(1)).await, 3);
+    assert_eq!(waiting_refresh(&w.refresh_jobs().await), (at(31), 1));
+
+    // An hour's delay never waits longer than an hour between tries.
+    let w = world(3600).await;
+    w.model.refuse_prompts_starting(TENANT_PACK);
+    w.save("payment_terms", "Acme pays net 30", at(0)).await;
+    assert_eq!(w.worker.run_until_idle(at(3600)).await, 3);
+    assert_eq!(waiting_refresh(&w.refresh_jobs().await), (at(7200), 1));
+    assert_eq!(w.worker.run_until_idle(at(7200)).await, 3);
+    assert_eq!(waiting_refresh(&w.refresh_jobs().await), (at(10800), 2));
+}
+
+#[tokio::test]
+async fn a_save_during_a_back_off_is_built_by_its_own_due_time() {
+    let w = world(DELAY).await;
+    w.model.refuse_prompts_starting(TENANT_PACK);
+    w.save("payment_terms", "Acme pays net 30", at(0)).await;
+    // Generations 0, 1 and 2 have run: the next retry is due at 240.
+    for now in [30, 60, 120] {
+        assert_eq!(w.worker.run_until_idle(at(now)).await, 3);
+    }
+    assert_eq!(waiting_refresh(&w.refresh_jobs().await), (at(240), 3));
+
+    // A save at 150 asks for a refresh at 180. The waiting retry does not stand in for it.
+    w.save("renewal", "Acme renews in May", at(150)).await;
+    let jobs = w.refresh_jobs().await;
+    assert_eq!(jobs.len(), 2, "{jobs:?}");
+    assert!(jobs.iter().any(|q| matches!(
+        q.job,
+        Job::PackRefresh { generation: 0, due, .. } if due == at(180)
+    )));
+    assert_eq!(w.worker.run_until_idle(at(179)).await, 0);
+    w.worker.run_until_idle(at(180)).await;
+    let packs = w.packs().await;
+    assert!(
+        packs.iter().any(|p| p.contains("Acme renews in May")),
+        "the new save's packs are built at its own due time: {packs:?}"
+    );
+    // The retry was not pulled forward or reset.
+    assert!(w.refresh_jobs().await.iter().any(|q| matches!(
+        q.job,
+        Job::PackRefresh { generation: 3, due, .. } if due == at(240)
+    )));
+}
+
+#[tokio::test]
+async fn store_trouble_keeps_a_refresh_retried_without_backing_off_or_giving_up() {
+    let base = env();
+    let chat = base.chat.clone();
+    let (mut e, counting) = base.counted(chat);
+    let model = Summaries::new(e.chat.clone());
+    e.models = ModelSet::offline(model.clone());
+    e.rt = e
+        .runtime_over(counting.clone(), Setup::default())
+        .with_job_retry(no_waiting())
+        .with_pack_refresh_delay(Duration::from_secs(DELAY));
+    let t = e.tenant("acme-co").await;
+    let worker = Worker::new(e.rt.clone());
+    let w = World {
+        e,
+        t,
+        model,
+        worker,
+        befores: Mutex::default(),
+    };
+    w.save("payment_terms", "Acme pays net 30", at(0)).await;
+    counting
+        .fail_pack_commits
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    // Far more rounds than the model case allows: each fails three times and is queued again,
+    // one delay on, still generation 0.
+    let mut now = DELAY as i64;
+    for _ in 0..9 {
+        assert_eq!(w.worker.run_until_idle(at(now)).await, 3);
+        w.dead_is_empty().await;
+        assert_eq!(
+            waiting_refresh(&w.refresh_jobs().await),
+            (at(now + DELAY as i64), 0)
+        );
+        assert!(w.t.all::<Pack>().await.is_empty());
+        now += DELAY as i64;
+    }
+    // The store comes back: the next one builds the packs and ends.
+    counting
+        .fail_pack_commits
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(w.worker.run_until_idle(at(now)).await, 1);
+    assert!(!w.t.all::<Pack>().await.is_empty());
+    assert!(w.refresh_jobs().await.is_empty());
+    w.dead_is_empty().await;
 }

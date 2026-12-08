@@ -38,6 +38,13 @@ refresh, once, whatever number of saves touched it.
   for the length of the delay.
 - **Durable.** The pending refresh survives a restart (it is a queued job, one per
   tenant, not a timer in memory).
+- **A pack the model will not summarise.** When the model gives no summary for a pack,
+  the refresh is retried with a doubling back-off (at least 30 seconds, at most an hour)
+  for up to six tries of three attempts each, then given up on and left dead-lettered
+  with an error log; those packs stay stale until a later save or tick touches them, as
+  the inline path left them. A save made during a back-off still gets its own refresh at
+  its own due time. Failures that are not a model skip (store or queue trouble) are
+  retried without limit.
 - **Tests and small installs.** A delay of 0 keeps today's behaviour (packs rebuilt in
   the save's job). The library default stays 0; the server's default is 30 seconds.
 
