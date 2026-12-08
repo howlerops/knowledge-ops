@@ -455,7 +455,7 @@ impl Worker {
                 group.await
             }
         };
-        let results = ko_models::background(attempt).await;
+        let results = ko_models::background(self.runtime.with_kept_scope(attempt)).await;
         results
             .into_iter()
             .map(|r| match r {
@@ -572,7 +572,7 @@ impl Worker {
                     self.handle(job.clone(), now).await
                 }
             };
-            match ko_models::background(attempt).await {
+            match ko_models::background(self.runtime.with_kept_scope(attempt)).await {
                 Err(e) if e.is_head_moved() && lost < limit => {
                     lost += 1;
                     tracing::debug!(tenant = %job.tenant(), kind = job.kind(), lost, "head moved: running the job again");

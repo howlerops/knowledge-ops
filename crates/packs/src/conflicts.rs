@@ -21,7 +21,7 @@
 //! the cheaper one): the first status read finds that out, and the tenant stays on per-claim reads.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ko_kernel::{
     ClaimId, CommitId, Conflict, ConflictId, ConflictStatus, KernelType, NodeId, Record, TenantCtx,
@@ -81,28 +81,157 @@ enum Kept {
     Over,
 }
 
+/// Tenants kept at most by one [`PackKept`]; past it the least recently used is dropped.
+pub const DEFAULT_MAX_TENANTS: usize = 32;
+
+struct Slot {
+    kept: Kept,
+    used: u64,
+}
+
+#[derive(Default)]
+struct Inner {
+    slots: BTreeMap<TenantId, Slot>,
+    /// How often each tenant was forgotten: a reader that took the set out before a forget must
+    /// not put it back after it.
+    epochs: HashMap<TenantId, u64>,
+    tick: u64,
+}
+
+/// The kept open-conflict sets of the tenants (spec 0156), the part that can be shared.
+pub(crate) struct KeptMap {
+    max_tenants: usize,
+    inner: Mutex<Inner>,
+}
+
+impl Default for KeptMap {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_TENANTS)
+    }
+}
+
+impl KeptMap {
+    pub(crate) fn new(max_tenants: usize) -> Self {
+        Self {
+            max_tenants: max_tenants.max(1),
+            inner: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn max_tenants(&self) -> usize {
+        self.max_tenants
+    }
+
+    pub(crate) fn forget_tenant(&self, tenant: TenantId) {
+        let mut inner = self.lock();
+        inner.slots.remove(&tenant);
+        *inner.epochs.entry(tenant).or_default() += 1;
+    }
+
+    pub(crate) fn tenants(&self) -> usize {
+        self.lock().slots.len()
+    }
+
+    /// Open and in-review conflicts kept for `tenant`, if it has a set in place.
+    pub(crate) fn open_conflicts(&self, tenant: TenantId) -> Option<usize> {
+        match self.lock().slots.get(&tenant).map(|s| &s.kept) {
+            Some(Kept::Open(set)) => Some(set.claims_of.len()),
+            _ => None,
+        }
+    }
+
+    fn take(&self, tenant: TenantId) -> (Option<Kept>, u64) {
+        let mut inner = self.lock();
+        let epoch = inner.epochs.get(&tenant).copied().unwrap_or(0);
+        (inner.slots.remove(&tenant).map(|s| s.kept), epoch)
+    }
+
+    fn put(&self, tenant: TenantId, kept: Kept, epoch: u64) {
+        let mut inner = self.lock();
+        if inner.epochs.get(&tenant).copied().unwrap_or(0) != epoch {
+            return;
+        }
+        inner.tick += 1;
+        let used = inner.tick;
+        inner.slots.insert(tenant, Slot { kept, used });
+        while inner.slots.len() > self.max_tenants {
+            let Some(oldest) = inner
+                .slots
+                .iter()
+                .min_by_key(|(_, s)| s.used)
+                .map(|(t, _)| *t)
+            else {
+                break;
+            };
+            inner.slots.remove(&oldest);
+        }
+    }
+}
+
 /// Reads the conflicts that name candidate claims, for one [`crate::PackBuilder`].
 #[derive(Default)]
 pub(crate) struct ConflictReader {
     /// Always read one claim at a time (the path before spec 0156, kept for tests).
     per_claim: bool,
-    kept: Mutex<BTreeMap<TenantId, Kept>>,
+    /// The builder's own set, used when none is shared with it.
+    own: Arc<KeptMap>,
+    /// A set shared with other builders ([`crate::PackBuilder::with_kept`], spec 0165).
+    shared: Option<Arc<KeptMap>>,
+}
+
+tokio::task_local! {
+    static AMBIENT: Arc<KeptMap>;
+}
+
+/// Runs `future` so that builders made without a shared set keep theirs in `map`.
+pub(crate) fn scoped<F: std::future::Future>(
+    map: Arc<KeptMap>,
+    future: F,
+) -> impl std::future::Future<Output = F::Output> {
+    AMBIENT.scope(map, future)
+}
+
+fn ambient() -> Option<Arc<KeptMap>> {
+    AMBIENT.try_with(Arc::clone).ok()
 }
 
 impl ConflictReader {
     pub(crate) fn per_claim_only() -> Self {
         Self {
             per_claim: true,
-            kept: Mutex::default(),
+            ..Self::default()
         }
+    }
+
+    pub(crate) fn shared(map: Arc<KeptMap>) -> Self {
+        Self {
+            shared: Some(map),
+            ..Self::default()
+        }
+    }
+
+    /// The set a read uses: the shared one, else the one the calling task runs inside
+    /// ([`crate::PackKept::scope`]), else the builder's own.
+    fn map(&self) -> Arc<KeptMap> {
+        if let Some(shared) = &self.shared {
+            return shared.clone();
+        }
+        ambient().unwrap_or_else(|| self.own.clone())
     }
 
     /// Drops what is kept for `tenant`.
     pub(crate) fn forget_tenant(&self, tenant: TenantId) {
-        self.kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tenant);
+        self.own.forget_tenant(tenant);
+        if let Some(shared) = &self.shared {
+            shared.forget_tenant(tenant);
+        }
+        if let Some(ambient) = ambient() {
+            ambient.forget_tenant(tenant);
+        }
     }
 
     /// The conflicts at the commit `head` that name any of `claims` and can matter to a pack
@@ -159,16 +288,14 @@ impl ConflictReader {
         claims: &[ClaimId],
     ) -> Result<Option<BTreeSet<NodeId>>, PackError> {
         let tenant = ctx.tenant();
+        let map = self.map();
         // Taken out while it is brought up to date (no lock across an await); a concurrent
-        // caller meanwhile finds none and reads its own.
-        let taken = self
-            .kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tenant);
+        // caller meanwhile finds none and reads its own. It goes back only if the tenant was
+        // not forgotten meanwhile, and a read that fails gives nothing back.
+        let (taken, epoch) = map.take(tenant);
         let mut set = match taken {
             Some(Kept::Over) => {
-                self.keep(tenant, Kept::Over);
+                map.put(tenant, Kept::Over, epoch);
                 return Ok(None);
             }
             Some(Kept::Open(mut set)) => {
@@ -184,7 +311,7 @@ impl ConflictReader {
             set = read_open(store, ctx, head).await?;
         }
         let Some(set) = set else {
-            self.keep(tenant, Kept::Over);
+            map.put(tenant, Kept::Over, epoch);
             return Ok(None);
         };
         let ids: BTreeSet<NodeId> = claims
@@ -193,15 +320,8 @@ impl ConflictReader {
             .flatten()
             .copied()
             .collect();
-        self.keep(tenant, Kept::Open(set));
+        map.put(tenant, Kept::Open(set), epoch);
         Ok(Some(ids))
-    }
-
-    fn keep(&self, tenant: TenantId, kept: Kept) {
-        self.kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(tenant, kept);
     }
 }
 

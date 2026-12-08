@@ -183,7 +183,7 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
   The cap is a judgement: the per-claim path costs about 50 statements (11 ms at 0.23 ms, spike 0154) a pack and
   a job builds some 13 packs, so the one read must stay under about 150 ms, which 5,000 rows keeps with room.
 - Tenancy: the set is per tenant inside the builder, never used for another tenant; `PackBuilder::forget_tenant`
-  drops it. The worker keeps one builder per tenant for the life of the process, so the set outlives a job: it is ids only, is brought to each new head from the log, and the worker's purge calls `forget_tenant` (`crates/worker/src/tenant.rs`).
+  drops it. The worker builds a builder for every job (spec 0165 found that this note was wrong), so the set lives in a `PackKept` the runtime owns (below).
 - `incremental.rs` still reads `conflicts_naming` at `built_from` for a full pack's changed cited claims (a read at an old
   commit, per changed claim); left.
 - `PackBuilder::with_per_claim_conflict_reads()` (doc(hidden)) keeps the old path for the tests. Before and after, for one
@@ -210,3 +210,22 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
   other error fails the refresh before anything is written.
 - `refresh_many_one_commit_each` (doc-hidden) is the old path, for the equivalence test only. `build` (one key) still
   commits on its own.
+
+## The set outlives a builder (spec 0165)
+
+- `PackKept` (`build.rs`, `Clone`, `Arc` inside) is the kept open-conflict set of 0156 as a handle: `PackBuilder::with_kept(kept)`
+  makes the builder use it, so every builder given it shares one set per tenant. A builder made without one has its own set
+  (as before). `PackKept::new()`, `with_max_tenants(n)` (default `DEFAULT_MAX_TENANTS` = 32, at least 1; the least recently used
+  tenant is dropped when a set is given back), `forget_tenant`, `tenants()`, `open_conflicts(tenant)`, `max_tenants()`.
+- `PackKept::scope(future)` (a `tokio::task_local!`): inside it a builder made without `with_kept` uses the scope's handle, for
+  a builder another crate makes (the ingest pipeline). Order: `with_kept`, else the scope, else the builder's own. Not across
+  `tokio::spawn`. `tokio` is now a regular dependency (it was a dev-dependency) for `task_local!`.
+- Concurrency: `ids_naming` takes the tenant's set out, brings it forward and gives it back; a caller meanwhile finds none and
+  reads its own. No lock is held across an await. The tenant has an epoch that `forget_tenant` bumps; a set taken in an older
+  epoch is dropped when given back (a purge during a read), a failed or cancelled read gives nothing back (never half
+  advanced).
+- Not changed: `KEPT_PROFILES` (spec 0150) stays a process-wide static (profiles are role clearance label sets, not text;
+  used at the commit it was read at, or when the log of the head shows no Role changed since; a commit id hashes the tenant, the
+  parents, the meta and the changes, so another store's history does not match). It is the one thing here that two runtimes of
+  a process share and that `forget_tenant` does not drop (a purge rewrites history under unchanged ids, but does not touch Role
+  clearances).

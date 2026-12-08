@@ -73,6 +73,83 @@ pub struct Detection {
     pub commit: Option<Commit>,
 }
 
+tokio::task_local! {
+    static AMBIENT: Arc<carry::Carry>;
+}
+
+/// The claims-by-subject memory of conflict detection (spec 0161), shared by every engine given
+/// the same handle (spec 0165). Cheap to clone; clones are the same memory. Per tenant: nothing
+/// of one tenant is used for another. At most [`ConflictKept::max_tenants`] tenants are kept; the
+/// least recently used is dropped, and read again by its next run.
+#[derive(Clone)]
+pub struct ConflictKept {
+    inner: Arc<carry::Carry>,
+}
+
+impl Default for ConflictKept {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConflictKept {
+    /// Tenants kept at most by [`ConflictKept::new`].
+    pub const DEFAULT_MAX_TENANTS: usize = carry::DEFAULT_MAX_TENANTS;
+
+    pub fn new() -> Self {
+        Self::with_max_tenants(Self::DEFAULT_MAX_TENANTS)
+    }
+
+    /// Keeps at most `max` tenants (at least one).
+    pub fn with_max_tenants(max: usize) -> Self {
+        Self {
+            inner: Arc::new(carry::Carry::new(max)),
+        }
+    }
+
+    /// The most tenants kept at once.
+    pub fn max_tenants(&self) -> usize {
+        self.inner.max_tenants()
+    }
+
+    /// Drops what is kept for `tenant`; a run that holds it now drops it instead of giving it
+    /// back. Call it when the tenant's history is rewritten (a purge).
+    pub fn forget_tenant(&self, tenant: TenantId) {
+        self.inner.forget_tenant(tenant);
+    }
+
+    /// Tenants with a memory in place (one a running detection holds is not counted).
+    pub fn tenants(&self) -> usize {
+        self.inner.tenants()
+    }
+
+    /// Subjects with claims and claims kept for `tenant`, if it has a memory in place.
+    pub fn sizes(&self, tenant: TenantId) -> Option<(usize, usize)> {
+        self.inner.sizes(tenant)
+    }
+
+    /// Whether the memory of `tenant` (in place now) names `claim`. For tests.
+    #[doc(hidden)]
+    pub fn holds_claim(&self, tenant: TenantId, claim: ClaimId) -> bool {
+        self.inner.holds_claim(tenant, claim)
+    }
+
+    /// Runs `future` so that every [`ConflictEngine`] used inside it (nested futures included,
+    /// on the same task) that was made without [`ConflictEngine::with_kept`] keeps its memory
+    /// here. For an engine another crate builds and the caller cannot hand a handle to (the
+    /// ingest pipeline). Does not cross `tokio::spawn`: wrap the spawned future too.
+    pub fn scope<F: std::future::Future>(
+        &self,
+        future: F,
+    ) -> impl std::future::Future<Output = F::Output> {
+        AMBIENT.scope(self.inner.clone(), future)
+    }
+
+    fn ambient() -> Option<Arc<carry::Carry>> {
+        AMBIENT.try_with(Arc::clone).ok()
+    }
+}
+
 pub struct ConflictEngine {
     graph: Graph,
     model: Arc<dyn ChatModel>,
@@ -80,7 +157,9 @@ pub struct ConflictEngine {
     index: Option<detect::NearIndex>,
     retries: sweep::Retries,
     per_claim_reads: bool,
-    carry: carry::Carry,
+    carry: Arc<carry::Carry>,
+    /// Kept sets handed in with [`ConflictEngine::with_kept`]; they replace `carry`.
+    shared: Option<ConflictKept>,
     per_subject_reads: bool,
 }
 
@@ -93,7 +172,8 @@ impl ConflictEngine {
             index: None,
             retries: sweep::Retries::default(),
             per_claim_reads: false,
-            carry: carry::Carry::default(),
+            carry: Arc::default(),
+            shared: None,
             per_subject_reads: false,
         }
     }
@@ -134,10 +214,33 @@ impl ConflictEngine {
     /// the next run.
     pub fn forget_tenant(&self, tenant: TenantId) {
         self.carry.forget_tenant(tenant);
+        if let Some(shared) = &self.shared {
+            shared.forget_tenant(tenant);
+        }
+        if let Some(ambient) = ConflictKept::ambient() {
+            ambient.forget_tenant(tenant);
+        }
     }
 
-    fn carry(&self) -> Option<&carry::Carry> {
-        (!self.per_subject_reads).then_some(&self.carry)
+    /// Keeps what the engine carries between runs in `kept`, which other engines (of the same
+    /// runtime) share, instead of in a set of its own (spec 0165). Nothing of one tenant is used
+    /// for another, and [`ConflictEngine::forget_tenant`] drops the tenant's part of `kept`.
+    #[must_use]
+    pub fn with_kept(mut self, kept: ConflictKept) -> Self {
+        self.shared = Some(kept);
+        self
+    }
+
+    /// The set a run uses: the one handed in, else the one the calling task runs inside (see
+    /// [`ConflictKept::scope`]), else the engine's own. `None` when kept sets are off.
+    fn carry(&self) -> Option<Arc<carry::Carry>> {
+        if self.per_subject_reads {
+            return None;
+        }
+        if let Some(shared) = &self.shared {
+            return Some(shared.inner.clone());
+        }
+        Some(ConflictKept::ambient().unwrap_or_else(|| self.carry.clone()))
     }
 
     /// Compares each new claim with existing active claims on `branch` and records what it
@@ -149,6 +252,7 @@ impl ConflictEngine {
         new_claims: &[ClaimId],
         now: DateTime<Utc>,
     ) -> Result<Detection, ConflictError> {
+        let carry = self.carry();
         detect::detect(
             &self.graph,
             detect::Setup {
@@ -157,7 +261,7 @@ impl ConflictEngine {
                 index: self.index.as_ref(),
                 retries: &self.retries,
                 per_claim_reads: self.per_claim_reads,
-                carry: self.carry(),
+                carry: carry.as_deref(),
             },
             ctx,
             branch,
@@ -215,6 +319,7 @@ impl ConflictEngine {
         branch: &BranchName,
         now: DateTime<Utc>,
     ) -> Result<Sweep, ConflictError> {
+        let carry = self.carry();
         sweep::sweep(
             &self.graph,
             detect::Setup {
@@ -223,7 +328,7 @@ impl ConflictEngine {
                 index: self.index.as_ref(),
                 retries: &self.retries,
                 per_claim_reads: self.per_claim_reads,
-                carry: self.carry(),
+                carry: carry.as_deref(),
             },
             ctx,
             branch,

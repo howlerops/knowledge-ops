@@ -748,6 +748,117 @@ async fn the_cost_of_the_first_read_at_1000_and_10000_open_conflicts() {
     }
 }
 
+// ---- spec 0165: the set is a handle that builders share -------------------------------------
+
+/// A second builder over the world's graph, as a job makes one each time.
+fn builder_of(w: &W) -> PackBuilder {
+    PackBuilder::new(w.t.graph.clone(), w.t.model.clone(), PackConfig::default())
+}
+
+async fn build_all(w: &W, b: &PackBuilder) -> Vec<Option<ko_kernel::Pack>> {
+    let mut out = Vec::new();
+    for key in w.keys() {
+        out.push(b.build(&w.t.sys(), &key, ts()).await.unwrap());
+    }
+    out
+}
+
+fn shape(packs: &[Option<ko_kernel::Pack>]) -> Vec<(Vec<ClaimId>, Vec<ConflictId>, String)> {
+    packs
+        .iter()
+        .flatten()
+        .map(|p| {
+            (
+                p.citations.clone(),
+                p.open_conflicts.clone(),
+                p.summary.clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn builders_given_one_handle_share_the_set_and_one_without_starts_cold() {
+    let mut w = world(21, 4, 14, false).await;
+    let kept = ko_packs::PackKept::new();
+    let (b1, b2) = (
+        builder_of(&w).with_kept(kept.clone()),
+        builder_of(&w).with_kept(kept.clone()),
+    );
+    w.store.take();
+    build_all(&w, &b1).await;
+    assert_eq!(
+        conflicts_of_reads(&w.store.take()),
+        (0, 2),
+        "the first job reads the set"
+    );
+    assert_eq!(kept.tenants(), 1);
+    assert!(kept.open_conflicts(w.t.tenant).is_some());
+
+    // The next job's builder: new object, same handle, the head moved: nothing read by status.
+    mutate(&mut w).await;
+    w.store.take();
+    let shared = build_all(&w, &b2).await;
+    assert_eq!(conflicts_of_reads(&w.store.take()), (0, 0));
+    // A builder without a handle is cold, and builds the same packs.
+    let alone = build_all(&w, &builder_of(&w)).await;
+    assert_eq!(conflicts_of_reads(&w.store.take()).1, 2);
+    assert_eq!(shape(&shared), shape(&alone));
+    // And the same as the path that reads per claim.
+    let per_claim = build_all(&w, &builder_of(&w).with_per_claim_conflict_reads()).await;
+    assert_eq!(shape(&shared), shape(&per_claim));
+}
+
+#[tokio::test]
+async fn a_scope_gives_builders_made_without_a_handle_the_scopes_set() {
+    let w = world(22, 4, 14, false).await;
+    let kept = ko_packs::PackKept::new();
+    w.store.take();
+    kept.scope(async { build_all(&w, &builder_of(&w)).await })
+        .await;
+    assert_eq!(conflicts_of_reads(&w.store.take()), (0, 2));
+    kept.scope(async { build_all(&w, &builder_of(&w)).await })
+        .await;
+    assert_eq!(
+        conflicts_of_reads(&w.store.take()),
+        (0, 0),
+        "another builder, the same scope"
+    );
+    build_all(&w, &builder_of(&w)).await;
+    assert_eq!(
+        conflicts_of_reads(&w.store.take()).1,
+        2,
+        "outside a scope: cold"
+    );
+}
+
+#[tokio::test]
+async fn forgetting_drops_the_set_and_the_cap_drops_the_least_recently_used_tenant() {
+    let a = world(23, 4, 14, false).await;
+    let kept = ko_packs::PackKept::with_max_tenants(1);
+    assert_eq!(kept.max_tenants(), 1);
+    let ba = builder_of(&a).with_kept(kept.clone());
+    build_all(&a, &ba).await;
+    ba.forget_tenant(a.t.tenant);
+    assert!(kept.open_conflicts(a.t.tenant).is_none());
+    assert_eq!(kept.tenants(), 0);
+
+    // Two tenants (two graphs), one place: the one that read last keeps it.
+    let b = world(24, 4, 14, false).await;
+    let bb = builder_of(&b).with_kept(kept.clone());
+    build_all(&a, &ba).await;
+    build_all(&b, &bb).await;
+    assert_eq!(kept.tenants(), 1);
+    assert!(kept.open_conflicts(a.t.tenant).is_none());
+    assert!(kept.open_conflicts(b.t.tenant).is_some());
+    // The evicted tenant reads again and gets the packs the per-claim path gives.
+    a.store.take();
+    let again = build_all(&a, &ba).await;
+    assert_eq!(conflicts_of_reads(&a.store.take()).1, 2);
+    let reference = build_all(&a, &builder_of(&a).with_per_claim_conflict_reads()).await;
+    assert_eq!(shape(&again), shape(&reference));
+}
+
 #[allow(dead_code)]
 async fn _head(store: &dyn Store, t: &T) -> CommitId {
     store.resolve(&t.sys(), &Ref::main()).await.unwrap()

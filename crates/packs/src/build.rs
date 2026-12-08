@@ -19,7 +19,7 @@ use ko_store::{Ref, Store, StoreError, get_record, records_of};
 use serde::Deserialize;
 
 use crate::PackError;
-use crate::conflicts::{ConflictReader, conflicts_naming_claim};
+use crate::conflicts::{ConflictReader, KeptMap, conflicts_naming_claim};
 use crate::delta::changed_since;
 use crate::incremental::select_incremental;
 use crate::key::{PackConfig, PackKey, target_key};
@@ -39,6 +39,64 @@ const CONTRADICTION_WEIGHT: f64 = 1.5;
 #[derive(Deserialize)]
 struct SummaryReply {
     summary: String,
+}
+
+/// The open conflicts of the tenants (spec 0156), shared by every [`PackBuilder`] given the same
+/// handle (spec 0165). Cheap to clone; clones are the same set. Ids only. Per tenant: nothing of
+/// one tenant is used for another. At most [`PackKept::max_tenants`] tenants are kept; the least
+/// recently used is dropped and read again by its next pack.
+#[derive(Clone, Default)]
+pub struct PackKept {
+    inner: Arc<KeptMap>,
+}
+
+impl PackKept {
+    /// Tenants kept at most by [`PackKept::new`].
+    pub const DEFAULT_MAX_TENANTS: usize = crate::conflicts::DEFAULT_MAX_TENANTS;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keeps at most `max` tenants (at least one).
+    pub fn with_max_tenants(max: usize) -> Self {
+        Self {
+            inner: Arc::new(KeptMap::new(max)),
+        }
+    }
+
+    /// The most tenants kept at once.
+    pub fn max_tenants(&self) -> usize {
+        self.inner.max_tenants()
+    }
+
+    /// Drops what is kept for `tenant`; a read that holds it now drops it instead of giving it
+    /// back. Call it when the tenant's history is rewritten (a purge).
+    pub fn forget_tenant(&self, tenant: TenantId) {
+        self.inner.forget_tenant(tenant);
+    }
+
+    /// Tenants with a set in place (one a running read holds is not counted).
+    pub fn tenants(&self) -> usize {
+        self.inner.tenants()
+    }
+
+    /// Open and in-review conflicts kept for `tenant`, if it has a set in place (`None` too for
+    /// a tenant that reads per claim).
+    pub fn open_conflicts(&self, tenant: TenantId) -> Option<usize> {
+        self.inner.open_conflicts(tenant)
+    }
+
+    /// Runs `future` so that every [`PackBuilder`] used inside it (nested futures included, on
+    /// the same task) that was made without [`PackBuilder::with_kept`] keeps its set here. For a
+    /// builder another crate makes and the caller cannot hand a handle to (the ingest
+    /// pipeline). Does not cross `tokio::spawn`: wrap the spawned future too.
+    pub fn scope<F: std::future::Future>(
+        &self,
+        future: F,
+    ) -> impl std::future::Future<Output = F::Output> {
+        crate::conflicts::scoped(self.inner.clone(), future)
+    }
 }
 
 /// Builds and refreshes packs.
@@ -75,6 +133,15 @@ impl PackBuilder {
     #[must_use]
     pub fn with_per_claim_conflict_reads(mut self) -> Self {
         self.conflicts = ConflictReader::per_claim_only();
+        self
+    }
+
+    /// Keeps the open conflicts of each tenant in `kept`, which other builders (of the same
+    /// runtime) share, instead of in a set of the builder's own (spec 0165). Nothing of one
+    /// tenant is used for another.
+    #[must_use]
+    pub fn with_kept(mut self, kept: PackKept) -> Self {
+        self.conflicts = ConflictReader::shared(kept.inner);
         self
     }
 

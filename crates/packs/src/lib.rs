@@ -17,7 +17,8 @@ use ko_models::ModelError;
 use ko_store::StoreError;
 
 pub use build::{
-    MAX_COMMIT_ATTEMPTS, MAX_CONCURRENT_SUMMARIES, PackBuilder, best_pack, packs_of_target,
+    MAX_COMMIT_ATTEMPTS, MAX_CONCURRENT_SUMMARIES, PackBuilder, PackKept, best_pack,
+    packs_of_target,
 };
 pub use key::{PackConfig, PackKey};
 

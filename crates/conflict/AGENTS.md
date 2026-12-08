@@ -166,3 +166,24 @@ implements it.
 - `ConflictEngine::with_per_subject_claim_reads()` (doc(hidden)) keeps the old path (every linked subject read in every
   run). Test: `tests/claims_of_subject_once.rs` (equivalence on 8 seeds x 4 runs with retracted, superseded and moved
   claims, then sweep; read counts of a warm group; log gap; `forget_tenant`).
+
+## The memory is a handle the owner shares (spec 0165)
+
+- 0161's memory lived in the engine, which the worker builds for every job. `ConflictKept` (`lib.rs`, `Clone`, `Arc` inside)
+  is the same memory as a handle: `ConflictEngine::with_kept(kept)` makes the engine use it, so every engine given it shares
+  one memory per tenant. An engine made without one has its own (as before). `ConflictKept::new()`, `with_max_tenants(n)`
+  (default `DEFAULT_MAX_TENANTS` = 32; the least recently used tenant is dropped when a memory is given back), `forget_tenant`,
+  `tenants()`, `sizes(tenant)`, `max_tenants()`, `holds_claim(tenant, claim)` (doc(hidden), for tests).
+- `ConflictKept::scope(future)` (a `tokio::task_local!`): an engine made without `with_kept` uses the scope's handle inside it
+  (the ingest pipeline builds its own engine). Order: `with_kept`, else the scope, else the engine's own.
+  `ConflictEngine::forget_tenant` drops all three (its own, the given one, the scope's).
+- `Carry::take` returns the tenant's epoch; `forget_tenant` bumps it; `put` drops a memory taken in an older epoch (a purge
+  while a run holds it). A failed or cancelled run drops what it took: nothing half advanced is ever given back.
+- Open conflicts carried too: `Kept` also keeps the node ids of the open and in-review conflicts once a run has read them by
+  status (the sweep reads them in every run, `ensure_open_conflicts`); `advance` keeps them current from the changed nodes it
+  already reads (a Conflict is read at the head and put in or taken out by its status). A later run reads those nodes with one
+  `get_nodes` instead of the two `status` reads. More than `MAX_OPEN` (5,000): not kept, read by status as before. A conflict
+  that does not decode makes `advance` fail, so the memory starts again. Results are the same: the nodes are read at the run's
+  head, so no text is held.
+- Not changed (spec 0165, Behaviour 7): `Retries` (`sweep.rs`, the unusable-reply counters of 0063) is still per engine, so with
+  an engine per job "at most 3 passes" holds only inside one job.

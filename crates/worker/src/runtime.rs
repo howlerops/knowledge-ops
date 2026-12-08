@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ko_conflict::ConflictKept;
 use ko_connectors::Connector;
 use ko_control::{
     MemoryMeter, MemoryRegistry, Meter, Metric, Tenant, TenantRegistry, TenantStatus, UsageEvent,
@@ -14,6 +15,7 @@ use ko_graph::{Graph, ScopeCache};
 use ko_index::EmbeddingIndex;
 use ko_kernel::{Actor, Person, Region, SourceId, TenantCtx, TenantId};
 use ko_models::{Embedder, ModelSet, RetryPolicy, Sleeper};
+use ko_packs::PackKept;
 use ko_policy::{Authorizer, PolicySet};
 use ko_skills::{ActionRegistry, SkillSettings};
 use ko_store::{MemoryStore, Store};
@@ -91,6 +93,39 @@ impl ConnectorSource for FixedConnectors {
         tenant: &Tenant,
     ) -> Result<Vec<Arc<dyn Connector>>, RuntimeError> {
         Ok(self.0.get(&tenant.id).cloned().unwrap_or_default())
+    }
+}
+
+/// What conflict detection and the pack builders keep from job to job, owned by one [`Runtime`]
+/// (spec 0165): the claims of each subject (`ko-conflict`, 0161) and the open conflicts (`ko-packs`,
+/// 0156), ids only, per tenant, at most [`KeptSets::max_tenants`] tenants each (the least recently
+/// used is dropped). Never shared between runtimes: two runtimes over two stores keep their own.
+#[derive(Clone)]
+pub struct KeptSets {
+    pub conflicts: ConflictKept,
+    pub packs: PackKept,
+}
+
+impl KeptSets {
+    /// Tenants kept by each set at most, unless [`Runtime::with_kept_tenants`] says otherwise.
+    pub const DEFAULT_MAX_TENANTS: usize = 32;
+
+    fn with_max_tenants(max: usize) -> Self {
+        Self {
+            conflicts: ConflictKept::with_max_tenants(max),
+            packs: PackKept::with_max_tenants(max),
+        }
+    }
+
+    /// The most tenants each set keeps at once.
+    pub fn max_tenants(&self) -> usize {
+        self.conflicts.max_tenants()
+    }
+
+    /// Drops what both sets keep for `tenant`.
+    pub fn forget_tenant(&self, tenant: TenantId) {
+        self.conflicts.forget_tenant(tenant);
+        self.packs.forget_tenant(tenant);
     }
 }
 
@@ -279,6 +314,9 @@ pub struct Runtime {
     /// The text index search at the head of `main` goes through (spec 0143); `None`: the
     /// store's own search.
     text: Option<Arc<TextIndexing>>,
+    /// What conflict detection and pack building keep between jobs (spec 0165); `None`: off,
+    /// every engine keeps its own for the one job it lives in.
+    kept: Option<KeptSets>,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -316,6 +354,7 @@ impl Runtime {
             scope_cache: ScopeCache::default(),
             ingest_coalescing: 1,
             text: None,
+            kept: Some(KeptSets::with_max_tenants(KeptSets::DEFAULT_MAX_TENANTS)),
         }
     }
 
@@ -382,6 +421,41 @@ impl Runtime {
     pub fn with_erasure_purge_days(mut self, days: u32) -> Self {
         self.purge_days = days.clamp(1, 365);
         self
+    }
+
+    /// Turns the kept sets of this runtime (spec 0165) on (the default) or off. Off, every engine
+    /// keeps its own, for the one job it lives in, as before 0165. The results are the same;
+    /// only the number of reads differs. A measurement switch and an incident lever. Turning it
+    /// on again starts empty.
+    #[must_use]
+    pub fn with_kept_sets(mut self, on: bool) -> Self {
+        self.kept = on.then(|| KeptSets::with_max_tenants(KeptSets::DEFAULT_MAX_TENANTS));
+        self
+    }
+
+    /// Keeps at most `max` tenants (at least one) in each kept set, and turns them on. Replaces
+    /// the sets (empty).
+    #[must_use]
+    pub fn with_kept_tenants(mut self, max: usize) -> Self {
+        self.kept = Some(KeptSets::with_max_tenants(max));
+        self
+    }
+
+    /// The kept sets of this runtime, when on.
+    pub fn kept_sets(&self) -> Option<&KeptSets> {
+        self.kept.as_ref()
+    }
+
+    /// Runs `future` so that engines that others build for it (the ingest pipeline) keep their
+    /// sets in this runtime's, not in their own for one job. A future that spawns must wrap again.
+    pub(crate) async fn with_kept_scope<F: std::future::Future>(&self, future: F) -> F::Output {
+        // Boxed: the job's future is large, and a debug build keeps every future of a test on
+        // one small stack; the wrappers must not copy it around.
+        let future = Box::pin(future);
+        match &self.kept {
+            Some(kept) => Box::pin(kept.conflicts.scope(kept.packs.scope(future))).await,
+            None => future.await,
+        }
     }
 
     /// See [`Runtime::with_erasure_purge_days`].
@@ -566,6 +640,7 @@ impl Runtime {
                 vault: self.vault.clone(),
                 purge_days: self.purge_days,
                 text: self.text.clone(),
+                kept: self.kept.clone(),
             },
         );
         // Crash repair, once per tenant after start. A failure is logged and tried again on

@@ -188,6 +188,8 @@ pub(crate) struct Run<'a> {
     /// The claim ids of the subjects read in earlier runs of the engine, at this run's head
     /// (spec 0161). `None`: every subject is read in this run (the path before 0161).
     carried: Option<Kept>,
+    /// The epoch of the engine's memory when this run took it (see `Carry::put`).
+    carried_epoch: u64,
     /// Conflicts read so far, with this run's edits. Never overwritten by a later read.
     pub(crate) conflicts: BTreeMap<ConflictId, Record<Conflict>>,
     /// Claims whose conflicts were read (a conflict names its claims in the `claims` array).
@@ -282,9 +284,9 @@ impl Run<'_> {
             return Ok(());
         };
         let head = head.clone();
-        let mut kept = carry
-            .take(self.ctx.tenant())
-            .unwrap_or_else(|| Kept::new(head.clone()));
+        let taken = carry.take(self.ctx.tenant());
+        self.carried_epoch = taken.epoch;
+        let mut kept = taken.kept.unwrap_or_else(|| Kept::new(head.clone()));
         if !kept.head_is(&head) && !kept.advance(self.store, self.ctx, &head).await? {
             kept = Kept::new(head);
         }
@@ -295,7 +297,7 @@ impl Run<'_> {
     /// Gives the memory back to the engine (a run that fails drops it instead).
     pub(crate) fn release(&mut self, carry: Option<&Carry>) {
         if let (Some(carry), Some(kept)) = (carry, self.carried.take()) {
-            carry.put(self.ctx.tenant(), kept);
+            carry.put(self.ctx.tenant(), kept, self.carried_epoch);
         }
     }
 
@@ -392,6 +394,19 @@ impl Run<'_> {
             return Ok(());
         }
         self.open_read = true;
+        // A memory of earlier runs that knows the open conflicts (brought to this head from the
+        // log) names them: one read of those nodes at this head instead of the two status reads.
+        if let Some(ids) = self.carried.as_ref().and_then(|k| k.open_conflicts()) {
+            let ids: Vec<NodeId> = ids.iter().copied().collect();
+            let nodes = self.store.get_nodes(self.ctx, &self.at, &ids).await?;
+            for node in nodes.iter().flatten() {
+                if node.ty.as_str() == Conflict::TYPE {
+                    self.adopt_conflict(Record::<Conflict>::from_node(node)?);
+                }
+            }
+            return Ok(());
+        }
+        let mut found: BTreeSet<NodeId> = BTreeSet::new();
         for status in [ConflictStatus::Open, ConflictStatus::InReview] {
             let nodes = self
                 .store
@@ -404,8 +419,12 @@ impl Run<'_> {
                 )
                 .await?;
             for node in &nodes {
+                found.insert(node.id);
                 self.adopt_conflict(Record::<Conflict>::from_node(node)?);
             }
+        }
+        if let Some(kept) = &mut self.carried {
+            kept.set_open_conflicts(found);
         }
         Ok(())
     }
@@ -1108,6 +1127,7 @@ impl<'a> Run<'a> {
             by_subject: BTreeMap::new(),
             all_claims: false,
             carried: None,
+            carried_epoch: 0,
             conflicts: BTreeMap::new(),
             conflicts_of: BTreeSet::new(),
             per_claim_reads: 0,

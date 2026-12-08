@@ -402,7 +402,8 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - `refresh_popular` (the tick) reads the packs of each popular subject by target (`ko_packs::packs_of_target`), not
   every Pack.
 - `Runtime::tenant` builds a new `TenantRuntime` (and with it a new `PackBuilder`) for every job; anything a builder keeps
-  lasts one job. The profile memo in `ko-packs` is process-wide for that reason.
+  lasts one job unless the runtime hands it a shared handle (spec 0165, below). The profile memo in `ko-packs` is
+  process-wide for that reason.
 - `TenantRuntime::repair` lists every Source (`nodes_by_type Source`) and reads each one's marker and edges; it runs once
   per tenant per process start and on `Job::Repair`, not per save. Left in place.
 
@@ -455,3 +456,39 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   K calls in flight, the limiter's cap (3 of 8), the order of one person's turns, one failure (job back once, nothing dead), a
   head moved by another writer (no call repeated, the write starts from a fresh list), an ingest that waits for the group,
   and equality with `with_max_remember_group(1)`.
+
+## The kept sets outlive a job (spec 0165)
+
+- Why: 0156 (open conflicts, `ko-packs`) and 0161 (claims by subject, `ko-conflict`) keep ids per tenant "from job to job",
+  but the engines were built per job (`Runtime::tenant`), so the sets lived and died with one job (spike 0163: 729
+  `Claim` by `subject` reads a group, 24 of 24 `detect` runs attaching with nothing kept).
+- `Runtime` owns one `KeptSets { conflicts: ConflictKept, packs: PackKept }` (created in `Runtime::new`, shared by clones,
+  never by two `Runtime::new`; no static). `TenantRuntime::build` gives it to its `ConflictEngine::with_kept` and
+  `PackBuilder::with_kept`. `Runtime::with_kept_sets(false)` turns it off (every engine keeps its own, as before: a
+  measurement switch and an incident lever), `with_kept_tenants(n)` sets the cap, `kept_sets()` reads it.
+- The ingest pipeline (`ko_interview::Pipeline`, outside this lane) builds its own `ConflictEngine` and `PackBuilder` with no
+  way to hand them a handle, and a job's ingest, settle and sweep all run through it. So `Worker::run_in_lane` and the
+  Remember group run inside `ConflictKept::scope` and `PackKept::scope` (`Runtime::with_kept_scope`): an engine made
+  without `with_kept` uses the scope's handle (a `tokio::task_local!`, like `ko_models::background`; it does not cross
+  `tokio::spawn`). The scope belongs to a `Runtime`, so two runtimes still share nothing. The clean fix is
+  `Pipeline::with_kept(..)` in `ko-interview`; the scope then becomes redundant for it.
+- Cap: `KeptSets::DEFAULT_MAX_TENANTS` = 32 tenants in each set, least recently used dropped (on give-back); on top of the
+  per-tenant caps of 0156/0161. A tenant being used by a run is not in the set, so the cap bounds the idle ones.
+- The purge: `TenantRuntime::purge_erased` drops the tenant's part of both sets before and after `apply_purge`
+  (`self.packs.forget_tenant`, `self.conflicts.forget_tenant`, which now reach the shared handles). A run that took a
+  set before the purge does not give it back (epoch per tenant, see the crates). Other history rewrites or tenant
+  removals in the worker: none. `apply_purge` is the only one; `erase_source`, `erase_person` and `erase_file` retract
+  claims in ordinary commits, which the log shows to the sets. Nothing removes a tenant.
+- Concurrency (jobs of one tenant are serial, requests and `Tick` are not): a set is taken out by one user and given back;
+  another user of the tenant meanwhile finds none and reads as before (never waits, no lock across an await).
+- Reads in the test (`tests/kept_sets.rs`; Acme linked to 40 companies, 6 sources a group, one worker, mock model):
+  `Claim` by `subject` 53 / 63 / 69 and `Conflict` by `status` 4 / 4 / 4 for groups 1, 2, 3 before (sets off); 53 / 11 /
+  11 and 4 / 0 / 0 after. The 11 are the hub (conflict detection, the new claims' subject), the subjects of the 3 open
+  conflicts (the sweep), one extractor read and six pack reads; none is a linked node (40 of 40 peers read before, 3
+  after, the 3 being the open conflicts').
+- Spec 0165 went one step past 0161 for the open conflicts of `ko-conflict`: the sweep read them by status in every run
+  (two reads), which the carried set of 0161 did not cover; `Kept` now also keeps the ids of the open and in-review
+  conflicts (read once by status, then advanced from the log) so a later run reads them with one `get_nodes`.
+- Behaviour 7 (state documented as lasting "for the builder / the engine"), reported, not changed: see the report of 0165.
+  `ko-conflict` `Retries` (sweep.rs, the unusable-reply counters of 0063) and `ko-packs` `KEPT_PROFILES` (process-wide
+  static, 0150).

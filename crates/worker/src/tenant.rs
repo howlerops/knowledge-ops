@@ -30,7 +30,7 @@ use ko_store::{Commit, Ref, records_of};
 use crate::board::InterviewBoard;
 use crate::error::RuntimeError;
 use crate::queue::{Job, JobQueue};
-use crate::runtime::{ChatRetry, IndexParts, record};
+use crate::runtime::{ChatRetry, IndexParts, KeptSets, record};
 
 /// A tenant's engines, built on demand; cheap to build.
 pub struct TenantRuntime {
@@ -170,6 +170,8 @@ pub(crate) struct Extras {
     pub vault: Option<Arc<ko_vault::Vault>>,
     pub purge_days: u32,
     pub text: Option<Arc<TextIndexing>>,
+    /// The kept sets of the runtime (spec 0165); `None`: every engine keeps its own, for a job.
+    pub kept: Option<KeptSets>,
 }
 
 /// How often a request's own write is run again when other writers keep moving the head under
@@ -246,6 +248,11 @@ impl TenantRuntime {
         let mut pipeline = Pipeline::new(graph.clone(), chat.clone());
         let mut conflicts =
             ConflictEngine::new(graph.clone(), chat.clone(), DetectConfig::default());
+        let mut packs = PackBuilder::new(graph.clone(), chat.clone(), PackConfig::default());
+        if let Some(kept) = &extras.kept {
+            conflicts = conflicts.with_kept(kept.conflicts.clone());
+            packs = packs.with_kept(kept.packs.clone());
+        }
         let answer_engine = |models: &ModelSet| {
             let engine = AnswerEngine::new(graph.clone(), models.clone(), AnswerConfig::default());
             match &semantic {
@@ -270,7 +277,7 @@ impl TenantRuntime {
             sessions: Sessions::new(graph.clone(), chat.clone(), AutonomyPolicy::default()),
             conflicts,
             beliefs: BeliefEngine::new(graph.clone(), BeliefConfig::default()),
-            packs: PackBuilder::new(graph.clone(), chat.clone(), PackConfig::default()),
+            packs,
             pipeline,
             answers: answer_engine(&models),
             sync: SyncEngine::new(graph.clone()),
@@ -400,13 +407,18 @@ impl TenantRuntime {
             self.forget_text(text, &sys, &plan.text_nodes()).await?;
         }
         // A purge rewrites history under unchanged commit ids: nothing cached for the tenant
-        // may outlive it, before or after (`apply_purge` clears the scope cache itself).
+        // may outlive it, before or after (`apply_purge` clears the scope cache itself). The kept
+        // sets of the runtime (spec 0165) go the same way, and a run that holds a set while this
+        // happens drops it instead of giving it back.
         ko_ontology::forget_cached(&sys);
+        self.packs.forget_tenant(self.tenant.id);
+        self.conflicts.forget_tenant(self.tenant.id);
         let applied = self.graph.apply_purge(&sys, plan, now).await;
         ko_ontology::forget_cached(&sys);
-        // The pack builder carries the tenant's open conflicts (ids) from job to job (spec 0156).
+        // The runtime's pack builders keep the tenant's open conflicts (ids) from job to job
+        // (spec 0156), conflict detection the claims of a subject (spec 0161): the handles are
+        // the runtime's (spec 0165), so this drops what lasts.
         self.packs.forget_tenant(self.tenant.id);
-        // So does conflict detection, for the claims of a subject (spec 0161).
         self.conflicts.forget_tenant(self.tenant.id);
         let report = applied?;
         if let Some(text) = &self.text {

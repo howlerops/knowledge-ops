@@ -14,8 +14,8 @@ mod worker;
 pub use error::RuntimeError;
 pub use queue::{Job, JobQueue, MAX_ATTEMPTS, MemoryQueue, QueueError, QueuedJob};
 pub use runtime::{
-    ChatRetry, ConnectorSource, FixedConnectors, FixedModels, IndexHandles, JobRetry, ModelSource,
-    NewTenant, NoConnectors, Runtime, RuntimeParts, SyncSummary,
+    ChatRetry, ConnectorSource, FixedConnectors, FixedModels, IndexHandles, JobRetry, KeptSets,
+    ModelSource, NewTenant, NoConnectors, Runtime, RuntimeParts, SyncSummary,
 };
 pub use secrets::VaultSecrets;
 pub use tenant::{

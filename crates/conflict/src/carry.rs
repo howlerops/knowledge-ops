@@ -18,7 +18,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
-use ko_kernel::{Claim, ClaimId, CommitId, KernelType, NodeId, Record, TenantCtx, TenantId};
+use ko_kernel::{
+    Claim, ClaimId, CommitId, Conflict, ConflictStatus, KernelType, NodeId, Record, TenantCtx,
+    TenantId,
+};
 use ko_store::{Ref, Store};
 
 use crate::{ConflictError, eligible};
@@ -29,40 +32,125 @@ pub(crate) const MAX_SUBJECTS: usize = 50_000;
 pub(crate) const MAX_EMPTY: usize = 500_000;
 /// Claims kept per tenant at most.
 pub(crate) const MAX_CLAIMS: usize = 200_000;
+/// Open and in-review conflicts kept per tenant at most; past it they are read by status.
+pub(crate) const MAX_OPEN: usize = 5_000;
 /// Commits walked back from the head at most.
 const MAX_COMMITS: usize = 64;
 /// Changed nodes read at most.
 const MAX_NODES: usize = 256;
 
-/// What the engine carries between runs, per tenant.
+/// Tenants kept at most by one [`ConflictKept`]; past it the least recently used is dropped.
+pub const DEFAULT_MAX_TENANTS: usize = 32;
+
+/// What is kept for the tenants, and the history of drops that decides what may be given back.
 #[derive(Default)]
+struct Inner {
+    slots: BTreeMap<TenantId, Slot>,
+    /// How often each tenant was forgotten. A run that took its memory out before a forget must
+    /// not put it back after it (a purge rewrites history under unchanged commit ids).
+    epochs: HashMap<TenantId, u64>,
+    tick: u64,
+}
+
+struct Slot {
+    kept: Kept,
+    used: u64,
+}
+
+/// What the engine carries between runs, per tenant. One value is shared by every engine given
+/// the same [`ConflictKept`]; an engine made without one has its own.
 pub(crate) struct Carry {
-    kept: Mutex<BTreeMap<TenantId, Kept>>,
+    max_tenants: usize,
+    inner: Mutex<Inner>,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_TENANTS)
+    }
+}
+
+/// The memory of a tenant taken out for one run, and the epoch it was taken in.
+pub(crate) struct Taken {
+    pub kept: Option<Kept>,
+    pub epoch: u64,
 }
 
 impl Carry {
-    /// Drops what is kept for `tenant`.
+    pub(crate) fn new(max_tenants: usize) -> Self {
+        Self {
+            max_tenants: max_tenants.max(1),
+            inner: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Drops what is kept for `tenant`, and makes every run that holds its memory now drop it
+    /// instead of giving it back.
     pub(crate) fn forget_tenant(&self, tenant: TenantId) {
-        self.kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tenant);
+        let mut inner = self.lock();
+        inner.slots.remove(&tenant);
+        *inner.epochs.entry(tenant).or_default() += 1;
     }
 
     /// Takes the memory of `tenant` out (no lock is held across an await; a concurrent run
     /// meanwhile finds none and starts its own).
-    pub(crate) fn take(&self, tenant: TenantId) -> Option<Kept> {
-        self.kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tenant)
+    pub(crate) fn take(&self, tenant: TenantId) -> Taken {
+        let mut inner = self.lock();
+        let epoch = inner.epochs.get(&tenant).copied().unwrap_or(0);
+        let kept = inner.slots.remove(&tenant).map(|s| s.kept);
+        Taken { kept, epoch }
     }
 
-    pub(crate) fn put(&self, tenant: TenantId, kept: Kept) {
-        self.kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(tenant, kept);
+    /// Gives the memory back, unless the tenant was forgotten since `epoch`. Past the cap on
+    /// tenants the least recently used one is dropped.
+    pub(crate) fn put(&self, tenant: TenantId, kept: Kept, epoch: u64) {
+        let mut inner = self.lock();
+        if inner.epochs.get(&tenant).copied().unwrap_or(0) != epoch {
+            return;
+        }
+        inner.tick += 1;
+        let used = inner.tick;
+        inner.slots.insert(tenant, Slot { kept, used });
+        while inner.slots.len() > self.max_tenants {
+            let Some(oldest) = inner
+                .slots
+                .iter()
+                .min_by_key(|(_, s)| s.used)
+                .map(|(t, _)| *t)
+            else {
+                break;
+            };
+            inner.slots.remove(&oldest);
+        }
+    }
+
+    pub(crate) fn max_tenants(&self) -> usize {
+        self.max_tenants
+    }
+
+    /// Tenants with a memory in place now (one taken by a running run is not counted).
+    pub(crate) fn tenants(&self) -> usize {
+        self.lock().slots.len()
+    }
+
+    /// Whether the memory of `tenant` (in place now) names `claim`.
+    pub(crate) fn holds_claim(&self, tenant: TenantId, claim: ClaimId) -> bool {
+        self.lock()
+            .slots
+            .get(&tenant)
+            .is_some_and(|s| s.kept.subject_of.contains_key(&claim))
+    }
+
+    /// Subjects and claims kept for `tenant`, if it has a memory in place.
+    pub(crate) fn sizes(&self, tenant: TenantId) -> Option<(usize, usize)> {
+        self.lock()
+            .slots
+            .get(&tenant)
+            .map(|s| (s.kept.subjects.len(), s.kept.subject_of.len()))
     }
 }
 
@@ -79,6 +167,10 @@ pub(crate) struct Kept {
     empty: HashSet<NodeId>,
     /// Claim to its subject, for the claims in `subjects`.
     subject_of: HashMap<ClaimId, NodeId>,
+    /// The conflict nodes that are open or in review at `head`, once a run has read them by
+    /// status (the sweep needs them in every run). Ids only: the records are read at the run's
+    /// head. `None`: not known (never read, or more than [`MAX_OPEN`]).
+    open: Option<BTreeSet<NodeId>>,
 }
 
 impl Kept {
@@ -88,7 +180,18 @@ impl Kept {
             subjects: HashMap::new(),
             empty: HashSet::new(),
             subject_of: HashMap::new(),
+            open: None,
         }
+    }
+
+    /// The open and in-review conflict nodes at this memory's head, if known.
+    pub(crate) fn open_conflicts(&self) -> Option<&BTreeSet<NodeId>> {
+        self.open.as_ref()
+    }
+
+    /// Keeps the open and in-review conflict nodes read at this memory's head.
+    pub(crate) fn set_open_conflicts(&mut self, ids: BTreeSet<NodeId>) {
+        self.open = (ids.len() <= MAX_OPEN).then_some(ids);
     }
 
     pub(crate) fn head_is(&self, head: &CommitId) -> bool {
@@ -181,7 +284,22 @@ impl Kept {
         let mut claims: Vec<Claim> = Vec::new();
         for ((id, node), old) in changed.iter().zip(&now).zip(&before) {
             self.untrack_claim(ClaimId::from(*id));
+            if let Some(open) = &mut self.open {
+                open.remove(id);
+            }
             let Some(node) = node else { continue };
+            if node.ty.as_str() == Conflict::TYPE {
+                let Ok(rec) = Record::<Conflict>::from_node(node) else {
+                    return Ok(false);
+                };
+                if matches!(
+                    rec.value.status,
+                    ConflictStatus::Open | ConflictStatus::InReview
+                ) && let Some(open) = &mut self.open
+                {
+                    open.insert(*id);
+                }
+            }
             if old.is_none() && !self.knows(*id) && self.empty.len() < MAX_EMPTY {
                 self.empty.insert(*id);
             }
@@ -196,6 +314,9 @@ impl Kept {
             if !self.put_claim(claim) {
                 return Ok(false);
             }
+        }
+        if self.open.as_ref().is_some_and(|o| o.len() > MAX_OPEN) {
+            self.open = None;
         }
         self.head = head.clone();
         Ok(true)
