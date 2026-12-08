@@ -1,0 +1,9 @@
+id = "0162"
+title = "Remember jobs of a tenant run their model calls together"
+spec = "docs/specs/0162-remember-jobs-together.md"
+wave = "87"
+kind = "fix"
+depends_on = ["0155", "0159"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/chat/**"]
+crates = ["ko-worker", "ko-chat"]
+harness = "claude-code-standard"

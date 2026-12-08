@@ -1,0 +1,6 @@
+id = "0161"
+commit = "967b5d9"
+landed_at = "2026-12-08T12:15:45Z"
+agent = "worker0161"
+tests_passed = 693
+notes = "Claims of linked subjects answered from a per-tenant id set advanced from the log; warm group 166 to 14 reads; purge forgets it (lead wiring)"

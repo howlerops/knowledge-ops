@@ -185,8 +185,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0157 | Reading a person's memories does not read every version that names them | 84 | fix | claude-code-standard | landed | 3c53ce6 |
 | 0158 | The packs of one refresh are written in one commit | 84 | fix | claude-code-standard | landed | 3c53ce6 |
 | 0159 | The held backlog and the load rows after 0155 to 0158 | 85 | spike | claude-code-standard | landed | 9db4600 |
-| 0160 | The by-property read costs per call what it did before 0157 | 86 | fix | claude-code-standard | ready |  |
-| 0161 | Conflict detection does not read a subject's claims again for every group | 86 | fix | claude-code-standard | ready |  |
+| 0160 | The by-property read costs per call what it did before 0157 | 86 | fix | claude-code-standard | landed | 967b5d9 |
+| 0161 | Conflict detection does not read a subject's claims again for every group | 86 | fix | claude-code-standard | landed | 967b5d9 |
+| 0162 | Remember jobs of a tenant run their model calls together | 87 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
