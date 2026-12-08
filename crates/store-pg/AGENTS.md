@@ -187,3 +187,29 @@ either is missing they print `SKIPPED the file checks` and the SQL-level checks 
   client's `Execute` and simple `Query` messages. Exactly 1 per call at a commit (lineage cached), lookup + 1 at a
   branch, for 1 or 1,000 ids. It also compares with `get_node` at every ref, before and after a purge, and reads 5,101
   ids (two chunks).
+
+## The job read scope (spec 0155)
+
+- Inside a `ko_store::job_reads` scope `PgStore` answers from memory a read it already answered in that scope, keyed by the
+  statement's name, the commit id the read is addressed by and its arguments (`scoped.rs` builds keys and sizes):
+  `get_node`, `get_nodes` (per id: shares its entries with `get_node`, reads only the ids not yet read, remembers absent
+  ids too), `get_edge`, `nodes_by_type`, `nodes_by_prop` and `nodes_by_prop_path` (one key: path and value), `edges_from`,
+  `edges_to` (direction, node, type filter). A result is what the store returned; an error is never remembered.
+- Not remembered: `search_text`, `log`, `diff`, `get_commit`, `commit_at`, `branches`, `graph_exists`, `merge`/`commit`
+  themselves, `nodes_by_type_page`, `node_history`, the `explain_*` diagnostics, and anything outside the graph tables.
+  The lineage of a commit has its own process-wide cache already (commits never change).
+- The branch head (`lineage` at `Ref::Branch`, and `resolve`, which inside a scope goes through it) is read once per scope
+  and branch. It is forgotten when a commit attempt made in the scope returns (`commit` of any kind including group commit,
+  `merge` for the target, `create_branch`, `delete_branch`), whether it succeeded, failed with `HeadMoved` or was cancelled
+  (a drop guard). Writes that name a branch read it fresh (`lineage_fresh`: `merge`'s source, `create_branch`'s `from`).
+  A commit made by another task (a `tokio::spawn`, another process) is not seen by a scope that has the head: its own commit
+  with that head loses with `HeadMoved`, which forgets the head; the job's rerun is a new scope and reads the new one.
+- `purge_history` calls `note_purge(tenant)` when it returns (or fails): every scope in this process drops that tenant's
+  entries at its next access, and a read in flight across the purge is not stored. What stays: a job that began before another
+  process's purge keeps what it read until the job ends, as its snapshot does today (this process cannot see that purge). `scrub` does not change what reads return.
+- Cap: 20,000 entries and 64 MiB estimated (`node_bytes`: 160 + type + properties' text; edges 200 +). Past it the scope
+  stops remembering; reads answer from the database as before.
+- Tests: `tests/job_reads.rs` (statements counted at the wire with the relay now in `tests/common`): one statement for a
+  repeated read of each kind, the head read once across N reads, a commit and a `HeadMoved` each forgetting the head and the
+  rerun seeing the new head, two concurrent scopes sharing nothing, a spawned task reading without the scope, a purge
+  dropping the memory, the cap (entries and bytes), a cancelled scope freeing its memory.

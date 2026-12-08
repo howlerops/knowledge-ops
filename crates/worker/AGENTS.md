@@ -405,3 +405,30 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   lasts one job. The profile memo in `ko-packs` is process-wide for that reason.
 - `TenantRuntime::repair` lists every Source (`nodes_by_type Source`) and reads each one's marker and edges; it runs once
   per tenant per process start and on `Job::Repair`, not per save. Left in place.
+
+## One job reads once (spec 0155)
+
+- `Worker::run_in_lane` runs each attempt of a job inside `ko_store::job_reads::scope`, so a read the job repeats (the branch
+  head, a node by id, a by-property read, edges) is sent to Postgres once. A rerun after `HeadMoved` is a new attempt and so a new,
+  empty scope: it reads the head the winner left. A coalesced group runs as one job in one scope; when it fails and its jobs
+  run one by one, each is its own scope. The scope ends with the attempt (success, error or a cancelled future).
+- Scoped: only `Ingest` (a coalesced group), `Remember` and `Detect`, the kinds measured to repeat their reads (spike 0154).
+  `uses_read_scope(&Job)` is the rule and it is an allowlist. No scope: `Settle` and `PurgeErased` (they must read what the
+  store holds now), `Reindex` and `Repair` (each thing is read once), and every kind that may pick up another writer's commits
+  while it runs (`InterviewWork`, `Sync`, `RunSkill`, `Tick`, `FindGaps`, `ExtractFile`): inside a scope a job reads the head it
+  saw first. Add a kind only with a measurement and a look at what it reads while others write.
+  Request paths (chat asks, answers, search) never are: the scope is entered only here. `Worker::with_read_scopes(false)`
+  turns it off (a measurement switch, an incident lever).
+- Left out: the tenant's model settings (read once per model call, 54 repeats a group in 0154) and the queue and control
+  data. They are not graph reads addressed by a commit, so the store scope does not see them; they live in `ko-control`/
+  `ko-vault`/`TenantRuntime` (outside this item's files). The by-claim read loops of `ko-packs`/`ko-conflict` still send
+  distinct probes (0154 change 1); the scope only removes the exact repeats.
+- A job's reads are a snapshot of the head it first saw, until its own commit or a lost race. A job that waits for another
+  writer's data during its run (none does today) would not see it; reads at a commit never change.
+- Test `tests/job_scope.rs` (offline): `Scoping`, a store over the env's `MemoryStore`, memoizes through `job_reads` the way
+  `PgStore` does and counts the calls that reach the inner store (a statement on Postgres). An ingest group of 4 sources and a
+  Remember job make fewer such calls with the scope than with `with_read_scopes(false)` (280 to 158 and 9 to 7 on a fresh
+  tenant); `Settle`, `PurgeErased` run unscoped; a failed job puts nothing in a caller's scope; a job that loses a head race
+  (another writer commits first) reruns in a new scope, reads the new head and succeeds. The worker crate has no Postgres
+  dev-dependency; the same two jobs over `PgStore` through a counting relay (a temporary test) sent 323 and 217 statements
+  (ingest group, off and on) and 16 and 14 (Remember) on a fresh tenant.

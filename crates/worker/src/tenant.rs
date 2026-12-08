@@ -404,6 +404,8 @@ impl TenantRuntime {
         ko_ontology::forget_cached(&sys);
         let applied = self.graph.apply_purge(&sys, plan, now).await;
         ko_ontology::forget_cached(&sys);
+        // The pack builder carries the tenant's open conflicts (ids) from job to job (spec 0156).
+        self.packs.forget_tenant(self.tenant.id);
         let report = applied?;
         if let Some(text) = &self.text {
             self.forget_text_after(text, &sys, &report).await;

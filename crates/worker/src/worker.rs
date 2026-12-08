@@ -687,14 +687,17 @@ impl Worker {
     }
 }
 
-/// Whether a job runs inside a read scope (`ko_store::job_reads`, spec 0155): a job that asks
-/// the store the same question again and again does; erasure (`Settle`, which follows an
-/// erasure commit and may purge) and purge jobs must read what the store holds now, and the two
-/// whole-graph scans (`Reindex`, `Repair`) read each thing once, so a scope would only copy it.
+/// Whether a job runs inside a read scope (`ko_store::job_reads`, spec 0155). Only the kinds
+/// measured to repeat their reads (spike 0154) do: a save's `Ingest` group, `Remember` and
+/// `Detect`. Inside a scope a job reads the head it saw first, so a kind that may wait for or
+/// pick up another writer's commits mid-run (`InterviewWork`, `Sync`, `RunSkill`, `Tick`,
+/// `FindGaps`), erasure (`Settle`, purge jobs: they must read what the store holds now) and the
+/// whole-graph scans (`Reindex`, `Repair`) run without one. Add a kind here only with a
+/// measurement and a look at what it reads while others write.
 pub fn uses_read_scope(job: &Job) -> bool {
-    !matches!(
+    matches!(
         job,
-        Job::Settle { .. } | Job::PurgeErased { .. } | Job::Reindex { .. } | Job::Repair { .. }
+        Job::Ingest { .. } | Job::Remember { .. } | Job::Detect { .. }
     )
 }
 

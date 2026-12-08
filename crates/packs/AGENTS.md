@@ -182,7 +182,7 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
   The cap is a judgement: the per-claim path costs about 50 statements (11 ms at 0.23 ms, spike 0154) a pack and
   a job builds some 13 packs, so the one read must stay under about 150 ms, which 5,000 rows keeps with room.
 - Tenancy: the set is per tenant inside the builder, never used for another tenant; `PackBuilder::forget_tenant`
-  drops it. A builder is a job's, so nothing outlives the job; the host's purge need not call anything.
+  drops it. The worker keeps one builder per tenant for the life of the process, so the set outlives a job: it is ids only, is brought to each new head from the log, and the worker's purge calls `forget_tenant` (`crates/worker/src/tenant.rs`).
 - `incremental.rs` still reads `conflicts_naming` at `built_from` for a full pack's changed cited claims (a read at an old
   commit, per changed claim); left.
 - `PackBuilder::with_per_claim_conflict_reads()` (doc(hidden)) keeps the old path for the tests. Before and after, for one

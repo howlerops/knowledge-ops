@@ -135,3 +135,20 @@ implements it.
   wrappers (`ScrubbingStore`) must forward it (`crates/api/tests/store_wrapper_forwards.rs`).
 - Conformance case `get_nodes_reads`: order, duplicates, a missing id, a deleted node, an old commit, a branch, the
   empty list, another tenant's id; each answer is checked against `get_node` and against the expected values.
+
+## The job read scope (spec 0155)
+
+- `ko_store::job_reads`: a `tokio::task_local!` memory entered with `scope(fut)` (or `scope_with(Limits, fut)`). A backend
+  that finds one active (`is_active`) answers a read it already answered in it: `memo` for one read, `recall` and `remember`
+  (with a `ticket` taken before the read) where it answers in parts, `head_memo` for a branch head, `head_guard` (forgets the
+  head when dropped), `PurgeMark`/`note_purge(tenant)` after a history rewrite. `MemoryStore` does not use it (it has no
+  statements to save). Keys are strings the backend builds; values are `Any + Clone`; the tenant is kept apart by the scope.
+- Not shared: a task-local does not follow `tokio::spawn`, so a spawned task reads without a scope; two scopes never see each
+  other's entries; outside a scope every function is a no-op or a plain read. A scope inside a scope is a new, empty one.
+- Bounded: `MAX_ENTRIES` (20,000) entries and `MAX_BYTES` (64 MiB, an estimate the backend gives with each value). Past either
+  the scope stops remembering; nothing is evicted; reads still answer. Freed when the scope's future ends or is dropped.
+- A head read, a commit attempt or a purge that overlaps a read keeps the answer out of the memory (tickets and a per-branch
+  count), so a read that began before a commit returned is never stored as current.
+- Purge: `note_purge(tenant)` bumps a per-tenant count; every scope drops that tenant's entries at its next access. A purge by
+  another process is not seen (see `crates/store-pg/AGENTS.md`).
+- Tests: unit tests in `job_reads.rs` (offline, no database).
