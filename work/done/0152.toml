@@ -1,0 +1,6 @@
+id = "0152"
+commit = "9abfddc"
+landed_at = "2026-12-08T04:10:59Z"
+agent = "worker0152"
+tests_passed = 0
+notes = "fly.toml for ko-server on Postgres with index and vault on a volume; deploy-fly workflow (manual); check_fly.sh. Nothing run against Fly by the worker."
