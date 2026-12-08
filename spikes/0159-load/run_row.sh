@@ -9,7 +9,7 @@ set -u
 REPO=/home/user/knowledge-ops
 R=/var/tmp/ko-load159
 KIND=$1; NAME=$2; BIN=$3; TAG=$4
-export KO_LOAD_PAUSE_FILE=$R/pause KO_LOAD_API_PORT=39911 KO_LOAD_API2_PORT=39912 KO_LOAD_STUB_PORT=39910 KO_LOAD_PG_DB=ko_w159 KO_LOAD_ROOT=$R KO_LOAD_BIN=$R/$BIN
+export KO_LOAD_NO_PROBE=${NOPROBE:-} KO_LOAD_PAUSE_FILE=$R/pause KO_LOAD_API_PORT=39911 KO_LOAD_API2_PORT=39912 KO_LOAD_STUB_PORT=39910 KO_LOAD_PG_DB=ko_w159 KO_LOAD_ROOT=$R KO_LOAD_BIN=$R/$BIN
 cd $REPO/scripts/load
 case $KIND in
   held) E8=${8:-}; [ -z "$E8" ] && E8='{}'; export KO_PLAN_ENV="$E8"; PLANFILE=plan_fixed159.json ;;

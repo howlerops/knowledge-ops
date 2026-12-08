@@ -1,0 +1,7 @@
+Claim by subject (the most claimed subject) | before 0157 | execution ms [0.605, 0.635, 0.64, 0.762, 1.095] | median 0.64 | first plan buffers ('1176', '') | result rows 68
+Claim by subject (the most claimed subject) | after 0157 | execution ms [1.094, 1.123, 1.139, 1.143, 1.537] | median 1.139 | first plan buffers ('1208', '') | result rows 68
+Claim by subject (a subject of median claim count) | before 0157 | execution ms [0.415, 0.426, 0.44, 0.531, 0.931] | median 0.44 | first plan buffers ('873', '') | result rows 50
+Claim by subject (a subject of median claim count) | after 0157 | execution ms [0.852, 0.866, 0.951, 1.271, 1.29] | median 0.951 | first plan buffers ('905', '') | result rows 50
+Claim by object (the most frequent string object): no value in this tenant
+Conflict by claims (a claim named by a conflict): no value in this tenant
+Memory by person (the person with most memories): no value in this tenant

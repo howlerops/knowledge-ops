@@ -279,6 +279,12 @@ shape of the real one (`evals/results/superseded/README.md`).
   a job gave 1.4 times, with one pack commit 1.63 times (prototype,
   `spikes/0154-job-time/proto.patch`). Batching the conflict reads as `@> ANY` was
   slower: do not retry that shape. The target is saves, two jobs each.
+- **0155 to 0159:** per-job read memory, conflicts read once, typed by-property index,
+  one commit per pack refresh. Held backlog 136 s to 100 s; statements per save 292 to
+  134. 0157 made the common by-property read about 1.9 times dearer per call (cause not
+  found; 0160). With a 0.2 s model the same backlog takes 490 s and the wait is model
+  calls made one at a time, not the database: measure with latency before tuning SQL
+  further.
 
 ## Suggested order
 

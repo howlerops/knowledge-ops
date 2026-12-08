@@ -1,0 +1,25 @@
+1796725199.901184694 
+1796725201.911333090 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0.0, "jitter": 0.0}
+1796725203.920247668 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0.0, "jitter": 0.0}
+1796725205.929711570 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0.0, "jitter": 0.0}
+1796725207.940399590 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0.0, "jitter": 0.0}
+1796725209.948591033 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0.0, "jitter": 0.0}
+1796725211.957351115 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0.0, "jitter": 0.0}
+1796725213.966080193 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725215.974998253 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725217.984904522 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725219.995213304 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725222.006350134 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725224.015832926 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725226.024996801 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725228.034523634 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725230.043708299 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725232.053621502 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725234.063259520 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725236.071375041 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725238.082546684 {"calls": {}, "inflight": 0, "peak": 0, "latency": 0, "jitter": 0.0}
+1796725240.092797561 {"calls": {"router": 1}, "inflight": 0, "peak": 1, "latency": 0, "jitter": 0.0, "busy_s": {"router": 0.00016485300147905946}}
+1796725242.102193201 {"calls": {"router": 1, "answer": 1}, "inflight": 0, "peak": 1, "latency": 0, "jitter": 0.0, "busy_s": {"router": 0.00016485300147905946, "answer": 0.00026149900077143684}}
+1796725244.111095493 {"calls": {"router": 1, "answer": 1}, "inflight": 0, "peak": 1, "latency": 0, "jitter": 0.0, "busy_s": {"router": 0.00016485300147905946, "answer": 0.00026149900077143684}}
+1796725246.119842455 {"calls": {"router": 1, "answer": 1}, "inflight": 0, "peak": 1, "latency": 0, "jitter": 0.0, "busy_s": {"router": 0.00016485300147905946, "answer": 0.00026149900077143684}}
+1796725248.128456345 {"calls": {"router": 2, "answer": 1}, "inflight": 0, "peak": 1, "latency": 0, "jitter": 0.0, "busy_s": {"router": 0.00023571700148750097, "answer": 0.00026149900077143684}}

@@ -487,6 +487,41 @@ group's packs. Estimated together: 22 to 25 saves a second on one lane, not meas
 needs the owner; and a run with model latency, where the model limiter is expected to
 become the wait (44 model calls a group).
 
+## After the four job fixes (spike 0159, 2026-12-08)
+
+`docs/spikes/0159-load-after-job-reads.md`. Specs 0155 to 0158 landed; same held backlog
+(1,260 saves, one lane, stub model).
+
+| | 0154 baseline | Now |
+|---|---|---|
+| Time to empty (s), two runs | 142, 130 | 100.0, 99.9 |
+| Saves stored per second | 8.9, 9.7 | 12.6 |
+| SQL statements per save | 292 | 134 |
+| Worker commits per save | 2.62 | 0.66 |
+| Packs step per group | 808 ms | 283 ms |
+| Remember job | 20.3 ms | 4.7 ms |
+
+- 1.36 times, not the 1.63 the prototypes showed. The gap is a regression from 0157: the
+  by-property statement costs about 1.9 times as much per call for the common narrow
+  read (`Claim` by `subject`: 0.64 to 1.14 ms in psql on this tenant), and a group makes
+  728 of those. `ask` p50 rose from 0.32 to 0.41 s at 8 clients, probably the same.
+  The cause inside the statement is not found.
+- Saves did not get slower (98.8 a second save-only at 8 writers, 52.7 at 32). Search
+  p95 at 64 clients 0.48 s. The queue empties in 61 s after a 20 s burst at 8 chat
+  writers (96 s before).
+- The 0157 migration on a 110,603-row tenant took 7.2 s at first start; the text table
+  grew 60% (every row rewritten) until vacuumed.
+- With a model of 0.2 s a call the backlog takes 490 s (2.6 saves a second). The model
+  limiter is not the wait. Remember jobs, each one model call run alone in the lane,
+  are 53%; the groups' conflict checks and pack summaries the rest.
+- Nothing lost, leaked or failed in any row.
+
+Next, in order: the by-property statement back to its old cost per call (0160); the
+claims about a subject not read again for every claim of every group (0161); then,
+because a real model changes what the wait is, Remember jobs and a group's model calls
+run several at once under the model limiter; the usage meter written once per job.
+50 saves a second still needs pack refresh off the group's path (owner decision).
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

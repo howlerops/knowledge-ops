@@ -1,0 +1,67 @@
+
+## remember: 340 jobs; 12.8 statements a job (0.0 BEGIN or COMMIT), 1.5 ms inside Postgres a job, 1.5 repeats a job
+  repeats   1.00 a job  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  repeats   0.23 a job  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  repeats   0.14 a job  WITH picked AS ( SELECT id FROM jobs WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now(
+  repeats   0.14 a job  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs   2.00 a job,  0.026 ms each  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  runs   2.00 a job,  0.062 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  runs   2.00 a job,  0.065 ms each  INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+  runs   1.94 a job,  0.073 ms each  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs   1.00 a job,  0.036 ms each  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs   1.00 a job,  0.695 ms each  by_prop ty=Memory key=person
+  runs   1.00 a job,  0.059 ms each  DELETE FROM jobs WHERE id = $1 AND state <> 'dead'
+  runs   0.95 a job,  0.180 ms each  WITH picked AS ( SELECT id FROM jobs WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now(
+  runs   0.94 a job,  0.034 ms each  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  runs   0.01 a job,  1.353 ms each  select coalesce(sum((state='queued')::int),0) || ',' || coalesce(sum((state='leased')::int),0) from jobs
+  runs   0.00 a job,  0.404 ms each  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $1 AND c.line = ANY($2:
+  runs   0.00 a job,  0.103 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($2::uuid[]) AS u(id) CROSS JOIN LAT
+
+## ingest: 23 jobs; 1485.3 statements a job (8.2 BEGIN or COMMIT), 688.9 ms inside Postgres a job, 118.5 repeats a job
+  repeats  40.39 a job  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  repeats  23.78 a job  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  repeats  19.74 a job  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  repeats  14.78 a job  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  repeats   6.61 a job  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  repeats   3.48 a job  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $1 AND c.line = ANY($2:
+  repeats   3.09 a job  BEGIN
+  repeats   3.09 a job  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko
+  repeats   3.09 a job  COMMIT
+  repeats   0.48 a job  select coalesce(sum((state='queued')::int),0) || ',' || coalesce(sum((state='leased')::int),0) from jobs
+  runs 727.70 a job,  0.654 ms each  by_prop ty=Claim key=subject
+  runs 211.52 a job,  0.503 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  runs 118.61 a job,  0.050 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2
+  runs  87.17 a job,  0.072 ms each  INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+  runs  60.00 a job,  0.045 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.edge_id = $2
+  runs  46.70 a job,  0.124 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 A
+  runs  41.39 a job,  0.024 ms each  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  runs  27.91 a job,  0.613 ms each  by_prop ty=Pack key=target
+  runs  24.78 a job,  0.042 ms each  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs  21.39 a job,  0.075 ms each  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs  16.09 a job,  0.579 ms each  by_prop ty=Conflict key=claims
+  runs  14.78 a job,  0.070 ms each  DELETE FROM jobs WHERE id = $1 AND state <> 'dead'
+  runs  13.74 a job,  0.630 ms each  by_prop ty=Claim key=object
+  runs  12.70 a job,  0.498 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($2::uuid[]) AS u(id) CROSS JOIN LAT
+
+## tick: 1 jobs; 441.0 statements a job (0.0 BEGIN or COMMIT), 169.8 ms inside Postgres a job, 266.0 repeats a job
+  repeats 177.00 a job  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  repeats  26.00 a job  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  repeats  26.00 a job  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2
+  repeats  15.00 a job  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  repeats  13.00 a job  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 A
+  repeats   8.00 a job  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  repeats   1.00 a job  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs 178.00 a job,  0.047 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  runs 178.00 a job,  0.016 ms each  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  runs  28.00 a job,  0.038 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2
+  runs  16.00 a job,  0.032 ms each  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  runs  14.00 a job,  0.073 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 A
+  runs  10.00 a job,  0.093 ms each  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs   7.00 a job,  0.599 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($2::uuid[]) AS u(id) CROSS JOIN LAT
+  runs   2.00 a job,  0.059 ms each  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs   1.00 a job,  0.332 ms each  WITH picked AS ( SELECT id FROM jobs WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now(
+  runs   1.00 a job,  1.247 ms each  select string_agg(state || '=' || n, ',') from (select state, count(*) n from jobs group by 1 order by 1) t
+  runs   1.00 a job, 134.302 ms each  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $1 AND c.line = ANY($2:
+  runs   1.00 a job,  0.708 ms each  select pg_database_size(current_database())
+  runs   1.00 a job,  2.456 ms each  select c.relname || '|' || pg_total_relation_size(c.oid) from pg_class c where c.relkind in ('r','p') and c.re
+  runs   1.00 a job,  4.195 ms each  select count(*) from commits

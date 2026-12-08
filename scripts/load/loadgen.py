@@ -665,7 +665,7 @@ class LagProbe:
         self.task = None
 
     def offer(self, tok: str, who: int):
-        if not self.open:
+        if not self.open or os.environ.get("KO_LOAD_NO_PROBE"):  # spec 0159: KO_LOAD_NO_PROBE=1 takes no samples (the searches of the probe run in the server during a drain)
             return
         self.offered += 1
         if self.offered % self.every == 0 and len(self.pending) < self.cap:
