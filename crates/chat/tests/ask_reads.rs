@@ -501,12 +501,23 @@ async fn world(n: usize) -> World {
                 .unwrap_or_default()
                 .to_owned();
             let w = words(&m);
+            // A message that starts with "Please" states a preference (spec 0157's test).
+            let (intent, noted) = if m.starts_with("Please") {
+                ("preference", json!(m))
+            } else {
+                ("question", Value::Null)
+            };
             reply(json!({
                 "ack": "Got it.", "plan": "answer", "clarifying_question": null,
                 "search_terms": w, "types": [],
-                "standalone_question": m, "intent": "question", "noted": null
+                "standalone_question": m, "intent": intent, "noted": noted
             }))
         }
+        Purpose::Memory => reply(json!({
+            "add": [{ "kind": "about_me", "text": "Runs EMEA sales." }],
+            "update": [{ "index": 0, "text": "Prefers very short answers." }],
+            "remove": []
+        })),
         Purpose::Answer => reply(json!({
             "answerable": true, "answer": "Net 30 [1].", "used": [1], "confidence": 0.9
         })),
@@ -684,4 +695,51 @@ async fn an_unanswered_ask_reads_the_same_on_a_small_and_a_large_tenant() {
         ta.keys()
             .any(|k| k.starts_with("nodes_by_prop Question text"))
     );
+}
+
+/// Spec 0157: a `Remember` run reads the person's memories once. The job runs on a tenant with
+/// 2 and with 200 rounds of unrelated records (other people's memories among them), the store
+/// counts every `Memory` by `person` read, and the memories written are those the old path
+/// wrote: the existing one reworded (index 0), the new one added, oldest first.
+#[tokio::test]
+async fn a_remember_run_reads_the_persons_memories_once() {
+    for n in [2, 200] {
+        let w = world(n).await;
+        let thread = w.engine.create_thread(&w.ctx(), None, ts(1)).await.unwrap();
+        let sink = CollectSteps::new();
+        let asked = w
+            .engine
+            .ask(
+                &w.ctx(),
+                thread.id,
+                "Please keep answers very short",
+                &sink,
+                ts(2),
+            )
+            .await
+            .unwrap();
+        w.store.take();
+        let made = w
+            .engine
+            .remember(&w.ctx(), asked.turn.id, ts(5))
+            .await
+            .unwrap();
+        let calls = w.store.take();
+        let reads: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("nodes_by_prop Memory person"))
+            .collect();
+        assert_eq!(reads.len(), 1, "n={n}: {calls:?}");
+        assert_eq!(
+            made.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            ["Prefers very short answers.", "Runs EMEA sales."],
+            "n={n}"
+        );
+        let all = w.engine.memories(&w.ctx()).await.unwrap();
+        assert_eq!(
+            all.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            ["Prefers very short answers.", "Runs EMEA sales."],
+            "n={n}: stored, oldest first"
+        );
+    }
 }

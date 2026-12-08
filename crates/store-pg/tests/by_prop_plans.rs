@@ -588,6 +588,16 @@ async fn memories_by_person_cost_follows_the_memories_not_the_other_types() {
                 .await
                 .unwrap();
             assert_eq!(got.len(), MEMORIES);
+            let t0 = Instant::now();
+            for _ in 0..100 {
+                s.nodes_by_prop(&c, &Ref::main(), &ty, "person", &json!("p1"))
+                    .await
+                    .unwrap();
+            }
+            println!(
+                "memories by person: analyze={analyze} other versions={others}: mean {:?}",
+                t0.elapsed() / 100
+            );
             let h = s.lineage(&c, &Ref::main()).await.unwrap();
             let stmt = ko_store_pg::statement_text("by_prop", c.tenant().as_uuid()).unwrap();
             let params = vec![

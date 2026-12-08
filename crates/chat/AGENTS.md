@@ -94,3 +94,14 @@ same layer as `skills` and `connectors`.
 - Bounded by the thread or by config, left: `turns_of` and the per-turn `node` in `prepare` (turns
   of this thread), `restrictions` (citations and pack citations), the topic counters (cited
   subjects). `popular_subjects` and the erase paths list a whole type by design (not on the ask).
+
+## Remember reads the memories once (spec 0157)
+
+- `remember` reads the person's memories once, with the system view at commit `read_at`, for the prompt. The write's view
+  (`begin`, the system's view of `main`, pinned to the head it reads) starts from that same list when its commit is `read_at`
+  (same principal, same commit, same set); if any commit landed during the model call it reads again, so a memory changed in
+  between is never overwritten from a stale list. A retry after `HeadMoved` always reads again (the head is newer).
+  The reads that were already skipped stay skipped: memory off for the person, and an intent of `Question` or `Other`, return
+  before the first read.
+- Test: `tests/ask_reads.rs` `a_remember_run_reads_the_persons_memories_once` (one `nodes_by_prop Memory person` per run on
+  a small and a large tenant; the memories written are the reworded one and the new one, oldest first).

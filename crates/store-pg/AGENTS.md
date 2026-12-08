@@ -213,3 +213,31 @@ either is missing they print `SKIPPED the file checks` and the SQL-level checks 
   repeated read of each kind, the head read once across N reads, a commit and a `HeadMoved` each forgetting the head and the
   rerun seeing the new head, two concurrent scopes sharing nothing, a spawned task reading without the scope, a purge
   dropping the memory, the cap (entries and bytes), a cancelled scope freeing its memory.
+
+## The type is in the by-property index (spec 0157)
+
+- Cause: the candidates of `by_prop` came from `node_text_props` (GIN over `props` only), so a read of `Memory` by `person`
+  fetched every stored version that names the person, of any type (Turn, Claim, Thread ... 3,250 in the spike), and tested
+  the type afterwards in the `LATERAL` probe of `node_versions`. Cost grew with the person's history in other types
+  (`tests/by_prop_plans.rs`: 2,571 buffers at 1,000 other versions, 48,885 at 16,000, for 30 memories).
+- `node_text.ty` (copy of `node_versions.ty`, written by `INSERT_NODES`) and a second GIN index `node_text_typed` over
+  `node_text_key(ty, props)` = `{"t": type, "p": props}` (an IMMUTABLE SQL function in `schema.sql`; `btree_gin` would need an
+  extension and, with a schema per test, a search path that finds it). The statement probes `{"t": $2, "p": {k: v}}` and the
+  array form, built in SQL from `$2`, `$5`, `$6` (the six parameters and their types are unchanged). Two more probes with
+  `"t": null` find a version whose `ty` is NULL (written by a build from before the column, or not reached by the backfill),
+  so nothing is lost while a rolling upgrade or the backfill runs; they find nothing otherwise (about 16 buffers).
+- `migrate()`: `ALTER TABLE node_text ADD COLUMN ty` (instant), the function, the parent index `ON ONLY`; then, per partition
+  with no valid typed index, `backfill_ty` (10,000 rows to a statement, each its own transaction, walking the primary key; rows
+  already right are not written) and `CREATE INDEX CONCURRENTLY` + attach, under the migrate lock. Cost on a large table: one
+  UPDATE of every live text row (a new heap tuple, and new entries in the `tokens` and `props` GIN indexes, since the update
+  is not HOT on full pages; WAL about the size of the table) and one index build over the partition. Expect minutes per
+  million rows; commits and reads go on during it. A partition that has its typed index is skipped (no scan at startup).
+  `node_text_props` is kept (existing tests and old builds use it): it is no longer read by `by_prop` and can be dropped
+  in a later spec, which also saves one GIN write per node version.
+- A store that has not seen the column (started before `migrate`) writes with `INSERT_NODES_UNTYPED`
+  (`PgStore::has_ty_column`, asked until true, then never); `migrate` sets it.
+- Plans (`tests/by_prop_plans.rs`): `Memory` by `person`, 30 memories with 3 versions each: 564-572 buffers, 270 rows at 1,000
+  and at 16,000 versions of other types (before: 2,571 / 1,180 and 48,885 / 32,270), no Seq Scan, custom and generic plan,
+  with and without statistics. `Claim` by `subject` and `Conflict` by `claims` with other types naming the same values:
+  87-93 and 27-31 buffers, flat from 2,000 to 20,000. The by-property read of the earlier tests: 83-86 buffers (was 67-70).
+  `tests/by_prop_typed.rs`: migrating a database from before the column, a NULL `ty` still found.

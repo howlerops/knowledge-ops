@@ -497,6 +497,9 @@ impl ChatEngine {
         if matches!(turn_rec.intent, Intent::Question | Intent::Other) {
             return Ok(Vec::new());
         }
+        // The one read of the person's memories in this job (spec 0157). It is the list shown to
+        // the model, and the list the write starts from when the head has not moved since.
+        let read_at = sys.commit().clone();
         let existing = self.memories_in(&sys, person).await?;
         let mut prompt = format!("Message: {}\n", turn_rec.message);
         if turn_rec.intent == Intent::Preference
@@ -542,11 +545,20 @@ impl ChatEngine {
         }
         let out = &out;
         let existing = &existing;
+        let read_at = &read_at;
         let thread = turn_rec.thread;
         let message = turn_rec.message.as_str();
         retry(move || async move {
             let (view, mut tx) = self.begin(ctx, Actor::Person(person)).await?;
-            let mut current = self.memories_in(&view, person).await?;
+            // Both views are the system's view of `main`: at the same commit they show the same
+            // memories, so the list read above is passed along. If any commit landed since (the
+            // model call takes time), the write is pinned to a newer head and starts from a
+            // fresh read, so a memory changed in between is never overwritten from a stale list.
+            let mut current = if view.commit() == read_at {
+                existing.clone()
+            } else {
+                self.memories_in(&view, person).await?
+            };
             // Indexes refer to the list shown to the model, which is what `existing` was.
             let shown = existing;
             let scope = tx.ensure_scope(
