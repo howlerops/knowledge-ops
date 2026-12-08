@@ -1,0 +1,6 @@
+id = "0170"
+commit = "6c57c61"
+landed_at = "2026-12-08T21:40:20Z"
+agent = "sonnet-0170"
+tests_passed = 6
+notes = "A lost commit re-plans only packs whose cited claims, listed conflicts, own node or target changed; added claims do not (the pack is written behind and the next refresh has them). Clock per lease in the server's drains. Sent back once (first rule re-planned the tenant and type packs on every save). Full check and conformance pass; 1043 database tests pass, the two ko-store-pg conformance purge cases failed once on the known snapshot flake and pass alone 3/3."
