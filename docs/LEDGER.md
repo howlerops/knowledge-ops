@@ -184,7 +184,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0156 | Conflicts naming a claim are not read one claim at a time | 83 | fix | claude-code-standard | landed | df7e471 |
 | 0157 | Reading a person's memories does not read every version that names them | 84 | fix | claude-code-standard | landed | 3c53ce6 |
 | 0158 | The packs of one refresh are written in one commit | 84 | fix | claude-code-standard | landed | 3c53ce6 |
-| 0159 | The held backlog and the load rows after 0155 to 0158 | 85 | spike | claude-code-standard | ready |  |
+| 0159 | The held backlog and the load rows after 0155 to 0158 | 85 | spike | claude-code-standard | landed | 9db4600 |
 
 <!-- adlc:end -->
 
