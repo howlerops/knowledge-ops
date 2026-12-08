@@ -498,10 +498,11 @@ impl PackBuilder {
                     // new head make stale: those keys are planned again, at the new head;
                     // every other pack is as the new head would give it, and is committed
                     // pinned to the new head as it is. `None`: the log cannot say.
-                    let redo: Vec<usize> = match self.moved_keys(ctx, keys, &head, &moved).await? {
-                        Some(redo) => redo,
-                        None => all.clone(),
-                    };
+                    let redo: Vec<usize> =
+                        match self.moved_keys(ctx, keys, &outcomes, &head, &moved).await? {
+                            Some(redo) => redo,
+                            None => all.clone(),
+                        };
                     if !redo.is_empty() {
                         passes += 1;
                         if passes > MAX_COMMIT_ATTEMPTS {
@@ -545,20 +546,28 @@ impl PackBuilder {
         Ok(())
     }
 
-    /// The indices of `keys` whose own inputs the commits after `since`, up to `head`, may have
-    /// changed (spec 0170); `None` when that cannot be said exactly, and then every key is
+    /// The indices of `keys` whose built outcome the commits after `since`, up to `head`, have
+    /// invalidated (spec 0170); `None` when that cannot be said exactly, and then every key is
     /// planned again.
     ///
-    /// A key is named when a commit's claim or conflict change makes it stale (`stale_after`,
-    /// the rule ingest uses), when a commit changed the pack's own node or its target node,
-    /// and, for a Goal pack, when a commit changed any edge (the goal's members are read from
-    /// edges). The answer is `None` when `since` is not among the first parents of `head`
-    /// within the scan, a commit on the way is a merge, too many nodes changed, or a Role
-    /// changed (the profiles then may differ).
+    /// A commit can do two things to a pack that is built but not yet written. It can
+    /// **invalidate** what the pack says: change, retract, supersede, delete, erase or relabel
+    /// a claim the pack cites or a conflict it lists, change the pack's own node or its target
+    /// node, or (Goal pack) change a `SERVES_GOAL` edge. That key is planned again. Or it can
+    /// only **add**: a new claim or conflict the pack does not cite or list, which is how every
+    /// ordinary save touches the Tenant, Type and Node packs of its subject. That key is
+    /// written as built, with `built_from` the head it was planned at: it is behind, the save
+    /// has queued the next refresh, and the next plan (`plan_at`) compares the pack with the
+    /// claims at the head it reads, so a pack without the new claims is never taken as current.
+    ///
+    /// The answer is `None` when `since` is not among the first parents of `head` within the
+    /// scan, a commit on the way is a merge, too many nodes changed, or a Role changed (the
+    /// profiles then may differ).
     async fn moved_keys(
         &self,
         ctx: &TenantCtx,
         keys: &[PackKey],
+        outcomes: &[Outcome],
         since: &CommitId,
         head: &CommitId,
     ) -> Result<Option<Vec<usize>>, PackError> {
@@ -580,13 +589,15 @@ impl PackBuilder {
             return Ok(None);
         };
         let mut touched: BTreeSet<NodeId> = BTreeSet::new();
-        let mut edges_changed = false;
+        let mut edges: Vec<(ko_store::Commit, Vec<ko_kernel::EdgeId>)> = Vec::new();
         for commit in &between {
             if commit.parents.len() != 1 {
                 return Ok(None);
             }
             touched.extend(commit.changed_nodes.iter().copied());
-            edges_changed |= !commit.changed_edges.is_empty();
+            if !commit.changed_edges.is_empty() {
+                edges.push((commit.clone(), commit.changed_edges.clone()));
+            }
             if touched.len() > MAX_MOVED_NODES {
                 return Ok(None);
             }
@@ -595,26 +606,59 @@ impl PackBuilder {
         if roles_among(&*store, ctx, head, since, &touched_ids).await? {
             return Ok(None);
         }
-        let mut stale: BTreeSet<SortKey> = BTreeSet::new();
-        for commit in &between {
-            let own = matches!(&commit.meta.cause, Cause::System { job } if job == "packs");
-            if !own {
-                for key in self.stale_after(ctx, commit).await? {
-                    stale.insert(key.sort_key());
+        // Goal packs read their members from `SERVES_GOAL` edges: only those matter.
+        let mut goal_edges = false;
+        if keys.iter().any(|k| matches!(k.target, PackTarget::Goal(_))) {
+            let mut read = 0usize;
+            'edges: for (commit, ids) in &edges {
+                let mut refs = vec![Ref::Commit(commit.id.clone())];
+                refs.extend(commit.parents.first().map(|p| Ref::Commit(p.clone())));
+                for id in ids {
+                    for r in &refs {
+                        read += 1;
+                        if read > MAX_MOVED_NODES {
+                            goal_edges = true;
+                            break 'edges;
+                        }
+                        if let Some(e) = store.get_edge(ctx, r, *id).await?
+                            && e.ty.as_str() == SERVES_GOAL
+                        {
+                            goal_edges = true;
+                            break 'edges;
+                        }
+                    }
                 }
             }
         }
         let mut redo = Vec::new();
-        for (i, key) in keys.iter().enumerate() {
-            let target_touched = match &key.target {
-                PackTarget::Node(n) => touched.contains(n),
-                PackTarget::Goal(g) => touched.contains(&NodeId::from(*g)) || edges_changed,
+        for (i, (key, outcome)) in keys.iter().zip(outcomes).enumerate() {
+            // What the built outcome rests on: its pack node, the claims it cites, the
+            // conflicts it lists, and its target node.
+            let mut watch: BTreeSet<NodeId> = BTreeSet::new();
+            watch.insert(key.pack_id().into());
+            match outcome {
+                Outcome::Write(pending, _) => {
+                    watch.extend(pending.citations.iter().map(|c| NodeId::from(*c)));
+                    watch.extend(pending.conflict_ids.iter().map(|c| NodeId::from(*c)));
+                }
+                Outcome::Unchanged(Some(pack)) => {
+                    watch.extend(pack.citations.iter().map(|c| NodeId::from(*c)));
+                    watch.extend(pack.open_conflicts.iter().map(|c| NodeId::from(*c)));
+                }
+                _ => {}
+            }
+            let goal = match &key.target {
+                PackTarget::Node(n) => {
+                    watch.insert(*n);
+                    false
+                }
+                PackTarget::Goal(g) => {
+                    watch.insert(NodeId::from(*g));
+                    goal_edges
+                }
                 PackTarget::Tenant | PackTarget::Type(_) => false,
             };
-            if stale.contains(&key.sort_key())
-                || touched.contains(&NodeId::from(key.pack_id()))
-                || target_touched
-            {
+            if goal || !watch.is_disjoint(&touched) {
                 redo.push(i);
             }
         }

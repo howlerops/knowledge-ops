@@ -1036,6 +1036,33 @@ impl World {
         })
     }
 
+    /// A save through the real ingest path that arrives while a refresh runs: a source with a
+    /// claim about Acme, captured (the head moves) and ingested at once by `other`, a worker of
+    /// another runtime (its own lane), as another process would. The ingest queues the refresh
+    /// that covers its claim.
+    fn ingested_save(&self, n: usize, other: Arc<Worker>) -> Racer {
+        let capture = self.arriving_save(n);
+        let script = self.e.script.clone();
+        Box::new(move || {
+            Box::pin(async move {
+                capture().await;
+                // `arriving_save` scripted an empty extraction; this save has a claim.
+                {
+                    let mut script = script.lock().unwrap();
+                    script.pop_back();
+                    let statement = format!("Acme arriving fact {n}");
+                    script.push_back(Ok(extraction(vec![acme_claim(
+                        &format!("arriving_{n}"),
+                        &statement,
+                        &statement,
+                        1,
+                    )])));
+                }
+                assert!(other.run_once(at(DELAY as i64)).await);
+            })
+        })
+    }
+
     /// A writer that changes one claim's text.
     fn editing(&self, claim: ClaimId, text: String) -> Racer {
         let graph = self.t.rt.graph.clone();
@@ -1239,4 +1266,71 @@ async fn the_real_clock_of_a_pass_never_runs_backwards_and_starts_at_the_given_n
     w.save("payment_terms", "Acme pays net 30", at(0)).await;
     assert_eq!(worker.run_until_idle(at(DELAY as i64 - 1)).await, 0);
     assert_eq!(worker.run_until_idle(at(DELAY as i64)).await, 1);
+}
+
+#[tokio::test]
+async fn real_saves_landing_while_a_refresh_runs_leave_it_one_lease_and_the_next_refresh_catches_up()
+ {
+    for arriving in [1usize, 6] {
+        let (w, counting) = raced_world(DELAY).await;
+        w.save("payment_terms", "Acme pays net 30", at(0)).await;
+        let other = w.worker_over_another_runtime();
+        for n in 0..arriving {
+            counting
+                .racers
+                .lock()
+                .unwrap()
+                .push_back(w.ingested_save(n, other.clone()));
+        }
+        counting.reset();
+
+        // One lease builds the packs of the first save, whatever lands meanwhile.
+        assert!(w.worker.run_once(at(DELAY as i64)).await);
+        w.dead_is_empty().await;
+        assert!(counting.racers.lock().unwrap().is_empty());
+        let stale = w.t.all::<Pack>().await.len();
+        assert!(stale > 0);
+        assert_eq!(
+            w.model.calls(),
+            stale,
+            "{arriving} saves: one summary a pack"
+        );
+        assert_eq!(counting.commits_by_step().get("build"), Some(&1));
+        assert_eq!(
+            w.t.claims().await.len(),
+            1 + arriving,
+            "the saves are stored"
+        );
+        // The packs are behind: none cites a claim that arrived meanwhile.
+        for p in w.t.all::<Pack>().await {
+            assert_eq!(p.value.citations.len(), 1);
+        }
+        // The saves queued the refresh that covers them, and it is not due yet.
+        let jobs = w.refresh_jobs().await;
+        assert_eq!(jobs.len(), 1);
+        assert!(matches!(&jobs[0].job, Job::PackRefresh { due, .. } if *due > at(DELAY as i64)));
+
+        // That refresh brings the Tenant pack (and the others) up to date.
+        let later = at(3 * DELAY as i64);
+        w.worker.run_until_idle(later).await;
+        w.dead_is_empty().await;
+        assert!(w.refresh_jobs().await.is_empty());
+        let packs = w.t.all::<Pack>().await;
+        let tenant: Vec<_> = packs
+            .iter()
+            .filter(|p| matches!(p.value.target, PackTarget::Tenant))
+            .collect();
+        assert!(!tenant.is_empty());
+        for p in &tenant {
+            assert_eq!(p.value.citations.len(), 1 + arriving, "{arriving} saves");
+        }
+        for p in &packs {
+            assert_eq!(
+                p.value.citations.len(),
+                1 + arriving,
+                "{:?}",
+                p.value.target
+            );
+        }
+    }
 }

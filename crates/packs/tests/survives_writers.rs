@@ -246,6 +246,58 @@ impl W {
         })
     }
 
+    /// A writer that adds a claim about `subject` (a save, as ingest makes it): it names the
+    /// Tenant pack, the Type pack and the subject's Node pack, in every profile. Its commit is
+    /// pushed on `commits`, its claim id on `ids`.
+    fn adding(
+        &self,
+        subject: NodeId,
+        n: usize,
+        commits: Arc<std::sync::Mutex<Vec<Commit>>>,
+        ids: Arc<std::sync::Mutex<Vec<ClaimId>>>,
+    ) -> Racer {
+        let graph = self.t.graph.clone();
+        let sys = self.t.sys();
+        let scope = self.t.tenant_scope();
+        Box::new(move || {
+            async move {
+                let mut tx = graph.tx(&sys, &BranchName::main()).await.unwrap();
+                let src = Source {
+                    id: SourceId::new(),
+                    kind: SourceKind::Other("test".into()),
+                    uri: None,
+                    content: SourceContent::Inline {
+                        text: "x".into(),
+                        language: "en".into(),
+                    },
+                    author: None,
+                    captured_at: ts(),
+                };
+                let sid = tx.add_source(Record::new(src)).unwrap();
+                let claim = Claim {
+                    id: ClaimId::new(),
+                    subject,
+                    predicate: "p".into(),
+                    object: ClaimObject::Value(serde_json::json!(1)),
+                    statement: format!("arriving fact {n}"),
+                    kind: ClaimKind::Fact,
+                    status: ClaimStatus::Active,
+                    belief: LogOdds::from_probability(0.95),
+                    confidential: false,
+                    asserted_at: ts(),
+                };
+                let id = tx.assert_claim(claim, &[sid], None, &[scope]).unwrap();
+                let commit = tx
+                    .commit_at(Cause::Human, "claim", Vec::new(), ts())
+                    .await
+                    .unwrap();
+                ids.lock().unwrap().push(id);
+                commits.lock().unwrap().push(commit);
+            }
+            .boxed()
+        })
+    }
+
     /// A writer that adds a role (the profiles may then differ).
     fn role(&self) -> Racer {
         let graph = self.t.graph.clone();
@@ -440,4 +492,82 @@ async fn a_role_added_between_plan_and_commit_plans_every_pack_again_and_asks_no
             .unwrap();
     assert_eq!(w.calls(), packs.len(), "same prompts, same answers kept");
     assert_eq!(w.races_left(), 0);
+}
+
+#[tokio::test]
+async fn saves_that_add_claims_to_the_built_packs_cost_one_pass_and_the_next_refresh_has_them() {
+    for arriving in [1usize, 6, 25] {
+        let w = world(31, 4).await;
+        let reference = world(31, 4).await;
+        let expected = reference
+            .t
+            .builder
+            .refresh_many(&reference.t.sys(), &reference.commits, ts())
+            .await
+            .unwrap();
+        let planned = w.t.head().await;
+        let (subject, _) = w.claims[0];
+        let commits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for n in 0..arriving {
+            w.race(w.adding(subject, n, commits.clone(), ids.clone()));
+        }
+
+        // Every lost commit is a save that names the Tenant, Type and Node packs: one pass.
+        let packs =
+            w.t.builder
+                .refresh_many(&w.t.sys(), &w.commits, ts())
+                .await
+                .unwrap();
+        assert_eq!(w.races_left(), 0);
+        assert_eq!(packs.len(), expected.len(), "{arriving} saves");
+        assert_eq!(
+            w.calls(),
+            packs.len(),
+            "{arriving} saves: one summary a pack"
+        );
+        assert_eq!(*w.store.pack_commits.lock().unwrap(), arriving + 1);
+        for p in w.packs().await {
+            assert_eq!(
+                p.built_from, planned,
+                "written as planned: behind, not re-planned"
+            );
+            assert!(p.citations.iter().all(|c| !ids.lock().unwrap().contains(c)));
+        }
+        let before = w.packs().await;
+
+        // The next refresh covers the saves' commits and rebuilds exactly the packs they touch.
+        let calls = w.calls();
+        let commits = commits.lock().unwrap().clone();
+        assert_eq!(commits.len(), arriving);
+        let again =
+            w.t.builder
+                .refresh_many(&w.t.sys(), &commits, ts())
+                .await
+                .unwrap();
+        let touched = |p: &Pack| match &p.target {
+            PackTarget::Tenant | PackTarget::Type(_) => true,
+            PackTarget::Node(n) => *n == subject,
+            PackTarget::Goal(_) => false,
+        };
+        let should = before.iter().filter(|p| touched(p)).count();
+        assert!(should > 0);
+        assert_eq!(w.calls() - calls, should, "{arriving} saves");
+        assert_eq!(again.len(), should);
+        let now = w.packs().await;
+        let new_ids = ids.lock().unwrap().clone();
+        for (old, new) in before.iter().zip(&now) {
+            assert_eq!(old.id, new.id);
+            if touched(new) {
+                assert!(
+                    new.citations.iter().any(|c| new_ids.contains(c)),
+                    "{:?} cites the new claims",
+                    new.target
+                );
+                assert!(new.built_from != planned);
+            } else {
+                assert_eq!(old, new, "an untouched pack is left as it was");
+            }
+        }
+    }
 }

@@ -241,30 +241,33 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
 - Spike 0169: under live writers `refresh_keys` planned every key at one head, summarised, and lost the pinned commit to the
   saves again and again (4 attempts, each a full re-plan; then the worker ran the job again from nothing: 3,126 summary
   calls and 90 to 97 s of the tenant's lane for 663 packs). Now a lost commit does not re-plan the keys.
-- After `HeadMoved` the refresh reads the commits between the head it planned at (`validated`) and the new head
-  (`moved_keys`: the log of `main` from the new head, 64 then 2048 commits back, first parents only) and plans again only
-  the keys those commits touched: a key `stale_after` names for a non-pack commit, a key whose own Pack node changed, a
-  Node or Goal pack whose target node changed, every Goal pack when any edge changed. The other keys keep their outcome
-  (a built summary, a delete, a current pack) and everything is committed again, pinned to the new head. A re-planned key
-  still reuses a summary whose request (prompt, citations, listed conflicts) is identical (`kept`, per call).
+- After `HeadMoved` the refresh reads the commits between the head it planned at and the new head (`moved_keys`: the log of
+  `main` from the new head, 64 then 2048 commits back, first parents only) and separates what a commit can do to a built pack.
+  (a) **Invalidate**: a commit changed, retracted, superseded, deleted, erased or relabelled a claim the built pack cites or a
+  conflict it lists, or the pack's own node, or its target node, or (Goal pack) a `SERVES_GOAL` edge. That key is planned
+  again at the new head (a set test of the commits' `changed_nodes` against what the outcome rests on; no `stale_after`).
+  (b) **Only add**: a new claim or conflict the pack does not cite or list. That is every ordinary save, and it names the
+  Tenant, Type and Node packs of its subject in every profile, so planning those again would never finish under live saves.
+  The key is not planned again: the pack is written as built, behind, with `built_from` the head it was planned at.
+  Every other key keeps its outcome, and everything is committed again pinned to the new head.
+- Why (b) is safe and the next refresh rebuilds it: the saves that added the claims queued their own `PackRefresh` whose
+  `after` is the head before their ingest, which is after the planned head, so its `stale_keys` name those packs. `plan_at`
+  then selects the claims at the head it reads and compares them with the pack's citations (and watches the cited nodes
+  from `built_from`), so a pack without the new claims is never taken as current. `ko-answer`'s `behind` reads `built_at`
+  (unchanged, the job's time) against `asserted_at`, so a reader treats the pack as behind. One precondition, as for every
+  delayed pack: a claim committed after the planned head has `asserted_at` after `built_at`. Not covered: a relabelling of a
+  Source that does not touch the claims (not seen before either, `stale_after` reads claims only); the erasure paths run on
+  the tenant's lane and rebuild their packs themselves.
 - `None` from `moved_keys` (history not walkable: the planned head is not among the first parents, a merge, over 4096 nodes
   changed, a Role changed) re-plans every key at the new head, as before.
-- Never a claim the head no longer has: a pack written cites only claims that no commit between its plan and the commit
-  head changed (a retraction, supersession, deletion or label change of a cited claim is a claim change, and
-  `stale_after` names every pack key such a claim could be in, both versions). Commit pinned to the head the check ran at;
-  if that moved too, the check runs again. Erasure by `purge_history` keeps commit ids and runs on the tenant's lane, not
-  beside a refresh (spec 0168), so it is unchanged.
-- Honest `built_from`: a pack that was not re-planned keeps `built_from` = the head it was planned at (what it was built
-  from), not the head it was committed on; a re-planned one has the head it was re-planned at. `built_at` is unchanged
-  (the job's time), which is what `ko-answer`'s `behind` marking reads. The next plan of the pack diffs from `built_from`,
-  so the commits in between are looked at again if anything was missed.
-- Bounds. `MAX_COMMIT_ATTEMPTS` (4) now counts planning passes: the first, and one more each time a lost commit leaves
-  some key's inputs changed; the 5th error is `HeadMoved`, returned with nothing written. `MAX_REPIN_ATTEMPTS` (32, new)
-  counts lost commits of any kind: each costs a log read and a commit, no planning, no model call. Model calls of one
-  refresh: one for each stale pack, plus one more for each pack whose own inputs a writer changed, at most
-  `MAX_COMMIT_ATTEMPTS - 1` times each. Lane time is one planning and summarising pass plus those re-plans, whatever the
-  save rate; saves that touch no pack's inputs only add re-pins.
+- Honest `built_from`: a pack that was not re-planned keeps `built_from` = the head it was planned at, not the head it was
+  committed on; a re-planned one has the head it was re-planned at.
+- Bounds. `MAX_COMMIT_ATTEMPTS` (4) counts planning passes: the first, and one more each time a lost commit left a built pack
+  invalidated (kind a); the 5th is `HeadMoved`, nothing written. `MAX_REPIN_ATTEMPTS` (32) counts lost commits of any kind;
+  each costs a log read, a set test and a commit, no planning, no model call. Model calls of one refresh: one for each stale
+  pack, plus one for each pack whose cited claims or listed conflicts a writer changed, at most `MAX_COMMIT_ATTEMPTS - 1`
+  times each. Lane time is one planning and summarising pass plus those re-plans, whatever the save rate.
 - The worker does not run a `PackRefresh` again inside its lease on `HeadMoved` (`run_in_lane`): it fails, and the queue's
   back-off (spec 0164) runs it later.
-- Tests: `tests/survives_writers.rs` (a store that runs a writer before each pack commit: `tests/common/logging.rs`
+- Tests: `tests/survives_writers.rs` (adding saves 1, 6, 25 times in a row; a store that runs a writer before each pack commit: `tests/common/logging.rs`
   `racers`), and `one_commit.rs` (its built_from assertion changed, see the spec report).
