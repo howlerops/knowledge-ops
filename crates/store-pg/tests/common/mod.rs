@@ -6,8 +6,15 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ko_kernel::{Actor, Cause, CommitMeta, Region, TenantCtx, TenantId};
-use ko_store_pg::PgStore;
+use ko_kernel::{
+    Actor, BranchName, Cause, CommitId, CommitMeta, Edge, EdgeId, Node, NodeId, Region, TenantCtx,
+    TenantId, TypeName,
+};
+use ko_store::{
+    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged,
+    Ref, SearchHit, Store, StoreError,
+};
+use ko_store_pg::{PgStore, ScrubReport};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -266,4 +273,209 @@ pub async fn counted_store(db: &TestDb) -> (PgStore, Arc<AtomicUsize>) {
         .await
         .unwrap();
     (PgStore::from_pool(pool), count)
+}
+
+/// How often, and how long between tries, a purge waits for other sessions' older snapshots to go.
+const SETTLE_TRIES: usize = 400;
+const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// `scrub`, run again while it reports `complete = false`.
+///
+/// The check counts every session of the *database* whose snapshot is older than the purge's
+/// transaction, whatever schema it works in: the test cluster is shared by every test of every
+/// binary (and by other workers), and any statement another test has running at that moment (a
+/// `migrate` waiting on its advisory lock, a read, a commit) holds such a snapshot for a few
+/// milliseconds. That is exactly what the product's message says to do: run again when they are
+/// gone. A short bounded poll (at most about 10 s), then a panic naming the last report, so a
+/// snapshot that never ends still fails the test.
+pub async fn scrub_complete(store: &PgStore, ctx: &TenantCtx) -> ScrubReport {
+    let mut last = None;
+    for _ in 0..SETTLE_TRIES {
+        let report = store.scrub(ctx).await.unwrap();
+        if report.complete {
+            return report;
+        }
+        last = Some(report);
+        tokio::time::sleep(SETTLE_PAUSE).await;
+    }
+    panic!("scrub never completed, an old snapshot stayed: {last:?}");
+}
+
+/// `purge_history` that ends complete: the rows are rewritten once (the `Purged` it returns is
+/// that call's), then the scrub is repeated until no older snapshot holds the old tuples. Errors
+/// of the purge itself (unknown boundary, no graph) are returned unchanged.
+pub async fn purge_history(
+    store: &PgStore,
+    ctx: &TenantCtx,
+    purge: &Purge,
+) -> Result<Purged, StoreError> {
+    let rows = store.clone().with_auto_scrub(false);
+    let done = rows.purge_history(ctx, purge).await?;
+    scrub_complete(store, ctx).await;
+    Ok(done)
+}
+
+/// A `PgStore` whose `purge_history` goes through [`purge_history`] above, for the conformance
+/// kit (which takes an `Arc<dyn Store>` and calls the trait method). Every other method is the
+/// store's own.
+pub struct Settled(pub PgStore);
+
+#[async_trait::async_trait]
+impl Store for Settled {
+    async fn create_graph(&self, ctx: &TenantCtx, meta: CommitMeta) -> Result<Commit, StoreError> {
+        self.0.create_graph(ctx, meta).await
+    }
+    async fn graph_exists(&self, ctx: &TenantCtx) -> Result<bool, StoreError> {
+        self.0.graph_exists(ctx).await
+    }
+    async fn branches(&self, ctx: &TenantCtx) -> Result<Vec<BranchInfo>, StoreError> {
+        self.0.branches(ctx).await
+    }
+    async fn create_branch(
+        &self,
+        ctx: &TenantCtx,
+        name: &BranchName,
+        from: &Ref,
+    ) -> Result<BranchInfo, StoreError> {
+        self.0.create_branch(ctx, name, from).await
+    }
+    async fn delete_branch(&self, ctx: &TenantCtx, name: &BranchName) -> Result<(), StoreError> {
+        self.0.delete_branch(ctx, name).await
+    }
+    async fn resolve(&self, ctx: &TenantCtx, at: &Ref) -> Result<CommitId, StoreError> {
+        self.0.resolve(ctx, at).await
+    }
+    async fn commit(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        expected_head: Option<&CommitId>,
+        changes: ChangeSet,
+        meta: CommitMeta,
+    ) -> Result<Commit, StoreError> {
+        self.0
+            .commit(ctx, branch, expected_head, changes, meta)
+            .await
+    }
+    async fn merge(
+        &self,
+        ctx: &TenantCtx,
+        source: &BranchName,
+        target: &BranchName,
+        resolutions: &[MergeResolution],
+        meta: CommitMeta,
+    ) -> Result<MergeOutcome, StoreError> {
+        self.0.merge(ctx, source, target, resolutions, meta).await
+    }
+    async fn get_commit(&self, ctx: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {
+        self.0.get_commit(ctx, id).await
+    }
+    async fn log(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        limit: usize,
+    ) -> Result<Vec<Commit>, StoreError> {
+        self.0.log(ctx, at, limit).await
+    }
+    async fn commit_at(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<CommitId>, StoreError> {
+        self.0.commit_at(ctx, branch, at).await
+    }
+    async fn diff(&self, ctx: &TenantCtx, from: &Ref, to: &Ref) -> Result<Diff, StoreError> {
+        self.0.diff(ctx, from, to).await
+    }
+    async fn get_node(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+    ) -> Result<Option<Node>, StoreError> {
+        self.0.get_node(ctx, at, id).await
+    }
+    async fn get_nodes(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ids: &[NodeId],
+    ) -> Result<Vec<Option<Node>>, StoreError> {
+        self.0.get_nodes(ctx, at, ids).await
+    }
+    async fn get_edge(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        id: EdgeId,
+    ) -> Result<Option<Edge>, StoreError> {
+        self.0.get_edge(ctx, at, id).await
+    }
+    async fn nodes_by_type(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.0.nodes_by_type(ctx, at, ty).await
+    }
+    async fn nodes_by_prop(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.0.nodes_by_prop(ctx, at, ty, key, value).await
+    }
+    async fn nodes_by_prop_path(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ty: &TypeName,
+        path: &[&str],
+        value: &serde_json::Value,
+    ) -> Result<Vec<Node>, StoreError> {
+        self.0.nodes_by_prop_path(ctx, at, ty, path, value).await
+    }
+    async fn edges_from(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        node: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.0.edges_from(ctx, at, node, ty).await
+    }
+    async fn edges_to(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        node: NodeId,
+        ty: Option<&str>,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.0.edges_to(ctx, at, node, ty).await
+    }
+    async fn search_text(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        query: &str,
+        types: Option<&[TypeName]>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, StoreError> {
+        self.0.search_text(ctx, at, query, types, limit).await
+    }
+    async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
+        purge_history(&self.0, ctx, purge).await
+    }
+    async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
+        self.0.redacted_commits(ctx).await
+    }
+    async fn purge_blocked(&self, ctx: &TenantCtx) -> Result<Option<PurgeBlock>, StoreError> {
+        self.0.purge_blocked(ctx).await
+    }
 }

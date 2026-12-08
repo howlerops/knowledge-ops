@@ -187,3 +187,34 @@ implements it.
   head, so no text is held.
 - Not changed (spec 0165, Behaviour 7): `Retries` (`sweep.rs`, the unusable-reply counters of 0063) is still per engine, so with
   an engine per job "at most 3 passes" holds only inside one job.
+
+## A detection that survives a save (spec 0172)
+
+- `repin` (`pub mod`, `repin.rs`): `only_adds_unread(store, ctx, since, head, watched)` answers whether every commit after
+  `since`, up to `head`, only adds what no job on the ingest path reads, and `commits_between` is the log read it rests on (the
+  pattern of `moved_keys` in `ko-packs`, spec 0170). It is an allowlist: a commit is harmless when each node it changes is a
+  `Source` that did not exist at the commit's parent, or of a type in `UNREAD_TYPES` (`CaptureProposal`, `Thread`, `Turn`: the
+  API's save and chat writes; names, because `ko-chat` is a higher layer), and each edge it changes starts at such a node and
+  ends at one or at a `Scope`. A deletion, a changed existing Source (an erasure, a marker), a claim, entity, conflict,
+  question, ontology node, person, role, scope, a merge commit, more than 4,096 changed items, a head the log (64, then 2,048
+  commits) does not connect, and anything not named make it `false`, and `false` is always safe (the caller plans again).
+  `watched` are node ids that must not change at all. `MAX_REPINS` = 32. `UNREAD_TYPES` names a type only when the tenant's
+  ontology (read at the new head) does not define a domain type of that name (`Turn`, `Thread` are valid domain type names).
+  `since == head` is `false`: a head error without a moved head is the caller's, not something to write again onto.
+- `detect` with a model: phase 3 now reads the verdicts into `(new claim, candidate, relation)` first (accounting, `log_check`
+  and the unusable-reply counters happen once), applies them to the run, and commits. On `HeadMoved` at the commit, if
+  `only_adds_unread(head planned at, new head, new claims)` holds, a fresh `Run` at the new head applies the same findings
+  (it reads the claims and conflicts at the new head, so ids of conflicts and questions are new) and commits pinned to it:
+  no candidate gathering and no model call again. At most `MAX_REPINS` times; past it, or for any other commit in between, the
+  `HeadMoved` error is returned and the caller plans again (the worker runs the job again). Without a model
+  (`use_model == false` or `neighbours == 0`) the structural verdicts are recorded while planning and nothing is repeated:
+  a lost race is the caller's rerun as before.
+- What a detection result depends on, and how each is checked against the commits in between: the new claims (watched ids and
+  the Claim type), the candidates (claims by subject, linked subjects, statements naming the subject, the text index,
+  nearest-by-meaning: Claim nodes, edges of subjects), the conflicts and edges read (`contradicts`, `supports`, conflicts naming
+  a claim, open conflicts), the subject's title and owner (subject nodes, `owned_by`): every one is a node or edge of a type
+  `only_adds_unread` does not allow to change, so a commit that touches any of them is not harmless. The carried memory
+  (`Carry`) is released before the commit as before and brought forward from the log by the next run.
+- Not done: `sweep` (settle) has the same shape (model checks, then one commit) but its errors are swallowed ("left for the
+  next pass"), it makes model calls only for an open conflict with a claim about its subject not yet swept, and its apply step
+  also writes markers; it was not given a re-pin. Tests: `tests/detect_survives_saves.rs`.

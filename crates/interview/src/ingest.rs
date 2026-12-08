@@ -156,7 +156,7 @@ pub struct Extracted {
 
 // ---- model reply -------------------------------------------------------------------------
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 struct Reply {
     #[serde(default)]
     entities: Vec<RawEntity>,
@@ -166,7 +166,7 @@ struct Reply {
     questions: Vec<RawQuestion>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawEntity {
     #[serde(rename = "ref")]
     reference: String,
@@ -177,7 +177,7 @@ struct RawEntity {
     props: serde_json::Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawClaim {
     subject: String,
     predicate: String,
@@ -216,7 +216,7 @@ fn window_sources_of(segments: &[Segment]) -> BTreeSet<usize> {
     segments.iter().map(|s| s.source).collect()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawQuestion {
     text: String,
     #[serde(default)]
@@ -651,6 +651,14 @@ impl Extractor {
     }
 
     /// One request and one commit for `segments`.
+    ///
+    /// The commit is pinned to the head the request was planned at. When another writer moved
+    /// the head meanwhile (`HeadMoved`) and every commit in between only added things this
+    /// window does not depend on (`ko_conflict::repin::only_adds_unread`: a save adds a Source
+    /// and marks a proposal), the reply is written again, unchanged, on the new head: no model
+    /// call is made again and nothing is extracted again. At most `MAX_REPINS` times; past it,
+    /// and for any other commit in between, the `HeadMoved` error is returned and the caller
+    /// plans the whole job again (spec 0172).
     #[allow(clippy::too_many_arguments)]
     async fn extract_batch(
         &self,
@@ -666,11 +674,10 @@ impl Extractor {
         let store = self.graph.system_store(ctx)?;
         let store = &*store;
 
-        // The tx pins the head the commit is checked against; reads are pinned afterwards, so
-        // a commit that lands in between makes ours fail with `HeadMoved` rather than race.
-        let mut tx = self.graph.tx(ctx, branch).await?;
-        let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
-        let at = Ref::Commit(head);
+        // Reads are pinned to one head, and the commit is checked against the same head, so a
+        // commit that lands in between makes ours fail with `HeadMoved` rather than race.
+        let mut head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+        let at = Ref::Commit(head.clone());
 
         let listed = listed_claims(store, ctx, &at, known_entities).await?;
         let request = build_request(ontology, loaded, segments, known_entities, &listed);
@@ -679,6 +686,81 @@ impl Extractor {
             .await;
         // Sources this window reads, as indexes into `loaded`.
         let window_sources: BTreeSet<usize> = window_sources_of(segments);
+        // The sources of the window must not change at all between the plan and the commit.
+        let watched: BTreeSet<NodeId> = loaded.iter().map(|s| s.id().into()).collect();
+
+        let mut repins = 0usize;
+        loop {
+            let tx = self.graph.tx_at(ctx, branch, &head).await?;
+            // On the heap: the window's write is a very large future, and this one is polled
+            // again for each re-pin.
+            let written = Box::pin(self.write_window(
+                ctx,
+                ontology,
+                loaded,
+                segments,
+                &window_sources,
+                &listed,
+                reply.clone(),
+                tx,
+                &head,
+                cause.clone(),
+                now,
+            ))
+            .await;
+            match written {
+                Ok((out, resolved)) => {
+                    for e in resolved {
+                        match known_entities
+                            .iter_mut()
+                            .find(|k| k.ty == e.ty && norm(&k.name) == norm(&e.name))
+                        {
+                            Some(k) => {
+                                if k.id.is_none() {
+                                    k.id = e.id;
+                                }
+                            }
+                            None => known_entities.push(e),
+                        }
+                    }
+                    return Ok(out);
+                }
+                Err(e) if is_head_moved(&e) && repins < ko_conflict::repin::MAX_REPINS => {
+                    let moved = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+                    if !ko_conflict::repin::only_adds_unread(store, ctx, &head, &moved, &watched)
+                        .await?
+                    {
+                        return Err(e);
+                    }
+                    repins += 1;
+                    head = moved;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Writes `reply` as one commit on `tx`, reading at `head` (the head `tx` is pinned to).
+    /// Reads only; the one model-free half of a window, so it can be run again on a later
+    /// head. Returns what it wrote and the entities of the window for the later windows.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_window(
+        &self,
+        ctx: &TenantCtx,
+        ontology: &Ontology,
+        loaded: &[LoadedSource],
+        segments: &[Segment],
+        window_sources: &BTreeSet<usize>,
+        listed: &[ListedClaim],
+        reply: Reply,
+        mut tx: ko_graph::Tx,
+        head: &ko_kernel::CommitId,
+        cause: Cause,
+        now: DateTime<Utc>,
+    ) -> Result<(Extracted, Vec<KnownEntity>), IngestError> {
+        let store = self.graph.system_store(ctx)?;
+        let store = &*store;
+        let at = Ref::Commit(head.clone());
 
         let mut out = Extracted::default();
         let mut refs: BTreeMap<String, NodeId> = BTreeMap::new();
@@ -990,7 +1072,7 @@ impl Extractor {
             })
             .collect();
         let corrections =
-            in_reply_corrections(&reply.claims, loaded, &window_sources, &refs, &name_refs);
+            in_reply_corrections(&reply.claims, loaded, window_sources, &refs, &name_refs);
         // Claim ids made in this loop, by position in the reply.
         let mut made: BTreeMap<usize, ClaimId> = BTreeMap::new();
         // A corrected claim is handled after every other claim, latest first, so that it is
@@ -1345,7 +1427,7 @@ impl Extractor {
         // Only the scopes of the sources and entities involved, by id.
         let mut scope_ids: BTreeSet<ScopeId> = BTreeSet::new();
         if !entities.is_empty() {
-            for i in &window_sources {
+            for i in window_sources {
                 scope_ids.extend(loaded[*i].record.scopes.iter().copied());
             }
             for e in entities.values() {
@@ -1519,21 +1601,17 @@ impl Extractor {
             out.commits.push(commit.clone());
             out.commit = Some(commit);
         }
-        for e in resolved {
-            match known_entities
-                .iter_mut()
-                .find(|k| k.ty == e.ty && norm(&k.name) == norm(&e.name))
-            {
-                Some(k) => {
-                    if k.id.is_none() {
-                        k.id = e.id;
-                    }
-                }
-                None => known_entities.push(e),
-            }
-        }
-        Ok(out)
+        Ok((out, resolved))
     }
+}
+
+/// Whether the error is a lost race for the branch head.
+fn is_head_moved(e: &IngestError) -> bool {
+    matches!(
+        e,
+        IngestError::Store(StoreError::HeadMoved { .. })
+            | IngestError::Graph(GraphError::Store(StoreError::HeadMoved { .. }))
+    )
 }
 
 /// Whole-type listings of one window, each read once at the pinned head (a listing at a
@@ -2487,7 +2565,20 @@ impl Pipeline {
         let mut beliefs_updated = 0;
         if !to_score.is_empty() {
             let ids: Vec<ClaimId> = to_score.into_iter().collect();
-            let recomputed = self.beliefs.recompute(ctx, &main, &ids, now).await?;
+            // Scoring reads the claims at the head and makes no model call: a lost race is
+            // simply scored again on the new head, whatever the other writer did (spec 0172).
+            let mut tries = 0usize;
+            let recomputed = loop {
+                match self.beliefs.recompute(ctx, &main, &ids, now).await {
+                    Err(
+                        BeliefError::Store(StoreError::HeadMoved { .. })
+                        | BeliefError::Graph(GraphError::Store(StoreError::HeadMoved { .. })),
+                    ) if tries < ko_conflict::repin::MAX_REPINS => {
+                        tries += 1;
+                    }
+                    other => break other?,
+                }
+            };
             if let Some(commit) = recomputed.commit {
                 // Only claims are written by a recompute.
                 beliefs_updated = commit.changed_nodes.len();

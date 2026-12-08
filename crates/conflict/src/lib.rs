@@ -7,6 +7,7 @@ mod carry;
 mod detect;
 mod erase;
 mod error;
+pub mod repin;
 mod resolve;
 mod sweep;
 mod withdraw;

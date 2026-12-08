@@ -184,7 +184,7 @@ async fn pg_agrees_with_memory_and_with_the_type_listing_at_every_ref_and_after_
             ),
         );
     }
-    let done = pg.purge_history(&c, &purge).await.unwrap();
+    let done = common::purge_history(&pg, &c, &purge).await.unwrap();
     assert!(done.versions > 0, "{done:?}");
     let after = self_consistent(&pg, &c, &refs, &types).await;
     println!(

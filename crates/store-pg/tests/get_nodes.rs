@@ -273,7 +273,7 @@ async fn agrees_with_get_node_at_every_ref_and_after_a_purge() {
         a.id,
         Replacement::Props([("t".to_owned(), json!("[erased]"))].into_iter().collect()),
     );
-    s.purge_history(&c, &purge).await.unwrap();
+    common::purge_history(&s, &c, &purge).await.unwrap();
     check("after the purge").await;
     let after = s.get_nodes(&c, &Ref::main(), &[a.id]).await.unwrap();
     assert!(after[0].is_some());

@@ -1,0 +1,171 @@
+//! Whether a commit that lost the head race may be written again on the new head (spec 0172).
+//!
+//! A job that plans against a head, calls a model and only then commits (extraction, conflict
+//! detection) loses the race whenever a writer commits meanwhile. Planning again costs the
+//! model calls again; with saves arriving all the time it never finishes. Most writers that
+//! move the head, though, only **add** things the job's result does not depend on (the API's
+//! save of a capture adds a Source and marks a proposal saved). [`only_adds_unread`] reads the
+//! commits between the head the job planned at and the new head and answers `true` only when
+//! every one of them is of that kind. Then the job writes the same result pinned to the new
+//! head; in every other case, and whenever the log cannot say, it answers `false` and the job
+//! is planned again from the new head (the caller's existing path).
+//!
+//! The rule is an allowlist, not a list of what a job reads: a commit is harmless only when
+//! each node it changes is
+//!
+//! - a `Source` that did not exist at the commit's parent (a pure addition; the sources a job
+//!   reads exist before it starts, and it never lists the type), or
+//! - a node of a type in [`UNREAD_TYPES`], which no job of ingest, conflict detection or belief
+//!   scoring reads.
+//!
+//! and each edge it changes starts at one of those nodes and ends at one of them or at a
+//! `Scope`. A deletion, a changed existing `Source` (an erasure, a marker), a claim, an
+//! entity, a conflict, a question, an ontology node, a person, a role, a scope, a merge commit
+//! and anything the list does not name make the answer `false`.
+
+use std::collections::BTreeSet;
+
+use ko_kernel::{CommitId, KernelType, NodeId, Scope, Source, TenantCtx, TypeName};
+use ko_store::{Commit, Ref, Store, StoreError};
+
+/// The node type of an ontology type definition (`ko_ontology::ONTOLOGY_TYPE`).
+const ONTOLOGY_TYPE: &str = "OntologyType";
+
+/// Most times one commit is written again on a new head because the head moved. A re-pin costs
+/// a log read, a few reads of the changed nodes and a commit, no model call, so the bound is
+/// far above the number of planning passes a job may make; past it the head-moved error is
+/// returned and the existing path (the worker runs the job again) applies.
+pub const MAX_REPINS: usize = 32;
+
+/// Node types nobody on the ingest path reads: the capture proposal an API save marks as saved
+/// and the chat thread and turns a chat exchange writes (`ko-chat`; a higher layer, so by
+/// name). A commit that changes them, and only them and new Sources, is harmless to a job.
+pub const UNREAD_TYPES: &[&str] = &["CaptureProposal", "Thread", "Turn"];
+
+/// Commits read back from the new head, a first look and a longer one. Past the second the log
+/// cannot say what changed.
+const SCANS: [usize; 2] = [64, 2048];
+/// Most nodes and edges the commits between two heads may change for the log to be trusted.
+const MAX_CHANGED: usize = 4096;
+
+/// The commits after `since`, up to `head`, newest first; `None` when `since` is not found
+/// within the scans (a merge, or a gap longer than the scan).
+pub async fn commits_between(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    since: &CommitId,
+    head: &CommitId,
+) -> Result<Option<Vec<Commit>>, StoreError> {
+    for limit in SCANS {
+        let log = store
+            .log(ctx, &Ref::Commit(head.clone()), limit + 1)
+            .await?;
+        if let Some(at) = log.iter().position(|c| &c.id == since) {
+            return Ok(Some(log[..at].to_vec()));
+        }
+        if log.len() <= limit {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Whether every commit after `since`, up to `head`, only adds things that no job on the
+/// ingest path reads (see the module doc). `watched` are nodes that must not change at all (the
+/// sources of the job): a commit that changes one is never harmless, whatever its type.
+///
+/// `false` is always safe: the caller plans again.
+pub async fn only_adds_unread(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    since: &CommitId,
+    head: &CommitId,
+    watched: &BTreeSet<NodeId>,
+) -> Result<bool, StoreError> {
+    // The head did not move, though a commit says it did: the store and the caller disagree
+    // about the head, so there is nothing to write again onto. The caller's error stands.
+    if since == head {
+        return Ok(false);
+    }
+    let Some(between) = commits_between(store, ctx, since, head).await? else {
+        return Ok(false);
+    };
+    // The names of `UNREAD_TYPES` belong to `ko-chat`, not to the kernel, so a tenant's
+    // ontology may define a domain type of the same name: such a node is read (entities are
+    // listed by type) and its change is never harmless.
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    for node in store
+        .nodes_by_type(
+            ctx,
+            &Ref::Commit(head.clone()),
+            &TypeName::new(ONTOLOGY_TYPE),
+        )
+        .await?
+    {
+        if let Some(name) = node.props.get("name").and_then(|n| n.as_str()) {
+            defined.insert(name.to_owned());
+        }
+    }
+    let mut changed = 0usize;
+    for commit in &between {
+        changed += commit.changed_nodes.len() + commit.changed_edges.len();
+        if commit.parents.len() != 1 || changed > MAX_CHANGED {
+            return Ok(false);
+        }
+        if !commit_adds_only_unread(store, ctx, commit, watched, &defined).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn commit_adds_only_unread(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    commit: &Commit,
+    watched: &BTreeSet<NodeId>,
+    defined: &BTreeSet<String>,
+) -> Result<bool, StoreError> {
+    let Some(parent) = commit.parents.first() else {
+        return Ok(false);
+    };
+    let at = Ref::Commit(commit.id.clone());
+    let before = Ref::Commit(parent.clone());
+    let mut added: BTreeSet<NodeId> = BTreeSet::new();
+    for id in &commit.changed_nodes {
+        if watched.contains(id) {
+            return Ok(false);
+        }
+        // Deleted by this commit: never harmless.
+        let Some(node) = store.get_node(ctx, &at, *id).await? else {
+            return Ok(false);
+        };
+        let ty = node.ty.as_str();
+        if ty == Source::TYPE {
+            // A source that was already there changed (erased, relabelled, marked).
+            if store.get_node(ctx, &before, *id).await?.is_some() {
+                return Ok(false);
+            }
+        } else if !UNREAD_TYPES.contains(&ty) || defined.contains(ty) {
+            return Ok(false);
+        }
+        added.insert(*id);
+    }
+    for id in &commit.changed_edges {
+        let Some(edge) = store.get_edge(ctx, &at, *id).await? else {
+            return Ok(false);
+        };
+        if !added.contains(&edge.from) {
+            return Ok(false);
+        }
+        if !added.contains(&edge.to) {
+            let Some(to) = store.get_node(ctx, &at, edge.to).await? else {
+                return Ok(false);
+            };
+            if to.ty.as_str() != Scope::TYPE {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}

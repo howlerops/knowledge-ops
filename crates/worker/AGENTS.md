@@ -555,3 +555,27 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   it); the server's three drains (`ko_api::serve`) turn it on with `monotonic_clock()`. The inline drains of
   `routes.rs`/`config.rs` (`worker_inline`, tests and development) do not. A test passes a clock that steps per read.
 - Tests: `tests/pack_delay.rs` (`raced_world` over `CountingStore::racers`, `stepping_clock`).
+
+## An ingest job that does not redo its work when a save lands (spec 0172)
+
+- No change in `src/`. The work is in `ko-interview` (`Extractor::extract_batch`, `Pipeline::settle_commits`) and `ko-conflict`
+  (`detect`, `repin`): a lost head race at the job's own commit (extraction, conflict detection, belief scoring) is written
+  again on the new head, without a model call, when every commit in between only added a new Source or touched a
+  `CaptureProposal`, `Thread` or `Turn` (the API's save of a capture). Spike 0171 (section 7): the saves are the only
+  commits that moved the head under an ingest job; the lane is serial. See `crates/interview/AGENTS.md` for what a result
+  depends on and how each is checked.
+- `run_in_lane` is the fallback and its bound is unchanged (`JobRetry::head_moved_retries`, 100): it still runs the job again
+  from nothing on `HeadMoved`. It now gets one when a commit in between changed something the job read (a claim on a subject
+  of the group, a retraction, an erased source, an entity, the ontology), when a commit was written again `MAX_REPINS` (32)
+  times and the head moved again, or when the log cannot say (a merge, a gap over 2,048 commits). Under saves alone it gets
+  none: with 1, 6 and 25 real saves (`TenantRuntime::save_capture`) landing before the extraction commit the job is leased
+  once, run once, asks the model as often as with no saves and writes the same claims, conflicts and beliefs.
+- Read scope (spec 0155): nothing needed. A commit attempt that returns, lost or not, drops the scope's remembered head
+  (`head_guard`), the re-pin resolves the head again after the failed attempt, and every other read of a job is keyed by commit,
+  so the later steps (detection, scoring) read the head the re-pinned commit left. Test: `tests/job_scope.rs`
+  (`a_commit_written_again_after_a_save_keeps_the_scope_on_the_new_head`, over the scope-memoizing `Scoping` store).
+- Tests: `tests/ingest_survives_saves.rs` (real saves through `save_capture` racing the extraction commit; a claim on Acme
+  makes the worker run the job again once; writers that never stop end the lease after the worker's bound with nothing
+  partial and the job back in the queue with one attempt; more saves than `MAX_REPINS` fall to one worker rerun).
+  `CountingStore::ingest_racers` runs a writer before each commit of an ingest job (`extract knowledge`, `detect conflicts`,
+  `recompute claim beliefs`) and `ingest_attempts` lists the attempts.

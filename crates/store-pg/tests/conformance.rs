@@ -54,7 +54,8 @@ async fn run(test: &str, group: bool) {
             pools.lock().unwrap().push(pool.clone());
             let store = PgStore::from_pool(pool).with_group_commit(group);
             store.migrate().await.unwrap();
-            Arc::new(store) as Arc<dyn Store>
+            // Purges end complete even when another test's statement holds an older snapshot.
+            Arc::new(common::Settled(store)) as Arc<dyn Store>
         })
     });
     let results = run_all(make).await;

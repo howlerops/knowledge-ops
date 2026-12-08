@@ -15,13 +15,14 @@ use ko_kernel::{
     Record, SPAWNED_BY, SUPPORTS, TenantCtx, TypeName,
 };
 use ko_models::{ChatModel, ChatRequest, Embedder, ModelError, Purpose};
-use ko_store::{ChangeSet, Ref, Store, get_record, records_of};
+use ko_store::{ChangeSet, Ref, Store, StoreError, get_record, records_of};
 
 use crate::sweep::Retries;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::carry::{Carry, Kept};
+use crate::repin;
 use crate::{ConflictError, DetectConfig, Detection, Relation, eligible, structurally_contradict};
 
 const JOB: &str = "conflict-detect";
@@ -1285,8 +1286,10 @@ pub(crate) async fn detect(
         .collect()
         .await;
 
-    // Phase 3 (serial, original claim order): apply the verdicts. The first hard error, in
-    // claim order, aborts before anything is written.
+    // Phase 3 (serial, original claim order): read the verdicts. The first hard error, in
+    // claim order, aborts before anything is written. What the model found is kept as
+    // `(new claim, candidate, relation)` so that it can be applied again on a later head.
+    let mut findings: Vec<(ClaimId, ClaimId, Relation)> = Vec::new();
     for (job, verdict) in jobs.iter().zip(verdicts) {
         let reply = verdict?;
         log_check(job.claim, None, &job.candidates, reply.as_ref());
@@ -1305,20 +1308,59 @@ pub(crate) async fn detect(
             else {
                 continue;
             };
-            match r.relation {
-                Relation::Contradicts => run.record_contradiction(job.claim, *e).await?,
-                Relation::Supports => run.record_support(job.claim, *e).await?,
-                Relation::Unrelated => {}
-            }
+            findings.push((job.claim, *e, r.relation));
         }
     }
+    apply_findings(&mut run, &findings).await?;
 
     run.release(carry);
-    run.finish(
-        branch,
-        &head,
-        JOB,
-        format!("detect conflicts for {} new claim(s)", order.len()),
-    )
-    .await
+    let message = format!("detect conflicts for {} new claim(s)", order.len());
+    let judged_by_model = config.use_model && config.neighbours > 0;
+    let mut head = head;
+    let mut repins = 0usize;
+    loop {
+        match run.finish(branch, &head, JOB, message.clone()).await {
+            // The head moved between the plan and the commit (spec 0172). With a model the
+            // checks are the cost, and they do not depend on a commit that only adds what
+            // detection never reads (a save): apply the same findings on the new head and
+            // commit again. Anything else, or too many times, is the caller's rerun. Without a
+            // model the structural verdicts were recorded while planning and a rerun is cheap.
+            Err(e @ ConflictError::Store(StoreError::HeadMoved { .. }))
+                if judged_by_model && repins < repin::MAX_REPINS =>
+            {
+                let moved = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+                let watched: BTreeSet<NodeId> = order.iter().map(|c| NodeId::from(*c)).collect();
+                if !repin::only_adds_unread(&*store, ctx, &head, &moved, &watched).await? {
+                    return Err(e);
+                }
+                repins += 1;
+                head = moved;
+                run = Run::load(&*store, ctx, Ref::Commit(head.clone()), now).await?;
+                run.only_per_claim = per_claim_reads;
+                let mut ids: Vec<ClaimId> = order.clone();
+                for (n, e, _) in &findings {
+                    ids.push(*n);
+                    ids.push(*e);
+                }
+                run.ensure_claims(&ids).await?;
+                apply_findings(&mut run, &findings).await?;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Records what the model found, in order, in `run`.
+async fn apply_findings(
+    run: &mut Run<'_>,
+    findings: &[(ClaimId, ClaimId, Relation)],
+) -> Result<(), ConflictError> {
+    for (claim, candidate, relation) in findings {
+        match relation {
+            Relation::Contradicts => run.record_contradiction(*claim, *candidate).await?,
+            Relation::Supports => run.record_support(*claim, *candidate).await?,
+            Relation::Unrelated => {}
+        }
+    }
+    Ok(())
 }

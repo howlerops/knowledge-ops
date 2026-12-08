@@ -970,6 +970,12 @@ pub struct CountingStore {
     /// Another writer, run just before each commit the pack builder makes, oldest first (spec
     /// 0170): the commit then finds the head moved, as when saves keep arriving.
     pub racers: Mutex<std::collections::VecDeque<Racer>>,
+    /// Another writer, run just before each commit an ingest job makes (its extraction, its
+    /// conflict detection and its belief scoring), oldest first (spec 0172).
+    pub ingest_racers: Mutex<std::collections::VecDeque<Racer>>,
+    /// Every commit attempt an ingest job made, by message: the ones that lost and the ones
+    /// that landed.
+    pub ingest_attempts: Mutex<Vec<String>>,
 }
 
 /// A writer for [`CountingStore::racers`].
@@ -985,7 +991,19 @@ impl CountingStore {
             hang: std::sync::atomic::AtomicBool::new(false),
             fail_pack_commits: std::sync::atomic::AtomicBool::new(false),
             racers: Mutex::default(),
+            ingest_racers: Mutex::default(),
+            ingest_attempts: Mutex::default(),
         })
+    }
+
+    /// Commit attempts of an ingest job whose message starts with `prefix`.
+    pub fn ingest_attempts_of(&self, prefix: &str) -> usize {
+        self.ingest_attempts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.starts_with(prefix))
+            .count()
     }
 
     /// Forgets what was counted so far.
@@ -1067,6 +1085,20 @@ impl Store for CountingStore {
         }
         if matches!(&m.cause, Cause::System { job } if job == "packs") {
             let racer = self.racers.lock().unwrap().pop_front();
+            if let Some(racer) = racer {
+                racer().await;
+            }
+        }
+        if [
+            "extract knowledge",
+            "detect conflicts",
+            "recompute claim beliefs",
+        ]
+        .iter()
+        .any(|p| m.message.starts_with(p))
+        {
+            self.ingest_attempts.lock().unwrap().push(m.message.clone());
+            let racer = self.ingest_racers.lock().unwrap().pop_front();
             if let Some(racer) = racer {
                 racer().await;
             }

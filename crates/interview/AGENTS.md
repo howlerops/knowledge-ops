@@ -160,3 +160,48 @@ Test: `tests/ingest_independent_of_tenant_size.rs` (counting store, 10 against 2
 
 - `Pipeline::without_pack_refresh()` makes `ingest` skip the pack rebuild at the end of `settle_commits`
   (`refresh_packs` false: it returns `(beliefs_updated, 0)`). `settle` (erasure) always rebuilds. Default unchanged.
+
+## An ingest job that survives a save (spec 0172)
+
+- The problem (spike 0171, section 7): `extract_batch` pins the head, reads, calls the model and only then commits, so under
+  live saves the commit lost the head again and again and the worker ran the whole job from nothing. Now a window is
+  `plan` (read at the head, build the request, model call, rewording) and `write_window` (build the commit from the reply,
+  reading at the head the transaction is pinned to). On `HeadMoved` at the commit, if `ko_conflict::repin::only_adds_unread`
+  holds for the commits between the head the window was planned at and the new head (watched: the job's sources), the same
+  reply is written again with a transaction pinned to the new head: no model call, nothing extracted again. At most
+  `MAX_REPINS` (32) times per commit; past it, or for any other commit in between, the `HeadMoved` error is returned and the
+  worker plans the job again (its bound unchanged).
+- Why `write_window` reads again instead of keeping the change set: `ko_graph::Tx` is pinned to its head and has no way to move
+  it. The reads (type listings, claims by subject, scopes) are the same as on the first try and cost no model call; a
+  `Tx::repin(new_head)` in `ko-graph` would save them (not done: not this crate).
+- What an ingest result depends on, and how each item is checked against the commits in between (a commit passes only if it
+  adds a Source that did not exist or changes a `CaptureProposal`, `Thread` or `Turn`, with edges only between those or to a
+  Scope; everything else, a deletion, a merge and a log that cannot be read send the job to plan again):
+  - the window's sources: text, labels, scopes, erasure state, author. Source nodes by id. A source that changes is an existing
+    Source node, so not harmless; the job's sources are also `watched`. Erasure is a commit that changes the Source node.
+  - the ontology the request describes and validates against: `OntologyType`/`OntologyRelation` nodes, not allowed to change.
+  - the entities listed (`Already known entities`) and every whole-type listing the write reads (`Person`, domain types, `Topic`,
+    ontology types in `resolve_entity`): nodes of those types, not allowed to change. A new entity or person of the type, a
+    renamed one, a merged one: not harmless.
+  - the claims listed to the model (`Current claims about those entities`, 10 an entity, 60 in all) and matched against
+    (duplicates, corroboration, supersession, `corrects`): Claim nodes by `subject`. A claim added, changed, retracted, superseded
+    or deleted on a subject the group writes: not harmless. The numbers in `supersedes` mean the listing the model saw, and
+    the listing cannot have changed.
+  - open questions compared by text: Question nodes, not allowed to change.
+  - the scopes the window's entities and sources touch: Scope nodes, not allowed to change.
+  - settings: none are read by extraction; a Role or Person change is not harmless either.
+  - the conflict step's reads: see `crates/conflict/AGENTS.md` (spec 0172), checked the same way by `detect` itself.
+- Erasure and retraction: an erased source or a retracted/superseded claim is a changed node, so the job plans again, and the
+  new plan loads the sources at the new head (a shredded source is dropped) and lists only active claims. Purges
+  (`PurgeErased`, a rewrite of history under unchanged commit ids) run as a job on the tenant's lane (specs 0165, 0168), as
+  does the ingest job, so one cannot start while the other holds the lane in this process; the erasure itself is a commit
+  before the purge, and it is in the log. A purge by another process would not be seen (the assumption of every read scope).
+- Between windows: a window checks the commits since its own plan. `loaded` (the sources) and the ontology are read once at the
+  start of `extract`, as before; a window never sees an erasure that landed between two windows (it could not before: erasure
+  is on the lane too).
+- `Pipeline::settle_commits` scores again when the belief commit loses the head (any writer): scoring reads the claims at the head
+  and makes no model call, so it is simply run again, at most `MAX_REPINS` times.
+- Not changed: `Pipeline::ingest` after a failure in a late stage still reruns from the worker with the earlier windows'
+  claims "already recorded", so a rerun does not detect conflicts for them (the claim list of the report is empty). This
+  predates 0172; the re-pins make the late stages lose far less often.
+- Tests: `tests/ingest_survives_saves.rs` (racers on `Racing`, `tests/common/racing.rs`).

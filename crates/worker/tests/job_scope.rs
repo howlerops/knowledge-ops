@@ -595,3 +595,75 @@ async fn a_job_that_lost_a_race_reads_the_new_head_on_its_rerun() {
         "the head changed under the job"
     );
 }
+
+/// Spec 0172: a commit that lost the head race to a save is written again on the new head inside
+/// the same attempt, so the same read scope goes on. Its later steps (conflict detection,
+/// beliefs) must read the head the first commit left and the save before it, not the head the
+/// scope saw first: the lost commit attempt forgets the scope's head (`head_guard`), and every
+/// read at a commit is keyed by that commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_written_again_after_a_save_keeps_the_scope_on_the_new_head() {
+    let (e, store) = scoping_env();
+    let t = e.tenant_on("repin-co", false, &*store).await;
+    let a = t.source("Acme pays net 30", None).await;
+    let b = t.source("Acme pays net 60", None).await;
+    // One reply only: a second plan would find none queued and fail the job.
+    e.script_ok(extraction(vec![
+        acme_claim("payment_terms", "net30", "Acme pays net 30.", 1),
+        acme_claim("payment_terms", "net60", "Acme pays net 60.", 2),
+    ]));
+    e.queue
+        .enqueue(Job::Ingest {
+            tenant: t.id(),
+            sources: vec![a, b],
+            cause: Cause::Human,
+        })
+        .await
+        .unwrap();
+    // A save: a new Source and a proposal marked saved.
+    let scope = t.tenant_scope().await;
+    let saved = Source {
+        id: SourceId::new(),
+        kind: SourceKind::Message,
+        uri: None,
+        content: SourceContent::Inline {
+            text: "an unrelated capture".to_owned(),
+            language: "en".to_owned(),
+        },
+        author: None,
+        captured_at: ts(),
+    };
+    let mut other = ChangeSet::new();
+    other.put_node(Record::new(saved).with_scope(scope).to_node().unwrap());
+    other.put_node(Node {
+        id: NodeId::new(),
+        ty: TypeName::new("CaptureProposal"),
+        props: Default::default(),
+        labels: LabelSet::empty(),
+        scopes: Default::default(),
+    });
+    *store.race.lock().unwrap() = Some(other);
+
+    let worker = Worker::new(e.rt.clone());
+    worker.run_until_idle(ts()).await;
+
+    assert_eq!(store.raced.load(Ordering::SeqCst), 1, "the save won once");
+    assert!(e.queue.dead().await.is_empty());
+    assert_eq!(e.queue.pending().await, 0);
+    // Handled once: one extraction call, no second plan.
+    let calls = calls_by_purpose(&e.chat);
+    assert_eq!(calls.get("Extraction"), Some(&1), "{calls:?}");
+    let claims = t.all::<Claim>().await;
+    assert_eq!(claims.len(), 2);
+    // The later steps read the head the re-pinned commit left: the claims were there to be
+    // compared (a conflict) and to be scored (a belief that is not the prior).
+    assert_eq!(
+        t.all::<Conflict>().await.len(),
+        1,
+        "detection saw the claims"
+    );
+    assert!(
+        claims.iter().all(|c| c.value.belief.value().abs() > 1e-9),
+        "scoring saw the claims"
+    );
+}

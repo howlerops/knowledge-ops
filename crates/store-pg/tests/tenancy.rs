@@ -414,7 +414,7 @@ async fn two_tenants_with_the_same_ids_never_see_each_other() {
         Replacement::Props([("t".to_owned(), json!("[erased]"))].into_iter().collect()),
     );
     purge.nodes.insert(nid(2), Replacement::Remove);
-    let done = store.purge_history(&b, &purge).await.unwrap();
+    let done = common::purge_history(&store, &b, &purge).await.unwrap();
     assert_eq!(
         done.versions, 2,
         "B's node 1 and node 2 at its first commit"

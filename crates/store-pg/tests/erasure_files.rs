@@ -109,18 +109,10 @@ async fn checkpoint(pool: &PgPool) -> bool {
     sqlx::raw_sql("CHECKPOINT").execute(pool).await.is_ok()
 }
 
-/// `scrub`, retried (no sleeping) while someone else's old snapshot makes it incomplete.
+/// `scrub`, retried (bounded poll, see `common::scrub_complete`) while someone else's old
+/// snapshot makes it incomplete.
 async fn scrub_until_complete(store: &PgStore, c: &TenantCtx) -> ScrubReport {
-    let mut last = None;
-    for _ in 0..40 {
-        let r = store.scrub(c).await.unwrap();
-        if r.complete {
-            return r;
-        }
-        last = Some(r);
-        tokio::task::yield_now().await;
-    }
-    panic!("scrub never completed: {last:?}");
+    common::scrub_complete(store, c).await
 }
 
 struct Fixture {
@@ -469,7 +461,7 @@ async fn purge_history_scrubs_by_default_and_a_retry_finishes_a_pending_scrub() 
     let (pool, c) = (&f.db.pool, &f.c);
     let auto = PgStore::from_pool(pool.clone());
     let mut done = None;
-    for _ in 0..40 {
+    for _ in 0..400 {
         match auto.purge_history(c, &purge).await {
             Ok(d) => {
                 done = Some(d);
@@ -477,7 +469,7 @@ async fn purge_history_scrubs_by_default_and_a_retry_finishes_a_pending_scrub() 
             }
             Err(e) => println!("retry: {e}"),
         }
-        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     assert!(done.is_some(), "never finished");
     assert!(!auto.scrub_pending(c).await.unwrap());

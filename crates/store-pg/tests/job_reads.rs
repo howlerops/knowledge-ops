@@ -436,7 +436,7 @@ async fn a_purge_drops_the_memory() {
             secret.id,
             Replacement::Props([("t".to_owned(), json!("[erased]"))].into_iter().collect()),
         );
-        w.plain.purge_history(c, &purge).await.unwrap();
+        common::purge_history(&w.plain, c, &purge).await.unwrap();
         assert_eq!(job_reads::stats().unwrap().entries, 0, "dropped at once");
         let b = w.n();
         let after = s.get_node(c, &at_first, secret.id).await.unwrap().unwrap();

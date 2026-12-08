@@ -250,7 +250,7 @@ async fn purge_after_an_erasure_commit_agrees_with_memory_store() {
     else {
         return;
     };
-    let pg = db.store().await;
+    let pg = common::Settled(db.store().await);
     let mem = MemoryStore::new();
     let c = ctx(TenantId::new());
     pg.create_graph(&c, meta(0)).await.unwrap();

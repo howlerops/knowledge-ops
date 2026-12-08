@@ -106,7 +106,7 @@ async fn writes_pin_synchronous_commit_on_whatever_the_session_says() {
             Replacement::Props([("t".to_owned(), json!("[erased]"))].into_iter().collect()),
         );
         let _ = c1;
-        store.purge_history(&c, &purge).await.unwrap();
+        common::purge_history(&store, &c, &purge).await.unwrap();
     }
     let seen: Vec<(String, i64)> =
         sqlx::query_as("SELECT setting, count(*) FROM sc_log GROUP BY setting ORDER BY setting")
