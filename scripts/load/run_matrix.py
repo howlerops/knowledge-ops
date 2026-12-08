@@ -605,13 +605,23 @@ async def session(plan: dict, out_path: str):
             trace: list = []
             out["trace"] = trace  # spec 0153: (seconds since the wait began, queued, leased) every 5th poll
             polls = 0
+            # spec 0166: with the pack refresh on a delay (spec 0164) a job held until its time counts as queued, so `queued0_s` and `idle_s` are the moment the last pack
+            # refresh is done. `claims_s` is the first moment nothing but pack refreshes is queued or leased: every ingest and Remember job is done (the claims are stored).
+            c0 = (time.monotonic(), loadgen.proc_cpu_ticks(srv.pid), loadgen.pg_cpu_ticks(PG_DB))
             while time.monotonic() - t < limit:
-                q = loadgen.psql_scalar(PG_URL, "select coalesce(sum((state='queued')::int),0) || ',' || coalesce(sum((state='leased')::int),0) from jobs")
-                if q and "," in q:
-                    queued, leased = (int(x) for x in q.split(","))
+                q = loadgen.psql_scalar(PG_URL, "select coalesce(sum((state='queued')::int),0) || ',' || coalesce(sum((state='leased')::int),0) || ',' || coalesce(sum((state='queued' and payload::text not like '{\"PackRefresh\"%')::int),0) || ',' || coalesce(sum((state='leased' and payload::text not like '{\"PackRefresh\"%')::int),0) || ',' || coalesce(sum((state='queued' and payload::text like '{\"PackRefresh\"%')::int),0) from jobs")
+                if q and q.count(",") == 4:
+                    queued, leased, q_other, l_other, q_refresh = (int(x) for x in q.split(","))
                     polls += 1
                     if polls % 5 == 1:
-                        trace.append((round(time.monotonic() - t), queued, leased))
+                        trace.append((round(time.monotonic() - t), queued, leased, q_other, l_other, q_refresh))
+                    if q_other == 0 and l_other == 0 and "claims_s" not in out:
+                        out["claims_s"] = round(time.monotonic() - t, 1)
+                        out["t_claims"] = time.strftime("%H:%M:%S")
+                        out["claims_epoch"] = time.time()
+                        _tk = os.sysconf("SC_CLK_TCK")
+                        out["cpu_at_claims"] = {"wall_s": round(time.monotonic() - c0[0], 1), "server_s": round((loadgen.proc_cpu_ticks(srv.pid) - c0[1]) / _tk, 1),
+                                                "pg_s": round((loadgen.pg_cpu_ticks(PG_DB) - c0[2]) / _tk, 1), "refresh_jobs_held_then": q_refresh}
                     if queued == 0 and "queued0_s" not in out:
                         out["queued0_s"] = round(time.monotonic() - t, 1)
                         out["t_queued0"] = time.strftime("%H:%M:%S")
@@ -620,6 +630,7 @@ async def session(plan: dict, out_path: str):
                         out["idle"] = True
                         out["idle_s"] = round(time.monotonic() - t, 1)
                         out["t_idle"] = time.strftime("%H:%M:%S")
+                        out["idle_epoch"] = time.time()
                         return out
                 await asyncio.sleep(1)
             return out
@@ -690,6 +701,65 @@ async def session(plan: dict, out_path: str):
                     rd["merge_body"] = r.text()[:200]
                 out["rounds"].append(rd)
             return out
+
+        async def ask_delay(lv: dict) -> dict:
+            """Spec 0166: an ask while the pack refresh is held (ADR 0018). A person saves a fact about a company the tenant already has a pack for, then asks for it at once and every
+            half second; the record says when the answer first has the new claim, whether a `PackRefresh` was still queued then, the answer's citations, and the same ask after the refresh."""
+            import secrets as _sec
+            who = w.people[0]
+            cases = []
+            for n in range(lv.get("cases", 3)):
+                tok = "adly" + _sec.token_hex(4)
+                item = loadgen.ITEMS[5 + 7 * n]
+                case: dict = {"tok": tok, "item": item}
+                r = await who.req("POST", "/v1/threads", {"title": "ask-delay"})
+                thread = r.json()["id"]
+                msg = f"FACT Marker {tok} was recorded by the {item} team at the {loadgen.SITES[n % 6]}."
+                r = await who.req("POST", f"/v1/threads/{thread}/ask", {"message": msg}, timeout=120)
+                cap = next((d for nme, d in loadgen.sse_events(r.text()) if nme == "capture"), None)
+                if not cap:
+                    case["error"] = "no capture"
+                    cases.append(case)
+                    continue
+                r = await who.req("POST", f"/v1/captures/{cap['id']}/save", {"confidential": False}, timeout=120)
+                t_save = time.time()
+                case["save_status"], case["save_work"] = r.status, (r.json().get("work") if r.status == 200 else None)
+                q = f"Which team recorded Marker {tok}?"
+
+                async def one():
+                    t1 = time.time()
+                    r_ = await who.req("POST", "/v1/ask", {"question": q}, timeout=120)
+                    evs = loadgen.sse_events(r_.text())
+                    ans = next((d for nme, d in evs if nme == "answer"), None)
+                    un = next((d for nme, d in evs if nme == "unanswered"), None)
+                    txt = json.dumps(ans) if ans else ""
+                    held = loadgen.psql_scalar(PG_URL, "select count(*) from jobs where state = 'queued' and payload::text like '{\"PackRefresh\"%'")
+                    other = loadgen.psql_scalar(PG_URL, "select count(*) from jobs where payload::text not like '{\"PackRefresh\"%'")
+                    return {"at_s": round(t1 - t_save, 2), "took_s": round(time.time() - t1, 2), "has_claim": tok in txt, "answered": bool(ans), "unanswered": bool(un),
+                            "pack_refresh_queued": held, "other_jobs": other, "answer": txt[:1400] if tok in txt else None}
+                first = await one()
+                case["first_ask"] = first
+                found = first if first["has_claim"] else None
+                polls = 0
+                while not found and time.time() - t_save < 120:
+                    await asyncio.sleep(0.5)
+                    polls += 1
+                    res = await one()
+                    if res["has_claim"]:
+                        found = res
+                case["first_with_claim"] = found
+                case["polls"] = polls
+                # the refresh: wait until no PackRefresh is left, then ask again
+                t_w = time.time()
+                while time.time() - t_w < 120:
+                    left = loadgen.psql_scalar(PG_URL, "select count(*) from jobs where payload::text like '{\"PackRefresh\"%'")
+                    if left == "0":
+                        break
+                    await asyncio.sleep(1)
+                case["refresh_done_after_save_s"] = round(time.time() - t_save, 1)
+                case["after_refresh"] = await one()
+                cases.append(case)
+            return {"cases": cases}
 
         async def sql_level(lv: dict) -> dict:
             """Timed statements through psql (for EXPLAIN of the store's own queries at the size reached);
@@ -869,6 +939,8 @@ async def session(plan: dict, out_path: str):
                     emit({"event": "branch_ops", **(await branch_ops(lv))})
                 elif kind == "sql":
                     emit({"event": "sql", "label": lv.get("label"), **(await sql_level(lv))})
+                elif kind == "ask_delay":  # spec 0166
+                    emit({"event": "ask_delay", **(await ask_delay(lv))})
                 else:
                     await run_one_level(lv)
             except asyncio.CancelledError:

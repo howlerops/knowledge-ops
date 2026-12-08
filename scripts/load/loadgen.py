@@ -284,6 +284,9 @@ class Client:
                                  "conf": conf, "t": time.time()})
             if not conf:
                 self.w.probe.offer(tok, self.idx % len(self.w.people))
+        gap = float(os.environ.get("KO_LOAD_SAVE_GAP", "0") or 0)  # spec 0166: seconds a writer waits after each save (a throttled save-only row); 0 = as fast as the server accepts
+        if gap > 0:
+            await asyncio.sleep(gap)
 
     # -- spec 0153: one half of a pair of statements that contradict each other (payment terms net 30 against net 45 for one made-up company).
     # The harness' stub model (`stub.py`, conflict check) answers "contradicts" for exactly these pairs and "unrelated" for everything else.
