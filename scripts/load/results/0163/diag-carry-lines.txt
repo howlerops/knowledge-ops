@@ -1,0 +1,72 @@
+2026-12-08T14:21:28.660265Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:29.177768Z  WARN spike_carry: detect end reads=816 carried=true
+2026-12-08T14:21:29.205735Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=18 empty=798
+2026-12-08T14:21:29.879882Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:29.953847Z  WARN spike_carry: detect end reads=120 carried=true
+2026-12-08T14:21:29.956964Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=2 empty=118
+2026-12-08T14:21:30.353313Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:30.915156Z  WARN spike_carry: detect end reads=979 carried=true
+2026-12-08T14:21:30.944026Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=19 empty=960
+2026-12-08T14:21:31.659642Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:32.140258Z  WARN spike_carry: detect end reads=865 carried=true
+2026-12-08T14:21:32.167266Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=16 empty=849
+2026-12-08T14:21:32.813393Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:32.864032Z  WARN spike_carry: detect end reads=75 carried=true
+2026-12-08T14:21:32.866328Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=1 empty=74
+2026-12-08T14:21:33.245555Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:33.811254Z  WARN spike_carry: detect end reads=1067 carried=true
+2026-12-08T14:21:33.833418Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=20 empty=1047
+2026-12-08T14:21:34.562685Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:34.977766Z  WARN spike_carry: detect end reads=1051 carried=true
+2026-12-08T14:21:34.998962Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=20 empty=1031
+2026-12-08T14:21:35.595639Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:35.924321Z  WARN spike_carry: detect end reads=933 carried=true
+2026-12-08T14:21:35.943789Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=18 empty=915
+2026-12-08T14:21:36.517962Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:36.586349Z  WARN spike_carry: detect end reads=149 carried=true
+2026-12-08T14:21:36.590617Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=3 empty=146
+2026-12-08T14:21:36.979335Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:37.284408Z  WARN spike_carry: detect end reads=864 carried=true
+2026-12-08T14:21:37.306952Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=18 empty=846
+2026-12-08T14:21:37.953787Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:38.252875Z  WARN spike_carry: detect end reads=964 carried=true
+2026-12-08T14:21:38.280838Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=18 empty=946
+2026-12-08T14:21:38.909319Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:39.216862Z  WARN spike_carry: detect end reads=1037 carried=true
+2026-12-08T14:21:39.238947Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=19 empty=1018
+2026-12-08T14:21:39.856270Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:40.164429Z  WARN spike_carry: detect end reads=1005 carried=true
+2026-12-08T14:21:40.181318Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=19 empty=986
+2026-12-08T14:21:40.775114Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:40.800122Z  WARN spike_carry: detect end reads=52 carried=true
+2026-12-08T14:21:40.801799Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=1 empty=51
+2026-12-08T14:21:41.181907Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:41.469157Z  WARN spike_carry: detect end reads=902 carried=true
+2026-12-08T14:21:41.493870Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=17 empty=885
+2026-12-08T14:21:42.194885Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:42.215352Z  WARN spike_carry: detect end reads=55 carried=true
+2026-12-08T14:21:42.217087Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=1 empty=54
+2026-12-08T14:21:42.587284Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:42.917524Z  WARN spike_carry: detect end reads=1061 carried=true
+2026-12-08T14:21:42.944595Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=20 empty=1041
+2026-12-08T14:21:43.588612Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:43.866599Z  WARN spike_carry: detect end reads=907 carried=true
+2026-12-08T14:21:43.888236Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=17 empty=890
+2026-12-08T14:21:44.453956Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:44.515526Z  WARN spike_carry: detect end reads=164 carried=true
+2026-12-08T14:21:44.519794Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=3 empty=161
+2026-12-08T14:21:44.896755Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:45.185497Z  WARN spike_carry: detect end reads=938 carried=true
+2026-12-08T14:21:45.213844Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=19 empty=919
+2026-12-08T14:21:45.867856Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:46.179526Z  WARN spike_carry: detect end reads=1016 carried=true
+2026-12-08T14:21:46.201366Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=19 empty=997
+2026-12-08T14:21:46.843831Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:46.865485Z  WARN spike_carry: detect end reads=58 carried=true
+2026-12-08T14:21:46.867176Z  WARN spike_carry: attach had=true at_head=true advanced=true subjects=1 empty=57
+2026-12-08T14:21:47.280253Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:47.601641Z  WARN spike_carry: detect end reads=957 carried=true
+2026-12-08T14:21:47.640214Z  WARN spike_carry: attach had=true at_head=false advanced=true subjects=18 empty=941
+2026-12-08T14:21:48.308274Z  WARN spike_carry: attach had=false at_head=true advanced=true subjects=0 empty=0
+2026-12-08T14:21:48.378298Z  WARN spike_carry: detect end reads=27 carried=true
+2026-12-08T14:21:48.421672Z  WARN spike_carry: attach had=true at_head=false advanced=true subjects=9 empty=36

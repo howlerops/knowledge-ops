@@ -15,6 +15,7 @@ for N in $1; do
     np-hlog*) NOPROBE=1 PGLOG=1 $HERE/run_row.sh held $N $BIN new 40 10 0 "$E" ;;
     np-*)     NOPROBE=1 $HERE/run_row.sh held $N $BIN new 150 30 0 "$E" ;;
     hlog*) PGLOG=1 $HERE/run_row.sh held $N $BIN new 40 10 0 "$E" ;;
+    p60lat*) $HERE/run_row.sh held $N $BIN new 20 30 0.2 "$E" 60 ;;   # 60 writers, 20 captures each: 60 people in the backlog
     lat*)  $HERE/run_row.sh held $N $BIN new 150 30 0.2 "$E" ;;
     *)     $HERE/run_row.sh held $N $BIN new 150 30 0 "$E" ;;
   esac

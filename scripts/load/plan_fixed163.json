@@ -2,7 +2,7 @@
  "sessions": [
   {
    "label": "S1",
-   "server": "/var/tmp/ko-load163/ko-server-acct",
+   "server": "/var/tmp/ko-load163/ko-server-diag",
    "kind": "pgstore",
    "storage": "postgres",
    "pg": true,
@@ -25,11 +25,11 @@
      "secs": 14,
      "warm": 2,
      "drain": 3600,
-     "pre": 150,
-     "pairs": 30,
+     "pre": 40,
+     "pairs": 10,
      "pair_gap": 4.0,
      "pause": true,
-     "latency": 0.2
+     "latency": 0.0
     },
     {
      "workload": "snapshot",
@@ -40,7 +40,7 @@
     "KO_INDEX_DIR": "/var/tmp/ko-load163/index",
     "RUST_LOG": "warn,ko_worker::worker=debug",
     "KO_JOB_POLL_SECS": "1",
-    "KO_ACCT_FILE": "/var/tmp/ko-load163/res/acct-lat1.jsonl",
+    "KO_ACCT_FILE": "/var/tmp/ko-load163/res/acct-pw1.jsonl",
     "KO_WORKER_PAUSE_FILE": "/var/tmp/ko-load163/pause"
    },
    "seed_concurrency": 8,

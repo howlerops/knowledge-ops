@@ -4,6 +4,7 @@
     python3 -I summ163.py groups DIR NAME            Remember groups: jobs and people per group, the sizes; Ingest groups: sources per group; time of each kind
     python3 -I summ163.py stub DIR NAME               the stub's time-weighted model calls in flight over the drain (from its /_stats samples, spikes' `hist_s`)
     python3 -I summ163.py first DIR NAME              the first ingest group and the first remember group after the start against the later ones, step by step (per source, per job)
+    python3 -I summ163.py head DIR NAME [N]           the first N ingest groups step by step against later groups of the same size (18 to 20 sources)
     python3 -I summ163.py steps DIR NAME [KIND]       each step of KIND (ingest by default) as mean ms a group, with SQL statements and model calls; and the model wall of a group
 
 DIR holds acct-NAME.jsonl (the accounting file of spikes/0163-load/spike_acct.rs) and stub-NAME.txt (the stub's /_stats every 2 s)."""
@@ -120,6 +121,24 @@ def first(d, name):
             print(f"  {n}: {fi:.0f} ({fi / per_item(f):.1f} an item) | {wi:.1f} | {fsql} / {wsql:.0f} | {fsm:.0f} / {wsm:.0f}")
 
 
+def head(d, name, n=6):
+    """The first n ingest groups after the start, step by step, against the later groups of 18 to 20 sources (the same size)."""
+    n = int(n)
+    js = [j for j in jobs_of(d, name) if j["kind"] == "ingest"]
+    big = [j for j in js[n:] if 18 <= j["sources"] <= 20]
+    def st(j, name_, field):
+        for s in j["steps"]:
+            if s["name"] == name_:
+                return s["wall"] / 1000 if field == "wall" else (s["parts"]["sql"] / 1000 if field == "sql" else s["n"]["sql"])
+        return 0.0
+    print(f"{name}: first {n} ingest groups (sources; group ms | detect ms, its SQL ms, its statements | packs ms, SQL ms, statements | extract ms)")
+    for i, j in enumerate(js[:n]):
+        print(f"  group {i + 1}: {j['sources']} sources; {j['wall'] / 1000:.0f} | {st(j, 'detect', 'wall'):.0f}, {st(j, 'detect', 'sql'):.0f}, {st(j, 'detect', 'n')} | {st(j, 'packs', 'wall'):.0f}, {st(j, 'packs', 'sql'):.0f}, {st(j, 'packs', 'n')} | {st(j, 'extract', 'wall'):.0f}")
+    if big:
+        m = lambda f: statistics.mean(f(j) for j in big)  # noqa: E731
+        print(f"  later groups of 18 to 20 sources (n={len(big)}): {m(lambda j: j['sources']):.1f} sources; {m(lambda j: j['wall'] / 1000):.0f} | {m(lambda j: st(j, 'detect', 'wall')):.0f}, {m(lambda j: st(j, 'detect', 'sql')):.0f}, {m(lambda j: st(j, 'detect', 'n')):.0f} | {m(lambda j: st(j, 'packs', 'wall')):.0f}, {m(lambda j: st(j, 'packs', 'sql')):.0f}, {m(lambda j: st(j, 'packs', 'n')):.0f} | {m(lambda j: st(j, 'extract', 'wall')):.0f}")
+
+
 def steps(d, name, kind="ingest"):
     js = [j for j in jobs_of(d, name) if j["kind"] == kind]
     n = len(js)
@@ -147,4 +166,4 @@ def steps(d, name, kind="ingest"):
 
 if __name__ == "__main__":
     cmd, d, name = sys.argv[1:4]
-    {"groups": groups, "stub": stub, "first": first, "steps": steps}[cmd](d, name, *sys.argv[4:])
+    {"groups": groups, "stub": stub, "first": first, "steps": steps, "head": head}[cmd](d, name, *sys.argv[4:])

@@ -18,6 +18,7 @@ case $KIND in
 esac
 PSQL="psql -h 127.0.0.1 -p 55432 -U ko -d ko_w163 -Atq"
 $REPO/spikes/0163-load/dbsnap.sh restore $TAG || exit 1
+if [ "${PREWARM:-0}" = 1 ]; then $PSQL -f $REPO/spikes/0163-load/prewarm.sql; fi
 M0=$($PSQL -c "select max(seq) from commits")
 X0=$($PSQL -c "select xact_commit from pg_stat_database where datname='ko_w163'")
 PGLOGPOS=0
@@ -27,7 +28,7 @@ if [ "${PGLOG:-0}" = 1 ]; then
 fi
 rm -f $R/logs/S1.server.log $R/res/$NAME.jsonl $R/stub-$NAME.txt
 case $KIND in
-  held) python3 -I plans163.py fixed 10000 ${6} ${5} ${7} || exit 1 ;;
+  held) python3 -I plans163.py fixed 10000 ${6} ${5} ${7} ${9:-8} || exit 1 ;;
   start) python3 -I plans163.py start || exit 1 ;;
   live) python3 -I plans163.py live $5 10000 || exit 1 ;;
 esac

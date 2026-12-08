@@ -1,0 +1,74 @@
+
+## remember: 43 jobs; 53.4 statements a job (0.0 BEGIN or COMMIT), 3.5 ms inside Postgres a job, 1.5 repeats a job
+  repeats   1.00 a job  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  repeats   0.21 a job  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  repeats   0.16 a job  WITH picked AS ( SELECT id FROM jobs WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now(
+  repeats   0.12 a job  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs  15.81 a job,  0.041 ms each  INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+  runs  14.37 a job,  0.044 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  runs   7.91 a job,  0.038 ms each  DELETE FROM jobs WHERE id = $1 AND state <> 'dead'
+  runs   6.47 a job,  0.090 ms each  by_prop[wide] ty=Memory key=person
+  runs   2.00 a job,  0.017 ms each  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  runs   1.93 a job,  0.049 ms each  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs   1.00 a job,  0.604 ms each  SELECT id, tenant_id, payload, attempts FROM jobs WHERE tenant_id = $1 AND state = 'queued' ORDER BY position 
+  runs   1.00 a job,  0.343 ms each  WITH picked AS ( SELECT id FROM jobs WHERE id = ANY($1) AND tenant_id = $3 AND state = 'queued' FOR UPDATE SKI
+  runs   1.00 a job,  0.027 ms each  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs   0.98 a job,  0.220 ms each  WITH picked AS ( SELECT id FROM jobs WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now(
+  runs   0.95 a job,  0.024 ms each  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+
+## ingest: 25 jobs; 1376.5 statements a job (8.1 BEGIN or COMMIT), 267.7 ms inside Postgres a job, 117.2 repeats a job
+  repeats  40.80 a job  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  repeats  23.96 a job  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  repeats  19.92 a job  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  repeats  13.60 a job  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  repeats   6.36 a job  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  repeats   3.40 a job  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $1 AND c.line = ANY($2:
+  repeats   3.04 a job  BEGIN
+  repeats   3.04 a job  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko
+  repeats   3.04 a job  COMMIT
+  runs 667.76 a job,  0.152 ms each  by_prop[narrow] ty=Claim key=subject
+  runs 196.52 a job,  0.527 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  runs 107.80 a job,  0.042 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2
+  runs  80.12 a job,  0.060 ms each  INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+  runs  55.20 a job,  0.037 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.edge_id = $2
+  runs  41.80 a job,  0.017 ms each  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  runs  41.52 a job,  0.119 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 A
+  runs  25.68 a job,  0.112 ms each  by_prop[narrow] ty=Pack key=target
+  runs  24.96 a job,  0.036 ms each  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs  21.28 a job,  0.055 ms each  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs  14.72 a job,  0.116 ms each  by_prop[narrow] ty=Conflict key=claims
+  runs  13.60 a job,  0.057 ms each  DELETE FROM jobs WHERE id = $1 AND state <> 'dead'
+  runs  12.64 a job,  0.116 ms each  by_prop[narrow] ty=Claim key=object
+  runs  12.08 a job,  0.430 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($2::uuid[]) AS u(id) CROSS JOIN LAT
+
+## tick: 1 jobs; 1010.0 statements a job (0.0 BEGIN or COMMIT), 167.7 ms inside Postgres a job, 683.0 repeats a job
+  repeats 268.00 a job  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  repeats 172.00 a job  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  repeats  79.00 a job  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  repeats  73.00 a job  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2
+  repeats  52.00 a job  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  repeats  38.00 a job  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 A
+  repeats   1.00 a job  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs 359.00 a job,  0.136 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t
+  runs 269.00 a job,  0.022 ms each  SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+  runs 125.00 a job,  0.044 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2
+  runs  80.00 a job,  0.023 ms each  SELECT settings FROM tenant_model_settings WHERE tenant_id = $1
+  runs  64.00 a job,  0.059 ms each  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 A
+  runs  55.00 a job,  0.081 ms each  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domai
+  runs  17.00 a job,  0.098 ms each  UPDATE sessions SET last_seen = $2 WHERE digest = $1 AND expires_at > $2 AND last_seen > $3 RETURNING tenant_i
+  runs  14.00 a job,  0.048 ms each  DELETE FROM sessions WHERE expires_at <= $1 OR last_seen <= $2
+  runs  14.00 a job,  0.044 ms each  INSERT INTO sessions (digest, tenant_id, person_id, created_at, last_seen, expires_at) VALUES ($1, $2, $3, $4,
+  runs   8.00 a job,  0.790 ms each  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($2::uuid[]) AS u(id) CROSS JOIN LAT
+  runs   2.00 a job,  0.196 ms each  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branche
+  runs   1.00 a job,  1.079 ms each  WITH picked AS ( SELECT id FROM jobs WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now(
+  runs   1.00 a job, 86.402 ms each  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $1 AND c.line = ANY($2:
+  runs   1.00 a job,  0.266 ms each  DELETE FROM jobs WHERE id = $1 AND state <> 'dead'
+by-property statement, ms inside Postgres each (mean), by group in order (sources:ms): 19:0.25 1:0.27 20:0.23 19:0.30 2:0.30 20:0.31 19:0.18 1:0.15 20:0.11 20:0.10 19:0.10 2:0.11 20:0.11 19:0.12 1:0.12 20:0.09
+ingest groups with by-property reads: 25
+  Claim by subject: 667.8 reads a group, 7996 distinct values in the row, 335.2 a group asked for a value an earlier group had read (50 percent)
+  Pack by target: 25.7 reads a group, 161 distinct values in the row, 12.5 a group asked for a value an earlier group had read (49 percent)
+  Conflict by claims: 14.7 reads a group, 340 distinct values in the row, 0.3 a group asked for a value an earlier group had read (2 percent)
+  Claim by object: 12.6 reads a group, 161 distinct values in the row, 6.2 a group asked for a value an earlier group had read (49 percent)
+  Conflict by status: 4.1 reads a group, 2 distinct values in the row, 3.9 a group asked for a value an earlier group had read (96 percent)
+  by shape: narrow Claim/subject 667.8, narrow Pack/target 25.7, narrow Conflict/claims 14.7, narrow Claim/object 12.6, narrow Conflict/status 4.1 (a group)
+  per group (reads, repeats of an earlier group), first 6: 950/0, 70/4, 1005/116, 1037/118, 151/4, 1132/380; last 3: 946/806, 121/117, 183/40

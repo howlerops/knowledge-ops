@@ -4,7 +4,7 @@
 
     python3 -I plans163.py seed TO BUDGET_S            # plan_seed163.json: seeds the tenant with the server named by KO_LOAD_BIN (one lane)
     python3 -I plans163.py start                       # plan_start163.json: starts the server on a kept tenant, takes a snapshot, settles (the migration row)
-    python3 -I plans163.py fixed ALREADY [PAIRS] [PRE] [LATENCY]
+    python3 -I plans163.py fixed ALREADY [PAIRS] [PRE] [LATENCY] [WRITERS]
                                                        # plan_fixed163.json: the 0153/0154 held backlog at one lane: the worker is held (KO_WORKER_PAUSE_FILE)
                                                        # while 8 writers save PRE (150) captures each, PAIRS (30) planted contradicting pairs, then it is let go;
                                                        # LATENCY is the stub's seconds a model call from the start of the level
@@ -72,8 +72,9 @@ if __name__ == "__main__":
         pairs = int(sys.argv[3]) if len(sys.argv) > 3 else 30
         pre = int(sys.argv[4]) if len(sys.argv) > 4 else 150
         lat = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+        writers = int(sys.argv[6]) if len(sys.argv) > 6 else 8  # spec 0163: more writers = more distinct people in the backlog (one person each)
         lv = [q.SNAP, {"workload": "settle", "secs": 15},
-              {"workload": "write_save", "clients": 8, "secs": 14, "warm": 2, "drain": 3600, "pre": pre, "pairs": pairs, "pair_gap": 4.0, "pause": True, "latency": lat}, q.SNAP]
+              {"workload": "write_save", "clients": writers, "secs": 14, "warm": 2, "drain": 3600, "pre": pre, "pairs": pairs, "pair_gap": 4.0, "pause": True, "latency": lat}, q.SNAP]
         e = env_for()
         e["KO_WORKER_PAUSE_FILE"] = ROOT + "/pause"
         p.write("plan_fixed163.json", [q.seg("S1", lv, already, env=e)])
