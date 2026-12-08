@@ -92,6 +92,59 @@ def reset_db():
     sh("psql", base, "-c", f"CREATE DATABASE {PG_DB}")
 
 
+def pair_readout(pids: list) -> dict:
+    """Spec 0153: what conflict detection found for the harness' pairs of contradicting statements (`loadgen.pair_driver`). Reads the latest version
+    of every Claim and Conflict node from the database. Per pair: how many Claim nodes (expected 2), how many open or other Conflict nodes name both of
+    its claims (expected 1). Also the conflicts that name anything else, and the exact sorted list of pair ids that are not exactly right."""
+    sql = ("WITH latest AS (SELECT DISTINCT ON (v.node_id) v.node_id, v.ty, v.deleted, t.props FROM node_versions v JOIN node_text t "
+           "ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.ty IN ('Claim','Conflict') ORDER BY v.node_id, v.seq DESC) "
+           "SELECT ty || '|' || node_id || '|' || props::text FROM latest WHERE NOT deleted AND (ty = 'Conflict' OR props->>'statement' LIKE 'Record cp%')")
+    out = subprocess.run(["psql", PG_URL, "-tA", "-c", sql], capture_output=True, text=True, timeout=300).stdout
+    claim_pid: dict = {}
+    conflicts: list = []
+    for line in out.splitlines():
+        ty, nid, props = line.split("|", 2)
+        try:
+            pr = json.loads(props)
+        except ValueError:
+            continue
+        if ty == "Claim":
+            m = re.search(r"Record (cp[0-9a-f]+x\d+)n(\d+)", pr.get("statement", ""))
+            if m:
+                claim_pid.setdefault(m.group(1), []).append(nid)
+        else:
+            conflicts.append((pr.get("claims") or [], pr.get("status")))
+    per: dict = {}
+    other = 0
+    statuses: dict = {}
+    for claims, status in conflicts:
+        statuses[str(status)] = statuses.get(str(status), 0) + 1
+        hit = {pid for pid, ids in claim_pid.items() if ids and set(ids) <= set(claims)}
+        pairs_named = {pid for pid, ids in claim_pid.items() if set(ids) & set(claims)}
+        if not hit and not pairs_named:
+            other += 1
+            continue
+        for pid in pairs_named:
+            per.setdefault(pid, []).append(len(claims))
+    wrong = []
+    for pid in pids:
+        ids = claim_pid.get(pid, [])
+        cs = per.get(pid, [])
+        if len(ids) != 2 or len(cs) != 1 or cs[0] != 2:
+            wrong.append({"pid": pid, "claim_nodes": len(ids), "conflicts_naming": len(cs), "sizes": cs})
+    # duplicates: claims with one statement more than once, and entities of the pairs (one per pair expected: two means the two halves created one each)
+    q2 = ("WITH latest AS (SELECT DISTINCT ON (v.node_id) v.node_id, v.ty, v.deleted, t.props FROM node_versions v JOIN node_text t "
+          "ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.ty IN ('Claim','Company') ORDER BY v.node_id, v.seq DESC) "
+          "SELECT 'claims_marker=' || count(*) FILTER (WHERE ty = 'Claim' AND props->>'statement' LIKE 'Marker W%') || ' distinct_statements=' || "
+          "count(DISTINCT props->>'statement') FILTER (WHERE ty = 'Claim' AND props->>'statement' LIKE 'Marker W%') || ' claims_all=' || count(*) FILTER (WHERE ty = 'Claim') || "
+          "' pair_entities=' || count(*) FILTER (WHERE ty = 'Company' AND lower(props->>'name') LIKE 'cp%') || ' pair_entity_names=' || "
+          "count(DISTINCT lower(props->>'name')) FILTER (WHERE ty = 'Company' AND lower(props->>'name') LIKE 'cp%') FROM latest WHERE NOT deleted")
+    dup = subprocess.run(["psql", PG_URL, "-tA", "-c", q2], capture_output=True, text=True, timeout=300).stdout.strip()
+    return {"duplicates": dup, "pairs": len(pids), "claim_nodes_total": sum(len(v) for v in claim_pid.values()), "conflict_nodes_total": len(conflicts),
+            "conflict_status": statuses, "conflicts_naming_no_pair": other,
+            "pairs_exactly_one_conflict_of_two": len(pids) - len(wrong), "pairs_wrong": wrong[:20], "pairs_wrong_n": len(wrong)}
+
+
 def db_stats(counts: bool = False) -> dict:
     """Size of the database, and of its relations grouped by table (partitions of `node_text` summed;
     table, TOAST and indexes together), in MB (spec 0122). `counts` adds exact row counts."""
@@ -549,10 +602,16 @@ async def session(plan: dict, out_path: str):
                 return {"idle": False, "by": "no model call for 8 s"}
             t = time.monotonic()
             out: dict = {"idle": False, "t_from": time.strftime("%H:%M:%S")}  # spec 0151: wall-clock marks to cut pg_activity samples
+            trace: list = []
+            out["trace"] = trace  # spec 0153: (seconds since the wait began, queued, leased) every 5th poll
+            polls = 0
             while time.monotonic() - t < limit:
                 q = loadgen.psql_scalar(PG_URL, "select coalesce(sum((state='queued')::int),0) || ',' || coalesce(sum((state='leased')::int),0) from jobs")
                 if q and "," in q:
                     queued, leased = (int(x) for x in q.split(","))
+                    polls += 1
+                    if polls % 5 == 1:
+                        trace.append((round(time.monotonic() - t), queued, leased))
                     if queued == 0 and "queued0_s" not in out:
                         out["queued0_s"] = round(time.monotonic() - t, 1)
                         out["t_queued0"] = time.strftime("%H:%M:%S")
@@ -718,7 +777,10 @@ async def session(plan: dict, out_path: str):
                     if i % 2 == 1:
                         pr.client = w.api2
             cpu_a = (cpu_s(), loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") if srv2 else None)
-            rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5), pre=lv.get("pre", 0))
+            pausefile = os.environ.get("KO_LOAD_PAUSE_FILE")  # spec 0153: the prototype worker takes no job while this file exists (`"pause": true` on a level)
+            if lv.get("pause") and pausefile:
+                open(pausefile, "w").close()
+            rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5), pre=lv.get("pre", 0), pairs=lv.get("pairs", 0), pair_gap=lv.get("pair_gap", 6.0))
             rec["t_load_end"] = time.strftime("%H:%M:%S")  # spec 0151
             rec["model_latency_s"] = lv.get("latency", 0)
             if srv2:
@@ -732,6 +794,10 @@ async def session(plan: dict, out_path: str):
             rec["event"] = "level"
             rec["seed"] = total_seeded
             rec["jobs_after_load"] = pg_jobs()
+            if lv.get("pause") and pausefile:  # the backlog is counted first, then the worker is let go
+                rec["backlog_by_kind"] = loadgen.psql_scalar(PG_URL, "select string_agg(k || '=' || n, ',') from (select split_part(payload::text, '\"', 2) k, count(*) n from jobs group by 1 order by 1) t")
+                rec["t_unpause"] = time.strftime("%H:%M:%S")
+                os.remove(pausefile)
             if lv.get("no_wait"):  # for restart-under-load tests: the level ends with its jobs still queued
                 emit(rec)
                 await w.stub.request("POST", "/_config", {"latency": 0})
@@ -741,7 +807,13 @@ async def session(plan: dict, out_path: str):
                 if lv.get("profile_drain"):  # spec 0124: stack samples of the server while the worker drains the queue
                     dprof = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "prof.py"), str(srv.pid), str(lv["profile_drain"])],
                                              stdout=subprocess.PIPE, text=True)
+                _d0 = (time.monotonic(), loadgen.proc_cpu_ticks(srv.pid), loadgen.pg_cpu_ticks(PG_DB))
                 rec["queue_wait"] = await wait_idle(lv.get("drain", 600))
+                _tk = os.sysconf("SC_CLK_TCK")  # spec 0153: CPU of the server and of Postgres (its backends and writers) over the drain alone
+                rec["drain_cpu"] = {"wall_s": round(time.monotonic() - _d0[0], 1), "server_s": round((loadgen.proc_cpu_ticks(srv.pid) - _d0[1]) / _tk, 1),
+                                    "pg_s": round((loadgen.pg_cpu_ticks(PG_DB) - _d0[2]) / _tk, 1)}
+                if lv.get("pairs"):
+                    rec["pair_readout"] = pair_readout(rec.get("pairs", {}).get("pairs", []))
                 if dprof:
                     rec["profile_drain"] = (await asyncio.to_thread(dprof.communicate, None, 180))[0]
                 rec["ack_to_readable"] = await w.probe.finish(60)

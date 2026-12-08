@@ -135,7 +135,18 @@ def reply_for(kind: str, body: dict):
     if kind == "interview":
         return {"message": "Tell me more.", "done": False}
     if kind == "conflict":
-        return {"results": []}
+        # Spec 0153: only the harness' pair statements ("Record cpNxK<n> states payment terms are net N ...") contradict, and only their own partner
+        # (same pair id, other value). Everything else stays "no finding", as before.
+        pat = re.compile(r"Record (cp[0-9a-f]+x\d+)n(\d+) states payment terms are net (\d+)")
+        new = pat.search(p.split("Candidates:")[0])
+        out = []
+        if new:
+            for line in p.split("Candidates:", 1)[-1].splitlines():
+                m = re.match(r"\[(\d+)\] (.*)$", line)
+                c = pat.search(m.group(2)) if m else None
+                if c and c.group(1) == new.group(1) and c.group(3) != new.group(3):
+                    out.append({"index": int(m.group(1)), "relation": "contradicts", "explanation": "different payment terms"})
+        return {"results": out}
     if kind == "summary":
         return {"summary": "Summary [1]"}
     if kind == "reword":

@@ -268,6 +268,12 @@ shape of the real one (`evals/results/superseded/README.md`).
   job at a time per tenant. Save-only writers reach 98 a second; past 16 writers the
   branch-head row lock is the limit. Lesson: find what sets the rate before making
   statements cheaper.
+- **0153:** more lanes per tenant measured and turned down. 2 lanes give 1.24 times, 4
+  give 1.15, 8 lose; reruns after a lost head race eat the gain, and four correctness
+  changes would be needed first (ADR 0016). One lane uses 0.6 of a core and 0.7 of a
+  database core: the next gain is inside one job (commits per group, round trips,
+  rerun of the lost step only), not beside it. The prototype is
+  `spikes/0153-worker-lanes/lanes.patch`.
 
 ## Suggested order
 

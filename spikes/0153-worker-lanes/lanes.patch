@@ -1,0 +1,130 @@
+diff --git a/crates/api/src/serve.rs b/crates/api/src/serve.rs
+index 4947694..324c46c 100644
+--- a/crates/api/src/serve.rs
++++ b/crates/api/src/serve.rs
+@@ -675,7 +675,12 @@ fn spawn_stoppable_drain(
+             // The first tick is immediate: work queued before a start (a durable queue) does
+             // not wait one interval.
+             tokio::select! {
+-                _ = timer.tick() => { worker.drain(Utc::now()).await; }
++                _ = timer.tick() => {
++                    // SPIKE 0153 (temporary): KO_DRAIN_TASKS concurrent drains per tick.
++                    let n = std::env::var("KO_DRAIN_TASKS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
++                    let drains = (0..n).map(|_| worker.drain(Utc::now()));
++                    futures::future::join_all(drains).await;
++                }
+                 _ = stop.triggered() => return,
+             }
+         }
+diff --git a/crates/worker/src/runtime.rs b/crates/worker/src/runtime.rs
+index e0a86b5..7528bb4 100644
+--- a/crates/worker/src/runtime.rs
++++ b/crates/worker/src/runtime.rs
+@@ -188,31 +188,49 @@ impl JobRetry {
+     }
+ }
+ 
+-/// One lane per tenant: at most one job of a tenant runs at a time in this process, however
+-/// many drains are running. Lanes of different tenants are independent.
+-#[derive(Clone, Default)]
++/// SPIKE 0153 (temporary): `KO_WORKER_LANES` lanes per tenant (default 1), a semaphore per tenant.
++#[derive(Clone)]
+ pub(crate) struct Lanes {
+-    lanes: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>>,
++    lanes: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Semaphore>>>>,
++    n: usize,
++}
++
++impl Default for Lanes {
++    fn default() -> Self {
++        let n = std::env::var("KO_WORKER_LANES")
++            .ok()
++            .and_then(|v| v.parse::<usize>().ok())
++            .filter(|n| *n >= 1)
++            .unwrap_or(1);
++        Self {
++            lanes: Arc::default(),
++            n,
++        }
++    }
+ }
+ 
+ impl Lanes {
+-    fn lane(&self, tenant: TenantId) -> Arc<tokio::sync::Mutex<()>> {
++    fn lane(&self, tenant: TenantId) -> Arc<tokio::sync::Semaphore> {
++        let n = self.n;
+         self.lanes
+             .lock()
+             .unwrap_or_else(|e| e.into_inner())
+             .entry(tenant)
+-            .or_default()
++            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(n)))
+             .clone()
+     }
+ 
+-    /// Whether no job of the tenant is running right now.
++    /// Whether a lane of the tenant is free right now.
+     pub(crate) fn is_free(&self, tenant: TenantId) -> bool {
+-        self.lane(tenant).try_lock().is_ok()
++        self.lane(tenant).available_permits() > 0
+     }
+ 
+-    /// Waits for the tenant's lane (first come, first served) and holds it until dropped.
+-    pub(crate) async fn enter(&self, tenant: TenantId) -> tokio::sync::OwnedMutexGuard<()> {
+-        self.lane(tenant).lock_owned().await
++    /// Waits for a lane of the tenant and holds it until dropped.
++    pub(crate) async fn enter(&self, tenant: TenantId) -> tokio::sync::OwnedSemaphorePermit {
++        match self.lane(tenant).acquire_owned().await {
++            Ok(p) => p,
++            Err(_) => unreachable!("lane semaphore is never closed"),
++        }
+     }
+ }
+ 
+diff --git a/crates/worker/src/text_search.rs b/crates/worker/src/text_search.rs
+index c026268..4de5d48 100644
+--- a/crates/worker/src/text_search.rs
++++ b/crates/worker/src/text_search.rs
+@@ -120,7 +120,9 @@ impl Inner {
+         let guard = TaskGuard(self);
+         let this = &guard.0;
+         let lock = this.lock_of(ctx.tenant());
++        let t0 = std::time::Instant::now();
+         let _held = lock.lock().await;
++        tracing::debug!(waited_us = t0.elapsed().as_micros() as u64, "text index lock (background)");
+         if let Some(p) = this.pending().get_mut(&ctx.tenant()) {
+             p.queued = false;
+         }
+@@ -192,8 +194,14 @@ impl TextIndexing {
+     /// per tenant.
+     pub async fn catch_up(&self, ctx: &TenantCtx) -> Result<CatchUp, IndexError> {
+         let lock = self.inner.lock_of(ctx.tenant());
++        let t0 = std::time::Instant::now();
+         let _held = lock.lock().await;
+-        self.inner.run(ctx).await
++        let waited = t0.elapsed();
++        let t1 = std::time::Instant::now();
++        let r = self.inner.run(ctx).await;
++        // SPIKE 0153 (temporary): how long a searching caller waited for the tenant's catch-up lock, and how long its own catch-up ran.
++        tracing::debug!(waited_us = waited.as_micros() as u64, ran_us = t1.elapsed().as_micros() as u64, "text index lock (search)");
++        r
+     }
+ 
+     /// Drops the tenant's index; the next search builds it again.
+diff --git a/crates/worker/src/worker.rs b/crates/worker/src/worker.rs
+index 9eaec94..b4434ee 100644
+--- a/crates/worker/src/worker.rs
++++ b/crates/worker/src/worker.rs
+@@ -218,6 +218,12 @@ impl Worker {
+     /// fails under the rules above, so one bad source never dead-letters the others. Jobs that
+     /// already failed once are never coalesced, so a bad source cannot spoil a group again.
+     pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
++        // SPIKE 0153 (temporary): while the file named by KO_WORKER_PAUSE_FILE exists no job is taken (an identical backlog for every lane count).
++        if let Ok(path) = std::env::var("KO_WORKER_PAUSE_FILE")
++            && std::path::Path::new(&path).exists()
++        {
++            return false;
++        }
+         let queue = self.runtime.queue().clone();
+         let lanes = self.runtime.lanes();
+         let served = self.runtime.served_tenants().await;

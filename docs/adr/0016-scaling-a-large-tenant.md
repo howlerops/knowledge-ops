@@ -421,9 +421,39 @@ What the run showed about the limits:
 - The readable-time probe in 0147 and 0151 covers only the first 60 sampled saves and
   understates the tail.
 
-Next: more than one worker lane per tenant (limit 3 in this document), reads that
+Next (lanes were measured in 0153, below, and are not the answer): reads that
 resolve the head once per request instead of once per store call, and the commit path
 under concurrency (branch lock, index commit, head races).
+
+## More than one worker lane (spike 0153, 2026-12-08)
+
+`docs/spikes/0153-more-than-one-worker-lane.md`. A prototype (kept as a patch, not landed)
+ran 1, 2, 4 and 8 jobs of one tenant at once on the same held backlog of 2,520 jobs at
+10,000 records, stub model, 4 vCPU.
+
+| Lanes | Time to empty (s) | Jobs per second | Head-moved reruns per group | CPU per job |
+|---|---|---|---|---|
+| 1 | 125 to 128 | 20 | 0 | 0.065 core-seconds |
+| 2 | 98 to 105 | 24 to 26 | 0.7 | +18% |
+| 4 | 109 to 111 | 23 | 2.5 | +45% |
+| 8 | 137 | 18.5 | 6.0 | +97% |
+
+- Nothing was lost, leaked or failed in any row, and the conflicts found equal the
+  one-lane run: every worker commit names the head it read, so the loser reruns.
+- Lanes do not scale because every job commits several times to one branch head and a
+  lost race reruns the whole job. Lanes also take CPU from requests: accepted saves fell
+  from 26 to 21, 17 and 12 a second (chat writers) and 109 to 97, 76 and 32 (save only).
+- With one lane the server used 0.62 of a core and Postgres 0.68 of four. The lane is
+  not short of CPU or of database: it is one job's round trips, one after another.
+- Lanes above 1 are not safe to ship as they stand: settle and purge need every lane,
+  the index and trigger windows overlap between lanes, extraction holds its pinned head
+  across the model call (a real model would make most commits lose), and a request can
+  take a free lane and drain on it.
+
+Decision (lead): no lanes now. One lane stays. The rate is to come from one job doing
+less waiting: fewer commits per coalesced group, fewer round trips per job, and a rerun
+of the step that lost instead of the whole job. Lanes come back only after that, keyed
+by subject if at all, and not before a run with model latency.
 
 ## What the owner is asked to decide
 

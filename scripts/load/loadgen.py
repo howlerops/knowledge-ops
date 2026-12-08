@@ -285,6 +285,28 @@ class Client:
             if not conf:
                 self.w.probe.offer(tok, self.idx % len(self.w.people))
 
+    # -- spec 0153: one half of a pair of statements that contradict each other (payment terms net 30 against net 45 for one made-up company).
+    # The harness' stub model (`stub.py`, conflict check) answers "contradicts" for exactly these pairs and "unrelated" for everything else.
+    async def write_pair_half(self, pid: str, net: int):
+        await self.ensure_thread()
+        tok = f"{pid}n{net}"
+        msg = f"FACT Record {tok} states payment terms are net {net}, according to the {pid} team."
+        k, s, e, r = await timed("pair_ask", self.p.req("POST", f"/v1/threads/{self.thread}/ask", {"message": msg}),
+                                 lambda r: b"event: capture" in r.body)
+        self.rec(k, s, e)
+        if e:
+            return False
+        cap = next((d for n, d in sse_events(r.text()) if n == "capture"), None)
+        if not cap:
+            return False
+        k, s, e2, r2 = await timed("pair_save", self.p.req("POST", f"/v1/captures/{cap['id']}/save", {"confidential": False}),
+                                   lambda r: b'"saved"' in r.body)
+        self.rec(k, s, e2)
+        if e2:
+            return False
+        self.w.acked.append({"kind": "chat", "who": self.idx % len(self.w.people), "tok": tok, "conf": False, "t": time.time()})
+        return True
+
     async def write_file(self):
         tok = self.w.token(self.idx, "f")
         boundary = "----load" + tok
@@ -701,6 +723,30 @@ class LagProbe:
 # ----------------------------------------------------------------------------- level
 
 
+async def pair_driver(w: World, stats: Stats, count: int, span: float, gap_max: float, seed: int) -> dict:
+    """Spec 0153: `count` pairs of contradicting statements during `span` seconds. Half `a` of a pair is saved at its start time, half `b`
+    `gap` seconds later (0.2 to `gap_max`, seeded), each by its own client (a person each), so that the two halves are two queued jobs
+    that run apart (and, with more than one lane, at the same time). Returns the pairs and how many halves were acknowledged."""
+    rng = random.Random(seed)
+    pairs, tasks = [], []
+    base = getattr(w, "pair_seq", 0)  # pair ids stay unique across the levels of one session
+    w.pair_seq = base + count
+
+    async def run_pair(i: int, t_a: float, gap: float):
+        pid = f"cp{w.run}x{base + i}"
+        a, b = Client(w, 700 + 2 * i, stats), Client(w, 701 + 2 * i, stats)
+        await asyncio.sleep(t_a)
+        ok_a = await a.write_pair_half(pid, 30)
+        await asyncio.sleep(gap)
+        ok_b = await b.write_pair_half(pid, 45)
+        pairs.append({"pid": pid, "ok": bool(ok_a and ok_b), "gap": round(gap, 2)})
+
+    for i in range(count):
+        tasks.append(asyncio.create_task(run_pair(i, i * span / max(count, 1), rng.uniform(0.2, gap_max))))
+    await asyncio.gather(*tasks, return_exceptions=True)
+    return {"asked": count, "complete": sum(1 for p in pairs if p["ok"]), "pairs": sorted(p["pid"] for p in pairs if p["ok"])}
+
+
 async def precreate(w: World, clients: int, per_client: int) -> dict:
     """Spec 0151: makes `per_client` captures (a chat ask each, 5 percent confidential) for each of clients 0..clients-1, outside the timed window."""
     t0 = time.monotonic()
@@ -720,7 +766,7 @@ async def precreate(w: World, clients: int, per_client: int) -> dict:
     return {"captures": sum(len(v) for v in w.precap.values()), "secs": round(time.monotonic() - t0, 1)}
 
 
-async def run_level(w: World, workload: str, clients: int, secs: float, warm: float, pre: int = 0) -> dict:
+async def run_level(w: World, workload: str, clients: int, secs: float, warm: float, pre: int = 0, pairs: int = 0, pair_gap: float = 6.0) -> dict:
     stats = Stats()
     BAD.clear()
     pre_info = None
@@ -744,6 +790,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
     tasks = []
     for i, c in enumerate(cs):
         tasks.append(asyncio.create_task(client_loop(c, workload, until, rngs[i])))
+    pair_task = asyncio.create_task(pair_driver(w, stats, pairs, max(1.0, warm + secs - pair_gap - 2), pair_gap, 4242)) if pairs else None
     await asyncio.sleep(warm)
     stats.recording = True
     t_rec = time.monotonic()
@@ -756,6 +803,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    pair_info = await pair_task if pair_task else None
     w.probe.stop_offering()
     await sampler_task
     st = json.loads((await w.stub.request("GET", "/_stats")).body)
@@ -769,7 +817,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
                      "errors": errs}
     return {"workload": workload, "clients": clients, "secs": round(elapsed, 1), "ops": ops,
             "gen_cpu_pct": gen_cpu_pct, "loadavg_before": round(load_before, 1), "stub": st,
-            "new_acked": len(w.acked) - started_acks, "work_values": dict(stats.work), "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **({"precreate": pre_info} if pre_info else {}), **rss}
+            "new_acked": len(w.acked) - started_acks, "work_values": dict(stats.work), "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **({"precreate": pre_info} if pre_info else {}), **({"pairs": pair_info} if pair_info else {}), **rss}
 
 
 # ----------------------------------------------------------------------------- seeding / verification
