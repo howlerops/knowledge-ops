@@ -1,0 +1,9 @@
+id = "0156"
+title = "Conflicts naming a claim are not read one claim at a time"
+spec = "docs/specs/0156-conflicts-read-once.md"
+wave = "83"
+kind = "fix"
+depends_on = ["0154"]
+owns = ["crates/packs/**", "crates/conflict/**"]
+crates = ["ko-packs", "ko-conflict"]
+harness = "claude-code-standard"
