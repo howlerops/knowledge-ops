@@ -263,6 +263,11 @@ shape of the real one (`evals/results/superseded/README.md`).
   records: 27 to 32 saves a second accepted, worker 13 jobs a second (4.5 before the
   index), ask 0.37 s. Next: by-property plan and type listings in the worker, batch node
   reads (0148), the 30 a second save ceiling.
+- **0148 to 0151:** batch node reads, the by-property statement and pack updates halved
+  the SQL per save but did not move the worker (12 jobs a second at 10,000): it runs one
+  job at a time per tenant. Save-only writers reach 98 a second; past 16 writers the
+  branch-head row lock is the limit. Lesson: find what sets the rate before making
+  statements cheaper.
 
 ## Suggested order
 

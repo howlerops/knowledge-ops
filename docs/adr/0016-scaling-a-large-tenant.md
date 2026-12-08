@@ -400,6 +400,31 @@ property and whole-type listings (75% of drain statements; the by-property plan 
 every Claim version row); search and ask reading one node at a time (spec 0148); a save
 ceiling near 30 a second that is the same at every size and worse with 64 writers.
 
+## After batch reads, the by-property statement and pack updates (spike 0151, 2026-12-08)
+
+At 10,000 records the system numbers did not move: worker 12 jobs a second (0147: 13),
+109 SQL transactions per search (114), search p95 at 64 clients 0.44 s. What did move:
+a save with its job inline makes 535 SQL transactions (1,238), and the by-property
+statement runs in 1.3 to 1.8 ms (7.2 to 7.5).
+
+What the run showed about the limits:
+
+- **The save request alone meets the rate.** Save-only writers were accepted at 98 a
+  second with 8 writers at 10,000 records. The earlier ceiling near 30 was the harness's
+  chat ask before each save, which is CPU-bound on 4 vCPUs.
+- **Over 16 writers the limit is one row lock**, the branch head
+  (`PgStore::lock_branch`): 62 to 86% of active statements at 64 writers.
+- **The worker is one lane per tenant**, and statements are only half of its wall time.
+  A cheaper statement does not move a rate set by one job at a time. A 20 s burst at
+  8 writers took 96 s to drain at 10,000, so "stored within 60 s" is lost from about
+  6,000 records.
+- The readable-time probe in 0147 and 0151 covers only the first 60 sampled saves and
+  understates the tail.
+
+Next: more than one worker lane per tenant (limit 3 in this document), reads that
+resolve the head once per request instead of once per store call, and the commit path
+under concurrency (branch lock, index commit, head races).
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.
