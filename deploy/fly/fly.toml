@@ -50,7 +50,12 @@ kill_timeout = "30s"
   # The vault (sealed sources and provider keys). Must survive a restart, so it is on the volume;
   # needs the KO_MASTER_KEY secret, and the server refuses KO_VAULT_DIR without it.
   KO_VAULT_DIR = "/data/vault"
-  KO_PROVIDER = "anthropic"
+  # Z.ai's OpenAI-compatible endpoint with glm-5.4 (the model the evals in evals/MODELS.md ran).
+  # The key is the secret OPENAI_API_KEY (`fly secrets set`), never a value here.
+  KO_PROVIDER = "openai"
+  KO_OPENAI_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
+  KO_MODEL = "glm-5.4"
+  KO_MODEL_THINKING = "off"
   RUST_LOG = "info"
 
   # ---- sign-in (optional; uncomment and fill with your own values, none of these is a secret
