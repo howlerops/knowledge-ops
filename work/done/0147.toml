@@ -1,0 +1,6 @@
+id = "0147"
+commit = "fac7d4a"
+landed_at = "2026-12-08T00:51:34Z"
+agent = "worker0147"
+tests_passed = 0
+notes = "10,000 reached. Saves 27-36/s (0145: 2-5), worker 13 jobs/s at 10,000, no snapshot loads. Target not met: next are by-property plan and type listings in the worker, per-node reads, a 30/s save ceiling."
