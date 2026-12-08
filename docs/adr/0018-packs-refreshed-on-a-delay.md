@@ -38,6 +38,11 @@ refresh, once, whatever number of saves touched it.
   for the length of the delay.
 - **Durable.** The pending refresh survives a restart (it is a queued job, one per
   tenant, not a timer in memory).
+- **A due refresh goes first** (added after spike 0166, spec 0168). Taken in queue
+  order the refresh waited behind every job queued before it, and a pack was as late as
+  the queue was long. A refresh whose time has come is the tenant's next job, ahead of
+  older ordinary jobs; it never passes an erasure job queued before it. Refreshes of a
+  tenant are at least one delay apart, so they take a small share of the lane.
 - **A pack the model will not summarise.** When the model gives no summary for a pack,
   the refresh is retried with a doubling back-off (at least 30 seconds, at most an hour)
   for up to six tries of three attempts each, then given up on and left dead-lettered
