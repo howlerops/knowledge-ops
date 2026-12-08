@@ -179,6 +179,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0151 | Load rerun after batch reads, the by-property statement and pack updates | 79 | spike | claude-code-standard | landed | a7f0647 |
 | 0152 | A Fly deployment on the Postgres store, deployed from GitHub | 80 | tooling | claude-code-standard | landed | 9abfddc |
 | 0153 | More than one worker lane per tenant | 81 | spike | claude-code-standard | landed | 305a102 |
+| 0154 | Where one worker job waits, and fewer commits per group | 82 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
