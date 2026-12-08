@@ -1,0 +1,6 @@
+id = "0164"
+commit = "fda4ff9"
+landed_at = "2026-12-08T16:40:08Z"
+agent = "worker0164"
+tests_passed = 941
+notes = "Packs refreshed by a per-tenant PackRefresh job held until due (queue not_before, migration 0006); server default 30 s, library default 0; erasure paths not delayed; answers mark behind packs; model-skip retries back off and stop after generation 5 (lead review)"

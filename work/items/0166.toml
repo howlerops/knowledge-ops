@@ -1,0 +1,9 @@
+id = "0166"
+title = "The held backlog after delayed packs and lasting kept sets"
+spec = "docs/specs/0166-load-after-delayed-packs.md"
+wave = "91"
+kind = "spike"
+depends_on = ["0164", "0165"]
+owns = ["docs/spikes/0166-load-after-delayed-packs.md", "spikes/0166-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"
