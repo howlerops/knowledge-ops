@@ -187,7 +187,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0159 | The held backlog and the load rows after 0155 to 0158 | 85 | spike | claude-code-standard | landed | 9db4600 |
 | 0160 | The by-property read costs per call what it did before 0157 | 86 | fix | claude-code-standard | landed | 967b5d9 |
 | 0161 | Conflict detection does not read a subject's claims again for every group | 86 | fix | claude-code-standard | landed | 967b5d9 |
-| 0162 | Remember jobs of a tenant run their model calls together | 87 | fix | claude-code-standard | ready |  |
+| 0162 | Remember jobs of a tenant run their model calls together | 87 | fix | claude-code-standard | landed | c0d333d |
+| 0163 | The held backlog after 0160 to 0162, with and without model latency | 88 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

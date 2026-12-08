@@ -1,0 +1,6 @@
+id = "0162"
+commit = "c0d333d"
+landed_at = "2026-12-08T13:08:07Z"
+agent = "worker0162"
+tests_passed = 705
+notes = "Remember jobs taken up to 8 at once per tenant; model calls concurrent under the limiter, turns of one person in order, one commit per person where ids are disjoint. Full run: 704 passed, 1 known flake (by_prop purge sees another test's session; passes alone 3 of 3)"

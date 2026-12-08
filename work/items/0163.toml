@@ -1,0 +1,9 @@
+id = "0163"
+title = "The held backlog after 0160 to 0162, with and without model latency"
+spec = "docs/specs/0163-load-after-lookups-and-remember.md"
+wave = "88"
+kind = "spike"
+depends_on = ["0160", "0161", "0162"]
+owns = ["docs/spikes/0163-load-after-lookups-and-remember.md", "spikes/0163-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"
