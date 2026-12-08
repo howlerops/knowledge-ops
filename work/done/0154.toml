@@ -1,0 +1,6 @@
+id = "0154"
+commit = "226b185"
+landed_at = "2026-12-08T07:58:28Z"
+agent = "worker0154"
+tests_passed = 0
+notes = "Spike: time account of one job; repeats memo 1.4x, with one pack commit 1.63x; @> ANY batching slower"
