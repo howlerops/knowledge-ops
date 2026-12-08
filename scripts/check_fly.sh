@@ -129,8 +129,8 @@ wf_path = ".github/workflows/deploy-fly.yml"
 wf_text = read(wf_path)
 if wf_text:
     for n, line in enumerate(wf_text.splitlines(), 1):
-        if re.match(r"\s*(push|pull_request|pull_request_target|schedule|workflow_run|release)\s*:", line):
-            fail(f"{wf_path}:{n}: a trigger other than workflow_dispatch: no deploy on push or schedule")
+        if re.match(r"\s*(pull_request|pull_request_target|schedule|workflow_run|release)\s*:", line):
+            fail(f"{wf_path}:{n}: a trigger other than workflow_dispatch or the request file: no deploy on a plain push or schedule")
     if not re.search(r"^\s*workflow_dispatch\s*:", wf_text, re.M):
         fail(f"{wf_path}: no workflow_dispatch trigger")
     for needle in ("secrets.FLY_API_TOKEN", "/healthz", "--remote-only", "deploy/fly/fly.toml"):
@@ -153,8 +153,15 @@ if wf_text:
             doc = None
         if isinstance(doc, dict):
             on = doc.get("on", doc.get(True))  # YAML 1.1 reads a bare `on` as true
-            if not isinstance(on, dict) or set(on) != {"workflow_dispatch"}:
-                fail(f"{wf_path}: `on` must be exactly workflow_dispatch, found {sorted(map(str, on)) if isinstance(on, dict) else on!r}")
+            # A push may deploy only when the one request file changes (a deploy asked for by a
+            # commit, usable before the workflow is on the default branch); never any push.
+            push_ok = isinstance(on, dict) and (
+                "push" not in on
+                or (isinstance(on["push"], dict) and set(on["push"]) == {"paths"}
+                    and on["push"]["paths"] == ["deploy/fly/deploy-request"])
+            )
+            if not isinstance(on, dict) or not set(on) <= {"workflow_dispatch", "push"} or "workflow_dispatch" not in on or not push_ok:
+                fail(f"{wf_path}: `on` must be workflow_dispatch, plus at most a push limited to paths [deploy/fly/deploy-request]; found {sorted(map(str, on)) if isinstance(on, dict) else on!r}")
             perms = doc.get("permissions")
             if perms != {"contents": "read"}:
                 fail(f"{wf_path}: top-level permissions must be exactly contents: read, found {perms!r}")
