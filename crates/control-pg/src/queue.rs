@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ko_kernel::TenantId;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -58,6 +59,33 @@ pub struct QueuedValue {
 #[async_trait]
 pub trait JsonJobQueue: Send + Sync {
     async fn enqueue(&self, tenant: TenantId, job: Value) -> Result<u64, PgError>;
+    /// Queues a job that no process may lease before `not_before` (spec 0164). `kind` is the
+    /// job's kind word, recorded so that [`JsonJobQueue::enqueue_once`] can find it. The default
+    /// ignores both and queues the job as `enqueue` does (a queue that cannot hold a job back
+    /// runs it early, which is correct, only early); `PgQueue` stores them.
+    async fn enqueue_at(
+        &self,
+        tenant: TenantId,
+        kind: &str,
+        job: Value,
+        not_before: Option<DateTime<Utc>>,
+    ) -> Result<u64, PgError> {
+        let _ = (kind, not_before);
+        self.enqueue(tenant, job).await
+    }
+    /// [`JsonJobQueue::enqueue_at`] unless a job of this `tenant` and `kind` is already waiting
+    /// (queued, not leased): then nothing is added or changed, and that job's id is returned
+    /// with `false`. The look and the insert are one step across processes. A leased job does
+    /// not count. The default always queues (`true`), costing a repeated job, never a lost one.
+    async fn enqueue_once(
+        &self,
+        tenant: TenantId,
+        kind: &str,
+        job: Value,
+        not_before: Option<DateTime<Utc>>,
+    ) -> Result<(u64, bool), PgError> {
+        Ok((self.enqueue_at(tenant, kind, job, not_before).await?, true))
+    }
     /// Leases the oldest available job, if any.
     async fn next(&self) -> Result<Option<QueuedValue>, PgError>;
     async fn done(&self, id: u64) -> Result<(), PgError>;
@@ -83,6 +111,27 @@ pub trait JsonJobQueue: Send + Sync {
     async fn next_for(&self, tenants: &[TenantId]) -> Result<Option<QueuedValue>, PgError> {
         let _ = tenants;
         self.next().await
+    }
+    /// [`JsonJobQueue::next_for`] at the caller's clock (spec 0164): a queued job whose
+    /// `not_before` is after `now` is not leased and does not hold up the jobs behind it.
+    /// `next` and `next_for` judge by the database's clock. The default is `next_for`.
+    async fn next_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Result<Option<QueuedValue>, PgError> {
+        let _ = now;
+        self.next_for(tenants).await
+    }
+    /// [`JsonJobQueue::has_unfinished`] without the queued jobs held back until after `now`
+    /// (spec 0164). The default is `has_unfinished`.
+    async fn has_unfinished_due(
+        &self,
+        tenant: TenantId,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgError> {
+        let _ = now;
+        self.has_unfinished(tenant).await
     }
     /// Jobs waiting to be leased (queued, or with an expired lease) whose tenant is not in
     /// `tenants`: the ones the caller leaves to another process. The default lists none.
@@ -179,7 +228,14 @@ impl PgQueue {
     }
 
     /// Leases the oldest available job, of one of `only` when given.
-    async fn lease(&self, only: Option<Vec<uuid::Uuid>>) -> Result<Option<QueuedValue>, PgError> {
+    ///
+    /// A queued job with a `not_before` after `at` (the database's clock when `None`) is passed
+    /// over, not waited for (spec 0164).
+    async fn lease(
+        &self,
+        only: Option<Vec<uuid::Uuid>>,
+        at: Option<DateTime<Utc>>,
+    ) -> Result<Option<QueuedValue>, PgError> {
         loop {
             // One statement: pick the oldest available job (queued, or leased with an expired
             // lease), skipping rows other workers hold locked, and lease it. Taking over an
@@ -190,6 +246,7 @@ impl PgQueue {
                      SELECT id FROM jobs
                      WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now()))
                        AND ($3::uuid[] IS NULL OR tenant_id = ANY($3))
+                       AND (not_before IS NULL OR not_before <= COALESCE($4::timestamptz, now()))
                      ORDER BY position
                      FOR UPDATE SKIP LOCKED
                      LIMIT 1
@@ -208,6 +265,7 @@ impl PgQueue {
             .bind(self.lease.as_secs_f64())
             .bind(MAX_ATTEMPTS as i32)
             .bind(&only)
+            .bind(at)
             .fetch_optional(&self.pool)
             .await?;
             let Some(row) = row else { return Ok(None) };
@@ -261,16 +319,119 @@ impl JsonJobQueue for PgQueue {
         u64::try_from(id).map_err(|_| PgError::Corrupt(format!("negative job id {id}")))
     }
 
+    async fn enqueue_at(
+        &self,
+        tenant: TenantId,
+        kind: &str,
+        job: Value,
+        not_before: Option<DateTime<Utc>>,
+    ) -> Result<u64, PgError> {
+        let row = sqlx::query(
+            "INSERT INTO jobs (tenant_id, payload, kind, not_before)
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(tenant.as_uuid())
+        .bind(job)
+        .bind(kind)
+        .bind(not_before)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.try_get("id")?;
+        u64::try_from(id).map_err(|_| PgError::Corrupt(format!("negative job id {id}")))
+    }
+
+    /// One transaction under an advisory lock on (tenant, kind): two processes that save for the
+    /// same tenant at once cannot both find nothing waiting and both insert. Only `queued` rows
+    /// are looked at: a job being worked is not waiting, so what arrives meanwhile gets its own.
+    async fn enqueue_once(
+        &self,
+        tenant: TenantId,
+        kind: &str,
+        job: Value,
+        not_before: Option<DateTime<Utc>>,
+    ) -> Result<(u64, bool), PgError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2, 0))")
+            .bind(tenant.as_uuid().to_string())
+            .bind(kind)
+            .execute(&mut *tx)
+            .await?;
+        let waiting = sqlx::query(
+            "SELECT id FROM jobs WHERE tenant_id = $1 AND kind = $2 AND state = 'queued'
+             ORDER BY id LIMIT 1",
+        )
+        .bind(tenant.as_uuid())
+        .bind(kind)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(row) = waiting {
+            let id: i64 = row.try_get("id")?;
+            tx.commit().await?;
+            let id =
+                u64::try_from(id).map_err(|_| PgError::Corrupt(format!("negative job id {id}")))?;
+            return Ok((id, false));
+        }
+        let row = sqlx::query(
+            "INSERT INTO jobs (tenant_id, payload, kind, not_before)
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(tenant.as_uuid())
+        .bind(job)
+        .bind(kind)
+        .bind(not_before)
+        .fetch_one(&mut *tx)
+        .await?;
+        let id: i64 = row.try_get("id")?;
+        tx.commit().await?;
+        let id =
+            u64::try_from(id).map_err(|_| PgError::Corrupt(format!("negative job id {id}")))?;
+        Ok((id, true))
+    }
+
     async fn next(&self) -> Result<Option<QueuedValue>, PgError> {
-        self.lease(None).await
+        self.lease(None, None).await
     }
 
     async fn next_for(&self, tenants: &[TenantId]) -> Result<Option<QueuedValue>, PgError> {
         if tenants.is_empty() {
             return Ok(None);
         }
-        self.lease(Some(tenants.iter().map(|t| t.as_uuid()).collect()))
+        self.lease(Some(tenants.iter().map(|t| t.as_uuid()).collect()), None)
             .await
+    }
+
+    async fn next_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Result<Option<QueuedValue>, PgError> {
+        if tenants.is_empty() {
+            return Ok(None);
+        }
+        self.lease(
+            Some(tenants.iter().map(|t| t.as_uuid()).collect()),
+            Some(now),
+        )
+        .await
+    }
+
+    async fn has_unfinished_due(
+        &self,
+        tenant: TenantId,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgError> {
+        let row = sqlx::query(
+            "SELECT EXISTS (SELECT 1 FROM jobs
+                            WHERE tenant_id = $1
+                              AND (state = 'leased'
+                                   OR (state = 'queued'
+                                       AND (not_before IS NULL OR not_before <= $2)))) AS found",
+        )
+        .bind(tenant.as_uuid())
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.try_get::<bool, _>("found")?)
     }
 
     async fn waiting_outside(&self, tenants: &[TenantId]) -> Result<Vec<QueuedValue>, PgError> {
@@ -300,7 +461,7 @@ impl JsonJobQueue for PgQueue {
         // touched), choose in Rust, then lease the chosen ones that are still there.
         let rows = sqlx::query(
             "SELECT id, tenant_id, payload, attempts FROM jobs
-             WHERE tenant_id = $1 AND state = 'queued'
+             WHERE tenant_id = $1 AND state = 'queued' AND not_before IS NULL
              ORDER BY position
              LIMIT $2",
         )

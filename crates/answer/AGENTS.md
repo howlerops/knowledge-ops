@@ -187,3 +187,11 @@ implements it.
   hit before dropping the unreadable ones, so many matching unreadable nodes (other people's turns)
   cost one read each until `limit` readable hits are found; `redact_erased` costs a `resolve` per
   Claim read (`ko-graph`, `graph.rs`).
+
+## A pack that is behind (spec 0164, ADR 0018)
+
+- `behind.rs`: a loaded pack is behind when a readable claim found for the question is not among its citations, was
+  asserted after the pack's `built_at`, and the pack is about that claim's subject (a Node pack), its type (a Type pack)
+  or anything (the Tenant pack). Behind packs go to a separate "Older summaries" section, never "Summaries"; the newer
+  claims are numbered first and marked ", newer than the older summaries"; `OLDER_RULE` tells the model the claims win.
+  With no behind pack the prompt is byte for byte as before. Equal timestamps are not "newer" (existing tests).

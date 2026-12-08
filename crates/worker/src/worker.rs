@@ -262,7 +262,7 @@ impl Worker {
             // Every served tenant has a job running: that drain takes the next one.
             return false;
         }
-        let Some(first) = queue.next_for(&idle).await else {
+        let Some(first) = queue.next_for_at(&idle, now).await else {
             return false;
         };
         let tenant = first.job.tenant();
@@ -527,7 +527,19 @@ impl Worker {
             Err(e) => {
                 tracing::warn!(job = id, attempts, error = %e, "job failed");
                 let failures = attempts + 1;
-                if failures >= MAX_ATTEMPTS {
+                if failures >= MAX_ATTEMPTS && self.reschedule_pack_refresh(job, now).await {
+                    // The refresh failed for good, but the packs are still due: a job of the
+                    // same coverage waits for its turn, so the fact is not lost with this one.
+                    queue.done(id).await;
+                    held.lease.settle();
+                    tracing::error!(
+                        %tenant,
+                        kind,
+                        job = id,
+                        failures,
+                        "pack refresh failed repeatedly: queued again, the packs are still due"
+                    );
+                } else if failures >= MAX_ATTEMPTS {
                     queue.failed(id, e.to_string()).await;
                     held.lease.settle();
                     tracing::error!(
@@ -554,6 +566,29 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// For a `PackRefresh` that is about to be dead-lettered: queues its successor (same
+    /// `after`, due one delay from `now`) and says whether it did. A dead job would lose the
+    /// fact that packs are due; a successor never does. Any other job, or a queue that refuses,
+    /// gives `false` and the job is dead-lettered as usual (a refusing queue could not have
+    /// kept the dead record either).
+    async fn reschedule_pack_refresh(&self, job: &Job, now: DateTime<Utc>) -> bool {
+        let Job::PackRefresh { tenant, after, .. } = job else {
+            return false;
+        };
+        let delay = chrono::Duration::from_std(self.runtime.pack_refresh_delay())
+            .unwrap_or_else(|_| chrono::Duration::hours(1));
+        // Not `enqueue_once`: a refresh waiting now may start later than this one's coverage.
+        self.runtime
+            .queue()
+            .enqueue(Job::PackRefresh {
+                tenant: *tenant,
+                after: after.clone(),
+                due: now + delay,
+            })
+            .await
+            .is_ok()
     }
 
     /// Runs the job, again at once against the new head each time another writer moved it.
@@ -668,6 +703,12 @@ impl Worker {
             }
             Job::PurgeErased { .. } => {
                 rt.purge_erased(now).await?;
+            }
+            Job::PackRefresh { after, .. } => {
+                let before = head(&rt, &sys).await?;
+                run_pack_refresh(&rt, &sys, &after, now).await?;
+                rt.index_since(&before).await;
+                trigger_since(&rt, &sys, &before).await?;
             }
             Job::Detect { claims, .. } => {
                 let before = head(&rt, &sys).await?;
@@ -816,7 +857,9 @@ impl Worker {
 /// pick up another writer's commits mid-run (`InterviewWork`, `Sync`, `RunSkill`, `Tick`,
 /// `FindGaps`), erasure (`Settle`, purge jobs: they must read what the store holds now) and the
 /// whole-graph scans (`Reindex`, `Repair`) run without one. Add a kind here only with a
-/// measurement and a look at what it reads while others write.
+/// measurement and a look at what it reads while others write. `PackRefresh` (spec 0164) is not
+/// here: it plans against the head and commits once with the head pinned (`refresh_many`), and
+/// must see what writers committed since its job was queued, so a first-read head would be wrong.
 pub fn uses_read_scope(job: &Job) -> bool {
     matches!(
         job,
@@ -866,6 +909,12 @@ pub(crate) async fn run_ingest(
     now: DateTime<Utc>,
 ) -> Result<(), RuntimeError> {
     let before = head(rt, sys).await?;
+    if rt.defers_packs() {
+        // Before the first write, so that whatever this attempt commits before it fails is
+        // covered too (spec 0164): the refresh reads the log from `before`, not from where a
+        // retry would start.
+        rt.schedule_pack_refresh(&before, now).await?;
+    }
     let ingested = rt.pipeline.ingest(sys, sources, cause, now).await;
     // Commits made before a failure are indexed too; a retry resumes after them.
     rt.index_since(&before).await;
@@ -897,6 +946,83 @@ pub(crate) async fn run_ingest(
     }
     trigger_since(rt, sys, &before).await
 }
+
+/// How many commits of `main` a refresh reads back from the head when it looks for the commit
+/// the last refresh stopped at: a first look, then a longer one. Past the second the commit is
+/// taken as lost (a gap) and every existing pack is checked instead.
+const REFRESH_SCANS: [usize; 2] = [200, 5_000];
+
+/// What the packs of a saved group may be behind by is a refresh away: rebuilds every pack the
+/// commits of `main` after `after` made stale (spec 0164), once, in one commit (spec 0158), with
+/// the same summaries the save's own job would have built for the same commits.
+///
+/// The commits are read from the log, oldest first, without the packs' own (they write only
+/// Packs, which `stale_after` ignores). When `after` is not among the first parents of the head
+/// within the scan, which a merge or a very long gap does, the commits that were read are
+/// refreshed and so is every pack that exists: a pack that is current costs no model call.
+///
+/// A pack the model gave no summary for stays as it was and the job fails (`PacksNotBuilt`), so
+/// the queue runs it again; the packs already built are current by then and cost nothing.
+pub(crate) async fn run_pack_refresh(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    after: &ko_kernel::CommitId,
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let store = rt.graph.system_store(sys)?;
+    let mut since: Option<Vec<Commit>> = None;
+    let mut scanned: Vec<Commit> = Vec::new();
+    for limit in REFRESH_SCANS {
+        let log = store.log(sys, &Ref::main(), limit).await?;
+        let whole = log.len() < limit;
+        match log.iter().position(|c| &c.id == after) {
+            Some(at) => {
+                since = Some(log[..at].to_vec());
+                break;
+            }
+            None => scanned = log,
+        }
+        if whole {
+            break;
+        }
+    }
+    // Stamped a moment before `now`: a claim another job saves at `now`, after this build,
+    // then reads as newer than the pack (`built_at`), which the answer path relies on.
+    let built_at = now - chrono::Duration::milliseconds(1);
+    let own = |c: &Commit| matches!(&c.meta.cause, Cause::System { job } if job == PACKS_JOB);
+    let refreshed = match since {
+        Some(mut commits) => {
+            commits.reverse();
+            commits.retain(|c| !own(c));
+            rt.packs
+                .refresh_many_report(sys, &commits, built_at)
+                .await?
+        }
+        None => {
+            tracing::warn!(
+                tenant = %rt.tenant.id,
+                "pack refresh lost its starting commit: checking every pack"
+            );
+            let mut commits = scanned;
+            commits.reverse();
+            commits.retain(|c| !own(c));
+            rt.packs.refresh_all_report(sys, &commits, built_at).await?
+        }
+    };
+    tracing::info!(
+        tenant = %rt.tenant.id,
+        packs = refreshed.packs.len(),
+        skipped = refreshed.skipped,
+        "pack refresh finished"
+    );
+    if refreshed.skipped > 0 {
+        return Err(RuntimeError::PacksNotBuilt(refreshed.skipped));
+    }
+    Ok(())
+}
+
+/// The `job` of the cause the pack builder commits under (`ko-packs`: `Cause::System`).
+const PACKS_JOB: &str = "packs";
 
 async fn head(rt: &TenantRuntime, sys: &TenantCtx) -> Result<ko_kernel::CommitId, RuntimeError> {
     let store = rt.graph.system_store(sys)?;

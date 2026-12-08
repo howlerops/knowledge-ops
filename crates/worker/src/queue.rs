@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ko_chat::TurnId;
 use ko_files::ItemId;
 use ko_kernel::{Cause, ClaimId, CommitId, InterviewId, PersonId, SkillId, SourceId, TenantId};
@@ -91,6 +92,37 @@ pub enum Job {
     PurgeErased {
         tenant: TenantId,
     },
+    /// Rebuilds the packs the tenant's saves made stale since `after` (spec 0164, ADR 0018).
+    /// A save's job no longer rebuilds them; it makes sure one of these is waiting for the
+    /// tenant. `after` is the head of `main` before the first save this job covers, so the job
+    /// reads the log from there to the head and refreshes every pack those commits made stale,
+    /// once, however many saves they came from. It is the "covered up to" record: it lives in
+    /// the queue row, so it survives a restart, and a retry (or a successor, after the third
+    /// failure) carries it unchanged. `due` is when it may first run: the queue holds the job
+    /// until then (`Job::not_before`). Carries no text. Idempotent.
+    PackRefresh {
+        tenant: TenantId,
+        after: CommitId,
+        due: DateTime<Utc>,
+    },
+}
+
+/// What [`JobQueue::enqueue_once`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enqueued {
+    /// The job was queued under this id.
+    Added(u64),
+    /// A job of the same tenant and kind was already waiting (not leased): this id. Nothing
+    /// was queued and the waiting job was not changed.
+    AlreadyWaiting(u64),
+}
+
+impl Enqueued {
+    pub fn id(&self) -> u64 {
+        match self {
+            Enqueued::Added(id) | Enqueued::AlreadyWaiting(id) => *id,
+        }
+    }
 }
 
 impl Job {
@@ -110,7 +142,23 @@ impl Job {
             Job::ExtractFile { .. } => "extract_file",
             Job::InterviewWork { .. } => "interview_work",
             Job::PurgeErased { .. } => "purge_erased",
+            Job::PackRefresh { .. } => "pack_refresh",
         }
+    }
+
+    /// The time before which a queue must not hand the job out, if it has one (spec 0164):
+    /// the queue is given the job and reads this, so a job and its time never come apart.
+    /// Only [`Job::PackRefresh`] waits; every other job is ready when queued.
+    pub fn not_before(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Job::PackRefresh { due, .. } => Some(*due),
+            _ => None,
+        }
+    }
+
+    /// Whether the job is held back at `now` (it has a time and it has not come).
+    pub fn is_held_at(&self, now: DateTime<Utc>) -> bool {
+        self.not_before().is_some_and(|due| due > now)
     }
 
     pub fn tenant(&self) -> TenantId {
@@ -127,7 +175,8 @@ impl Job {
             | Job::Repair { tenant }
             | Job::ExtractFile { tenant, .. }
             | Job::InterviewWork { tenant, .. }
-            | Job::PurgeErased { tenant } => *tenant,
+            | Job::PurgeErased { tenant }
+            | Job::PackRefresh { tenant, .. } => *tenant,
         }
     }
 }
@@ -145,6 +194,15 @@ pub trait JobQueue: Send + Sync {
     /// Queues a job and returns its id. An error means the job was NOT queued: callers
     /// propagate it and must not report success for the work.
     async fn enqueue(&self, job: Job) -> Result<u64, QueueError>;
+    /// Queues `job` unless a job of the same tenant and [`Job::kind`] is already waiting, that
+    /// is queued and not leased (spec 0164: one pending pack refresh per tenant). A job under
+    /// lease does not count: work that arrives while it runs gets a job of its own. The check
+    /// and the insert are one step for every process that shares the queue. The default queues
+    /// the job every time (a queue that cannot look), which costs a repeated job, never a lost
+    /// one.
+    async fn enqueue_once(&self, job: Job) -> Result<Enqueued, QueueError> {
+        self.enqueue(job).await.map(Enqueued::Added)
+    }
     /// Leases the oldest queued job.
     async fn next(&self) -> Option<QueuedJob>;
     async fn done(&self, id: u64);
@@ -178,6 +236,23 @@ pub trait JobQueue: Send + Sync {
     async fn next_for(&self, tenants: &[TenantId]) -> Option<QueuedJob> {
         let _ = tenants;
         self.next().await
+    }
+    /// [`JobQueue::next_for`] at the worker's clock (spec 0164): a job with a time
+    /// ([`Job::not_before`]) after `now` is not leased and does not stand in front of the jobs
+    /// behind it. `next_for` and `next` judge by the queue's own clock instead. The default
+    /// is `next_for`, for a queue that cannot hold a job back: such a queue runs a delayed job
+    /// as soon as it is queued (correct, only early).
+    async fn next_for_at(&self, tenants: &[TenantId], now: DateTime<Utc>) -> Option<QueuedJob> {
+        let _ = now;
+        self.next_for(tenants).await
+    }
+    /// [`JobQueue::has_unfinished`], without the jobs that are held back until after `now`
+    /// (spec 0164): a pack refresh that is only waiting for its time is not work in progress,
+    /// so a save is not reported as still being worked on because of it. The default is
+    /// `has_unfinished`.
+    async fn has_unfinished_due(&self, tenant: TenantId, now: DateTime<Utc>) -> bool {
+        let _ = now;
+        self.has_unfinished(tenant).await
     }
     /// Jobs waiting to be leased whose tenant is not in `tenants`: what this process leaves
     /// to others. The default lists none.
@@ -240,6 +315,22 @@ impl MemoryQueue {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Leases the oldest queued job that is not held back at `now` (and, with `tenants`, is
+    /// one of theirs). A held job keeps its place and does not stand in front of the others.
+    fn next_for_at_inner(
+        &self,
+        tenants: Option<&[TenantId]>,
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        let mut st = lock(&self.state);
+        let at = st.queued.iter().position(|j| {
+            !j.job.is_held_at(now) && tenants.is_none_or(|t| t.contains(&j.job.tenant()))
+        })?;
+        let job = st.queued.remove(at)?;
+        st.leased.insert(job.id, job.clone());
+        Some(job)
+    }
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -260,22 +351,45 @@ impl JobQueue for MemoryQueue {
         Ok(id)
     }
 
-    async fn next(&self) -> Option<QueuedJob> {
+    async fn enqueue_once(&self, job: Job) -> Result<Enqueued, QueueError> {
         let mut st = lock(&self.state);
-        let job = st.queued.pop_front()?;
-        st.leased.insert(job.id, job.clone());
-        Some(job)
+        let (tenant, kind) = (job.tenant(), job.kind());
+        if let Some(waiting) = st
+            .queued
+            .iter()
+            .find(|q| q.job.tenant() == tenant && q.job.kind() == kind)
+        {
+            return Ok(Enqueued::AlreadyWaiting(waiting.id));
+        }
+        st.last_id += 1;
+        let id = st.last_id;
+        st.queued.push_back(QueuedJob {
+            id,
+            job,
+            attempts: 0,
+        });
+        Ok(Enqueued::Added(id))
+    }
+
+    async fn next(&self) -> Option<QueuedJob> {
+        self.next_for_at_inner(None, Utc::now())
     }
 
     async fn next_for(&self, tenants: &[TenantId]) -> Option<QueuedJob> {
-        let mut st = lock(&self.state);
-        let at = st
-            .queued
+        self.next_for_at_inner(Some(tenants), Utc::now())
+    }
+
+    async fn next_for_at(&self, tenants: &[TenantId], now: DateTime<Utc>) -> Option<QueuedJob> {
+        self.next_for_at_inner(Some(tenants), now)
+    }
+
+    async fn has_unfinished_due(&self, tenant: TenantId, now: DateTime<Utc>) -> bool {
+        let st = lock(&self.state);
+        st.queued
             .iter()
-            .position(|j| tenants.contains(&j.job.tenant()))?;
-        let job = st.queued.remove(at)?;
-        st.leased.insert(job.id, job.clone());
-        Some(job)
+            .filter(|q| !q.job.is_held_at(now))
+            .chain(st.leased.values())
+            .any(|q| q.job.tenant() == tenant)
     }
 
     async fn take_waiting(
@@ -288,7 +402,12 @@ impl JobQueue for MemoryQueue {
         let mut taken = Vec::new();
         let mut rest = VecDeque::with_capacity(st.queued.len());
         while let Some(job) = st.queued.pop_front() {
-            if taken.len() < max && job.job.tenant() == tenant && pick(&job.job) {
+            // A job with a time is never run in a group: it waits for its own turn.
+            if taken.len() < max
+                && job.job.tenant() == tenant
+                && job.job.not_before().is_none()
+                && pick(&job.job)
+            {
                 taken.push(job);
             } else {
                 rest.push_back(job);

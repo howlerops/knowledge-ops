@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -317,6 +318,9 @@ pub struct Runtime {
     /// What conflict detection and pack building keep between jobs (spec 0165); `None`: off,
     /// every engine keeps its own for the one job it lives in.
     kept: Option<KeptSets>,
+    /// How long after a save the packs it made stale are rebuilt (spec 0164, ADR 0018); zero
+    /// rebuilds them inside the save's own job, as before.
+    pack_refresh_delay: Duration,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -355,6 +359,7 @@ impl Runtime {
             ingest_coalescing: 1,
             text: None,
             kept: Some(KeptSets::with_max_tenants(KeptSets::DEFAULT_MAX_TENANTS)),
+            pack_refresh_delay: Duration::ZERO,
         }
     }
 
@@ -456,6 +461,25 @@ impl Runtime {
             Some(kept) => Box::pin(kept.conflicts.scope(kept.packs.scope(future))).await,
             None => future.await,
         }
+    }
+
+    /// How long after a save the packs it made stale are rebuilt (spec 0164, ADR 0018). Default
+    /// zero: the save's own job rebuilds them before it ends, exactly as before. Above zero a
+    /// save's job rebuilds none; it makes sure one `Job::PackRefresh` is waiting for the
+    /// tenant, due `delay` after the first save it covers, and that job rebuilds every pack
+    /// made stale since, once. Erasure, retraction and every other path that removes text
+    /// rebuild at once whatever the delay. The server's default is 30 seconds
+    /// (`KO_PACK_REFRESH_DELAY_SECS`); a delay is only as good as the polling that runs the
+    /// job when it is due, so a pack may be behind by the delay plus one poll.
+    #[must_use]
+    pub fn with_pack_refresh_delay(mut self, delay: Duration) -> Self {
+        self.pack_refresh_delay = delay;
+        self
+    }
+
+    /// See [`Runtime::with_pack_refresh_delay`].
+    pub fn pack_refresh_delay(&self) -> Duration {
+        self.pack_refresh_delay
     }
 
     /// See [`Runtime::with_erasure_purge_days`].
@@ -641,6 +665,7 @@ impl Runtime {
                 purge_days: self.purge_days,
                 text: self.text.clone(),
                 kept: self.kept.clone(),
+                pack_refresh_delay: self.pack_refresh_delay,
             },
         );
         // Crash repair, once per tenant after start. A failure is logged and tried again on

@@ -379,6 +379,7 @@ in compose); the chart and the compose file never hold a value.
 | `KO_JOB_POLL_SECS` | `5` (1 to 3600) | `server.jobPollSeconds` | Seconds between background drains of the job queue. |
 | `KO_JOB_LEASE_SECS` | `30` (30 to 86400) | `server.jobLeaseSeconds` | How long a leased job stays invisible to other processes on the Postgres queue without a heartbeat. A running job renews it every third of this. Read by `ko_api::assemble`. |
 | `KO_INGEST_COALESCE` | `20` (1 to 100; 1 = off) | not in the chart yet | How many waiting saves of one tenant, with the same scopes and labels, are ingested as one job (specs 0110, 0111). |
+| `KO_PACK_REFRESH_DELAY_SECS` | `30` (0 to 3600; 0 = rebuild inside the save's job) | not in the chart yet | Seconds between a save and the rebuild of the packs it made stale. One refresh job per tenant covers every save in the window; erasure and retraction rebuild at once (spec 0164, ADR 0018). |
 | `KO_DEV_TENANT_NAME` | the slug, capitalised | `server.devTenantName` | Display name of the bootstrap tenant. |
 | `KO_DEV_ACCESS` | unset (nobody) | `dev.access` | Comma-separated list of operator staff who may file change requests from the live app (spec 0097; the entry format is in `crates/api/src/dev/access.rs`). Grants nothing over tenant data. |
 | `KO_DEV_REPO` | unset (requests stay queued) | `dev.repo` | `owner/name` of the repository whose workflow receives a change request. Setting it needs the dispatch token. |

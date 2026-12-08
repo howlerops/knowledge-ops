@@ -2357,6 +2357,8 @@ pub struct Pipeline {
     conflicts: ConflictEngine,
     beliefs: BeliefEngine,
     packs: PackBuilder,
+    /// Whether `ingest` refreshes the packs its commits made stale (the default).
+    refresh_packs: bool,
 }
 
 impl Pipeline {
@@ -2367,7 +2369,20 @@ impl Pipeline {
             conflicts: ConflictEngine::new(graph.clone(), model.clone(), DetectConfig::default()),
             beliefs: BeliefEngine::new(graph.clone(), BeliefConfig::default()),
             packs: PackBuilder::new(graph, model, PackConfig::default()),
+            refresh_packs: true,
         }
+    }
+
+    /// `ingest` leaves the pack refresh to the caller (spec 0164, ADR 0018): extraction,
+    /// conflict detection and beliefs run as before, and no pack is built, so the report says
+    /// `packs_refreshed: 0`. The caller must refresh the packs the commits made stale,
+    /// `PackBuilder::refresh_many` over every commit of `main` after the head it saw before the
+    /// call. `settle` (a conflict resolution, a correction) still refreshes: only a save's
+    /// ingest is delayed, never a path that removes text. Without this call nothing changes.
+    #[must_use]
+    pub fn without_pack_refresh(mut self) -> Self {
+        self.refresh_packs = false;
+        self
     }
 
     /// Conflict checks also draw candidates from the claims nearest in meaning to each new
@@ -2417,7 +2432,7 @@ impl Pipeline {
         }
 
         let (beliefs_updated, packs_refreshed) = self
-            .settle_commits(ctx, &commits, &extracted.claims, now)
+            .settle_commits(ctx, &commits, &extracted.claims, self.refresh_packs, now)
             .await?;
         Ok(IngestReport {
             extracted,
@@ -2437,7 +2452,7 @@ impl Pipeline {
         commit: &Commit,
         now: DateTime<Utc>,
     ) -> Result<(usize, usize), IngestError> {
-        self.settle_commits(ctx, std::slice::from_ref(commit), &[], now)
+        self.settle_commits(ctx, std::slice::from_ref(commit), &[], true, now)
             .await
     }
 
@@ -2446,6 +2461,7 @@ impl Pipeline {
         ctx: &TenantCtx,
         commits: &[Commit],
         claims: &[ClaimId],
+        refresh_packs: bool,
         now: DateTime<Utc>,
     ) -> Result<(usize, usize), IngestError> {
         let main = BranchName::main();
@@ -2477,6 +2493,9 @@ impl Pipeline {
                 beliefs_updated = commit.changed_nodes.len();
                 all.push(commit);
             }
+        }
+        if !refresh_packs {
+            return Ok((beliefs_updated, 0));
         }
         // One refresh for all the commits: a pack several of them made stale is summarised
         // once, and the summaries run concurrently.

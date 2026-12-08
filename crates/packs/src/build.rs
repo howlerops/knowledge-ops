@@ -444,22 +444,91 @@ impl PackBuilder {
         commits: &[ko_store::Commit],
         now: DateTime<Utc>,
     ) -> Result<Vec<Pack>, PackError> {
+        Ok(self.refresh_many_report(ctx, commits, now).await?.packs)
+    }
+
+    /// [`PackBuilder::refresh_many`], and what it could not do (spec 0164): the packs written
+    /// or found current, and how many whose summary the model could not give (they are logged
+    /// and left as they were, as ever). A caller that retries later, such as the delayed
+    /// refresh, uses `skipped` to know the work is not finished.
+    pub async fn refresh_many_report(
+        &self,
+        ctx: &TenantCtx,
+        commits: &[ko_store::Commit],
+        now: DateTime<Utc>,
+    ) -> Result<Refreshed, PackError> {
         let keys = self.stale_keys(ctx, commits).await?;
+        self.refresh_keys(ctx, &keys, now).await
+    }
+
+    /// Builds the given packs the way [`PackBuilder::refresh_many`] builds the stale ones: all
+    /// planned against one head and written in one commit pinned to it, a pack that is already
+    /// current left alone (no model call), the head re-planned on a lost race. `keys` should be
+    /// distinct (`PackKey::sort_key`); a repeated key is built once more than needed, no more.
+    pub async fn refresh_keys(
+        &self,
+        ctx: &TenantCtx,
+        keys: &[PackKey],
+        now: DateTime<Utc>,
+    ) -> Result<Refreshed, PackError> {
         let store = self.graph.system_store(ctx)?;
         let mut kept: BTreeMap<SortKey, Built> = BTreeMap::new();
         let mut attempt = 1;
         loop {
             let head = store.resolve(ctx, &Ref::main()).await?;
             let mut plans = Vec::with_capacity(keys.len());
-            for key in &keys {
+            for key in keys {
                 plans.push(self.plan_at(ctx, key, head.clone()).await?);
             }
-            let outcomes = self.summarise_all(&keys, plans, &mut kept).await?;
-            match self.commit_group(ctx, &head, &keys, &outcomes, now).await {
+            let outcomes = self.summarise_all(keys, plans, &mut kept).await?;
+            let skipped = outcomes
+                .iter()
+                .filter(|o| matches!(o, Outcome::Skipped))
+                .count();
+            match self.commit_group(ctx, &head, keys, &outcomes, now).await {
                 Err(e) if is_head_moved(&e) && attempt < MAX_COMMIT_ATTEMPTS => attempt += 1,
-                other => return other,
+                Ok(packs) => return Ok(Refreshed { packs, skipped }),
+                Err(e) => return Err(e),
             }
         }
+    }
+
+    /// [`PackBuilder::refresh_many_report`] for `commits`, and also every pack that exists now:
+    /// for a caller that cannot say which commits it missed (spec 0164). A pack that is current
+    /// costs reads and no model call. Lists every Pack once.
+    pub async fn refresh_all_report(
+        &self,
+        ctx: &TenantCtx,
+        commits: &[ko_store::Commit],
+        now: DateTime<Utc>,
+    ) -> Result<Refreshed, PackError> {
+        let mut keys = self.stale_keys(ctx, commits).await?;
+        let mut seen: BTreeSet<SortKey> = keys.iter().map(PackKey::sort_key).collect();
+        for key in self.existing_keys(ctx).await? {
+            if seen.insert(key.sort_key()) {
+                keys.push(key);
+            }
+        }
+        self.refresh_keys(ctx, &keys, now).await
+    }
+
+    async fn existing_keys(&self, ctx: &TenantCtx) -> Result<Vec<PackKey>, PackError> {
+        let store = self.graph.system_store(ctx)?;
+        let nodes = store
+            .nodes_by_type(ctx, &Ref::main(), &TypeName::new(Pack::TYPE))
+            .await?;
+        let mut keys = Vec::with_capacity(nodes.len());
+        for node in &nodes {
+            let pack: Record<Pack> = Record::from_node(node)?;
+            keys.push(PackKey {
+                scope: pack.value.scope,
+                target: pack.value.target.clone(),
+                profile: pack.value.label_set.clone(),
+            });
+        }
+        keys.sort_by_key(PackKey::sort_key);
+        keys.dedup();
+        Ok(keys)
     }
 
     /// The old way, one commit per pack in key order, for the test that compares it with
@@ -513,7 +582,9 @@ impl PackBuilder {
     }
 
     /// The stale keys of `commits`, each once, in the order of the first commit naming it.
-    async fn stale_keys(
+    /// The keys [`PackBuilder::refresh_many`] would rebuild for `commits`: each once, in the
+    /// order of the first commit that makes it stale.
+    pub async fn stale_keys(
         &self,
         ctx: &TenantCtx,
         commits: &[ko_store::Commit],
@@ -596,7 +667,7 @@ impl PackBuilder {
                     );
                     match answer {
                         Answer::Summary(summary) => Outcome::Write(pending, summary),
-                        Answer::Skipped => Outcome::Unchanged(None),
+                        Answer::Skipped => Outcome::Skipped,
                     }
                 }
             });
@@ -621,7 +692,7 @@ impl PackBuilder {
         for (key, outcome) in keys.iter().zip(outcomes) {
             match outcome {
                 Outcome::Unchanged(Some(pack)) => packs.push(pack.clone()),
-                Outcome::Unchanged(None) => {}
+                Outcome::Unchanged(None) | Outcome::Skipped => {}
                 Outcome::Delete => {
                     tx.delete_node(key.pack_id().into());
                     deletes += 1;
@@ -667,8 +738,10 @@ fn is_head_moved(e: &PackError) -> bool {
 
 /// What a refresh decided for one key, before the commit.
 enum Outcome {
-    /// Nothing to write: the pack that stands (if any), or a summary that could not be had.
+    /// Nothing to write: the pack that stands, if any.
     Unchanged(Option<Pack>),
+    /// The model could not give a summary (logged when it happened): the old pack stands.
+    Skipped,
     Delete,
     Write(Pending, String),
 }
@@ -708,6 +781,15 @@ fn pack_of(key: &PackKey, pending: &Pending, summary: String, now: DateTime<Utc>
         built_at: now,
         built_from: pending.head.clone(),
     }
+}
+
+/// What [`PackBuilder::refresh_keys`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refreshed {
+    /// The packs written, and those found current, in key order.
+    pub packs: Vec<Pack>,
+    /// Packs left as they were because the model could not give their summary.
+    pub skipped: usize,
 }
 
 /// How many pack summaries may be in flight at once.

@@ -12,7 +12,7 @@ mod text_search;
 mod worker;
 
 pub use error::RuntimeError;
-pub use queue::{Job, JobQueue, MAX_ATTEMPTS, MemoryQueue, QueueError, QueuedJob};
+pub use queue::{Enqueued, Job, JobQueue, MAX_ATTEMPTS, MemoryQueue, QueueError, QueuedJob};
 pub use runtime::{
     ChatRetry, ConnectorSource, FixedConnectors, FixedModels, IndexHandles, JobRetry, KeptSets,
     ModelSource, NewTenant, NoConnectors, Runtime, RuntimeParts, SyncSummary,

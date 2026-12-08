@@ -492,3 +492,25 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - Behaviour 7 (state documented as lasting "for the builder / the engine"), reported, not changed: see the report of 0165.
   `ko-conflict` `Retries` (sweep.rs, the unusable-reply counters of 0063) and `ko-packs` `KEPT_PROFILES` (process-wide
   static, 0150).
+
+## Packs on a delay (spec 0164, ADR 0018)
+
+- `Runtime::with_pack_refresh_delay(d)`, default zero (as before: packs are rebuilt inside the save's job). Above zero
+  the tenant's `Pipeline` is built `without_pack_refresh()` and `run_ingest` first calls `schedule_pack_refresh`, which
+  uses `JobQueue::enqueue_once` to make one `Job::PackRefresh { tenant, after, due }` per tenant, due (first uncovered
+  save + delay). A later save does not move `due` and does not add a job. It is scheduled before the ingest writes
+  anything, so a crash or failure after the save cannot lose the fact that packs are behind.
+- Where "covered up to" lives: in the waiting job itself (`after` is the head before the first uncovered save). Nothing
+  else is stored; the Postgres queue keeps the job (and its `not_before`) across restarts. The memory queue loses it at
+  exit, as it loses every job.
+- `Job::not_before()` is the time a job may not run before; `MemoryQueue` and `PgQueue` skip such a job without letting
+  it hold up the jobs behind it. The worker leases with its own `now` (`next_for_at`), so tests drive time.
+- `run_pack_refresh` reads the commits since `after` (`REFRESH_SCANS`), and rebuilds what is stale in one
+  `refresh_many_report` commit. A pack the model gave no summary for stays and the job fails with `PacksNotBuilt`;
+  the third failure queues a successor with the same `after`, so the due fact is never dropped.
+- Erasure and retraction (`Settle`, `Detect`) are untouched and rebuild at once at any delay. `PackRefresh` is not in
+  `uses_read_scope`: it must see commits made since it was queued.
+- `work_state` and `finish_jobs` ignore a job still held (`has_unfinished_due`), else a save would read as "accepted"
+  for the whole delay and shutdown would wait on it.
+- Known: a model-skipped pack retries forever through successors; a queue that cannot look (default `enqueue_once`)
+  may hold a duplicate refresh (costing a no-op job, never a lost one). Tests: `tests/pack_delay.rs`.

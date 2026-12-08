@@ -17,6 +17,7 @@ use ko_packs::best_pack;
 use ko_policy::{Authorized, Principal};
 use ko_store::Ref;
 
+use crate::behind::behind;
 use crate::compose::compose;
 use crate::follow_up;
 use crate::renumber::renumber;
@@ -628,14 +629,19 @@ impl AnswerEngine {
 
         // Compose.
         tool(sink, ToolName::Compose, "Writing the answer".to_owned()).await;
+        // A pack built before a claim it does not cite is behind (spec 0164): that claim is
+        // put first, and the composer is told which summaries are older than it.
+        let behind = behind(&view, &packs, &walker.claims).await?;
         // Claims about the question's own subjects come first; what packs cite about other
-        // subjects fills the room that is left.
+        // subjects fills the room that is left. A claim newer than a pack comes before both.
         let mut ranked: Vec<(ClaimId, &crate::walk::Cand)> =
             walker.claims.iter().map(|(id, c)| (*id, c)).collect();
         let in_focus = |c: &crate::walk::Cand| seed_focus.contains(&c.claim.subject);
+        let is_newer = |id: &ClaimId| behind.newer.contains(id);
         ranked.sort_by(|a, b| {
-            in_focus(b.1)
-                .cmp(&in_focus(a.1))
+            is_newer(&b.0)
+                .cmp(&is_newer(&a.0))
+                .then(in_focus(b.1).cmp(&in_focus(a.1)))
                 .then(b.1.priority.total_cmp(&a.1.priority))
                 .then(a.0.cmp(&b.0))
         });
@@ -646,6 +652,7 @@ impl AnswerEngine {
             context,
             &ranked,
             &packs,
+            &behind,
             &conflicts,
             files,
         )

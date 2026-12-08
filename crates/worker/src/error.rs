@@ -70,6 +70,10 @@ pub enum RuntimeError {
     UnknownConnector(String),
     #[error("unknown tenant: {0}")]
     UnknownTenant(TenantId),
+    /// A delayed pack refresh (spec 0164) ran, but the model gave no summary for this many
+    /// packs: they stand as they were, and the job fails so the queue runs it again.
+    #[error("{0} pack summaries could not be had from the model; the refresh will be run again")]
+    PacksNotBuilt(usize),
 }
 
 type Dyn<'a> = &'a (dyn std::error::Error + 'static);
@@ -133,7 +137,7 @@ wraps!(RuntimeError;
     wrapping [Store, Graph, Ontology, Belief, Conflict, Interview, Ingest, Answer, Connector,
               Skill, Chat, Pack, Files, Index];
     terminal [Control, Policy, Model, Kernel, Queue, Vault, NoVault, UnknownConnector,
-              UnknownTenant]);
+              UnknownTenant, PacksNotBuilt]);
 
 /// Whether `e`, or any error it wraps, is `StoreError::HeadMoved`.
 fn moved(e: Dyn<'_>) -> bool {

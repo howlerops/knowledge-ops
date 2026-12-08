@@ -9,9 +9,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ko_control_pg::{JsonJobQueue, QueuedValue};
 use ko_kernel::TenantId;
-use ko_worker::{Job, JobQueue, QueueError, QueuedJob};
+use ko_worker::{Enqueued, Job, JobQueue, QueueError, QueuedJob};
 
 use crate::config::PgJobQueue;
 
@@ -50,6 +51,18 @@ fn decode(value: &QueuedValue) -> Option<QueuedJob> {
 impl JobQueue for SharedJobQueue {
     async fn enqueue(&self, job: Job) -> Result<u64, QueueError> {
         self.base.enqueue(job).await
+    }
+
+    async fn enqueue_once(&self, job: Job) -> Result<Enqueued, QueueError> {
+        self.base.enqueue_once(job).await
+    }
+
+    async fn next_for_at(&self, tenants: &[TenantId], now: DateTime<Utc>) -> Option<QueuedJob> {
+        self.base.next_for_at(tenants, now).await
+    }
+
+    async fn has_unfinished_due(&self, tenant: TenantId, now: DateTime<Utc>) -> bool {
+        self.base.has_unfinished_due(tenant, now).await
     }
 
     async fn next(&self) -> Option<QueuedJob> {

@@ -72,9 +72,9 @@ pub use idle::{
 pub use mcp::PROTOCOL_VERSION;
 pub use quota::Quotas;
 pub use serve::{
-    DEFAULT_JOB_LEASE, DEFAULT_JOB_POLL, DevBootstrap, dev_bootstrap, dev_bootstrap_in_memory,
-    drain_on, job_lease_from, job_poll_from, models_from, models_from_env, serve, serve_with,
-    serve_with_ui, spawn_drain, ui_dir_from_env,
+    DEFAULT_JOB_LEASE, DEFAULT_JOB_POLL, DEFAULT_PACK_REFRESH_DELAY, DevBootstrap, dev_bootstrap,
+    dev_bootstrap_in_memory, drain_on, job_lease_from, job_poll_from, models_from, models_from_env,
+    pack_refresh_delay_from, serve, serve_with, serve_with_ui, spawn_drain, ui_dir_from_env,
 };
 pub use serve::{
     DEFAULT_SCHEDULE_HORIZON, DEFAULT_TICK, TickDuty, TickScheduler, spawn_ticks,

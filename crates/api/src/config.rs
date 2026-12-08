@@ -48,6 +48,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ko_auth::{Secret, SessionStore};
 use ko_control::{HostPolicy, MemoryMeter, MemorySecrets, Meter, SecretStore, TenantRegistry};
 use ko_control_pg::{JsonJobQueue, PgMeter, PgQueue, PgRegistry, PgSessions, PgTickets};
@@ -62,8 +63,8 @@ use ko_slack::{SlackConfig, SlackPost, SlackSurface};
 use ko_store::Store;
 use ko_vault::{DirBlobs, LocalKms, Vault};
 use ko_worker::{
-    ChatRetry, FixedModels, Job, JobQueue, MemoryQueue, NoConnectors, QueueError, QueuedJob,
-    Runtime, RuntimeParts, TenantModels, VaultSecrets,
+    ChatRetry, Enqueued, FixedModels, Job, JobQueue, MemoryQueue, NoConnectors, QueueError,
+    QueuedJob, Runtime, RuntimeParts, TenantModels, VaultSecrets,
 };
 
 use crate::ApiExtras;
@@ -173,10 +174,77 @@ impl JobQueue for PgJobQueue {
         let tenant = job.tenant();
         let value = serde_json::to_value(&job)
             .map_err(|_| QueueError::Unavailable("the job could not be encoded".to_owned()))?;
-        self.inner.enqueue(tenant, value).await.map_err(|e| {
+        // A job with a time (spec 0164) is stored with it; every other job goes the way it
+        // always did.
+        let queued = match job.not_before() {
+            Some(due) => {
+                self.inner
+                    .enqueue_at(tenant, job.kind(), value, Some(due))
+                    .await
+            }
+            None => self.inner.enqueue(tenant, value).await,
+        };
+        queued.map_err(|e| {
             tracing::error!(error = %e, "job queue enqueue failed");
             QueueError::Unavailable("the job queue is not reachable".to_owned())
         })
+    }
+
+    async fn enqueue_once(&self, job: Job) -> Result<Enqueued, QueueError> {
+        let tenant = job.tenant();
+        let value = serde_json::to_value(&job)
+            .map_err(|_| QueueError::Unavailable("the job could not be encoded".to_owned()))?;
+        match self
+            .inner
+            .enqueue_once(tenant, job.kind(), value, job.not_before())
+            .await
+        {
+            Ok((id, true)) => Ok(Enqueued::Added(id)),
+            Ok((id, false)) => Ok(Enqueued::AlreadyWaiting(id)),
+            Err(e) => {
+                tracing::error!(error = %e, "job queue enqueue failed");
+                Err(QueueError::Unavailable(
+                    "the job queue is not reachable".to_owned(),
+                ))
+            }
+        }
+    }
+
+    /// [`JobQueue::next_for`] at the worker's clock: a job with a time that has not come is
+    /// passed over (spec 0164).
+    async fn next_for_at(&self, tenants: &[TenantId], now: DateTime<Utc>) -> Option<QueuedJob> {
+        loop {
+            let leased = match self.inner.next_for_at(tenants, now).await {
+                Ok(Some(v)) => v,
+                Ok(None) => return None,
+                Err(e) => {
+                    tracing::error!(error = %e, "job queue lease failed");
+                    return None;
+                }
+            };
+            if let Some(job) = to_job(&leased) {
+                return Some(job);
+            }
+            tracing::error!(job = leased.id, "undecodable job payload");
+            if let Err(e) = self
+                .inner
+                .failed(leased.id, "undecodable job".to_owned())
+                .await
+            {
+                tracing::error!(error = %e, "job queue fail failed");
+                return None;
+            }
+        }
+    }
+
+    async fn has_unfinished_due(&self, tenant: TenantId, now: DateTime<Utc>) -> bool {
+        self.inner
+            .has_unfinished_due(tenant, now)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(error = %e, "job queue unfinished check failed");
+                false
+            })
     }
 
     async fn next(&self) -> Option<QueuedJob> {
@@ -599,6 +667,7 @@ pub async fn assemble(
     let purge_days = erasure_purge_days_from(get)?;
     let job_lease = crate::job_lease_from(get).map_err(err)?;
     let coalesce = crate::serve::ingest_coalesce_from(get).map_err(err)?;
+    let pack_delay = crate::serve::pack_refresh_delay_from(get).map_err(err)?;
     let dev = dev_from(get)?;
 
     let (registry, meter, queue, sessions, tickets): ControlPlane = match get_("KO_DATABASE_URL") {
@@ -676,7 +745,9 @@ pub async fn assemble(
     .with_chat_retry(chat_retry)
     .with_erasure_purge_days(purge_days)
     // Waiting saves of one tenant, scope and label set are ingested together (spec 0111).
-    .with_ingest_coalescing(coalesce);
+    .with_ingest_coalescing(coalesce)
+    // Packs are rebuilt a short delay after a save, not inside its job (spec 0164, ADR 0018).
+    .with_pack_refresh_delay(pack_delay);
 
     let slack = slack_config
         .map(|c| SlackSurface::new(c, runtime.clone(), crate::slack::directory(runtime.clone())));
@@ -1006,6 +1077,29 @@ mod tests {
         assert_eq!(*spy.abandoned.lock().unwrap(), vec![7]);
         assert_eq!(*spy.beats.lock().unwrap(), vec![8]);
         assert_eq!(queue.heartbeat_every(), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn pack_refresh_delay_defaults_to_thirty_seconds_and_the_setting_is_checked() {
+        let get = |v: &[(&str, &str)]| crate::serve::pack_refresh_delay_from(&env(v));
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(get(&[]).unwrap(), secs(30));
+        assert_eq!(
+            get(&[("KO_PACK_REFRESH_DELAY_SECS", "")]).unwrap(),
+            secs(30)
+        );
+        assert_eq!(
+            get(&[("KO_PACK_REFRESH_DELAY_SECS", " 0 ")]).unwrap(),
+            secs(0)
+        );
+        assert_eq!(
+            get(&[("KO_PACK_REFRESH_DELAY_SECS", "3600")]).unwrap(),
+            secs(3600)
+        );
+        for bad in ["3601", "-1", "soon", "1.5"] {
+            let e = get(&[("KO_PACK_REFRESH_DELAY_SECS", bad)]).unwrap_err();
+            assert!(e.contains("KO_PACK_REFRESH_DELAY_SECS"), "{e}");
+        }
     }
 
     #[test]

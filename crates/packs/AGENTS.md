@@ -229,3 +229,9 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
   parents, the meta and the changes, so another store's history does not match). It is the one thing here that two runtimes of
   a process share and that `forget_tenant` does not drop (a purge rewrites history under unchanged ids, but does not touch Role
   clearances).
+
+## Packs on a delay (spec 0164)
+
+- New: `Refreshed { packs, skipped }`, `refresh_many_report`, `refresh_keys`, `refresh_all_report`, `stale_keys`.
+  `refresh_many` delegates to `refresh_many_report` and returns as before. `skipped` counts packs the model gave no
+  summary for (`Outcome::Skipped`: nothing is written for them). One commit, pinned to the head, `HeadMoved` re-plans.

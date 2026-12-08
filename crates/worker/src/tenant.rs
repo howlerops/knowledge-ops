@@ -65,6 +65,7 @@ pub struct TenantRuntime {
     repaired: Arc<Mutex<BTreeSet<SourceId>>>,
     board: InterviewBoard,
     purge_days: u32,
+    pack_refresh_delay: std::time::Duration,
 }
 
 mod erasures;
@@ -172,6 +173,8 @@ pub(crate) struct Extras {
     pub text: Option<Arc<TextIndexing>>,
     /// The kept sets of the runtime (spec 0165); `None`: every engine keeps its own, for a job.
     pub kept: Option<KeptSets>,
+    /// Zero: a save's job rebuilds the packs it made stale; above: it schedules a refresh.
+    pub pack_refresh_delay: std::time::Duration,
 }
 
 /// How often a request's own write is run again when other writers keep moving the head under
@@ -272,6 +275,10 @@ impl TenantRuntime {
                 indexer = Some(Indexer::new(store, embedder.clone(), index.clone()));
             }
         }
+        // With a delay, a save's ingest leaves the packs to the refresh job (spec 0164).
+        if !extras.pack_refresh_delay.is_zero() {
+            pipeline = pipeline.without_pack_refresh();
+        }
         Self {
             agenda: Agenda::new(graph.clone()),
             sessions: Sessions::new(graph.clone(), chat.clone(), AutonomyPolicy::default()),
@@ -307,7 +314,35 @@ impl TenantRuntime {
             repaired: extras.repaired,
             board: extras.board,
             purge_days: extras.purge_days,
+            pack_refresh_delay: extras.pack_refresh_delay,
         }
+    }
+
+    /// Whether a save's ingest leaves the pack refresh to a delayed job (spec 0164).
+    pub(crate) fn defers_packs(&self) -> bool {
+        !self.pack_refresh_delay.is_zero()
+    }
+
+    /// Makes sure one `PackRefresh` is waiting for this tenant, covering everything after
+    /// `before` (the head of `main` before the save's first commit), due `delay` after `now`
+    /// (spec 0164). A refresh already waiting is left as it is: it covers an earlier point and
+    /// is due earlier, so a later save neither moves its time nor adds a second job. One that
+    /// is running does not count (the queue only looks at waiting jobs): its saves are not
+    /// all covered, so this adds the next one.
+    pub(crate) async fn schedule_pack_refresh(
+        &self,
+        before: &CommitId,
+        now: DateTime<Utc>,
+    ) -> Result<(), RuntimeError> {
+        let delay = chrono::Duration::from_std(self.pack_refresh_delay)
+            .unwrap_or_else(|_| chrono::Duration::hours(1));
+        let job = Job::PackRefresh {
+            tenant: self.tenant.id,
+            after: before.clone(),
+            due: now + delay,
+        };
+        self.queue.enqueue_once(job).await?;
+        Ok(())
     }
 
     pub fn ctx(&self, actor: Actor) -> TenantCtx {

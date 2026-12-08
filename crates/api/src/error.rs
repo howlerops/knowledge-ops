@@ -454,6 +454,7 @@ impl From<RuntimeError> for ApiError {
             | RuntimeError::Ingest(_)
             | RuntimeError::Kernel(_)
             | RuntimeError::Vault(_)
+            | RuntimeError::PacksNotBuilt(_)
             | RuntimeError::Index(_) => internal(&e),
             RuntimeError::Files(f) => files(f),
             RuntimeError::NoVault => no_vault(),

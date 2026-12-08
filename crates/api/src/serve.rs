@@ -627,12 +627,15 @@ async fn finish_jobs(runtime: &Runtime, limit: Duration) {
         loop {
             worker.run_until_idle(Utc::now()).await;
             let served = runtime.served_tenants().await;
+            // A job held back until its time (a pack refresh, spec 0164) is not waited for: a
+            // durable queue offers it after the restart, when it is due.
+            let now = Utc::now();
             let waiting = runtime
                 .queue()
                 .unfinished()
                 .await
                 .into_iter()
-                .filter(|q| served.contains(&q.job.tenant()))
+                .filter(|q| served.contains(&q.job.tenant()) && !q.job.is_held_at(now))
                 .count();
             if waiting == 0 {
                 return;
@@ -795,6 +798,23 @@ pub fn ingest_coalesce_from(get: &dyn Fn(&str) -> Option<String>) -> Result<usiz
             }
         },
     }
+}
+
+/// How long after a save the packs it made stale are rebuilt, unless configured (spec 0164,
+/// ADR 0018): 30 seconds. The refresh is due this long after the first save it covers, which
+/// leaves the rest of ADR 0018's 60-second bound for the run and the poll that starts it.
+pub const DEFAULT_PACK_REFRESH_DELAY: Duration = Duration::from_secs(30);
+
+/// `KO_PACK_REFRESH_DELAY_SECS`: seconds between a save and the rebuild of the packs it made
+/// stale, 0 to 3600 (default 30). 0 rebuilds them inside the save's own job, as before the
+/// delay existed. The library default is 0; the server's is 30.
+pub fn pack_refresh_delay_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Duration, String> {
+    seconds_setting(
+        get,
+        "KO_PACK_REFRESH_DELAY_SECS",
+        DEFAULT_PACK_REFRESH_DELAY,
+        0..=3600,
+    )
 }
 
 fn seconds_setting(

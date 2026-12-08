@@ -70,3 +70,12 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
 - `JsonJobQueue::has_unfinished(tenant)` is one `SELECT EXISTS` on `jobs (tenant_id, state)`
   (`jobs_tenant_state`, migration 3: an index-only scan, no new index needed). The default body
   lists via `unfinished()`; override it in every queue that can answer cheaply.
+
+## Held jobs and `enqueue_once` (spec 0164)
+
+- Migration 6 adds `jobs.not_before` and `jobs.kind` and the index `jobs_tenant_kind_queued`. `enqueue_at` stores them.
+  `lease(only, at)` skips a queued row whose `not_before` is after `at` (the caller's clock, else `now()`), and the rows
+  behind it are leased. `failed` requeues with the same `not_before`.
+- `enqueue_once(tenant, kind, ..)` runs in one transaction under `pg_advisory_xact_lock` on (tenant, kind): if a
+  `queued` row of that kind exists it returns its id and `false` and changes nothing; a leased row does not count.
+- `has_unfinished_due(tenant, now)` is `has_unfinished` without queued rows held past `now`. Tests: `tests/queue_delay.rs`.

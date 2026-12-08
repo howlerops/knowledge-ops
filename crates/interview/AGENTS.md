@@ -155,3 +155,8 @@ Test: `tests/ingest_independent_of_tenant_size.rs` (counting store, 10 against 2
   not be seen on nodes written before it, nor by other writers, and the twin rules still need the whole
   type, so none was added. What would remove them: a store read by a normalised name (a functional index
   on `lower(trim(props->>'name'))` and a trait method for it), plus a read of open questions by status.
+
+## Packs on a delay (spec 0164)
+
+- `Pipeline::without_pack_refresh()` makes `ingest` skip the pack rebuild at the end of `settle_commits`
+  (`refresh_packs` false: it returns `(beliefs_updated, 0)`). `settle` (erasure) always rebuilds. Default unchanged.

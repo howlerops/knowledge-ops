@@ -70,11 +70,18 @@ pub(crate) async fn settle(state: &ApiState) {
 /// What a save response says about its follow-up work (spec 0106): `"stored"` when nothing of
 /// the tenant's is waiting or being worked, `"accepted"` when jobs of the tenant are still on
 /// the queue, so what the person saved may not be searchable yet. Another request's job of the
-/// same tenant counts too: the answer errs toward "accepted". Uses `JobQueue::has_unfinished`
-/// (one question about this tenant, not a list of every tenant's jobs, spec 0136); a queue
-/// that cannot answer reports none, which reads as stored.
+/// same tenant counts too: the answer errs toward "accepted". Uses `JobQueue::has_unfinished_due`
+/// (one question about this tenant, not a list of every tenant's jobs, spec 0136; a job held
+/// back until its time does not count, spec 0164); a queue that cannot answer reports none,
+/// which reads as stored.
 pub(crate) async fn work_state(state: &ApiState, tenant: ko_kernel::TenantId) -> &'static str {
-    let waiting = state.runtime.queue().has_unfinished(tenant).await;
+    // A pack refresh that is only waiting for its time is not work on what was saved (spec
+    // 0164): the claims are searchable and answerable at once.
+    let waiting = state
+        .runtime
+        .queue()
+        .has_unfinished_due(tenant, Utc::now())
+        .await;
     if waiting { "accepted" } else { "stored" }
 }
 
