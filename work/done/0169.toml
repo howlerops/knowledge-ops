@@ -1,0 +1,6 @@
+id = "0169"
+commit = "c8d3953"
+landed_at = "2026-12-08T20:42:42Z"
+agent = "sonnet-0169"
+tests_passed = 0
+notes = "0 whole rebuilds under writers. Worker keeps up only to 1.8 saves/s live: the refresh loses the head race and holds the lane 90 to 97 s. 60 s pack bound not kept."
