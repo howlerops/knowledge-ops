@@ -548,17 +548,19 @@ async def session(plan: dict, out_path: str):
                     await asyncio.sleep(1)
                 return {"idle": False, "by": "no model call for 8 s"}
             t = time.monotonic()
-            out: dict = {"idle": False}
+            out: dict = {"idle": False, "t_from": time.strftime("%H:%M:%S")}  # spec 0151: wall-clock marks to cut pg_activity samples
             while time.monotonic() - t < limit:
                 q = loadgen.psql_scalar(PG_URL, "select coalesce(sum((state='queued')::int),0) || ',' || coalesce(sum((state='leased')::int),0) from jobs")
                 if q and "," in q:
                     queued, leased = (int(x) for x in q.split(","))
                     if queued == 0 and "queued0_s" not in out:
                         out["queued0_s"] = round(time.monotonic() - t, 1)
+                        out["t_queued0"] = time.strftime("%H:%M:%S")
                         out["leased_at_queued0"] = leased
                     if queued == 0 and leased == 0:
                         out["idle"] = True
                         out["idle_s"] = round(time.monotonic() - t, 1)
+                        out["t_idle"] = time.strftime("%H:%M:%S")
                         return out
                 await asyncio.sleep(1)
             return out
@@ -639,9 +641,12 @@ async def session(plan: dict, out_path: str):
                 base = f"select props->>'subject' from node_text where tenant = '{tid}'::uuid and props ? 'subject' "
                 subj["{subject}"] = psql_one(PG_URL, base + "limit 1")
                 subj["{subject_top}"] = psql_one(PG_URL, base + "group by 1 order by count(*) desc limit 1")
+            if any("{lines}" in st["sql"] for st in lv["statements"]):  # spec 0151: the lineage of `main` (the server's $3 and $4) as array literals
+                subj["{lines}"] = psql_one(PG_URL, f"select lin_lines::text from branches where tenant = '{tid}'::uuid and name = 'main'")
+                subj["{maxs}"] = psql_one(PG_URL, f"select lin_max::text from branches where tenant = '{tid}'::uuid and name = 'main'")
             res = []
             for st in lv["statements"]:
-                q = st["sql"].replace("{tenant}", tid)
+                q = st["sql"].replace("{tenant_simple}", (tid or "").replace("-", "")).replace("{tenant}", tid)
                 for k_, v_ in subj.items():
                     q = q.replace(k_, v_ or "")
                 t = time.monotonic()
@@ -713,7 +718,8 @@ async def session(plan: dict, out_path: str):
                     if i % 2 == 1:
                         pr.client = w.api2
             cpu_a = (cpu_s(), loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") if srv2 else None)
-            rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5))
+            rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5), pre=lv.get("pre", 0))
+            rec["t_load_end"] = time.strftime("%H:%M:%S")  # spec 0151
             rec["model_latency_s"] = lv.get("latency", 0)
             if srv2:
                 rec["cpu_s_delta"] = {"server1": round(cpu_s() - cpu_a[0], 1), "server2": round(loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") - cpu_a[1], 1)}

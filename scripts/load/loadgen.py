@@ -91,6 +91,7 @@ class World:
         self.seq = 0
         self.rng = random.Random(91)
         self.probe = LagProbe(self)
+        self.precap: dict = {}  # spec 0151: captures made ahead of a save-only row, by client index
 
     def token(self, who: int, kind: str) -> str:
         self.seq += 1
@@ -246,6 +247,44 @@ class Client:
             if not confidential:
                 self.w.probe.offer(tok, self.idx % len(self.w.people))
 
+    # -- spec 0151: save only. The captures were made before the timed window (`precreate`), so the row times the save request alone.
+    async def precreate_one(self, confidential: bool = False):
+        await self.ensure_thread()
+        tok = self.w.token(self.idx, "c")
+        msg = f"FACT Marker {tok} was recorded by the {self.w.rng.choice(ITEMS)} team at the {self.w.rng.choice(SITES)}."
+        k, s, e, r = await timed("chat_ask", self.p.req("POST", f"/v1/threads/{self.thread}/ask", {"message": msg}),
+                                 lambda r: b"event: capture" in r.body)
+        if e:
+            return False
+        cap = next((d for n, d in sse_events(r.text()) if n == "capture"), None)
+        if cap:
+            self.w.precap.setdefault(self.idx, []).append((tok, cap["id"], confidential))
+            return True
+        return False
+
+    async def write_save(self):
+        q = self.w.precap.get(self.idx)
+        if not q:  # out of captures: counted, the client idles
+            if self.stats.recording:
+                self.stats.work["save_only:exhausted"] += 1
+            await asyncio.sleep(0.05)
+            return
+        tok, cid, conf = q.pop()
+        k, s, e2, r2 = await timed("capture_save", self.p.req("POST", f"/v1/captures/{cid}/save", {"confidential": conf}),
+                                   lambda r: b'"saved"' in r.body)
+        self.rec(k, s, e2)
+        if not e2:
+            try:
+                wk = r2.json().get("work")
+            except Exception:  # noqa: BLE001
+                wk = None
+            if self.stats.recording:
+                self.stats.work[f"chat:{wk}"] += 1
+            self.w.acked.append({"kind": "chat", "who": self.idx % len(self.w.people), "tok": tok,
+                                 "conf": conf, "t": time.time()})
+            if not conf:
+                self.w.probe.offer(tok, self.idx % len(self.w.people))
+
     async def write_file(self):
         tok = self.w.token(self.idx, "f")
         boundary = "----load" + tok
@@ -398,6 +437,7 @@ WORKLOADS = {
     "list_files": [("list_files", 1)],
     "ask": [("ask", 1)],
     "write_chat": [("write_chat", 1)],
+    "write_save": [("write_save", 1)],
     "write_file": [("write_file", 1)],
     "write_bulk": [("write_bulk", 1)],
     "write_interview_long": [("write_interview_long", 1)],
@@ -661,16 +701,38 @@ class LagProbe:
 # ----------------------------------------------------------------------------- level
 
 
-async def run_level(w: World, workload: str, clients: int, secs: float, warm: float) -> dict:
+async def precreate(w: World, clients: int, per_client: int) -> dict:
+    """Spec 0151: makes `per_client` captures (a chat ask each, 5 percent confidential) for each of clients 0..clients-1, outside the timed window."""
+    t0 = time.monotonic()
+    w.precap = {}
+    st = Stats()
+    cs = [Client(w, i, st) for i in range(clients)]
+    rng = random.Random(4242)
+
+    async def one(c):
+        for _ in range(per_client):
+            try:
+                await c.precreate_one(confidential=(rng.random() < 0.05))
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.05)
+
+    await asyncio.gather(*(one(c) for c in cs))
+    return {"captures": sum(len(v) for v in w.precap.values()), "secs": round(time.monotonic() - t0, 1)}
+
+
+async def run_level(w: World, workload: str, clients: int, secs: float, warm: float, pre: int = 0) -> dict:
     stats = Stats()
     BAD.clear()
+    pre_info = None
+    if workload == "write_save":
+        pre_info = await precreate(w, clients, pre)
     cs = [Client(w, i, stats) for i in range(clients)]
     started_acks = len(w.acked)
     rss: dict = {}
     stop = asyncio.Event()
     load_before = os.getloadavg()[0]
     await w.stub.request("POST", "/_config", {"reset": True})
-    if workload in ("write_chat", "mix"):
+    if workload in ("write_chat", "write_save", "mix"):
         w.probe.start()
     else:
         w.probe.reset()
@@ -707,7 +769,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
                      "errors": errs}
     return {"workload": workload, "clients": clients, "secs": round(elapsed, 1), "ops": ops,
             "gen_cpu_pct": gen_cpu_pct, "loadavg_before": round(load_before, 1), "stub": st,
-            "new_acked": len(w.acked) - started_acks, "work_values": dict(stats.work), "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **rss}
+            "new_acked": len(w.acked) - started_acks, "work_values": dict(stats.work), "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **({"precreate": pre_info} if pre_info else {}), **rss}
 
 
 # ----------------------------------------------------------------------------- seeding / verification
