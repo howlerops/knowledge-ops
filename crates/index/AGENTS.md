@@ -62,7 +62,18 @@ Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
   parents only; `PgStore::log` lists every ancestor ordered by commit sequence, including side-branch commits made
   before the index's commit that a later fast-forward brought in, so "everything after the index's commit in the log"
   can miss them. The chain walk cannot. If the index's commit is not on the chain (a fast-forward from a branch that
-  had merged `main` in), not in the largest window, the union is over `CATCH_UP_LIMIT`, or the log fails -> rebuild.
+  had merged `main` in), not in the largest window or the union is over `CATCH_UP_LIMIT` -> rebuild (spec 0167 narrows this: see below; a failing log is now an error).
+- Spec 0167 (spike 0166): an index *ahead* of the head the caller resolved (that head is on the first-parent chain of the
+  index's commit) is `Current` and is not touched: the recorded commit never moves backwards. Cause of the spike's
+  28 rebuilds: a catch-up inside a worker job's read scope (`ko_store::job_reads`) resolved the head the scope had
+  remembered; the index, advanced by another task, was not on that stale head's chain, so it was rebuilt and its commit
+  set back, and the next catch-up elsewhere did the same the other way. Rebuilds happen for three `RebuildReason`s only:
+  `NoCommit`, `Purged` (the recorded commit is on no chain: unknown to the store or the whole log read without it, and
+  the head is not behind it either) and `OverLimit` (over `CATCH_UP_LIMIT` nodes, or further back than the widest
+  window). `catch_up_with_reason` returns the reason (`as_str`: `no_commit`, `purged`, `over_limit`); `catch_up` is the
+  same without it. A log that cannot be read (anything but `CommitNotFound`) is an `IndexError`, not a rebuild (the
+  rebuild reads the same log). `TextIndexing` (ko-worker) runs the catch-up in `job_reads::outside_scope`, so it
+  reads the real head of `main`. Tests: `tests/catch_up_ahead.rs`.
 - `rebuild` unites every `changed_nodes` of the log of the head (capped at 1,000,000 commits). With a first-parent log
   that is complete for the same reason; with Postgres's log it is a superset. A history over 1,000,000 commits would be
   cut: not handled here.

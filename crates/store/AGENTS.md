@@ -151,4 +151,7 @@ implements it.
   count), so a read that began before a commit returned is never stored as current.
 - Purge: `note_purge(tenant)` bumps a per-tenant count; every scope drops that tenant's entries at its next access. A purge by
   another process is not seen (see `crates/store-pg/AGENTS.md`).
+- `outside_scope(fut)` (spec 0167): runs `fut` as if the task had no scope (`is_active()` false, no memo, no head memo,
+  guards do nothing); a `scope` inside it is a scope again. For work that is not the job's own and must see what is
+  committed now (the text index's catch-up). A second task-local (`BYPASS`) does it; `with_scope` honours it.
 - Tests: unit tests in `job_reads.rs` (offline, no database).

@@ -20,7 +20,10 @@ mod tickets;
 pub use error::PgError;
 pub use meter::PgMeter;
 pub use migrate::{MIGRATIONS, Migration, connect, migrate};
-pub use queue::{DEFAULT_LEASE, JsonJobQueue, MAX_ATTEMPTS, PgQueue, QueuedValue};
+pub use queue::{
+    DEFAULT_LEASE, ERASURE_PAYLOAD_KEYS, JsonJobQueue, MAX_ATTEMPTS, PROMOTED_KINDS, PgQueue,
+    QueuedValue,
+};
 pub use registry::PgRegistry;
 pub use sessions::PgSessions;
 pub use sqlx::PgPool;

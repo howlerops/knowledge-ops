@@ -94,7 +94,11 @@ impl Inner {
     /// A catch-up for `ctx`'s tenant; the caller holds the tenant's lock. Counted and logged
     /// (tenant, outcome and count only: no text, no query).
     async fn run(&self, ctx: &TenantCtx) -> Result<CatchUp, IndexError> {
-        let outcome = self.indexer.catch_up(&system(ctx)).await?;
+        // The head a catch-up works to is the head of `main` now, never one a job's read scope
+        // remembered (spec 0167): a stale head makes an index that is ahead look foreign.
+        let (outcome, why) =
+            ko_store::job_reads::outside_scope(self.indexer.catch_up_with_reason(&system(ctx)))
+                .await?;
         match outcome {
             CatchUp::Current => {
                 self.stats.current.fetch_add(1, Ordering::Relaxed);
@@ -107,7 +111,8 @@ impl Inner {
             }
             CatchUp::Rebuilt(n) => {
                 self.stats.rebuilt.fetch_add(1, Ordering::Relaxed);
-                tracing::info!(tenant = %ctx.tenant(), outcome = "rebuilt", count = n, "text index catch-up");
+                let why = why.map_or("unknown", ko_index::RebuildReason::as_str);
+                tracing::info!(tenant = %ctx.tenant(), outcome = "rebuilt", reason = why, count = n, "text index catch-up");
             }
         }
         Ok(outcome)

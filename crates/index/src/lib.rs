@@ -18,7 +18,7 @@ pub use indexer::Indexer;
 pub use memory::MemoryIndex;
 pub use rrf::rrf;
 pub use text::{TantivyTextIndex, TextDoc, TextIndex, purge_incomplete, text_tokens};
-pub use text_indexer::{CatchUp, TextIndexer, text_doc_of};
+pub use text_indexer::{CatchUp, RebuildReason, TextIndexer, text_doc_of};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {

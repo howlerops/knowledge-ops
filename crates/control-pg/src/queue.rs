@@ -44,6 +44,17 @@ pub const DEFAULT_LEASE: Duration = Duration::from_secs(30);
 /// How many of a tenant's oldest queued jobs [`JsonJobQueue::take_waiting`] looks at.
 pub const TAKE_SCAN: i64 = 1000;
 
+/// The `kind` words of the jobs the lease takes ahead of older jobs of their tenant once their
+/// `not_before` has come (spec 0168): the pack refresh and its back-off successor. Must agree
+/// with `ko_worker::Job::kind`; a test in `ko-api` pins it.
+pub const PROMOTED_KINDS: &[&str] = &["pack_refresh", "pack_refresh_retry"];
+
+/// The payload keys (the variant names of the externally tagged job JSON) of the erasure jobs a
+/// promoted job never passes (spec 0168): `Settle` and `PurgeErased`. These jobs are queued
+/// without a `kind`, so they are found by payload. Must agree with `ko_worker::Job`; a test in
+/// `ko-api` pins it.
+pub const ERASURE_PAYLOAD_KEYS: &[&str] = &["Settle", "PurgeErased"];
+
 /// A job with its queue id, owning tenant and the number of failed attempts so far.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedValue {
@@ -242,13 +253,37 @@ impl PgQueue {
             // expired lease counts as a failed attempt; at the limit the job is dead-lettered
             // instead and the loop looks at the next one.
             let row = sqlx::query(
-                "WITH picked AS (
-                     SELECT id FROM jobs
+                "WITH first AS (
+                     SELECT id, tenant_id, position FROM jobs
                      WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= now()))
                        AND ($3::uuid[] IS NULL OR tenant_id = ANY($3))
                        AND (not_before IS NULL OR not_before <= COALESCE($4::timestamptz, now()))
                      ORDER BY position
                      FOR UPDATE SKIP LOCKED
+                     LIMIT 1
+                 ),
+                 due AS (
+                     -- Spec 0168: a pack refresh of the same tenant whose time has come goes
+                     -- first, unless an erasure job was queued before it (from `first` on).
+                     SELECT r.id FROM jobs r JOIN first f ON r.tenant_id = f.tenant_id
+                     WHERE r.state = 'queued'
+                       AND r.kind = ANY($5::text[])
+                       AND r.not_before <= COALESCE($4::timestamptz, now())
+                       AND r.position > f.position
+                       AND NOT EXISTS (
+                           SELECT 1 FROM jobs e
+                           WHERE e.tenant_id = f.tenant_id
+                             AND (e.state = 'queued' OR (e.state = 'leased' AND e.lease_expires_at <= now()))
+                             AND e.position >= f.position AND e.position < r.position
+                             AND e.payload ?| $6::text[])
+                     ORDER BY r.position
+                     FOR UPDATE OF r SKIP LOCKED
+                     LIMIT 1
+                 ),
+                 picked AS (
+                     SELECT id FROM due
+                     UNION ALL
+                     SELECT id FROM first WHERE NOT EXISTS (SELECT 1 FROM due)
                      LIMIT 1
                  )
                  UPDATE jobs j SET
@@ -266,6 +301,8 @@ impl PgQueue {
             .bind(MAX_ATTEMPTS as i32)
             .bind(&only)
             .bind(at)
+            .bind(PROMOTED_KINDS)
+            .bind(ERASURE_PAYLOAD_KEYS)
             .fetch_optional(&self.pool)
             .await?;
             let Some(row) = row else { return Ok(None) };

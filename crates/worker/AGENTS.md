@@ -522,3 +522,22 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   for the whole delay and shutdown would wait on it.
 - Known: a model-skipped pack retries forever through successors; a queue that cannot look (default `enqueue_once`)
   may hold a duplicate refresh (costing a no-op job, never a lost one). Tests: `tests/pack_delay.rs`.
+
+## A due refresh goes first (spec 0168)
+
+- `JobQueue::next_for_at` (and `next`, `next_for`) lease, for the tenant of the oldest leasable job, a queued
+  `PackRefresh` (either kind) whose `not_before` has passed instead, so a pack is as late as the delay plus one run, not
+  as late as the backlog. Nothing is migrated: the job and its row are the same, only the pick changes.
+- The walk from the oldest job stops at the first erasure job of that tenant (`Job::is_erasure`: `Settle`,
+  `PurgeErased`), the oldest job itself included: a refresh never passes an erasure job queued before it, so erasure
+  jobs keep their order against each other and against every job and are never delayed by a refresh. A refresh queued
+  after a `Settle` runs after it; the `PurgeErased` the settle queues is behind the refresh and the refresh goes first
+  (the erasure commit and the settle's rebuild came before it). Other tenants' jobs are never passed over.
+- A refresh is not coalesced (`take_waiting` skips jobs with a time), so ingest and remember groups are unchanged.
+- At most one refresh a delay period runs per tenant: the next is queued by the first save after this one's lane, with
+  `due` a delay later (`tests/pack_first.rs` prints the share: 3 of 93 steps for 90 saves at 30 s).
+- The Postgres queue does the same in SQL (`crates/control-pg/AGENTS.md`); `ko_control_pg::PROMOTED_KINDS` and
+  `ERASURE_PAYLOAD_KEYS` must equal `Job::kind` and the serde key of the erasure jobs (`ko-api` test pins them). Add a
+  job to `Job::is_erasure` and to that list together.
+- The pack summaries of a refresh already run concurrently (`PackBuilder::refresh_keys` -> `summarise_all`, 8 in flight,
+  one commit); nothing changed there.

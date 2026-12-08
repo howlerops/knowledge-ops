@@ -165,6 +165,18 @@ impl Job {
         }
     }
 
+    /// A pack refresh, a save's or a back-off successor (spec 0168): the jobs a queue leases
+    /// ahead of older jobs of their tenant once their time has come.
+    pub fn is_pack_refresh(&self) -> bool {
+        matches!(self, Job::PackRefresh { .. })
+    }
+
+    /// An erasure job (`Settle`, `PurgeErased`): a due pack refresh is never leased before one
+    /// that was queued earlier (spec 0168).
+    pub fn is_erasure(&self) -> bool {
+        matches!(self, Job::Settle { .. } | Job::PurgeErased { .. })
+    }
+
     /// Whether the job is held back at `now` (it has a time and it has not come).
     pub fn is_held_at(&self, now: DateTime<Utc>) -> bool {
         self.not_before().is_some_and(|due| due > now)
@@ -333,13 +345,43 @@ impl MemoryQueue {
         now: DateTime<Utc>,
     ) -> Option<QueuedJob> {
         let mut st = lock(&self.state);
-        let at = st.queued.iter().position(|j| {
+        let first = st.queued.iter().position(|j| {
             !j.job.is_held_at(now) && tenants.is_none_or(|t| t.contains(&j.job.tenant()))
         })?;
+        let at = promoted_refresh(&st.queued, first, now).unwrap_or(first);
         let job = st.queued.remove(at)?;
         st.leased.insert(job.id, job.clone());
         Some(job)
     }
+}
+
+/// The place of a pack refresh that goes before the job at `first` (spec 0168), if one does.
+///
+/// `first` is the oldest job that could be leased. When its tenant has a `PackRefresh` queued
+/// whose time has come, that refresh is leased instead: a pack is then as late as the delay and
+/// one run, not as late as the backlog. The walk stops at the first erasure job (`Settle`,
+/// `PurgeErased`) of the tenant, `first` itself included: a refresh never passes an erasure
+/// job queued before it, so erasure jobs keep their place and the refresh runs after them.
+/// Other tenants' jobs are not looked at, and `first` is still the job of the tenant that would
+/// have been served, so their order is unchanged.
+fn promoted_refresh(
+    queued: &VecDeque<QueuedJob>,
+    first: usize,
+    now: DateTime<Utc>,
+) -> Option<usize> {
+    let tenant = queued.get(first)?.job.tenant();
+    for (at, q) in queued.iter().enumerate().skip(first) {
+        if q.job.tenant() != tenant {
+            continue;
+        }
+        if q.job.is_erasure() {
+            return None;
+        }
+        if q.job.is_pack_refresh() && !q.job.is_held_at(now) {
+            return Some(at);
+        }
+    }
+    None
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {

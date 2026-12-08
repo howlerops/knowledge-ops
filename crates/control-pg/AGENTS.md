@@ -79,3 +79,12 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
 - `enqueue_once(tenant, kind, ..)` runs in one transaction under `pg_advisory_xact_lock` on (tenant, kind): if a
   `queued` row of that kind exists it returns its id and `false` and changes nothing; a leased row does not count.
 - `has_unfinished_due(tenant, now)` is `has_unfinished` without queued rows held past `now`. Tests: `tests/queue_delay.rs`.
+
+## A due refresh goes first (spec 0168)
+
+- No migration. `lease` locks the oldest leasable job (`first`, as before), then looks for a queued row of the same
+  tenant whose `kind` is in `PROMOTED_KINDS` (`pack_refresh`, `pack_refresh_retry`), `not_before <= at`, position after
+  `first`, with no available job of that tenant between `first` (included) and it whose payload has a key in
+  `ERASURE_PAYLOAD_KEYS` (`Settle`, `PurgeErased`; they are queued without a `kind`, so by payload). That row is leased
+  instead (`FOR UPDATE OF .. SKIP LOCKED`; a locked refresh falls back to `first`). The payload lookup runs only when a
+  due refresh exists. Both lists must match `ko_worker::Job` (test in `ko-api`). Tests: `tests/queue_due_first.rs`.

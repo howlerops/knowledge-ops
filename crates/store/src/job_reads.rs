@@ -150,10 +150,23 @@ impl Scope {
 
 tokio::task_local! {
     static SCOPE: Arc<Scope>;
+    /// Set by [`outside_scope`]: the scope of the task is not to be used for the future inside.
+    static BYPASS: bool;
 }
 
 fn with_scope<R>(f: impl FnOnce(&Scope) -> R) -> Option<R> {
+    if BYPASS.try_with(|b| *b).unwrap_or(false) {
+        return None;
+    }
     SCOPE.try_with(|s| f(s)).ok()
+}
+
+/// Runs `future` as if the calling task had no scope: every read inside goes to the backend
+/// (the real branch head, no remembered answers) and nothing is remembered or forgotten. For
+/// work that is not the job's own and must see what is committed now, such as the text
+/// index's catch-up (spec 0167). A [`scope`] started inside it is a scope again.
+pub fn outside_scope<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    BYPASS.scope(true, future)
 }
 
 /// Runs `future` with a fresh read scope (the default [`Limits`]). A scope started inside
@@ -164,7 +177,7 @@ pub fn scope<F: Future>(future: F) -> impl Future<Output = F::Output> {
 
 /// [`scope`] with a cap of the caller's choosing.
 pub fn scope_with<F: Future>(limits: Limits, future: F) -> impl Future<Output = F::Output> {
-    SCOPE.scope(Arc::new(Scope::new(limits)), future)
+    BYPASS.scope(false, SCOPE.scope(Arc::new(Scope::new(limits)), future))
 }
 
 /// Whether the calling task runs inside a scope.
@@ -541,6 +554,34 @@ mod tests {
             .await;
             assert_eq!(v, Ok(4));
             assert_eq!(stats().map(|s| s.entries), Some(0));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn outside_scope_reads_through_and_touches_nothing() {
+        let t = TenantId::new();
+        let calls = AtomicUsize::new(0);
+        scope(async {
+            assert_eq!(head_memo(t, "main", || read(&calls, 1)).await, Ok(1));
+            outside_scope(async {
+                assert!(!is_active());
+                // The scope's head is not used, and what is read here is not kept.
+                assert_eq!(head_memo(t, "main", || read(&calls, 2)).await, Ok(2));
+                assert_eq!(head_memo(t, "main", || read(&calls, 3)).await, Ok(3));
+                assert_eq!(memo(t, "k".into(), |_| 8, || read(&calls, 4)).await, Ok(4));
+                assert_eq!(memo(t, "k".into(), |_| 8, || read(&calls, 5)).await, Ok(5));
+                // A scope inside it is a scope again.
+                scope(async {
+                    assert!(is_active());
+                })
+                .await;
+            })
+            .await;
+            assert!(is_active());
+            // The scope still holds its own head and nothing else.
+            assert_eq!(head_memo(t, "main", || read(&calls, 9)).await, Ok(1));
+            assert_eq!(stats().map(|s| s.entries), Some(1));
         })
         .await;
     }
