@@ -235,3 +235,36 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
 - New: `Refreshed { packs, skipped }`, `refresh_many_report`, `refresh_keys`, `refresh_all_report`, `stale_keys`.
   `refresh_many` delegates to `refresh_many_report` and returns as before. `skipped` counts packs the model gave no
   summary for (`Outcome::Skipped`: nothing is written for them). One commit, pinned to the head, `HeadMoved` re-plans.
+
+## A refresh that finishes while saves keep arriving (spec 0170)
+
+- Spike 0169: under live writers `refresh_keys` planned every key at one head, summarised, and lost the pinned commit to the
+  saves again and again (4 attempts, each a full re-plan; then the worker ran the job again from nothing: 3,126 summary
+  calls and 90 to 97 s of the tenant's lane for 663 packs). Now a lost commit does not re-plan the keys.
+- After `HeadMoved` the refresh reads the commits between the head it planned at (`validated`) and the new head
+  (`moved_keys`: the log of `main` from the new head, 64 then 2048 commits back, first parents only) and plans again only
+  the keys those commits touched: a key `stale_after` names for a non-pack commit, a key whose own Pack node changed, a
+  Node or Goal pack whose target node changed, every Goal pack when any edge changed. The other keys keep their outcome
+  (a built summary, a delete, a current pack) and everything is committed again, pinned to the new head. A re-planned key
+  still reuses a summary whose request (prompt, citations, listed conflicts) is identical (`kept`, per call).
+- `None` from `moved_keys` (history not walkable: the planned head is not among the first parents, a merge, over 4096 nodes
+  changed, a Role changed) re-plans every key at the new head, as before.
+- Never a claim the head no longer has: a pack written cites only claims that no commit between its plan and the commit
+  head changed (a retraction, supersession, deletion or label change of a cited claim is a claim change, and
+  `stale_after` names every pack key such a claim could be in, both versions). Commit pinned to the head the check ran at;
+  if that moved too, the check runs again. Erasure by `purge_history` keeps commit ids and runs on the tenant's lane, not
+  beside a refresh (spec 0168), so it is unchanged.
+- Honest `built_from`: a pack that was not re-planned keeps `built_from` = the head it was planned at (what it was built
+  from), not the head it was committed on; a re-planned one has the head it was re-planned at. `built_at` is unchanged
+  (the job's time), which is what `ko-answer`'s `behind` marking reads. The next plan of the pack diffs from `built_from`,
+  so the commits in between are looked at again if anything was missed.
+- Bounds. `MAX_COMMIT_ATTEMPTS` (4) now counts planning passes: the first, and one more each time a lost commit leaves
+  some key's inputs changed; the 5th error is `HeadMoved`, returned with nothing written. `MAX_REPIN_ATTEMPTS` (32, new)
+  counts lost commits of any kind: each costs a log read and a commit, no planning, no model call. Model calls of one
+  refresh: one for each stale pack, plus one more for each pack whose own inputs a writer changed, at most
+  `MAX_COMMIT_ATTEMPTS - 1` times each. Lane time is one planning and summarising pass plus those re-plans, whatever the
+  save rate; saves that touch no pack's inputs only add re-pins.
+- The worker does not run a `PackRefresh` again inside its lease on `HeadMoved` (`run_in_lane`): it fails, and the queue's
+  back-off (spec 0164) runs it later.
+- Tests: `tests/survives_writers.rs` (a store that runs a writer before each pack commit: `tests/common/logging.rs`
+  `racers`), and `one_commit.rs` (its built_from assertion changed, see the spec report).

@@ -2,6 +2,7 @@
 //! `tenant_size.rs`, shared by the spec 0156 tests.
 #![allow(clippy::unwrap_used, dead_code)]
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -12,10 +13,18 @@ use ko_store::{
     Ref, SearchHit, Store, StoreError,
 };
 
+/// Another writer, run just before a pack commit is attempted (spec 0170).
+pub type Racer = Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>;
+
 #[derive(Default)]
 pub struct Logging {
     pub inner: MemoryStore,
     pub log: Mutex<Vec<String>>,
+    /// One racer is run before each commit whose message names packs, in order: the commit
+    /// then finds the head moved, as when a writer lands between a refresh's plan and commit.
+    pub racers: Mutex<VecDeque<Racer>>,
+    /// Pack commits tried (the races that were run, and the one that landed).
+    pub pack_commits: Mutex<usize>,
 }
 
 impl Logging {
@@ -62,6 +71,13 @@ impl Store for Logging {
         m: CommitMeta,
     ) -> Result<Commit, StoreError> {
         self.note("commit".into());
+        if m.message.contains("packs") {
+            *self.pack_commits.lock().unwrap() += 1;
+            let racer = self.racers.lock().unwrap().pop_front();
+            if let Some(racer) = racer {
+                racer().await;
+            }
+        }
         self.inner.commit(c, b, h, ch, m).await
     }
     async fn merge(

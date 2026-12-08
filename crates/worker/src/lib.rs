@@ -27,5 +27,6 @@ pub use tenant_models::{
 };
 pub use text_search::{TextIndexStats, TextIndexing};
 pub use worker::{
-    Drain, MAX_COALESCED_SOURCES, MAX_REMEMBER_GROUP, Unserved, Worker, uses_read_scope,
+    Drain, MAX_COALESCED_SOURCES, MAX_REMEMBER_GROUP, PassClock, Unserved, Worker, monotonic_clock,
+    uses_read_scope,
 };

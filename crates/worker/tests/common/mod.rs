@@ -967,7 +967,14 @@ pub struct CountingStore {
     pub hang: std::sync::atomic::AtomicBool,
     /// While true, a commit the pack builder makes fails with a backend error (store trouble).
     pub fail_pack_commits: std::sync::atomic::AtomicBool,
+    /// Another writer, run just before each commit the pack builder makes, oldest first (spec
+    /// 0170): the commit then finds the head moved, as when saves keep arriving.
+    pub racers: Mutex<std::collections::VecDeque<Racer>>,
 }
+
+/// A writer for [`CountingStore::racers`].
+pub type Racer =
+    Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 
 impl CountingStore {
     pub fn new(inner: Arc<MemoryStore>) -> Arc<Self> {
@@ -977,6 +984,7 @@ impl CountingStore {
             scope_loads: Mutex::default(),
             hang: std::sync::atomic::AtomicBool::new(false),
             fail_pack_commits: std::sync::atomic::AtomicBool::new(false),
+            racers: Mutex::default(),
         })
     }
 
@@ -1056,6 +1064,12 @@ impl Store for CountingStore {
             && matches!(&m.cause, Cause::System { job } if job == "packs")
         {
             return Err(StoreError::Backend("the store is down".into()));
+        }
+        if matches!(&m.cause, Cause::System { job } if job == "packs") {
+            let racer = self.racers.lock().unwrap().pop_front();
+            if let Some(racer) = racer {
+                racer().await;
+            }
         }
         let message = m.message.clone();
         let commit = self.inner.commit(c, b, h, ch, m).await?;

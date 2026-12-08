@@ -957,3 +957,286 @@ async fn store_trouble_keeps_a_refresh_retried_without_backing_off_or_giving_up(
     assert!(w.refresh_jobs().await.is_empty());
     w.dead_is_empty().await;
 }
+
+// ---- a refresh that finishes while saves keep arriving (spec 0170) ----------------------------
+
+/// [`world`] over a store that runs a writer before each commit the pack builder makes.
+async fn raced_world(delay: u64) -> (World, Arc<CountingStore>) {
+    let mut e = env();
+    let model = Summaries::new(e.chat.clone());
+    e.models = ModelSet::offline(model.clone());
+    let counting = CountingStore::new(e.store.clone());
+    e.rt = e
+        .runtime_over(counting.clone(), Setup::default())
+        .with_job_retry(no_waiting())
+        .with_pack_refresh_delay(Duration::from_secs(delay));
+    let t = e.tenant("acme-co").await;
+    let worker = Worker::new(e.rt.clone());
+    let w = World {
+        e,
+        t,
+        model,
+        worker,
+        befores: Mutex::default(),
+    };
+    (w, counting)
+}
+
+impl World {
+    /// A save that arrives while a refresh runs: its source is captured (one commit, so the
+    /// head moves) and its `Ingest` job queued behind the refresh. It says nothing.
+    fn arriving_save(&self, n: usize) -> Racer {
+        let graph = self.t.rt.graph.clone();
+        let sys = self.t.sys();
+        let queue = self.e.queue.clone();
+        let script = self.e.script.clone();
+        let tenant = self.t.id();
+        Box::new(move || {
+            Box::pin(async move {
+                let scope = graph
+                    .system_store(&sys)
+                    .unwrap()
+                    .nodes_by_type(&sys, &Ref::main(), &TypeName::new(Scope::TYPE))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|n| Record::<Scope>::from_node(&n).unwrap())
+                    .find(|s| matches!(s.value.kind, ScopeKind::Tenant))
+                    .unwrap()
+                    .value
+                    .id;
+                let source = Source {
+                    id: SourceId::new(),
+                    kind: SourceKind::InterviewTurn,
+                    uri: None,
+                    content: SourceContent::Inline {
+                        text: format!("a note that says nothing, number {n}"),
+                        language: "en".to_owned(),
+                    },
+                    author: None,
+                    captured_at: ts(),
+                };
+                let mut tx = graph.tx(&sys, &BranchName::main()).await.unwrap();
+                let id = tx
+                    .add_source(Record::new(source).with_scope(scope))
+                    .unwrap();
+                tx.commit_at(Cause::Human, "source", Vec::new(), ts())
+                    .await
+                    .unwrap();
+                script.lock().unwrap().push_back(Ok(empty_extraction()));
+                queue
+                    .enqueue(Job::Ingest {
+                        tenant,
+                        sources: vec![id],
+                        cause: Cause::Human,
+                    })
+                    .await
+                    .unwrap();
+            })
+        })
+    }
+
+    /// A writer that changes one claim's text.
+    fn editing(&self, claim: ClaimId, text: String) -> Racer {
+        let graph = self.t.rt.graph.clone();
+        let sys = self.t.sys();
+        Box::new(move || {
+            Box::pin(async move {
+                let store = graph.system_store(&sys).unwrap();
+                let mut rec =
+                    ko_store::get_record::<Claim>(&*store, &sys, &Ref::main(), claim.into())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                rec.value.statement = text;
+                let mut tx = graph.tx(&sys, &BranchName::main()).await.unwrap();
+                tx.put(rec).unwrap();
+                tx.commit_at(Cause::Human, "edit claim", Vec::new(), ts())
+                    .await
+                    .unwrap();
+            })
+        })
+    }
+
+    fn summary_requests_so_far(&self) -> usize {
+        self.e
+            .chat
+            .requests()
+            .iter()
+            .filter(|r| r.purpose == Purpose::Summary)
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn saves_that_keep_arriving_while_a_refresh_runs_cost_it_no_second_summary() {
+    // The same refresh, with no save arriving: what it builds, and what it asks.
+    let (quiet, _) = raced_world(DELAY).await;
+    quiet.save("payment_terms", "Acme pays net 30", at(0)).await;
+    quiet.worker.run_until_idle(at(DELAY as i64)).await;
+    let stale = quiet.t.all::<Pack>().await.len();
+    assert!(stale > 0);
+    assert_eq!(quiet.model.calls(), stale);
+
+    for arriving in [1usize, 6, 25] {
+        let (w, counting) = raced_world(DELAY).await;
+        w.save("payment_terms", "Acme pays net 30", at(0)).await;
+        for n in 0..arriving {
+            counting
+                .racers
+                .lock()
+                .unwrap()
+                .push_back(w.arriving_save(n));
+        }
+        counting.reset();
+
+        // One run: the refresh, then the saves' own jobs queued behind it.
+        let ran = w.worker.run_until_idle(at(DELAY as i64)).await;
+        assert_eq!(ran, 1 + arriving, "{arriving} saves");
+        w.dead_is_empty().await;
+        assert!(
+            counting.racers.lock().unwrap().is_empty(),
+            "every save landed"
+        );
+
+        // The refresh asked once for each stale pack, however many saves landed, wrote them
+        // in one commit, and gave the same packs as the quiet one.
+        assert_eq!(w.model.calls(), stale, "{arriving} saves");
+        assert_eq!(counting.commits_by_step().get("build"), Some(&1));
+        assert_eq!(w.packs().await, quiet.packs().await);
+        // The saves' jobs ran behind it: nothing but the refresh they asked for is left, and
+        // that one is waiting for its time.
+        let left = w.e.queue.unfinished().await;
+        assert!(
+            left.iter()
+                .all(|q| matches!(&q.job, Job::PackRefresh { due, .. } if *due > at(DELAY as i64))),
+            "{left:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_that_a_writer_keeps_conflicting_with_ends_its_lease_and_is_retried_later() {
+    let (w, counting) = raced_world(DELAY).await;
+    w.save("payment_terms", "Acme pays net 30", at(0)).await;
+    let claim = w.t.claims().await[0].value.id;
+    for i in 0..20 {
+        counting
+            .racers
+            .lock()
+            .unwrap()
+            .push_back(w.editing(claim, format!("Acme pays net {i}")));
+    }
+
+    // One lease: the refresh gives up after its bound of attempts, writes nothing, and goes
+    // back to the queue as a failure (the queue's back-off runs it again); it did not run
+    // again inside the lease.
+    assert!(w.worker.run_once(at(DELAY as i64)).await);
+    assert_eq!(
+        counting.racers.lock().unwrap().len(),
+        20 - ko_packs::MAX_COMMIT_ATTEMPTS
+    );
+    assert!(w.t.all::<Pack>().await.is_empty());
+    let jobs = w.refresh_jobs().await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].attempts, 1);
+    // Each pass asks for the packs the writer's claim is in, no more.
+    let stale_per_pass = w.model.calls() / ko_packs::MAX_COMMIT_ATTEMPTS;
+    assert!(stale_per_pass > 0);
+    assert_eq!(
+        w.model.calls(),
+        stale_per_pass * ko_packs::MAX_COMMIT_ATTEMPTS
+    );
+
+    // The writer stops; the retry builds the packs, from the claim as it is now.
+    counting.racers.lock().unwrap().clear();
+    w.worker.run_until_idle(at(DELAY as i64)).await;
+    w.dead_is_empty().await;
+    assert!(w.refresh_jobs().await.is_empty());
+    assert!(!w.t.all::<Pack>().await.is_empty());
+    assert_eq!(w.summary_requests_so_far(), w.model.calls());
+}
+
+/// A pass clock that moves `step` seconds each time it is read.
+fn stepping_clock(step: u64) -> ko_worker::PassClock {
+    let ticks = Arc::new(AtomicUsize::new(0));
+    Arc::new(move || Duration::from_secs(step * ticks.fetch_add(1, Ordering::SeqCst) as u64))
+}
+
+/// A backlog of `jobs` saves, each with a claim, drained in one pass: the jobs the pass ran, and
+/// the number of saves extracted before the first summary was asked for (the jobs that ran
+/// before the refresh), or `None` when the refresh did not run in the pass.
+async fn one_pass_over_a_backlog(
+    clock: Option<ko_worker::PassClock>,
+    jobs: usize,
+) -> (usize, Option<usize>) {
+    let w = world(DELAY).await;
+    let worker = match clock {
+        Some(clock) => Worker::new(w.e.rt.clone()).with_pass_clock(clock),
+        None => Worker::new(w.e.rt.clone()),
+    };
+    for i in 0..jobs {
+        let statement = format!("Acme fact number {i}");
+        let src = w.t.source(&statement, None).await;
+        w.e.script_ok(extraction(vec![acme_claim(
+            &format!("fact_{i}"),
+            &statement,
+            &statement,
+            1,
+        )]));
+        w.e.queue
+            .enqueue(Job::Ingest {
+                tenant: w.t.id(),
+                sources: vec![src],
+                cause: Cause::Human,
+            })
+            .await
+            .unwrap();
+    }
+    let ran = worker.run_until_idle(at(0)).await;
+    w.dead_is_empty().await;
+    let requests = w.e.chat.requests();
+    let before = requests
+        .iter()
+        .position(|r| r.purpose == Purpose::Summary)
+        .map(|first| {
+            requests[..first]
+                .iter()
+                .filter(|r| r.purpose == Purpose::Extraction)
+                .count()
+        });
+    (ran, before)
+}
+
+#[tokio::test]
+async fn a_refresh_that_falls_due_during_a_backlog_is_leased_next_not_after_it() {
+    // With the one `now` of the pass the refresh the first job queued (due one delay after it)
+    // is never due in that pass, however long the backlog takes. This is how the worker ran.
+    assert_eq!(one_pass_over_a_backlog(None, 12).await, (12, None));
+    // A clock that stands still is the same.
+    assert_eq!(
+        one_pass_over_a_backlog(Some(stepping_clock(0)), 12).await,
+        (12, None)
+    );
+
+    // With a clock that moves 10 seconds a job, the first job is leased at 10 s and queues a
+    // refresh due at 40 s; the clock reaches 40 s when the fourth job is leased, and that
+    // lease takes the refresh: three jobs ran before it, not the twelve of the backlog, and
+    // the rest of the backlog ran after it.
+    // (Later jobs of the backlog queue refreshes of their own, which fall due as the clock
+    // moves, so the pass runs more than one refresh.)
+    let (ran, before) = one_pass_over_a_backlog(Some(stepping_clock(10)), 12).await;
+    assert_eq!(before, Some(3));
+    assert!(ran > 12, "{ran}");
+}
+
+#[tokio::test]
+async fn the_real_clock_of_a_pass_never_runs_backwards_and_starts_at_the_given_now() {
+    // `run_until_idle(now)` with the monotonic clock of the server: a job that is due at `now`
+    // runs, one due a minute later does not (a pass of a few milliseconds is not a minute).
+    let w = world(DELAY).await;
+    let worker = Worker::new(w.e.rt.clone()).with_pass_clock(ko_worker::monotonic_clock());
+    w.save("payment_terms", "Acme pays net 30", at(0)).await;
+    assert_eq!(worker.run_until_idle(at(DELAY as i64 - 1)).await, 0);
+    assert_eq!(worker.run_until_idle(at(DELAY as i64)).await, 1);
+}

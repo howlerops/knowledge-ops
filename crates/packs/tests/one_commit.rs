@@ -343,6 +343,7 @@ async fn one_refresh_of_k_packs_is_one_commit_and_readers_see_none_or_all() {
 async fn a_writer_that_leaves_the_cited_claims_costs_one_more_attempt_and_no_model_call() {
     let w = world(5, 4).await;
     let before = w.log_len().await;
+    let planned = w.t.head().await;
     w.probe.on_first_call(w.unrelated_writer());
     let packs = w
         .builder
@@ -355,12 +356,16 @@ async fn a_writer_that_leaves_the_cited_claims_costs_one_more_attempt_and_no_mod
         before + 2,
         "the writer's, and one of packs"
     );
-    // Written at the new head.
+    // Committed on the new head (the pack commit's parent is the writer's commit), and since
+    // spec 0170 the packs say what they were built from: the head they were planned at. The
+    // writer changed nothing a pack reads, so they are not planned again at the new head.
     let head = w.t.head().await;
+    let writer = head_parent(&w).await;
+    assert_ne!(writer, planned);
     for p in w.packs().await {
-        assert_eq!(p.built_from, head_parent(&w).await);
+        assert_eq!(p.built_from, planned);
     }
-    assert_ne!(head, head_parent(&w).await);
+    assert_ne!(head, writer);
 }
 
 async fn head_parent(w: &World) -> CommitId {

@@ -473,24 +473,152 @@ impl PackBuilder {
     ) -> Result<Refreshed, PackError> {
         let store = self.graph.system_store(ctx)?;
         let mut kept: BTreeMap<SortKey, Built> = BTreeMap::new();
-        let mut attempt = 1;
+        let mut head = store.resolve(ctx, &Ref::main()).await?;
+        let all: Vec<usize> = (0..keys.len()).collect();
+        let mut outcomes: Vec<Outcome> = Vec::new();
+        self.plan_some(ctx, keys, &all, &head, &mut kept, &mut outcomes)
+            .await?;
+        // Passes that planned (and summarised) anything: the first, and each re-plan of keys
+        // whose own inputs changed. Re-pins: head moves that changed nothing a pack reads.
+        let mut passes = 1;
+        let mut repins = 0;
         loop {
-            let head = store.resolve(ctx, &Ref::main()).await?;
-            let mut plans = Vec::with_capacity(keys.len());
-            for key in keys {
-                plans.push(self.plan_at(ctx, key, head.clone()).await?);
-            }
-            let outcomes = self.summarise_all(keys, plans, &mut kept).await?;
-            let skipped = outcomes
-                .iter()
-                .filter(|o| matches!(o, Outcome::Skipped))
-                .count();
             match self.commit_group(ctx, &head, keys, &outcomes, now).await {
-                Err(e) if is_head_moved(&e) && attempt < MAX_COMMIT_ATTEMPTS => attempt += 1,
-                Ok(packs) => return Ok(Refreshed { packs, skipped }),
+                Ok(packs) => {
+                    let skipped = outcomes
+                        .iter()
+                        .filter(|o| matches!(o, Outcome::Skipped))
+                        .count();
+                    return Ok(Refreshed { packs, skipped });
+                }
+                Err(e) if is_head_moved(&e) && repins < MAX_REPIN_ATTEMPTS => {
+                    repins += 1;
+                    let moved = store.resolve(ctx, &Ref::main()).await?;
+                    // What the commits between the head the packs were planned at and the
+                    // new head make stale: those keys are planned again, at the new head;
+                    // every other pack is as the new head would give it, and is committed
+                    // pinned to the new head as it is. `None`: the log cannot say.
+                    let redo: Vec<usize> = match self.moved_keys(ctx, keys, &head, &moved).await? {
+                        Some(redo) => redo,
+                        None => all.clone(),
+                    };
+                    if !redo.is_empty() {
+                        passes += 1;
+                        if passes > MAX_COMMIT_ATTEMPTS {
+                            return Err(e);
+                        }
+                        self.plan_some(ctx, keys, &redo, &moved, &mut kept, &mut outcomes)
+                            .await?;
+                    }
+                    head = moved;
+                }
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// Plans the keys at `idx` at `head`, runs the summaries they need (not those `kept`
+    /// already holds the answer to) and puts the outcomes in `outcomes` at the same places
+    /// (appended when `outcomes` is empty, which is the first pass over every key).
+    async fn plan_some(
+        &self,
+        ctx: &TenantCtx,
+        keys: &[PackKey],
+        idx: &[usize],
+        head: &CommitId,
+        kept: &mut BTreeMap<SortKey, Built>,
+        outcomes: &mut Vec<Outcome>,
+    ) -> Result<(), PackError> {
+        let sub: Vec<PackKey> = idx.iter().map(|i| keys[*i].clone()).collect();
+        let mut plans = Vec::with_capacity(sub.len());
+        for key in &sub {
+            plans.push(self.plan_at(ctx, key, head.clone()).await?);
+        }
+        let done = self.summarise_all(&sub, plans, kept).await?;
+        if outcomes.is_empty() {
+            *outcomes = done;
+        } else {
+            for (i, outcome) in idx.iter().zip(done) {
+                outcomes[*i] = outcome;
+            }
+        }
+        Ok(())
+    }
+
+    /// The indices of `keys` whose own inputs the commits after `since`, up to `head`, may have
+    /// changed (spec 0170); `None` when that cannot be said exactly, and then every key is
+    /// planned again.
+    ///
+    /// A key is named when a commit's claim or conflict change makes it stale (`stale_after`,
+    /// the rule ingest uses), when a commit changed the pack's own node or its target node,
+    /// and, for a Goal pack, when a commit changed any edge (the goal's members are read from
+    /// edges). The answer is `None` when `since` is not among the first parents of `head`
+    /// within the scan, a commit on the way is a merge, too many nodes changed, or a Role
+    /// changed (the profiles then may differ).
+    async fn moved_keys(
+        &self,
+        ctx: &TenantCtx,
+        keys: &[PackKey],
+        since: &CommitId,
+        head: &CommitId,
+    ) -> Result<Option<Vec<usize>>, PackError> {
+        let store = self.graph.system_store(ctx)?;
+        let mut found: Option<Vec<ko_store::Commit>> = None;
+        for limit in MOVED_SCANS {
+            let log = store
+                .log(ctx, &Ref::Commit(head.clone()), limit + 1)
+                .await?;
+            if let Some(at) = log.iter().position(|c| &c.id == since) {
+                found = Some(log[..at].to_vec());
+                break;
+            }
+            if log.len() <= limit {
+                break;
+            }
+        }
+        let Some(between) = found else {
+            return Ok(None);
+        };
+        let mut touched: BTreeSet<NodeId> = BTreeSet::new();
+        let mut edges_changed = false;
+        for commit in &between {
+            if commit.parents.len() != 1 {
+                return Ok(None);
+            }
+            touched.extend(commit.changed_nodes.iter().copied());
+            edges_changed |= !commit.changed_edges.is_empty();
+            if touched.len() > MAX_MOVED_NODES {
+                return Ok(None);
+            }
+        }
+        let touched_ids: Vec<NodeId> = touched.iter().copied().collect();
+        if roles_among(&*store, ctx, head, since, &touched_ids).await? {
+            return Ok(None);
+        }
+        let mut stale: BTreeSet<SortKey> = BTreeSet::new();
+        for commit in &between {
+            let own = matches!(&commit.meta.cause, Cause::System { job } if job == "packs");
+            if !own {
+                for key in self.stale_after(ctx, commit).await? {
+                    stale.insert(key.sort_key());
+                }
+            }
+        }
+        let mut redo = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let target_touched = match &key.target {
+                PackTarget::Node(n) => touched.contains(n),
+                PackTarget::Goal(g) => touched.contains(&NodeId::from(*g)) || edges_changed,
+                PackTarget::Tenant | PackTarget::Type(_) => false,
+            };
+            if stale.contains(&key.sort_key())
+                || touched.contains(&NodeId::from(key.pack_id()))
+                || target_touched
+            {
+                redo.push(i);
+            }
+        }
+        Ok(Some(redo))
     }
 
     /// [`PackBuilder::refresh_many_report`] for `commits`, and also every pack that exists now:
@@ -672,7 +800,12 @@ impl PackBuilder {
                 }
             });
         }
-        *kept = next;
+        // Only the keys of this round are replaced: a round over some of the keys leaves the
+        // rest of `kept` as it was.
+        for key in keys {
+            kept.remove(&key.sort_key());
+        }
+        kept.extend(next);
         Ok(out)
     }
 
@@ -725,8 +858,21 @@ impl PackBuilder {
 /// A key's sort key (`PackKey` has no `Ord`).
 type SortKey = (ScopeId, String, String);
 
-/// Most commit attempts of one refresh: the first, and a re-plan after each move of the head.
+/// Most planning passes of one refresh: the first, and a re-plan of the keys whose own inputs
+/// changed after each move of the head (spec 0170). Each pass summarises only what changed.
 pub const MAX_COMMIT_ATTEMPTS: usize = 4;
+
+/// Most times one refresh commits again because the head moved, whether or not it changed
+/// anything the packs read (spec 0170). A commit that lost to a writer which touched none of
+/// the packs' inputs costs a log read and a commit, no planning and no model call, so this
+/// is far above [`MAX_COMMIT_ATTEMPTS`]; past it the head-moved error is returned.
+pub const MAX_REPIN_ATTEMPTS: usize = 32;
+
+/// Commits read back from the new head, a first look and a longer one, when a refresh looks
+/// for the head it planned at. Past the second the log cannot say what changed.
+const MOVED_SCANS: [usize; 2] = [64, 2048];
+/// Most nodes the commits between two heads may change for the log to be trusted.
+const MAX_MOVED_NODES: usize = 4096;
 
 fn is_head_moved(e: &PackError) -> bool {
     matches!(

@@ -186,12 +186,23 @@ impl Drop for Group {
     }
 }
 
+/// A monotonic clock for the length of a drain pass (spec 0170): the time since some fixed
+/// moment, never going back. Only differences are used.
+pub type PassClock = Arc<dyn Fn() -> std::time::Duration + Send + Sync>;
+
+/// The clock of a real process: time on the monotonic clock since it was made.
+pub fn monotonic_clock() -> PassClock {
+    let origin = std::time::Instant::now();
+    Arc::new(move || origin.elapsed())
+}
+
 /// Runs queued jobs against the runtime.
 pub struct Worker {
     runtime: Runtime,
     max_coalesced: Option<usize>,
     max_remember: usize,
     read_scopes: bool,
+    clock: Option<PassClock>,
 }
 
 impl Worker {
@@ -201,7 +212,21 @@ impl Worker {
             max_coalesced: None,
             max_remember: MAX_REMEMBER_GROUP,
             read_scopes: true,
+            clock: None,
         }
+    }
+
+    /// Lets time pass inside one drain pass (spec 0170). [`Worker::run_until_idle`] is given one
+    /// `now` when a pass starts; a backlog can take a minute, and a job that falls due during it
+    /// (a pack refresh queued by the pass's own first job, due one delay later) is never due at
+    /// that `now`. With a clock, each lease and each job of the pass sees `now` plus the time the
+    /// clock says has passed since the pass began, so such a job is leased next once it is due.
+    /// Without one (the default) every lease of a pass sees the `now` it was given, which is what
+    /// tests that fix the time rely on. The server uses [`monotonic_clock`]; a test may pass a
+    /// clock that advances by itself, so nothing sleeps.
+    pub fn with_pass_clock(mut self, clock: PassClock) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// The most waiting `Remember` jobs of one tenant that run together as a group (spec 0162;
@@ -632,7 +657,16 @@ impl Worker {
 
     /// Runs the job, again at once against the new head each time another writer moved it.
     async fn run_in_lane(&self, job: &Job, now: DateTime<Utc>) -> Result<(), RuntimeError> {
-        let limit = self.runtime.job_retry().head_moved_retries;
+        // A pack refresh that loses the head returns only after the builder has planned again
+        // the packs whose own inputs changed `MAX_COMMIT_ATTEMPTS` times, or committed again
+        // `MAX_REPIN_ATTEMPTS` times: a writer keeps changing what the packs read. Running it
+        // again at once would plan everything from nothing, again and again, inside one lease
+        // (spec 0170). It fails instead, and the queue's back-off runs it later.
+        let limit = if matches!(job, Job::PackRefresh { .. }) {
+            0
+        } else {
+            self.runtime.job_retry().head_moved_retries
+        };
         let mut lost = 0u32;
         loop {
             // Every model call of a job is in the background lane, so asks are not queued
@@ -668,12 +702,26 @@ impl Worker {
     }
 
     /// Runs until the queue is empty (jobs may enqueue more). Returns jobs processed.
+    ///
+    /// Every lease of the pass is made at `now`, or, with a pass clock
+    /// ([`Worker::with_pass_clock`]), at `now` plus the time the clock says has passed since the
+    /// pass began (the clock is read once for each job, before it is leased).
     pub async fn run_until_idle(&self, now: DateTime<Utc>) -> usize {
+        let began = self.clock.as_ref().map(|clock| clock());
         let mut n = 0;
-        while self.run_once(now).await {
+        loop {
+            let at = match (&self.clock, began) {
+                (Some(clock), Some(began)) => {
+                    let passed = clock().saturating_sub(began);
+                    now + chrono::Duration::from_std(passed).unwrap_or_default()
+                }
+                _ => now,
+            };
+            if !self.run_once(at).await {
+                return n;
+            }
             n += 1;
         }
-        n
     }
 
     /// One background drain (spec 0075): runs queued work to idle, then reports what this

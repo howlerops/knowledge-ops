@@ -541,3 +541,17 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   job to `Job::is_erasure` and to that list together.
 - The pack summaries of a refresh already run concurrently (`PackBuilder::refresh_keys` -> `summarise_all`, 8 in flight,
   one commit); nothing changed there.
+
+## A refresh that finishes while saves keep arriving; time inside a pass (spec 0170)
+
+- The pack refresh no longer starts over under live writers (see `crates/packs/AGENTS.md`, spec 0170): saves landing while
+  it runs cost re-pins, not summaries. `run_in_lane` does not run a `PackRefresh` again on `HeadMoved`: the builder has
+  already tried its bounded passes, so the job fails once per lease and the queue's back-off retries it (same generation,
+  due one delay later once dead-lettered). Other jobs keep `JobRetry::head_moved_retries`.
+- The one-`now` reading of spike 0169 was right: `run_until_idle(now)` leased every job of a pass at `now`, and the jobs of
+  the pass stamped their refresh `now + delay`, so a refresh queued during a pass was never due in it.
+  `Worker::with_pass_clock(clock)` (`PassClock`, `monotonic_clock()`) leases and runs each job at `now` plus the clock's
+  time since the pass began. Off by default (a worker without a clock behaves as before; tests that fix the time rely on
+  it); the server's three drains (`ko_api::serve`) turn it on with `monotonic_clock()`. The inline drains of
+  `routes.rs`/`config.rs` (`worker_inline`, tests and development) do not. A test passes a clock that steps per read.
+- Tests: `tests/pack_delay.rs` (`raced_world` over `CountingStore::racers`, `stepping_clock`).

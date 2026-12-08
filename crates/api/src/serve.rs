@@ -622,7 +622,8 @@ impl Duty for TickDuty {
 /// Runs queued jobs until nothing waiting is left for a tenant this process serves, or `limit`
 /// ends. Jobs of other tenants wait for their own process and are not waited for.
 async fn finish_jobs(runtime: &Runtime, limit: Duration) {
-    let worker = ko_worker::Worker::new(runtime.clone());
+    let worker =
+        ko_worker::Worker::new(runtime.clone()).with_pass_clock(ko_worker::monotonic_clock());
     let finished = tokio::time::timeout(limit, async {
         loop {
             worker.run_until_idle(Utc::now()).await;
@@ -671,7 +672,7 @@ fn spawn_stoppable_drain(
     stop: Shutdown,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let worker = ko_worker::Worker::new(runtime);
+        let worker = ko_worker::Worker::new(runtime).with_pass_clock(ko_worker::monotonic_clock());
         let mut timer = tokio::time::interval(interval);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -855,7 +856,7 @@ pub fn job_lease_from(get: &dyn Fn(&str) -> Option<String>) -> Result<Duration, 
 /// Drains the job queue once for every tick received, until the sender is dropped. The
 /// interval lives in the caller (a timer in production, an explicit send in tests).
 pub async fn drain_on(runtime: Runtime, mut ticks: tokio::sync::mpsc::Receiver<()>) {
-    let worker = ko_worker::Worker::new(runtime);
+    let worker = ko_worker::Worker::new(runtime).with_pass_clock(ko_worker::monotonic_clock());
     while ticks.recv().await.is_some() {
         worker.drain(Utc::now()).await;
     }
