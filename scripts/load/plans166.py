@@ -56,7 +56,7 @@ def live(row, already):
     elif row == "save32":
         lv += [ws(32, 60, 12), q.SNAP]
     elif row == "keepup":  # spec 0166: a rate the worker keeps up with: pack freshness where ADR 0018's bound should hold
-        lv += [ws(8, int(os.environ.get("KO_KEEPUP_PRE", "130")), 60), q.SNAP]
+        lv += [ws(8, int(os.environ.get("KO_KEEPUP_PRE", "130")), 60, **({"profile": int(os.environ["KO_KEEPUP_PROFILE"])} if os.environ.get("KO_KEEPUP_PROFILE") else {})), q.SNAP]  # KO_KEEPUP_PROFILE=N: N gdb stack samples (prof.py) of the server from the start of the level
     elif row == "askdelay":  # spec 0166: an ask while the pack refresh is held
         lv += [SS, {"workload": "ask_delay", "cases": 3}, q.SNAP]
     else:

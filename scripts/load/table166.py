@@ -58,7 +58,7 @@ def f(x, n=2):
 
 if __name__ == "__main__":
     d = sys.argv[1]
-    print("| row | clients | ok a second (n) | p50 / p95 s | chat ask half: a second, p50 / p95 s | SQL xacts a request | server CPU % | queue empty after load s (jobs queued) | missing / leaks | worker jobs a second |")
+    print("| row | clients | ok a second (n) | p50 / p95 s | chat ask half: a second, p50 / p95 s | SQL xacts a request | server CPU % | claims stored after load s / packs fresh s (jobs queued at the end of the load) | missing / leaks | worker jobs a second |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     logs = {}
     for n in sys.argv[2:]:
@@ -76,14 +76,15 @@ if __name__ == "__main__":
             qa = r.get("jobs_after_load") or ""
             queued = sum(int(x) for x in re.findall(r"=(\d+)", qa))
             qw = r.get("queue_wait") or {}
-            e = qw.get("queued0_s")
+            e = qw.get("claims_s") if qw.get("claims_s") is not None else qw.get("queued0_s")  # spec 0166: claims_s = every ingest and Remember job done; idle_s = the last pack refresh done
+            pk = qw.get("idle_s")
             v = r.get("verify") or {}
             tr = qw.get("trace") or []
             jobs = (tr[0][1] + tr[0][2]) if tr and len(tr[0]) >= 3 else None
             per = r["pg_xacts"] / (m["per_s"] * r["secs"]) if m.get("per_s") else None
             print(f"| {n}: {r['workload']} | {r['clients']} | {m['per_s']} ({m['ok']}) | {m['p50']} / {m['p95']} | "
                   f"{ca.get('per_s', '-')}, {ca.get('p50', '-')} / {ca.get('p95', '-')} | {f(per, 0)} | {r.get('server_cpu_avg_pct')} | "
-                  f"{f(e, 1)} ({queued or jobs or '-'}) | {v.get('missing', '-')} / {v.get('leaks', '-')} | {f((queued / e) if (e and queued) else None, 1)} |")
+                  f"{f(e, 1)} / {f(pk, 1)} ({queued or jobs or '-'}) | {v.get('missing', '-')} / {v.get('leaks', '-')} | {f((queued / e) if (e and queued) else None, 1)} |")
     print("\nserver log counts:")
     for n, c in logs.items():
         print(f"- {n}: " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))

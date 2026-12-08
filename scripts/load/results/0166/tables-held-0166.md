@@ -1,0 +1,8 @@
+| row | claims stored (s) | packs fresh (s) | saves/s by claims | saves/s by packs | server / PG cores to claims | server / PG CPU s to claims | server / PG CPU s whole | SQL stmts a save | worker commits a save | model calls a save (extraction, conflict, summary, memory) | refresh jobs | head-moved | failed or dead | missing / checked | leaks | pairs with one conflict | claims (marker / distinct) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d30a | 27.9 | 37.1 | 45.16 | 33.96 | 0.83 / 0.52 | 23.2 / 14.5 | 26.7 / 18.2 | 73.8 | 0.59 | 0.07, 1.00, 0.37, 1.00 (stub counts, whole level) | 1 | 0 | 0 | 0 / 1260 | 0 | 30 / 30 | 11200 / 11200 |
+| d30b | 31.1 | 38.3 | 40.51 | 32.90 | 0.80 / 0.49 | 24.9 / 15.2 | 28.8 / 19.0 | 72.5 | 0.58 | 0.07, 1.00, 0.37, 1.00 (stub counts, whole level) | 1 | 0 | 0 | 0 / 1260 | 0 | 30 / 30 | 11200 / 11200 |
+| l30a | 222.1 | 243.8 | 5.67 | 5.17 | 0.17 / 0.16 | 38.4 / 35.8 | 43.0 / 41.9 | 160.7 | 0.57 | 0.07, 1.00, 0.37, 1.00 (stub counts, whole level) | 1 | 0 | 0 | 0 / 1260 | 0 | 30 / 30 | 11200 / 11200 |
+| l30b | 222.1 | 243.7 | 5.67 | 5.17 | 0.17 / 0.17 | 38.5 / 36.8 | 42.9 / 42.7 | 158.9 | 0.58 | 0.07, 1.00, 0.37, 1.00 (stub counts, whole level) | 1 | 0 | 0 | 0 / 1260 | 0 | 30 / 30 | 11200 / 11200 |
+| d0a | 47.5 | 47.5 | 26.53 | 26.53 | 0.86 / 0.48 | 40.7 / 23.0 | 40.7 / 23.0 | 80.9 | 0.66 | 0.07, 1.00, 1.95, 1.00 (stub counts, whole level) | 0 | 0 | 0 | 0 / 1260 | 0 | 30 / 30 | 11200 / 11200 |
+| l0a | 311.7 | 311.7 | 4.04 | 4.04 | 0.19 / 0.16 | 58.9 / 48.8 | 58.9 / 48.8 | 169.3 | 0.64 | 0.07, 1.00, 1.95, 1.00 (stub counts, whole level) | 0 | 0 | 0 | 0 / 1260 | 0 | 30 / 30 | 11200 / 11200 |

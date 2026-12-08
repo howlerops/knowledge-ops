@@ -48,6 +48,8 @@ def main(acct, pglog):
             c["claim_by_object"] += 1
         elif key.startswith("by_prop") and "ty=Conflict key=claims" in key:
             c["conflict_by_claims"] += 1
+        elif key.startswith("by_prop") and "ty=Conflict key=status" in key:
+            c["conflict_by_status"] += 1
         elif key.startswith("by_prop") and "ty=Pack key=target" in key:
             c["pack_by_target"] += 1
         elif key.startswith("by_prop"):
@@ -56,7 +58,7 @@ def main(acct, pglog):
     for kind in sorted({j["kind"] for j in jobs}):
         idx = [i for i in order if jobs[i]["kind"] == kind]
         print(f"## {kind}: {len(idx)} jobs")
-        cols = ["claim_by_subject", "conflict_by_claims", "pack_by_target", "claim_by_object", "all"]
+        cols = ["claim_by_subject", "conflict_by_claims", "conflict_by_status", "pack_by_target", "claim_by_object", "all"]
         if kind == "ingest":
             print("group sources " + " ".join(f"{c:>20}" for c in cols))
             for n, i in enumerate(idx[:8], 1):

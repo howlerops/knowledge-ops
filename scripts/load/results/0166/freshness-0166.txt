@@ -1,0 +1,24 @@
+== d30a
+refresh 1: done at +   0.0 s, 296 commits, 462 packs, refresh    4209 ms (probe 1950 ms), lag p50 50.5 max 51.7 s
+from the save:    {"packs": 462, "p50": 50.5, "p95": 51.7, "max": 51.7, "share_over_60": 0.0, "share_over_30": 100.0}
+== d30b
+refresh 1: done at +   0.0 s, 285 commits, 462 packs, refresh    4488 ms (probe 1949 ms), lag p50 51.7 max 53.0 s
+from the save:    {"packs": 462, "p50": 51.7, "p95": 53.0, "max": 53.0, "share_over_60": 0.0, "share_over_30": 100.0}
+== l30a
+refresh 1: done at +   0.0 s, 284 commits, 462 packs, refresh   18066 ms (probe 3763 ms), lag p50 255.2 max 256.2 s
+from the save:    {"packs": 462, "p50": 255.2, "p95": 256.2, "max": 256.2, "share_over_60": 100.0, "share_over_30": 100.0}
+== l30b
+refresh 1: done at +   0.0 s, 292 commits, 462 packs, refresh   17762 ms (probe 3015 ms), lag p50 255.6 max 256.6 s
+from the save:    {"packs": 462, "p50": 255.6, "p95": 256.6, "max": 256.6, "share_over_60": 100.0, "share_over_30": 100.0}
+== hlog30
+refresh 1: done at +   0.0 s, 75 commits, 323 packs, refresh    2322 ms (probe 604 ms), lag p50 49.6 max 50.4 s
+from the save:    {"packs": 323, "p50": 49.6, "p95": 50.4, "max": 50.4, "share_over_60": 0.0, "share_over_30": 100.0}
+== live-keepup
+refresh 1: done at +   0.0 s, 1487 commits, 404 packs, refresh    7342 ms (probe 6013 ms), lag p50 91.2 max 97.8 s
+from the save:    {"packs": 404, "p50": 91.2, "p95": 97.8, "max": 97.8, "share_over_60": 96.8, "share_over_30": 100.0}
+== live-keepup8
+refresh 1: done at +   0.0 s, 588 commits, 354 packs, refresh    3220 ms (probe 1465 ms), lag p50 75.0 max 88.7 s
+from the save:    {"packs": 354, "p50": 75.0, "p95": 88.7, "max": 88.7, "share_over_60": 71.2, "share_over_30": 99.2}
+== live-keepup-np
+refresh 1: done at +   0.0 s, 1488 commits, 402 packs, refresh    7173 ms (probe 4938 ms), lag p50 89.5 max 96.4 s
+from the save:    {"packs": 402, "p50": 89.5, "p95": 96.0, "max": 96.4, "share_over_60": 97.8, "share_over_30": 100.0}

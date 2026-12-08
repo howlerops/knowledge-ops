@@ -289,6 +289,12 @@ shape of the real one (`evals/results/superseded/README.md`).
   that "lives in the builder" lives for one job: `Runtime::tenant` builds the tenant's
   engines per job (found by measuring, not by the unit tests, which use one engine).
   Check lifetimes against the worker, not against the crate's own tests.
+- **0164 to 0166:** packs on a delay and kept sets that last: backlog 61 s to 28 to 31 s
+  (claims stored) at latency 0, 325 s to 222 s at 0.2 s. Two things only a live row
+  showed: the pack refresh waits behind the whole queue, so the 60 s bound fails when
+  the worker is behind (0168), and the text index is rebuilt whole again and again
+  while writers are active (0167). A held backlog is a clean number and hides what
+  concurrent writers do; run a live keep-up row with every change.
 
 ## Suggested order
 

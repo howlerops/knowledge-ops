@@ -555,6 +555,34 @@ held backlog (1,260 saves, one lane).
   Packs off the save's path (ADR 0018) is the largest step at both; at 0.2 s it is not
   enough, and bigger groups or more lanes come back into question.
 
+## After delayed packs and lasting kept sets (spike 0166, 2026-12-08)
+
+`docs/spikes/0166-load-after-delayed-packs.md`. Specs 0164 and 0165 landed; same held
+backlog (1,260 saves, one lane), server default delay 30 s.
+
+| | 0163 | Delay 0 | Delay 30: claims stored | Delay 30: packs fresh |
+|---|---|---|---|---|
+| Latency 0, time (s) | 61.9, 59.8 | 47.5 | 27.9, 31.1 | 37.1, 38.3 |
+| Latency 0, saves a second | 20.4, 21.1 | 26.5 | 45.2, 40.5 | 34.0, 32.9 |
+| 0.2 s a call, time (s) | 322.5, 328.6 | 311.7 | 222.1, 222.1 | 243.8, 243.7 |
+| 0.2 s a call, saves a second | 3.9, 3.8 | 4.0 | 5.67 | 5.17 |
+
+- Nothing lost, leaked or failed; 30 of 30 pairs found once. The delay removes 1.6
+  summary calls a save. By-subject reads per later group 313 (729 in 0163).
+- An ask right after a save answers from the new claim in 0.17 to 0.20 s while the
+  pack is still pending. Ask p50 at 8 clients 0.27 s, at 64 clients 2.02 s.
+- **ADR 0018's 60 second bound is not kept.** The refresh job waits its turn behind
+  every job queued before it, so a pack is as late as the backlog is long: 256 s in the
+  0.2 s backlog, 75 to 98 s in live rows at 7.5 and 19.6 saves a second. Spec 0168.
+- **Live writers stall the worker.** In a 60 s row at 19.6 saves a second the text
+  index was rebuilt whole 28 times (55.6k nodes each, about 2 s of the lane each),
+  ingest attempts lost the head race up to 5 times, and 1,221 jobs were queued at the
+  end. The held backlog does not show it (nobody writes while it drains). Whether it
+  predates 0164 and 0165 is not known. Spec 0167. Until it is fixed no live row can
+  test the bound.
+- At 0.2 s Remember groups are 132 s of 222 (the backlog has 8 people; turns of one
+  person run in order) and ingest 88 s; they run one after the other in the lane.
+
 Pack freshness was put to the owner on 2026-12-08 and answered: packs are refreshed on
 a delay with a 60 second bound (ADR 0018, spec 0164).
 
