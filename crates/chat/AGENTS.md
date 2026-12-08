@@ -105,3 +105,24 @@ same layer as `skills` and `connectors`.
   before the first read.
 - Test: `tests/ask_reads.rs` `a_remember_run_reads_the_persons_memories_once` (one `nodes_by_prop Memory person` per run on
   a small and a large tenant; the memories written are the reworded one and the new one, oldest first).
+
+## Remember for several turns at once (spec 0162)
+
+- `remember_group(ctx, &[(TurnId, now)])` returns one result per turn, as `remember` would: the same memories in the same
+  order for the same turns (`remember` stays, and is the path the equivalence test compares to). Both use `plan`, a pure
+  function of (turn, now, list shown, list written onto, curator's answer); an added memory's id is fixed when the reply is
+  read (`Added.id`), so a write planned again names the same memory.
+- Reads once per group: each turn, and each person's memories at the head the group started at. Model calls: one chain per
+  person, the chains concurrently (`futures::future::join_all` in the one task, so the `background` marker and the read scope
+  hold). Inside a chain each turn is shown the list the earlier turns left, as the one-by-one path shows it (the plan's
+  list, sorted `(created_at, id)` as a read gives it); two turns of one person are never in flight together.
+- Writes after all calls, person by person: one commit, attributed to that person, for as many consecutive turns as touch
+  different memory ids (a turn that touches one an earlier turn of the segment touched starts the next commit), so every
+  memory has the versions the one-by-one path gives it. Different people never share a commit: it names who wrote it.
+  The list a write starts from is the one the plan used when the write's head is one the group knows (the head it read at, or a
+  commit it made on top of that: those touch only other people's memories); at any other head it is read again and the same
+  answers are planned onto it. The repeats are in `write_segment`'s `retry`; no model call is repeated.
+- A turn whose call fails returns its error and writes nothing; the person's later turns go on (shown the list without it).
+  A write that fails for good fails that person's remaining turns (planned on it), as `ChatError::Store(Backend(text))`.
+- Tests `tests/remember_group.rs` (equivalence on fixed inputs with `Script::memory_fn`, the cap, a failing call, a person's
+  ctx). The worker's tests cover concurrency, the limiter and a moved head.

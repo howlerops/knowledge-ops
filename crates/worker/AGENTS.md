@@ -432,3 +432,26 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   (another writer commits first) reruns in a new scope, reads the new head and succeeds. The worker crate has no Postgres
   dev-dependency; the same two jobs over `PgStore` through a counting relay (a temporary test) sent 323 and 217 statements
   (ingest group, off and on) and 16 and 14 (Remember) on a fresh tenant.
+
+## Remember jobs of a tenant run together (spec 0162)
+
+- `run_once`: a leader that is a `Remember` takes the other waiting `Remember` jobs of its tenant (`join_remember`,
+  `JobQueue::take_waiting`, queue order) up to `MAX_REMEMBER_GROUP` (8, `Worker::with_max_remember_group`; 1 is the old
+  one-job-at-a-time path). It runs in the tenant's lane like any job, so an `Ingest` (or any job) of that tenant does not start
+  until the group has ended. Any job may join, whatever its attempts: one failing turn cannot spoil the others.
+- Why 8: the model limiter's default places (`RetryPolicy::max_concurrency`); background alone may use all 8, so a group is
+  one wave of calls. With asks waiting the background lane is guaranteed `max(1, 8/4) = 2` places: the rest of the group waits
+  in the limiter's queue. There is no cap of our own; the limiter decides. More would run no sooner and hold the lane longer.
+- `run_remember_group` calls `ChatEngine::remember_group` once, inside `ko_models::background` and one read scope (0155). The
+  group's outcomes are per job: a thread or turn that is gone is done; any other error is that job's own and goes through
+  `conclude` (the wait, `failed`: back in the queue with one more failure, dead-lettered at the third), after the lane is
+  released. Nothing is failed on another job's account and nothing is rerun one by one. A tenant that cannot be built runs
+  each job alone, so each meets the same error under the usual rules.
+- A lost head race is not rerun at this level: `remember_group` plans its write again from a fresh read inside its own retry and
+  repeats no model call (as `remember` never does). So `JobRetry::head_moved_retries` does not apply to a group.
+- The cost: two turns of one person in a group run their calls one after the other (the later one is shown what the earlier
+  left), so a group of one person is no faster than before. A group of different people takes about one call time.
+- Tests `tests/remember_group.rs`: a gated model (the test opens it; a name of its own, so the shared limiter is its own) shows
+  K calls in flight, the limiter's cap (3 of 8), the order of one person's turns, one failure (job back once, nothing dead), a
+  head moved by another writer (no call repeated, the write starts from a fresh list), an ingest that waits for the group,
+  and equality with `with_max_remember_group(1)`.

@@ -30,6 +30,9 @@ pub fn reply(v: Value) -> Result<ChatResponse, ModelError> {
     })
 }
 
+/// A scripted curator: the request text in, the reply out (`None` fails the call).
+pub type MemoryFn = Box<dyn Fn(&str) -> Option<Value> + Send + Sync>;
+
 /// What the mock model says, per purpose. Tests change it between asks.
 pub struct Script {
     /// Message -> router reply.
@@ -42,6 +45,8 @@ pub struct Script {
     pub summary: Option<String>,
     /// `None`: the memory request fails.
     pub memory: Option<Value>,
+    /// When set, answers memory requests instead of `memory`.
+    pub memory_fn: Option<MemoryFn>,
 }
 
 pub fn router_reply(standalone: &str, intent: &str, noted: Value, terms: &[&str]) -> Value {
@@ -75,6 +80,7 @@ impl Default for Script {
             answer_fails: false,
             summary: Some("SUMMARYMARK of the earlier turns".into()),
             memory: Some(json!({ "add": [], "update": [], "remove": [] })),
+            memory_fn: None,
         }
     }
 }
@@ -151,6 +157,13 @@ impl W {
                     Some(t) => reply(json!({ "summary": t })),
                     None => Err(ModelError::Scripted("summary down".into())),
                 },
+                Purpose::Memory if s.memory_fn.is_some() => {
+                    let prompt = req.messages[0].content.as_str();
+                    match s.memory_fn.as_ref().and_then(|f| f(prompt)) {
+                        Some(v) => reply(v),
+                        None => Err(ModelError::Scripted("memory down".into())),
+                    }
+                }
                 Purpose::Memory => match &s.memory {
                     Some(v) => reply(v.clone()),
                     None => Err(ModelError::Scripted("memory down".into())),

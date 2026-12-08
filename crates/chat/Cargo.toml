@@ -23,6 +23,7 @@ chrono = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true, features = ["v5"] }
 tracing = { workspace = true }
+futures = "0.3"
 
 [dev-dependencies]
 ko-conflict = { workspace = true }

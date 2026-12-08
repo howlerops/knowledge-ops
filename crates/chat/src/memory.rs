@@ -1,15 +1,20 @@
 //! Personal memory: what each person tells the assistant about themselves.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use ko_answer::Intent;
 use ko_graph::View;
-use ko_kernel::{Actor, Cause, KernelType, PersonId, Record, ScopeKind, TenantCtx, TypeName};
+use ko_kernel::{
+    Actor, Cause, CommitId, KernelType, PersonId, Record, ScopeKind, TenantCtx, TypeName,
+};
 use ko_models::{ChatRequest, Purpose};
+use ko_store::StoreError;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::engine::{ChatEngine, cut, det_id, person_of, record_of, retry};
-use crate::types::{ChatError, ChatSettings, Memory, MemoryId, MemoryKind, TurnId};
+use crate::types::{ChatError, ChatSettings, Memory, MemoryId, MemoryKind, Turn, TurnId};
 
 /// A memory is one sentence.
 pub(crate) const MAX_MEMORY_CHARS: usize = 200;
@@ -81,6 +86,10 @@ struct Added {
     kind: String,
     #[serde(default)]
     text: String,
+    /// The id the memory gets if it is written: fixed when the reply is read, so a write that is
+    /// planned again (a lost head race, a group of turns) names the same memory each time.
+    #[serde(skip, default = "MemoryId::new")]
+    id: MemoryId,
 }
 
 #[derive(Deserialize)]
@@ -461,18 +470,17 @@ impl ChatEngine {
         .await
     }
 
-    /// Extracts memories from a stored turn. Runs as the system (the worker calls it after
-    /// `ask`); a person's ctx may only do it for their own turn. Does nothing when the asker
-    /// turned memory off. A model failure is returned and changes nothing.
-    pub async fn remember(
+    /// What a stored turn asks of the curator, or `None` when it asks nothing: the asker turned
+    /// memory off, or the turn is a question or an aside. Runs as the system (the worker calls
+    /// it after `ask`); a person's ctx may only do it for their own turn.
+    async fn turn_to_remember(
         &self,
         ctx: &TenantCtx,
+        sys: &View,
         turn: TurnId,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<Memory>, ChatError> {
-        let sys = self.sys_view(ctx).await?;
+    ) -> Result<Option<Turn>, ChatError> {
         let turn_rec = sys
-            .record::<crate::types::Turn>(turn.into())
+            .record::<Turn>(turn.into())
             .await?
             .ok_or(ChatError::UnknownTurn(turn))?
             .into_inner()
@@ -486,21 +494,22 @@ impl ChatEngine {
                 self.load_turn(ctx, turn).await?;
             }
         }
-        let person = turn_rec.asker;
-        if !self.memory_on(&sys, person).await? {
-            return Ok(Vec::new());
+        if !self.memory_on(sys, turn_rec.asker).await? {
+            return Ok(None);
         }
         // A question or an aside says nothing about the person: it can add, reword and remove
         // nothing, so the curator is not asked (one model call saved per question). Before
         // this a question that invited a long answer made the model drop a "one sentence"
         // preference it had just been told to keep.
         if matches!(turn_rec.intent, Intent::Question | Intent::Other) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
-        // The one read of the person's memories in this job (spec 0157). It is the list shown to
-        // the model, and the list the write starts from when the head has not moved since.
-        let read_at = sys.commit().clone();
-        let existing = self.memories_in(&sys, person).await?;
+        Ok(Some(turn_rec))
+    }
+
+    /// The curator's answer for `turn_rec`, given the memories shown to it. A model failure is
+    /// returned and changes nothing.
+    async fn extract(&self, turn_rec: &Turn, existing: &[Memory]) -> Result<Extracted, ChatError> {
         let mut prompt = format!("Message: {}\n", turn_rec.message);
         if turn_rec.intent == Intent::Preference
             && let Some(n) = &turn_rec.noted
@@ -518,7 +527,8 @@ impl ChatEngine {
             .with_system(SYSTEM)
             .with_schema(schema())
             .with_max_tokens(600);
-        let out: Extracted = match self.models.chat.chat(request).await.and_then(|r| r.parse()) {
+        let mut out: Extracted = match self.models.chat.chat(request).await.and_then(|r| r.parse())
+        {
             Ok(o) => o,
             Err(e) => {
                 tracing::warn!(
@@ -529,10 +539,9 @@ impl ChatEngine {
                 return Err(e.into());
             }
         };
-        let mut out = out;
         // A stated preference is remembered whether or not the model thought to add it: the
         // person was told it was noted (seen on glm-5.4: "Please give all amounts in euros."
-        // noted, nothing added). The duplicate check below still applies.
+        // noted, nothing added). The duplicate check in `plan` still applies.
         if turn_rec.intent == Intent::Preference
             && out.add.is_empty()
             && out.update.is_empty()
@@ -541,105 +550,384 @@ impl ChatEngine {
             out.add.push(Added {
                 kind: "preference".to_owned(),
                 text: noted.clone(),
+                id: MemoryId::new(),
             });
         }
-        let out = &out;
-        let existing = &existing;
-        let read_at = &read_at;
-        let thread = turn_rec.thread;
-        let message = turn_rec.message.as_str();
+        Ok(out)
+    }
+
+    /// Extracts memories from a stored turn. Runs as the system (the worker calls it after
+    /// `ask`); a person's ctx may only do it for their own turn. Does nothing when the asker
+    /// turned memory off. A model failure is returned and changes nothing.
+    ///
+    /// The turn-at-a-time path: [`ChatEngine::remember_group`] writes the same memories for the
+    /// same turns, with the model calls of different people running together.
+    pub async fn remember(
+        &self,
+        ctx: &TenantCtx,
+        turn: TurnId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Memory>, ChatError> {
+        let sys = self.sys_view(ctx).await?;
+        let Some(turn_rec) = self.turn_to_remember(ctx, &sys, turn).await? else {
+            return Ok(Vec::new());
+        };
+        let person = turn_rec.asker;
+        // The one read of the person's memories in this job (spec 0157). It is the list shown to
+        // the model, and the list the write starts from when the head has not moved since.
+        let read_at = sys.commit().clone();
+        let existing = self.memories_in(&sys, person).await?;
+        let out = self.extract(&turn_rec, &existing).await?;
+        let (out, existing, read_at, turn_rec) = (&out, &existing, &read_at, &turn_rec);
         retry(move || async move {
             let (view, mut tx) = self.begin(ctx, Actor::Person(person)).await?;
             // Both views are the system's view of `main`: at the same commit they show the same
             // memories, so the list read above is passed along. If any commit landed since (the
             // model call takes time), the write is pinned to a newer head and starts from a
             // fresh read, so a memory changed in between is never overwritten from a stale list.
-            let mut current = if view.commit() == read_at {
+            let current = if view.commit() == read_at {
                 existing.clone()
             } else {
                 self.memories_in(&view, person).await?
             };
-            // Indexes refer to the list shown to the model, which is what `existing` was.
-            let shown = existing;
             let scope = tx.ensure_scope(
                 ScopeKind::PersonPrivate(person),
                 &format!("private:{person}"),
             )?;
-            let mut changed = Vec::new();
-            let mut doomed = Vec::new();
-            for u in &out.update {
-                let (Some(i), Some(text)) =
-                    (index_in(u.index, shown.len()), Self::clean_model(&u.text))
-                else {
-                    continue;
-                };
-                if let Some(m) = current.iter_mut().find(|m| m.id == shown[i].id) {
-                    m.text = text;
-                    m.updated_at = now;
-                    changed.push(m.clone());
-                }
-            }
-            for r in &out.remove {
-                match r.justified_by(message) {
-                    Some(i) => {
-                        if let Some(i) = index_in(i, shown.len()) {
-                            doomed.push(shown[i].id);
-                        }
-                    }
-                    None => tracing::info!(
-                        purpose = "memory",
-                        "removal dropped: its quote is not in the message"
-                    ),
-                }
-            }
-            current.retain(|m| !doomed.contains(&m.id));
-            for a in &out.add {
-                let (Some(kind), Some(text)) =
-                    (MemoryKind::parse(&a.kind), Self::clean_model(&a.text))
-                else {
-                    continue;
-                };
-                if current
-                    .iter()
-                    .chain(changed.iter())
-                    .any(|m| same_text(&m.text, &text))
-                {
-                    continue;
-                }
-                let m = Memory {
-                    id: MemoryId::new(),
-                    person,
-                    kind,
-                    text,
-                    from_thread: Some(thread),
-                    created_at: now,
-                    updated_at: now,
-                };
-                // At the cap the oldest goes.
-                while current.len() >= self.config.max_memories && !current.is_empty() {
-                    let old = current.remove(0);
-                    doomed.push(old.id);
-                    changed.retain(|c| c.id != old.id);
-                }
-                current.push(m.clone());
-                changed.push(m);
-            }
-            if changed.is_empty() && doomed.is_empty() {
+            // Indexes refer to the list shown to the model, which is what `existing` was.
+            let plan = self.plan(turn_rec, now, existing, current, out);
+            if plan.changed.is_empty() && plan.doomed.is_empty() {
                 return Ok(Vec::new());
             }
-            for id in &doomed {
+            for id in &plan.doomed {
                 tx.delete_node((*id).into());
             }
-            for m in &changed {
-                if !doomed.contains(&m.id) {
+            for m in &plan.changed {
+                if !plan.doomed.contains(&m.id) {
                     tx.put(Record::new(m.clone()).with_scope(scope))?;
                 }
             }
             tx.commit_at(Cause::Human, "remember", Vec::new(), now)
                 .await?;
-            Ok(changed)
+            Ok(plan.changed)
         })
         .await
+    }
+
+    /// What the curator's answer `out` does to a person's memories. `shown` is the list the
+    /// model saw (its indexes mean those memories); `current` is the list the write starts from
+    /// (the same list, or a fresher one when another writer committed in between). Pure: the
+    /// same inputs give the same plan, so a write can be planned again after a lost head race.
+    /// The plan's `current` is the list after the write, in the order a read gives it.
+    fn plan(
+        &self,
+        turn_rec: &Turn,
+        now: DateTime<Utc>,
+        shown: &[Memory],
+        mut current: Vec<Memory>,
+        out: &Extracted,
+    ) -> Plan {
+        let person = turn_rec.asker;
+        let message = turn_rec.message.as_str();
+        let mut changed: Vec<Memory> = Vec::new();
+        let mut doomed: Vec<MemoryId> = Vec::new();
+        for u in &out.update {
+            let (Some(i), Some(text)) =
+                (index_in(u.index, shown.len()), Self::clean_model(&u.text))
+            else {
+                continue;
+            };
+            if let Some(m) = current.iter_mut().find(|m| m.id == shown[i].id) {
+                m.text = text;
+                m.updated_at = now;
+                changed.push(m.clone());
+            }
+        }
+        for r in &out.remove {
+            match r.justified_by(message) {
+                Some(i) => {
+                    if let Some(i) = index_in(i, shown.len()) {
+                        doomed.push(shown[i].id);
+                    }
+                }
+                None => tracing::info!(
+                    purpose = "memory",
+                    "removal dropped: its quote is not in the message"
+                ),
+            }
+        }
+        current.retain(|m| !doomed.contains(&m.id));
+        for a in &out.add {
+            let (Some(kind), Some(text)) = (MemoryKind::parse(&a.kind), Self::clean_model(&a.text))
+            else {
+                continue;
+            };
+            if current
+                .iter()
+                .chain(changed.iter())
+                .any(|m| same_text(&m.text, &text))
+            {
+                continue;
+            }
+            let m = Memory {
+                id: a.id,
+                person,
+                kind,
+                text,
+                from_thread: Some(turn_rec.thread),
+                created_at: now,
+                updated_at: now,
+            };
+            // At the cap the oldest goes.
+            while current.len() >= self.config.max_memories && !current.is_empty() {
+                let old = current.remove(0);
+                doomed.push(old.id);
+                changed.retain(|c| c.id != old.id);
+            }
+            current.push(m.clone());
+            changed.push(m);
+        }
+        // The order a read gives: the next turn of this person is shown this list.
+        current.sort_by_key(|m| (m.created_at, m.id));
+        Plan {
+            current,
+            changed,
+            doomed,
+        }
+    }
+
+    /// Extracts memories from several stored turns of one tenant at once, each with its own
+    /// time. Returns one result per turn, in order, as [`ChatEngine::remember`] would for that
+    /// turn: the memories written, or the error that turn alone ended with.
+    ///
+    /// The memories written are those the turn-at-a-time path writes for the same turns in this
+    /// order. To get that:
+    /// - reads: each turn once, and each person's memories once, at one head;
+    /// - model calls: one chain per person, the chains running together (the calls queue in the
+    ///   model limiter, which decides how many are in flight). Within a chain the turns are in
+    ///   order, each shown the list the earlier turns of that person left: a later turn's
+    ///   decision depends on an earlier turn's memory, so two turns of one person are never in
+    ///   flight together;
+    /// - writes: after all calls, one commit per person for as many of that person's turns as
+    ///   touch different memories (all of them, as a rule), attributed to that person as a
+    ///   single turn's commit is. A turn that touches a memory an earlier turn of the group
+    ///   touched starts a new commit, so every memory has the versions the one-by-one path gives
+    ///   it. Commits of different people stay separate: the commit names who wrote it.
+    ///
+    /// A turn whose model call fails is returned as its own error and changes nothing; the
+    /// others are written. A lost head race repeats no model call: the write is planned again
+    /// from a fresh read of the person's memories, as a single turn's is. A write that fails
+    /// for good fails the turns of that person from there on (their later turns were planned on
+    /// it), not other people's.
+    pub async fn remember_group(
+        &self,
+        ctx: &TenantCtx,
+        turns: &[(TurnId, DateTime<Utc>)],
+    ) -> Vec<Result<Vec<Memory>, ChatError>> {
+        let mut results: Vec<Option<Result<Vec<Memory>, ChatError>>> =
+            turns.iter().map(|_| None).collect();
+        let sys = match self.sys_view(ctx).await {
+            Ok(v) => v,
+            Err(e) => return fail_all(turns.len(), &e),
+        };
+        let read_at = sys.commit().clone();
+        // The turns that need the curator, by person in order of first appearance.
+        let mut chains: Vec<Chain> = Vec::new();
+        for (index, (turn, now)) in turns.iter().enumerate() {
+            match self.turn_to_remember(ctx, &sys, *turn).await {
+                Ok(None) => results[index] = Some(Ok(Vec::new())),
+                Err(e) => results[index] = Some(Err(e)),
+                Ok(Some(rec)) => {
+                    let queued = Queued {
+                        index,
+                        rec,
+                        now: *now,
+                    };
+                    match chains.iter_mut().find(|c| c.person == queued.rec.asker) {
+                        Some(chain) => chain.turns.push(queued),
+                        None => {
+                            let person = queued.rec.asker;
+                            match self.memories_in(&sys, person).await {
+                                Ok(base) => chains.push(Chain {
+                                    person,
+                                    base,
+                                    turns: vec![queued],
+                                }),
+                                Err(e) => results[index] = Some(Err(e)),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // The model calls: every chain at once.
+        let called = futures::future::join_all(chains.iter().map(|c| self.call_chain(c))).await;
+
+        // The writes, person by person.
+        let mut trusted: Vec<CommitId> = vec![read_at];
+        for (chain, called) in chains.iter().zip(called) {
+            let mut ready: Vec<Ready> = Vec::new();
+            for (queued, outcome) in chain.turns.iter().zip(called) {
+                match outcome {
+                    Ok((shown, out)) => ready.push(Ready {
+                        index: queued.index,
+                        rec: &queued.rec,
+                        now: queued.now,
+                        shown,
+                        out,
+                    }),
+                    Err(e) => results[queued.index] = Some(Err(e)),
+                }
+            }
+            let person = chain.person;
+            let mut list = chain.base.clone();
+            let mut at = 0;
+            while at < ready.len() {
+                let (steps, held, from) = (&ready, &list, &trusted);
+                let segment = retry(move || async move {
+                    self.write_segment(ctx, person, steps, at, held, from).await
+                })
+                .await;
+                match segment {
+                    Ok(seg) => {
+                        if let Some(commit) = seg.commit
+                            && seg.on_trusted
+                        {
+                            trusted.push(commit);
+                        }
+                        for (index, made) in seg.made {
+                            results[index] = Some(Ok(made));
+                        }
+                        list = seg.list;
+                        at = seg.end;
+                    }
+                    Err(e) => {
+                        // The later turns of this person were planned on this write.
+                        let why = e.to_string();
+                        for r in &ready[at..] {
+                            results[r.index] =
+                                Some(Err(ChatError::Store(StoreError::Backend(why.clone()))));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        results
+            .into_iter()
+            .map(|r| {
+                r.unwrap_or_else(|| {
+                    Err(ChatError::Store(StoreError::Backend(
+                        "remember: no outcome for the turn".to_owned(),
+                    )))
+                })
+            })
+            .collect()
+    }
+
+    /// The model calls of one person's turns, in order. Each is shown the memories the earlier
+    /// turns of the chain leave (as the plan of each turn gives them); a failed call leaves the
+    /// list as it was. Returns, per turn, the list shown and the curator's answer, or the error.
+    async fn call_chain(&self, chain: &Chain) -> Vec<Result<(Vec<Memory>, Extracted), ChatError>> {
+        let mut list = chain.base.clone();
+        let mut done = Vec::with_capacity(chain.turns.len());
+        for queued in &chain.turns {
+            match self.extract(&queued.rec, &list).await {
+                Ok(out) => {
+                    let plan = self.plan(&queued.rec, queued.now, &list, list.clone(), &out);
+                    let shown = std::mem::replace(&mut list, plan.current);
+                    done.push(Ok((shown, out)));
+                }
+                Err(e) => done.push(Err(e)),
+            }
+        }
+        done
+    }
+
+    /// One commit of `person`'s planned turns from `steps[at]` on: as many as touch different
+    /// memories. `held` is the person's memories as the turns before `at` left them, true at
+    /// every head in `trusted` (the head the group read at, and the commits it made on top of
+    /// it: none of them touched this person's memories except through `held`'s own history); at
+    /// any other head the list is read again.
+    async fn write_segment(
+        &self,
+        ctx: &TenantCtx,
+        person: PersonId,
+        steps: &[Ready<'_>],
+        at: usize,
+        held: &[Memory],
+        trusted: &[CommitId],
+    ) -> Result<Segment, ChatError> {
+        let (view, mut tx) = self.begin(ctx, Actor::Person(person)).await?;
+        let on_trusted = trusted.contains(view.commit());
+        let mut current = if on_trusted {
+            held.to_vec()
+        } else {
+            self.memories_in(&view, person).await?
+        };
+        let scope = tx.ensure_scope(
+            ScopeKind::PersonPrivate(person),
+            &format!("private:{person}"),
+        )?;
+        let mut touched: BTreeSet<MemoryId> = BTreeSet::new();
+        let mut puts: Vec<Memory> = Vec::new();
+        let mut deletes: Vec<MemoryId> = Vec::new();
+        let mut made = Vec::new();
+        let mut at_time = None;
+        let mut end = at;
+        while let Some(step) = steps.get(end) {
+            let plan = self.plan(step.rec, step.now, &step.shown, current.clone(), &step.out);
+            let ids: BTreeSet<MemoryId> = plan
+                .changed
+                .iter()
+                .map(|m| m.id)
+                .chain(plan.doomed.iter().copied())
+                .collect();
+            if !touched.is_disjoint(&ids) {
+                break;
+            }
+            touched.extend(ids);
+            for id in &plan.doomed {
+                deletes.push(*id);
+            }
+            for m in &plan.changed {
+                if !plan.doomed.contains(&m.id) {
+                    puts.push(m.clone());
+                }
+            }
+            if !(plan.changed.is_empty() && plan.doomed.is_empty()) {
+                at_time = at_time.max(Some(step.now));
+            }
+            made.push((step.index, plan.changed));
+            current = plan.current;
+            end += 1;
+        }
+        let Some(time) = at_time else {
+            return Ok(Segment {
+                end,
+                list: current,
+                made,
+                commit: None,
+                on_trusted,
+            });
+        };
+        for id in &deletes {
+            tx.delete_node((*id).into());
+        }
+        for m in &puts {
+            tx.put(Record::new(m.clone()).with_scope(scope))?;
+        }
+        let commit = tx
+            .commit_at(Cause::Human, "remember", Vec::new(), time)
+            .await?;
+        Ok(Segment {
+            end,
+            list: current,
+            made,
+            commit: Some(commit.id),
+            on_trusted,
+        })
     }
 
     /// Model output: one sentence, cut to the limit. Empty text and text the code filter
@@ -660,4 +948,56 @@ impl ChatEngine {
         }
         Some(text)
     }
+}
+
+/// What a curator's answer does to a person's memories (see `ChatEngine::plan`).
+struct Plan {
+    /// The person's memories after the write, in the order a read gives them.
+    current: Vec<Memory>,
+    /// The memories written (or, at the cap, replaced), in the order the answer made them.
+    changed: Vec<Memory>,
+    /// The memories deleted.
+    doomed: Vec<MemoryId>,
+}
+
+/// One person's turns in a group, in queue order, and the person's memories at the group's head.
+struct Chain {
+    person: PersonId,
+    base: Vec<Memory>,
+    turns: Vec<Queued>,
+}
+
+struct Queued {
+    /// Position in the group.
+    index: usize,
+    rec: Turn,
+    now: DateTime<Utc>,
+}
+
+/// A turn whose model call succeeded: what it was shown and what it answered.
+struct Ready<'a> {
+    index: usize,
+    rec: &'a Turn,
+    now: DateTime<Utc>,
+    shown: Vec<Memory>,
+    out: Extracted,
+}
+
+/// One commit of a person's planned turns.
+struct Segment {
+    /// The first step not in this commit.
+    end: usize,
+    /// The person's memories after it.
+    list: Vec<Memory>,
+    /// Per turn of the commit: the memories it changed.
+    made: Vec<(usize, Vec<Memory>)>,
+    commit: Option<CommitId>,
+    /// The commit was made on a head the group knows, so `list` is what that head shows.
+    on_trusted: bool,
+}
+
+fn fail_all(n: usize, e: &ChatError) -> Vec<Result<Vec<Memory>, ChatError>> {
+    (0..n)
+        .map(|_| Err(ChatError::Store(StoreError::Backend(e.to_string()))))
+        .collect()
 }

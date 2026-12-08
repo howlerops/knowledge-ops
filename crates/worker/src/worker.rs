@@ -115,6 +115,19 @@ impl Drop for Lease {
 /// the tenant's lane longer, which delays an interview or a settle queued behind it.
 pub const MAX_COALESCED_SOURCES: usize = 20;
 
+/// The most waiting `Remember` jobs of one tenant that run their model calls together
+/// (spec 0162).
+///
+/// Why 8: it is the number of places the model limiter has by default
+/// (`RetryPolicy::max_concurrency`), and a background call may use all of them while no ask
+/// waits, so a group of 8 is one wave of calls: the group takes about one call time instead of
+/// eight. More would not run sooner (the extra calls would wait in the limiter's background
+/// queue, which is where the limiter wants them: it, not a second cap here, decides how many
+/// are in flight, and when asks wait it gives background a quarter of the places, 2 of 8, so a
+/// group then takes longer but never starves them), and it would hold the tenant's lane longer,
+/// delaying an ingest or an interview queued behind it. Fewer leaves places unused.
+pub const MAX_REMEMBER_GROUP: usize = 8;
+
 /// Who may see a source: exactly what two sources must share to be extracted in one request
 /// (spec 0111). Both parts are read from the source's own node on `main`: `scopes` is its
 /// scope ids and `labels` its label set. A scope id fixes the scope's kind and owner (the
@@ -177,6 +190,7 @@ impl Drop for Group {
 pub struct Worker {
     runtime: Runtime,
     max_coalesced: Option<usize>,
+    max_remember: usize,
     read_scopes: bool,
 }
 
@@ -185,8 +199,16 @@ impl Worker {
         Self {
             runtime,
             max_coalesced: None,
+            max_remember: MAX_REMEMBER_GROUP,
             read_scopes: true,
         }
+    }
+
+    /// The most waiting `Remember` jobs of one tenant that run together as a group (spec 0162;
+    /// [`MAX_REMEMBER_GROUP`] by default). 1 runs every `Remember` job alone, as before.
+    pub fn with_max_remember_group(mut self, jobs: usize) -> Self {
+        self.max_remember = jobs.max(1);
+        self
     }
 
     /// Whether each attempt of a job runs in a read scope (`ko_store::job_reads`, spec 0155):
@@ -248,6 +270,25 @@ impl Worker {
         let mut held = Group(vec![Held::new(&queue, first)]);
         let lane = lanes.enter(tenant).await;
         self.join_waiting(&queue, tenant, &mut held).await;
+        self.join_remember(&queue, tenant, &mut held).await;
+
+        if matches!(
+            held.first(),
+            Some(Held {
+                job: Job::Remember { .. },
+                ..
+            })
+        ) && held.len() > 1
+        {
+            // Several `Remember` jobs of one tenant: their model calls run together. A job
+            // whose turn fails ends alone (the queue's rules); the others are done.
+            let outcomes = self.run_remember_group(&held, now).await;
+            drop(lane);
+            for (job, outcome) in held.iter_mut().zip(outcomes) {
+                self.conclude(job, outcome, now).await;
+            }
+            return true;
+        }
 
         if let [only] = held.as_mut_slice() {
             let outcome = self.run_in_lane(&only.job, now).await;
@@ -349,6 +390,88 @@ impl Worker {
             job.lease.settle();
         }
         held.extend(kept);
+    }
+
+    /// Adds to `held` the waiting `Remember` jobs of the tenant, up to the group size, when the
+    /// leader is a `Remember` (spec 0162). They are taken in queue order, which is the order the
+    /// group handles each person's turns in.
+    async fn join_remember(&self, queue: &Arc<dyn JobQueue>, tenant: TenantId, held: &mut Group) {
+        if !matches!(
+            held.first(),
+            Some(Held {
+                job: Job::Remember { .. },
+                ..
+            })
+        ) {
+            return;
+        }
+        let room = self.max_remember.saturating_sub(held.len());
+        if room == 0 {
+            return;
+        }
+        let pick = |job: &Job| matches!(job, Job::Remember { .. });
+        let taken = queue.take_waiting(tenant, room, &pick).await;
+        // Leases first: from here on, a dropped future gives every one of them back.
+        held.extend(taken.into_iter().map(|q| Held::new(queue, q)));
+    }
+
+    /// Runs the `Remember` jobs of `held` (one tenant) as one group: one outcome per job, in
+    /// order. A job whose turn is gone is done; one whose model call failed gets its own error
+    /// and no other job is touched by it.
+    ///
+    /// The group runs as one attempt in the background lane and one read scope (spec 0155), like
+    /// a single job. A lost head race is handled inside the write and repeats no model call, so
+    /// there is no attempt to run again here.
+    async fn run_remember_group(
+        &self,
+        held: &Group,
+        now: DateTime<Utc>,
+    ) -> Vec<Result<(), RuntimeError>> {
+        let tenant = held[0].job.tenant();
+        let turns: Vec<(ko_chat::TurnId, DateTime<Utc>)> = held
+            .iter()
+            .filter_map(|h| match &h.job {
+                Job::Remember { turn, .. } => Some((*turn, now)),
+                _ => None,
+            })
+            .collect();
+        let rt = match self.runtime.tenant(tenant).await {
+            Ok(rt) => rt,
+            Err(_) => {
+                // Each job meets the same failure alone, and ends under the usual rules.
+                let mut outcomes = Vec::with_capacity(held.len());
+                for h in held.iter() {
+                    outcomes.push(self.run_in_lane(&h.job, now).await);
+                }
+                return outcomes;
+            }
+        };
+        let sys = rt.system_ctx();
+        let attempt = async {
+            let group = rt.chat.remember_group(&sys, &turns);
+            if self.read_scopes {
+                ko_store::job_reads::scope(group).await
+            } else {
+                group.await
+            }
+        };
+        let results = ko_models::background(attempt).await;
+        results
+            .into_iter()
+            .map(|r| match r {
+                Ok(_) => Ok(()),
+                // The thread was deleted before the job ran: nothing to remember.
+                Err(ChatError::UnknownTurn(turn)) => {
+                    tracing::info!(%turn, "remember skipped: the turn is gone");
+                    Ok(())
+                }
+                Err(ChatError::UnknownThread(_)) => {
+                    tracing::info!("remember skipped: the thread is gone");
+                    Ok(())
+                }
+                Err(e) => Err(e.into()),
+            })
+            .collect()
     }
 
     /// The visibility shared by every source of an `Ingest` job, read from the graph's `main`
