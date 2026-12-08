@@ -238,6 +238,16 @@ impl Store for ScrubbingStore {
     ) -> Result<Option<Node>, StoreError> {
         self.inner.get_node(c, at, id).await
     }
+    // Forwarded, not left to the trait default (one `get_node` per id): the inner store reads
+    // many ids in one statement (spec 0148).
+    async fn get_nodes(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ids: &[NodeId],
+    ) -> Result<Vec<Option<Node>>, StoreError> {
+        self.inner.get_nodes(c, at, ids).await
+    }
     async fn get_edge(
         &self,
         c: &TenantCtx,

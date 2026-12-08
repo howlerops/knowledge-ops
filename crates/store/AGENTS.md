@@ -126,3 +126,12 @@ implements it.
 - Conformance case `nodes_by_prop_path_reads`: nested hit and miss, array at the leaf, a path through a non-object
   or array, `object.value.node` not matching `object.node`, one key equal to `nodes_by_prop`, edited out of
   matching, deleted, old commit, other tenant, refused inputs.
+
+## Reading many nodes at once (spec 0148)
+
+- `Store::get_nodes(ctx, at, ids) -> Vec<Option<Node>>`: for each id, in order, what `get_node` returns at the same
+  ref; same length as `ids`, duplicates answered each time, an empty list makes no query. The default loops over
+  `get_node`; `MemoryStore` and the other backends keep it. `PgStore` overrides it (one statement per call), and
+  wrappers (`ScrubbingStore`) must forward it (`crates/api/tests/store_wrapper_forwards.rs`).
+- Conformance case `get_nodes_reads`: order, duplicates, a missing id, a deleted node, an old commit, a branch, the
+  empty list, another tenant's id; each answer is checked against `get_node` and against the expected values.

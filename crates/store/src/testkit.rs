@@ -2627,6 +2627,97 @@ async fn nodes_by_prop_reads(make: MakeStore) -> R {
     Ok(())
 }
 
+/// `get_nodes` (spec 0148): for each id, in order, what `get_node` returns at the same ref:
+/// duplicates, an id that never existed, a deleted node, an old commit, a branch, the empty list
+/// and another tenant's id.
+async fn get_nodes_reads(make: MakeStore) -> R {
+    let (store, ctx) = setup(&make).await?;
+    let other_ctx = ctx_for(TenantId::new());
+    store.create_graph(&other_ctx, meta(0)).await.must()?;
+    let a = node("Claim", &[("t", json!("a1"))]);
+    let b = node("Claim", &[("t", json!("b1"))]);
+    let c = node("Doc", &[("t", json!("c1"))]);
+    let c1 = put(&store, &ctx, &main_b(), 1, |s| {
+        s.put_node(a.clone())
+            .put_node(b.clone())
+            .put_node(c.clone());
+    })
+    .await?;
+    let a2 = setprop(&a, "t", json!("a2"));
+    let c2 = put(&store, &ctx, &main_b(), 2, |s| {
+        s.put_node(a2.clone()).delete_node(b.id);
+    })
+    .await?;
+    store
+        .create_branch(&ctx, &br("side")?, &Ref::main())
+        .await
+        .must()?;
+    let c3 = setprop(&c, "t", json!("c-side"));
+    put(&store, &ctx, &br("side")?, 3, |s| {
+        s.put_node(c3.clone());
+    })
+    .await?;
+    let foreign = node("Claim", &[("t", json!("foreign"))]);
+    store
+        .commit(
+            &other_ctx,
+            &main_b(),
+            None,
+            cs(|s| {
+                s.put_node(foreign.clone());
+            }),
+            meta(1),
+        )
+        .await
+        .must()?;
+
+    let missing = NodeId::new();
+    let ids = [c.id, missing, a.id, b.id, a.id, foreign.id, c.id];
+    let refs = [
+        Ref::main(),
+        Ref::Commit(c1.id.clone()),
+        Ref::Commit(c2.id.clone()),
+        Ref::Branch(br("side")?),
+    ];
+    for at in &refs {
+        let got = store.get_nodes(&ctx, at, &ids).await.must()?;
+        ensure_eq!(got.len(), ids.len());
+        for (i, id) in ids.iter().enumerate() {
+            let one = store.get_node(&ctx, at, *id).await.must()?;
+            ensure_eq!(got[i].clone(), one);
+        }
+    }
+    // The values themselves, not only agreement with `get_node`.
+    let at_main = store.get_nodes(&ctx, &Ref::main(), &ids).await.must()?;
+    ensure_eq!(
+        at_main,
+        vec![
+            Some(c.clone()),
+            None,
+            Some(a2.clone()),
+            None,
+            Some(a2.clone()),
+            None,
+            Some(c.clone())
+        ]
+    );
+    let at_c1 = store
+        .get_nodes(&ctx, &Ref::Commit(c1.id.clone()), &[b.id, a.id])
+        .await
+        .must()?;
+    ensure_eq!(at_c1, vec![Some(b.clone()), Some(a.clone())]);
+    let on_side = store
+        .get_nodes(&ctx, &Ref::Branch(br("side")?), &[c.id, a.id])
+        .await
+        .must()?;
+    ensure_eq!(on_side, vec![Some(c3.clone()), Some(a2.clone())]);
+    ensure_eq!(
+        store.get_nodes(&ctx, &Ref::main(), &[]).await.must()?,
+        Vec::<Option<Node>>::new()
+    );
+    Ok(())
+}
+
 /// `nodes_by_prop_path` (spec 0137): a nested hit and miss, an array at the leaf, a path through
 /// a non-object or an array, a one-key path equal to `nodes_by_prop`, a node edited out of
 /// matching, a deleted node, an old commit, another tenant, and the inputs that are refused.
@@ -2919,6 +3010,7 @@ pub fn cases() -> Vec<Case> {
         case!(purge_history_remove_leaves_tombstones),
         case!(nodes_by_prop_reads),
         case!(nodes_by_prop_path_reads),
+        case!(get_nodes_reads),
     ]
 }
 

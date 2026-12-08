@@ -22,6 +22,9 @@ use crate::rows::{commit_from_row, edge_from_row, node_from_row};
 use crate::write::write_commit;
 use crate::{PgStore, purge, sql};
 
+/// Ids read by one `get_nodes` statement; a longer list is read in chunks (spec 0148).
+pub const GET_NODES_CHUNK: usize = 5_000;
+
 /// Starts a transaction that returns from COMMIT only after its WAL is flushed, whatever the
 /// session or server default is.
 pub(crate) async fn begin_durable(
@@ -511,6 +514,44 @@ impl Store for PgStore {
             }
             _ => Ok(None),
         }
+    }
+
+    /// One statement (`GET_NODES`) per chunk of [`GET_NODES_CHUNK`] distinct ids, after the
+    /// lineage lookup `get_node` also makes; the visibility rules are those of `get_node`.
+    async fn get_nodes(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ids: &[NodeId],
+    ) -> Result<Vec<Option<Node>>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let h = self.lineage(ctx, at).await?;
+        let mut distinct: Vec<Uuid> = ids.iter().map(|i| i.as_uuid()).collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let mut found: HashMap<Uuid, Node> = HashMap::with_capacity(distinct.len());
+        for chunk in distinct.chunks(GET_NODES_CHUNK) {
+            let rows = sqlx::query(AssertSqlSafe(sql::GET_NODES.as_str()))
+                .bind(ctx.tenant().as_uuid())
+                .bind(chunk)
+                .bind(&h.lines)
+                .bind(&h.maxs)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(be)?;
+            for r in &rows {
+                if !r.try_get::<bool, _>("deleted").map_err(be)? {
+                    let n = node_from_row(r)?;
+                    found.insert(n.id.as_uuid(), n);
+                }
+            }
+        }
+        Ok(ids
+            .iter()
+            .map(|i| found.get(&i.as_uuid()).cloned())
+            .collect())
     }
 
     async fn get_edge(

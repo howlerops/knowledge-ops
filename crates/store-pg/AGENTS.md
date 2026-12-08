@@ -164,3 +164,16 @@ either is missing they print `SKIPPED the file checks` and the SQL-level checks 
   into `node_versions` by primary key; no Seq Scan, in the custom and the generic plan. Shared buffers 67 at 5,000
   and 89 at 50,000 non-matching nodes; medians about 0.9 ms and 1.4 ms. `explain_nodes_by_prop_path` (doc-hidden)
   shows the plan.
+
+## Reading many nodes at once (spec 0148)
+
+- `get_nodes` runs one statement (`GET_NODES`) per chunk of 5,000 distinct ids: `unnest($2::uuid[])` joined `LATERAL`
+  to the newest visible `node_versions` row of each id (`ORDER BY seq DESC LIMIT 1`, the same visibility predicate and
+  primary-key probe as `GET_NODE`), then `node_text`. A deleted newest version, or no visible version, is `None`; so it
+  is right at a branch, an old commit, after a merge and after a purge, as `get_node` is. Ids are deduplicated before
+  the query and the answer is rebuilt in the caller's order. The ref is resolved first, as for `get_node` (cached for a
+  commit; a branch costs its lineage lookup, whatever the number of ids).
+- Test `tests/get_nodes.rs` counts statements at the wire: the store's pool connects through a TCP relay that counts the
+  client's `Execute` and simple `Query` messages. Exactly 1 per call at a commit (lineage cached), lookup + 1 at a
+  branch, for 1 or 1,000 ids. It also compares with `get_node` at every ref, before and after a purge, and reads 5,101
+  ids (two chunks).

@@ -26,4 +26,4 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 ko-store = { workspace = true, features = ["testkit"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

@@ -68,6 +68,25 @@ pub trait Store: Send + Sync {
         at: &Ref,
         id: NodeId,
     ) -> Result<Option<Node>, StoreError>;
+    /// The nodes with these ids at `at` (spec 0148): for each id, in order, what
+    /// [`Store::get_node`] returns for it at the same ref (`None` for a node that does not exist,
+    /// is deleted or is purged away). The result has the length and order of `ids`; duplicate
+    /// ids are allowed and answered each time; an empty list is answered without a query.
+    ///
+    /// The default calls `get_node` for each id; a backend that can read many ids in one query
+    /// overrides it and must give the same answer.
+    async fn get_nodes(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        ids: &[NodeId],
+    ) -> Result<Vec<Option<Node>>, StoreError> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.get_node(ctx, at, *id).await?);
+        }
+        Ok(out)
+    }
     async fn get_edge(
         &self,
         ctx: &TenantCtx,

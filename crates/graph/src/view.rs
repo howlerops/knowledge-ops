@@ -128,6 +128,45 @@ impl View {
         Ok(read)
     }
 
+    /// One entry per id, in order: `None` where the node does not exist at the view or the
+    /// principal may not read it (exactly what [`View::node`] returns for each, spec 0148).
+    /// The ids the memo does not already hold are read in one store call (`Store::get_nodes`);
+    /// each is then given the same decision as in `node` and remembered the same way.
+    pub async fn nodes(&self, ids: &[NodeId]) -> Result<Vec<Option<Authorized<Node>>>, GraphError> {
+        let mut known: HashMap<NodeId, Option<Authorized<Node>>> = HashMap::new();
+        let mut wanted: Vec<NodeId> = Vec::new();
+        for id in ids {
+            if known.contains_key(id) || wanted.contains(id) {
+                continue;
+            }
+            match self.remembered(*id) {
+                Some(read) => {
+                    known.insert(*id, read);
+                }
+                None => wanted.push(*id),
+            }
+        }
+        if !wanted.is_empty() {
+            let nodes = self
+                .graph
+                .store
+                .get_nodes(&self.ctx, &self.at(), &wanted)
+                .await?;
+            for (id, node) in wanted.iter().zip(nodes) {
+                let read = match node {
+                    Some(n) => self.present(n).await?,
+                    None => None,
+                };
+                self.remember(*id, &read);
+                known.insert(*id, read);
+            }
+        }
+        Ok(ids
+            .iter()
+            .map(|id| known.get(id).cloned().flatten())
+            .collect())
+    }
+
     pub async fn record<T: KernelType>(
         &self,
         id: NodeId,
@@ -283,8 +322,8 @@ impl View {
     /// A view opened at the branch `main` of a graph with a text index asks the index for
     /// candidate ids; every other view (another branch, a pinned commit, a graph without an
     /// index) uses `Store::search_text`. Either way each candidate is read through
-    /// [`View::node`], so what the principal may not read, or what is not in this view's
-    /// commit, is dropped.
+    /// [`View::nodes`] (one store call for all the candidates of a round), so
+    /// what the principal may not read, or what is not in this view's commit, is dropped.
     ///
     /// The index reflects the head of `main` at the time of the search, which may be a few
     /// commits past this view's when others are writing. That is deliberate: under constant
@@ -319,9 +358,11 @@ impl View {
                     .collect(),
             };
             let exhausted = hits.len() < fetch;
+            let ids: Vec<NodeId> = hits.iter().map(|(id, _)| *id).collect();
+            let read = self.nodes(&ids).await?;
             let mut out = Vec::new();
-            for (id, score) in hits {
-                if let Some(n) = self.node(id).await? {
+            for ((_, score), node) in hits.into_iter().zip(read) {
+                if let Some(n) = node {
                     out.push((n, score));
                     if out.len() == limit {
                         return Ok(out);

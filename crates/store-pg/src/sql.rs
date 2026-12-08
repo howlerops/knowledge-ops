@@ -39,6 +39,15 @@ pub(crate) static GET_NODE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// The newest visible version of each node in `$2` (a uuid array): one probe on the primary key
+/// per id, as in `GET_NODE`, in one statement. A node with no visible version has no row.
+pub(crate) static GET_NODES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {NODE_COLS} FROM unnest($2::uuid[]) AS u(id) CROSS JOIN LATERAL (SELECT * FROM node_versions v0 WHERE v0.tenant = $1 AND v0.node_id = u.id AND {} ORDER BY v0.seq DESC LIMIT 1) v {TEXT_JOIN}",
+        vis("v0", 3, 4)
+    )
+});
+
 pub(crate) static GET_EDGE: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.edge_id = $2 AND {} ORDER BY v.seq DESC LIMIT 1",

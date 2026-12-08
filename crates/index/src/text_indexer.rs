@@ -204,29 +204,20 @@ impl TextIndexer {
     }
 
     async fn sync(&self, ctx: &TenantCtx, ids: &[NodeId], at: &Ref) -> Result<usize, IndexError> {
-        let mut remove: Vec<NodeId> = Vec::new();
-        let mut upsert: Vec<TextDoc> = Vec::new();
         let mut done = 0;
-        for id in ids {
-            let doc = match self.store.get_node(ctx, at, *id).await? {
-                Some(node) => text_doc_of(&node),
-                None => None,
-            };
-            match doc {
-                Some(d) => upsert.push(d),
-                None => remove.push(*id),
+        // One `get_nodes` per chunk (spec 0148), one write per chunk.
+        for chunk in ids.chunks(BATCH) {
+            let mut remove: Vec<NodeId> = Vec::new();
+            let mut upsert: Vec<TextDoc> = Vec::new();
+            let nodes = self.store.get_nodes(ctx, at, chunk).await?;
+            for (id, node) in chunk.iter().zip(nodes) {
+                match node.as_ref().and_then(text_doc_of) {
+                    Some(d) => upsert.push(d),
+                    None => remove.push(*id),
+                }
             }
-            if upsert.len() >= BATCH {
-                done += self
-                    .write(
-                        ctx,
-                        std::mem::take(&mut remove),
-                        std::mem::take(&mut upsert),
-                    )
-                    .await?;
-            }
+            done += self.write(ctx, remove, upsert).await?;
         }
-        done += self.write(ctx, remove, upsert).await?;
         Ok(done)
     }
 }

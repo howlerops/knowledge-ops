@@ -244,3 +244,13 @@ text; reports hold ids and counts.
   index catches up from the head before each search.
 - `PurgePlan::text_nodes()`: every node an erasure rewrote or deleted, of any type (the text index
   covers every type).
+
+## Reading many nodes (spec 0148)
+
+- `View::nodes(&[NodeId]) -> Vec<Option<Authorized<Node>>>`: one entry per id, in order, equal to `View::node(id)` for
+  each (missing or unreadable is `None`, no existence leak). Ids the memo holds are answered from it; the rest (deduplicated)
+  go to one `Store::get_nodes`, then each gets the same `present` decision as `node` and is remembered the same way.
+- `View::search` reads the candidates of a round through `nodes` (one store call, not one per hit). It reads all
+  `fetch` candidates of a round rather than stopping at `limit`; results and order are unchanged.
+- Tests: `tests/view_get_nodes.rs` (`nodes_equals_node_for_each_id` incl. a confidential and a private node, with and without
+  memo; `one_store_call_for_a_search` with a counting store).

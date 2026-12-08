@@ -41,11 +41,14 @@ fn node(text: &str) -> Node {
     }
 }
 
-/// A store that counts `diff`, `get_node` and `log` calls and the largest log window asked for.
+/// A store that counts `diff`, `get_node`, `get_nodes` (calls, and ids asked for) and `log` calls
+/// and the largest log window asked for.
 struct Counting {
     inner: MemoryStore,
     diffs: AtomicUsize,
     gets: AtomicUsize,
+    many: AtomicUsize,
+    many_ids: AtomicUsize,
     logs: AtomicUsize,
     widest: AtomicUsize,
 }
@@ -56,12 +59,20 @@ impl Counting {
             inner: MemoryStore::new(),
             diffs: AtomicUsize::new(0),
             gets: AtomicUsize::new(0),
+            many: AtomicUsize::new(0),
+            many_ids: AtomicUsize::new(0),
             logs: AtomicUsize::new(0),
             widest: AtomicUsize::new(0),
         }
     }
     fn reset(&self) {
-        for c in [&self.gets, &self.logs, &self.widest] {
+        for c in [
+            &self.gets,
+            &self.many,
+            &self.many_ids,
+            &self.logs,
+            &self.widest,
+        ] {
             c.store(0, Ordering::SeqCst);
         }
     }
@@ -140,6 +151,16 @@ impl Store for Counting {
     ) -> Result<Option<Node>, StoreError> {
         self.gets.fetch_add(1, Ordering::SeqCst);
         self.inner.get_node(c, at, id).await
+    }
+    async fn get_nodes(
+        &self,
+        c: &TenantCtx,
+        at: &Ref,
+        ids: &[NodeId],
+    ) -> Result<Vec<Option<Node>>, StoreError> {
+        self.many.fetch_add(1, Ordering::SeqCst);
+        self.many_ids.fetch_add(ids.len(), Ordering::SeqCst);
+        self.inner.get_nodes(c, at, ids).await
     }
     async fn get_edge(
         &self,
@@ -274,7 +295,9 @@ async fn catch_up_reads_only_what_changed() {
         f.indexer.catch_up(&f.ctx).await.unwrap(),
         CatchUp::Applied(4)
     );
-    assert_eq!(f.store.gets.load(Ordering::SeqCst), 4);
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0, "no node by node");
+    assert_eq!(f.store.many.load(Ordering::SeqCst), 1);
+    assert_eq!(f.store.many_ids.load(Ordering::SeqCst), 4);
     assert_eq!(f.diffs(), 0, "diff was never called");
     assert_eq!(f.hits("gamma").await, vec![fresh.id]);
     assert_eq!(f.hits("beta").await, vec![b.id]);
@@ -326,7 +349,9 @@ async fn catch_up_over_many_commits_widens_the_window() {
         "the first window of 64 was not enough"
     );
     assert_eq!(f.store.widest.load(Ordering::SeqCst), 512);
-    assert_eq!(f.store.gets.load(Ordering::SeqCst), 150);
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0, "no node by node");
+    assert_eq!(f.store.many.load(Ordering::SeqCst), 1);
+    assert_eq!(f.store.many_ids.load(Ordering::SeqCst), 150);
     assert_eq!(f.index.len(f.tenant).await.unwrap(), 151);
     assert_eq!(f.hits("number149").await, vec![added[149]]);
     assert_eq!(f.diffs(), 0);

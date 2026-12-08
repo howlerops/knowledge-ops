@@ -72,3 +72,9 @@ Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
   merge's result is then discarded and the live segments are untouched. It does not change what a search sees. Read
   from the tantivy 0.27 source, not reproduced here. Not removed: stopping it means waiting for merges around every
   commit (the search path) or replacing tantivy's merge policy; the level was not lowered.
+
+## Text index sync (spec 0148)
+
+- `TextIndexer::sync` reads the nodes of a catch-up with `Store::get_nodes`, in chunks of 5,000 ids, and writes once per
+  chunk. `tests/catch_up.rs` counts one `get_nodes` call (4 and 150 ids) and no `get_node`. The embedding `Indexer`
+  (`indexer.rs`) still reads node by node.
