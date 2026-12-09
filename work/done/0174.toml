@@ -1,0 +1,6 @@
+id = "0174"
+commit = "602d86c"
+landed_at = "2026-12-09T03:28:10Z"
+agent = "sonnet-0174"
+tests_passed = 0
+notes = "Live: keeps up to 25 saves/s at latency 0 (0 reruns) and about 10 at 0.2 s. Pack bound fails at 5 and 7.5 at 0.2 s (cause not found). Mixed chat load: thread summaries and new threads still force reruns."
