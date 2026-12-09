@@ -1,0 +1,6 @@
+id = "0172"
+commit = "f297c66"
+landed_at = "2026-12-09T01:42:59Z"
+agent = "sonnet-0172"
+tests_passed = 18
+notes = "A lost ingest, detection or belief commit is written again at the new head with no model call when the commits between only added new Sources, capture proposals, threads or turns (allowlist in ko_conflict::repin, 32 re-pins); anything else is the worker's rerun. Full check, 1064 database tests and conformance pass."

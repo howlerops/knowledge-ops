@@ -1,0 +1,6 @@
+id = "0173"
+commit = "f297c66"
+landed_at = "2026-12-09T01:43:00Z"
+agent = "sonnet-0173"
+tests_passed = 0
+notes = "Purge tests run the scrub again until old snapshots are gone (tests only; the product's check is right). Found, not fixed: migrate can deadlock with a concurrent commit (40P01, 3 of 40); by_prop_cost buffer count noisy once."

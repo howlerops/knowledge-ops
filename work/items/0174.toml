@@ -1,0 +1,9 @@
+id = "0174"
+title = "Live writers after the ingest re-pin, at model latency 0 and 0.2 s"
+spec = "docs/specs/0174-live-after-ingest-repin.md"
+wave = "97"
+kind = "spike"
+depends_on = ["0172"]
+owns = ["docs/spikes/0174-live-after-ingest-repin.md", "spikes/0174-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"
