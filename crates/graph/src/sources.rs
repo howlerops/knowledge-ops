@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use ko_kernel::{
     ABOUT, Actor, BranchName, Cause, Claim, ClaimId, ClaimObject, ClaimStatus, CommitId,
-    CommitMeta, DERIVED_FROM, EdgeId, KERNEL_TYPES, KernelType, Node, NodeId, Pack, PackTarget,
-    PersonId, Record, Source, SourceContent, SourceId, TenantCtx, TypeName,
+    CommitMeta, DERIVED_FROM, EdgeId, HAS_ROLE, KERNEL_TYPES, KernelType, MEMBER_OF, Node, NodeId,
+    Pack, PackTarget, PersonId, REPORTS_TO, Record, Source, SourceContent, SourceId, TenantCtx,
+    TypeName,
 };
 use ko_policy::{Action, Resource};
 use ko_store::{ChangeSet, Diff, ItemValue, Ref, StoreError};
@@ -278,6 +279,7 @@ impl Graph {
         let at = Ref::Commit(head.clone());
         let mut reads = ReadSet::default();
         let principal = self.principal(ctx, &at).await?;
+        self.record_principal_reads(ctx, &at, &mut reads).await?;
         reads.node(id.into());
         let node = self
             .store
@@ -306,10 +308,8 @@ impl Graph {
         let mut erased_claims: BTreeSet<NodeId> = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let erased_at = serde_json::Value::String(now.to_rfc3339());
-        reads.edges_of(id.into());
         for edge in self
-            .store
-            .edges_to(ctx, &at, id.into(), Some(DERIVED_FROM))
+            .edges_in(ctx, &at, id.into(), Some(DERIVED_FROM), &mut reads)
             .await?
         {
             if !seen.insert(edge.from) {
@@ -360,6 +360,9 @@ impl Graph {
         // rebuilt: it goes with the entity.
         if !orphans.is_empty() {
             let gone: BTreeSet<NodeId> = orphans.iter().map(|(n, _)| *n).collect();
+            // Listed by type: every pack read here is in the read set, and any change of a
+            // `Pack` node (a new one included) is never unrelated to this erase.
+            reads.list_type(Pack::TYPE);
             for node in self
                 .store
                 .nodes_by_type(ctx, &at, &TypeName::new(Pack::TYPE))
@@ -368,13 +371,11 @@ impl Graph {
                 reads.node(node.id);
                 let pack = Record::<Pack>::from_node(&node)?;
                 if matches!(pack.value.target, PackTarget::Node(n) if gone.contains(&n)) {
-                    reads.edges_of(node.id);
                     for edge in self
-                        .store
-                        .edges_from(ctx, &at, node.id, None)
+                        .edges_out(ctx, &at, node.id, None, &mut reads)
                         .await?
                         .into_iter()
-                        .chain(self.store.edges_to(ctx, &at, node.id, None).await?)
+                        .chain(self.edges_in(ctx, &at, node.id, None, &mut reads).await?)
                     {
                         if deleted_edges.insert(edge.id) {
                             changes.delete_edge(edge.id);
@@ -467,6 +468,72 @@ impl Graph {
         }
     }
 
+    /// `Store::edges_from`, recorded in `reads`: the node is an anchor and both ends of every
+    /// edge returned are read.
+    async fn edges_out(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        node: NodeId,
+        ty: Option<&str>,
+        reads: &mut ReadSet,
+    ) -> Result<Vec<ko_kernel::Edge>, GraphError> {
+        reads.anchor(node);
+        let edges = self.store.edges_from(ctx, at, node, ty).await?;
+        edges.iter().for_each(|e| reads.edge(e));
+        Ok(edges)
+    }
+
+    /// `Store::edges_to`, recorded like [`Graph::edges_out`].
+    async fn edges_in(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        node: NodeId,
+        ty: Option<&str>,
+        reads: &mut ReadSet,
+    ) -> Result<Vec<ko_kernel::Edge>, GraphError> {
+        reads.anchor(node);
+        let edges = self.store.edges_to(ctx, at, node, ty).await?;
+        edges.iter().for_each(|e| reads.edge(e));
+        Ok(edges)
+    }
+
+    /// Records what `Graph::principal` reads for `ctx` at `at` (it lives in `graph.rs` and
+    /// cannot record itself): the person node, the edges of the person (`has_role`,
+    /// `member_of`) with the role nodes they reach, and the `reports_to` edges into everyone on
+    /// the reports chain. A system, connector or skill actor reads nothing.
+    async fn record_principal_reads(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        reads: &mut ReadSet,
+    ) -> Result<(), GraphError> {
+        let person: NodeId = match ctx.actor() {
+            Actor::Person(p) => (*p).into(),
+            Actor::Agent { on_behalf_of, .. } => (*on_behalf_of).into(),
+            Actor::System | Actor::Connector { .. } | Actor::Skill(_) => return Ok(()),
+        };
+        reads.node(person);
+        self.edges_out(ctx, at, person, Some(HAS_ROLE), reads)
+            .await?;
+        self.edges_out(ctx, at, person, Some(MEMBER_OF), reads)
+            .await?;
+        let mut frontier = vec![person];
+        let mut seen = BTreeSet::from([person]);
+        while let Some(next) = frontier.pop() {
+            for edge in self
+                .edges_in(ctx, at, next, Some(REPORTS_TO), reads)
+                .await?
+            {
+                if seen.insert(edge.from) {
+                    frontier.push(edge.from);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn authorize_erase(
         &self,
         ctx: &TenantCtx,
@@ -529,10 +596,8 @@ impl Graph {
         erased: SourceId,
         reads: &mut ReadSet,
     ) -> Result<bool, GraphError> {
-        reads.edges_of(claim);
         for edge in self
-            .store
-            .edges_from(ctx, at, claim, Some(DERIVED_FROM))
+            .edges_out(ctx, at, claim, Some(DERIVED_FROM), reads)
             .await?
         {
             if self.source_alive(ctx, at, edge.to, erased, reads).await? {
@@ -563,16 +628,12 @@ impl Graph {
                 candidates.extend(commit.changed_nodes.iter().copied());
             }
         }
-        reads.edges_of(erasing.into());
         for edge in self
-            .store
-            .edges_to(ctx, at, erasing.into(), Some(DERIVED_FROM))
+            .edges_in(ctx, at, erasing.into(), Some(DERIVED_FROM), reads)
             .await?
         {
-            reads.edges_of(edge.from);
             for about in self
-                .store
-                .edges_from(ctx, at, edge.from, Some(ABOUT))
+                .edges_out(ctx, at, edge.from, Some(ABOUT), reads)
                 .await?
             {
                 candidates.insert(about.to);
@@ -589,8 +650,7 @@ impl Graph {
             }
             let mut edges = Vec::new();
             let mut referenced = false;
-            reads.edges_of(entity);
-            for edge in self.store.edges_to(ctx, at, entity, None).await? {
+            for edge in self.edges_in(ctx, at, entity, None, reads).await? {
                 let silent = edge.ty.as_str() == ABOUT
                     && self
                         .claim_is_silent(ctx, at, edge.from, erased_claims, reads)
@@ -605,7 +665,7 @@ impl Graph {
             if referenced {
                 continue;
             }
-            for edge in self.store.edges_from(ctx, at, entity, None).await? {
+            for edge in self.edges_out(ctx, at, entity, None, reads).await? {
                 edges.push(edge.id);
             }
             // The oldest commit that wrote the node created it.

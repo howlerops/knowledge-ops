@@ -263,17 +263,19 @@ is pinned to the head that read used. On `HeadMoved` the erase tries again at th
 matches `GraphError` exhaustively, so a variant needs its mapping first). The key is gone and the node
 still sealed, so a repeated call writes the tombstone and the retractions.
 
-- Every id an attempt reads (`get_node`, even a miss) and every node whose edges it lists goes into a
-  `ReadSet` (source, its claims, their other sources, entity candidates, packs, edge anchors).
-- `unrelated_since(since, head, source, reads)`: the commits between the two heads must form one chain
-  of single-parent commits (log scan 64, then 2048; at most 4096 changes), none with `derived_from`
-  containing the source, each changing only NEW nodes of type `Source` or `Claim` (none in the read
-  set) and NEW edges that start at a node the same commit adds and end at one it adds or at a `Scope`
-  (none touching the read set). Then the same change set is committed pinned to the new head with no
-  re-read; anything else, or a log that cannot say, re-reads at the new head (authorize, plan, no
-  shred). `false` is always safe; widen the allowlist only with a reason written next to it.
-- Not covered by the rule on purpose: commits that rewrite a `Pack`, change a person/role/team, or
-  touch an existing node. They cost a re-read.
+- The rule is based on a read set (full table of every read in the `erase_repin.rs` module doc). Every
+  id an attempt passes to `get_node`, every node whose edges it lists (anchor), every edge a listing
+  returns with BOTH ends, and every type it lists (`Pack`, only when an entity is deleted) is
+  recorded. The principal's reads (person, `has_role`/`member_of` edges and role nodes, `reports_to`
+  chain) are recorded by `record_principal_reads`, which mirrors `Graph::principal` (in `graph.rs`;
+  keep the two in step). Use `edges_out`/`edges_in`, never `store.edges_*`, in the erase helpers.
+- `unrelated_since`: the commits between the heads form one single-parent chain (scan 64, then
+  2048; at most 4096 changes), none has `derived_from` containing the source, none changes (new,
+  rewritten, deleted) a node in the read set or a node of a listed type, none changes an edge in the
+  read set or with an end in it. Then the same change set is committed pinned to the new head with no
+  re-read; anything else, or a log that cannot say, re-reads at the new head (principal, authorize,
+  plan, no shred). `false` is always safe. A new read in the erase MUST be recorded or excluded in
+  the table, or the rule is wrong.
 - `erase_person` authorizes every source first, then erases each; a source that runs out of attempts
   does not stop the others, and the first such error is returned at the end. What was done is learned
   from a repeated call (`already_erased_sources`, and `sources_erased` for the ones that were left).

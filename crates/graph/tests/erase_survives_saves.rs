@@ -40,6 +40,11 @@ type Script = Box<dyn FnMut(usize) -> Noise + Send>;
 struct Seen {
     node_reads: Vec<NodeId>,
     edge_lists: usize,
+    edges_from: usize,
+    edges_to: usize,
+    logs: usize,
+    by_type: usize,
+    get_edges: usize,
     erase_commit_attempts: usize,
 }
 
@@ -79,6 +84,19 @@ impl Noisy {
             .iter()
             .filter(|n| **n == id)
             .count()
+    }
+
+    /// (get_node, edges_from, edges_to, log, nodes_by_type, get_edge) so far.
+    fn calls(&self) -> [usize; 6] {
+        let s = self.seen.lock().unwrap();
+        [
+            s.node_reads.len(),
+            s.edges_from,
+            s.edges_to,
+            s.logs,
+            s.by_type,
+            s.get_edges,
+        ]
     }
 
     fn edge_lists(&self) -> usize {
@@ -154,6 +172,7 @@ impl Store for Noisy {
         self.inner.get_commit(c, id).await
     }
     async fn log(&self, c: &TenantCtx, at: &Ref, l: usize) -> Result<Vec<Commit>, StoreError> {
+        self.seen.lock().unwrap().logs += 1;
         self.inner.log(c, at, l).await
     }
     async fn commit_at(
@@ -182,6 +201,7 @@ impl Store for Noisy {
         at: &Ref,
         id: EdgeId,
     ) -> Result<Option<Edge>, StoreError> {
+        self.seen.lock().unwrap().get_edges += 1;
         self.inner.get_edge(c, at, id).await
     }
     async fn nodes_by_type(
@@ -190,6 +210,7 @@ impl Store for Noisy {
         at: &Ref,
         ty: &TypeName,
     ) -> Result<Vec<Node>, StoreError> {
+        self.seen.lock().unwrap().by_type += 1;
         self.inner.nodes_by_type(c, at, ty).await
     }
     async fn edges_from(
@@ -199,7 +220,11 @@ impl Store for Noisy {
         n: NodeId,
         ty: Option<&str>,
     ) -> Result<Vec<Edge>, StoreError> {
-        self.seen.lock().unwrap().edge_lists += 1;
+        {
+            let mut seen = self.seen.lock().unwrap();
+            seen.edge_lists += 1;
+            seen.edges_from += 1;
+        }
         self.inner.edges_from(c, at, n, ty).await
     }
     async fn edges_to(
@@ -209,7 +234,11 @@ impl Store for Noisy {
         n: NodeId,
         ty: Option<&str>,
     ) -> Result<Vec<Edge>, StoreError> {
-        self.seen.lock().unwrap().edge_lists += 1;
+        {
+            let mut seen = self.seen.lock().unwrap();
+            seen.edge_lists += 1;
+            seen.edges_to += 1;
+        }
         self.inner.edges_to(c, at, n, ty).await
     }
     async fn search_text(
@@ -751,4 +780,384 @@ async fn erase_person_that_runs_out_for_one_source_still_erases_the_rest() {
         assert_eq!(w.claim(c).await.value.status, ClaimStatus::Retracted);
     }
     assert_eq!(w.erase_commits().await, 3);
+}
+
+// ---- spec 0182, wider rule: the commits that really land around an erase ----
+
+/// An existing graph around the erase: the source being erased with its claim (and, with
+/// `orphan`, an entity only it vouches for), plus unrelated things other commits rewrite.
+#[derive(Clone)]
+struct Ids {
+    tenant_scope: NodeId,
+    admin: NodeId,
+    role: Node,
+    s: SourceId,
+    c: ClaimId,
+    entity: NodeId,
+    /// A living source nothing the erase reads refers to.
+    unrelated_source: SourceId,
+    other_entity: Node,
+    other_claim: Node,
+    proposal: Node,
+    pack: Node,
+}
+
+fn domain_node(ty: &str) -> Node {
+    let mut props = Props::new();
+    props.insert("v".to_owned(), serde_json::json!(0));
+    Node {
+        id: NodeId::new(),
+        ty: TypeName::new(ty),
+        props,
+        labels: LabelSet::empty(),
+        scopes: BTreeSet::new(),
+    }
+}
+
+fn pack_node(w: &World, target: NodeId) -> Node {
+    Record::new(Pack {
+        id: PackId::new(),
+        scope: w.env.boot.tenant_scope,
+        target: PackTarget::Node(target),
+        label_set: LabelSet::empty(),
+        summary: "a summary".to_owned(),
+        citations: Vec::new(),
+        open_conflicts: Vec::new(),
+        built_at: at(0),
+        built_from: w.env.boot.commit.id.clone(),
+    })
+    .to_node()
+    .unwrap()
+}
+
+async fn put_raw(w: &World, nodes: Vec<Node>) {
+    let mut changes = ChangeSet::new();
+    for n in nodes {
+        changes.put_node(n);
+    }
+    w.raw()
+        .commit(
+            &w.env.system_ctx(),
+            &BranchName::main(),
+            None,
+            changes,
+            meta("setup"),
+        )
+        .await
+        .unwrap();
+}
+
+async fn fixture(orphan: bool) -> (World, Ids) {
+    let w = world().await;
+    let other_source = w.add_source().await;
+    let other_entity_id = w.add_entity("Other", &[other_source]).await;
+    let other_claim_id = w.add_claim(other_entity_id, &[other_source]).await;
+    let unrelated_source = w.add_source().await;
+    let s = w.add_source().await;
+    // Without `orphan` the entity was made by a commit derived from a living source: kept.
+    let entity = w
+        .add_entity("Zebulon", &[if orphan { s } else { other_source }])
+        .await;
+    let c = w.add_claim(entity, &[s]).await;
+    let proposal = domain_node("CaptureProposal");
+    let pack = pack_node(&w, other_entity_id);
+    put_raw(&w, vec![proposal.clone(), pack.clone()]).await;
+    let admin_ctx = w.ctx();
+    let admin: NodeId = w.env.admin.into();
+    let role_edge = w
+        .raw()
+        .edges_from(&w.env.system_ctx(), &Ref::main(), admin, Some(HAS_ROLE))
+        .await
+        .unwrap();
+    let role = w.node(role_edge[0].to).await.unwrap();
+    let _ = admin_ctx;
+    let other_entity = w.node(other_entity_id).await.unwrap();
+    let other_claim = w.node(other_claim_id.into()).await.unwrap();
+    let ids = Ids {
+        tenant_scope: w.env.boot.tenant_scope.into(),
+        admin,
+        role,
+        s,
+        c,
+        entity,
+        unrelated_source,
+        other_entity,
+        other_claim,
+        proposal,
+        pack,
+    };
+    (w, ids)
+}
+
+fn bumped(node: &Node, i: usize) -> Node {
+    let mut n = node.clone();
+    n.props.insert("v".to_owned(), serde_json::json!(i + 1));
+    n
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    /// The API's save: a new source with an edge to a scope.
+    Save,
+    /// A chat commit: an unrelated existing node rewritten, a new thread-like node.
+    Rewrite,
+    /// The worker's ingest: new claim, rewritten unrelated entity and claim, `about` edge to an
+    /// unrelated entity, `derived_from` edge to an unrelated existing source.
+    Ingest,
+    /// A pack refresh: an unrelated pack rewritten, a new pack.
+    PackRefresh,
+    /// A new claim `about` the entity the erase is about to delete (no `meta.derived_from`).
+    AboutTheEntity,
+    /// A new pack about the entity the erase is about to delete.
+    PackAboutTheEntity,
+    /// The principal's role node rewritten.
+    RoleRewrite,
+    /// A new `has_role` edge from the principal.
+    RoleEdge,
+}
+
+fn noise_for(ids: &Ids, shape: Shape, i: usize) -> Noise {
+    let mut changes = ChangeSet::new();
+    let new_source = |changes: &mut ChangeSet| {
+        let src = source(PersonId::new());
+        let id = src.value.id;
+        changes.put_record(&src).unwrap();
+        id
+    };
+    match shape {
+        Shape::Save => {
+            let id = new_source(&mut changes);
+            changes.put_edge(Edge::new("scoped_in", id.into(), ids.tenant_scope));
+        }
+        Shape::Rewrite => {
+            changes.put_node(bumped(&ids.proposal, i));
+            changes.put_node(domain_node("Turn"));
+        }
+        Shape::Ingest => {
+            let src = new_source(&mut changes);
+            let claim_node = Record::new(claim(NodeId::new(), "an ingested statement"))
+                .to_node()
+                .unwrap();
+            let cid = claim_node.id;
+            changes.put_node(claim_node);
+            changes.put_edge(Edge::new(DERIVED_FROM, cid, src.into()));
+            changes.put_edge(Edge::new(DERIVED_FROM, cid, ids.unrelated_source.into()));
+            changes.put_edge(Edge::new(ABOUT, cid, ids.other_entity.id));
+            changes.put_node(bumped(&ids.other_entity, i));
+            changes.put_node(bumped(&ids.other_claim, i));
+        }
+        Shape::PackRefresh => {
+            changes.put_node(bumped(&ids.pack, i));
+        }
+        Shape::AboutTheEntity => {
+            let src = new_source(&mut changes);
+            let claim_node = Record::new(claim(ids.entity, "a new statement"))
+                .to_node()
+                .unwrap();
+            let cid = claim_node.id;
+            changes.put_node(claim_node);
+            changes.put_edge(Edge::new(DERIVED_FROM, cid, src.into()));
+            changes.put_edge(Edge::new(ABOUT, cid, ids.entity));
+        }
+        Shape::PackAboutTheEntity => {
+            let mut pack = ids.pack.clone();
+            pack.id = NodeId::new();
+            let mut record = Record::<Pack>::from_node(&pack).unwrap();
+            record.value.id = PackId::new();
+            record.value.target = PackTarget::Node(ids.entity);
+            changes.put_node(record.to_node().unwrap());
+        }
+        Shape::RoleRewrite => {
+            changes.put_node(bumped(&ids.role, i));
+        }
+        Shape::RoleEdge => {
+            changes.put_edge(Edge::new(HAS_ROLE, ids.admin, ids.role.id));
+        }
+    }
+    Noise::Raw(changes, meta(&format!("{shape:?} {i}")))
+}
+
+/// What the wrapper counted for the nodes the erase reads, right after the erase.
+fn snapshot(w: &World, ids: &Ids) -> (Vec<usize>, usize) {
+    (
+        [
+            ids.s.into(),
+            ids.c.into(),
+            ids.entity,
+            ids.admin,
+            ids.role.id,
+        ]
+        .into_iter()
+        .map(|id: NodeId| w.store.reads_of(id))
+        .collect(),
+        w.store.edge_lists(),
+    )
+}
+
+async fn erase_with(
+    orphan: bool,
+    shape: Option<(Shape, usize)>,
+) -> (World, Ids, Erasure, (Vec<usize>, usize)) {
+    let (w, ids) = fixture(orphan).await;
+    let noisy = ids.clone();
+    w.store.set_script(Box::new(move |i| match shape {
+        Some((shape, n)) if i < n => noise_for(&noisy, shape, i),
+        _ => Noise::None,
+    }));
+    let e = w.graph.erase_source(&w.ctx(), ids.s, at(50)).await.unwrap();
+    let snap = snapshot(&w, &ids);
+    (w, ids, e, snap)
+}
+
+async fn assert_landed(w: &World, ids: &Ids, e: &Erasure, orphan_deleted: bool) {
+    assert!(!e.already_erased);
+    assert_eq!(e.retracted_claims, vec![ids.c]);
+    assert_eq!(w.erase_commits().await, 1);
+    assert!(w.is_tombstone(ids.s).await);
+    let claim = w.claim(ids.c).await;
+    assert_eq!(claim.value.status, ClaimStatus::Retracted);
+    assert_eq!(claim.value.statement, ERASED_STATEMENT);
+    assert_eq!(w.node(ids.entity).await.is_none(), orphan_deleted);
+    // Unrelated things are untouched by the erase.
+    assert!(w.node(ids.other_entity.id).await.is_some());
+    assert_eq!(
+        w.claim_of(&ids.other_claim).await.value.status,
+        ClaimStatus::Active
+    );
+}
+
+impl World {
+    async fn claim_of(&self, node: &Node) -> Record<Claim> {
+        let node = self.node(node.id).await.unwrap();
+        Record::<Claim>::from_node(&node).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn real_traffic_is_committed_over_without_reading_again() {
+    for orphan in [true, false] {
+        let (_bw, _bids, base_e, base) = erase_with(orphan, None).await;
+        assert_eq!(base_e.retracted_claims.len(), 1);
+        let mut shapes = vec![Shape::Save, Shape::Rewrite, Shape::Ingest];
+        // A pack refresh is harmless only when the erase reads no pack (it deletes no entity).
+        if !orphan {
+            shapes.push(Shape::PackRefresh);
+        }
+        for shape in shapes {
+            let (w, ids, e, snap) = erase_with(orphan, Some((shape, 40))).await;
+            assert_eq!(w.store.attempts(), 41, "{shape:?} orphan={orphan}");
+            assert_eq!(snap, base, "{shape:?} orphan={orphan}: read again");
+            assert_landed(&w, &ids, &e, orphan).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pack_change_is_not_harmless_when_the_erase_deletes_an_entity() {
+    let (_bw, _bids, _e, base) = erase_with(true, None).await;
+    // A refresh of an unrelated pack: the erase listed packs, so it reads again.
+    let (w, ids, e, snap) = erase_with(true, Some((Shape::PackRefresh, 1))).await;
+    assert_eq!(w.store.attempts(), 2);
+    assert_eq!(snap.0[0], base.0[0] + 1, "source read again");
+    assert_landed(&w, &ids, &e, true).await;
+    // A new pack about the entity that is deleted goes with it.
+    let (w, ids, e, snap) = erase_with(true, Some((Shape::PackAboutTheEntity, 1))).await;
+    assert_eq!(w.store.attempts(), 2);
+    assert_eq!(snap.0[0], base.0[0] + 1);
+    assert_landed(&w, &ids, &e, true).await;
+    let packs = w
+        .raw()
+        .nodes_by_type(
+            &w.env.system_ctx(),
+            &Ref::main(),
+            &TypeName::new(Pack::TYPE),
+        )
+        .await
+        .unwrap();
+    for p in packs {
+        let pack = Record::<Pack>::from_node(&p).unwrap();
+        assert_ne!(pack.value.target, PackTarget::Node(ids.entity));
+    }
+}
+
+#[tokio::test]
+async fn a_new_claim_about_the_entity_being_deleted_forces_a_read_and_keeps_the_entity() {
+    let (_bw, _bids, _e, base) = erase_with(true, None).await;
+    let (w, ids, e, snap) = erase_with(true, Some((Shape::AboutTheEntity, 1))).await;
+    assert_eq!(w.store.attempts(), 2);
+    assert_eq!(snap.0[0], base.0[0] + 1);
+    // The new claim is a living claim about it: a fresh read keeps the entity.
+    assert_landed(&w, &ids, &e, false).await;
+}
+
+#[tokio::test]
+async fn a_change_of_the_principals_roles_forces_a_read() {
+    let (_bw, _bids, _e, base) = erase_with(true, None).await;
+    for shape in [Shape::RoleRewrite, Shape::RoleEdge] {
+        let (w, ids, e, snap) = erase_with(true, Some((shape, 1))).await;
+        assert_eq!(w.store.attempts(), 2, "{shape:?}");
+        assert_eq!(snap.0[0], base.0[0] + 1, "{shape:?}");
+        assert_landed(&w, &ids, &e, true).await;
+    }
+}
+
+#[tokio::test]
+async fn cost_of_one_reread_for_a_source_with_three_claims() {
+    let (w, ids) = fixture(true).await;
+    // Two more claims from the source, about the same entity.
+    w.add_claim(ids.entity, &[ids.s]).await;
+    w.add_claim(ids.entity, &[ids.s]).await;
+    let run = |touch: bool| {
+        let noisy = ids.clone();
+        move |i: usize| {
+            if touch && i == 0 {
+                noise_for(&noisy, Shape::RoleRewrite, i)
+            } else {
+                Noise::None
+            }
+        }
+    };
+    let before = w.store.calls();
+    w.store.set_script(Box::new(run(false)));
+    // Cost of the plain first pass on a throw-away twin would need a second fixture; instead
+    // measure the touching run and a harmless run on the same graph shape.
+    let e = w.graph.erase_source(&w.ctx(), ids.s, at(50)).await.unwrap();
+    let plain: Vec<usize> = w
+        .store
+        .calls()
+        .iter()
+        .zip(before)
+        .map(|(a, b)| a - b)
+        .collect();
+    assert_eq!(e.retracted_claims.len(), 3);
+
+    let (w2, ids2) = fixture(true).await;
+    w2.add_claim(ids2.entity, &[ids2.s]).await;
+    w2.add_claim(ids2.entity, &[ids2.s]).await;
+    let before = w2.store.calls();
+    let noisy = ids2.clone();
+    w2.store.set_script(Box::new(move |i| {
+        if i == 0 {
+            noise_for(&noisy, Shape::RoleRewrite, i)
+        } else {
+            Noise::None
+        }
+    }));
+    let e = w2
+        .graph
+        .erase_source(&w2.ctx(), ids2.s, at(50))
+        .await
+        .unwrap();
+    let reread: Vec<usize> = w2
+        .store
+        .calls()
+        .iter()
+        .zip(before)
+        .map(|(a, b)| a - b)
+        .collect();
+    assert_eq!(e.retracted_claims.len(), 3);
+    println!("COST [get_node, edges_from, edges_to, log, nodes_by_type, get_edge]");
+    println!("COST one pass, no race : {plain:?}");
+    println!("COST one lost race, re-read: {reread:?}");
+    assert!(reread[0] > plain[0]);
 }

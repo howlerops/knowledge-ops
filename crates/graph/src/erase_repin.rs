@@ -2,53 +2,72 @@
 //! reading again (spec 0182).
 //!
 //! `Graph::erase_source_for` reads at a head, builds one change set and commits pinned to that
-//! head. Under steady saves the head moves in between, always. Reading again every time can
-//! lose again every time, and the claims of an erased source stay active meanwhile. Most of the
-//! commits that move the head only **add** a new source and the claims drawn from it. For those
-//! the change set is still the right one and is written again pinned to the new head.
+//! head. Under steady traffic the head moves in between, always. Reading again every time can
+//! lose again every time, and the claims of an erased source stay active meanwhile. Most commits
+//! that move the head have nothing to do with the erase. For those the change set is still the
+//! right one and is written again pinned to the new head.
 //!
-//! The rule is an allowlist, and `false` (read again) is always safe. [`unrelated_since`] answers
-//! `true` only when every commit after the head the erase read, up to the new head,
+//! The rule is based on the **read set**, and `false` (read again) is always safe.
+//! [`unrelated_since`] answers `true` only when every commit after the head the erase read, up
+//! to the new head,
 //!
-//! - has exactly one parent and the commits form one chain from the new head down to the head
-//!   the erase read (no merge, no gap), within [`SCANS`] and [`MAX_CHANGED`] changes;
-//! - is not derived from the source being erased (`CommitMeta::derived_from`), which is what
-//!   `orphaned_entities` looks for in the log;
-//! - changes only **new** nodes (absent at the commit's parent) of type `Source` or `Claim`,
-//!   none of which the erase read by id or listed the edges of (`ReadSet`, see below);
-//! - changes only **new** edges (absent at the parent) that start at a node the same commit adds
-//!   and end at a node the same commit adds or at a `Scope`, again none of them at a node the
-//!   erase read or listed the edges of.
+//! 1. is a single-parent commit on one chain from the new head down to the head the erase read
+//!    (no merge, no gap), within [`SCANS`] and [`MAX_CHANGED`] changes;
+//! 2. has `meta.derived_from` that does not contain the source being erased;
+//! 3. changes no node (new, rewritten or deleted) whose id is in the read set;
+//! 4. changes no edge (added, rewritten or deleted) that is in the read set or has an end in it
+//!    (an edge is looked up at the commit and at its parent: whichever exist);
+//! 5. changes no node of a type the erase read by LISTING it (today: `Pack`, and only when the
+//!    erase deletes an entity), whether the node is new, rewritten or deleted.
 //!
-//! Why this covers everything the erase reads (each read below is also recorded in `ReadSet` as
-//! it happens, so an id the erase looked at, even one that was missing, is never harmless):
+//! The read set: every id passed to `get_node` (found or not), every node whose edges were
+//! listed (an anchor), every edge returned by a listing with BOTH its ends (read as nodes), and
+//! the types listed. Anything a commit does to a node or edge the erase read is seen by 3 and 4.
+//! What a NEW node or edge outside the set can do is limited to what the erase never looked at:
+//! a new edge into or out of anything the erase read has an end in the set (so a late claim
+//! `derived_from` the source, a claim `about` an entity about to be deleted, a new source that
+//! becomes a second living source of a claim, all re-read, whether or not `meta.derived_from`
+//! says so); a new node with no edge to anything read is not seen by the erase.
 //!
-//! - the source node and every other source of a claim (`source_alive`, `has_living_source`):
-//!   read by id; an existing source cannot change (only new nodes pass), a new one has a new id;
-//! - `derived_from` edges into the source and from each of its claims: those lists are
-//!   anchored at the source and at the claims; an edge may only start at a node the commit adds,
-//!   so none starts at a claim read, and none ends at the source (not new, not a scope);
-//! - the claims, their `about` edges and the entities `orphaned_entities` considers, with every
-//!   edge into or out of them (`claim_is_silent`, `edges_to(entity)`): read by id or anchored,
-//!   so an edge to or from an existing entity or claim never passes; a new claim cannot be
-//!   about an existing entity for the same reason;
-//! - the log of `main` (the creator of an entity, the commits derived from the source): a
-//!   commit derived from the source is refused; the creator of an entity is found by the
-//!   entity's id, which the erase read, and no commit that changes a node it read passes;
-//! - the packs listed when an entity is deleted: no `Pack` node, new or old, passes (only
-//!   `Source` and `Claim`); a pack's edges would have to end at a node the erase read;
-//! - `authorize_erase` and the principal (the person, `has_role` and `member_of` edges, roles,
-//!   `reports_to` edges into the reports chain): a role, person, team or policy node is of
-//!   another type, so it cannot be new here, and a new edge may not end at an existing person,
-//!   role or team (only at a node the commit adds or a `Scope`);
-//! - the vault: not in a commit; the erase's decision on each other source asks the vault live
-//!   and the key of the source being erased is already gone, so a source erased meanwhile either
-//!   commits its own tombstone (an existing source changed: read again) or reads the shredded
-//!   key and retracts the shared claim itself.
+//! Every read of the erase, line by line:
+//!
+//! | read | where | how it is covered |
+//! |---|---|---|
+//! | `store.resolve(main)` | first head, `new_head` | not a node read |
+//! | `principal`: `resolve(at)` | `plan_erase` | not a node read |
+//! | `principal`: person node | `Graph::principal` | by id, recorded by `record_principal_reads` |
+//! | `principal`: `edges_from(person, has_role)`, then each role node | same | anchor (person) + edge ends, so the role node is read by id too |
+//! | `principal`: `edges_from(person, member_of)` | same | anchor + ends |
+//! | `principal`: `edges_to(x, reports_to)` for each person on the chain | same | anchors + ends |
+//! | `authorize_erase` | `plan_erase` | no store read: the policy set is in memory; the inputs are the principal (above) and the source's labels (source node, below) |
+//! | `get_node(source)` | `plan_erase` | by id |
+//! | `edges_to(source, derived_from)` | `plan_erase` | anchor (source) + edge ends (claims) |
+//! | `get_node(claim)` for each edge | `plan_erase` | by id |
+//! | `edges_from(claim, derived_from)` | `has_living_source` | anchor (claim) + ends (its sources) |
+//! | `get_node(other source)` | `source_alive` | by id; the source being erased is never read (answered `false`) |
+//! | vault `has_key(other source)` | `source_alive` | not in the graph: asked live (see below) |
+//! | `log(main, all)` | `orphaned_entities` | scan: used for the commits derived from the source (refused by 2) and for the oldest commit that changed a candidate entity (the entity is read by id, so no commit changing it passes, 3) |
+//! | `edges_to(source, derived_from)` | `orphaned_entities` | anchor, as above |
+//! | `edges_from(claim, about)` | `orphaned_entities` | anchor (claim) + ends (candidate entities) |
+//! | `get_node(candidate)` | `orphaned_entities` | by id |
+//! | `edges_to(entity, any)` and `edges_from(entity, any)` | `orphaned_entities` | anchor (entity) + ends (referencing nodes, far ends of the edges to delete) |
+//! | `get_node(claim)` | `claim_is_silent` | by id |
+//! | `get_node(creator.derived_from source)` | `source_alive` | by id |
+//! | `nodes_by_type(Pack)` | `plan_erase`, only if an entity is deleted | by type: listed type `Pack` (5); the packs it returns are also read by id |
+//! | `edges_from/edges_to(pack)` | `plan_erase`, packs about a deleted entity | anchor + ends |
+//!
+//! Writes: the tombstone (source node), the redacted claims, the deleted entities, packs and
+//! edges, and the erasure mark. Each is a node or edge in the read set, so a commit that changed
+//! one of them is a re-read; the mark's id is the source's.
+//!
+//! The vault is not in a commit. The erase asks it live for each other source of a claim and the
+//! key of the source being erased is already gone, so a source erased meanwhile either commits
+//! its own tombstone (a node in the read set: read again) or reads our shredded key and retracts
+//! the shared claim itself.
 
 use std::collections::BTreeSet;
 
-use ko_kernel::{Claim, CommitId, EdgeId, KernelType, NodeId, Scope, Source, SourceId, TenantCtx};
+use ko_kernel::{CommitId, Edge, EdgeId, NodeId, SourceId, TenantCtx};
 use ko_store::{Commit, Ref, Store, StoreError};
 
 /// Commits read back from the new head, a first look and a longer one. Past the second the log
@@ -57,11 +76,16 @@ const SCANS: [usize; 2] = [64, 2048];
 /// Most nodes and edges the commits between two heads may change for the log to be trusted.
 const MAX_CHANGED: usize = 4096;
 
-/// What one erase read: nodes by id (found or not) and nodes whose edges it listed.
+/// What one erase read (see the module doc).
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ReadSet {
+    /// Nodes read by id, and the ends of every edge returned by a listing.
     nodes: BTreeSet<NodeId>,
+    /// Nodes whose edges were listed.
     anchors: BTreeSet<NodeId>,
+    edges: BTreeSet<EdgeId>,
+    /// Types read by listing them.
+    listed_types: BTreeSet<String>,
 }
 
 impl ReadSet {
@@ -71,8 +95,20 @@ impl ReadSet {
     }
 
     /// An `edges_from` or `edges_to` of `id`.
-    pub(crate) fn edges_of(&mut self, id: NodeId) {
+    pub(crate) fn anchor(&mut self, id: NodeId) {
         self.anchors.insert(id);
+    }
+
+    /// An edge a listing returned: its id and both ends.
+    pub(crate) fn edge(&mut self, edge: &Edge) {
+        self.edges.insert(edge.id);
+        self.nodes.insert(edge.from);
+        self.nodes.insert(edge.to);
+    }
+
+    /// A `nodes_by_type` of `ty`.
+    pub(crate) fn list_type(&mut self, ty: &str) {
+        self.listed_types.insert(ty.to_owned());
     }
 
     fn touches(&self, id: NodeId) -> bool {
@@ -150,57 +186,40 @@ async fn commit_is_unrelated(
     };
     let at = Ref::Commit(commit.id.clone());
     let before = Ref::Commit(parent.clone());
-    let mut added: BTreeSet<NodeId> = BTreeSet::new();
     for id in &commit.changed_nodes {
         if reads.touches(*id) {
             return Ok(false);
         }
-        // Deleted by this commit: never unrelated.
-        let Some(node) = store.get_node(ctx, &at, *id).await? else {
-            return Ok(false);
+        if reads.listed_types.is_empty() {
+            continue;
+        }
+        // The type of the node, as the commit left it or, when it deleted it, as it was. A node
+        // found nowhere is not understood.
+        let node = match store.get_node(ctx, &at, *id).await? {
+            Some(n) => n,
+            None => match store.get_node(ctx, &before, *id).await? {
+                Some(n) => n,
+                None => return Ok(false),
+            },
         };
-        let ty = node.ty.as_str();
-        if ty != Source::TYPE && ty != Claim::TYPE {
+        if reads.listed_types.contains(node.ty.as_str()) {
             return Ok(false);
         }
-        // A node that was already there changed.
-        if store.get_node(ctx, &before, *id).await?.is_some() {
-            return Ok(false);
-        }
-        added.insert(*id);
     }
     for id in &commit.changed_edges {
-        if !edge_is_unrelated(store, ctx, &at, &before, *id, &added, reads).await? {
+        if reads.edges.contains(id) {
             return Ok(false);
+        }
+        let now = store.get_edge(ctx, &at, *id).await?;
+        let was = store.get_edge(ctx, &before, *id).await?;
+        if now.is_none() && was.is_none() {
+            return Ok(false);
+        }
+        for edge in now.iter().chain(was.iter()) {
+            if reads.touches(edge.from) || reads.touches(edge.to) {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
-}
-
-async fn edge_is_unrelated(
-    store: &dyn Store,
-    ctx: &TenantCtx,
-    at: &Ref,
-    before: &Ref,
-    id: EdgeId,
-    added: &BTreeSet<NodeId>,
-    reads: &ReadSet,
-) -> Result<bool, StoreError> {
-    let Some(edge) = store.get_edge(ctx, at, id).await? else {
-        return Ok(false);
-    };
-    if store.get_edge(ctx, before, id).await?.is_some()
-        || !added.contains(&edge.from)
-        || reads.touches(edge.from)
-        || reads.touches(edge.to)
-    {
-        return Ok(false);
-    }
-    if added.contains(&edge.to) {
-        return Ok(true);
-    }
-    Ok(store
-        .get_node(ctx, at, edge.to)
-        .await?
-        .is_some_and(|to| to.ty.as_str() == Scope::TYPE))
 }
