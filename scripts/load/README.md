@@ -179,3 +179,16 @@ Ports 39900-39999, database `ko_w174`, scratch `/var/tmp/ko-load174` (removed at
 | `acct174.py` | the time account of one job (parts of the wall, statements, steps, re-pin cost, wait before the lease) from `acct-NAME.jsonl` |
 | `plans174.py`, `live174.py`, `table174.py`, `table174b.py`, `refresh174.py`, `race174.py`, `heldtable174.py`, `behind174*.{py,sql}`, `fresh174.py`, `attempts174.py`, `pglog174.py` | the 0171 scripts with the names changed |
 | `summ174.sh` | every table and the small per-row files into `results/0174/` |
+
+## Spec 0177 additions (mixed load and the model limiter after specs 0175 and 0176)
+
+Ports 39900-39999, database `ko_w177`, scratch `/var/tmp/ko-load177` (removed at the end). Harness as 0174 (`spikes/0177-load/`: `port.py` = 0174's accounting patch ported to `528dbcc` plus a `detect_calls` line (calls and wall of detection's model phase) and the time `migrate` took at start-up (`SPIKE migrate_ms=` on stderr), `run_study.sh` / `chain.sh` / `chain2.sh` (rows one after the other; a row whose `$R/done/NAME` exists is skipped, so a restart of the container costs only the row that was running), `run_row.sh`, `run_live.sh`, `summ_row.sh`). Row names: `mx*` mixed at latency 0, `my*` mixed at 0.2 s, `q<limit>_<rate>` save-only writers plus 2 ask clients at 0.2 s with `KO_MODEL_MAX_CONCURRENCY=<limit>`, `r*` save-only at 0.2 s (the refresh rows), `d30*` held backlog, `mig*` migrate beside writers.
+
+| file | what |
+|---|---|
+| `loadgen.py` | `save_and_ask` workload (clients below `KO_LOAD_MIX_WRITERS` save, paced by `KO_LOAD_SAVE_RATE`; the others, `KO_LOAD_ASK_N`, ask); the mixed row also takes `KO_LOAD_LATENCY_LIVE` (the stub's latency from the start of the window) |
+| `plans177.py` | rows `saveask`, `migrate` (8 unpaced writers and a second server process started `KO_MIGRATE_AT` seconds in; `second_at` on a level in `run_matrix.py`), `migrate_idle` (the control); the mixed row is `KO_MIX_SECS` (default 120) long |
+| `limiter177.py` | one limiter row: detection's calls and rounds a job (from the `detect_calls` lines), job wall, limiter wait, stub peak in flight, the ask client's latency |
+| `refresh2_177.py` | the time line of each pack refresh from the lease log (`jobtrig.sql` now records `not_before`): enqueued, due, leased, done, what the lane did between due and lease |
+| `table177d.py` | the report's tables from `results/0177/` (`mixed`, `limiter`, `rows`, `refresh`) |
+| `acct177.py`, `repin177.py`, `refresh177.py`, `live177.py`, `race177.py`, `plans177.py`, ... | the 0174 scripts with the names changed |

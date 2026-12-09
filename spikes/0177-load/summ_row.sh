@@ -1,0 +1,19 @@
+#!/bin/bash
+# Spike 0177: the small per-row files of one live or held row, copied to scripts/load/results/0177/ (analysis JSON of live177.py, repin177.py, refresh177.py, the level record, queue, acct lines).
+N=$1
+R=/var/tmp/ko-load177/res
+OUT=/home/user/knowledge-ops/scripts/load/results/0177
+cd /home/user/knowledge-ops/scripts/load
+mkdir -p $OUT
+for f in $N.queue.txt $N.behind.json $N.m0 $N.commits.txt $N.xacts.txt acct-$N.jsonl.refresh; do
+  [ -f $R/$f ] && cp $R/$f $OUT/ || [ -f /var/tmp/ko-load177/$f ] && cp /var/tmp/ko-load177/$f $OUT/
+done
+grep -v '"event": "seed_progress"' $R/$N.jsonl | cut -c1-60000 > $OUT/$N.jsonl 2>/dev/null
+gzip -c /var/tmp/ko-load177/stub-$N.txt > $OUT/stub-$N.txt.gz 2>/dev/null
+python3 -I limiter177.py $R $N > $OUT/$N.limiter.json 2>/dev/null
+python3 -I live177.py $R $N --json > $OUT/$N.analysis.json 2>/dev/null
+python3 -I repin177.py $R $N --json > $OUT/$N.repin.json 2>/dev/null
+python3 -I refresh177.py $R $N --json > $OUT/$N.refresh.json 2>/dev/null
+python3 -I race177.py $R $N --json > $OUT/$N.race.json 2>/dev/null
+gzip -c $R/acct-$N.jsonl.repin > $OUT/acct-$N.jsonl.repin.gz 2>/dev/null
+

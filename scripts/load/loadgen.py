@@ -484,6 +484,7 @@ WORKLOADS = {
     "ask": [("ask", 1)],
     "write_chat": [("write_chat", 1)],
     "write_save": [("write_save", 1)],
+    "save_and_ask": [("write_save", 1)],  # spec 0177: clients below KO_LOAD_MIX_WRITERS save (paced by KO_LOAD_SAVE_RATE), the others (a light ask client) ask
     "chat_and_ask": [("write_chat", 1)],  # spec 0169: client index < KO_LOAD_MIX_WRITERS (8) writes through chat (paced by KO_LOAD_CHAT_RATE), the others ask
     "write_file": [("write_file", 1)],
     "write_bulk": [("write_bulk", 1)],
@@ -502,6 +503,8 @@ async def client_loop(c: Client, workload: str, until: float, rng: random.Random
         name = rng.choices(ops, weights)[0]
         if workload == "chat_and_ask":
             name = "write_chat" if c.idx < int(os.environ.get("KO_LOAD_MIX_WRITERS", "8")) else "ask"
+        if workload == "save_and_ask":
+            name = "write_save" if c.idx < int(os.environ.get("KO_LOAD_MIX_WRITERS", "8")) else "ask"
         try:
             fn = getattr(c, name)
             if name == "write_chat":
@@ -797,8 +800,8 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
     stats = Stats()
     BAD.clear()
     pre_info = None
-    if workload == "write_save":
-        pre_info = await precreate(w, clients, pre)
+    if workload in ("write_save", "save_and_ask"):
+        pre_info = await precreate(w, clients if workload == "write_save" else int(os.environ.get("KO_LOAD_MIX_WRITERS", "8")), pre)
         _ps = float(os.environ.get("KO_LOAD_PRE_SETTLE", "0") or 0)  # spec 0169: wait after the captures are made, so the refreshes the captures' commits made due have run before the window
         if _ps > 0:
             await asyncio.sleep(_ps)
@@ -813,13 +816,15 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
                 await asyncio.sleep(1)
             pre_info["idle_wait_s"] = round(time.monotonic() - _t, 1)
             await w.stub.request("POST", "/_config", {"latency": _lat})
+    if workload == "chat_and_ask" and float(os.environ.get("KO_LOAD_LATENCY_LIVE", "0") or 0) > 0:  # spec 0177: the mixed row at 0.2 s: the stub answers in that time from the start of the window
+        await w.stub.request("POST", "/_config", {"latency": float(os.environ["KO_LOAD_LATENCY_LIVE"])})
     cs = [Client(w, i, stats) for i in range(clients)]
     started_acks = len(w.acked)
     rss: dict = {}
     stop = asyncio.Event()
     load_before = os.getloadavg()[0]
     await w.stub.request("POST", "/_config", {"reset": True})
-    if workload in ("write_chat", "write_save", "mix"):
+    if workload in ("write_chat", "write_save", "mix", "save_and_ask"):
         w.probe.start()
     else:
         w.probe.reset()

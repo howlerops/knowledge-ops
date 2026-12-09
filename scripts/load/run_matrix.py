@@ -855,7 +855,18 @@ async def session(plan: dict, out_path: str):
             pausefile = os.environ.get("KO_LOAD_PAUSE_FILE")  # spec 0153: the prototype worker takes no job while this file exists (`"pause": true` on a level)
             if lv.get("pause") and pausefile:
                 open(pausefile, "w").close()
+            sec_task = None
+            if lv.get("second_at") is not None:  # spec 0177: a second server process starts (and runs `migrate`) this many seconds into the level
+                async def _second_later(t=float(lv["second_at"])):
+                    await asyncio.sleep(t)
+                    t_start = time.time()
+                    r = await second_server(True)
+                    r["t_start_epoch"] = t_start
+                    return r
+                sec_task = asyncio.create_task(_second_later())
             rec = await loadgen.run_level(w, lv["workload"], lv["clients"], lv.get("secs", 25), lv.get("warm", 5), pre=lv.get("pre", 0), pairs=lv.get("pairs", 0), pair_gap=lv.get("pair_gap", 6.0))
+            if sec_task:
+                rec["second_start"] = await sec_task
             rec["t_load_end"] = time.strftime("%H:%M:%S")  # spec 0151
             rec["t_load_end_epoch"] = time.time()  # spec 0169
             w.t_load_end = rec["t_load_end_epoch"]  # spec 0171: a later "settle" level can wait until a number of seconds after the load
