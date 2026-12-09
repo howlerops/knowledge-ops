@@ -1,5 +1,15 @@
 # Deploying to Fly with scale to zero
 
+> **First deployment ran on 2026-12-09** (workflow `deploy-fly`, commit `12621e5`, app
+> `knowledge-ops`, region `iad`): the check-out, the flyctl install script, `flyctl deploy
+> --remote-only --ha=false` with `deploy/fly/Dockerfile.server`, the staged secrets and the
+> `/healthz` check all worked as written; `/healthz` answers 200 and an unauthenticated
+> `/v1/me` answers 401. One Machine, 2 shared CPUs, 2 GB. The model key was staged from the
+> repository secret `OPENAI_API_KEY` by the workflow. What that run did not exercise is still
+> UNVERIFIED below: a manual dispatch with inputs, a pinned flyctl version, a second deploy
+> over a running Machine, the idle exit and wake, sign-in, the UI (this image serves the API
+> only: `ui=false`), a model call, and the Omnigraph variant.
+
 Spec 0103. One Machine runs the persistent server (`ko-server-omnigraph`), stops by itself when
 nothing needs it, and is started by the next request.
 
