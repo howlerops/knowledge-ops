@@ -33,10 +33,10 @@ pub const GET_NODES_CHUNK: usize = 5_000;
 pub(crate) const DEADLOCK_RETRIES: u32 = 5;
 
 /// Runs a whole commit transaction (`attempt` begins its own and returns after COMMIT or after the
-/// failure) again when Postgres chose it as a deadlock victim. Safe: a deadlock aborts the
-/// transaction, so nothing of the attempt is stored, the branch row lock is gone with it, and every
-/// attempt reads the head again; an error from COMMIT itself is never a deadlock (those arise
-/// while waiting for a lock) and is not retried by this tag alone only because it is not one.
+/// failure) again when Postgres chose it as a deadlock victim. Safe: a deadlock is raised while a
+/// statement waits for a lock, so the transaction is aborted and nothing of it is stored (a deadlock
+/// is never raised by COMMIT, so no attempt that retries can have been committed), the branch row
+/// lock went with it, and the next attempt reads the head again.
 pub(crate) async fn retry_deadlock<T, F, Fut>(mut attempt: F) -> Result<T, StoreError>
 where
     F: FnMut() -> Fut,
