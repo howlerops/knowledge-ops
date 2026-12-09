@@ -639,7 +639,7 @@ async def sampler(w: World, out: dict, stop: asyncio.Event):
             except Exception:  # noqa: BLE001
                 pass
         if w.pg and sub % 2 == 0:
-            q = psql_scalar(w.pg, "select count(*) from jobs where state in ('queued','leased')")
+            q = psql_scalar(w.pg, "select count(*) from jobs where state in ('queued','leased') and coalesce(kind,'') not like 'pack_refresh%'")
             if q and q.isdigit():
                 qmax = max(qmax, int(q))
     elapsed = time.monotonic() - t_prev
@@ -802,6 +802,17 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
         _ps = float(os.environ.get("KO_LOAD_PRE_SETTLE", "0") or 0)  # spec 0169: wait after the captures are made, so the refreshes the captures' commits made due have run before the window
         if _ps > 0:
             await asyncio.sleep(_ps)
+        _lat = float(os.environ.get("KO_LOAD_LATENCY_LIVE", "0") or 0)
+        if _lat > 0:  # spec 0174: the captures were made with the stub at 0 s; wait for the queue to empty, then the stub answers in _lat s for the window
+            _url = f"postgres://ko@127.0.0.1:{os.environ.get('KO_LOAD_PG_PORT', '55432')}/{os.environ['KO_LOAD_PG_DB']}"
+            _t = time.monotonic()
+            while time.monotonic() - _t < 300:
+                _n = psql_scalar(_url, "select count(*) from jobs where state in ('queued','leased') and coalesce(kind,'') not like 'pack_refresh%'")
+                if _n == "0":
+                    break
+                await asyncio.sleep(1)
+            pre_info["idle_wait_s"] = round(time.monotonic() - _t, 1)
+            await w.stub.request("POST", "/_config", {"latency": _lat})
     cs = [Client(w, i, stats) for i in range(clients)]
     started_acks = len(w.acked)
     rss: dict = {}
