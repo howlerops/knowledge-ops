@@ -17,6 +17,13 @@ use uuid::Uuid;
 
 use common::{ctx, meta};
 
+/// Every test here that calls `migrate()` runs one at a time. `CREATE INDEX CONCURRENTLY` waits
+/// for every older transaction of the *database*, and two of them in one database (two tests'
+/// schemas) can wait for each other: Postgres reports a deadlock (`40P01`) and the loser's
+/// `migrate()` or commit fails. The tests share nothing else, so taking turns costs only time.
+static SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -92,6 +99,7 @@ async fn self_consistent(s: &PgStore, c: &TenantCtx, refs: &[Ref], types: &[&str
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pg_agrees_with_memory_and_with_the_type_listing_at_every_ref_and_after_a_purge() {
+    let _serial = SERIAL.lock().await;
     let Some(db) = common::test_db("pg_agrees_with_memory").await else {
         return;
     };
@@ -270,6 +278,7 @@ fn buffers(plan: &[String]) -> u64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_query_uses_the_index_and_its_cost_follows_the_matches() {
+    let _serial = SERIAL.lock().await;
     let Some(db) = common::test_db("the_query_uses_the_index").await else {
         return;
     };
@@ -375,6 +384,7 @@ async fn index_state(pool: &PgPool) -> (i64, i64, bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn migrate_adds_the_index_to_a_database_made_by_the_previous_version() {
+    let _serial = SERIAL.lock().await;
     let Some(db) = common::test_db("migrate_adds_the_index").await else {
         return;
     };
@@ -486,6 +496,7 @@ async fn migrate_adds_the_index_to_a_database_made_by_the_previous_version() {
 /// the slowest commit during it; asserts only that none failed and the result is right.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn commits_are_not_blocked_while_migrate_builds_the_index() {
+    let _serial = SERIAL.lock().await;
     let Some(db) = common::test_db("commits_are_not_blocked").await else {
         return;
     };
