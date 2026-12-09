@@ -317,6 +317,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   is the container (old and new binaries are equal in one session, 59.9 and 60.4 ms a save),
   so **timings from different sessions differ by up to 2.2 times: always run a control row on
   a known binary.** Two processes cannot share a text-index directory.
+- **0179:** every worker the server builds has the pass clock (one constructor,
+  `routes::server_worker`), so a pack refresh that falls due during a request-started pass is
+  leased next. Measured only as a local patch in spike 0177 (bound held at 7.5 saves a second,
+  one run); not re-measured after landing.
 
 ## Suggested order
 
