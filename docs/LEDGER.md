@@ -208,6 +208,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0180 | A pack refresh runs beside the tenant's lane | 102 | code | claude-code-standard | landed | 809e7cd |
 | 0181 | What running the refresh beside the lane buys | 103 | spike | claude-code-standard | landed | d8940a3 |
 | 0182 | An erase lands while saves keep landing | 104 | fix | claude-code-standard | landed | 7761ad7 |
+| 0183 | Better filters on the Files screen | 105 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
