@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/home/user/knowledge-ops/scripts/load/erasecheck181.py", line 68, in <module>
+    main(sys.argv[1], sys.argv[2])
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/knowledge-ops/scripts/load/erasecheck181.py", line 53, in main
+    ecs = q(db, "select min(seq) from commits where meta->>'message' ilike '%erase%' and at >= to_timestamp(%s)" % (float(e.get("t_epoch", 0)) - 1))
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+TypeError: not enough arguments for format string

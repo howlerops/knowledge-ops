@@ -1,0 +1,13 @@
+build packs | {"system": {"job": "packs"}} | 6
+chat turn | "human" | 1376
+create chat thread | "human" | 72
+erase source NaNacN-eNeN-Ne-bNc-NeeNeNfbN; retracted N claim(s) left without a source; deleted N entity node(s) | "human" | 1
+erase source NaNbN-N-NdN-bbbN-NdeNfeNaNbN; retracted N claim(s) left without a source; deleted N entity node(s) | "human" | 1
+erased text still held by N live node(s) rewritten | {"system": {"job": "purge_erased"}} | 1
+extract knowledge from N source(s) | "human" | 76
+mark erasures settled | {"system": {"job": "erasure_marker"}} | 2
+mark sources ingested | {"system": {"job": "ingest_marker"}} | 76
+purged erased text from history of N erasure(s): N version(s) in N commit(s) | {"system": {"job": "purge_erased"}} | 1
+recompute claim beliefs | {"system": {"job": "belief"}} | 76
+save chat capture | "human" | 1037
+summarise chat thread | "human" | 512

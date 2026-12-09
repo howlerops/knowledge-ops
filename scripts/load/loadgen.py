@@ -797,22 +797,53 @@ async def precreate(w: World, clients: int, per_client: int) -> dict:
 
 
 async def erase_driver(w: World, after_s: float, who: int, clients: int) -> dict:
-    """Spec 0181 step 4: `POST /v1/people/{id}/erase` for one writer's person `after_s` seconds into the level (admin token), while the saves and a refresh run. Records the tokens that person
-    had saved (acknowledged) by then, the call's time and the response's counts and purge object (ids and times, no text)."""
+    """Spec 0181 step 4: an erasure `after_s` seconds into the level, by the admin token, while saves and a pack refresh run. KO_LOAD_ERASE_MODE:
+    `source` (default): `DELETE /v1/sources/{id}` for two sources of writer `who`'s person: the oldest (a seeded source whose claims are cited by packs) and the newest (a save still waiting in the queue);
+    `person`: `POST /v1/people/{id}/erase` (every source the person wrote). A 409 `head_moved` is asked again (the API does not retry a commit that lost the head), up to KO_LOAD_ERASE_TRIES
+    times 0.25 s apart; the statuses are kept. Records the call times, statuses and the response's counts and purge object (ids and times, no text)."""
     await asyncio.sleep(after_s)
     idx = who % len(w.people)
     p = w.people[idx]
+    mode = os.environ.get("KO_LOAD_ERASE_MODE", "source")
     toks = [a["tok"] for a in w.acked if a.get("who") == idx and not a.get("conf")]
-    t0 = time.time()
-    m0 = time.monotonic()
-    r = await w.admin.req("POST", f"/v1/people/{p.id}/erase", {})
-    secs = time.monotonic() - m0
-    out = {"person_idx": idx, "t_epoch": t0, "secs": round(secs, 3), "status": r.status, "tokens_before": toks[:400], "n_tokens_before": len(toks)}
-    try:
-        j = r.json()
-        out["resp"] = {k: (len(v) if isinstance(v, list) else v) for k, v in j.items() if k != "person"}
-    except Exception:  # noqa: BLE001
-        out["resp"] = None
+    tries = int(os.environ.get("KO_LOAD_ERASE_TRIES", "40"))
+
+    async def call(method: str, path: str) -> dict:
+        t0 = time.time()
+        m0 = time.monotonic()
+        statuses = []
+        r = None
+        for _ in range(tries):
+            r = await w.admin.req(method, path, {} if method == "POST" else None)
+            statuses.append(r.status)
+            if r.status != 409:
+                break
+            await asyncio.sleep(0.25)
+        out = {"t_epoch": t0, "secs": round(time.monotonic() - m0, 3), "status": r.status, "attempts": len(statuses), "statuses": statuses}
+        try:
+            j = r.json()
+            out["resp"] = {k: (len(v) if isinstance(v, list) else v) for k, v in j.items() if k not in ("person", "source")}
+        except Exception:  # noqa: BLE001
+            out["resp"] = None
+        return out
+
+    out = {"mode": mode, "person_idx": idx, "tokens_before": toks[:400], "n_tokens_before": len(toks)}
+    if mode == "person":
+        out.update(await call("POST", f"/v1/people/{p.id}/erase"))
+        return out
+    url = f"postgres://ko@127.0.0.1:{os.environ.get('KO_LOAD_PG_PORT', '55432')}/{os.environ['KO_LOAD_PG_DB']}"
+    q = "select node_id from (select distinct on (node_id) node_id, seq from node_text where ty='Source' and props->>'author'='%s' order by node_id, seq desc) s order by seq %s limit 1"
+    out["sources"] = []
+    for label, order in (("oldest", "asc"), ("newest", "desc")):
+        sid = psql_scalar(url, q % (p.id, order))
+        if not sid:
+            out["sources"].append({"which": label, "error": "no source found"})
+            continue
+        res = await call("DELETE", f"/v1/sources/{sid}")
+        res.update({"which": label, "id": sid})
+        out["sources"].append(res)
+    out["t_epoch"] = out["sources"][0].get("t_epoch")
+    out["status"] = [x.get("status") for x in out["sources"]]
     return out
 
 

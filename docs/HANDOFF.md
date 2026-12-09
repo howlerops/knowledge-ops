@@ -326,6 +326,11 @@ shape of the real one (`evals/results/superseded/README.md`).
   and `PurgeErased` exclude it both ways (in SQL on Postgres, so across processes); a
   pack-only commit is harmless to the re-pin rule. Not measured yet (spike 0181). A connector
   `Sync` erases inside its run and is not on the erasure list (its `Settle` is).
+- **0181 (spike):** with 0179 and 0180 the worker keeps up at 7.5 saves a second with a
+  0.2 s model where the build before did not, and the 60 second pack bound holds there; 10 a
+  second is the knee. **Bug found (both builds): an erase is refused with 409 for as long as
+  saves keep landing, after its key is already shredded, so claims from the erased source
+  stay active and cited (spec 0182).** `PurgeErased` holds the lane 80 to 93 s.
 
 ## Suggested order
 

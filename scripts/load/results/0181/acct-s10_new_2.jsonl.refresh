@@ -1,0 +1,5 @@
+{"t_end_us":1796827848818478,"ok":true,"keys":250,"repins":1,"passes":1,"replanned":0,"none":0,"calls":250,"dur_us":11147661}
+{"t_end_us":1796827882458700,"ok":true,"keys":266,"repins":1,"passes":1,"replanned":0,"none":0,"calls":262,"dur_us":12853082}
+{"t_end_us":1796827908850823,"ok":true,"keys":253,"repins":2,"passes":2,"replanned":2,"none":0,"calls":251,"dur_us":11687456}
+{"t_end_us":1796827943557093,"ok":true,"keys":274,"repins":1,"passes":1,"replanned":0,"none":0,"calls":270,"dur_us":12672846}
+{"t_end_us":1796827967763325,"ok":true,"keys":218,"repins":0,"passes":1,"replanned":0,"none":0,"calls":213,"dur_us":8551952}

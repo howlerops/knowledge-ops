@@ -104,6 +104,17 @@ def analyze(d, name):
     out["saves"] = len(acks)
     out["lane_ms_a_save"] = round(out["lane_job_s"] * 1000 / len(acks), 1) if acks else None
     out["lane_ms_a_save_by_kind"] = {k: round(v * 1000 / len(acks), 1) for k, v in lane_s.items()} if acks else {}
+    # pack commits (message `build packs`) that landed while an Ingest job was running: an upper bound of the ingest re-pins a pack commit can have caused
+    cp = os.path.join(d, name + ".commitlog.csv.gz")
+    if os.path.exists(cp):
+        ing = union([iv for j in jobs.values() if (j["kind"] or "") == "Ingest" for iv in j["iv"]])
+        pc = []
+        with gzip.open(cp, "rt") as f:
+            for r in csv.reader(f):
+                if r[2] == "build packs":
+                    pc.append(float(r[1]))
+        out["pack_commits"] = len(pc)
+        out["pack_commits_inside_ingest"] = sum(1 for t in pc if any(a <= t <= b for a, b in ing))
     # accounting file
     ap = os.path.join(d, f"acct-{name}.jsonl")
     kinds_acct = {}

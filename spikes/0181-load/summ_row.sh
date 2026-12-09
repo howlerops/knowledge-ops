@@ -20,3 +20,5 @@ python3 -I lanekinds181.py $R $N > $OUT/$N.lane.json 2>/dev/null
 python3 -I race181.py $R $N --json > $OUT/$N.race.json 2>/dev/null
 gzip -c $R/acct-$N.jsonl.repin > $OUT/acct-$N.jsonl.repin.gz 2>/dev/null
 
+python3 -I beside181.py $R $N --json > $OUT/$N.beside.json 2>/dev/null
+for f in $N.check.json $N.erasecheck.json; do [ -f $R/$f ] && cp $R/$f $OUT/; done

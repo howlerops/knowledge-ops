@@ -715,6 +715,42 @@ session".
 - Not measured: provider rate limits, the `queue unanswered question` and private-scope
   rerun causes, mixed rows below 7.5 at latency 0, the pass-clock fix at other rates.
 
+## The refresh beside the lane, measured (spike 0181, 2026-12-09)
+
+`docs/spikes/0181-refresh-beside-lane-measured.md`. The build before specs 0179 and 0180
+(`528dbcc`, "old") against the one after ("new"), alternated in one session (the rule of
+spike 0178). 0.2 s stub model unless said, one lane, 8 writers, 120 s.
+
+- **Save-only at 7.5 a second: old does not keep up, new does.** Old: 295 jobs queued at
+  the end, 58 % of packs older than 60 s. New: 1 job queued, claims stored 1.1 s after the
+  writers stop, 0 % over 60 s. One pair of rows.
+- **10 a second is the knee of one lane.** New is ahead in every pairing (claims stored
+  54, 21, 5 s after the writers stop against 107 and 61), but the spread between identical
+  rows is as large as the difference: direction only. 15 a second: neither keeps up.
+- **Mixed at 3.75 a second:** packs over 60 s 46 % old, 0 % new; claims lag p95 47.6 against
+  21.7 s. Ask latency unchanged (p95 1.28 against 1.39 s).
+- **A due refresh is leased 0.2 to 1.1 s after due on average** (old: 6 to 16 s, up to 40).
+- **Cost:** lane jobs take 4 to 33 % longer a save while a refresh runs beside them
+  (CPU and Postgres contention is the likely cause, not measured; the limiter wait did not
+  rise). Raising the model limit to 16 or 32 showed no effect outside the spread.
+- **Correctness, new build:** about 25,700 acknowledged saves, 0 missing, 0 leaks, 0 failed
+  or dead jobs, no refresh left in back-off.
+- **Bug found, in both builds: an erase starves under sustained saves** (spec 0182). The
+  erase commit is pinned to the head it read and is not tried again; at 10 saves a second
+  40 of 40 person-erase attempts were refused with 409 over 34 s. Each refused attempt has
+  already shredded the source's key, so the text is unreadable, while the claims taken
+  from it stay active and cited by packs until an attempt lands. Once an erase lands it is
+  correct. Also seen: `PurgeErased` holds the lane 80 to 93 s on this tenant and keeps the
+  refresh out meanwhile (pack freshness p95 161.7 s in that row).
+- **Where one lane's time goes at 0.2 s, 10 a second (167 ms a save):** detection 82.5,
+  extraction 35, beliefs 10, re-pin rewrites 19.4 inside those, other 40. One lane is 3 to
+  4 times short of 50 saves a second at latency 0 and 8 to 13 times short at 0.2 s.
+- Ranked next (estimates): the model calls of detection and extraction outside the lane
+  (lane to 40 to 60 ms a save at 0.2 s, 17 to 25 saves a second: the only step that gets
+  near 50); a second ingest lane (at most 2 times at 0.2 s; no CPU room at latency 0 on
+  this 4-core machine); Remember beside the lane; re-pin without rewriting the window.
+- Not measured: 0179 alone; server logs for error lines; per-thread CPU.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

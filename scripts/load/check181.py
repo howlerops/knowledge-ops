@@ -57,6 +57,10 @@ def main(db, rowfile):
         v = ver["verify"]
         out["verify"] = {k: v.get(k) for k in ("acked_chat", "missing", "leaks", "confidential_acked", "secs")}
         out["verify_queue_wait"] = ver.get("queue_wait")
+    if lv and lv.get("verify") and not ver:
+        v = lv["verify"]
+        out["verify"] = {k: v.get(k) for k in ("acked_chat", "missing", "leaks", "confidential_acked", "secs")}
+        out["verify_queue_wait"] = lv.get("queue_wait")
     if lv:
         out["ack_to_readable"] = lv.get("ack_to_readable")
         out["jobs_after_wait"] = lv.get("jobs_after_wait")

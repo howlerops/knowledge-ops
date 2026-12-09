@@ -1,0 +1,8 @@
+build packs | {"system": {"job": "packs"}} | 5
+chat turn | "human" | 735
+create chat thread | "human" | 40
+extract knowledge from N source(s) | "human" | 54
+mark sources ingested | {"system": {"job": "ingest_marker"}} | 54
+recompute claim beliefs | {"system": {"job": "belief"}} | 54
+save chat capture | "human" | 732
+summarise chat thread | "human" | 272
