@@ -618,6 +618,12 @@ def repin177():
     eprintln!("SPIKE migrate_ms={:.1} ok={}", spike_m.elapsed().as_secs_f64() * 1e3, spike_mr.is_ok());
     spike_mr.map_err(|e| format!("store migrations failed: {e}"))?;
 """)
+    edit("crates/worker/src/worker.rs", """        let tenant = first.job.tenant();
+        // From here on a dropped future gives the job back (spec 0105).
+        let mut held = Group(vec![Held::new(&queue, first)]);""", """        let tenant = first.job.tenant();
+        ko_kernel::spike_acct::repin_line(&format!("{{\\"ev\\":\\"clock\\",\\"kind\\":\\"{}\\",\\"lag_us\\":{},\\"t_us\\":{}}}\\n", first.job.kind(), (Utc::now() - now).num_microseconds().unwrap_or(0), Utc::now().timestamp_micros()));
+        // From here on a dropped future gives the job back (spec 0105).
+        let mut held = Group(vec![Held::new(&queue, first)]);""")
     # worker: the rerun and its cause
     f = "crates/worker/src/worker.rs"
     edit(f, """        let mut lost = 0u32;

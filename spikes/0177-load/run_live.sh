@@ -13,4 +13,4 @@ case $KIND in
   saveask) export KO_LOAD_SAVE_RATE=$RATE KO_LOAD_PACE_N=8 KO_LOAD_MIX_WRITERS=8 KO_LOAD_ASK_N=${ASK_N:-2} ;;
   mixed) export KO_LOAD_CHAT_RATE=$RATE KO_LOAD_CHAT_N=8 KO_LOAD_MIX_WRITERS=8 ;;
 esac
-$HERE/run_row.sh live $NAME ko-server-acct2 new $KIND "{\"KO_ACCT_FILE\":\"$R/res/acct-$NAME.jsonl\"${EXTRA:+,$EXTRA}}"
+$HERE/run_row.sh live $NAME ${BINNAME:-ko-server-acct3} new $KIND "{\"KO_ACCT_FILE\":\"$R/res/acct-$NAME.jsonl\"${EXTRA:+,$EXTRA}}"

@@ -1,0 +1,1 @@
+{"name": "mx15", "window_s": 197.0, "saves": 1578, "kinds": {"Tick": {"s": 0.2, "pct": 0.1, "ms_a_save": 0.1}, "Remember": {"s": 6.7, "pct": 3.4, "ms_a_save": 4.3}, "Ingest": {"s": 152.4, "pct": 77.3, "ms_a_save": 96.6}, "pack_refresh": {"s": 36.9, "pct": 18.7, "ms_a_save": 23.4}}}

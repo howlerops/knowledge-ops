@@ -1,0 +1,15 @@
+== mig0
+server1: SPIKE migrate_ms=8.0 ok=true 
+server2: SPIKE migrate_ms=7.5 ok=true SPIKE migrate_ms=12.3 ok=true 
+server2 error lines: 42
+server1 error lines: 0
+== mig1
+server1: SPIKE migrate_ms=8.4 ok=true 
+server2: SPIKE migrate_ms=7.5 ok=true 
+server2 error lines: 42
+server1 error lines: 1
+== mig2
+server1: SPIKE migrate_ms=10.7 ok=true 
+server2: SPIKE migrate_ms=7.5 ok=true SPIKE migrate_ms=12.3 ok=true 
+server2 error lines: 42
+server1 error lines: 1

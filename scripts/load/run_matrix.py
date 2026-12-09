@@ -643,6 +643,9 @@ async def session(plan: dict, out_path: str):
         def second_env() -> dict:
             e2 = dict(env)
             e2.update(KO_BIND=f"127.0.0.1:{API2_PORT}", KO_PUBLIC_URL=f"http://127.0.0.1:{API2_PORT}")
+            if os.environ.get("KO_SECOND_INDEX_DIR"):  # spec 0177: the text index takes a lock; a second process needs its own directory
+                os.makedirs(os.environ["KO_SECOND_INDEX_DIR"], exist_ok=True)
+                e2["KO_INDEX_DIR"] = os.environ["KO_SECOND_INDEX_DIR"]
             return e2
 
         async def second_server(on: bool) -> dict:
@@ -875,7 +878,7 @@ async def session(plan: dict, out_path: str):
                     _af.write(json.dumps({k: _a.get(k) for k in ("kind", "tok", "cid", "t", "conf")}) + "\n")
             rec["model_latency_s"] = lv.get("latency", 0)
             if srv2:
-                rec["cpu_s_delta"] = {"server1": round(cpu_s() - cpu_a[0], 1), "server2": round(loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") - cpu_a[1], 1)}
+                rec["cpu_s_delta"] = {"server1": round(cpu_s() - cpu_a[0], 1), "server2": round(loadgen.proc_cpu_ticks(srv2[0].pid) / os.sysconf("SC_CLK_TCK") - (cpu_a[1] or 0.0), 1)}
                 rec["rss2_mb"] = round(loadgen.proc_rss_mb(srv2[0].pid), 1)
             rec["split"] = split
             if prof:

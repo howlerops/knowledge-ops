@@ -6,7 +6,7 @@
 #   hlog30:       40 captures a writer + 10 pairs, probe off, with log_min_duration_statement = 0 on the harness database (statements per job)
 R=/var/tmp/ko-load177
 HERE=$(dirname "$0")
-BIN=${BIN:-ko-server-acct2}
+BIN=${BIN:-ko-server-acct3}
 for N in $1; do
   rm -f $R/res/acct-$N.jsonl $R/res/acct-$N.jsonl.fresh $R/res/acct-$N.jsonl.refresh $R/res/acct-$N.jsonl.repin
   E30="\"KO_ACCT_FILE\":\"$R/res/acct-$N.jsonl\""

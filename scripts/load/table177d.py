@@ -34,6 +34,9 @@ def mixed(d, items):
         hm = a.get("head_moved", {})
         fr = a.get("fresh", {})
         ask = a.get("ask") or {}
+        busy_s = (a.get("refresh_lane", {}).get("window_s") or 0) * (a.get("lane_busy_pct") or 0) / 100.0
+        lost = r.get("lost_attempt_s") or 0.0
+        r["lost_attempt_share"] = round(100 * lost / busy_s, 1) if busy_s else None
         print(f"| {name} ({tgt}) | {f(a.get('saves_per_s'), 2)} | {f(qe.get('queued'))} ({f(a.get('queue_max_during'))}) | {f(a.get('claims_s'))} | {f(lg.get('p50'))} / {f(lg.get('p95'))} / {f(lg.get('max'))} | "
               f"{rp.get('extract', {}).get('ok', 0)} / {rp.get('beliefs', {}).get('ok', 0)} | {r.get('reruns_total', 0)} ({hm.get('jobs', 0)}, {hm.get('worst', 0)}) | "
               f"{f(r.get('lost_attempt_s'))} ({f(r.get('lost_attempt_share'))} %) | {f(a.get('lane_busy_pct'))} % | {f(ask.get('p50'), 2)} / {f(ask.get('p95'), 2)} | {f(fr.get('max'))}, {f(fr.get('share_over_60'))} % |")
@@ -46,8 +49,8 @@ def mixed(d, items):
 
 
 def limiter(d, items):
-    print("| row | acked saves / s | rounds per detection run (calls) | job wall (ms), sources a job | limiter wait a job (ms) | detection step (ms) | stub peak in flight | claims stored after (s), queue at end (peak) | lag p50 / p95 / max (s) | lane busy | ask p50 / p95 / p99 (s), n | packs fresh max (s) |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| row | acked saves / s | rounds per detection run (calls) | job wall (ms), sources a job | limiter wait a job (ms) | detection step (ms) | stub peak in flight | claims stored after (s), queue at end (peak) | lag p50 / p95 / max (s) | lane busy | ask p50 / p95 / p99 (s), n | refresh job lane time (s) each | packs fresh max (s) |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for name, tag in items:
         a, lm = load(d, name, "analysis"), load(d, name, "limiter")
         dt = lm.get("detect") or {}
@@ -56,7 +59,7 @@ def limiter(d, items):
         fr = a.get("fresh", {})
         print(f"| {name} ({tag}) | {f(a.get('saves_per_s'), 2)} | {f(dt.get('rounds_mean'), 2)} ({f(dt.get('calls_mean'))}, max {f(dt.get('calls_max'))}) | {f(lm.get('job_wall_ms'))}, {f(lm.get('sources_a_job'))} | "
               f"{f(lm.get('limiter_wait_ms_a_job'))} | {f((lm.get('steps_ms') or {}).get('detect'))} | {f(lm.get('stub_peak_in_flight'))} | {f(a.get('claims_s'))}, {f(qe.get('queued'))} ({f(a.get('queue_max_during'))}) | "
-              f"{f(lg.get('p50'))} / {f(lg.get('p95'))} / {f(lg.get('max'))} | {f(a.get('lane_busy_pct'))} % | {f(ask.get('p50'), 2)} / {f(ask.get('p95'), 2)} / {f(ask.get('p99'), 2)}, {f(ask.get('n'))} | {f(fr.get('max'))} |")
+              f"{f(lg.get('p50'))} / {f(lg.get('p95'))} / {f(lg.get('max'))} | {f(a.get('lane_busy_pct'))} % | {f(ask.get('p50'), 2)} / {f(ask.get('p95'), 2)} / {f(ask.get('p99'), 2)}, {f(ask.get('n'))} | {a.get('refresh_lane', {}).get('refresh_jobs_s')} | {f(fr.get('max'))} |")
 
 
 def rows(d, items):
@@ -69,6 +72,19 @@ def rows(d, items):
         print(f"| {name} ({tgt}) | {f(a.get('saves_per_s'), 2)} | {f(qe.get('queued'))} ({f(a.get('queue_max_during'))}) | {f(a.get('claims_s'))} | {f(lg.get('p50'))} / {f(lg.get('p95'))} / {f(lg.get('max'))} | "
               f"{rp.get('extract', {}).get('ok', 0)} / {rp.get('beliefs', {}).get('ok', 0)} | {r.get('reruns_total', 0)} | {f(a.get('lane_busy_pct'))} % | "
               f"{f(fr.get('p50'))} / {f(fr.get('p95'))} / {f(fr.get('max'))}, {f(fr.get('share_over_60'))} % | {a.get('refresh_lane', {}).get('refresh_jobs_s')} |")
+
+
+def refreshtab(d, names):
+    print("| row | refresh | enqueued (s) | due (s), due minus enqueued | leased (s) | done (s) | leased after due (s) | leased after enqueue (s) | lane time (s) | lane busy between due and lease, job running at due | clock lag at that lease (max in the row, s) |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    for name in names:
+        x = load(d, name, "refresh2")
+        c = load(d, name, "clock")
+        for i, j in enumerate(x.get("jobs", []), 1):
+            b = j.get("between") or {}
+            run = b.get("running_at_due")
+            print(f"| {name} | {i} | {f(j.get('enq'))} | {f(j.get('due'))}, {f(j['due'] - j['enq']) if j.get('due') is not None and j.get('enq') is not None else '-'} | {f(j.get('lease'))} | {f(j.get('done'))} | {f(j.get('late_s'))} | {f(j.get('after_enq_s'))} | {f(j.get('lane_s'))} | "
+                  f"{f(b.get('lane_busy_share'), 2) if b else '-'}, {(run['kind'] + ' ' + str(run['len_s']) + ' s') if run else 'none'} | {f((c.get('lag_s') or {}).get('max'))} |")
 
 
 def refresh(d, names):
@@ -87,4 +103,4 @@ def refresh(d, names):
 if __name__ == "__main__":
     d, kind = sys.argv[1], sys.argv[2]
     items = [tuple(a.split("=", 1)) if "=" in a else (a, "") for a in sys.argv[3:]]
-    {"mixed": mixed, "limiter": limiter, "rows": rows}.get(kind, lambda d, i: refresh(d, [n for n, _ in i]))(d, items)
+    {"mixed": mixed, "limiter": limiter, "rows": rows, "refreshtab": lambda d, i: refreshtab(d, [n for n, _ in i])}.get(kind, lambda d, i: refresh(d, [n for n, _ in i]))(d, items)

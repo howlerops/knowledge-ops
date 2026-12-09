@@ -1,0 +1,1 @@
+{"name": "mx75c", "window_s": 71.1, "saves": 407, "kinds": {"Tick": {"s": 0.2, "pct": 0.2, "ms_a_save": 0.4}, "Remember": {"s": 2.4, "pct": 3.3, "ms_a_save": 5.8}, "Ingest": {"s": 57.9, "pct": 81.4, "ms_a_save": 142.2}, "pack_refresh": {"s": 10.4, "pct": 14.6, "ms_a_save": 25.6}}}

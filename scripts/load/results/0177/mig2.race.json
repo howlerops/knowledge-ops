@@ -1,0 +1,1 @@
+{"name": "mig2", "ingest": {"reruns": 20, "jobs": 11, "worst": 4, "per_job_p50": 1, "per_job_p95": 4, "gave_up": 0, "attempt_s": {"n": 9, "p50": 0.924, "p95": 5.809, "max": 5.809}, "lost_attempt_time_s": 19.2}}

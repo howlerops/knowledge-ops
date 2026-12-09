@@ -1,0 +1,1 @@
+{"name": "r75a", "window_s": 133.4, "saves": 801, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Ingest": {"s": 99.6, "pct": 74.7, "ms_a_save": 124.4}, "pack_refresh": {"s": 35.0, "pct": 26.3, "ms_a_save": 43.7}}}

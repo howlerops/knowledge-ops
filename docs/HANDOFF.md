@@ -308,6 +308,13 @@ shape of the real one (`evals/results/superseded/README.md`).
   live with an instant model and about 10 at 0.2 s; in mixed chat load thread summaries and
   new threads still force reruns (spec 0176). Found by 0173, spec 0175: `migrate` can deadlock
   with a concurrent commit.
+- **0175 to 0177:** `migrate` takes no table lock on a complete schema and commits retry a
+  deadlock (0175); thread summaries and new thread scopes no longer force ingest reruns, and
+  a group's conflict checks go out together (0176). Spike 0177: the reruns are gone in mixed
+  load; the 60 second pack bound fails at 0.2 s because the request-time drains lack the pass
+  clock (spec 0178); raising `KO_MODEL_MAX_CONCURRENCY` cuts detection rounds but does not
+  make one lane keep up. **Open: every timing in 0177 was about twice 0174's and the cause
+  (container or 0175/0176) is not known.** Two processes cannot share a text-index directory.
 
 ## Suggested order
 

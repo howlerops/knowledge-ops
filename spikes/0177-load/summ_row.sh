@@ -14,6 +14,9 @@ python3 -I limiter177.py $R $N > $OUT/$N.limiter.json 2>/dev/null
 python3 -I live177.py $R $N --json > $OUT/$N.analysis.json 2>/dev/null
 python3 -I repin177.py $R $N --json > $OUT/$N.repin.json 2>/dev/null
 python3 -I refresh177.py $R $N --json > $OUT/$N.refresh.json 2>/dev/null
+python3 -I clock177.py $R $N > $OUT/$N.clock.json 2>/dev/null
+python3 -I refresh2_177.py $R $N --json > $OUT/$N.refresh2.json 2>/dev/null
+python3 -I lanekinds177.py $R $N > $OUT/$N.lane.json 2>/dev/null
 python3 -I race177.py $R $N --json > $OUT/$N.race.json 2>/dev/null
 gzip -c $R/acct-$N.jsonl.repin > $OUT/acct-$N.jsonl.repin.gz 2>/dev/null
 

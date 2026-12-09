@@ -662,6 +662,53 @@ only added sources, capture proposals, threads or turns). 8 save-only writers, 1
 - Not measured: detection re-pins, mixed rows at 0.2 s, a second worker process, the
   limit between 25 and 35.
 
+## Mixed load, the model-call limit and the late refresh (spike 0177, 2026-12-09)
+
+`docs/spikes/0177-mixed-load-and-model-concurrency.md`. After specs 0175 and 0176. Same
+tenant and stub model as 0174.
+
+**Every timing in this spike is slower than 0174 by about a factor of two** (held backlog
+54 to 58 ms a save against 25 ms; every job kind slower by the same factor; server and
+Postgres CPU both doubled for the same commits). The spike did not run 0174's binary in
+the same session, so it is not known whether the container or specs 0175/0176 are the
+cause. Until that is settled, read the rates below as "in this session", not as a
+regression and not as the product's rate.
+
+- **Mixed load (8 chat writers, 8 ask clients).** The two rerun causes of 0174 (thread
+  summaries, new thread scopes) are gone after 0176: 0 reruns at 7.5 a second (0174: 21).
+  What is left is the 32 re-pin bound, from 10 a second (1 rerun at 10, 7 at 15). The
+  lane did not keep up at any rate run at latency 0 (lowest run: 7.5 target, 6.6
+  acknowledged, queue 602 at the end). At 0.2 s it keeps up at 1.7 saves a second and not
+  at 2.8, which is all 8 chat writers can push; a save costs 409 to 423 ms of lane there.
+- **Model-call limit (`KO_MODEL_MAX_CONCURRENCY` 8, 16, 32; save-only, 0.2 s).** Detection
+  rounds a job fall from 1.7 to 2.4 at 8, to 1.0 at 32; a job is 760 to 920 ms at 32
+  against 1,170 to 1,270 at 8. It shortens the backlog at 7.5 a second and does not make
+  the lane keep up at 10 or 15. Ask latency did not get worse (p95 0.79 to 0.98 s at 32,
+  0.86 to 1.02 at 8). The cost is calls in flight at the provider (peak 8, 16, 22);
+  behaviour at a real rate limit was not measured. No default is changed.
+- **The late refresh lease is explained.** The drains a write request starts (`settle` and
+  `spawn_worker` in `crates/api/src/routes.rs`, the reindex in `crates/api/src/config.rs`)
+  are built without the pass clock of spec 0170, so a long pass judges every lease at the
+  time it started and never sees a refresh become due. ADR 0018's bound held in 1 of 4
+  runs at 5 and 7.5 a second (max 51 to 78 s). With the clock at those three sites
+  (a local test build, not landed) refreshes were leased 0.5 to 4.1 s after due and the
+  bound held at 7.5 (max 58.0 s, one run). Spec 0178 lands it.
+- **Held backlog, latency 0, three runs:** 61.6, 66.8, 64.8 s (0174: 32.0). Correctness
+  unchanged: 0 missing, 0 leaks, 30 of 30 pairs with one conflict.
+- **`migrate` on a current schema beside 8 writers:** 7.5 to 12.3 ms, no error on either
+  side, longest gap between acknowledged saves 0.18 s. The second process started during
+  the writers' capture phase, not during the timed saves.
+- **Two server processes cannot share one text-index directory**: the second gets
+  `LockBusy` and "text index unavailable". A second process needs its own directory, or
+  the index needs one writer and many readers.
+- Ranked next (estimates): pack refresh that rebuilds only changed packs (25 to 33 ms a
+  save, 90 to 100 ms in mixed load at 0.2 s); Remember jobs beside ingest (about 100 ms
+  a save in mixed load at 0.2 s); re-pin without writing the window again (27 to 35 ms at
+  latency 0, and removes the re-pin-bound reruns). With all of them one lane is still
+  about 6.5 times short of 50 saves a second at 0.2 s: more lanes are needed as well.
+- Not measured: provider rate limits, the `queue unanswered question` and private-scope
+  rerun causes, mixed rows below 7.5 at latency 0, the pass-clock fix at other rates.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

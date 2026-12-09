@@ -1,0 +1,1 @@
+{"name": "r5b", "window_s": 129.2, "saves": 532, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Ingest": {"s": 101.4, "pct": 78.5, "ms_a_save": 190.6}, "pack_refresh": {"s": 39.6, "pct": 30.6, "ms_a_save": 74.3}}}

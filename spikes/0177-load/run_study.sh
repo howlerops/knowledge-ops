@@ -5,6 +5,7 @@
 HERE=$(dirname "$0")
 R=/var/tmp/ko-load177
 mkdir -p $R/done
+while [ -f $R/hold ] && [ -z "$NOHOLD" ]; do sleep 5; done   # a file $R/hold stops a batch from starting (a build or a diagnostic run is using the machine)
 for SPEC in $1; do
   IFS=: read N KIND RATE LAT LIM <<< "$SPEC"
   [ -f $R/done/$N ] && { echo "== $N already done"; continue; }
@@ -14,7 +15,7 @@ for SPEC in $1; do
   echo "== $N $KIND $RATE lat=$LAT lim=${LIM:-default} $(date +%T)"
   KO_LOAD_LATENCY_LIVE=$LAT KO_TAIL_S=$TAIL KO_MIX_SECS=${MIXSECS:-120} $HERE/run_live.sh $KIND $N $RATE "$EXTRA" > $R/$N.out 2>&1
   if grep -q '"event": "level"' $R/res/$N.jsonl 2>/dev/null; then
-    $HERE/summ_row.sh $N > /dev/null 2>&1
+    KO_LOAD_LATENCY_LIVE=$LAT $HERE/summ_row.sh $N > /dev/null 2>&1
     touch $R/done/$N
     echo "== $N done $(date +%T)"
   else

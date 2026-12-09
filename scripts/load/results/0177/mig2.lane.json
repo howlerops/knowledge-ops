@@ -1,0 +1,1 @@
+{"name": "mig2", "window_s": 120.2, "saves": 2100, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Ingest": {"s": 119.5, "pct": 99.5, "ms_a_save": 56.9}, "pack_refresh": {"s": 62.4, "pct": 51.9, "ms_a_save": 29.7}}}
