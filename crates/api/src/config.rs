@@ -789,7 +789,7 @@ pub async fn reindex_all(runtime: &Runtime) {
             tracing::warn!(%tenant, error = %e, "cannot queue a reindex");
         }
     }
-    ko_worker::Worker::new(runtime.clone())
+    crate::routes::server_worker(runtime.clone())
         .run_until_idle(chrono::Utc::now())
         .await;
 }

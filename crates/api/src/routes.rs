@@ -40,6 +40,16 @@ const MAX_LIMIT: usize = 200;
 /// How often a merge into `main` is tried when other writers keep moving the head (spec 0093).
 const MERGE_TRIES: usize = 10;
 
+/// The only way this crate builds a `ko_worker::Worker` for the running server (spec 0179).
+///
+/// It has the pass clock (spec 0170), so a pack refresh that falls due while a long pass runs
+/// is leased next, not after the pass: the drains a request starts need it as much as the
+/// background ones. `tests/request_drain_clock.rs` fails if another `Worker::new` appears in
+/// `src`. Tests that fix the time build their own workers.
+pub(crate) fn server_worker(runtime: ko_worker::Runtime) -> ko_worker::Worker {
+    ko_worker::Worker::new(runtime).with_pass_clock(ko_worker::monotonic_clock())
+}
+
 /// With `worker_inline`, runs queued jobs to idle before the caller responds.
 ///
 /// Every request that writes calls this, so many drains run at once; the worker keeps one job
@@ -56,9 +66,7 @@ pub(crate) async fn settle(state: &ApiState) {
     if state.worker_inline {
         let runtime = state.runtime.clone();
         let drain = tokio::spawn(async move {
-            ko_worker::Worker::new(runtime)
-                .run_until_idle(Utc::now())
-                .await;
+            server_worker(runtime).run_until_idle(Utc::now()).await;
         });
         if let Err(e) = drain.await {
             // A panic inside a job; the worker's own accounting has the job. Never its content.
@@ -91,9 +99,7 @@ pub(crate) fn spawn_worker(state: &ApiState) {
     if state.worker_inline {
         let runtime = state.runtime.clone();
         tokio::spawn(async move {
-            ko_worker::Worker::new(runtime)
-                .run_until_idle(Utc::now())
-                .await;
+            server_worker(runtime).run_until_idle(Utc::now()).await;
         });
     }
 }

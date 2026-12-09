@@ -697,3 +697,15 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   the `text_index = "disk" | "memory"` field of the start-up log say which (never the path). Search at the head
   of `main` always goes through it. The test world (`tests/common`) has an in-memory one unless
   `WorldOptions.without_text_index`.
+
+## The pass clock at every server drain (spec 0179)
+
+- Every `ko_worker::Worker` the running server builds comes from `routes::server_worker`, which adds
+  `with_pass_clock(monotonic_clock())` (spec 0170, ADR 0018: a due pack refresh goes first). That is the
+  background drains in `serve.rs`, `settle` and `spawn_worker` in `routes.rs`, and the reindex drain in
+  `config.rs`. Without the clock a request's drain leases a long queue at the `now` it started with and a
+  refresh that fell due meanwhile waits for the pass to end (spike 0177: leased up to 53 s late).
+- Never call `Worker::new` in `crates/api/src` anywhere else; add a site by calling `server_worker`.
+  `tests/request_drain_clock.rs` fails on a second `Worker::new` in `src`, and on a constructor without
+  the clock. It is a source check: the clock is real monotonic time, so a router test would need a sleep.
+  Tests that fix the time build their own workers in `tests/` and are not affected.
