@@ -579,3 +579,16 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   partial and the job back in the queue with one attempt; more saves than `MAX_REPINS` fall to one worker rerun).
   `CountingStore::ingest_racers` runs a writer before each commit of an ingest job (`extract knowledge`, `detect conflicts`,
   `recompute claim beliefs`) and `ingest_attempts` lists the attempts.
+
+## Chat load does not rerun an ingest job (spec 0176)
+
+- No change in `src/`. The mixed load of spike 0174 reran ingest because a thread summary (`ThreadSummary`) and a new thread
+  (`Scope`) were not on the re-pin list; both are now (a scope only when no source of the job is in it, and only a `People` scope),
+  with `TopicStats`. The chat commits that remain not harmless: a person's first private scope, sharing a thread, deleting it,
+  memories, an erasure, and the `Question` the answer step queues for a question it cannot answer (a chat question with no answer
+  during an ingest job still costs a worker rerun; ingest compares open questions by text). Full table: `crates/conflict/AGENTS.md`.
+- A conflict-check group is one wave up to `MAX_CONCURRENT_CHECKS` (32) and the model limiter: `KO_MODEL_MAX_CONCURRENCY` (default 8,
+  at most 32) decides how many of a group's checks reach the provider at once.
+- Test: `tests/ingest_survives_saves.rs::a_chat_exchange_landing_during_an_ingest_job_costs_it_commits_and_nothing_else` (the real
+  `create_thread` and `chat_ask`, including a thread summary written and rewritten, 1, 6 and 25 times before the extraction commit:
+  one lease, one run, the same model calls and result as a quiet run).

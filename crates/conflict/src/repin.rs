@@ -16,16 +16,22 @@
 //! - a `Source` that did not exist at the commit's parent (a pure addition; the sources a job
 //!   reads exist before it starts, and it never lists the type), or
 //! - a node of a type in [`UNREAD_TYPES`], which no job of ingest, conflict detection or belief
-//!   scoring reads.
+//!   scoring reads, or
+//! - a `Scope` of kind `People` that did not exist at the commit's parent and that none of the
+//!   `watched` nodes is in (a chat thread's own scope, spec 0176; see
+//!   [`new_scope_is_unread`] for why nothing a job reads can change).
 //!
 //! and each edge it changes starts at one of those nodes and ends at one of them or at a
 //! `Scope`. A deletion, a changed existing `Source` (an erasure, a marker), a claim, an
-//! entity, a conflict, a question, an ontology node, a person, a role, a scope, a merge commit
-//! and anything the list does not name make the answer `false`.
+//! entity, a conflict, a question, an ontology node, a person, a role, a changed existing
+//! scope, a new scope of another kind or one a watched node is in, a merge commit and
+//! anything the list does not name make the answer `false`.
 
 use std::collections::BTreeSet;
 
-use ko_kernel::{CommitId, KernelType, NodeId, Scope, Source, TenantCtx, TypeName};
+use ko_kernel::{
+    CommitId, KernelType, Node, NodeId, Record, Scope, ScopeKind, Source, TenantCtx, TypeName,
+};
 use ko_store::{Commit, Ref, Store, StoreError};
 
 /// The node type of an ontology type definition (`ko_ontology::ONTOLOGY_TYPE`).
@@ -38,9 +44,24 @@ const ONTOLOGY_TYPE: &str = "OntologyType";
 pub const MAX_REPINS: usize = 32;
 
 /// Node types nobody on the ingest path reads: the capture proposal an API save marks as saved
-/// and the chat thread and turns a chat exchange writes (`ko-chat`; a higher layer, so by
-/// name). A commit that changes them, and only them and new Sources, is harmless to a job.
-pub const UNREAD_TYPES: &[&str] = &["CaptureProposal", "Thread", "Turn"];
+/// and the chat thread, turns, running thread summary and topic counters a chat exchange writes
+/// (`ko-chat`; a higher layer, so by name). A commit that changes them, and only them, new
+/// Sources and (see [`new_scope_is_unread`]) new chat-thread scopes, is harmless to a job.
+///
+/// `ThreadSummary` and `TopicStats` (spec 0176): no ingest, detection or belief read lists
+/// either type or reaches it by property (every `nodes_by_prop` there names `Claim` or
+/// `Conflict`; `TopicStats` has a `subject` property, which only a read of that type could
+/// match); the text search detection uses is asked for `Claim` nodes only (the index filters by
+/// type before it ranks, and the store's search likewise); the embedding index never holds
+/// either (`ko-index` `NOT_KNOWLEDGE`); entities are listed only for types the ontology defines
+/// (guarded below) and `Topic`/`Person`.
+pub const UNREAD_TYPES: &[&str] = &[
+    "CaptureProposal",
+    "Thread",
+    "Turn",
+    "ThreadSummary",
+    "TopicStats",
+];
 
 /// Commits read back from the new head, a first look and a longer one. Past the second the log
 /// cannot say what changed.
@@ -146,6 +167,13 @@ async fn commit_adds_only_unread(
             if store.get_node(ctx, &before, *id).await?.is_some() {
                 return Ok(false);
             }
+        } else if ty == Scope::TYPE {
+            // A chat thread's own scope (spec 0176); a changed existing scope is not harmless.
+            if defined.contains(ty)
+                || !new_scope_is_unread(store, ctx, commit, parent, &node, watched).await?
+            {
+                return Ok(false);
+            }
         } else if !UNREAD_TYPES.contains(&ty) || defined.contains(ty) {
             return Ok(false);
         }
@@ -165,6 +193,60 @@ async fn commit_adds_only_unread(
             if to.ty.as_str() != Scope::TYPE {
                 return Ok(false);
             }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the `Scope` node `node`, changed by `commit` (whose parent is `parent`), is a new
+/// scope that cannot change any result of a job whose sources or claims are `watched` (spec
+/// 0176). All must hold, else `false`:
+///
+/// - it did not exist at the parent (a changed scope can change who may read what, or which
+///   kind a scope id means);
+/// - it is of kind `People` (a chat thread's scope; a new `Tenant`, `Team` or private scope
+///   could be found by kind, `View::scope_for` and `Tx::ensure_scope`, in place of the
+///   existing one);
+/// - no watched node is in it, and every watched node can be read at the commit.
+///
+/// Why nothing else a job reads can be in it: a node that existed at the parent cannot name a
+/// scope created after it (scope ids are drawn fresh and a claim naming an unknown scope is an
+/// error, `UnknownScope`); a node written after it, up to the head, is checked by this same
+/// rule (only unread types and new Sources). What reads the scope table: `Graph::view` and
+/// `Tx` list every `Scope` node, but only to look scopes up by id (authorization,
+/// `UnknownScope`, `scope_kind`) or by kind (`scope_for`, `ensure_scope`; ingest, detection and
+/// belief scoring call neither, and the only caller on a job's path, a connector sync, asks for
+/// `Tenant`). Extraction reads the kinds of the scopes of its sources and entities by id.
+async fn new_scope_is_unread(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    commit: &Commit,
+    parent: &CommitId,
+    node: &Node,
+    watched: &BTreeSet<NodeId>,
+) -> Result<bool, StoreError> {
+    if store
+        .get_node(ctx, &Ref::Commit(parent.clone()), node.id)
+        .await?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let Ok(record) = Record::<Scope>::from_node(node) else {
+        return Ok(false);
+    };
+    if NodeId::from(record.value.id) != node.id
+        || !matches!(record.value.kind, ScopeKind::People(_))
+    {
+        return Ok(false);
+    }
+    let at = Ref::Commit(commit.id.clone());
+    for id in watched {
+        let Some(read) = store.get_node(ctx, &at, *id).await? else {
+            return Ok(false);
+        };
+        if read.scopes.contains(&record.value.id) {
+            return Ok(false);
         }
     }
     Ok(true)

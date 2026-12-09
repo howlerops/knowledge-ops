@@ -1000,3 +1000,159 @@ async fn a_domain_type_that_shares_a_name_with_a_chat_type_is_read_by_the_job() 
 fn sys_of(w: &World) -> TenantCtx {
     w.sys()
 }
+
+// ---- chat commits (spec 0176) -------------------------------------------------------------
+
+impl World {
+    /// The commits of a chat exchange, with the shape `ko-chat` gives them (what each writes is
+    /// in `crates/conflict/AGENTS.md`; the worker's tests use the real thing): a thread with a
+    /// scope of its own, a turn, a thread summary written and then rewritten. `n` picks one.
+    fn chat_racer(&self, n: usize) -> Racer {
+        let graph = self.graph.clone();
+        let sys = self.sys();
+        let person = self.bob;
+        Box::new(move || {
+            Box::pin(async move {
+                let node = |ty: &str, id: NodeId, scope: ScopeId| Node {
+                    id,
+                    ty: TypeName::new(ty),
+                    props: BTreeMap::from([("n".to_owned(), json!(n))]),
+                    labels: LabelSet::empty(),
+                    scopes: BTreeSet::from([scope]),
+                };
+                let mut tx = graph.tx(&sys, &main_branch()).await.unwrap();
+                let (scope, thread) = (ScopeId::new(), NodeId::new());
+                let message = match n % 3 {
+                    0 => {
+                        tx.put(
+                            Record::new(Scope {
+                                id: scope,
+                                kind: ScopeKind::People(BTreeSet::from([person])),
+                                name: format!("thread:{n}"),
+                            })
+                            .with_scope(scope),
+                        )
+                        .unwrap();
+                        tx.put_node(node("Thread", thread, scope)).unwrap();
+                        "create chat thread"
+                    }
+                    1 => {
+                        let turn = NodeId::new();
+                        tx.put_node(node("Turn", turn, scope)).unwrap();
+                        tx.link("turn_of", turn, thread);
+                        tx.put_node(node("Thread", thread, scope)).unwrap();
+                        "chat turn"
+                    }
+                    _ => {
+                        let summary = NodeId::from_uuid(uuid::Uuid::from_u128(8));
+                        tx.put_node(node("ThreadSummary", summary, scope)).unwrap();
+                        tx.put_node(node("Thread", thread, scope)).unwrap();
+                        "summarise chat thread"
+                    }
+                };
+                tx.commit_at(Cause::Human, message, Vec::new(), ts())
+                    .await
+                    .unwrap();
+            })
+        })
+    }
+
+    /// A writer that creates a scope of `kind`, and (with `rewrite`) one that changes the
+    /// scope `id` to that kind.
+    fn scope_racer(&self, id: ScopeId, kind: ScopeKind) -> Racer {
+        let graph = self.graph.clone();
+        let sys = self.sys();
+        Box::new(move || {
+            Box::pin(async move {
+                let mut tx = graph.tx(&sys, &main_branch()).await.unwrap();
+                tx.put(
+                    Record::new(Scope {
+                        id,
+                        kind,
+                        name: "a scope".to_owned(),
+                    })
+                    .with_scope(id),
+                )
+                .unwrap();
+                tx.commit_at(Cause::Human, "a scope", Vec::new(), ts())
+                    .await
+                    .unwrap();
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn chat_commits_that_land_before_each_commit_do_not_redo_the_job() {
+    let (quiet_snapshot, extractions, checks) = quiet().await;
+    for step in [
+        "extract knowledge",
+        "detect conflicts",
+        "recompute claim beliefs",
+    ] {
+        for racers in [1usize, 6, 25] {
+            let w = world().await;
+            let sources = the_group(&w).await;
+            w.script(group_reply());
+            for n in 0..racers {
+                w.racing.push(step, w.chat_racer(n));
+            }
+            let before = w.racing.attempts_of(step);
+            w.ingest(&sources).await.unwrap();
+            assert_eq!(w.racing.waiting(), 0, "{step}, {racers}: all landed");
+            assert_eq!(
+                w.racing.attempts_of(step) - before,
+                racers + 1,
+                "{step}, {racers} chat commits: one commit again for each"
+            );
+            assert_eq!(w.calls(Purpose::Extraction), extractions, "{step} {racers}");
+            assert_eq!(w.calls(Purpose::ConflictCheck), checks, "{step} {racers}");
+            assert_eq!(w.snapshot().await, quiet_snapshot, "{step}, {racers}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_changed_scope_or_a_new_scope_of_another_kind_plans_the_job_again() {
+    // A thread's scope that exists before the job, then changed by a writer (`share chat
+    // thread` adds a person to it) during the job.
+    let w = world().await;
+    let existing = ScopeId::new();
+    (w.scope_racer(existing, ScopeKind::People(BTreeSet::from([w.bob]))))().await;
+    let sources = the_group(&w).await;
+    w.script(group_reply());
+    w.racing.push(
+        "extract knowledge",
+        w.scope_racer(existing, ScopeKind::People(BTreeSet::from([w.bob, w.cleo]))),
+    );
+    let err = w.ingest(&sources).await.unwrap_err();
+    assert!(is_head_moved(&err), "a changed scope: {err:?}");
+
+    // A new scope that is not a chat thread's: it is found by kind (`scope_for`).
+    for kind in [
+        ScopeKind::Tenant,
+        ScopeKind::Team(TeamId::new()),
+        ScopeKind::PersonPrivate(w.bob),
+    ] {
+        let w = world().await;
+        let sources = the_group(&w).await;
+        w.script(group_reply());
+        w.racing.push(
+            "extract knowledge",
+            w.scope_racer(ScopeId::new(), kind.clone()),
+        );
+        let err = w.ingest(&sources).await.unwrap_err();
+        assert!(is_head_moved(&err), "{kind:?}: {err:?}");
+    }
+
+    // A new scope of a chat thread's kind that no source of the group is in is harmless.
+    let w = world().await;
+    let sources = the_group(&w).await;
+    w.script(group_reply());
+    w.racing.push(
+        "extract knowledge",
+        w.scope_racer(ScopeId::new(), ScopeKind::People(BTreeSet::from([w.bob]))),
+    );
+    w.ingest(&sources).await.unwrap();
+    assert_eq!(w.calls(Purpose::Extraction), 1);
+}

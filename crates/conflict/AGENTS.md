@@ -47,7 +47,7 @@ implements it.
 ## Concurrent checks (spec 0057)
 
 - `detect` works in three phases: candidates and prompts for every new claim (serial, reads only
-  the stored head), the model calls (concurrent, at most `MAX_CONCURRENT_CHECKS` = 8 in flight,
+  the stored head), the model calls (concurrent, at most `MAX_CONCURRENT_CHECKS` = 32 in flight (8 before spec 0176),
   `futures` `buffered`, so replies come back in claim order), then the verdicts are applied and
   committed serially in the original claim order. The result equals the sequential one.
 - A schema-violating or truncated reply is "no findings" for its own claim only. Any other model
@@ -193,10 +193,10 @@ implements it.
 - `repin` (`pub mod`, `repin.rs`): `only_adds_unread(store, ctx, since, head, watched)` answers whether every commit after
   `since`, up to `head`, only adds what no job on the ingest path reads, and `commits_between` is the log read it rests on (the
   pattern of `moved_keys` in `ko-packs`, spec 0170). It is an allowlist: a commit is harmless when each node it changes is a
-  `Source` that did not exist at the commit's parent, or of a type in `UNREAD_TYPES` (`CaptureProposal`, `Thread`, `Turn`: the
-  API's save and chat writes; names, because `ko-chat` is a higher layer), and each edge it changes starts at such a node and
-  ends at one or at a `Scope`. A deletion, a changed existing Source (an erasure, a marker), a claim, entity, conflict,
-  question, ontology node, person, role, scope, a merge commit, more than 4,096 changed items, a head the log (64, then 2,048
+  `Source` that did not exist at the commit's parent, or of a type in `UNREAD_TYPES` (`CaptureProposal`, `Thread`, `Turn`, and since
+  spec 0176 `ThreadSummary`, `TopicStats`, and a new chat-thread `Scope`, see below: the API's save and chat writes; names, because
+  `ko-chat` is a higher layer), and each edge it changes starts at such a node and ends at one or at a `Scope`. A deletion, a changed existing Source (an erasure, a marker), a claim, entity, conflict,
+  question, ontology node, person, role, a scope (other than the new one of spec 0176), a merge commit, more than 4,096 changed items, a head the log (64, then 2,048
   commits) does not connect, and anything not named make it `false`, and `false` is always safe (the caller plans again).
   `watched` are node ids that must not change at all. `MAX_REPINS` = 32. `UNREAD_TYPES` names a type only when the tenant's
   ontology (read at the new head) does not define a domain type of that name (`Turn`, `Thread` are valid domain type names).
@@ -218,3 +218,79 @@ implements it.
 - Not done: `sweep` (settle) has the same shape (model checks, then one commit) but its errors are swallowed ("left for the
   next pass"), it makes model calls only for an open conflict with a claim about its subject not yet swept, and its apply step
   also writes markers; it was not given a re-pin. Tests: `tests/detect_survives_saves.rs`.
+
+## Chat commits and the re-pin rule; the conflict checks of a group (spec 0176)
+
+### What `ko-chat` (and the answer step) commit, and the verdict of `only_adds_unread`
+
+| commit message | what it writes | verdict |
+|---|---|---|
+| `create chat thread` | a new `Scope` (`People`, in itself) and the `Thread` | harmless: a new People scope that no watched node is in (rule below); `Thread` on the list |
+| `chat turn` | a `Turn`, edge `turn_of` Turn to Thread, the `Thread` (updated), a `TopicStats` per cited subject, and for a noted statement a `CaptureProposal` and, the person's first time, a `PersonPrivate` scope (`ensure_scope`) | harmless, except the commit that creates the person's private scope (a new scope not of kind `People`: not harmless; once per person) |
+| `summarise chat thread` | a `ThreadSummary` (new, then rewritten) and the `Thread` (`summarised_through`) | harmless (new, spec 0176) |
+| `rename chat thread` | the `Thread` | harmless (already) |
+| `share chat thread`, `unshare chat thread` | the thread's existing `Scope` (members changed) and the `Thread` | not harmless: a changed existing scope |
+| `delete chat thread` | deletes the thread, its turns, summary, edges | not harmless: a deletion |
+| `save chat capture` | a new `Source` (`add_source`) and the `CaptureProposal` marked saved | harmless (0172) |
+| `dismiss chat capture` | the `CaptureProposal` | harmless (0172) |
+| `chat correction` | a new `Source`, a `Claim` (`assert_claim`) | not harmless: a claim |
+| `rate chat turn` | a `Feedback` | not on the list: nothing on the ingest path reads it (checked by text search of the workspace), but the load of spec 0174 does not write it and it was not asked for |
+| `add memory`, `update memory`, `delete memory`, `remember` (the worker's `Remember` job), `chat settings` | `Memory` and `ChatSettings` nodes, deletions of old memories, a `PersonPrivate` scope | not on the list: deletions and new scopes in the same commits; `Remember` runs on the tenant's lane, so it cannot land inside a job. Candidates for a later spec |
+| `erase person's chat text`, `delete person's memories` | blanked turns, threads, summaries, an `ErasureMark` | not harmless (erasure) |
+| `queue unanswered question`, `count repeated unanswered question` (`ko-answer`, written on a chat question the knowledge cannot answer) | a `Question`, or its `asks` count | not harmless: ingest compares the open questions by text |
+
+### What reads `ThreadSummary` and `Scope` on the ingest, detection and belief paths
+
+- `ThreadSummary` (and `TopicStats`): nothing. Checked by reading every read of those paths: the by-property reads
+  (`claims_about`, conflicts by `claims` or `status`, the ingest's claims by `subject`, belief's conflicts by `claims`) each name
+  `Claim` or `Conflict` as the type (a `TopicStats` has a `subject` property; only a read of its own type could match it); whole-type
+  listings in ingest are of the ontology's domain types, `Topic` and `Person` (the name guard makes a domain type called
+  `ThreadSummary` or `TopicStats` not harmless); the text search (`text.search(.., Some(&[Claim]), ..)` and the store's `search_text`
+  with the same filter; the filter is applied before ranking, so a summary cannot take a place in the limit); the embedding
+  index never holds either type (`ko-index` `NOT_KNOWLEDGE`); belief reads claims and conflicts. Test: `tests/repin_chat_commits.rs`.
+- `Scope`: `Graph::view` and `Tx::start` list every `Scope` node once (`load_scopes`, `ScopeCache`), but the table is used to look
+  scopes up by id (authorization, which the system principal bypasses, `UnknownScope` when a claim names a scope, `scope_kind`) and by
+  kind (`scope_for`, `ensure_scope`). Ingest, detection and belief scoring call neither `scope_for` nor `ensure_scope`; the one
+  `scope_for` on a job's path is a connector sync, asking for `Tenant`. Extraction reads the kinds of the scopes of its sources and
+  entities by id (`scope_kinds`). Nothing lists scopes as a whole and lets the result depend on how many there are.
+- The assumption: a node that existed before a scope was created does not name it. Scope ids are fresh and `assert_claim` refuses an
+  unknown scope; only a system writer could name one before it exists (`add_source` accepts it from the system). A job's own sources
+  and claims (`watched`) are checked for exactly that; other nodes it reads are not (they were written by ingest, which names known
+  scopes only).
+
+### The rule
+
+A `Scope` node changed by a commit in between is harmless only if all hold (`new_scope_is_unread`): it did not exist at the commit's
+parent; it is of kind `People` (a new `Tenant`, `Team`, `PersonPrivate`, `PersonProfile` scope could be found by kind in place of the
+existing one); no watched node (the job's sources, or the new claims for detection) names its id, and every watched node can be read at
+the commit. A changed existing scope (`share chat thread`), a new scope of another kind, and a new scope a watched node is in are not
+harmless. The name guard (a domain type of the same name is read, so never harmless) applies to every name on the list, `Scope` too.
+`UNREAD_TYPES` = `CaptureProposal`, `Thread`, `Turn`, `ThreadSummary`, `TopicStats`.
+
+`MAX_REPINS` stays 32. Each re-pin checks only the commits since the previous head (`since` moves with the head), so a longer chain
+costs no more per step; a higher bound would only keep a job that loses every rewrite (writes 28 ms apart against a rewrite of 8 to
+40 ms) holding the lane longer before the same worker rerun, and the spike has no row that says where the bound should be (at 35 a
+second it was the only cause of reruns, 10 in 6 jobs; at 0.2 s model latency at most 3 re-pins were needed). Reading several moved
+heads in one log read would save the log reads (about 3 ms each), not the rewrites; not done, no test shows a gain.
+
+### The conflict checks of a group
+
+- Detection is not rounds per claim or a second pass. `detect` gathers every new claim's candidates first (serial reads, no model),
+  then sends the checks with `buffered(cap)` and applies the verdicts in claim order in one commit. The cap was
+  `MAX_CONCURRENT_CHECKS` = 8, the model limiter's default places (`RetryPolicy::max_concurrency`), so a group of 20 to 25 new claims
+  was three waves of 0.2 s (the 638 ms of spike 0174), whatever the limiter had free. No check depends on another's reply: the
+  dependent steps are the ones around them (extraction before detection; the settle sweep after the detection commit, because it
+  reads the conflicts that commit wrote; the recheck of an unusable reply in the next settle pass).
+- Now `MAX_CONCURRENT_CHECKS` = 32 (the largest `KO_MODEL_MAX_CONCURRENCY`) is only a ceiling on fan-out, and the model limiter
+  bounds what reaches the provider. `ConflictEngine::with_check_concurrency(n)` sets another cap for one engine (1 is the
+  one-call-at-a-time reference). Results, order, `log_check`, the unusable-reply counters, the one commit and the number of calls do
+  not depend on it (`buffered` keeps job order; every call is awaited before the first error, in claim order, is returned).
+  The sweep's checks use the same cap. With the default limiter (8 places) a group of more than 8 checks is still more than one round
+  of calls: the rest wait in the limiter's background queue. `KO_MODEL_MAX_CONCURRENCY` up to 32 is what makes a group one round.
+- Not done: starting a check while later claims' candidates are still being gathered (it would make calls for a group whose gathering
+  then fails, so "same calls as before" would not hold).
+- Tests: `tests/detect_checks_together.rs` (a gate the test opens: K in flight together, held at the cap, an engine's own cap,
+  equal to the one-at-a-time result including an unusable reply, the first error in claim order and all calls made),
+  `tests/repin_chat_commits.rs`, `tests/detect_survives_saves.rs` (chat commits 1, 6, 25 before the commit).
+  `tests/detect.rs::concurrent::checks_overlap_but_never_exceed_the_limit` used 20 claims and asserted a peak of the constant; with
+  the constant 32 it uses `MAX_CONCURRENT_CHECKS + 8` claims (same assertion).

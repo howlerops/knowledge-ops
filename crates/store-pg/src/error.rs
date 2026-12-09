@@ -26,8 +26,39 @@ impl From<PgStoreError> for StoreError {
     }
 }
 
-/// `sqlx` (or any displayable) error as the trait's backend error.
-pub(crate) fn be(e: impl std::fmt::Display) -> StoreError {
+/// Marks the message of a backend error that Postgres reported as a deadlock (SQLSTATE 40P01). The
+/// transaction that got it was rolled back, so a commit may be tried again (`is_deadlock`).
+pub(crate) const DEADLOCK_TAG: &str = "[40P01]";
+
+/// SQLSTATE of a database error, if `e` is one.
+pub(crate) fn sqlstate(e: &sqlx::Error) -> Option<String> {
+    e.as_database_error()
+        .and_then(|d| d.code().map(|c| c.into_owned()))
+}
+
+/// Postgres chose this session as the victim of a deadlock; nothing it did in the transaction stays.
+pub(crate) fn is_deadlock_error(e: &sqlx::Error) -> bool {
+    sqlstate(e).as_deref() == Some("40P01")
+}
+
+/// `LOCK TABLE .. NOWAIT` or `lock_timeout` refused a lock (SQLSTATE 55P03).
+pub(crate) fn is_lock_unavailable(e: &sqlx::Error) -> bool {
+    sqlstate(e).as_deref() == Some("55P03")
+}
+
+/// Whether a commit failed because Postgres rolled it back as a deadlock victim.
+pub(crate) fn is_deadlock(e: &StoreError) -> bool {
+    matches!(e, StoreError::Backend(m) if m.starts_with(DEADLOCK_TAG))
+}
+
+/// `sqlx` (or any displayable) error as the trait's backend error. A deadlock victim's message
+/// starts with [`DEADLOCK_TAG`], so the commit path can tell it from the other failures.
+pub(crate) fn be<E: std::fmt::Display + 'static>(e: E) -> StoreError {
+    if let Some(err) = (&e as &dyn std::any::Any).downcast_ref::<sqlx::Error>()
+        && is_deadlock_error(err)
+    {
+        return StoreError::Backend(format!("{DEADLOCK_TAG} {e}"));
+    }
     StoreError::Backend(e.to_string())
 }
 
@@ -45,6 +76,7 @@ mod tests {
             StoreError::from(PgStoreError::InvalidUrl("x".into())),
             StoreError::Backend(_)
         ));
+        assert!(!is_deadlock(&be("deadlock detected")));
         assert!(matches!(
             StoreError::from(PgStoreError::Store(StoreError::EmptyCommit)),
             StoreError::EmptyCommit

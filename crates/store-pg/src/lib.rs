@@ -24,6 +24,7 @@ mod error;
 mod group;
 mod ident;
 mod lineage;
+mod migrate;
 mod purge;
 mod rows;
 mod scoped;
@@ -46,7 +47,7 @@ pub use error::PgStoreError;
 pub use lineage::Head;
 pub use purge::ScrubReport;
 
-use error::be;
+use error::{be, is_lock_unavailable};
 use rows::node_from_row_as;
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -173,18 +174,69 @@ impl PgStore {
     }
 
     /// Creates the tables (idempotent, safe to run from several processes at once).
+    ///
+    /// Never deadlocks with a commit (spec 0175, `migrate.rs`): a database that is complete costs
+    /// catalog reads only; one that is not takes the locks it needs with `NOWAIT` (a busy table is an
+    /// error, never a wait) and starts over after a pause until it has them all, or after about a
+    /// minute and a half gives up with an error (running `migrate` again is safe).
     pub async fn migrate(&self) -> Result<(), PgStoreError> {
+        let mut attempt = 0;
+        while !self.apply_schema_once().await? {
+            attempt += 1;
+            if attempt >= migrate::LOCK_ATTEMPTS {
+                return Err(PgStoreError::Store(StoreError::Backend(
+                    "migrate: a table it must change stayed busy; run it again".to_owned(),
+                )));
+            }
+            tokio::time::sleep(migrate::pause(attempt)).await;
+        }
+        self.ty_column
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.index_partitions().await
+    }
+
+    /// One try at the schema step. `Ok(false)`: a lock was busy, nothing was changed.
+    async fn apply_schema_once(&self) -> Result<bool, PgStoreError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(MIGRATE_LOCK)
             .execute(&mut *tx)
             .await?;
-        Self::set_aside_typed_index_0157(&mut tx).await?;
+        match Self::apply_schema_in(&mut tx).await {
+            Ok(true) => {
+                tx.commit().await?;
+                Ok(true)
+            }
+            Ok(false) => {
+                tx.rollback().await?;
+                Ok(false)
+            }
+            Err(PgStoreError::Database(e)) if is_lock_unavailable(&e) => {
+                tx.rollback().await?;
+                Ok(false)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn apply_schema_in(tx: &mut sqlx::PgConnection) -> Result<bool, PgStoreError> {
+        if migrate::schema_is_current(tx).await? {
+            return Ok(true);
+        }
+        if !migrate::lock_for_ddl(tx).await? {
+            return Ok(false);
+        }
+        // A net for the locks the statements below take beyond the ones held now (objects made in
+        // this transaction, catalog rows): a refusal is a retry, never a wait for a commit.
+        sqlx::query("SET LOCAL lock_timeout = '200ms'")
+            .execute(&mut *tx)
+            .await?;
+        Self::set_aside_typed_index_0157(tx).await?;
         sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
-        tx.commit().await?;
-        self.ty_column
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.index_partitions().await
+        Ok(true)
     }
 
     /// Builds the `props` index on every text partition that has none (databases made before
@@ -274,8 +326,8 @@ impl PgStore {
     }
 
     /// Drops the typed index of spec 0157 once the new one is valid on every partition (the new
-    /// parent index is valid then). A statement that waits for the locks on every partition has
-    /// 10 seconds; if it cannot get them, or fails for any other reason, the old index stays (it
+    /// parent index is valid then). A statement that needs the locks on every partition takes them
+    /// with `NOWAIT`, a few seconds of tries; if it cannot get them, or fails for any other reason, the old index stays (it
     /// costs a write per node version and nothing else) and the next `migrate` tries again.
     async fn drop_typed_index_0157(conn: &mut sqlx::PgConnection) {
         let ready: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
@@ -293,22 +345,62 @@ impl PgStore {
         .fetch_all(&mut *conn)
         .await;
         for name in old.unwrap_or_default() {
-            let done = async {
-                sqlx::query("SET lock_timeout = '10s'")
-                    .execute(&mut *conn)
-                    .await?;
-                let r = sqlx::query(AssertSqlSafe(format!("DROP INDEX {name}")))
-                    .execute(&mut *conn)
-                    .await;
-                sqlx::query("RESET lock_timeout")
-                    .execute(&mut *conn)
-                    .await?;
-                r.map(|_| ())
+            let mut result = Ok(false);
+            for attempt in 0..40 {
+                result = Self::drop_index_nowait(conn, &name).await;
+                if !matches!(result, Ok(false)) {
+                    break;
+                }
+                tokio::time::sleep(migrate::pause(attempt)).await;
             }
+            match result {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(index = %name, "the typed index of spec 0157 was not dropped (the table stayed busy); the next migrate tries again");
+                }
+                Err(e) => {
+                    tracing::warn!(index = %name, error = %e, "the typed index of spec 0157 was not dropped; the next migrate tries again");
+                }
+            }
+        }
+    }
+
+    /// `DROP INDEX` of a partitioned index locks the table and every partition exclusively. The
+    /// locks are taken with `NOWAIT` first (spec 0175), so the statement never waits behind a commit
+    /// while holding a lock a commit needs. `Ok(false)`: busy, nothing changed.
+    async fn drop_index_nowait(
+        conn: &mut sqlx::PgConnection,
+        name: &str,
+    ) -> Result<bool, sqlx::Error> {
+        use sqlx::Connection;
+        let mut tx = conn.begin().await?;
+        let locked = sqlx::query("LOCK TABLE node_text IN ACCESS EXCLUSIVE MODE NOWAIT")
+            .execute(&mut *tx)
             .await;
-            if let Err(e) = done {
-                tracing::warn!(index = %name, error = %e, "the typed index of spec 0157 was not dropped; the next migrate tries again");
+        match locked {
+            Ok(_) => {}
+            Err(e) if is_lock_unavailable(&e) => {
+                tx.rollback().await?;
+                return Ok(false);
             }
+            Err(e) => return Err(e),
+        }
+        sqlx::query("SET LOCAL lock_timeout = '200ms'")
+            .execute(&mut *tx)
+            .await?;
+        let dropped = sqlx::query(AssertSqlSafe(format!("DROP INDEX {name}")))
+            .execute(&mut *tx)
+            .await;
+        match dropped {
+            Ok(_) => {
+                tx.commit().await?;
+                Ok(true)
+            }
+            Err(e) if is_lock_unavailable(&e) => {
+                tx.rollback().await?;
+                Ok(false)
+            }
+            Err(e) => Err(e),
         }
     }
 

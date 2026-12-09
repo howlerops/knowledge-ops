@@ -618,7 +618,10 @@ mod concurrent {
 
     #[tokio::test]
     async fn checks_overlap_but_never_exceed_the_limit() {
-        let names: Vec<String> = (0..20).map(|i| format!("Cust{i:02}")).collect();
+        // More claims than the cap, so that the cap is reached whatever its value (spec 0176
+        // raised it from 8 to 32; the test then used 20 claims).
+        let count = ko_conflict::MAX_CONCURRENT_CHECKS + 8;
+        let names: Vec<String> = (0..count).map(|i| format!("Cust{i:02}")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let (w, t, news, _) = run(&refs).await;
         let d = w
@@ -626,7 +629,7 @@ mod concurrent {
             .detect(&w.sys(), &main(), &news, ts())
             .await
             .unwrap();
-        assert_eq!(d.conflicts.len(), 20);
+        assert_eq!(d.conflicts.len(), count);
         let peak = t.peak.load(Ordering::SeqCst);
         assert!(peak > 1, "calls never overlapped: peak {peak}");
         assert_eq!(peak, ko_conflict::MAX_CONCURRENT_CHECKS);

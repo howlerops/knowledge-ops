@@ -77,8 +77,18 @@ value)\" was recorded that way by an automatic step, which can file things wrong
 mark as a hint to look closely, not as a verdict. When unsure, answer unrelated. Keep each explanation to one short \
 sentence. Reply with JSON only.";
 
-/// How many conflict checks may be in flight at once.
-pub const MAX_CONCURRENT_CHECKS: usize = 8;
+/// How many conflict checks of one run may be in flight at once (spec 0176).
+///
+/// The checks of a run do not depend on one another (each reads the stored head and its own
+/// candidates; the verdicts are applied afterwards, in claim order), so the cap is only a
+/// ceiling on fan-out: the model limiter (`ko_models::RetryPolicy::max_concurrency`, 8 by
+/// default, at most 32) decides how many reach the provider and queues the rest in its
+/// background lane. It was 8 before spec 0176, the limiter's default, which made a group of
+/// 20 to 25 claims three rounds of calls; it is 32, the largest limit the server accepts
+/// (`KO_MODEL_MAX_CONCURRENCY`), so that the limiter is the bound and a group is one round
+/// whenever the limiter has the places. [`crate::ConflictEngine::with_check_concurrency`] sets
+/// another cap for one engine (1 is the one-call-at-a-time reference).
+pub const MAX_CONCURRENT_CHECKS: usize = 32;
 
 /// One new claim's model check, prepared before any call is made.
 pub(crate) struct Job {
@@ -1048,6 +1058,8 @@ pub(crate) struct Setup<'a> {
     /// What earlier runs learned about the claims of subjects (spec 0161); `None`: read every
     /// subject in every run, as before.
     pub carry: Option<&'a Carry>,
+    /// Most conflict checks in flight at once (at least 1).
+    pub max_checks: usize,
 }
 
 /// The conflict-check request for `n` against `candidates` (numbered from 0).
@@ -1214,6 +1226,7 @@ pub(crate) async fn detect(
         retries,
         per_claim_reads,
         carry,
+        max_checks,
     } = setup;
     let store = graph.system_store(ctx)?;
     let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
@@ -1282,7 +1295,7 @@ pub(crate) async fn detect(
         .map(|job| judge(model, job.request.clone()).boxed())
         .collect();
     let verdicts: Vec<Result<Option<ModelReply>, ConflictError>> = futures::stream::iter(calls)
-        .buffered(MAX_CONCURRENT_CHECKS)
+        .buffered(max_checks.max(1))
         .collect()
         .await;
 

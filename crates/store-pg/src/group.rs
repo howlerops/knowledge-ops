@@ -117,7 +117,23 @@ impl PgStore {
 
     async fn write_batch(&self, branch: &BranchName, batch: Vec<GroupReq>) {
         let mut results: Vec<Result<Commit, StoreError>> = Vec::with_capacity(batch.len());
-        match self.write_batch_tx(branch, &batch, &mut results).await {
+        let mut tried = 0;
+        let written = loop {
+            results.clear();
+            match self.write_batch_tx(branch, &batch, &mut results).await {
+                // A deadlock victim wrote nothing (spec 0175): the whole batch is tried again.
+                Err(e)
+                    if crate::error::is_deadlock(&e)
+                        && tried < crate::store_impl::DEADLOCK_RETRIES =>
+                {
+                    tried += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(5 * u64::from(tried)))
+                        .await;
+                }
+                other => break other,
+            }
+        };
+        match written {
             Ok(()) => {
                 for (req, res) in batch.into_iter().zip(results) {
                     let _ = req.reply.send(res);

@@ -17,7 +17,7 @@ use ko_store::{
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::error::be;
+use crate::error::{be, is_deadlock};
 use crate::ident::{commit_id, tokens};
 use crate::lineage::{Head, all_commits, ancestors};
 use crate::rows::{commit_from_row, edge_from_row, node_from_row};
@@ -28,6 +28,35 @@ use crate::{PgStore, purge, sql};
 
 /// Ids read by one `get_nodes` statement; a longer list is read in chunks (spec 0148).
 pub const GET_NODES_CHUNK: usize = 5_000;
+
+/// How often a commit that Postgres rolled back as a deadlock victim is tried again (spec 0175).
+pub(crate) const DEADLOCK_RETRIES: u32 = 5;
+
+/// Runs a whole commit transaction (`attempt` begins its own and returns after COMMIT or after the
+/// failure) again when Postgres chose it as a deadlock victim. Safe: a deadlock aborts the
+/// transaction, so nothing of the attempt is stored, the branch row lock is gone with it, and every
+/// attempt reads the head again; an error from COMMIT itself is never a deadlock (those arise
+/// while waiting for a lock) and is not retried by this tag alone only because it is not one.
+pub(crate) async fn retry_deadlock<T, F, Fut>(mut attempt: F) -> Result<T, StoreError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, StoreError>>,
+{
+    let mut tried = 0;
+    loop {
+        match attempt().await {
+            Err(e) if is_deadlock(&e) && tried < DEADLOCK_RETRIES => {
+                tried += 1;
+                tracing::warn!(
+                    attempt = tried,
+                    "commit was a deadlock victim; trying again"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5 * u64::from(tried))).await;
+            }
+            other => return other,
+        }
+    }
+}
 
 /// Starts a transaction that returns from COMMIT only after its WAL is flushed, whatever the
 /// session or server default is.
@@ -346,36 +375,39 @@ impl Store for PgStore {
                 });
             }
         }
-        let typed_text = self.has_ty_column().await.map_err(be)?;
-        let mut tx = self.pool.begin().await.map_err(be)?;
-        let (head, seq) = self.lock_branch(&mut tx, tenant, branch).await?;
-        if changes.is_empty() {
-            return Err(StoreError::EmptyCommit);
-        }
-        if let Some(expected) = expected_head
-            && expected.as_str() != head.id
-        {
-            return Err(StoreError::HeadMoved {
-                expected: expected.to_string(),
-                actual: head.id,
-            });
-        }
-        let written = write_commit(
-            &mut tx,
-            ctx,
-            branch.as_str(),
-            &head,
-            seq,
-            vec![CommitId::new(head.id.clone())],
-            head.depth + 1,
-            &changes.changes,
-            meta,
-            typed_text,
-        )
-        .await?;
-        tx.commit().await.map_err(be)?;
-        self.cache_put(tenant, &written.head);
-        Ok(written.commit)
+        retry_deadlock(|| async {
+            let typed_text = self.has_ty_column().await.map_err(be)?;
+            let mut tx = self.pool.begin().await.map_err(be)?;
+            let (head, seq) = self.lock_branch(&mut tx, tenant, branch).await?;
+            if changes.is_empty() {
+                return Err(StoreError::EmptyCommit);
+            }
+            if let Some(expected) = expected_head
+                && expected.as_str() != head.id
+            {
+                return Err(StoreError::HeadMoved {
+                    expected: expected.to_string(),
+                    actual: head.id,
+                });
+            }
+            let written = write_commit(
+                &mut tx,
+                ctx,
+                branch.as_str(),
+                &head,
+                seq,
+                vec![CommitId::new(head.id.clone())],
+                head.depth + 1,
+                &changes.changes,
+                meta.clone(),
+                typed_text,
+            )
+            .await?;
+            tx.commit().await.map_err(be)?;
+            self.cache_put(tenant, &written.head);
+            Ok(written.commit)
+        })
+        .await
     }
 
     async fn merge(
@@ -391,82 +423,85 @@ impl Store for PgStore {
         let s_head = self
             .lineage_fresh(ctx, &Ref::Branch(source.clone()))
             .await?;
-        let typed_text = self.has_ty_column().await.map_err(be)?;
-        let mut tx = self.pool.begin().await.map_err(be)?;
-        let (t_head, seq) = self.lock_branch(&mut tx, tenant, target).await?;
-        let commits = all_commits(&mut tx, tenant).await?;
-        let t_anc = ancestors(&commits, &t_head.id);
-        if t_anc.contains(&s_head.id) {
-            return Ok(MergeOutcome::UpToDate);
-        }
-        let s_anc = ancestors(&commits, &s_head.id);
-        if s_anc.contains(&t_head.id) {
-            sqlx::query(sql::BRANCH_SET_HEAD)
-                .bind(tenant)
-                .bind(target.as_str())
-                .bind(&s_head.id)
-                .bind(s_head.seq)
-                .bind(s_head.line)
-                .bind(s_head.depth)
-                .bind(&s_head.lines)
-                .bind(&s_head.maxs)
-                .execute(&mut *tx)
-                .await
-                .map_err(be)?;
-            tx.commit().await.map_err(be)?;
-            return Ok(MergeOutcome::FastForward(CommitId::new(s_head.id)));
-        }
-        let mut base: Option<(i32, String)> = None;
-        for c in t_anc.intersection(&s_anc) {
-            let depth = commits.get(c).map(|r| r.head.depth).unwrap_or(0);
-            let better = match &base {
-                None => true,
-                Some((d, id)) => depth > *d || (depth == *d && c < id),
-            };
-            if better {
-                base = Some((depth, c.clone()));
+        retry_deadlock(|| async {
+            let typed_text = self.has_ty_column().await.map_err(be)?;
+            let mut tx = self.pool.begin().await.map_err(be)?;
+            let (t_head, seq) = self.lock_branch(&mut tx, tenant, target).await?;
+            let commits = all_commits(&mut tx, tenant).await?;
+            let t_anc = ancestors(&commits, &t_head.id);
+            if t_anc.contains(&s_head.id) {
+                return Ok(MergeOutcome::UpToDate);
             }
-        }
-        let (_, base_id) = base.ok_or_else(|| be("no common ancestor"))?;
-        let base_head = commits
-            .get(&base_id)
-            .map(|r| r.head.clone())
-            .ok_or_else(|| be("base commit missing"))?;
-        let map: HashMap<Item, Choice> = resolutions
-            .iter()
-            .map(|r| (r.item, r.choice.clone()))
-            .collect();
-        // Linear in the graph: `three_way` is defined over whole snapshots (see AGENTS.md).
-        let base_s = self.load_snapshot(&mut tx, ctx, &base_head).await?;
-        let ours = self.load_snapshot(&mut tx, ctx, &t_head).await?;
-        let theirs = self.load_snapshot(&mut tx, ctx, &s_head).await?;
-        let merged = match three_way(&base_s, &ours, &theirs, &map)? {
-            Merge::Conflicts(c) => return Ok(MergeOutcome::Conflicts(c)),
-            Merge::Clean(s) => s,
-        };
-        merged.check_integrity()?;
-        let changes = changes_from_diff(&ours.diff(&merged));
-        let depth = t_head.depth.max(s_head.depth) + 1;
-        let parents = vec![
-            CommitId::new(t_head.id.clone()),
-            CommitId::new(s_head.id.clone()),
-        ];
-        let written = write_commit(
-            &mut tx,
-            ctx,
-            target.as_str(),
-            &t_head,
-            seq,
-            parents,
-            depth,
-            &changes,
-            meta,
-            typed_text,
-        )
-        .await?;
-        tx.commit().await.map_err(be)?;
-        self.cache_put(tenant, &written.head);
-        Ok(MergeOutcome::Merged(written.commit))
+            let s_anc = ancestors(&commits, &s_head.id);
+            if s_anc.contains(&t_head.id) {
+                sqlx::query(sql::BRANCH_SET_HEAD)
+                    .bind(tenant)
+                    .bind(target.as_str())
+                    .bind(&s_head.id)
+                    .bind(s_head.seq)
+                    .bind(s_head.line)
+                    .bind(s_head.depth)
+                    .bind(&s_head.lines)
+                    .bind(&s_head.maxs)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(be)?;
+                tx.commit().await.map_err(be)?;
+                return Ok(MergeOutcome::FastForward(CommitId::new(s_head.id.clone())));
+            }
+            let mut base: Option<(i32, String)> = None;
+            for c in t_anc.intersection(&s_anc) {
+                let depth = commits.get(c).map(|r| r.head.depth).unwrap_or(0);
+                let better = match &base {
+                    None => true,
+                    Some((d, id)) => depth > *d || (depth == *d && c < id),
+                };
+                if better {
+                    base = Some((depth, c.clone()));
+                }
+            }
+            let (_, base_id) = base.ok_or_else(|| be("no common ancestor"))?;
+            let base_head = commits
+                .get(&base_id)
+                .map(|r| r.head.clone())
+                .ok_or_else(|| be("base commit missing"))?;
+            let map: HashMap<Item, Choice> = resolutions
+                .iter()
+                .map(|r| (r.item, r.choice.clone()))
+                .collect();
+            // Linear in the graph: `three_way` is defined over whole snapshots (see AGENTS.md).
+            let base_s = self.load_snapshot(&mut tx, ctx, &base_head).await?;
+            let ours = self.load_snapshot(&mut tx, ctx, &t_head).await?;
+            let theirs = self.load_snapshot(&mut tx, ctx, &s_head).await?;
+            let merged = match three_way(&base_s, &ours, &theirs, &map)? {
+                Merge::Conflicts(c) => return Ok(MergeOutcome::Conflicts(c)),
+                Merge::Clean(s) => s,
+            };
+            merged.check_integrity()?;
+            let changes = changes_from_diff(&ours.diff(&merged));
+            let depth = t_head.depth.max(s_head.depth) + 1;
+            let parents = vec![
+                CommitId::new(t_head.id.clone()),
+                CommitId::new(s_head.id.clone()),
+            ];
+            let written = write_commit(
+                &mut tx,
+                ctx,
+                target.as_str(),
+                &t_head,
+                seq,
+                parents,
+                depth,
+                &changes,
+                meta.clone(),
+                typed_text,
+            )
+            .await?;
+            tx.commit().await.map_err(be)?;
+            self.cache_put(tenant, &written.head);
+            Ok(MergeOutcome::Merged(written.commit))
+        })
+        .await
     }
 
     async fn get_commit(&self, ctx: &TenantCtx, id: &CommitId) -> Result<Commit, StoreError> {

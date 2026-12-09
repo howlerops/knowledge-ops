@@ -280,3 +280,117 @@ async fn without_a_model_the_structural_checks_are_run_again_by_the_caller() {
     assert!(head_moved(&err), "{err:?}");
     assert!(w.conflicts().await.is_empty());
 }
+
+// ---- chat commits (spec 0176) ---------------------------------------------------------------
+
+/// The commits of a chat exchange, with the shape `ko-chat` gives them (what each writes is in
+/// `crates/conflict/AGENTS.md`): a thread and its own scope, then turns, a thread summary
+/// written and rewritten. `n` picks which one, so a run of racers goes through all of them.
+fn chat(w: &World, n: usize) -> Racer {
+    let graph = w.graph.clone();
+    let ctx = w.sys();
+    let admin = w.admin;
+    Box::new(move || {
+        Box::pin(async move {
+            let node = |ty: &str, id: NodeId, scope: ScopeId, k: usize| Node {
+                id,
+                ty: TypeName::new(ty),
+                props: [("n".to_owned(), json!(k))].into_iter().collect(),
+                labels: LabelSet::empty(),
+                scopes: [scope].into(),
+            };
+            let mut tx = graph.tx(&ctx, &main()).await.unwrap();
+            let message = match n % 3 {
+                0 => {
+                    let scope = ScopeId::new();
+                    tx.put(
+                        Record::new(Scope {
+                            id: scope,
+                            kind: ScopeKind::People([admin].into()),
+                            name: format!("thread:{n}"),
+                        })
+                        .with_scope(scope),
+                    )
+                    .unwrap();
+                    tx.put_node(node("Thread", NodeId::new(), scope, n))
+                        .unwrap();
+                    "create chat thread"
+                }
+                1 => {
+                    let (scope, thread) = (ScopeId::new(), NodeId::new());
+                    let turn = NodeId::new();
+                    tx.put_node(node("Turn", turn, scope, n)).unwrap();
+                    tx.link("turn_of", turn, thread);
+                    tx.put_node(node("Thread", thread, scope, n)).unwrap();
+                    "chat turn"
+                }
+                _ => {
+                    // The same summary node each time: written the first time, rewritten after.
+                    let (scope, thread) = (ScopeId::new(), NodeId::from_uuid(uuid_of(7)));
+                    tx.put_node(node(
+                        "ThreadSummary",
+                        NodeId::from_uuid(uuid_of(8)),
+                        scope,
+                        n,
+                    ))
+                    .unwrap();
+                    tx.put_node(node("Thread", thread, scope, n)).unwrap();
+                    "summarise chat thread"
+                }
+            };
+            tx.commit_at(Cause::Human, message, Vec::new(), ts())
+                .await
+                .unwrap();
+        })
+    })
+}
+
+fn uuid_of(n: u128) -> uuid::Uuid {
+    uuid::Uuid::from_u128(n)
+}
+
+#[tokio::test]
+async fn chat_commits_before_the_detection_commit_cost_a_commit_and_no_model_call() {
+    let (quiet, _) = raced_world(DetectConfig::default()).await;
+    let new = setup(&quiet).await;
+    quiet
+        .engine
+        .detect(&quiet.sys(), &main(), &new, ts())
+        .await
+        .unwrap();
+    let expected = outcome(&quiet).await;
+    let calls = quiet.model.requests().len();
+
+    for racers in [1usize, 6, 25] {
+        let (w, racing) = raced_world(DetectConfig::default()).await;
+        let new = setup(&w).await;
+        for n in 0..racers {
+            racing.push("detect conflicts", chat(&w, n));
+        }
+        let detection = w
+            .engine
+            .detect(&w.sys(), &main(), &new, ts())
+            .await
+            .unwrap();
+        assert_eq!(racing.waiting(), 0);
+        assert_eq!(racing.attempts_of("detect conflicts"), racers + 1);
+        assert_eq!(w.model.requests().len(), calls, "{racers} chat commits");
+        assert_eq!(outcome(&w).await, expected, "{racers} chat commits");
+        assert_eq!(detection.commit.unwrap().id, w.head().await);
+    }
+}
+
+#[tokio::test]
+async fn a_chat_commit_between_a_save_and_a_claim_still_plans_again() {
+    let (w, racing) = raced_world(DetectConfig::default()).await;
+    let new = setup(&w).await;
+    let subject = w.claim_rec(new[0]).await.value.subject;
+    racing.push("detect conflicts", chat(&w, 2));
+    racing.push("detect conflicts", writer(&w, subject, "Acme pays net 45."));
+    let err = w
+        .engine
+        .detect(&w.sys(), &main(), &new, ts())
+        .await
+        .unwrap_err();
+    assert!(head_moved(&err), "{err:?}");
+}

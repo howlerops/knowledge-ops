@@ -16,7 +16,7 @@ use ko_kernel::{
 use ko_store::{Commit, Ref};
 use uuid::Uuid;
 
-use crate::detect::{self, Job, MAX_CONCURRENT_CHECKS, ModelReply, Run, Setup};
+use crate::detect::{self, Job, ModelReply, Run, Setup};
 use crate::{ConflictError, Relation, eligible, structurally_contradict};
 
 /// Node type of the internal marker that remembers which conflicts were swept for a claim.
@@ -173,6 +173,7 @@ pub(crate) async fn sweep(
         retries,
         per_claim_reads,
         carry,
+        max_checks,
     } = setup;
     let store = graph.system_store(ctx)?;
     let tenant = ctx.tenant();
@@ -190,6 +191,7 @@ pub(crate) async fn sweep(
                 retries,
                 per_claim_reads,
                 carry,
+                max_checks,
             },
             ctx,
             branch,
@@ -303,7 +305,7 @@ pub(crate) async fn sweep(
         .map(|j| detect::judge(model, j.job.request.clone()).boxed())
         .collect();
     let verdicts: Vec<Result<Option<ModelReply>, ConflictError>> = futures::stream::iter(calls)
-        .buffered(MAX_CONCURRENT_CHECKS)
+        .buffered(max_checks.max(1))
         .collect()
         .await;
 

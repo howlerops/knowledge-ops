@@ -162,6 +162,8 @@ pub struct ConflictEngine {
     /// Kept sets handed in with [`ConflictEngine::with_kept`]; they replace `carry`.
     shared: Option<ConflictKept>,
     per_subject_reads: bool,
+    /// Most conflict checks in flight at once ([`MAX_CONCURRENT_CHECKS`] unless changed).
+    check_concurrency: usize,
 }
 
 impl ConflictEngine {
@@ -176,7 +178,18 @@ impl ConflictEngine {
             carry: Arc::default(),
             shared: None,
             per_subject_reads: false,
+            check_concurrency: MAX_CONCURRENT_CHECKS,
         }
+    }
+
+    /// Most conflict checks of one run in flight at once (at least 1; default
+    /// [`MAX_CONCURRENT_CHECKS`]). The model limiter bounds what reaches the provider. The
+    /// results, their order, the logging and the number of calls do not depend on it; `1` is
+    /// the one-call-at-a-time reference (spec 0176).
+    #[must_use]
+    pub fn with_check_concurrency(mut self, max: usize) -> Self {
+        self.check_concurrency = max.max(1);
+        self
     }
 
     /// Also draws candidates from the claims nearest in meaning to each new claim. Use the
@@ -263,6 +276,7 @@ impl ConflictEngine {
                 retries: &self.retries,
                 per_claim_reads: self.per_claim_reads,
                 carry: carry.as_deref(),
+                max_checks: self.check_concurrency,
             },
             ctx,
             branch,
@@ -330,6 +344,7 @@ impl ConflictEngine {
                 retries: &self.retries,
                 per_claim_reads: self.per_claim_reads,
                 carry: carry.as_deref(),
+                max_checks: self.check_concurrency,
             },
             ctx,
             branch,

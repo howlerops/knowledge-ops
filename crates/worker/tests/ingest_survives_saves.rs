@@ -425,3 +425,123 @@ async fn saves_that_never_stop_fall_to_the_workers_rerun_past_the_commits_bound(
         "written once"
     );
 }
+
+// ---- a chat exchange landing while the job runs (spec 0176) --------------------------------
+
+/// A thread with `turns` turns, so that the next question folds old turns into the thread
+/// summary (the chat keeps the newest 6 turns and summarises once there are more than 12).
+async fn seeded_thread(w: &World, turns: usize) -> ko_chat::ThreadId {
+    let ctx = w.t.admin_ctx();
+    // Every question is a statement the chat notes (an offered capture): the exchange then
+    // writes a turn, the thread, a proposal and the person's private scope (the first time) and
+    // queues no unanswered question, which is the answer step's own write.
+    *w.e.router_reply.lock().unwrap() = json!({
+        "ack": "Noted.", "plan": "answer", "clarifying_question": null,
+        "search_terms": [], "types": [],
+        "standalone_question": "", "intent": "statement",
+        "noted": "Gamma pays net 40."
+    });
+    let thread = w.t.rt.chat.create_thread(&ctx, None, ts()).await.unwrap();
+    let sink = CollectSteps::new();
+    for i in 0..turns {
+        w.t.rt
+            .chat_ask(&ctx, thread.id, &format!("Question {i}?"), &sink, ts())
+            .await
+            .unwrap();
+    }
+    // The asks queued their own jobs (memories); they are not the job under test.
+    Worker::new(w.e.rt.clone()).run_until_idle(ts()).await;
+    w.e.script.lock().unwrap().clear();
+    thread.id
+}
+
+/// A real chat writer: a new thread (which writes its own scope), or one more question in
+/// `thread` (a turn, then the thread summary written the first time and rewritten after).
+fn chat_exchange(w: &World, thread: ko_chat::ThreadId, n: usize) -> Racer {
+    let runtime = w.e.rt.clone();
+    let tenant = w.t.id();
+    let ctx = w.t.admin_ctx();
+    Box::new(move || {
+        Box::pin(async move {
+            let rt = runtime.tenant(tenant).await.unwrap();
+            if n.is_multiple_of(3) {
+                rt.chat.create_thread(&ctx, None, ts()).await.unwrap();
+            } else {
+                rt.chat_ask(
+                    &ctx,
+                    thread,
+                    &format!("And {n}?"),
+                    &CollectSteps::new(),
+                    ts(),
+                )
+                .await
+                .unwrap();
+            }
+        })
+    })
+}
+
+fn committed(w: &World, message: &str) -> usize {
+    w.counting
+        .commits()
+        .iter()
+        .filter(|(_, m)| m == message)
+        .count()
+}
+
+#[tokio::test]
+async fn a_chat_exchange_landing_during_an_ingest_job_costs_it_commits_and_nothing_else() {
+    let quiet = world(100).await;
+    queue_group(&quiet).await;
+    quiet.e.script_ok(group_extraction());
+    assert!(Worker::new(quiet.e.rt.clone()).run_once(ts()).await);
+    let expected = written(&quiet.t).await;
+    let (extractions, checks) = (calls(&quiet, "Extraction"), calls(&quiet, "ConflictCheck"));
+
+    for racers in [1usize, 6, 25] {
+        let w = world(100).await;
+        let thread = seeded_thread(&w, 12).await;
+        let (summaries, creates) = (
+            committed(&w, "summarise chat thread"),
+            committed(&w, "create chat thread"),
+        );
+        let before = (calls(&w, "Extraction"), calls(&w, "ConflictCheck"));
+        let attempted = w.counting.ingest_attempts_of("extract knowledge");
+        let ids = queue_group(&w).await;
+        w.e.script_ok(group_extraction());
+        {
+            let mut queue = w.counting.ingest_racers.lock().unwrap();
+            for n in 0..racers {
+                queue.push_back(chat_exchange(&w, thread, n));
+            }
+        }
+
+        // One lease, one run of the job.
+        assert!(Worker::new(w.e.rt.clone()).run_once(ts()).await);
+        assert!(w.counting.ingest_racers.lock().unwrap().is_empty());
+        assert_eq!(
+            w.counting.ingest_attempts_of("extract knowledge") - attempted,
+            racers + 1,
+            "{racers} chat exchanges: the extraction commit was written again for each"
+        );
+        // The racers were what the spec names: summaries written and rewritten, threads made.
+        let asks = (0..racers).filter(|n| !n.is_multiple_of(3)).count();
+        assert_eq!(committed(&w, "summarise chat thread") - summaries, asks);
+        assert_eq!(committed(&w, "create chat thread") - creates, racers - asks);
+
+        // Handled once: no model call again, nothing extracted again, the same result.
+        assert_eq!(calls(&w, "Extraction") - before.0, extractions, "{racers}");
+        assert_eq!(calls(&w, "ConflictCheck") - before.1, checks, "{racers}");
+        assert_eq!(written(&w.t).await, expected, "{racers}");
+        assert!(w.e.queue.dead().await.is_empty());
+        let left = w.e.queue.unfinished().await;
+        assert!(
+            left.iter().all(|q| q.attempts == 0
+                && match &q.job {
+                    Job::Ingest { sources, .. } => sources.iter().all(|s| !ids.contains(s)),
+                    _ => true,
+                }),
+            "{left:?}"
+        );
+    }
+}

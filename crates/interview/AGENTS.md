@@ -205,3 +205,14 @@ Test: `tests/ingest_independent_of_tenant_size.rs` (counting store, 10 against 2
   claims "already recorded", so a rerun does not detect conflicts for them (the claim list of the report is empty). This
   predates 0172; the re-pins make the late stages lose far less often.
 - Tests: `tests/ingest_survives_saves.rs` (racers on `Racing`, `tests/common/racing.rs`).
+
+## Chat load does not rerun ingest (spec 0176)
+
+- No change in `src/`. `ko_conflict::repin::only_adds_unread` now also lets through a `ThreadSummary` or `TopicStats` node and a
+  new `People` scope that no source of the job is in (what each `ko-chat` commit writes, what reads it and the rule:
+  `crates/conflict/AGENTS.md`, spec 0176). A changed existing scope, a new scope of another kind (a connector's `Tenant` scope is found
+  by kind), and anything off the list still send the job to plan again. The "what an ingest result depends on" list above is
+  unchanged: the scopes the window's entities and sources touch are read by id, so a scope no source or entity is in is never read.
+- `Pipeline::conflicts` checks go out together: `ko_conflict::MAX_CONCURRENT_CHECKS` is 32 (was 8); see `crates/conflict/AGENTS.md`.
+- Tests: `tests/ingest_survives_saves.rs` (`chat_commits_that_land_before_each_commit_do_not_redo_the_job`: hand-built commits with the
+  shape of `ko-chat`'s, 1, 6 and 25 before the extraction, detection and belief commits; `a_changed_scope_or_a_new_scope_of_another_kind_plans_the_job_again`).
