@@ -179,6 +179,9 @@ function initialState() {
     voice: { available: true, withAudio: true, uploads: [] },
     // Spec 0052: the upload vault. `files` are items with their bytes; `noVault` answers 501.
     files: seedFiles(),
+    filesAsked: [],
+    holdFiles: null,
+    heldFiles: Promise.resolve(),
     fileSeq: 100,
     tickets: new Map(),
     noVault: false,
@@ -212,6 +215,26 @@ function initialState() {
 
 /** The text of a seeded document: `lines` lines, so the item page has something to collapse. */
 const longText = (lines) => Array.from({ length: lines }, (_, i) => `Line ${i + 1}: returns are accepted within 30 days of delivery.`).join("\n");
+
+const FILE_GROUPS = ["pdf", "documents", "spreadsheets", "images", "audio", "other"];
+/** The group a file belongs to, as `ko-api` decides it (spec 0183): by media type, by extension when the type is unknown. */
+function fileGroup(mime, name) {
+  const m = mime.split(";")[0].trim().toLowerCase();
+  if (m === "application/pdf") return "pdf";
+  if (m.startsWith("image/")) return "images";
+  if (m.startsWith("audio/")) return "audio";
+  if (m.includes("spreadsheetml") || ["application/vnd.ms-excel", "application/vnd.oasis.opendocument.spreadsheet", "text/csv", "text/tab-separated-values"].includes(m)) return "spreadsheets";
+  if (m.includes("wordprocessingml") || ["application/msword", "application/rtf", "application/vnd.oasis.opendocument.text"].includes(m) || m.startsWith("text/")) return "documents";
+  if (m === "application/octet-stream" || m === "") {
+    const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
+    if (ext === "pdf") return "pdf";
+    if (["doc", "docx", "rtf", "odt", "txt", "md", "markdown"].includes(ext)) return "documents";
+    if (["xls", "xlsx", "ods", "csv", "tsv"].includes(ext)) return "spreadsheets";
+    if (["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff"].includes(ext)) return "images";
+    if (["mp3", "wav", "ogg", "flac", "m4a"].includes(ext)) return "audio";
+  }
+  return "other";
+}
 
 function seedFiles() {
   const mk = (id, name, mime, uploader, placement, extra = {}) => ({
@@ -467,7 +490,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
   // event (until releaseAsk). releaseAsk also releases the first pause. `eventDelayMs`
   // spaces the events out (400 when the app is looked at by hand; 0 in the tests, which
   // use the gates instead of the clock).
-  let toolsGate, answerGate, toolsOpen, answerOpen;
+  let toolsGate, answerGate, toolsOpen, answerOpen, releaseHeld = () => {};
   const newGates = () => {
     toolsGate = new Promise((r) => { toolsOpen = r; });
     answerGate = new Promise((r) => { answerOpen = r; });
@@ -890,17 +913,43 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (state.noVault) return vaultOff();
     }
     if (p === "/v1/files" && m === "GET") {
-      const q = (url.searchParams.get("q") ?? "").toLowerCase(), own = url.searchParams.get("owner"), kind = url.searchParams.get("placement"), type = url.searchParams.get("type");
+      const sp = url.searchParams;
+      const q = (sp.get("q") ?? "").toLowerCase(), own = sp.get("owner"), kind = sp.get("placement");
+      // Bad values are a 400 with a plain message, as the server answers (spec 0183).
+      const bad = (msg) => err(res, 400, "bad_request", msg);
+      if (own && !["mine", "others"].includes(own)) return bad("owner must be mine or others");
+      const terms = (sp.get("type") ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+      if (terms.some((t) => !FILE_GROUPS.includes(t) && !t.includes("/"))) return bad("type must be a list of pdf, documents, spreadsheets, images, audio or other");
+      const when = (n) => { const raw = sp.get(n); if (!raw) return null; const t = Date.parse(raw); return Number.isNaN(t) || !/^\d{4}-\d\d-\d\dT/.test(raw) ? false : t; };
+      const since = when("since"), until = when("until");
+      if (since === false) return bad("since must be a time such as 2026-12-01T00:00:00Z");
+      if (until === false) return bad("until must be a time such as 2026-12-01T00:00:00Z");
+      const status = sp.get("status") || null;
+      if (status && !["ready", "reading", "failed"].includes(status)) return bad("status must be ready, reading or failed");
+      const sort = sp.get("sort") || "newest";
+      if (!["newest", "oldest", "name", "size"].includes(sort)) return bad("sort must be newest, oldest, name or size");
+      const reading = { ready: "done", reading: "pending", failed: "failed" };
       const rows = state.files.filter((f) => canRead(f, who.person))
         .filter((f) => !q || f.name.toLowerCase().includes(q))
         .filter((f) => !own || (own === "mine" ? f.uploader === who.person : f.uploader !== who.person))
         .filter((f) => !kind || placementKind(f.placement) === kind)
-        .filter((f) => !type || f.mime.startsWith(type))
-        .sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at));
-      const limit = Number(url.searchParams.get("limit") || 50);
-      const start = Number(url.searchParams.get("cursor") || 0);
+        .filter((f) => terms.length === 0 || terms.some((t) => (t.includes("/") ? f.mime.startsWith(t) : fileGroup(f.mime, f.name) === t)))
+        .filter((f) => since === null || Date.parse(f.uploaded_at) >= since)
+        .filter((f) => until === null || Date.parse(f.uploaded_at) < until)
+        .filter((f) => !status || f.extraction.state === reading[status]);
+      const byTime = (a, b) => a.uploaded_at.localeCompare(b.uploaded_at) || a.id.localeCompare(b.id);
+      const order = { newest: (a, b) => byTime(b, a), oldest: byTime,
+        name: (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id),
+        size: (a, b) => b.size - a.size || b.id.localeCompare(a.id) }[sort];
+      rows.sort(order);
+      const limit = Number(sp.get("limit") || 50);
+      const start = Number(sp.get("cursor") || 0);
       const page = rows.slice(start, start + limit);
-      return json(res, 200, { items: page.map(itemJson), next_cursor: start + limit < rows.length ? String(start + limit) : null });
+      state.filesAsked.push({ q, n: rows.length });
+      // A test can hold the answer to one search (`state.holdFiles = "<q>"`) until `releaseFiles()`:
+      // a late answer to an old search must not be shown.
+      if (state.holdFiles !== null && state.holdFiles === q) await state.heldFiles;
+      return json(res, 200, { items: page.map(itemJson), next_cursor: start + limit < rows.length ? String(start + limit) : null, total: rows.length });
     }
     // A person may only put on a file labels they are cleared for (as the server does, spec 0065):
     // admins and leads hold "confidential" and nothing else.
@@ -1219,6 +1268,9 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     releaseTools: () => { toolsOpen(); },
     releaseAsk: () => { toolsOpen(); answerOpen(); },
     /** A file that is still being read finishes (spec 0052). */
+    /** Holds the answer to the file search for `q` until `releaseFiles()` (a stale answer must not show). */
+    holdFiles: (q) => { state.holdFiles = q; state.heldFiles = new Promise((r) => { releaseHeld = r; }); },
+    releaseFiles: () => { state.holdFiles = null; releaseHeld(); },
     finishReading: (id) => { const f = state.files.find((x) => x.id === id); if (f) { f.extraction = { state: "done", chars: 20, parts: 1 }; f.text = "Read at last."; } },
     /** Interview work that was held (state.ivwork.hold) is worked now, and fails if state.ivwork.fail. */
     finishInterviewWork: () => { state.ivwork.hold = false; for (const iv of Object.values(state.ivs)) if (iv.work.state !== "done") ivProcess(iv); },

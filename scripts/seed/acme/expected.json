@@ -1,0 +1,225 @@
+{
+ "note": "Machine-readable version of EXPECTED.md: a conflict matches when one of its claims contains every term of a and another every term of b (case-insensitive).",
+ "expected": [
+  {
+   "id": "C01",
+   "title": "Availability commitment: 99.9% (SLA) against 99.95% for all paid plans (architecture)",
+   "a": [
+    "99.9%"
+   ],
+   "b": [
+    "99.95%"
+   ]
+  },
+  {
+   "id": "C02",
+   "title": "Brightwater Logistics renewal date: 2027-03-31 (customers.csv) against 2027-01-15 (call notes)",
+   "a": [
+    "2027-03-31"
+   ],
+   "b": [
+    "2027-01-15"
+   ]
+  },
+  {
+   "id": "C03",
+   "title": "Growth plan price: $1,790 (pricing, from 2026-03-01) against $1,490 (Ledgerly battle card, updated 2026-09-30)",
+   "a": [
+    "1,790"
+   ],
+   "b": [
+    "1,490"
+   ]
+  },
+  {
+   "id": "C04",
+   "title": "Customer data deleted 60 days after termination (security policy) against 30 days (sales playbook)",
+   "a": [
+    "60 days"
+   ],
+   "b": [
+    "30 days"
+   ]
+  },
+  {
+   "id": "C05",
+   "title": "Customer data kept 60 days after termination (security policy) against 90 days (onboarding guide)",
+   "a": [
+    "60 days"
+   ],
+   "b": [
+    "90 days"
+   ]
+  },
+  {
+   "id": "C06",
+   "title": "Owner of the EU data region: Ravi Menon (goals) against Tomasz Kowalski (roadmap)",
+   "a": [
+    "ravi",
+    "eu"
+   ],
+   "b": [
+    "tomasz",
+    "eu"
+   ]
+  },
+  {
+   "id": "C07",
+   "title": "EU data region availability date: 2026-10-31 (goals) against 2027-02-15 (roadmap)",
+   "a": [
+    "2026-10-31"
+   ],
+   "b": [
+    "2027-02-15"
+   ]
+  },
+  {
+   "id": "C08",
+   "title": "Length of the May 2026 outage: 38 minutes (postmortem) against 47 minutes (support data, a save)",
+   "a": [
+    "38 minutes"
+   ],
+   "b": [
+    "47 minutes"
+   ]
+  },
+  {
+   "id": "C09",
+   "title": "Length of the May 2026 outage: 38 minutes (postmortem) against 52 minutes (Q3 business review)",
+   "a": [
+    "38 minutes"
+   ],
+   "b": [
+    "52"
+   ]
+  },
+  {
+   "id": "C10",
+   "title": "Headcount on 2026-09-30: 118 (fact sheet) against 121 (Q3 business review)",
+   "a": [
+    "118"
+   ],
+   "b": [
+    "121"
+   ]
+  },
+  {
+   "id": "C11",
+   "title": "On-call rotation: two weeks (incident process) against one week (on-call rota rules)",
+   "a": [
+    "two-week"
+   ],
+   "b": [
+    "one-week"
+   ]
+  },
+  {
+   "id": "C12",
+   "title": "Hotel limit: $220 a night (expense policy) against $250 (a save)",
+   "a": [
+    "$220"
+   ],
+   "b": [
+    "$250"
+   ]
+  },
+  {
+   "id": "C13",
+   "title": "Expense approval without Finance: up to $500 (expense policy) against $1,000 (a save)",
+   "a": [
+    "$500"
+   ],
+   "b": [
+    "$1,000"
+   ]
+  },
+  {
+   "id": "C14",
+   "title": "Series B size: $38M (fact sheet) against $35M (a save)",
+   "a": [
+    "$38M"
+   ],
+   "b": [
+    "$35M"
+   ]
+  },
+  {
+   "id": "C15",
+   "title": "Enterprise P1 first response: 30 minutes (SLA) against 15 minutes (sales playbook)",
+   "a": [
+    "30 minutes"
+   ],
+   "b": [
+    "15 minutes"
+   ]
+  },
+  {
+   "id": "C16",
+   "title": "Recovery point objective: 15 minutes (architecture) against 1 hour (security policy)",
+   "a": [
+    "recovery point objective",
+    "15 minutes"
+   ],
+   "b": [
+    "recovery point objective",
+    "1 hour"
+   ]
+  },
+  {
+   "id": "C17",
+   "title": "Audit log retention: 24 months (security policy) against 13 months (architecture)",
+   "a": [
+    "24 months"
+   ],
+   "b": [
+    "13 months"
+   ]
+  },
+  {
+   "id": "C18",
+   "title": "Release date of 4.3: 2026-06-10 (release notes) against 2026-06-24 (roadmap)",
+   "a": [
+    "2026-06-10"
+   ],
+   "b": [
+    "2026-06-24"
+   ]
+  },
+  {
+   "id": "C19",
+   "title": "Smallest finance team in the ideal customer profile: 6 (ICP) against 8 (sales playbook)",
+   "a": [
+    "at least 6"
+   ],
+   "b": [
+    "8 or more"
+   ]
+  }
+ ],
+ "resolve": [
+  {
+   "id": "C04",
+   "title": "retention",
+   "a": [
+    "60 days"
+   ],
+   "b": [
+    "30 days"
+   ],
+   "winner": "a",
+   "note": "Lucia Ferreira confirmed on 2026-12-01 that customer data is deleted 60 days after termination. The sales playbook line of 30 days is wrong and is being corrected."
+  },
+  {
+   "id": "C14",
+   "title": "Series B size",
+   "a": [
+    "$38M"
+   ],
+   "b": [
+    "$35M"
+   ],
+   "winner": "a",
+   "note": "The closing documents say $38M (Elena Brandt, 2026-12-02). The $35M in the board pre-read was a typo."
+  }
+ ]
+}

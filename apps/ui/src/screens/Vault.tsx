@@ -1,25 +1,34 @@
-import { computed, effect, Text, untracked, View } from "nsh";
+import { computed, effect, Scroll, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { VaultItem } from "../api";
 import { go, location } from "../state/router";
 import {
+  ADDED_CHOICES,
+  added,
+  addedSummary,
   addView,
+  activeFilters,
   actionError,
+  backToList,
   actionNotice,
   busyAction,
   canDownload,
   clearFilters,
+  clearQuery,
   closeItem,
+  countLine,
   dateOf,
   detail,
   detailError,
   detailStatus,
   dismissUpload,
   download,
+  enterList,
   eraseAsk,
   eraseItem,
   erased,
   filtered,
+  followAddress,
   formatSize,
   items,
   kindLabel,
@@ -27,22 +36,24 @@ import {
   listError,
   listLoading,
   loadDetail,
-  loadList,
   loadMore,
   nextCursor,
   noVault,
-  owner,
   pickAndUpload,
-  placement,
   placements,
   query,
+  reading,
   readingLine,
   readingShort,
+  removeFilter,
   saveLabels,
-  setOwner,
-  setPlacement,
+  searchNow,
+  setAdded,
   setQuery,
-  setType,
+  setReading,
+  setSort,
+  setTypes,
+  setWhere,
   shareAsk,
   shareChoices,
   shareWith,
@@ -52,16 +63,26 @@ import {
   textOpen,
   TEXT_PREVIEW_LINES,
   toggleText,
-  TYPE_FILTERS,
-  typeFilter,
+  types,
+  typeSummary,
+  TYPE_CHOICES,
   uploadLabels,
   uploadPlacement,
   uploads,
   viewDraft,
   viewScope,
+  where,
+  whereSummary,
+  WHERE_CHOICES,
+  sortBy,
+  SORT_CHOICES,
+  statusSummary,
+  STATUS_CHOICES,
 } from "../state/vault";
+import type { Added, Reading, SortBy, TypeGroup, Where } from "../state/vault";
 import { Button, FOCUS, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
+import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
 import { Icon } from "../ui/Icon";
 import { Page } from "../ui/Page";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
@@ -203,26 +224,91 @@ function Row(props: { item: VaultItem }) {
   );
 }
 
+/** The search box and the filter bar: one row of pills, scrolling sideways on a narrow screen, never wrapping. */
 function Filters() {
   return (
     <View class="gap-3">
-      <Field label="Search file names" value={query()} onChange={setQuery} onSubmit={() => void loadList()} placeholder="Search by file name" hideLabel />
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Choice label="All files" on={owner() === "" && placement() === ""} onPress={() => { setPlacement(""); setOwner(""); }} accessibilityLabel="Filter: all files" />
-        <Choice label="Mine" on={owner() === "mine"} onPress={() => setOwner(owner() === "mine" ? "" : "mine")} accessibilityLabel="Filter: mine" />
-        <Choice label="Shared with me" on={owner() === "others"} onPress={() => setOwner(owner() === "others" ? "" : "others")} accessibilityLabel="Filter: shared with me" />
-        <Choice label="Company" on={placement() === "company"} onPress={() => setPlacement(placement() === "company" ? "" : "company")} accessibilityLabel="Filter: company files" />
-        <Choice label="Team" on={placement() === "team"} onPress={() => setPlacement(placement() === "team" ? "" : "team")} accessibilityLabel="Filter: team files" />
-      </View>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Each of={TYPE_FILTERS} key={(t) => t.id}>
-          {(t) => <Choice label={t().label} on={typeFilter() === t().id} onPress={() => setType(t().id)} accessibilityLabel={`Type: ${t().label}`} />}
-        </Each>
-        <Button label="Search" variant="secondary" small onPress={() => void loadList()} />
-        <If when={filtered()}>
-          <TextButton label="Clear filters" onPress={clearFilters} />
+      <SearchBox
+        label="Search file names"
+        value={query()}
+        onChange={setQuery}
+        onSubmit={searchNow}
+        onClear={clearQuery}
+        placeholder="Search by file name"
+      />
+      <Scroll horizontal scrollbar={false} class="flex-none" accessibilityLabel="Filters">
+        <View class="min-w-full flex-row items-center gap-2">
+        <FilterPill
+          name="Where"
+          summary={whereSummary()}
+          choices={WHERE_CHOICES}
+          selected={[where()]}
+          active={where() !== ""}
+          onChange={([id]) => setWhere(id as Where)}
+        />
+        <FilterPill
+          name="Type"
+          summary={typeSummary()}
+          choices={TYPE_CHOICES}
+          selected={types()}
+          active={types().length > 0}
+          multiple
+          anyLabel="Any type"
+          onChange={(ids) => setTypes(ids as TypeGroup[])}
+        />
+        <FilterPill
+          name="Added"
+          summary={addedSummary()}
+          choices={ADDED_CHOICES}
+          selected={[added()]}
+          active={added() !== ""}
+          onChange={([id]) => setAdded(id as Added)}
+        />
+        <FilterPill
+          name="Status"
+          summary={statusSummary()}
+          choices={STATUS_CHOICES}
+          selected={[reading()]}
+          active={reading() !== ""}
+          onChange={([id]) => setReading(id as Reading)}
+        />
+        <View class="min-w-2 flex-1" />
+        <FilterPill
+          name="Sort"
+          summary={SORT_CHOICES.find((c) => c.id === sortBy())?.label ?? null}
+          choices={SORT_CHOICES}
+          selected={[sortBy()]}
+          active={sortBy() !== "newest"}
+          align="end"
+          onChange={([id]) => setSort(id as SortBy)}
+        />
+        </View>
+      </Scroll>
+      <ResultLine />
+    </View>
+  );
+}
+
+/** How many files, and one chip for each filter that is on. */
+function ResultLine() {
+  const chips = () => activeFilters();
+  return (
+    <View class="gap-2">
+      <View class="min-h-7 flex-row items-center gap-2">
+        <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel={`Results: ${countLine()}`}>
+          {countLine()}
+        </Text>
+        <If when={chips().length >= 2}>
+          <TextButton label="Clear all" meta onPress={clearFilters} />
         </If>
       </View>
+      <If when={chips().length > 0}>
+        <View class="flex-row flex-wrap gap-2">
+          <Each of={chips()} key={(c) => c.id}>
+            {(c) => <FilterChip label={c().label} onRemove={() => removeFilter(c().id)} />}
+          </Each>
+        </View>
+      </If>
     </View>
   );
 }
@@ -263,7 +349,7 @@ function List() {
                 </Empty>
               }
             >
-              <Empty icon="search" title="No file matches">
+              <Empty icon="search" title="Nothing to show">
                 <View class="items-center gap-2">
                   <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Try a different name, or take a filter off.</Text>
                   <Button label="Clear filters" variant="secondary" small onPress={clearFilters} />
@@ -456,7 +542,7 @@ function ErasedPage(props: { id: string }) {
           <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{done()?.text ?? "Erased."}</Text>
         </View>
         <View class="flex-row">
-          <Button label="Back to the Vault" variant="secondary" onPress={() => go({ screen: "vault", branch: null, item: null })} />
+          <Button label="Back to the Vault" variant="secondary" onPress={() => backToList()} />
         </View>
       </Card>
     </Page>
@@ -470,7 +556,7 @@ function ItemBody() {
       title={d().name}
       description={`${kindLabel(d().mime, d().name)} · ${formatSize(d().size)} · added by ${d().mine ? "you" : (d().uploader_name ?? "someone")}${d().uploaded_at ? ` ${relative(d().uploaded_at)}` : ""}`}
       eyebrow="Vault"
-      actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => go({ screen: "vault", branch: null, item: null })} />}
+      actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => backToList()} />}
     >
       <View class="gap-6">
         <View class="flex-row flex-wrap items-center gap-2">
@@ -566,7 +652,7 @@ function ItemOpen(props: { id: string }) {
 
 function ItemState(props: { id: string }) {
   return (
-    <Page title="Vault" description="One file." actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => { closeItem(); go({ screen: "vault", branch: null, item: null }); }} />}>
+    <Page title="Vault" description="One file." actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => { closeItem(); backToList(); }} />}>
       <If when={detailStatus() === "loading"}>
         <Skeleton rows={2} />
       </If>
@@ -597,10 +683,18 @@ export function Vault() {
     untracked(() => {
       if (id === null) {
         closeItem();
-        void loadList();
+        enterList();
       } else {
         void loadDetail(id);
       }
+    });
+  });
+  // The address can move while the list is up (a link, the back button, the sidebar): the filters follow
+  // it. The router sets the address after the signal that moves the screen, so look once that is done.
+  effect(() => {
+    location();
+    untracked(() => {
+      if (open() === null) setTimeout(followAddress, 0);
     });
   });
   return (

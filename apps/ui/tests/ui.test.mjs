@@ -1638,6 +1638,9 @@ async function openVault(token = "ann-token") {
   await nav("Vault");
   await visible("Files you and your colleagues added");
 }
+/** A filter pill of the Files screen, by its label ("Type", or "Type: PDF" once it has a value). */
+const pill = (name, pg = page) => pg.getByRole("button", { name, exact: true });
+const menuItem = (name, pg = page) => pg.getByRole(/menuitem/, { name, exact: true });
 const filesLog = (method, p) => mock.log.filter((r) => r.method === method && r.path === p);
 
 test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filters", async () => {
@@ -1649,25 +1652,193 @@ test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filter
   await visible("No text found");
   await visible("Could not be read");
   await visible("Ready");
-  // Filters go to the server.
-  await button("Filter: mine").click();
+  // Filters go to the server (spec 0183: the pills have their own tests below).
+  await pill("Where").click();
+  await menuItem("My files").click();
   await until(() => filesLog("GET", "/v1/files?owner=mine&limit=50").length === 1, "the mine filter");
   await until(async () => !(await body()).includes("Returns policy.docx"), "the list to narrow");
   await visible("Draft pricing.csv");
-  await button("Filter: shared with me").click();
+  await pill("Where: My files").click();
+  await menuItem("Shared with me").click();
   await visible("Returns policy.docx");
   await until(async () => !(await body()).includes("Draft pricing.csv"), "the list to narrow");
-  await button("Filter: shared with me").click();
-  await button("Type: PDF").click();
+  await pill("Where: Shared with me").click();
+  await menuItem("Anywhere").click();
+  await pill("Type").click();
+  await menuItem("PDF").click();
   await visible("Scan 0042.pdf");
   await until(async () => !(await body()).includes("Returns policy.docx"), "the list to narrow to PDFs");
   // A search with no match says so and offers a way back.
-  await button("Type: Any type").click();
+  await page.keyboard.press("Escape");
+  await button("Remove filter: PDF").click();
   await field(page, "Search file names").fill("zzz");
   await page.keyboard.press("Enter");
-  await visible("No file matches");
+  await visible("No files match");
   await button("Clear filters", page).first().click();
   await visible("Returns policy.docx");
+});
+
+// --- Files filters (spec 0183) --------------------------------------------------------------------
+const listPaths = () => mock.log.filter((r) => r.method === "GET" && r.path.startsWith("/v1/files?")).map((r) => r.path);
+const rowsShown = async () => (await body()).split("\n").filter((l) => /^Open /.test(l));
+const gone = (t) => until(async () => !(await body()).includes(t), `${t} to leave the list`);
+const countIs = (t) => until(async () => (await body()).includes(t), `the count line "${t}"`);
+
+test("ui_vault_search_runs_after_a_pause_with_no_button_and_a_stale_answer_is_dropped", async () => {
+  await page.clock.install({ time: new Date("2026-12-05T10:00:00Z") });
+  await openVault();
+  await visible("Draft pricing.csv");
+  assert.equal(await button("Search").count(), 0, "a Search button is still there");
+  await page.clock.pauseAt(new Date("2026-12-05T10:01:00Z"));
+  const before = listPaths().length;
+  // Typing does not ask on every key; a pause does.
+  await field(page, "Search file names").pressSequentially("pric");
+  await page.clock.runFor(200);
+  assert.equal(listPaths().length, before, "asked before the pause");
+  await page.clock.runFor(150);
+  await until(() => listPaths().length === before + 1, "the search");
+  assert.match(listPaths().at(-1), /[?&]q=pric&/);
+  await page.clock.resume();
+  await visible("Draft pricing.csv");
+  await gone("Returns policy.docx");
+  await countIs("1 file");
+  // A late answer to an old search is never shown: hold "pric", search "returns", release the old one.
+  mock.holdFiles("play");
+  await field(page, "Search file names").fill("play");
+  await page.keyboard.press("Enter");
+  await until(() => listPaths().some((p) => /q=play/.test(p)), "the held search");
+  await field(page, "Search file names").fill("returns");
+  await page.keyboard.press("Enter");
+  await visible("Returns policy.docx");
+  mock.releaseFiles();
+  await page.waitForTimeout(400);
+  assert.ok((await body()).includes("Returns policy.docx"), "the late answer replaced the newer list");
+  assert.ok(!(await body()).includes("Sales playbook.md"), "the stale answer was shown");
+  // The (x) clears the box and the search.
+  await button("Clear search").click();
+  await visible("Draft pricing.csv");
+  assert.equal(await field(page, "Search file names").inputValue(), "");
+});
+
+test("ui_vault_each_pill_opens_a_menu_by_mouse_and_by_keyboard_and_says_its_choice", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  for (const name of ["Where", "Type", "Added", "Status", "Sort: Newest first"]) await pill(name).waitFor({ state: "visible" });
+  // Mouse: Status.
+  await pill("Status").click();
+  for (const c of ["Any", "Ready", "Still being read", "Could not be read"]) await menuItem(c).waitFor({ state: "visible" });
+  await menuItem("Could not be read").click();
+  await pill("Status: Could not be read").waitFor({ state: "visible" });
+  await visible("Broken export.xlsx");
+  await gone("Draft pricing.csv");
+  await countIs("1 file");
+  assert.match(listPaths().at(-1), /status=failed/);
+  // Keyboard: open Sort with Enter, move with the arrows, choose with Enter, Escape closes.
+  await pill("Sort: Newest first").focus();
+  await page.keyboard.press("Enter");
+  await menuItem("Newest first").waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+  await menuItem("Newest first").waitFor({ state: "hidden" });
+  await pill("Sort: Newest first").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await pill("Sort: Oldest first").waitFor({ state: "visible" });
+  assert.match(listPaths().at(-1), /sort=oldest/);
+  // Added computes since from this browser's clock.
+  await pill("Added").click();
+  await menuItem("Today").click();
+  await pill("Added: Today").waitFor({ state: "visible" });
+  assert.match(listPaths().at(-1), /since=\d{4}-\d\d-\d\dT/);
+});
+
+test("ui_vault_type_takes_several_choices_and_chips_and_clear_all_take_them_off", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  await countIs("5 files");
+  await pill("Type").click();
+  await menuItem("PDF").click();
+  await menuItem("Spreadsheets").click();
+  // The menu stays open while several are picked.
+  await menuItem("Documents").waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+  await pill("Type: PDF +1").waitFor({ state: "visible" });
+  assert.match(listPaths().at(-1), /type=pdf%2Cspreadsheets/);
+  await visible("Scan 0042.pdf");
+  await visible("Broken export.xlsx");
+  await gone("Returns policy.docx");
+  await countIs("3 files");
+  await button("Remove filter: PDF").waitFor({ state: "visible" });
+  await button("Remove filter: Spreadsheets").waitFor({ state: "visible" });
+  await button("Clear all").waitFor({ state: "visible" });
+  // One chip off.
+  await button("Remove filter: PDF").click();
+  await gone("Scan 0042.pdf");
+  await pill("Type: Spreadsheets").waitFor({ state: "visible" });
+  assert.equal(await button("Clear all").count(), 0, "Clear all with one filter");
+  // Two filters, then Clear all.
+  await pill("Where").click();
+  await menuItem("My files").click();
+  await pill("Status").click();
+  await menuItem("Ready").click();
+  await button("Clear all").click();
+  await visible("Returns policy.docx");
+  await countIs("5 files");
+  assert.equal(await button("Remove filter: Ready").count(), 0);
+  await pill("Type").waitFor({ state: "visible" });
+});
+
+test("ui_vault_filters_live_in_the_address_and_survive_reload_and_back", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  await pill("Type").click();
+  await menuItem("Documents").click();
+  await page.keyboard.press("Escape");
+  await pill("Sort: Newest first").click();
+  await menuItem("Name A to Z").click();
+  await field(page, "Search file names").fill("s");
+  await page.keyboard.press("Enter");
+  await until(() => /\/vault\?q=s&type=documents&sort=name$/.test(page.url()), "the address to hold the filters");
+  const shown = await rowsShown();
+  // Reload: the same list.
+  await page.reload();
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await pill("Type: Documents").waitFor({ state: "visible" });
+  await pill("Sort: Name A to Z").waitFor({ state: "visible" });
+  assert.equal(await field(page, "Search file names").inputValue(), "s");
+  await until(async () => (await rowsShown()).join("|") === shown.join("|"), "the same list after a reload");
+  // Back goes to the filters before the last change.
+  await pill("Status").click();
+  await menuItem("Ready").click();
+  await pill("Status: Ready").waitFor({ state: "visible" });
+  await page.goBack();
+  await pill("Status").waitFor({ state: "visible" });
+  assert.match(page.url(), /\/vault\?q=s&type=documents&sort=name$/);
+  // A link with junk in it opens the list, with only what is valid.
+  await page.goto(mock.url + "/vault?type=pdf,bogus&added=never&sort=sideways&where=mine&q=%E0%A4%A");
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await pill("Type: PDF").waitFor({ state: "visible" });
+  await pill("Where: My files").waitFor({ state: "visible" });
+  await pill("Added").waitFor({ state: "visible" });
+  await pill("Sort: Newest first").waitFor({ state: "visible" });
+  assert.ok(!(await body()).includes("HTTP 400"), "a bad link showed an error");
+});
+
+test("ui_vault_the_filter_bar_is_one_row_and_nothing_overflows_on_a_phone", async () => {
+  const phone = await browser.newContext({ ...devices["iPhone 13"] });
+  const pp = await phone.newPage();
+  pp.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/vault?type=pdf,documents,spreadsheets&where=mine&added=30d&status=ready", pp);
+  await pill("Type: PDF +2", pp).waitFor({ state: "visible" });
+  await pp.waitForTimeout(500);
+  const tops = await Promise.all(["Where: My files", "Type: PDF +2", "Added: Last 30 days", "Status: Ready", "Sort: Newest first"].map(async (n) => (await pill(n, pp).boundingBox())?.y));
+  assert.ok(tops.every((y) => y !== undefined && Math.abs(y - tops[0]) < 2), `the pills are not on one row: ${tops}`);
+  const m = await pp.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth, bw: document.body.scrollWidth }));
+  assert.equal(m.sw, m.iw, `the page scrolls sideways: ${JSON.stringify(m)}`);
+  assert.ok(m.bw <= m.iw, JSON.stringify(m));
+  await phone.close();
 });
 
 test("ui_vault_upload_says_each_state_and_sends_who_sees_and_labels", async () => {

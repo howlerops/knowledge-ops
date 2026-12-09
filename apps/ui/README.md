@@ -223,3 +223,13 @@ The contract, renderer, capability gate and trust flow for local mods, against a
 loaded at run time): `src/mods/`, documented in `docs/mods.md`. Settings > Local mods; the single build
 constant `LOCAL_MODS_AVAILABLE` (`src/mods/build.ts`) is set false by the iOS store build. Tests:
 `node apps/ui/tests/mods/run.mjs` (pure logic, needs no build) and `... --ui` (Playwright, needs the built app).
+
+## Files screen filters (spec 0183)
+
+`/vault` (the Files screen): a search box that searches 300 ms after typing stops (`SEARCH_PAUSE_MS`, Enter at once), one
+row of menu pills (Where, Type with several choices, Added, Status, Sort; `ui/Filter.tsx` on nsh's `Menu`: a popup on a
+wide screen, a sheet on a phone), the result count and a removable chip per filter. The filters are in the address,
+`/vault?q=budget&where=mine&type=pdf,images&added=7d&status=ready&sort=name`, which `state/vault.ts` reads and writes itself
+(`router.ts` only knows the path); unknown values are dropped. The Added window is computed from the browser's clock and
+sent as `since`. The server side is `GET /v1/files` (see `crates/api/AGENTS.md`). Tests drive the pause with Playwright's
+clock. Screenshots: `docs/vault-filters-*.png`.

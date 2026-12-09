@@ -709,3 +709,21 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   `tests/request_drain_clock.rs` fails on a second `Worker::new` in `src`, and on a constructor without
   the clock. It is a source check: the clock is real monotonic time, so a router test would need a sleep.
   Tests that fix the time build their own workers in `tests/` and are not affected.
+
+## Files list filters (spec 0183, `files.rs`, `tests/files_filters.rs`)
+
+- `GET /v1/files` takes, besides `placement`, `q`, `owner`, `cursor`, `limit`: `type` (comma-separated groups
+  `pdf,documents,spreadsheets,images,audio,other`, any matches; a term with a `/` is still a media-type prefix, as the
+  parameter always was), `since` (inclusive) and `until` (exclusive), RFC 3339, `status` (`ready` = text read,
+  `reading` = pending, `failed`; a file with "no text found" is none of them), `sort` (`newest` default, `oldest`,
+  `name` case-folded, `size` largest first). A bad value is a 400 with a plain message. The response has `total`:
+  matches before paging, counted only over what the caller may read.
+- Groups come from the detected media type, and from the extension only for `application/octet-stream`
+  (`type_group`; the mock in `apps/ui/tests/mock-api.mjs` has the same table: change both).
+- Cursors: default order keeps `<micros>_<id>`; the other orders are `oldest:<micros>_<id>`, `name:<hex of folded
+  name>_<id>`, `size:<bytes>_<id>`. Every order ends on the id, so ties never repeat or skip. A cursor of another order
+  is a 400. The date windows are computed by the client from the person's clock; the server never guesses a zone.
+- Cost: `Files::list` reads and decodes every visible item of the tenant on every request (each page too); the
+  filters, the sort and `total` are then made in memory over that list. Fine for thousands, linear in the tenant's
+  files. Pushing it down needs `ItemFilter` (in `ko-files`) to carry groups, times, status and an order, and a
+  store index by (tenant, uploaded_at / name / size) so a page reads only its own rows.

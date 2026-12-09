@@ -555,6 +555,8 @@ export interface VaultItem {
 export interface VaultPage {
   items: VaultItem[];
   next_cursor: string | null;
+  /** How many files match the filters, before paging (spec 0183). */
+  total: number;
 }
 
 /** `POST /v1/files`: the item, and whether the same bytes were already in that place. */

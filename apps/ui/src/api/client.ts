@@ -340,12 +340,21 @@ export const api = {
   },
 
   // The upload vault (spec 0052)
-  /** The files the caller may read, newest first. `owner` "mine" or "others"; `type` a media-type prefix. */
+  /**
+   * The files the caller may read, newest first unless `sort` says otherwise (spec 0183).
+   * `owner` "mine" or "others"; `type` a comma-separated list of groups (`pdf,documents,spreadsheets,images,audio,other`)
+   * or a media-type prefix; `since` and `until` RFC 3339 times bounding when it was added; `status` `ready`, `reading`
+   * or `failed`; `sort` `newest`, `oldest`, `name` or `size`. The page says `total`, how many match before paging.
+   */
   async files(q: {
     placement?: string;
     q?: string;
     owner?: "mine" | "others";
     type?: string;
+    since?: string;
+    until?: string;
+    status?: string;
+    sort?: string;
     cursor?: string | null;
     limit?: number;
   }): Promise<VaultPage> {
@@ -354,6 +363,10 @@ export const api = {
     if (q.q) p.set("q", q.q);
     if (q.owner) p.set("owner", q.owner);
     if (q.type) p.set("type", q.type);
+    if (q.since) p.set("since", q.since);
+    if (q.until) p.set("until", q.until);
+    if (q.status) p.set("status", q.status);
+    if (q.sort) p.set("sort", q.sort);
     if (q.cursor) p.set("cursor", q.cursor);
     if (q.limit) p.set("limit", String(q.limit));
     const qs = p.toString();

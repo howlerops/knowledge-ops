@@ -3,11 +3,12 @@
 // and says what the server answered. An item the caller cannot read is a 404 and is shown as
 // "not found", the same as one that never existed.
 
-import { batch, openUrl, Picker, signal, UrlScheme } from "nsh";
+import { announce, batch, openUrl, Picker, signal, UrlScheme } from "nsh";
 import type { PickedFile } from "nsh";
 import { api, ApiError, describeError, hasToken } from "../api";
 import type { Extraction, FileChip, FileDetail, FileText, VaultItem } from "../api";
 import { followUp } from "./erasures";
+import { go } from "./router";
 import { me } from "./session";
 
 /** The server's default limit for one file. The server decides; this only saves a pointless upload. */
@@ -63,39 +64,103 @@ export function dateOf(iso: string): string {
 
 // --- The list ------------------------------------------------------------------------------------
 
-export type OwnerFilter = "" | "mine" | "others";
-export type PlacementFilter = "" | "personal" | "team" | "company";
-export type TypeFilter = "" | "application/pdf" | "text/" | "image/" | "audio/";
+/** Where a file is kept, or whose it is: one question, five answers. */
+export type Where = "" | "mine" | "others" | "company" | "team";
+/** The kinds of file the Type filter offers; the server groups by media type (`ko-api` `files.rs`). */
+export type TypeGroup = "pdf" | "documents" | "spreadsheets" | "images" | "audio" | "other";
+export type Added = "" | "today" | "7d" | "30d" | "year";
+export type Reading = "" | "ready" | "reading" | "failed";
+export type SortBy = "newest" | "oldest" | "name" | "size";
 
-export const TYPE_FILTERS: { id: TypeFilter; label: string }[] = [
-  { id: "", label: "Any type" },
-  { id: "application/pdf", label: "PDF" },
-  { id: "text/", label: "Text" },
-  { id: "image/", label: "Images" },
-  { id: "audio/", label: "Audio" },
+export interface Choice<T extends string = string> {
+  id: T;
+  label: string;
+}
+
+export const WHERE_CHOICES: Choice<Where>[] = [
+  { id: "", label: "Anywhere" },
+  { id: "mine", label: "My files" },
+  { id: "others", label: "Shared with me" },
+  { id: "company", label: "Company" },
+  { id: "team", label: "Team" },
 ];
+export const TYPE_CHOICES: Choice<TypeGroup>[] = [
+  { id: "pdf", label: "PDF" },
+  { id: "documents", label: "Documents" },
+  { id: "spreadsheets", label: "Spreadsheets" },
+  { id: "images", label: "Images" },
+  { id: "audio", label: "Audio" },
+  { id: "other", label: "Other" },
+];
+export const ADDED_CHOICES: Choice<Added>[] = [
+  { id: "", label: "Any time" },
+  { id: "today", label: "Today" },
+  { id: "7d", label: "Last 7 days" },
+  { id: "30d", label: "Last 30 days" },
+  { id: "year", label: "This year" },
+];
+export const STATUS_CHOICES: Choice<Reading>[] = [
+  { id: "", label: "Any" },
+  { id: "ready", label: "Ready" },
+  { id: "reading", label: "Still being read" },
+  { id: "failed", label: "Could not be read" },
+];
+export const SORT_CHOICES: Choice<SortBy>[] = [
+  { id: "newest", label: "Newest first" },
+  { id: "oldest", label: "Oldest first" },
+  { id: "name", label: "Name A to Z" },
+  { id: "size", label: "Largest first" },
+];
+
+const labelOf = <T extends string>(choices: Choice<T>[], id: T): string => choices.find((c) => c.id === id)?.label ?? id;
 
 export const items = signal<VaultItem[] | null>(null);
 export const nextCursor = signal<string | null>(null);
+/** How many files match the filters, before paging; null until the first answer. */
+export const total = signal<number | null>(null);
 export const listError = signal<string | null>(null);
 export const listLoading = signal(false);
+/** What is in the search box right now (it searches a moment after typing stops). */
 export const query = signal("");
-export const owner = signal<OwnerFilter>("");
-export const placement = signal<PlacementFilter>("");
-export const typeFilter = signal<TypeFilter>("");
+/** The search the list was last asked for. */
+export const appliedQuery = signal("");
+export const where = signal<Where>("");
+export const types = signal<TypeGroup[]>([]);
+export const added = signal<Added>("");
+export const reading = signal<Reading>("");
+export const sortBy = signal<SortBy>("newest");
 /** The server has no vault (HTTP 501): the screen says so instead of an empty list. */
 export const noVault = signal(false);
 
 let listRun = 0;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollsLeft = 0;
+/** The start of the "Added" window used for the list now: later pages and refreshes keep it, so they agree. */
+let sinceUsed: string | undefined;
+
+/** The first moment of the period `a` names, on this person's clock (the server does not guess a time zone). */
+export function sinceFor(a: Added, now: Date = new Date()): string | undefined {
+  if (a === "") return undefined;
+  const t = new Date(now.getTime());
+  if (a === "today") t.setHours(0, 0, 0, 0);
+  else if (a === "7d") t.setDate(t.getDate() - 7);
+  else if (a === "30d") t.setDate(t.getDate() - 30);
+  else {
+    t.setMonth(0, 1);
+    t.setHours(0, 0, 0, 0);
+  }
+  return t.toISOString();
+}
 
 function filters(cursor: string | null) {
   return {
-    q: query().trim() || undefined,
-    owner: owner() || undefined,
-    placement: placement() || undefined,
-    type: typeFilter() || undefined,
+    q: appliedQuery().trim() || undefined,
+    owner: where() === "mine" ? "mine" : where() === "others" ? "others" : undefined,
+    placement: where() === "company" ? "company" : where() === "team" ? "team" : undefined,
+    type: types().length > 0 ? types().join(",") : undefined,
+    since: sinceUsed,
+    status: reading() || undefined,
+    sort: sortBy() === "newest" ? undefined : sortBy(),
     cursor,
     limit: 50,
   } as const;
@@ -108,15 +173,18 @@ function vaultMissing(e: unknown): boolean {
 export async function loadList(): Promise<void> {
   const mine = ++listRun;
   listLoading.set(true);
+  sinceUsed = sinceFor(added());
   try {
     const page = await api.files(filters(null));
     if (mine !== listRun) return;
     batch(() => {
       items.set(page.items);
       nextCursor.set(page.next_cursor);
+      total.set(page.total ?? page.items.length);
       listError.set(null);
       noVault.set(false);
     });
+    announce(countLine());
     watchPending();
   } catch (e) {
     if (mine !== listRun) return;
@@ -141,6 +209,7 @@ export async function loadMore(): Promise<void> {
     batch(() => {
       items.update((l) => [...(l ?? []), ...page.items.filter((i) => !(l ?? []).some((x) => x.id === i.id))]);
       nextCursor.set(page.next_cursor);
+      total.set(page.total ?? total());
     });
   } catch (e) {
     listError.set(describeError(e));
@@ -149,31 +218,272 @@ export async function loadMore(): Promise<void> {
   }
 }
 
+// --- The filters, the address and the pause after typing ------------------------------------------
+
+/** How long typing must pause before the list is asked again. */
+export const SEARCH_PAUSE_MS = 300;
+let typingTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopTyping(): void {
+  if (typingTimer !== null) clearTimeout(typingTimer);
+  typingTimer = null;
+}
+
+/** The search box changed: ask for the list once typing has paused. */
 export function setQuery(v: string): void {
   query.set(v);
+  stopTyping();
+  typingTimer = setTimeout(() => {
+    typingTimer = null;
+    commitQuery("replace");
+  }, SEARCH_PAUSE_MS);
 }
-export function setOwner(v: OwnerFilter): void {
-  owner.set(v);
+
+/** Enter in the search box: search now. */
+export function searchNow(): void {
+  stopTyping();
+  appliedQuery.set(query());
+  changed("replace");
+}
+
+/** The (x) in the search box. */
+export function clearQuery(): void {
+  stopTyping();
+  query.set("");
+  commitQuery("push");
+}
+
+function commitQuery(history: "push" | "replace"): void {
+  if (query().trim() === appliedQuery().trim()) {
+    appliedQuery.set(query());
+    return;
+  }
+  appliedQuery.set(query());
+  changed(history);
+}
+
+/** A filter changed: show it in the address and ask again. */
+function changed(history: "push" | "replace" = "push"): void {
+  writeAddress(history);
   void loadList();
 }
-export function setPlacement(v: PlacementFilter): void {
-  placement.set(v);
-  void loadList();
+
+export function setWhere(v: Where): void {
+  where.set(v);
+  changed();
 }
-export function setType(v: TypeFilter): void {
-  typeFilter.set(v);
-  void loadList();
+export function setTypes(v: TypeGroup[]): void {
+  types.set(TYPE_CHOICES.map((c) => c.id).filter((id) => v.includes(id)));
+  changed();
 }
+export function setAdded(v: Added): void {
+  added.set(v);
+  changed();
+}
+export function setReading(v: Reading): void {
+  reading.set(v);
+  changed();
+}
+export function setSort(v: SortBy): void {
+  sortBy.set(v);
+  changed();
+}
+
+/** Takes one filter off. `what` is a chip's id: `where`, `type:pdf`, `added`, `status` or `q`. */
+export function removeFilter(what: string): void {
+  stopTyping();
+  batch(() => {
+    if (what === "where") where.set("");
+    else if (what.startsWith("type:")) types.update((l) => l.filter((t) => t !== what.slice(5)));
+    else if (what === "added") added.set("");
+    else if (what === "status") reading.set("");
+    else if (what === "q") {
+      query.set("");
+      appliedQuery.set("");
+    }
+  });
+  changed();
+}
+
 export function clearFilters(): void {
+  stopTyping();
   batch(() => {
     query.set("");
-    owner.set("");
-    placement.set("");
-    typeFilter.set("");
+    appliedQuery.set("");
+    where.set("");
+    types.set([]);
+    added.set("");
+    reading.set("");
   });
+  changed();
+}
+
+export interface ActiveFilter {
+  id: string;
+  label: string;
+}
+
+/** One chip per filter that is on, in the order of the bar. Sorting is not a filter. */
+export const activeFilters = (): ActiveFilter[] => {
+  const out: ActiveFilter[] = [];
+  const q = appliedQuery().trim();
+  if (q !== "") out.push({ id: "q", label: `"${q}"` });
+  if (where() !== "") out.push({ id: "where", label: labelOf(WHERE_CHOICES, where()) });
+  for (const t of types()) out.push({ id: `type:${t}`, label: labelOf(TYPE_CHOICES, t) });
+  if (added() !== "") out.push({ id: "added", label: labelOf(ADDED_CHOICES, added()) });
+  if (reading() !== "") out.push({ id: "status", label: labelOf(STATUS_CHOICES, reading()) });
+  return out;
+};
+export const filtered = () => activeFilters().length > 0;
+
+/** "12 files", "1 file", "No files match" (a filter is on) or "No files". */
+export function countLine(): string {
+  const n = total();
+  if (n === null) return "";
+  if (n === 0) return filtered() ? "No files match" : "No files";
+  return n === 1 ? "1 file" : `${n} files`;
+}
+
+/** The text a pill shows for its filter: null while it is not set. */
+export function whereSummary(): string | null {
+  return where() === "" ? null : labelOf(WHERE_CHOICES, where());
+}
+export function typeSummary(): string | null {
+  const t = types();
+  if (t.length === 0) return null;
+  return t.length === 1 ? labelOf(TYPE_CHOICES, t[0]) : `${labelOf(TYPE_CHOICES, t[0])} +${t.length - 1}`;
+}
+export function addedSummary(): string | null {
+  return added() === "" ? null : labelOf(ADDED_CHOICES, added());
+}
+export function statusSummary(): string | null {
+  return reading() === "" ? null : labelOf(STATUS_CHOICES, reading());
+}
+
+// The address: `/vault?q=budget&where=mine&type=pdf,images&added=7d&status=ready&sort=name`. It is the
+// truth of the screen: a reload, the back button and a shared link bring the filters back. The router
+// (`state/router.ts`) knows only the path, so this module reads and writes the query itself.
+
+/** The query part of the address for the filters now, without `?`. */
+export function filterQuery(): string {
+  const parts: string[] = [];
+  const q = appliedQuery().trim();
+  if (q !== "") parts.push(`q=${encodeURIComponent(q)}`);
+  if (where() !== "") parts.push(`where=${where()}`);
+  if (types().length > 0) parts.push(`type=${types().join(",")}`);
+  if (added() !== "") parts.push(`added=${added()}`);
+  if (reading() !== "") parts.push(`status=${reading()}`);
+  if (sortBy() !== "newest") parts.push(`sort=${sortBy()}`);
+  return parts.join("&");
+}
+
+export interface ParsedFilters {
+  q: string;
+  where: Where;
+  types: TypeGroup[];
+  added: Added;
+  reading: Reading;
+  sort: SortBy;
+}
+
+/** The filters an address names. A value that is not one of the choices is dropped, never an error. */
+export function parseFilters(url: string | null): ParsedFilters {
+  const out: ParsedFilters = { q: "", where: "", types: [], added: "", reading: "", sort: "newest" };
+  const at = (url ?? "").indexOf("?");
+  if (at < 0) return out;
+  const raw = (url ?? "").slice(at + 1).replace(/#.*$/, "");
+  const get = (v: string): string => {
+    try {
+      return decodeURIComponent(v.replace(/\+/g, " "));
+    } catch (_) {
+      return "";
+    }
+  };
+  const seen = new Set<string>();
+  for (const pair of raw.split("&")) {
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const key = pair.slice(0, eq);
+    if (seen.has(key)) continue; // the first one counts
+    seen.add(key);
+    const value = get(pair.slice(eq + 1));
+    if (key === "q") out.q = value.trim().slice(0, 200);
+    else if (key === "where" && WHERE_CHOICES.some((c) => c.id === value && value !== "")) out.where = value as Where;
+    else if (key === "type") out.types = TYPE_CHOICES.map((c) => c.id).filter((id) => value.split(",").includes(id));
+    else if (key === "added" && ADDED_CHOICES.some((c) => c.id === value && value !== "")) out.added = value as Added;
+    else if (key === "status" && STATUS_CHOICES.some((c) => c.id === value && value !== "")) out.reading = value as Reading;
+    else if (key === "sort" && SORT_CHOICES.some((c) => c.id === value)) out.sort = value as SortBy;
+  }
+  return out;
+}
+
+/** The path and query of the address now (no origin, no fragment). */
+function currentAddress(): string {
+  return (UrlScheme.url() ?? "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "").replace(/#.*$/, "");
+}
+
+/** Whether the address is the Vault list (not one file, not another screen). */
+function onList(): boolean {
+  const path = currentAddress().replace(/\?.*$/, "");
+  return path === "/vault" || path === "/vault/";
+}
+
+/** Writes the filters into the address, when the address is the list's and differs. */
+export function writeAddress(history: "push" | "replace" = "replace"): void {
+  if (!onList()) return;
+  const qs = filterQuery();
+  const next = qs === "" ? "/vault" : `/vault?${qs}`;
+  if (next === currentAddress()) return;
+  UrlScheme.setUrl(next, { history });
+}
+
+/** Puts the filters the address names into the signals; true when anything changed. */
+export function readAddress(): boolean {
+  const f = parseFilters(currentAddress());
+  const same =
+    f.q === appliedQuery().trim() &&
+    f.where === where() &&
+    f.types.join(",") === types().join(",") &&
+    f.added === added() &&
+    f.reading === reading() &&
+    f.sort === sortBy();
+  if (same) return false;
+  stopTyping();
+  batch(() => {
+    query.set(f.q);
+    appliedQuery.set(f.q);
+    where.set(f.where);
+    types.set(f.types);
+    added.set(f.added);
+    reading.set(f.reading);
+    sortBy.set(f.sort);
+  });
+  return true;
+}
+
+let addressRead = false;
+
+/** The list came on screen: on the first time in a session the address says which filters; always show them in it. */
+export function enterList(): void {
+  if (!addressRead) {
+    addressRead = true;
+    readAddress();
+  }
+  writeAddress("replace");
   void loadList();
 }
-export const filtered = () => query().trim() !== "" || owner() !== "" || placement() !== "" || typeFilter() !== "";
+
+/** The address moved while the list is up (a link, the back button, the sidebar): the filters follow it. */
+export function followAddress(): void {
+  if (!onList()) return;
+  if (readAddress()) void loadList();
+}
+
+/** From one file back to the list, with the filters the person had on. */
+export function backToList(): void {
+  go({ screen: "vault", branch: null, item: null });
+  writeAddress("replace");
+}
 
 /** While a file in view is still being read, look again every two seconds (at most 30 times). */
 function watchPending(): void {
@@ -602,6 +912,8 @@ export function shareChoices(d: FileDetail): { id: string; label: string }[] {
 }
 
 export function resetVault(): void {
+  stopTyping();
+  addressRead = false;
   listRun++;
   detailRun++;
   if (pollTimer !== null) clearTimeout(pollTimer);
@@ -612,10 +924,14 @@ export function resetVault(): void {
     nextCursor.set(null);
     listError.set(null);
     listLoading.set(false);
+    total.set(null);
     query.set("");
-    owner.set("");
-    placement.set("");
-    typeFilter.set("");
+    appliedQuery.set("");
+    where.set("");
+    types.set([]);
+    added.set("");
+    reading.set("");
+    sortBy.set("newest");
     noVault.set(false);
     uploads.set([]);
     uploadLabels.set("");

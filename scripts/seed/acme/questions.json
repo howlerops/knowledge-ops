@@ -1,0 +1,19 @@
+{
+ "note": "Questions the seeded data does not answer. The server records the gap as an open question; a question asked more than once is ranked higher.",
+ "questions": [
+  {"text": "Who is Acme's data protection officer for the EU data region?", "times": 3},
+  {"text": "What is the 2027 quota for the EMEA sales team?", "times": 2},
+  {"text": "Which customers have signed the EU data processing addendum?", "times": 2},
+  {"text": "How many paid time off days do contractors get?", "times": 1},
+  {"text": "What is the commission rate for account executives on multi-year renewals?", "times": 1},
+  {"text": "When is the SOC 2 Type II audit window for 2027 and who is the auditor contact?", "times": 1},
+  {"text": "What was the total cost of the Series B legal fees?", "times": 1},
+  {"text": "Does Acme offer a startup discount and who approves it?", "times": 2},
+  {"text": "Which cloud region will the disaster recovery replica of the EU data region use?", "times": 1},
+  {"text": "What is the process for approving a custom SLA for an Enterprise customer?", "times": 1},
+  {"text": "How many of Kestrel Medical Supplies' 72 seats were active in October?", "times": 1},
+  {"text": "Who approves an exception to the expense policy above $5,000 when the CFO is on leave?", "times": 1},
+  {"text": "What is the planned price of the mobile approvals app?", "times": 1},
+  {"text": "Which three customers are in the EU data region private beta?", "times": 1}
+ ]
+}

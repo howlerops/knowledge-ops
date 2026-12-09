@@ -1,0 +1,13 @@
+customer,segment,industry,plan,seats,arr_usd,contract_start,renewal_date,health,csm,note
+Brightwater Logistics,Enterprise,Logistics and freight,Enterprise,180,412000,2023-04-01,2027-03-31,green,Fatima Rahman,Three entities on NetSuite; champion is controller Helen Voss
+Tidewater Energy Services,Enterprise,Energy services,Enterprise,220,498000,2023-11-15,2027-11-14,green,Fatima Rahman,Largest customer by ARR; wants an audit export for its Dutch parent
+Northfield Credit Union,Enterprise,Financial institution,Enterprise,140,356000,2022-09-01,2026-12-31,yellow,Fatima Rahman,Renewal in negotiation; the price increase and the May outage are the two issues
+Redwood Freight Co-op,Enterprise,Logistics and freight,Enterprise,95,188000,2024-06-01,2027-06-30,green,Fatima Rahman,Member-owned; the board approves spend above $150k
+Kestrel Medical Supplies,Mid-market,Healthcare supply,Scale,72,52200,2024-03-01,2027-02-28,green,Sam Adeyemi,Scale at the old price plus a sandbox add-on; grew from 55 to 72 seats after an acquisition
+Halvorsen Foods,Mid-market,Food and beverage distribution,Scale,64,46800,2025-12-15,2026-12-15,red,Sam Adeyemi,Controller left in September; the new CFO is questioning the renewal price
+Orchard & Pine Hospitality,Mid-market,Hospitality,Scale,58,50400,2024-09-01,2027-08-31,yellow,Sam Adeyemi,Eleven hotels on two ledgers; reconciliations are the pain; has the audit export add-on
+Quillstone Software,Mid-market,Software,Growth,22,21480,2026-07-31,2027-07-31,green,Leo Nakamura,Signed at the new price; two entities
+Solana Textiles,SMB,Manufacturing,Growth,18,21480,2026-05-31,2027-05-31,green,Leo Nakamura,Signed at the new price; uses the API to start close runs from its ERP
+Umber Analytics,SMB,Software,Growth,25,17880,2025-04-30,2027-04-30,green,Leo Nakamura,Two-year contract at the old Growth price until renewal
+Vantage Dental Group,SMB,Healthcare services,Starter,5,5880,2026-01-31,2027-01-31,yellow,Leo Nakamura,Wants a second ledger connector; Starter includes one
+Windmere Education Trust,SMB,Education nonprofit,Starter,5,5880,2025-03-15,2027-03-15,green,Leo Nakamura,Old Starter price; asked about the nonprofit discount (not offered on Starter)

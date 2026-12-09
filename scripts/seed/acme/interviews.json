@@ -1,0 +1,27 @@
+{
+ "interviews": [
+  {
+   "topic": "How the finance team at Acme closes the books each month",
+   "replies": [
+    "Grace Tanaka runs our own month-end close in Acme Close. On business day 1 she opens the close from the five-step template: bank reconciliations, accruals, intercompany, payroll accrual and the controller review. We close in 6 business days; before we used our own product it took 9.",
+    "Journal entries above $10,000 need Elena Brandt's approval and everything above $50,000 also needs Dana Whitfield. Grace approves anything below $10,000. The approvals are in the inbox and nobody approves by e-mail any more; that was the rule we adopted in March 2025.",
+    "The part that still hurts is the accrual for cloud costs. Arjun Patel sends the AWS and Grafana estimate on business day 2, and Grace books it from a spreadsheet. We are waiting for Accrual Autopilot to do this from the purchase orders."
+   ]
+  },
+  {
+   "topic": "How we run customer renewals",
+   "replies": [
+    "Renewals start 120 days before the renewal date for Enterprise and 90 days for Scale and Growth. Fatima Rahman owns strategic accounts, Sam Adeyemi mid-market and Leo Nakamura SMB. The CSM sends a health review first, then the proposal, then Maya Okafor joins any renewal above $200,000.",
+    "The pricing rule this year: renewals before 2026-12-31 get a cap of 10% on the increase. After that the full new list price applies. Elena Brandt approves anything below the cap. Health is green, yellow or red; red means a named exec sponsor within a week.",
+    "What we learned from Halvorsen Foods is that renewals fail when the champion leaves. We now ask for a second champion on every account above $40,000 ARR and we check active seats 90 days before renewal."
+   ]
+  },
+  {
+   "topic": "Lessons from the May database failover outage",
+   "replies": [
+    "I was on call as Arjun Patel. The standby promoted in under a minute, but the application kept connecting to the old instance address. The cluster endpoint would have avoided it. We lost 38 minutes in total.",
+    "The second problem was a stuck replication slot from the analytics export. Dropping it was the fix, but we waited 11 minutes for a second opinion because the runbook was a draft nobody had tested. Now there is a quarterly failover drill and the runbook ships with release 4.3."
+   ]
+  }
+ ]
+}

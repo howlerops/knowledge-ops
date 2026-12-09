@@ -418,9 +418,23 @@ pub struct ListParams {
     /// `mine` (added by the caller) or `others` (shared with the caller).
     #[serde(default)]
     owner: Option<String>,
-    /// A type prefix such as `application/pdf` or `audio/`.
+    /// What kind of file, any of several: a comma-separated list of the groups `pdf`,
+    /// `documents`, `spreadsheets`, `images`, `audio` and `other`, or (as before) a media type
+    /// prefix such as `application/pdf` or `audio/`. A file matching any term is listed.
     #[serde(default, rename = "type")]
     mime: Option<String>,
+    /// Only files added at or after this time (RFC 3339).
+    #[serde(default)]
+    since: Option<String>,
+    /// Only files added before this time (RFC 3339).
+    #[serde(default)]
+    until: Option<String>,
+    /// `ready`, `reading` or `failed`.
+    #[serde(default)]
+    status: Option<String>,
+    /// `newest` (the default), `oldest`, `name` or `size` (largest first).
+    #[serde(default)]
+    sort: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -442,24 +456,277 @@ fn parse_kind(raw: &str) -> ApiResult<PlacementKind> {
     })
 }
 
-/// The position after which the next page starts: the last item's time and id.
-fn cursor_of(item: &Item) -> String {
-    format!("{}_{}", item.uploaded_at.timestamp_micros(), item.id)
+// ---- type groups, status, sort and paging positions
+
+/// The kinds of file the Files screen filters by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeGroup {
+    Pdf,
+    Documents,
+    Spreadsheets,
+    Images,
+    Audio,
+    Other,
 }
 
-fn parse_cursor(raw: &str) -> ApiResult<(DateTime<Utc>, ItemId)> {
+/// The group a file belongs to, from its detected media type; for a type the upload path could
+/// not name (`application/octet-stream`, for example an old binary `.doc`) from its extension.
+fn type_group(mime: &str, name: &str) -> TypeGroup {
+    let m = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if m == "application/pdf" {
+        return TypeGroup::Pdf;
+    }
+    if m.starts_with("image/") {
+        return TypeGroup::Images;
+    }
+    if m.starts_with("audio/") {
+        return TypeGroup::Audio;
+    }
+    if m.contains("spreadsheetml")
+        || m == "application/vnd.ms-excel"
+        || m == "application/vnd.oasis.opendocument.spreadsheet"
+        || m == "text/csv"
+        || m == "text/tab-separated-values"
+    {
+        return TypeGroup::Spreadsheets;
+    }
+    if m.contains("wordprocessingml")
+        || m == "application/msword"
+        || m == "application/rtf"
+        || m == "application/vnd.oasis.opendocument.text"
+        || m.starts_with("text/")
+    {
+        return TypeGroup::Documents;
+    }
+    if m == "application/octet-stream" || m.is_empty() {
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        return match ext.as_str() {
+            "pdf" => TypeGroup::Pdf,
+            "doc" | "docx" | "rtf" | "odt" | "txt" | "md" | "markdown" => TypeGroup::Documents,
+            "xls" | "xlsx" | "ods" | "csv" | "tsv" => TypeGroup::Spreadsheets,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" => TypeGroup::Images,
+            "mp3" | "wav" | "ogg" | "flac" | "m4a" => TypeGroup::Audio,
+            _ => TypeGroup::Other,
+        };
+    }
+    TypeGroup::Other
+}
+
+/// One term of `type=`: a group, or a media type prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TypeTerm {
+    Group(TypeGroup),
+    Prefix(String),
+}
+
+fn parse_types(raw: &str) -> ApiResult<Vec<TypeTerm>> {
+    let mut out = Vec::new();
+    for term in raw.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let group = match term {
+            "pdf" => Some(TypeGroup::Pdf),
+            "documents" => Some(TypeGroup::Documents),
+            "spreadsheets" => Some(TypeGroup::Spreadsheets),
+            "images" => Some(TypeGroup::Images),
+            "audio" => Some(TypeGroup::Audio),
+            "other" => Some(TypeGroup::Other),
+            _ => None,
+        };
+        out.push(match group {
+            Some(g) => TypeTerm::Group(g),
+            // A media type prefix, as the parameter has always taken.
+            None if term.contains('/') => TypeTerm::Prefix(term.to_owned()),
+            None => {
+                return Err(ApiError::bad_request(
+                    "type must be a list of pdf, documents, spreadsheets, images, audio or other",
+                ));
+            }
+        });
+    }
+    Ok(out)
+}
+
+fn matches_types(terms: &[TypeTerm], i: &Item) -> bool {
+    terms.is_empty()
+        || terms.iter().any(|t| match t {
+            TypeTerm::Group(g) => type_group(&i.mime, &i.title) == *g,
+            TypeTerm::Prefix(p) => i.mime.starts_with(p.as_str()),
+        })
+}
+
+/// What reading a file has come to, for the `status` filter. A file with no text to find is
+/// none of the three (the item chip says "No text found").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Ready,
+    Reading,
+    Failed,
+}
+
+fn parse_status(raw: &str) -> ApiResult<Reading> {
+    match raw {
+        "ready" => Ok(Reading::Ready),
+        "reading" => Ok(Reading::Reading),
+        "failed" => Ok(Reading::Failed),
+        _ => Err(ApiError::bad_request(
+            "status must be ready, reading or failed",
+        )),
+    }
+}
+
+fn reading_matches(want: Reading, e: &Extraction) -> bool {
+    matches!(
+        (want, e),
+        (Reading::Ready, Extraction::Done { .. })
+            | (Reading::Reading, Extraction::Pending)
+            | (Reading::Failed, Extraction::Failed { .. })
+    )
+}
+
+fn parse_time(raw: &str, what: &str) -> ApiResult<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw.trim())
+        .map(|t| t.with_timezone(&Utc))
+        .map_err(|_| {
+            ApiError::bad_request(format!(
+                "{what} must be a time such as 2026-12-01T00:00:00Z"
+            ))
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Newest,
+    Oldest,
+    Name,
+    Size,
+}
+
+impl Sort {
+    fn parse(raw: &str) -> ApiResult<Sort> {
+        Ok(match raw {
+            "newest" => Sort::Newest,
+            "oldest" => Sort::Oldest,
+            "name" => Sort::Name,
+            "size" => Sort::Size,
+            _ => {
+                return Err(ApiError::bad_request(
+                    "sort must be newest, oldest, name or size",
+                ));
+            }
+        })
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Sort::Newest => "newest",
+            Sort::Oldest => "oldest",
+            Sort::Name => "name",
+            Sort::Size => "size",
+        }
+    }
+}
+
+/// What a sort order looks at, for one item: enough to say where it stands, and to carry a
+/// page boundary in a cursor. Every order ends on the id, so no two items tie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pos {
+    micros: i64,
+    /// The name folded to lower case; only filled for the name order.
+    name: String,
+    size: u64,
+    id: ItemId,
+}
+
+impl Pos {
+    fn of(i: &Item, sort: Sort) -> Pos {
+        Pos {
+            micros: i.uploaded_at.timestamp_micros(),
+            name: if sort == Sort::Name {
+                i.title.to_lowercase()
+            } else {
+                String::new()
+            },
+            size: i.size,
+            id: i.id,
+        }
+    }
+
+    fn cmp(&self, other: &Pos, sort: Sort) -> std::cmp::Ordering {
+        match sort {
+            Sort::Newest => other.micros.cmp(&self.micros).then(other.id.cmp(&self.id)),
+            Sort::Oldest => self.micros.cmp(&other.micros).then(self.id.cmp(&other.id)),
+            Sort::Name => self.name.cmp(&other.name).then(self.id.cmp(&other.id)),
+            Sort::Size => other.size.cmp(&self.size).then(other.id.cmp(&self.id)),
+        }
+    }
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<String> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+/// The position after which the next page starts. The default order keeps the original
+/// `<micros>_<id>` form; the others say which order they belong to.
+fn cursor_of(i: &Item, sort: Sort) -> String {
+    let p = Pos::of(i, sort);
+    match sort {
+        Sort::Newest => format!("{}_{}", p.micros, p.id),
+        Sort::Oldest => format!("oldest:{}_{}", p.micros, p.id),
+        Sort::Name => format!("name:{}_{}", hex(&p.name), p.id),
+        Sort::Size => format!("size:{}_{}", p.size, p.id),
+    }
+}
+
+fn parse_cursor(raw: &str, sort: Sort) -> ApiResult<Pos> {
     let bad = || ApiError::bad_request("the cursor is not valid");
-    let (at, id) = raw.split_once('_').ok_or_else(bad)?;
-    let at = at
-        .parse::<i64>()
-        .ok()
-        .and_then(DateTime::from_timestamp_micros)
-        .ok_or_else(bad)?;
-    Ok((at, id.parse().map_err(|_| bad())?))
+    let (tag, rest) = match raw.split_once(':') {
+        Some((tag, rest)) => (tag, rest),
+        None => ("newest", raw),
+    };
+    if tag != sort.tag() {
+        return Err(ApiError::bad_request(
+            "the cursor belongs to a different sort order",
+        ));
+    }
+    let (key, id) = rest.split_once('_').ok_or_else(bad)?;
+    let id: ItemId = id.parse().map_err(|_| bad())?;
+    let mut pos = Pos {
+        micros: 0,
+        name: String::new(),
+        size: 0,
+        id,
+    };
+    match sort {
+        Sort::Newest | Sort::Oldest => pos.micros = key.parse().map_err(|_| bad())?,
+        Sort::Name => pos.name = unhex(key).ok_or_else(bad)?,
+        Sort::Size => pos.size = key.parse().map_err(|_| bad())?,
+    }
+    Ok(pos)
 }
 
-/// `GET /v1/files?placement=&q=&owner=&type=&cursor=&limit=`: the items the caller can read,
-/// newest first, paged. `next_cursor` is present when more follow.
+/// `GET /v1/files?placement=&q=&owner=&type=&since=&until=&status=&sort=&cursor=&limit=`: the
+/// items the caller can read that match every filter, in the chosen order (newest first by
+/// default), paged. `next_cursor` is present when more follow; `total` is how many match, before
+/// paging. Only items the caller can read are ever looked at, so neither the list nor `total`
+/// says anything about a file they may not read.
 pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<Json<Value>> {
     let files = auth.rt.files()?;
     let me = auth.identity.person;
@@ -468,7 +735,7 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         filter.placement = Some(parse_kind(k)?);
     }
     filter.name_contains = p.q.clone().filter(|q| !q.trim().is_empty());
-    filter.mime_prefix = p.mime.clone().filter(|q| !q.trim().is_empty());
+    let types = parse_types(p.mime.as_deref().unwrap_or(""))?;
     let owner = p.owner.as_deref().unwrap_or("");
     if !matches!(owner, "" | "mine" | "others") {
         return Err(ApiError::bad_request("owner must be mine or others"));
@@ -476,26 +743,50 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
     if owner == "mine" {
         filter.uploader = Some(me);
     }
+    let since = match p.since.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => Some(parse_time(s, "since")?),
+        None => None,
+    };
+    let until = match p.until.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => Some(parse_time(s, "until")?),
+        None => None,
+    };
+    let status = match p.status.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => Some(parse_status(s)?),
+        None => None,
+    };
+    let sort = match p.sort.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => Sort::parse(s)?,
+        None => Sort::Newest,
+    };
     let limit = p.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
     let after = match p.cursor.as_deref().filter(|c| !c.is_empty()) {
-        Some(c) => Some(parse_cursor(c)?),
+        Some(c) => Some(parse_cursor(c, sort)?),
         None => None,
     };
     let ctx = auth.ctx();
     let all = files.list(&ctx, &filter).await?;
-    let mut rows: Vec<Item> = all
+    let mut rows: Vec<(Pos, Item)> = all
         .into_iter()
         .filter(|i| owner != "others" || i.uploader != me)
-        // Newest first: what comes after the cursor is older, or the same time with a smaller id.
-        .filter(|i| match &after {
-            Some((at, id)) => (i.uploaded_at, i.id) < (*at, *id),
-            None => true,
-        })
+        .filter(|i| matches_types(&types, i))
+        .filter(|i| since.is_none_or(|t| i.uploaded_at >= t))
+        .filter(|i| until.is_none_or(|t| i.uploaded_at < t))
+        .filter(|i| status.is_none_or(|s| reading_matches(s, &i.extraction)))
+        .map(|i| (Pos::of(&i, sort), i))
         .collect();
+    let total = rows.len();
+    rows.sort_by(|a, b| a.0.cmp(&b.0, sort));
+    // What comes after the cursor in this order.
+    let start = match &after {
+        Some(c) => rows.partition_point(|(p, _)| p.cmp(c, sort).is_le()),
+        None => 0,
+    };
+    let mut rows: Vec<Item> = rows.into_iter().skip(start).map(|(_, i)| i).collect();
     let more = rows.len() > limit;
     rows.truncate(limit);
     let next = if more {
-        rows.last().map(cursor_of)
+        rows.last().map(|i| cursor_of(i, sort))
     } else {
         None
     };
@@ -504,6 +795,7 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
     Ok(Json(json!({
         "items": rows.iter().map(|i| item_json(i, me, &names)).collect::<Vec<_>>(),
         "next_cursor": next,
+        "total": total,
     })))
 }
 
@@ -1167,4 +1459,62 @@ pub(crate) async fn checked_attachments(auth: &Authed, raw: &[String]) -> ApiRes
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_survives_the_cursor_whatever_it_holds() {
+        for name in ["plain", "with_underscore_and:colon", "Ünïcödé ファイル", ""] {
+            assert_eq!(unhex(&hex(name)).as_deref(), Some(name));
+        }
+        assert_eq!(unhex("abc"), None);
+        assert_eq!(unhex("zz"), None);
+    }
+
+    #[test]
+    fn groups_follow_the_detected_type_then_the_extension() {
+        let g = |m: &str, n: &str| type_group(m, n);
+        assert_eq!(g("application/pdf", "a"), TypeGroup::Pdf);
+        assert_eq!(g("text/markdown", "a.md"), TypeGroup::Documents);
+        assert_eq!(g("text/csv", "a.csv"), TypeGroup::Spreadsheets);
+        assert_eq!(
+            g("text/plain; charset=utf-8", "a.txt"),
+            TypeGroup::Documents
+        );
+        assert_eq!(g("image/webp", "a"), TypeGroup::Images);
+        assert_eq!(g("audio/mp4", "a"), TypeGroup::Audio);
+        assert_eq!(g("application/json", "a.json"), TypeGroup::Other);
+        assert_eq!(g("application/zip", "a.docx"), TypeGroup::Other);
+        assert_eq!(
+            g("application/octet-stream", "Old.DOC"),
+            TypeGroup::Documents
+        );
+        assert_eq!(g("application/octet-stream", "noext"), TypeGroup::Other);
+        assert_eq!(
+            g(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "a"
+            ),
+            TypeGroup::Spreadsheets
+        );
+    }
+
+    #[test]
+    fn terms_are_groups_or_media_type_prefixes_and_nothing_else() {
+        assert_eq!(
+            parse_types("pdf, image/ ,,audio").unwrap(),
+            vec![
+                TypeTerm::Group(TypeGroup::Pdf),
+                TypeTerm::Prefix("image/".to_owned()),
+                TypeTerm::Group(TypeGroup::Audio),
+            ]
+        );
+        assert!(parse_types("").unwrap().is_empty());
+        assert!(parse_types("pdfs").is_err());
+        assert!(parse_types("PDF").is_err());
+    }
 }

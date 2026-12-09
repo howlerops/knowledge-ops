@@ -1,0 +1,137 @@
+{
+ "threads": [
+  {
+   "title": "Acme seed: preparing the Northfield renewal",
+   "turns": [
+    "When does Northfield Credit Union renew and how much are they paying today?",
+    "What did we offer them in the renewal discussion and what did their CFO say?",
+    "What is the issue about audit logs they raised?",
+    "Who is the CSM on that account?"
+   ],
+   "rate": {
+    "0": [
+     "helpful",
+     "Date and ARR are right."
+    ],
+    "1": [
+     "helpful",
+     ""
+    ]
+   },
+   "share": [
+    {
+     "person": "Fatima Rahman",
+     "role": "participant"
+    },
+    {
+     "person": "Maya Okafor",
+     "role": "viewer"
+    }
+   ]
+  },
+  {
+   "title": "Acme seed: pricing questions from a prospect",
+   "turns": [
+    "What does the Growth plan cost and what is included?",
+    "What did it cost before the price change?",
+    "Do existing customers pay the new price at renewal?",
+    "How much discount can an account executive give without approval?"
+   ],
+   "rate": {
+    "0": [
+     "helpful",
+     ""
+    ],
+    "1": [
+     "not_helpful",
+     "There are two different old prices in different documents; show both."
+    ]
+   },
+   "correct": [
+    {
+     "turn": 1,
+     "correction": "The Growth plan cost $1,490 a month before 2026-03-01 and $1,790 a month from that date."
+    }
+   ]
+  },
+  {
+   "title": "Acme seed: SLA answers for a security questionnaire",
+   "turns": [
+    "What uptime does Acme commit to for Growth and Enterprise customers?",
+    "What service credits do customers get if we miss it?",
+    "How fast do we respond to a P1 for an Enterprise customer?",
+    "Is the SLA different for Starter?"
+   ],
+   "rate": {
+    "0": [
+     "not_helpful",
+     "Two documents give different numbers; the answer should say so."
+    ],
+    "2": [
+     "helpful",
+     ""
+    ]
+   },
+   "sample": true,
+   "sample_turns": 3
+  },
+  {
+   "title": "Acme seed: what happened in the May outage",
+   "turns": [
+    "What caused the database outage on 2026-05-14?",
+    "How long did it last?",
+    "What did we change afterwards?",
+    "Which customer was most affected and what do they want now?"
+   ],
+   "share": [
+    {
+     "person": "Arjun Patel",
+     "role": "participant"
+    }
+   ]
+  },
+  {
+   "title": "Acme seed: my first week at Acme",
+   "turns": [
+    "How long does onboarding a new customer take and what are the steps?",
+    "What is the on-call rota for engineers?",
+    "What is the hotel limit when I travel?",
+    "Who is the head of security?"
+   ],
+   "rate": {
+    "1": [
+     "not_helpful",
+     "Rota length is described differently in two places."
+    ]
+   }
+  },
+  {
+   "title": "Acme seed: competing with Ledgerly",
+   "turns": [
+    "How do we win against Ledgerly?",
+    "What are their weaknesses and which customers did we win from them?",
+    "How much does Acme Growth cost compared with their Team plan?"
+   ],
+   "rate": {
+    "2": [
+     "not_helpful",
+     "The Growth price quoted is out of date."
+    ]
+   },
+   "share": [
+    {
+     "person": "Diego Salazar",
+     "role": "viewer"
+    }
+   ]
+  },
+  {
+   "title": "Acme seed: EU data region status",
+   "turns": [
+    "Who owns the EU data region and when does it reach general availability?",
+    "Why did it slip?",
+    "Which customers are waiting for it?"
+   ]
+  }
+ ]
+}
