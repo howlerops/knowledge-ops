@@ -21,7 +21,9 @@
 
 ARG RUST_IMAGE=rust:1.100-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86
 ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-# The web UI is not built in this image: the API alone is served.
+# The web UI is not built in this image. The deploy-fly workflow builds it with nsh first and
+# passes --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps; without the argument the API alone is
+# served.
 ARG UI_DIR=deploy/docker/no-ui
 
 # ---------------------------------------------------------------- build

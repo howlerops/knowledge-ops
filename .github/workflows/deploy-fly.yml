@@ -108,6 +108,23 @@ jobs:
           fi
           echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
 
+      # The web UI (apps/ui) is built here with the pinned nsh release and copied into the image
+      # by the build argument UI_DIR below; the image itself has no nsh toolchain. nsh's installer
+      # (read before use, ADR 0004) downloads the release tarball for NSH_VERSION, checks its
+      # sha256 file and puts `nsh` in ~/.local/bin. The version is the one apps/ui/README.md pins.
+      - name: Build the web UI
+        env:
+          NSH_VERSION: v0.8.0
+        run: |
+          set -eu
+          curl -fsSL https://nsh.dev/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          nsh --version
+          cd apps/ui
+          nsh package App.tsx --target web
+          test -f .nsh/out/KnowledgeOps/index.html
+          du -sh .nsh/out/KnowledgeOps
+
       # The model key may be kept as the repository secret OPENAI_API_KEY instead of being set
       # on the Fly app by hand: when it exists it is staged on the app here and the deploy below
       # applies it. The value goes from the secret to flyctl's standard input; it is never in a
@@ -133,7 +150,8 @@ jobs:
           set -eu
           flyctl version
           set -- --remote-only --ha=false --app "$APP" \
-            --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server
+            --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server \
+            --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps
           if [ -n "$REGION" ]; then
             set -- "$@" --primary-region "$REGION"
           fi
