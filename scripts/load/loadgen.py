@@ -796,6 +796,26 @@ async def precreate(w: World, clients: int, per_client: int) -> dict:
     return {"captures": sum(len(v) for v in w.precap.values()), "secs": round(time.monotonic() - t0, 1)}
 
 
+async def erase_driver(w: World, after_s: float, who: int, clients: int) -> dict:
+    """Spec 0181 step 4: `POST /v1/people/{id}/erase` for one writer's person `after_s` seconds into the level (admin token), while the saves and a refresh run. Records the tokens that person
+    had saved (acknowledged) by then, the call's time and the response's counts and purge object (ids and times, no text)."""
+    await asyncio.sleep(after_s)
+    idx = who % len(w.people)
+    p = w.people[idx]
+    toks = [a["tok"] for a in w.acked if a.get("who") == idx and not a.get("conf")]
+    t0 = time.time()
+    m0 = time.monotonic()
+    r = await w.admin.req("POST", f"/v1/people/{p.id}/erase", {})
+    secs = time.monotonic() - m0
+    out = {"person_idx": idx, "t_epoch": t0, "secs": round(secs, 3), "status": r.status, "tokens_before": toks[:400], "n_tokens_before": len(toks)}
+    try:
+        j = r.json()
+        out["resp"] = {k: (len(v) if isinstance(v, list) else v) for k, v in j.items() if k != "person"}
+    except Exception:  # noqa: BLE001
+        out["resp"] = None
+    return out
+
+
 async def run_level(w: World, workload: str, clients: int, secs: float, warm: float, pre: int = 0, pairs: int = 0, pair_gap: float = 6.0) -> dict:
     stats = Stats()
     BAD.clear()
@@ -836,6 +856,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
     tasks = []
     for i, c in enumerate(cs):
         tasks.append(asyncio.create_task(client_loop(c, workload, until, rngs[i])))
+    erase_task = asyncio.create_task(erase_driver(w, warm + float(os.environ["KO_LOAD_ERASE_AT"]), int(os.environ.get("KO_LOAD_ERASE_WHO", "3")), clients)) if os.environ.get("KO_LOAD_ERASE_AT") else None
     pair_task = asyncio.create_task(pair_driver(w, stats, pairs, max(1.0, warm + secs - pair_gap - 2), pair_gap, 4242)) if pairs else None
     await asyncio.sleep(warm)
     stats.recording = True
@@ -850,6 +871,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     pair_info = await pair_task if pair_task else None
+    erase_info = await erase_task if erase_task else None
     w.probe.stop_offering()
     await sampler_task
     st = json.loads((await w.stub.request("GET", "/_stats")).body)
@@ -863,7 +885,7 @@ async def run_level(w: World, workload: str, clients: int, secs: float, warm: fl
                      "errors": errs}
     return {"workload": workload, "clients": clients, "secs": round(elapsed, 1), "ops": ops,
             "gen_cpu_pct": gen_cpu_pct, "loadavg_before": round(load_before, 1), "stub": st,
-            "new_acked": len(w.acked) - started_acks, "work_values": dict(stats.work), "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **({"precreate": pre_info} if pre_info else {}), **({"pairs": pair_info} if pair_info else {}), **rss}
+            "new_acked": len(w.acked) - started_acks, "work_values": dict(stats.work), "conns_opened": w.api.opened, "bad_body_samples": dict(BAD), **({"precreate": pre_info} if pre_info else {}), **({"pairs": pair_info} if pair_info else {}), **({"erase": erase_info} if erase_info else {}), **rss}
 
 
 # ----------------------------------------------------------------------------- seeding / verification
