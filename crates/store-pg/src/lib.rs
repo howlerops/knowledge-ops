@@ -175,13 +175,44 @@ impl PgStore {
 
     /// Creates the tables (idempotent, safe to run from several processes at once).
     ///
-    /// Never deadlocks with a commit (spec 0175, `migrate.rs`): a database that is complete costs
-    /// catalog reads only; one that is not takes the locks it needs with `NOWAIT` (a busy table is an
-    /// error, never a wait) and starts over after a pause until it has them all, or after about a
-    /// minute and a half gives up with an error (running `migrate` again is safe).
+    /// Never deadlocks with a commit, or with another `migrate` (spec 0175, `migrate.rs`):
+    ///
+    /// - One session, one lock. `migrate` runs on a connection of its own (not from the pool, so a
+    ///   cancelled call closes it and the lock goes with it) that holds the migrate advisory lock for the
+    ///   whole run. It asks for the lock with `pg_try_advisory_lock` in a loop, never by waiting: a
+    ///   session that waits inside a statement holds a snapshot, and the `CREATE INDEX CONCURRENTLY` of
+    ///   the process that has the lock waits for every older snapshot of the database, so the two would
+    ///   wait for each other.
+    /// - A database that is complete costs catalog reads only. One that is not takes the locks it needs
+    ///   with `NOWAIT` (a busy table is an error, never a wait) and starts over after a pause until it
+    ///   has them all, or after about a minute and a half gives up with an error (running `migrate`
+    ///   again is safe).
     pub async fn migrate(&self) -> Result<(), PgStoreError> {
+        let mut conn = self.pool.acquire().await?.detach();
+        let done = self.migrate_on(&mut conn).await;
+        // Closing the connection ends the session, which releases the advisory lock.
+        let _ = sqlx::Connection::close(conn).await;
+        done?;
+        self.ty_column
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn migrate_on(&self, conn: &mut sqlx::PgConnection) -> Result<(), PgStoreError> {
+        let mut polls = 0;
+        loop {
+            let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+                .bind(MIGRATE_LOCK)
+                .fetch_one(&mut *conn)
+                .await?;
+            if got {
+                break;
+            }
+            polls += 1;
+            tokio::time::sleep(migrate::pause(polls)).await;
+        }
         let mut attempt = 0;
-        while !self.apply_schema_once().await? {
+        while !Self::apply_schema_once(conn).await? {
             attempt += 1;
             if attempt >= migrate::LOCK_ATTEMPTS {
                 return Err(PgStoreError::Store(StoreError::Backend(
@@ -192,16 +223,13 @@ impl PgStore {
         }
         self.ty_column
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.index_partitions().await
+        Self::index_partitions_locked(conn).await
     }
 
     /// One try at the schema step. `Ok(false)`: a lock was busy, nothing was changed.
-    async fn apply_schema_once(&self) -> Result<bool, PgStoreError> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(MIGRATE_LOCK)
-            .execute(&mut *tx)
-            .await?;
+    async fn apply_schema_once(conn: &mut sqlx::PgConnection) -> Result<bool, PgStoreError> {
+        use sqlx::Connection;
+        let mut tx = conn.begin().await?;
         match Self::apply_schema_in(&mut tx).await {
             Ok(true) => {
                 tx.commit().await?;
@@ -244,23 +272,7 @@ impl PgStore {
     /// commits go on (a build waits for transactions that are open when it starts, and takes
     /// time proportional to the partition). A failed earlier build leaves an invalid index; it is
     /// dropped and rebuilt. Each finished index is attached to the parent index, which becomes
-    /// valid with the last one. Runs outside a transaction, under the same advisory lock.
-    async fn index_partitions(&self) -> Result<(), PgStoreError> {
-        let mut conn = self.pool.acquire().await?;
-        sqlx::query("SELECT pg_advisory_lock($1)")
-            .bind(MIGRATE_LOCK)
-            .execute(&mut *conn)
-            .await?;
-        let done = Self::index_partitions_locked(&mut conn).await;
-        let unlock = sqlx::query("SELECT pg_advisory_unlock($1)")
-            .bind(MIGRATE_LOCK)
-            .execute(&mut *conn)
-            .await;
-        done?;
-        unlock?;
-        Ok(())
-    }
-
+    /// valid with the last one. Runs outside a transaction, under the migrate lock.
     async fn index_partitions_locked(conn: &mut sqlx::PgConnection) -> Result<(), PgStoreError> {
         // Spec 0157: the typed index needs `node_text.ty` of every old row first, so the index is
         // built once over the right keys (a partition with a valid typed index was filled before).
@@ -296,7 +308,9 @@ impl PgStore {
     async fn set_aside_typed_index_0157(tx: &mut sqlx::PgConnection) -> Result<(), PgStoreError> {
         let old: Option<i64> = sqlx::query_scalar(
             "SELECT c.oid::int8 FROM pg_class c WHERE c.oid = to_regclass('node_text_typed') \
-               AND pg_get_indexdef(c.oid) LIKE '%node_text_key(%'",
+               AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
+                             AND d.refclassid = 'pg_proc'::regclass AND d.objid = c.oid \
+                             AND d.refobjid = to_regproc('node_text_key'))",
         )
         .fetch_optional(&mut *tx)
         .await?;
@@ -340,7 +354,9 @@ impl PgStore {
         }
         let old: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
             "SELECT x.indexrelid::regclass::text FROM pg_index x WHERE x.indrelid = to_regclass('node_text') \
-               AND pg_get_indexdef(x.indexrelid) LIKE '%node_text_key(%'",
+               AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
+                             AND d.refclassid = 'pg_proc'::regclass AND d.objid = x.indexrelid \
+                             AND d.refobjid = to_regproc('node_text_key'))",
         )
         .fetch_all(&mut *conn)
         .await;

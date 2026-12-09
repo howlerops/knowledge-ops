@@ -60,15 +60,18 @@ pub(crate) fn pause(n: u32) -> Duration {
 }
 
 /// Whether the database has everything `schema.sql` makes and nothing the migration replaces. Reads
-/// the catalogs only (`to_regclass` takes no lock), so it is safe at any time.
+/// the catalogs only (`to_regclass` takes no lock; `pg_get_indexdef` and the like would, which is why
+/// the 0157 index is recognised by its dependency on `node_text_key`), so it is safe at any time.
 pub(crate) async fn schema_is_current(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT COALESCE((SELECT bool_and(to_regclass(o) IS NOT NULL) FROM unnest($1::text[]) AS o), false) \
            AND to_regproc('node_text_key') IS NOT NULL \
            AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('node_text') \
                          AND attname = 'ty' AND NOT attisdropped) \
-           AND NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('node_text_typed') \
-                             AND pg_get_indexdef(c.oid) LIKE '%node_text_key(%')",
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
+                             AND d.refclassid = 'pg_proc'::regclass \
+                             AND d.refobjid = to_regproc('node_text_key') \
+                             AND d.objid = to_regclass('node_text_typed'))",
     )
     .bind(SCHEMA_OBJECTS)
     .fetch_one(&mut *conn)

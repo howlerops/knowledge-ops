@@ -293,7 +293,7 @@ description of the 0157 section above (what 0157 found about the cause of the wi
   0157 parent index and its partition indexes (`old0157_<oid>`; instant); `schema.sql` makes the new parent `node_text_typed`
   `ON ONLY`; `build_missing` builds each partition's `{partition}_typed` `CONCURRENTLY` (no `ty` backfill unless a row has none:
   a scan of the partition, not an update of every row), switches its statistics off and attaches it; when the new parent is valid
-  `drop_typed_index_0157` drops the old one (`lock_timeout` 10 s; if it cannot lock every partition, or fails, it logs and the next
+  `drop_typed_index_0157` drops the old one (`LOCK TABLE node_text .. NOWAIT` then `DROP INDEX` in one transaction, up to 40 tries over a few seconds, spec 0175; if it cannot lock every partition, or fails, it logs and the next
   `migrate` tries again; the old index stays and costs a write per node version meanwhile). Reads of a process on 0157 code keep
   using the old index until it is dropped, then run a sequential scan until it restarts: restart the processes together. **Cost on the
   110,603-row table: 0.36 s** (0157's backfill took 7.2 s and made the table 60 percent bigger; this one writes no heap row); the
@@ -303,3 +303,46 @@ description of the 0157 section above (what 0157 found about the cause of the wi
   call: not more per node version. (`node_text_props` is still read by the narrow statement, so it stays.)
 - **Plans** are checked in `tests/by_prop_cost.rs` (narrow against `by_prop_pre0157`; the wide statement's buffers do not grow with the
   other types, 556 at 1,000 and at 8,000) and in 0157's own tests, which run on `statement_text("by_prop")`, the wide statement.
+
+## `migrate` and commits cannot deadlock (spec 0175)
+
+- **What deadlocked** (`by_prop::commits_are_not_blocked_while_migrate_builds_the_index`, about 1 run in 40): not the index
+  attach but the schema step of `migrate`. Lock order of `migrate`'s transaction: `CREATE INDEX IF NOT EXISTS node_versions_ty`
+  (`SHARE` on `node_versions`, taken even when the index exists) and then `ALTER TABLE node_text ADD COLUMN IF NOT EXISTS ty`
+  (`ACCESS EXCLUSIVE` on `node_text`, taken even when the column exists). Lock order of a commit's node statement: `node_text`
+  (`ROW EXCLUSIVE`) and then `node_versions` when the connection runs its cached plan (the plan cache locks the main query's
+  tables before those of the CTE), the other way round on the connection's first run (parse order), and `edge_versions` after
+  both. A commit holding the one while `migrate` held the other is a cycle whichever order `migrate` used.
+  (`ATTACH PARTITION` of an index takes `ACCESS EXCLUSIVE` on the new partition index, `SHARE UPDATE EXCLUSIVE` on the parent
+  index and `ACCESS SHARE` on the tables: nothing a commit's `ROW EXCLUSIVE` conflicts with; `CREATE INDEX CONCURRENTLY` takes
+  `SHARE UPDATE EXCLUSIVE`. Neither can be in a cycle with a commit.)
+- **The rule: `migrate` never waits for a relation lock a commit can hold** (`migrate.rs`). A waiter holding nothing wanted is in no
+  cycle. (1) A complete database (`schema_is_current`: the objects `schema.sql` makes, the column, the function, no 0157 index;
+  catalog reads only, `to_regclass` and `pg_depend`, never `pg_get_indexdef`, which opens the table) runs no DDL, so a server that
+  starts on a migrated database takes no table lock, even while another session holds every table `ACCESS EXCLUSIVE`
+  (`tests/migrate_locks.rs`). (2) Otherwise `LOCK TABLE node_text (ACCESS EXCLUSIVE), node_versions, edge_versions (SHARE) ..
+  NOWAIT` before the first DDL statement; a busy table is an error (55P03), the transaction rolls back (freeing what it took),
+  and `migrate` tries again after a pause of 10 to 250 ms, up to 400 times (about a minute and a half), then returns an error
+  (`migrate` can be run again). A `lock_timeout` of 200 ms covers the locks the DDL takes beyond those. (3) `drop_typed_index_0157`
+  does the same for its `DROP INDEX`.
+- **What a commit and a migration see when they meet.** A commit sees nothing: its locks are `ROW EXCLUSIVE`, and `migrate` either
+  runs no DDL, or holds `ACCESS EXCLUSIVE` on `node_text` for the milliseconds of a column and an index on the parent (the commit
+  queues behind it, it is not blocked by anything `migrate` waits for), or has just given up and rolled back. `migrate` sees a
+  busy table as "try again in a moment". A database whose commits never leave a table free for a whole attempt (continuous
+  overlapping writers) can starve the schema step of an *old* database: it ends with the error above, not a hang.
+- **Two migrates.** The migrate advisory lock is a session lock on a connection of the call's own (detached from the pool, closed at
+  the end, so a cancelled or failed `migrate` cannot leave it held), asked for with `pg_try_advisory_lock` in a loop, never by
+  waiting. Waiting for it in a statement (`pg_advisory_lock`, `pg_advisory_xact_lock`) deadlocks with the process that has it:
+  `CREATE INDEX CONCURRENTLY` waits for every older snapshot of the database, and a session waiting inside a statement holds one
+  (found by `tests/migrate_locks.rs::two_migrates_at_once_on_an_old_database_both_finish`).
+- **Commits retry a deadlock** that Postgres can still raise (a purge, `scrub`, a session of the operator, or a `schema.sql` that
+  grows an unguarded statement): `be()` tags the backend message `[40P01]`, and `commit`, `merge` and the group-commit writer run the
+  whole transaction again (new transaction, branch row relocked, head read again), at most 5 times with a 5 ms growing pause
+  (`store_impl::retry_deadlock`). Safe because a deadlock is raised while a statement waits for a lock: the transaction is aborted and
+  nothing of it is stored; COMMIT itself never raises it. Any other error is not retried.
+- **Adding to `schema.sql`.** Every `CREATE .. IF NOT EXISTS` must be listed in `migrate::SCHEMA_OBJECTS` and any other kind of
+  statement must be made visible to `schema_is_current`; two unit tests fail when it is not. Every `IF NOT EXISTS` on a table or
+  index locks the table (`SHARE`) even when it exists: that is why a complete database skips the file.
+- **Not fixed, noted.** `CREATE INDEX CONCURRENTLY` and a manual `ANALYZE` of the same table can deadlock with each other (seen in
+  the server log of the test cluster: both wait on the other's transaction); the loser is the `ANALYZE` or the `migrate`, which
+  fails and can be run again. `tests/by_prop.rs` keeps its `SERIAL` mutex for that reason.
