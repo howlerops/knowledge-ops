@@ -1,6 +1,7 @@
 //! Authorized access to tenant knowledge: principals, views, governed writes, bootstrap.
 
 mod cache;
+mod erase_repin;
 mod error;
 mod graph;
 mod mark;
@@ -19,7 +20,8 @@ pub use purge::{
     PURGE_RECORD_TYPE, PurgePlan, PurgeReport, PurgeStatus, Retained, Treatment, purge_days_from,
 };
 pub use sources::{
-    ERASED_AT, ERASED_STATEMENT, Erasure, PersonErasure, erased_source_of, source_key_id,
+    ERASE_MAX_COMMITS, ERASED_AT, ERASED_STATEMENT, Erasure, PersonErasure, erased_source_of,
+    source_key_id,
 };
 pub use text_search::TextSearch;
 pub use tx::Tx;

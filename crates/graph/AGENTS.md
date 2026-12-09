@@ -254,3 +254,26 @@ text; reports hold ids and counts.
   `fetch` candidates of a round rather than stopping at `limit`; results and order are unchanged.
 - Tests: `tests/view_get_nodes.rs` (`nodes_equals_node_for_each_id` incl. a confidential and a private node, with and without
   memo; `one_store_call_for_a_search` with a counting store).
+
+## An erase that loses the head race (spec 0182)
+
+`erase_repin.rs`, `Graph::erase_source_for`. The key is shredded first, in the first read; the commit
+is pinned to the head that read used. On `HeadMoved` the erase tries again at the new head, up to
+`ERASE_MAX_COMMITS` (256) commits, then returns that `HeadMoved` (no new `GraphError` variant: `ko-api`
+matches `GraphError` exhaustively, so a variant needs its mapping first). The key is gone and the node
+still sealed, so a repeated call writes the tombstone and the retractions.
+
+- Every id an attempt reads (`get_node`, even a miss) and every node whose edges it lists goes into a
+  `ReadSet` (source, its claims, their other sources, entity candidates, packs, edge anchors).
+- `unrelated_since(since, head, source, reads)`: the commits between the two heads must form one chain
+  of single-parent commits (log scan 64, then 2048; at most 4096 changes), none with `derived_from`
+  containing the source, each changing only NEW nodes of type `Source` or `Claim` (none in the read
+  set) and NEW edges that start at a node the same commit adds and end at one it adds or at a `Scope`
+  (none touching the read set). Then the same change set is committed pinned to the new head with no
+  re-read; anything else, or a log that cannot say, re-reads at the new head (authorize, plan, no
+  shred). `false` is always safe; widen the allowlist only with a reason written next to it.
+- Not covered by the rule on purpose: commits that rewrite a `Pack`, change a person/role/team, or
+  touch an existing node. They cost a re-read.
+- `erase_person` authorizes every source first, then erases each; a source that runs out of attempts
+  does not stop the others, and the first such error is returned at the end. What was done is learned
+  from a repeated call (`already_erased_sources`, and `sources_erased` for the ones that were left).

@@ -9,9 +9,10 @@ use ko_kernel::{
     PersonId, Record, Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_policy::{Action, Resource};
-use ko_store::{ChangeSet, Diff, ItemValue, Ref};
+use ko_store::{ChangeSet, Diff, ItemValue, Ref, StoreError};
 use ko_vault::Sealed;
 
+use crate::erase_repin::{self, ReadSet};
 use crate::error::GraphError;
 use crate::graph::Graph;
 use crate::mark::{ErasureMark, ErasureOrigin};
@@ -62,6 +63,27 @@ pub fn erased_source_of(message: &str) -> Option<SourceId> {
         .next()?
         .parse()
         .ok()
+}
+
+/// Most commits one erase tries before it gives up with the head-moved error (spec 0182). Each
+/// try after a commit that touched nothing the erase read is one log read and one commit; one
+/// after a commit that did is a fresh read. By then the key is long gone and a repeated call
+/// completes the erase.
+pub const ERASE_MAX_COMMITS: usize = 256;
+
+/// What the first read of an erase decided.
+enum Planned {
+    /// The source node is already the tombstone: nothing to write.
+    Already,
+    Commit(Box<ErasePlan>),
+}
+
+/// One erase, ready to commit at some head, with everything it read at the head it was built.
+struct ErasePlan {
+    changes: ChangeSet,
+    meta: CommitMeta,
+    retracted: Vec<ClaimId>,
+    reads: ReadSet,
 }
 
 /// What [`Graph::erase_source`] did.
@@ -169,8 +191,94 @@ impl Graph {
     ) -> Result<Erasure, GraphError> {
         let main = BranchName::main();
         let head = self.store.resolve(ctx, &Ref::Branch(main.clone())).await?;
+        // The key goes first (inside the first read, after the authorization): if no commit
+        // below lands, the source is already unreadable and a repeated call finds the node
+        // still sealed and writes the tombstone.
+        let mut planned = self.plan_erase(ctx, &head, id, now, origin, true).await?;
+        let mut pinned = head;
+        let mut attempts = 0usize;
+        loop {
+            let plan = match planned {
+                Planned::Already => {
+                    return Ok(Erasure {
+                        source: id,
+                        already_erased: true,
+                        retracted_claims: Vec::new(),
+                        commit: None,
+                    });
+                }
+                Planned::Commit(plan) => plan,
+            };
+            attempts += 1;
+            let (parent_table, epoch) = self.parent_table(ctx, &pinned);
+            let derived = parent_table.and_then(|t| crate::cache::derive_table(&t, &plan.changes));
+            match self
+                .store
+                .commit(
+                    ctx,
+                    &main,
+                    Some(&pinned),
+                    plan.changes.clone(),
+                    plan.meta.clone(),
+                )
+                .await
+            {
+                Ok(commit) => {
+                    self.note_commit(ctx, epoch, &pinned, &commit, derived);
+                    self.text_committed(ctx, &commit).await;
+                    return Ok(Erasure {
+                        source: id,
+                        already_erased: false,
+                        retracted_claims: plan.retracted,
+                        commit: Some(commit.id),
+                    });
+                }
+                Err(e @ StoreError::HeadMoved { .. }) => {
+                    // Out of attempts: the key is gone and nothing else is written. The error
+                    // is the head-moved one (the API's 409 "retry"); repeating the call
+                    // finishes the erase.
+                    if attempts >= ERASE_MAX_COMMITS {
+                        return Err(e.into());
+                    }
+                    let new_head = self.store.resolve(ctx, &Ref::Branch(main.clone())).await?;
+                    let unrelated = erase_repin::unrelated_since(
+                        self.store.as_ref(),
+                        ctx,
+                        &pinned,
+                        &new_head,
+                        id,
+                        &plan.reads,
+                    )
+                    .await?;
+                    pinned = new_head;
+                    planned = if unrelated {
+                        Planned::Commit(plan)
+                    } else {
+                        self.plan_erase(ctx, &pinned, id, now, origin, false)
+                            .await?
+                    };
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Reads at `head` and builds the erasure of `id`: authorizes, shreds the key when `shred`
+    /// (the first read only), and lists what to write. Every id it reads goes into the plan's
+    /// [`ReadSet`].
+    async fn plan_erase(
+        &self,
+        ctx: &TenantCtx,
+        head: &CommitId,
+        id: SourceId,
+        now: DateTime<Utc>,
+        origin: ErasureOrigin,
+        shred: bool,
+    ) -> Result<Planned, GraphError> {
         let at = Ref::Commit(head.clone());
+        let mut reads = ReadSet::default();
         let principal = self.principal(ctx, &at).await?;
+        reads.node(id.into());
         let node = self
             .store
             .get_node(ctx, &at, id.into())
@@ -180,19 +288,13 @@ impl Graph {
         let record = Record::<Source>::from_node(&node)?;
         self.authorize_erase(ctx, &principal, &record)?;
 
-        let key_id = source_key_id(id);
-        // The key goes first: if the commit below fails, the source is already unreadable and
-        // a retry finds the node still sealed and writes the tombstone.
-        if let Some(vault) = &self.vault {
-            vault.shred_at(ctx.tenant(), &key_id, now).await?;
+        if shred && let Some(vault) = &self.vault {
+            vault
+                .shred_at(ctx.tenant(), &source_key_id(id), now)
+                .await?;
         }
         if matches!(record.value.content, SourceContent::Shredded { .. }) {
-            return Ok(Erasure {
-                source: id,
-                already_erased: true,
-                retracted_claims: Vec::new(),
-                commit: None,
-            });
+            return Ok(Planned::Already);
         }
 
         let mut changes = ChangeSet::new();
@@ -204,6 +306,7 @@ impl Graph {
         let mut erased_claims: BTreeSet<NodeId> = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let erased_at = serde_json::Value::String(now.to_rfc3339());
+        reads.edges_of(id.into());
         for edge in self
             .store
             .edges_to(ctx, &at, id.into(), Some(DERIVED_FROM))
@@ -212,6 +315,7 @@ impl Graph {
             if !seen.insert(edge.from) {
                 continue;
             }
+            reads.node(edge.from);
             let Some(claim_node) = self.store.get_node(ctx, &at, edge.from).await? else {
                 continue;
             };
@@ -219,7 +323,10 @@ impl Graph {
                 continue;
             }
             let mut claim = Record::<Claim>::from_node(&claim_node)?;
-            if self.has_living_source(ctx, &at, edge.from, id).await? {
+            if self
+                .has_living_source(ctx, &at, edge.from, id, &mut reads)
+                .await?
+            {
                 continue;
             }
             // A claim already retracted for another reason still holds a paraphrase of the
@@ -237,7 +344,9 @@ impl Graph {
             erased_claims.insert(edge.from);
             changes.put_node(claim_node);
         }
-        let orphans = self.orphaned_entities(ctx, &at, id, &erased_claims).await?;
+        let orphans = self
+            .orphaned_entities(ctx, &at, id, &erased_claims, &mut reads)
+            .await?;
         let mut deleted_edges: BTreeSet<EdgeId> = BTreeSet::new();
         for (entity, edges) in &orphans {
             for e in edges {
@@ -256,8 +365,10 @@ impl Graph {
                 .nodes_by_type(ctx, &at, &TypeName::new(Pack::TYPE))
                 .await?
             {
+                reads.node(node.id);
                 let pack = Record::<Pack>::from_node(&node)?;
                 if matches!(pack.value.target, PackTarget::Node(n) if gone.contains(&n)) {
+                    reads.edges_of(node.id);
                     for edge in self
                         .store
                         .edges_from(ctx, &at, node.id, None)
@@ -292,20 +403,12 @@ impl Graph {
             derived_from: Vec::new(),
             at: now,
         };
-        let (parent_table, epoch) = self.parent_table(ctx, &head);
-        let derived = parent_table.and_then(|t| crate::cache::derive_table(&t, &changes));
-        let commit = self
-            .store
-            .commit(ctx, &main, Some(&head), changes, meta)
-            .await?;
-        self.note_commit(ctx, epoch, &head, &commit, derived);
-        self.text_committed(ctx, &commit).await;
-        Ok(Erasure {
-            source: id,
-            already_erased: false,
-            retracted_claims: retracted,
-            commit: Some(commit.id),
-        })
+        Ok(Planned::Commit(Box::new(ErasePlan {
+            changes,
+            meta,
+            retracted,
+            reads,
+        })))
     }
 
     /// Erases every source authored by `person` (same rule as [`Graph::erase_source`], checked
@@ -332,10 +435,23 @@ impl Graph {
             }
         }
         let mut total = PersonErasure::default();
+        // A source whose erase ran out of attempts has lost its key (so its text is gone) but
+        // not yet written its tombstone. The others are still erased, then the error is
+        // returned; a repeated call reports the ones that landed as `already_erased` and
+        // completes the rest.
+        let mut incomplete = None;
         for id in ids {
-            let e = self
+            let e = match self
                 .erase_source_for(ctx, id, now, ErasureOrigin::Person(person))
-                .await?;
+                .await
+            {
+                Ok(e) => e,
+                Err(e @ GraphError::Store(StoreError::HeadMoved { .. })) => {
+                    incomplete.get_or_insert(e);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if e.already_erased {
                 total.already_erased += 1;
                 total.already_erased_sources.push(id);
@@ -345,7 +461,10 @@ impl Graph {
             total.retracted_claims.extend(e.retracted_claims);
             total.commits.extend(e.commit);
         }
-        Ok(total)
+        match incomplete {
+            Some(e) => Err(e),
+            None => Ok(total),
+        }
     }
 
     fn authorize_erase(
@@ -374,10 +493,12 @@ impl Graph {
         at: &Ref,
         id: NodeId,
         erasing: SourceId,
+        reads: &mut ReadSet,
     ) -> Result<bool, GraphError> {
         if id == NodeId::from(erasing) {
             return Ok(false);
         }
+        reads.node(id);
         let Some(node) = self.store.get_node(ctx, at, id).await? else {
             return Ok(false);
         };
@@ -406,13 +527,15 @@ impl Graph {
         at: &Ref,
         claim: NodeId,
         erased: SourceId,
+        reads: &mut ReadSet,
     ) -> Result<bool, GraphError> {
+        reads.edges_of(claim);
         for edge in self
             .store
             .edges_from(ctx, at, claim, Some(DERIVED_FROM))
             .await?
         {
-            if self.source_alive(ctx, at, edge.to, erased).await? {
+            if self.source_alive(ctx, at, edge.to, erased, reads).await? {
                 return Ok(true);
             }
         }
@@ -429,6 +552,7 @@ impl Graph {
         at: &Ref,
         erasing: SourceId,
         erased_claims: &BTreeSet<NodeId>,
+        reads: &mut ReadSet,
     ) -> Result<Vec<(NodeId, Vec<EdgeId>)>, GraphError> {
         let log = self.store.log(ctx, at, usize::MAX).await?;
         // Candidates: everything written by commits derived from this source, and whatever
@@ -439,11 +563,13 @@ impl Graph {
                 candidates.extend(commit.changed_nodes.iter().copied());
             }
         }
+        reads.edges_of(erasing.into());
         for edge in self
             .store
             .edges_to(ctx, at, erasing.into(), Some(DERIVED_FROM))
             .await?
         {
+            reads.edges_of(edge.from);
             for about in self
                 .store
                 .edges_from(ctx, at, edge.from, Some(ABOUT))
@@ -454,6 +580,7 @@ impl Graph {
         }
         let mut out = Vec::new();
         for entity in candidates {
+            reads.node(entity);
             let Some(node) = self.store.get_node(ctx, at, entity).await? else {
                 continue;
             };
@@ -462,10 +589,11 @@ impl Graph {
             }
             let mut edges = Vec::new();
             let mut referenced = false;
+            reads.edges_of(entity);
             for edge in self.store.edges_to(ctx, at, entity, None).await? {
                 let silent = edge.ty.as_str() == ABOUT
                     && self
-                        .claim_is_silent(ctx, at, edge.from, erased_claims)
+                        .claim_is_silent(ctx, at, edge.from, erased_claims, reads)
                         .await?;
                 if silent {
                     edges.push(edge.id);
@@ -489,7 +617,7 @@ impl Graph {
             let mut all_gone = true;
             for source in &creator.meta.derived_from {
                 if self
-                    .source_alive(ctx, at, NodeId::from(*source), erasing)
+                    .source_alive(ctx, at, NodeId::from(*source), erasing, reads)
                     .await?
                 {
                     all_gone = false;
@@ -511,10 +639,12 @@ impl Graph {
         at: &Ref,
         claim: NodeId,
         erased_claims: &BTreeSet<NodeId>,
+        reads: &mut ReadSet,
     ) -> Result<bool, GraphError> {
         if erased_claims.contains(&claim) {
             return Ok(true);
         }
+        reads.node(claim);
         let Some(node) = self.store.get_node(ctx, at, claim).await? else {
             return Ok(true);
         };
