@@ -313,8 +313,10 @@ shape of the real one (`evals/results/superseded/README.md`).
   a group's conflict checks go out together (0176). Spike 0177: the reruns are gone in mixed
   load; the 60 second pack bound fails at 0.2 s because the request-time drains lack the pass
   clock (spec 0178); raising `KO_MODEL_MAX_CONCURRENCY` cuts detection rounds but does not
-  make one lane keep up. **Open: every timing in 0177 was about twice 0174's and the cause
-  (container or 0175/0176) is not known.** Two processes cannot share a text-index directory.
+  make one lane keep up. Every timing in 0177 was about twice 0174's; spike 0178 showed that
+  is the container (old and new binaries are equal in one session, 59.9 and 60.4 ms a save),
+  so **timings from different sessions differ by up to 2.2 times: always run a control row on
+  a known binary.** Two processes cannot share a text-index directory.
 
 ## Suggested order
 

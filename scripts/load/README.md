@@ -192,3 +192,7 @@ Ports 39900-39999, database `ko_w177`, scratch `/var/tmp/ko-load177` (removed at
 | `refresh2_177.py` | the time line of each pack refresh from the lease log (`jobtrig.sql` now records `not_before`): enqueued, due, leased, done, what the lane did between due and lease |
 | `table177d.py` | the report's tables from `results/0177/` (`mixed`, `limiter`, `rows`, `refresh`) |
 | `acct177.py`, `repin177.py`, `refresh177.py`, `live177.py`, `race177.py`, `plans177.py`, ... | the 0174 scripts with the names changed |
+
+## Spec 0178 additions (slowdown control: old and new binaries in one session)
+
+Ports 39900-39999, database `ko_w178`, scratch `/var/tmp/ko-load178` (removed at the end). `spikes/0178-load/` is 0177's harness with the names changed; `chain.sh "held:old:1 held:new:1 live:old:1 ..."` runs rows (kind:binary:n) one after the other with `BIN`/`BINNAME` = `ko-server-old` (`09d37e7` with 0174's `port.py`, own target directory) or `ko-server-new` (the working tree with 0177's `port.py`); a row whose `$R/done/NAME` exists is skipped. `scripts/load/*178*` are the `*177*` scripts renamed (`plans178.py`, `live178.py`, `heldtable178.py`, `table178c.py`, ...). Results in `results/0178/`; note `heldtable178.py` wants the stub samples in its directory (link them in).

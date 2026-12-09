@@ -670,9 +670,15 @@ tenant and stub model as 0174.
 **Every timing in this spike is slower than 0174 by about a factor of two** (held backlog
 54 to 58 ms a save against 25 ms; every job kind slower by the same factor; server and
 Postgres CPU both doubled for the same commits). The spike did not run 0174's binary in
-the same session, so it is not known whether the container or specs 0175/0176 are the
-cause. Until that is settled, read the rates below as "in this session", not as a
-regression and not as the product's rate.
+the same session. **Spike 0178 settled it: it is the machine, not the code**
+(`docs/spikes/0178-slowdown-control.md`). The 0174 binary and the current one, timed
+alternately in one session, took 59.9 and 60.4 ms a save (three runs each, spread about
+10 ms), against 25.4 ms for the same old binary in 0174's session; SQL statements and
+commits a save are the same on both. Why the container is up to 2.2 times slower was not
+found (fsync is fast, CPU steal is low). So timings across spikes 0171, 0174 and 0177
+are not comparable to better than a factor of two: compare binaries only inside one
+session, with a control row on a known binary. Read the rates below as "in this
+session".
 
 - **Mixed load (8 chat writers, 8 ask clients).** The two rerun causes of 0174 (thread
   summaries, new thread scopes) are gone after 0176: 0 reruns at 7.5 a second (0174: 21).
