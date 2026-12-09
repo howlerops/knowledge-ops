@@ -635,6 +635,33 @@ per lease). Stub model at latency 0 in every live row.
 - Not measured: any live row at 0.2 s or with a real model; why a due refresh was not
   promoted at 25 a second; why acknowledged rate is under target from 10 up.
 
+## Live writers after the ingest re-pin (spike 0174, 2026-12-09)
+
+`docs/spikes/0174-live-after-ingest-repin.md`. After spec 0172 (a lost ingest or belief
+commit is written again at the new head with no model call when the commits in between
+only added sources, capture proposals, threads or turns). 8 save-only writers, 120 s,
+10,000-record tenant, stub model.
+
+- **Latency 0: the worker keeps up to 25 saves a second** (22.4 to 22.6 acknowledged,
+  two runs; 0171: 10), with 0 reruns where 0171 had 205 to 636. 35 does not keep up
+  (the 32 re-pin bound is reached). ADR 0018's 60 second bound holds to 25.
+- **Latency 0.2 s, measured live for the first time: about 10 saves a second target**
+  (8.7 and 8.8 acknowledged, lane 100 % busy, worst lag 17 to 18 s); 15 does not keep
+  up. The pack bound holds to 3.75 and at 10, and fails at 5 and 7.5 (max 65 to 89 s):
+  the refresh was leased 45 to 62 s after enqueue there; cause not found.
+- A job at 0.2 s is mostly model time (401 of 492 ms at 3.75 a second); at 15 a second a
+  job takes 13 sources and detection is about three rounds of calls (638 of 981 ms).
+- Mixed row (chat writers and 8 ask clients, latency 0): keeps up at 6.7 saves a
+  second, not at 8.8. Every rerun there is a thread summary (a `ThreadSummary` node) or
+  a new thread (a `Scope` node) landing in between, which the re-pin rule does not let
+  through.
+- Held backlog: correctness unchanged; 32.0 s at latency 0 (one run; 0171 had 25.7 and
+  26.8, not explained), 264 s at 0.2 s.
+- Next (spec 0176): thread summaries and new thread scopes in the re-pin rule, and a
+  group's conflict-check calls issued together. Then cheaper refreshes.
+- Not measured: detection re-pins, mixed rows at 0.2 s, a second worker process, the
+  limit between 25 and 35.
+
 ## What the owner is asked to decide
 
 1. Approve Decision 1 as the next wave of work.

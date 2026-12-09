@@ -1,0 +1,1 @@
+{"name": "m75", "ingest": {"reruns": 21, "jobs": 15, "worst": 4, "per_job_p50": 1, "per_job_p95": 4, "gave_up": 0, "attempt_s": {"n": 6, "p50": 0.081, "p95": 0.305, "max": 0.305}, "lost_attempt_time_s": 0.7}}

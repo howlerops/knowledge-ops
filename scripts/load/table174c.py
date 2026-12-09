@@ -61,6 +61,17 @@ if __name__ == "__main__":
                 for w, c in v["why"]:
                     print(f"      {c} x {w}")
         sys.exit(0)
+    if sys.argv[2] == "--cost":
+        print("| row | re-pins extraction (rewrite ms each, check ms each) | re-pins beliefs (rewrite ms each) | time writing again + checks (s) | share of busy lane | most re-pins one commit needed |")
+        print("|---|---|---|---|---|---|")
+        for n in sys.argv[3:]:
+            a, r = load(d, n, "analysis"), load(d, n, "repin")
+            c = r.get("repin_cost", {})
+            e, b = c.get("extract", {}), c.get("beliefs", {})
+            tot = sum(v.get("rewrite_s", 0) + v.get("check_s", 0) for v in c.values())
+            busy = (a.get("lane_busy_pct") or 0) / 100.0 * (a.get("refresh_lane", {}).get("window_s") or 0)
+            print(f"| {n} | {e.get('rewrites', 0)} ({f(e.get('rewrite_ms_each'))}, {f(e.get('check_ms_each'))}) | {b.get('rewrites', 0)} ({f(b.get('rewrite_ms_each'))}) | {tot:.1f} | {f(100.0 * tot / busy if busy else None)} % | {', '.join(f'{k} {v}' for k, v in r.get('max_repins_one_commit', {}).items() if k != 'detect')} |")
+        sys.exit(0)
     print("| row | target | acked saves/s | queue at load end (peak) | claims stored after load (s) | packs fresh after load (s) | claims lag p50, p95, max / over 60 s | re-pins ok: extraction / detection / beliefs | re-pins stopped | worker reruns (jobs, worst) | gave up | lost-attempt time of busy lane | pack freshness p50 / p95 / max, over 60 s |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for x in sys.argv[2:]:

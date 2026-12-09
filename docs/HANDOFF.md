@@ -303,6 +303,11 @@ shape of the real one (`evals/results/superseded/README.md`).
   Spike 0171: the worker keeps up to 10 saves a second live (was 1.8) and the 60 second pack
   bound holds to that rate, with an instant stub model. Next limit: ingest jobs lose the head
   to the API's save commits and redo their work (spec 0172). No live row at 0.2 s yet.
+- **0172 to 0174:** an ingest job keeps its work when a save lands during it (0172); the
+  purge tests are no longer flaky (0173). Spike 0174: the worker keeps up to 25 saves a second
+  live with an instant model and about 10 at 0.2 s; in mixed chat load thread summaries and
+  new threads still force reruns (spec 0176). Found by 0173, spec 0175: `migrate` can deadlock
+  with a concurrent commit.
 
 ## Suggested order
 

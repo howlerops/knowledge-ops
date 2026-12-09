@@ -166,3 +166,16 @@ Ports 39900-39999, database `ko_w171`, scratch `/var/tmp/ko-load171` (removed at
 | `race171.py`, `attempts171.py` | the ingest head race from the server log; one statement-logged stretch (statements and commits by message) |
 | `heldtable171.py` | the held table, with the model-call column read from the stub's samples cut at the harness's reset |
 | `summ171.sh` | every table and the small per-row files into `results/0171/` |
+
+## Spec 0174 additions (live writers after the ingest re-pin, at model latency 0 and 0.2 s)
+
+Ports 39900-39999, database `ko_w174`, scratch `/var/tmp/ko-load174` (removed at the end). Harness as 0171 (`spikes/0174-load/`: `port.py` patch = 0171's plus the re-pin lines, `batch.sh`, `summ_row.sh`, `run_*.sh`). Row names: `z*` live at latency 0, `s*` live at 0.2 s, `m*` mixed (latency 0), `d30a` / `l30a` held backlog at 0 / 0.2 s.
+
+| file | what |
+|---|---|
+| `loadgen.py` (`KO_LOAD_LATENCY_LIVE`) | a live row at model latency L: the captures are made with the stub at 0 s, the harness waits for the queue (other than pack refreshes) to empty, then the stub answers in L s for the window; `batch.sh "name:rate:latency[:mixed]"` |
+| `repin174.py` | re-pins by kind (`extract`, `detect`, `beliefs`), what stopped one (reason, message of the commit between, node type), the worker's reruns with their cause and the length of each lost attempt, the cost of writing again; from `acct-NAME.jsonl.repin` (local patch) |
+| `table174c.py` | the live table of the report, one line a row, from the per-row JSON in `results/0174/`; `--causes` lists causes |
+| `acct174.py` | the time account of one job (parts of the wall, statements, steps, re-pin cost, wait before the lease) from `acct-NAME.jsonl` |
+| `plans174.py`, `live174.py`, `table174.py`, `table174b.py`, `refresh174.py`, `race174.py`, `heldtable174.py`, `behind174*.{py,sql}`, `fresh174.py`, `attempts174.py`, `pglog174.py` | the 0171 scripts with the names changed |
+| `summ174.sh` | every table and the small per-row files into `results/0174/` |

@@ -40,7 +40,7 @@
     "KO_INDEX_DIR": "/var/tmp/ko-load174/index",
     "RUST_LOG": "warn,ko_worker::worker=debug,ko_worker::text_search=debug",
     "KO_JOB_POLL_SECS": "1",
-    "KO_ACCT_FILE": "/var/tmp/ko-load174/res/acct-l30b.jsonl",
+    "KO_ACCT_FILE": "/var/tmp/ko-load174/res/acct-l30a.jsonl",
     "KO_WORKER_PAUSE_FILE": "/var/tmp/ko-load174/pause"
    },
    "seed_concurrency": 8,

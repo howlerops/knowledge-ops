@@ -99,6 +99,11 @@ def analyze(d, name):
     out["lost_attempt_share"] = round(100.0 * lost / tot, 1) if tot else None
     lost_ing = sum(e["attempt_us"] for e in ev if e["ev"] == "rerun" and e["kind"] == "ingest")
     out["lost_attempt_ingest_s"] = round(lost_ing / 1e6, 1)
+    mx = collections.defaultdict(int)
+    for e in ev:
+        if e["ev"] == "write":
+            mx[e["k"]] = max(mx[e["k"]], e["n"])
+    out["max_repins_one_commit"] = dict(mx)
     out["reruns_total"] = sum(1 for e in ev if e["ev"] == "rerun")
     return out
 

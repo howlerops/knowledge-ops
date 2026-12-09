@@ -1,0 +1,1 @@
+{"name": "m10", "ingest": {"reruns": 41, "jobs": 7, "worst": 17, "per_job_p50": 2, "per_job_p95": 17, "gave_up": 0, "attempt_s": {"n": 34, "p50": 0.149, "p95": 0.395, "max": 0.687}, "lost_attempt_time_s": 6.8}}
