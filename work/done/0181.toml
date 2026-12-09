@@ -1,0 +1,6 @@
+id = "0181"
+commit = "d8940a3"
+landed_at = "2026-12-09T15:34:34Z"
+agent = "sonnet-0181"
+tests_passed = 0
+notes = "New build keeps up at 7.5/s at 0.2 s where old did not; pack bound holds; found: erase refused with 409 under sustained saves after key shredded"
