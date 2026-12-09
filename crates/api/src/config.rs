@@ -237,6 +237,68 @@ impl JobQueue for PgJobQueue {
         }
     }
 
+    /// The lane's lease with the refresh rules of the Postgres queue (spec 0180), decoded as
+    /// `next_for_at` decodes.
+    async fn next_lane_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        loop {
+            let leased = match self.inner.next_lane_for_at(tenants, now).await {
+                Ok(Some(v)) => v,
+                Ok(None) => return None,
+                Err(e) => {
+                    tracing::error!(error = %e, "job queue lease failed");
+                    return None;
+                }
+            };
+            if let Some(job) = to_job(&leased) {
+                return Some(job);
+            }
+            tracing::error!(job = leased.id, "undecodable job payload");
+            if let Err(e) = self
+                .inner
+                .failed(leased.id, "undecodable job".to_owned())
+                .await
+            {
+                tracing::error!(error = %e, "job queue fail failed");
+                return None;
+            }
+        }
+    }
+
+    /// A due pack refresh, leased whatever the tenant's lane is doing, under the Postgres
+    /// queue's one-refresh and erasure rules (spec 0180).
+    async fn next_refresh_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        loop {
+            let leased = match self.inner.next_refresh_for_at(tenants, now).await {
+                Ok(Some(v)) => v,
+                Ok(None) => return None,
+                Err(e) => {
+                    tracing::error!(error = %e, "job queue lease failed");
+                    return None;
+                }
+            };
+            if let Some(job) = to_job(&leased) {
+                return Some(job);
+            }
+            tracing::error!(job = leased.id, "undecodable job payload");
+            if let Err(e) = self
+                .inner
+                .failed(leased.id, "undecodable job".to_owned())
+                .await
+            {
+                tracing::error!(error = %e, "job queue fail failed");
+                return None;
+            }
+        }
+    }
+
     async fn has_unfinished_due(&self, tenant: TenantId, now: DateTime<Utc>) -> bool {
         self.inner
             .has_unfinished_due(tenant, now)

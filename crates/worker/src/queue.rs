@@ -1,6 +1,6 @@
 //! The job queue contract and an in-memory FIFO implementation.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -267,6 +267,45 @@ pub trait JobQueue: Send + Sync {
         let _ = now;
         self.next_for(tenants).await
     }
+    /// Leases the oldest queued job of one of `tenants` for the tenant's lane (spec 0180): like
+    /// [`JobQueue::next_for_at`], except that it never hands out a pack refresh (those go
+    /// through [`JobQueue::next_refresh_for_at`] and run beside the lane) and that an erasure
+    /// job ([`Job::is_erasure`]) is not leased while a refresh of its tenant is leased: it waits,
+    /// and so do the tenant's jobs queued behind it, which keep their order. Other tenants' jobs
+    /// are not held back. Default: `next_for_at`, for a queue without these rules; the worker
+    /// then meets refreshes here, runs each beside the lane one at a time in this process, and
+    /// makes an erasing job wait for the refresh in the process.
+    async fn next_lane_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        self.next_for_at(tenants, now).await
+    }
+    /// Leases the oldest pack refresh ([`Job::is_pack_refresh`]) of one of `tenants` whose time
+    /// has come at `now`, and no other job (spec 0180). The caller runs it beside the tenant's
+    /// lane, so the tenant need not be idle: this is how a due refresh is started while the
+    /// lane is busy. The refresh rules hold between this method and
+    /// [`JobQueue::next_lane_for_at`]; the older `next`, `next_for` and `next_for_at` keep
+    /// their first-in-first-out order and the promotion of spec 0168 and apply none of them:
+    ///
+    /// - at most one refresh (either kind word) of a tenant is leased at a time: none is handed
+    ///   out while another is leased (for a queue whose leases expire: and has not expired);
+    /// - a refresh and an erasure job of one tenant are never leased at the same time, either
+    ///   way round (this method leases no refresh while an erasure job of the tenant is leased;
+    ///   `next_lane_for_at` leases no erasure job while a refresh is);
+    /// - a refresh is not leased while an erasure job of its tenant was queued before it
+    ///   (spec 0168).
+    ///
+    /// Default: none, for a queue that cannot (its refreshes come through `next_for_at`).
+    async fn next_refresh_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        let _ = (tenants, now);
+        None
+    }
     /// [`JobQueue::has_unfinished`], without the jobs that are held back until after `now`
     /// (spec 0164): a pack refresh that is only waiting for its time is not work in progress,
     /// so a save is not reported as still being worked on because of it. The default is
@@ -353,6 +392,79 @@ impl MemoryQueue {
         st.leased.insert(job.id, job.clone());
         Some(job)
     }
+
+    /// [`JobQueue::next_lane_for_at`]: the oldest queued job of `tenants` that is not a pack
+    /// refresh, passing over an erasure job while a refresh of its tenant is leased, and with it
+    /// the jobs of that tenant queued behind it (the tenant's lane jobs keep their order).
+    fn next_lane_inner(&self, tenants: &[TenantId]) -> Option<QueuedJob> {
+        let mut st = lock(&self.state);
+        let running = Running::of(&st);
+        let mut barred: BTreeSet<TenantId> = BTreeSet::new();
+        let mut found = None;
+        for (at, j) in st.queued.iter().enumerate() {
+            let tenant = j.job.tenant();
+            if j.job.is_pack_refresh() || !tenants.contains(&tenant) || barred.contains(&tenant) {
+                continue;
+            }
+            if j.job.is_erasure() && running.refresh.contains(&tenant) {
+                barred.insert(tenant);
+                continue;
+            }
+            found = Some(at);
+            break;
+        }
+        let job = st.queued.remove(found?)?;
+        st.leased.insert(job.id, job.clone());
+        Some(job)
+    }
+
+    /// [`JobQueue::next_refresh_for_at`].
+    fn next_refresh_inner(&self, tenants: &[TenantId], now: DateTime<Utc>) -> Option<QueuedJob> {
+        let mut st = lock(&self.state);
+        let running = Running::of(&st);
+        let mut erasure_ahead: BTreeSet<TenantId> = BTreeSet::new();
+        let mut found = None;
+        for (at, j) in st.queued.iter().enumerate() {
+            let tenant = j.job.tenant();
+            if j.job.is_erasure() {
+                erasure_ahead.insert(tenant);
+            } else if j.job.is_pack_refresh()
+                && !j.job.is_held_at(now)
+                && tenants.contains(&tenant)
+                && !running.refresh.contains(&tenant)
+                && !running.erasure.contains(&tenant)
+                && !erasure_ahead.contains(&tenant)
+            {
+                found = Some(at);
+                break;
+            }
+        }
+        let job = st.queued.remove(found?)?;
+        st.leased.insert(job.id, job.clone());
+        Some(job)
+    }
+}
+
+/// The tenants that have a refresh, and the tenants that have an erasure job, under lease.
+struct Running {
+    refresh: BTreeSet<TenantId>,
+    erasure: BTreeSet<TenantId>,
+}
+
+impl Running {
+    fn of(st: &State) -> Self {
+        let tenants = |keep: fn(&Job) -> bool| {
+            st.leased
+                .values()
+                .filter(|q| keep(&q.job))
+                .map(|q| q.job.tenant())
+                .collect()
+        };
+        Self {
+            refresh: tenants(Job::is_pack_refresh),
+            erasure: tenants(Job::is_erasure),
+        }
+    }
 }
 
 /// The place of a pack refresh that goes before the job at `first` (spec 0168), if one does.
@@ -434,6 +546,23 @@ impl JobQueue for MemoryQueue {
         self.next_for_at_inner(Some(tenants), now)
     }
 
+    async fn next_refresh_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        self.next_refresh_inner(tenants, now)
+    }
+
+    async fn next_lane_for_at(
+        &self,
+        tenants: &[TenantId],
+        _now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        // Only refreshes have a time, and the lane never takes one.
+        self.next_lane_inner(tenants)
+    }
+
     async fn has_unfinished_due(&self, tenant: TenantId, now: DateTime<Utc>) -> bool {
         let st = lock(&self.state);
         st.queued
@@ -450,6 +579,8 @@ impl JobQueue for MemoryQueue {
         pick: &(dyn for<'j> Fn(&'j Job) -> bool + Send + Sync),
     ) -> Vec<QueuedJob> {
         let mut st = lock(&self.state);
+        // An erasure job does not start beside a refresh of its tenant (spec 0180).
+        let refreshing = Running::of(&st).refresh.contains(&tenant);
         let mut taken = Vec::new();
         let mut rest = VecDeque::with_capacity(st.queued.len());
         while let Some(job) = st.queued.pop_front() {
@@ -457,6 +588,7 @@ impl JobQueue for MemoryQueue {
             if taken.len() < max
                 && job.job.tenant() == tenant
                 && job.job.not_before().is_none()
+                && !(refreshing && job.job.is_erasure())
                 && pick(&job.job)
             {
                 taken.push(job);

@@ -26,9 +26,16 @@ time. Ingest, Remember and the other lane jobs run while it runs. Jobs that eras
 knowledge still exclude a refresh in both directions (a refresh does not start while one
 runs or is queued ahead of it, spec 0168; one does not start while a refresh runs).
 
-A refresh's commit changes only pack nodes and their edges. Lane jobs that lose the head to
-such a commit treat it as harmless (the re-pin rule of specs 0172 and 0176) wherever they do
-not read packs.
+A refresh's commit changes only `Pack` nodes (it writes no edges). Lane jobs that lose the
+head to such a commit treat it as harmless under the re-pin rule of specs 0172 and 0176:
+extraction, detection and belief scoring were read and do not read packs. (With a refresh
+delay of 0 a save's job builds packs itself, in its own pinned step outside that rule.)
+
+The jobs that erase are `Settle` and `PurgeErased` (spec 0168's list). A connector `Sync`
+also erases deleted items inside its run and is not on the list; its erasure is followed by
+a `Settle`, which is. The queue gets two leases for this (spec 0180): one for the lane that
+never hands out a refresh, one for a due refresh whatever the lane is doing; on Postgres
+both rules are checked in SQL, so they hold across processes.
 
 ## Consequences
 

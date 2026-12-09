@@ -16,6 +16,25 @@
 //! (a third of the lease), so a job whose process died is offered again within one lease,
 //! and a long job is never offered while its runner is alive (spec 0111). A runner that is
 //! dropped gives the job back at once with [`JsonJobQueue::abandon`].
+//!
+//! **A pack refresh runs beside the tenant's lane** (spec 0180, ADR 0019), so two more leases
+//! exist beside the first-in-first-out ones: [`JsonJobQueue::next_refresh_for_at`] leases a due
+//! refresh whatever the lane is doing, and [`JsonJobQueue::next_lane_for_at`] leases the lane's
+//! jobs and never a refresh. Between them, across every process that shares the table:
+//!
+//! - at most one refresh (`pack_refresh` or `pack_refresh_retry`) of a tenant is leased and
+//!   alive (its lease has not expired) at a time;
+//! - a refresh and an erasure job (`Settle`, `PurgeErased`) of a tenant are never leased and
+//!   alive together, either way round, and a refresh is not leased while an erasure job of its
+//!   tenant waits ahead of it;
+//! - an erasure job waiting for a refresh holds back the tenant's later jobs (the lane keeps its
+//!   order), not other tenants'.
+//!
+//! These checks read the table, so two leases must not run side by side: each takes one
+//! transaction-scoped advisory lock ([`LEASE_LOCK`]) first, held until its statement commits.
+//! The older `next`, `next_for` and `next_for_at` keep their order and apply none of the rules
+//! (they are what a process that does not know the rules uses; two such processes are not
+//! protected from each other).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,6 +73,12 @@ pub const PROMOTED_KINDS: &[&str] = &["pack_refresh", "pack_refresh_retry"];
 /// without a `kind`, so they are found by payload. Must agree with `ko_worker::Job`; a test in
 /// `ko-api` pins it.
 pub const ERASURE_PAYLOAD_KEYS: &[&str] = &["Settle", "PurgeErased"];
+
+/// The key of the advisory lock that [`JsonJobQueue::next_lane_for_at`] and
+/// [`JsonJobQueue::next_refresh_for_at`] take (in their own transaction) before they read the
+/// table, so that the refresh rules hold when processes lease at the same moment. A lease is one
+/// short statement, so the lock is held for about a millisecond.
+pub const LEASE_LOCK: i64 = 0x6b6f_6a6f_6273_0180;
 
 /// A job with its queue id, owning tenant and the number of failed attempts so far.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +158,29 @@ pub trait JsonJobQueue: Send + Sync {
     ) -> Result<Option<QueuedValue>, PgError> {
         let _ = now;
         self.next_for(tenants).await
+    }
+    /// Leases the oldest queued job of one of `tenants` for the tenant's lane (spec 0180): the
+    /// order of [`JsonJobQueue::next_for_at`] without its promotion of refreshes, never a pack
+    /// refresh, and an erasure job only while no refresh of its tenant is leased and alive (the
+    /// tenant's jobs queued behind a waiting erasure job wait with it). The default is
+    /// `next_for_at`, for a queue that has no such rules.
+    async fn next_lane_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Result<Option<QueuedValue>, PgError> {
+        self.next_for_at(tenants, now).await
+    }
+    /// Leases the oldest due pack refresh of one of `tenants`, if its tenant has no refresh and
+    /// no erasure job leased and alive and no erasure job waiting ahead of it (spec 0180). The
+    /// tenant's lane may be busy. The default leases nothing.
+    async fn next_refresh_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Result<Option<QueuedValue>, PgError> {
+        let _ = (tenants, now);
+        Ok(None)
     }
     /// [`JsonJobQueue::has_unfinished`] without the queued jobs held back until after `now`
     /// (spec 0164). The default is `has_unfinished`.
@@ -313,6 +361,58 @@ impl PgQueue {
         }
     }
 
+    /// Leases one job picked by `picked` (a CTE body that yields `id`), under [`LEASE_LOCK`].
+    /// The binds are those of [`PgQueue::lease`]: `$1` the lease in seconds, `$2` the attempt
+    /// limit, `$3` the tenants, `$4` the caller's clock (the database's when null), `$5` the
+    /// kind words of refreshes and `$6` the payload keys of erasure jobs.
+    async fn lease_ruled(
+        &self,
+        picked: &str,
+        tenants: &[TenantId],
+        at: DateTime<Utc>,
+    ) -> Result<Option<QueuedValue>, PgError> {
+        if tenants.is_empty() {
+            return Ok(None);
+        }
+        let only: Vec<uuid::Uuid> = tenants.iter().map(|t| t.as_uuid()).collect();
+        // Built from constants only (the two callers' literals); nothing a caller sends is in it.
+        let sql = format!(
+            "WITH picked AS ({picked})
+             UPDATE jobs j SET
+                 attempts = CASE WHEN j.state = 'leased' THEN j.attempts + 1 ELSE j.attempts END,
+                 last_error = CASE WHEN j.state = 'leased' THEN 'lease expired' ELSE j.last_error END,
+                 state = CASE WHEN j.state = 'leased' AND j.attempts + 1 >= $2 THEN 'dead' ELSE 'leased' END,
+                 lease_expires_at = CASE
+                     WHEN j.state = 'leased' AND j.attempts + 1 >= $2 THEN NULL
+                     ELSE now() + ($1::float8 * interval '1 second') END
+             FROM picked
+             WHERE j.id = picked.id
+             RETURNING j.id, j.tenant_id, j.payload, j.attempts, j.state"
+        );
+        loop {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(LEASE_LOCK)
+                .execute(&mut *tx)
+                .await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(self.lease.as_secs_f64())
+                .bind(MAX_ATTEMPTS as i32)
+                .bind(&only)
+                .bind(at)
+                .bind(PROMOTED_KINDS)
+                .bind(ERASURE_PAYLOAD_KEYS)
+                .fetch_optional(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            let Some(row) = row else { return Ok(None) };
+            if row.try_get::<String, _>("state")? == "dead" {
+                continue;
+            }
+            return Ok(Some(row_job(&row)?));
+        }
+    }
+
     /// Jobs of one tenant waiting to be leased.
     pub async fn pending_for(&self, tenant: TenantId) -> Result<usize, PgError> {
         let row = sqlx::query(
@@ -452,6 +552,64 @@ impl JsonJobQueue for PgQueue {
         .await
     }
 
+    /// The oldest job that is not a refresh, of the tenants given, passing over an erasure job
+    /// while a refresh of its tenant is leased and alive, and over the tenant's jobs behind it.
+    async fn next_lane_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Result<Option<QueuedValue>, PgError> {
+        // A refresh of the tenant that is leased and alive (`$5`: the refresh kind words).
+        const REFRESH_RUNNING: &str = "EXISTS (SELECT 1 FROM jobs l
+             WHERE l.tenant_id = c.tenant_id AND l.state = 'leased' AND l.lease_expires_at > now()
+               AND l.kind = ANY($5::text[]))";
+        let picked = format!(
+            "SELECT c.id FROM jobs c
+             WHERE (c.state = 'queued' OR (c.state = 'leased' AND c.lease_expires_at <= now()))
+               AND c.tenant_id = ANY($3)
+               AND (c.not_before IS NULL OR c.not_before <= COALESCE($4::timestamptz, now()))
+               AND NOT COALESCE(c.kind = ANY($5::text[]), false)
+               AND NOT (c.payload ?| $6::text[] AND {REFRESH_RUNNING})
+               AND NOT ({REFRESH_RUNNING} AND EXISTS (
+                   SELECT 1 FROM jobs e
+                   WHERE e.tenant_id = c.tenant_id AND e.position < c.position
+                     AND (e.state = 'queued' OR (e.state = 'leased' AND e.lease_expires_at <= now()))
+                     AND e.payload ?| $6::text[]))
+             ORDER BY c.position
+             FOR UPDATE OF c SKIP LOCKED
+             LIMIT 1"
+        );
+        self.lease_ruled(&picked, tenants, now).await
+    }
+
+    /// The oldest due refresh of the tenants given whose tenant has no refresh and no erasure
+    /// job leased and alive, and no erasure job waiting ahead of it.
+    async fn next_refresh_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Result<Option<QueuedValue>, PgError> {
+        let picked = "SELECT r.id FROM jobs r
+             WHERE (r.state = 'queued' OR (r.state = 'leased' AND r.lease_expires_at <= now()))
+               AND r.kind = ANY($5::text[])
+               AND r.tenant_id = ANY($3)
+               AND r.not_before <= COALESCE($4::timestamptz, now())
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs l
+                   WHERE l.tenant_id = r.tenant_id AND l.state = 'leased'
+                     AND l.lease_expires_at > now()
+                     AND (l.kind = ANY($5::text[]) OR l.payload ?| $6::text[]))
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs e
+                   WHERE e.tenant_id = r.tenant_id AND e.position < r.position
+                     AND (e.state = 'queued' OR (e.state = 'leased' AND e.lease_expires_at <= now()))
+                     AND e.payload ?| $6::text[])
+             ORDER BY r.position
+             FOR UPDATE OF r SKIP LOCKED
+             LIMIT 1";
+        self.lease_ruled(picked, tenants, now).await
+    }
+
     async fn has_unfinished_due(
         &self,
         tenant: TenantId,
@@ -499,11 +657,17 @@ impl JsonJobQueue for PgQueue {
         let rows = sqlx::query(
             "SELECT id, tenant_id, payload, attempts FROM jobs
              WHERE tenant_id = $1 AND state = 'queued' AND not_before IS NULL
+               AND NOT (payload ?| $3::text[] AND EXISTS (
+                   SELECT 1 FROM jobs l
+                   WHERE l.tenant_id = $1 AND l.state = 'leased' AND l.lease_expires_at > now()
+                     AND l.kind = ANY($4::text[])))
              ORDER BY position
              LIMIT $2",
         )
         .bind(tenant.as_uuid())
         .bind(TAKE_SCAN)
+        .bind(ERASURE_PAYLOAD_KEYS)
+        .bind(PROMOTED_KINDS)
         .fetch_all(&self.pool)
         .await?;
         let mut chosen: Vec<i64> = Vec::new();

@@ -294,3 +294,24 @@ heads in one log read would save the log reads (about 3 ms each), not the rewrit
   `tests/repin_chat_commits.rs`, `tests/detect_survives_saves.rs` (chat commits 1, 6, 25 before the commit).
   `tests/detect.rs::concurrent::checks_overlap_but_never_exceed_the_limit` used 20 claims and asserted a peak of the constant; with
   the constant 32 it uses `MAX_CONCURRENT_CHECKS + 8` claims (same assertion).
+
+## Pack commits and the re-pin rule (spec 0180)
+
+- `repin::only_adds_unread` lets a commit through that puts, rewrites or deletes `Pack` nodes
+  (`repin::PACK_TYPE`, from `ko_kernel::Pack`), because a pack refresh now commits while a lane
+  job is between its plan and its commit. The guard against a tenant type of the same name
+  applies (`OntologyType` named `Pack`: never harmless, deletion included). A deleted node is
+  harmless only when it was a `Pack` at the parent.
+- Who reads packs (read in the code, not assumed): extraction, detection and belief scoring
+  never do. Extraction lists the ontology's types and `Topic` by type, `Person`, and claims by
+  `nodes_by_prop(Claim, "subject")`; detection reads `Claim`, `Conflict` and `Question`, searches
+  with a `Claim` type filter, and reads edges by type except `linked_nodes` and `edge_exists_any`
+  (untyped, around a claim's subject); belief reads claims, conflicts by property and the typed
+  `derived_from`/`supports`/`contradicts` edges, and reruns on a lost head race without this
+  rule. The embedding index holds no kernel type. `carry` sees a changed pack as a node without
+  claims. What does read packs is `PackBuilder` (the pack step: inline at delay 0 in a save's
+  job after its commits, and the refresh job), which plans and commits pinned to its own head.
+- Edges: `ko-packs` writes none. The rule keeps its edge clause (from a changed node to a changed
+  node or a `Scope`) and so lets a pack-to-pack edge through but no edge from a pack to a claim
+  or entity: such an edge could be of a type a job reads (`supports`, ...), and the untyped
+  reads above would list it.

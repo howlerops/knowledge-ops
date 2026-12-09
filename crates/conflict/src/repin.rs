@@ -17,6 +17,9 @@
 //!   reads exist before it starts, and it never lists the type), or
 //! - a node of a type in [`UNREAD_TYPES`], which no job of ingest, conflict detection or belief
 //!   scoring reads, or
+//! - a `Pack` (spec 0180: a pack refresh runs beside the lane, so its commits land while a lane
+//!   job is between its plan and its commit), written, rewritten or **deleted** (an empty pack
+//!   is removed); see [`PACK_TYPE`] for why no job of those three reads one, or
 //! - a `Scope` of kind `People` that did not exist at the commit's parent and that none of the
 //!   `watched` nodes is in (a chat thread's own scope, spec 0176; see
 //!   [`new_scope_is_unread`] for why nothing a job reads can change).
@@ -30,12 +33,39 @@
 use std::collections::BTreeSet;
 
 use ko_kernel::{
-    CommitId, KernelType, Node, NodeId, Record, Scope, ScopeKind, Source, TenantCtx, TypeName,
+    CommitId, KernelType, Node, NodeId, Pack, Record, Scope, ScopeKind, Source, TenantCtx, TypeName,
 };
 use ko_store::{Commit, Ref, Store, StoreError};
 
 /// The node type of an ontology type definition (`ko_ontology::ONTOLOGY_TYPE`).
 const ONTOLOGY_TYPE: &str = "OntologyType";
+
+/// The node type of a pack (`ko_kernel::Pack`), the only node type a pack refresh commits: the
+/// builder (`ko-packs`) only puts and deletes `Pack` nodes and writes no edge at all.
+///
+/// Why no job whose plan is re-pinned reads one (spec 0180; read in the code, not assumed):
+///
+/// - **Extraction** (`ko-interview` ingest): reads sources, the ontology (`OntologyType` and
+///   `OntologyRelation` nodes), entities by listing the types the ontology defines and `Topic`
+///   (`TypeListings`, `resolve_entity`: guarded below for an ontology type named `Pack`),
+///   `Person`, and claims by `nodes_by_prop(Claim, "subject", ..)` or by the typed `about` and
+///   `derived_from` edges. No listing without a type, no untyped search.
+/// - **Conflict detection** (`ko-conflict` detect): `Claim`, `Conflict` and `Question` nodes by
+///   type or by property of a named type (`Pack.citations` and `Pack.open_conflicts` are on a
+///   `Pack`, which a typed read never returns), text and embedding search filtered to `Claim`,
+///   typed edges. The untyped edge reads (`linked_nodes`, `edge_exists_any`) list the edges of a
+///   claim's subject; a `Pack` has none, and this rule lets no edge from or to one through
+///   except between packs and scopes, so they cannot see one.
+/// - **Belief scoring** (`ko-belief`): claims, `Conflict`s by property, and the typed
+///   `derived_from`, `supports` and `contradicts` edges. It also never relies on this rule: a
+///   lost race is scored again on the new head.
+///
+/// What does read a `Pack` is the pack step itself (`PackBuilder`, at delay 0 inside a save's
+/// job after the commits, and in the refresh job): it plans and commits pinned to a head of its
+/// own and does not use this rule. The conflict engine's kept memory (`carry`) sees a changed
+/// `Pack` node only as a node without claims. The embedding index does not hold packs
+/// (`ko-index`: kernel types are not indexed).
+pub const PACK_TYPE: &str = <Pack as KernelType>::TYPE;
 
 /// Most times one commit is written again on a new head because the head moved. A re-pin costs
 /// a log read, a few reads of the changed nodes and a commit, no model call, so the bound is
@@ -157,8 +187,16 @@ async fn commit_adds_only_unread(
         if watched.contains(id) {
             return Ok(false);
         }
-        // Deleted by this commit: never harmless.
         let Some(node) = store.get_node(ctx, &at, *id).await? else {
+            // Deleted by this commit: never harmless, except a pack (an empty pack is removed).
+            if !defined.contains(PACK_TYPE)
+                && store
+                    .get_node(ctx, &before, *id)
+                    .await?
+                    .is_some_and(|old| old.ty.as_str() == PACK_TYPE)
+            {
+                continue;
+            }
             return Ok(false);
         };
         let ty = node.ty.as_str();
@@ -172,6 +210,11 @@ async fn commit_adds_only_unread(
             if defined.contains(ty)
                 || !new_scope_is_unread(store, ctx, commit, parent, &node, watched).await?
             {
+                return Ok(false);
+            }
+        } else if ty == PACK_TYPE {
+            // Written or rewritten; a tenant type of the same name is read (see `PACK_TYPE`).
+            if defined.contains(ty) {
                 return Ok(false);
             }
         } else if !UNREAD_TYPES.contains(&ty) || defined.contains(ty) {

@@ -226,19 +226,33 @@ impl JobRetry {
 
 /// One lane per tenant: at most one job of a tenant runs at a time in this process, however
 /// many drains are running. Lanes of different tenants are independent.
+///
+/// Beside each lane is the tenant's **refresh slot** (spec 0180): a pack refresh does not enter
+/// the lane, it takes the slot, so at most one refresh of a tenant runs in this process at a
+/// time and a lane job runs meanwhile. The jobs that erase or purge knowledge (`Job::is_erasure`)
+/// take the slot too, before the lane, so a refresh and such a job never run together, whichever
+/// started first. Lock order: slot, then lane; a refresh takes only the slot and never waits for
+/// a lane, so the two cannot deadlock.
 #[derive(Clone, Default)]
 pub(crate) struct Lanes {
     lanes: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>>,
+    slots: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+fn mutex_of(
+    map: &Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>,
+    tenant: TenantId,
+) -> Arc<tokio::sync::Mutex<()>> {
+    map.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(tenant)
+        .or_default()
+        .clone()
 }
 
 impl Lanes {
     fn lane(&self, tenant: TenantId) -> Arc<tokio::sync::Mutex<()>> {
-        self.lanes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(tenant)
-            .or_default()
-            .clone()
+        mutex_of(&self.lanes, tenant)
     }
 
     /// Whether no job of the tenant is running right now.
@@ -249,6 +263,17 @@ impl Lanes {
     /// Waits for the tenant's lane (first come, first served) and holds it until dropped.
     pub(crate) async fn enter(&self, tenant: TenantId) -> tokio::sync::OwnedMutexGuard<()> {
         self.lane(tenant).lock_owned().await
+    }
+
+    /// The tenant's refresh slot if it is free right now (no refresh and no erasing job of the
+    /// tenant runs in this process), held until dropped.
+    pub(crate) fn try_slot(&self, tenant: TenantId) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        mutex_of(&self.slots, tenant).try_lock_owned().ok()
+    }
+
+    /// Waits for the tenant's refresh slot and holds it until dropped.
+    pub(crate) async fn slot(&self, tenant: TenantId) -> tokio::sync::OwnedMutexGuard<()> {
+        mutex_of(&self.slots, tenant).lock_owned().await
     }
 }
 

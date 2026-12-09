@@ -592,3 +592,35 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - Test: `tests/ingest_survives_saves.rs::a_chat_exchange_landing_during_an_ingest_job_costs_it_commits_and_nothing_else` (the real
   `create_thread` and `chat_ask`, including a thread summary written and rewritten, 1, 6 and 25 times before the extraction commit:
   one lease, one run, the same model calls and result as a quiet run).
+
+## A pack refresh runs beside the lane (spec 0180, ADR 0019)
+
+- A `PackRefresh` does not take the tenant's lane. It takes the tenant's **refresh slot**
+  (`Lanes::try_slot` / `Lanes::slot`), a second per-tenant mutex: at most one refresh of a
+  tenant runs in this process, however many drains there are. The jobs that erase or purge
+  (`Job::is_erasure`: `Settle`, `PurgeErased`) take the slot too, before the lane, so such a
+  job and a refresh never run together. Lock order is slot, then lane; a refresh never waits
+  for a lane. (`Sync` also erases connector-deleted items inside its own run; it is not on the
+  list: spec 0168's rule for erasure jobs is unchanged, and its erasure commits are followed by
+  a `Settle` that is.)
+- The queue side, for other processes: `JobQueue::next_refresh_for_at` leases a due refresh
+  whatever the lane is doing, `JobQueue::next_lane_for_at` leases the lane's jobs and never a
+  refresh. Both have defaults (`None`; `next_for_at`), so a queue written before this spec
+  works: its refreshes come through the ordinary lease and the worker runs each beside the lane
+  under the slot. The old `next`, `next_for`, `next_for_at` are unchanged (first in first out,
+  the promotion of spec 0168, no rules): tests lease several jobs without ending them.
+  `MemoryQueue` and `PgQueue` (through `ko-api`'s adapters, which must forward the two
+  methods) apply the rules: one refresh of a tenant leased at a time; refresh and erasure job
+  never leased together, either way; a refresh does not pass an erasure job queued before it;
+  an erasure job that waits for a refresh holds back the tenant's later jobs (lane order).
+- `run_until_idle` starts every due refresh (`lease_refresh`) before each lane job and keeps
+  them as futures of the drain's own task (`Beside`), polled together with the lease calls and
+  the lane jobs: not spawned, so dropping the drain drops them, and a dropped refresh gives its
+  lease back (`Held`, spec 0105). It returns only when no lane job is ready and every refresh it
+  started has ended. `run_once` is one job: a due refresh to its end, else one lane job.
+- The heartbeat is the `Lease` of the refresh's `Held`: it does not depend on the lane.
+- Large futures are boxed at `run_once` and `run_until_idle` (`Box::pin`): the refresh path and
+  the lane path side by side in one state machine overflow a test thread's stack.
+- A refresh commits only `Pack` nodes and no edge (`ko-packs` `tx.put`/`delete_node`); the
+  re-pin rule of `ko_conflict::repin` lets such commits through (see `crates/conflict/AGENTS.md`).
+  `tests/refresh_beside_lane.rs` pins that shape against a real refresh.

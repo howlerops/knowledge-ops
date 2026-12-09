@@ -61,6 +61,22 @@ impl JobQueue for SharedJobQueue {
         self.base.next_for_at(tenants, now).await
     }
 
+    async fn next_lane_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        self.base.next_lane_for_at(tenants, now).await
+    }
+
+    async fn next_refresh_for_at(
+        &self,
+        tenants: &[TenantId],
+        now: DateTime<Utc>,
+    ) -> Option<QueuedJob> {
+        self.base.next_refresh_for_at(tenants, now).await
+    }
+
     async fn has_unfinished_due(&self, tenant: TenantId, now: DateTime<Utc>) -> bool {
         self.base.has_unfinished_due(tenant, now).await
     }

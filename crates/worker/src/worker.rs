@@ -186,6 +186,85 @@ impl Drop for Group {
     }
 }
 
+/// A pack refresh this runner has leased, with the tenant's refresh slot (spec 0180). It does
+/// not hold the tenant's lane. Dropped before it has told the queue how the job ended (a
+/// cancelled drain), the lease is given back like any other (`Held`), and the slot is freed.
+struct RefreshRun {
+    held: Held,
+    _slot: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// What one look at the lane did (`Worker::run_lane_once`).
+enum Lane {
+    /// No lane job was ready for a tenant whose lane is free.
+    Idle,
+    /// A lane job ran to its end.
+    Ran,
+    /// The queue handed out a pack refresh through its ordinary lease (one that cannot lease
+    /// them separately, `JobQueue::next_refresh_for_at`): the caller runs it beside the lane.
+    Refresh(RefreshRun),
+}
+
+/// The pack refreshes one drain pass has started and not seen end (spec 0180).
+///
+/// They are futures of the drain's own task, polled together with whatever the drain waits for
+/// (a lease, a lane job), not spawned tasks: the drain's future owns them, so dropping it drops
+/// each one, and a dropped refresh gives its job back to the queue at once (`Held`), as any
+/// job of a cancelled run does. Model-call markers that live in task locals (`ko_models::
+/// background`, the read scopes) are set around each future's own polls only, so a refresh and
+/// a lane job in one task do not see each other's.
+#[derive(Default)]
+struct Beside<'a> {
+    running: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>>,
+}
+
+impl<'a> Beside<'a> {
+    fn start(&mut self, refresh: impl std::future::Future<Output = ()> + Send + 'a) {
+        self.running.push(Box::pin(refresh));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    /// Advances every refresh as far as it can go; those that ended are dropped.
+    fn advance(&mut self, cx: &mut std::task::Context<'_>) {
+        self.running
+            .retain_mut(|r| r.as_mut().poll(cx).is_pending());
+    }
+
+    /// Waits for `fut` while the refreshes make progress.
+    async fn with<T>(&mut self, fut: impl std::future::Future<Output = T>) -> T {
+        let mut fut = std::pin::pin!(fut);
+        std::future::poll_fn(|cx| {
+            self.advance(cx);
+            fut.as_mut().poll(cx)
+        })
+        .await
+    }
+
+    /// Waits until at least one refresh has ended (there must be one).
+    async fn one_ends(&mut self) {
+        let before = self.running.len();
+        std::future::poll_fn(|cx| {
+            self.advance(cx);
+            if self.running.len() < before {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+/// The lane of a tenant, and for an erasing job its refresh slot as well (taken first): both
+/// are given up together.
+struct Entered {
+    _lane: tokio::sync::OwnedMutexGuard<()>,
+    _slot: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
 /// A monotonic clock for the length of a drain pass (spec 0170): the time since some fixed
 /// moment, never going back. Only differences are used.
 pub type PassClock = Arc<dyn Fn() -> std::time::Duration + Send + Sync>;
@@ -255,7 +334,7 @@ impl Worker {
     /// Runs one job of a tenant this process serves, if any is ready. Returns whether a job
     /// was taken. A job of a tenant whose graph this process does not hold is not touched.
     ///
-    /// One job of a tenant runs at a time in this process (its lane), whatever number of
+    /// One lane job of a tenant runs at a time in this process (its lane), whatever number of
     /// drains are running; jobs of different tenants run in parallel. A job whose tenant is
     /// busy is left queued for the drain that holds the lane: that drain looks again when its
     /// job ends, so no job is stranded. A queue that cannot filter by tenant may hand out a
@@ -274,7 +353,68 @@ impl Worker {
     /// nothing is failed on its account: each job is run alone in queue order, and ends or
     /// fails under the rules above, so one bad source never dead-letters the others. Jobs that
     /// already failed once are never coalesced, so a bad source cannot spoil a group again.
+    ///
+    /// A pack refresh does not take the lane (spec 0180, ADR 0019): a due one is leased first,
+    /// even when its tenant's lane is busy, and runs to its end here, so a call that finds one
+    /// returns when it is concluded. At most one refresh of a tenant runs at a time, in this
+    /// process and across processes; one does not run beside a job that erases or purges
+    /// ([`Job::is_erasure`]), nor such a job beside one. [`Worker::run_until_idle`] runs the
+    /// refreshes beside the lane jobs it takes; `run_once` is one job at a time.
     pub async fn run_once(&self, now: DateTime<Utc>) -> bool {
+        // The jobs' futures are large: on the heap, one at a time, not side by side in this one.
+        if let Some(run) = self.lease_refresh(now).await {
+            Box::pin(self.run_refresh(run, now)).await;
+            return true;
+        }
+        match Box::pin(self.run_lane_once(now)).await {
+            Lane::Idle => false,
+            Lane::Ran => true,
+            Lane::Refresh(run) => {
+                Box::pin(self.run_refresh(run, now)).await;
+                true
+            }
+        }
+    }
+
+    /// Leases the oldest due pack refresh of a tenant that has none running in this process,
+    /// whatever its lane is doing (spec 0180). The slots are taken before the queue is asked, so
+    /// a second drain of this process never leases a second refresh of a tenant; the queue holds
+    /// the same rule for other processes.
+    async fn lease_refresh(&self, now: DateTime<Utc>) -> Option<RefreshRun> {
+        let queue = self.runtime.queue().clone();
+        let lanes = self.runtime.lanes();
+        let mut slots = BTreeMap::new();
+        for tenant in self.runtime.served_tenants().await {
+            if let Some(slot) = lanes.try_slot(tenant) {
+                slots.insert(tenant, slot);
+            }
+        }
+        let tenants: Vec<TenantId> = slots.keys().copied().collect();
+        if tenants.is_empty() {
+            return None;
+        }
+        let leased = queue.next_refresh_for_at(&tenants, now).await?;
+        let tenant = leased.job.tenant();
+        // From here on a dropped future gives the job back (spec 0105). A queue that handed out
+        // something else, or a tenant that was not asked for, has it given back by the drop.
+        let held = Held::new(&queue, leased);
+        if !held.job.is_pack_refresh() {
+            return None;
+        }
+        let slot = slots.remove(&tenant)?;
+        Some(RefreshRun { held, _slot: slot })
+    }
+
+    /// Runs a leased refresh to its end and tells the queue how it ended. No lane is held; the
+    /// slot is, until the queue knows (a failed refresh waits out its back-off with its lease
+    /// and its slot, as a lane job waits with its lease).
+    async fn run_refresh(&self, mut run: RefreshRun, now: DateTime<Utc>) {
+        let outcome = self.run_in_lane(&run.held.job, now).await;
+        self.conclude(&mut run.held, outcome, now).await;
+    }
+
+    /// One job through the tenant's lane (see [`Worker::run_once`] for the rules).
+    async fn run_lane_once(&self, now: DateTime<Utc>) -> Lane {
         let queue = self.runtime.queue().clone();
         let lanes = self.runtime.lanes();
         let served = self.runtime.served_tenants().await;
@@ -285,15 +425,34 @@ impl Worker {
             .collect();
         if idle.is_empty() && !served.is_empty() {
             // Every served tenant has a job running: that drain takes the next one.
-            return false;
+            return Lane::Idle;
         }
-        let Some(first) = queue.next_for_at(&idle, now).await else {
-            return false;
+        let Some(first) = queue.next_lane_for_at(&idle, now).await else {
+            return Lane::Idle;
         };
         let tenant = first.job.tenant();
+        let erasing = first.job.is_erasure();
         // From here on a dropped future gives the job back (spec 0105).
         let mut held = Group(vec![Held::new(&queue, first)]);
-        let lane = lanes.enter(tenant).await;
+        if held[0].job.is_pack_refresh() {
+            // The queue's ordinary lease handed out a refresh: it runs beside the lane.
+            let slot = lanes.slot(tenant).await;
+            let Some(held) = held.0.pop() else {
+                return Lane::Idle;
+            };
+            return Lane::Refresh(RefreshRun { held, _slot: slot });
+        }
+        // An erasing job waits for a refresh of its tenant that runs in this process (the slot),
+        // before it takes the lane, so it never holds the lane while it waits.
+        let slot = if erasing {
+            Some(lanes.slot(tenant).await)
+        } else {
+            None
+        };
+        let lane = Entered {
+            _lane: lanes.enter(tenant).await,
+            _slot: slot,
+        };
         self.join_waiting(&queue, tenant, &mut held).await;
         self.join_remember(&queue, tenant, &mut held).await;
 
@@ -312,14 +471,14 @@ impl Worker {
             for (job, outcome) in held.iter_mut().zip(outcomes) {
                 self.conclude(job, outcome, now).await;
             }
-            return true;
+            return Lane::Ran;
         }
 
         if let [only] = held.as_mut_slice() {
             let outcome = self.run_in_lane(&only.job, now).await;
             drop(lane);
             self.conclude(only, outcome, now).await;
-            return true;
+            return Lane::Ran;
         }
 
         // Several `Ingest` jobs of one tenant and cause: their sources, once.
@@ -355,7 +514,7 @@ impl Worker {
                 }
             }
         }
-        true
+        Lane::Ran
     }
 
     /// Adds to `held` the waiting `Ingest` jobs the leader may be run with (see `run_once`).
@@ -655,7 +814,9 @@ impl Worker {
             .is_ok()
     }
 
-    /// Runs the job, again at once against the new head each time another writer moved it.
+    /// Runs the job, again at once against the new head each time another writer moved it. The
+    /// caller holds the tenant's lane, except for a pack refresh (spec 0180), which holds the
+    /// tenant's refresh slot instead.
     async fn run_in_lane(&self, job: &Job, now: DateTime<Utc>) -> Result<(), RuntimeError> {
         // A pack refresh that loses the head returns only after the builder has planned again
         // the packs whose own inputs changed `MAX_COMMIT_ATTEMPTS` times, or committed again
@@ -706,9 +867,19 @@ impl Worker {
     /// Every lease of the pass is made at `now`, or, with a pass clock
     /// ([`Worker::with_pass_clock`]), at `now` plus the time the clock says has passed since the
     /// pass began (the clock is read once for each job, before it is leased).
+    ///
+    /// Pack refreshes run beside the lane jobs (spec 0180, ADR 0019). Each time round the loop,
+    /// before it takes a lane job, the pass leases every refresh that is due for a tenant that
+    /// has none running, starts it, and goes on: the refreshes are polled together with the
+    /// lease calls and the lane jobs of the pass, so a refresh that waits for model calls does
+    /// not hold up the next lane job, and the pass does not wait for a refresh to take the next
+    /// lane job. It returns only when no lane job is ready and every refresh it started has
+    /// ended, so "idle" still means that nothing of this pass is running. Dropping the future
+    /// gives every leased job, refreshes included, back to the queue.
     pub async fn run_until_idle(&self, now: DateTime<Utc>) -> usize {
         let began = self.clock.as_ref().map(|clock| clock());
         let mut n = 0;
+        let mut beside = Beside::default();
         loop {
             let at = match (&self.clock, began) {
                 (Some(clock), Some(began)) => {
@@ -717,10 +888,21 @@ impl Worker {
                 }
                 _ => now,
             };
-            if !self.run_once(at).await {
-                return n;
+            while let Some(run) = beside.with(self.lease_refresh(at)).await {
+                beside.start(self.run_refresh(run, at));
+                n += 1;
             }
-            n += 1;
+            match beside.with(Box::pin(self.run_lane_once(at))).await {
+                Lane::Ran => n += 1,
+                Lane::Refresh(run) => {
+                    beside.start(self.run_refresh(run, at));
+                    n += 1;
+                }
+                Lane::Idle if beside.is_empty() => return n,
+                // Nothing for the lane now; what a refresh leaves behind (a retry, an event job)
+                // is looked at when one ends.
+                Lane::Idle => beside.one_ends().await,
+            }
         }
     }
 

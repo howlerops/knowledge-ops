@@ -88,3 +88,20 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
   `ERASURE_PAYLOAD_KEYS` (`Settle`, `PurgeErased`; they are queued without a `kind`, so by payload). That row is leased
   instead (`FOR UPDATE OF .. SKIP LOCKED`; a locked refresh falls back to `first`). The payload lookup runs only when a
   due refresh exists. Both lists must match `ko_worker::Job` (test in `ko-api`). Tests: `tests/queue_due_first.rs`.
+
+## A pack refresh beside the lane (spec 0180)
+
+- `JsonJobQueue::next_refresh_for_at` and `next_lane_for_at` (defaults: none; `next_for_at`)
+  carry the refresh rules across every process that shares the table: one refresh (`kind`
+  `pack_refresh` or `pack_refresh_retry`) of a tenant leased and alive at a time; refresh and
+  erasure job (`Settle`, `PurgeErased`, found by payload key) never leased and alive together,
+  either way; a refresh does not pass an erasure job queued before it; an erasure job that
+  waits for a refresh holds back the tenant's later jobs. "Alive" is a lease that has not
+  expired; an expired one blocks nothing and is taken again with a failed attempt counted.
+- The rules read the table, so each of the two leases takes `pg_advisory_xact_lock(LEASE_LOCK)`
+  in its own transaction first (one short statement; no schema change, no new index). The old
+  `next`, `next_for`, `next_for_at` do not take it and apply no rule: a process that uses only
+  those is not protected from another.
+- `take_waiting` does not lease an erasure job while a refresh of its tenant is alive.
+- `ko-api`'s `PgJobQueue` and `SharedJobQueue` must forward the two methods (decode as `next_for_at`
+  does); until they do, a server has only the in-process rules.
