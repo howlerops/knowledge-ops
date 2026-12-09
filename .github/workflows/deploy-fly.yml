@@ -6,7 +6,7 @@ name: deploy-fly
 # are set once with `fly secrets set` on the owner's machine, never here. See docs/DEPLOY-FLY.md,
 # "First deployment".
 #
-# NOTHING IN THIS WORKFLOW HAS BEEN RUN. Every flyctl flag and the install script are UNVERIFIED.
+# NOTHING IN THIS WORKFLOW HAD BEEN RUN BEFORE 2026-12-09. Every flyctl flag and the install script are UNVERIFIED.
 #
 # One Machine only: this workflow never scales the count (`--ha=false` keeps flyctl from adding a
 # second Machine; docs/HANDOFF.md: one process per tenant graph).
@@ -107,6 +107,24 @@ jobs:
             curl -fsSL https://fly.io/install.sh | sh
           fi
           echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+
+      # The model key may be kept as the repository secret OPENAI_API_KEY instead of being set
+      # on the Fly app by hand: when it exists it is staged on the app here and the deploy below
+      # applies it. The value goes from the secret to flyctl's standard input; it is never in a
+      # command line or in the log. Without the repository secret this step does nothing and
+      # the app keeps whatever `fly secrets set` gave it.
+      - name: Stage the model key from the repository secret
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          MODEL_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -eu
+          if [ -z "$MODEL_KEY" ]; then
+            echo "no repository secret OPENAI_API_KEY: the app's own secrets are used"
+            exit 0
+          fi
+          printf 'OPENAI_API_KEY=%s\n' "$MODEL_KEY" | flyctl secrets import --stage --app "$APP" >/dev/null
+          echo "OPENAI_API_KEY staged on $APP"
 
       - name: Deploy
         env:

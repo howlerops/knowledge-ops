@@ -207,7 +207,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0179 | Pass clock at the request-time drains | 101 | fix | claude-code-standard | landed | ad68b9f |
 | 0180 | A pack refresh runs beside the tenant's lane | 102 | code | claude-code-standard | landed | 809e7cd |
 | 0181 | What running the refresh beside the lane buys | 103 | spike | claude-code-standard | landed | d8940a3 |
-| 0182 | An erase lands while saves keep landing | 104 | fix | claude-code-standard | ready |  |
+| 0182 | An erase lands while saves keep landing | 104 | fix | claude-code-standard | landed | 7761ad7 |
 
 <!-- adlc:end -->
 

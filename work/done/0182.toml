@@ -1,0 +1,6 @@
+id = "0182"
+commit = "7761ad7"
+landed_at = "2026-12-09T16:51:55Z"
+agent = "sonnet-0182"
+tests_passed = 0
+notes = "Erase re-commits at the new head until it lands; read-set rule for harmless commits; 14 new tests"

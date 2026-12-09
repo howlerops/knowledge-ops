@@ -331,6 +331,12 @@ shape of the real one (`evals/results/superseded/README.md`).
   second is the knee. **Bug found (both builds): an erase is refused with 409 for as long as
   saves keep landing, after its key is already shredded, so claims from the erased source
   stay active and cited (spec 0182).** `PurgeErased` holds the lane 80 to 93 s.
+- **0182:** an erase commits again at the new head until it lands (bound 256), without
+  reading again when the commits in between touched nothing it read; a repeated call finishes
+  a half-done erase. Not yet measured under live load. Still open: a late ingest can add an
+  active claim from an already erased source; a source saved during a person's erase survives
+  until the next call; `record_principal_reads` in `ko-graph` mirrors `Graph::principal` by
+  hand and must be kept in step.
 
 ## Suggested order
 
