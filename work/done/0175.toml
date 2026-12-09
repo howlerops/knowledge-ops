@@ -1,0 +1,6 @@
+id = "0175"
+commit = "dfcd900"
+landed_at = "2026-12-09T05:50:38Z"
+agent = "sonnet-0175"
+tests_passed = 6
+notes = "migrate runs no DDL on a complete schema, takes its table locks NOWAIT with retries on an old one, and holds its advisory lock on its own connection; a commit chosen as deadlock victim is retried (5). Cause was the schema step, not the index attach. Full check, 1090 database tests, conformance pass."

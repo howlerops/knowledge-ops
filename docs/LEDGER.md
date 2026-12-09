@@ -200,8 +200,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0172 | An ingest job that does not redo its work when a save lands | 96 | code | claude-code-standard | landed | f297c66 |
 | 0173 | The store's purge tests do not fail on another test's open snapshot | 96 | fix | claude-code-standard | landed | f297c66 |
 | 0174 | Live writers after the ingest re-pin, at model latency 0 and 0.2 s | 97 | spike | claude-code-standard | landed | 602d86c |
-| 0175 | migrate does not deadlock with a commit | 98 | fix | claude-code-standard | ready |  |
-| 0176 | Chat load does not rerun ingest, and a group's conflict checks go out together | 98 | code | claude-code-standard | ready |  |
+| 0175 | migrate does not deadlock with a commit | 98 | fix | claude-code-standard | landed | dfcd900 |
+| 0176 | Chat load does not rerun ingest, and a group's conflict checks go out together | 98 | code | claude-code-standard | landed | dfcd900 |
+| 0177 | Mixed chat load and model concurrency after 0176 | 99 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
