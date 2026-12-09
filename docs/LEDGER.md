@@ -203,7 +203,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0175 | migrate does not deadlock with a commit | 98 | fix | claude-code-standard | landed | dfcd900 |
 | 0176 | Chat load does not rerun ingest, and a group's conflict checks go out together | 98 | code | claude-code-standard | landed | dfcd900 |
 | 0177 | Mixed chat load and model concurrency after 0176 | 99 | spike | claude-code-standard | landed | 533b7c1 |
-| 0178 | Slowdown control: old and new binaries in one session | 100 | spike | claude-code-standard | ready |  |
+| 0178 | Slowdown control: old and new binaries in one session | 100 | spike | claude-code-standard | landed | 07ae939 |
 | 0179 | Pass clock at the request-time drains | 101 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->

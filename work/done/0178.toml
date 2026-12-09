@@ -1,0 +1,6 @@
+id = "0178"
+commit = "07ae939"
+landed_at = "2026-12-09T09:40:29Z"
+agent = "sonnet-0178"
+tests_passed = 0
+notes = "Old and new binaries equal in one session (59.9 vs 60.4 ms a save); container up to 2.2x slower than 0174's session, cause not found"
