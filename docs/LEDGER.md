@@ -205,7 +205,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0177 | Mixed chat load and model concurrency after 0176 | 99 | spike | claude-code-standard | landed | 533b7c1 |
 | 0178 | Slowdown control: old and new binaries in one session | 100 | spike | claude-code-standard | landed | 07ae939 |
 | 0179 | Pass clock at the request-time drains | 101 | fix | claude-code-standard | landed | ad68b9f |
-| 0180 | A pack refresh runs beside the tenant's lane | 102 | code | claude-code-standard | ready |  |
+| 0180 | A pack refresh runs beside the tenant's lane | 102 | code | claude-code-standard | landed | 809e7cd |
+| 0181 | What running the refresh beside the lane buys | 103 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

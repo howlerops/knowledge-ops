@@ -1,0 +1,9 @@
+id = "0181"
+title = "What running the refresh beside the lane buys"
+spec = "docs/specs/0181-refresh-beside-lane-measured.md"
+wave = "103"
+kind = "spike"
+depends_on = ["0179", "0180"]
+owns = ["docs/spikes/0181-refresh-beside-lane-measured.md", "spikes/0181-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

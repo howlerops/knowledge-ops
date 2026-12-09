@@ -321,6 +321,11 @@ shape of the real one (`evals/results/superseded/README.md`).
   `routes::server_worker`), so a pack refresh that falls due during a request-started pass is
   leased next. Measured only as a local patch in spike 0177 (bound held at 7.5 saves a second,
   one run); not re-measured after landing.
+- **0180 (ADR 0019, proposed):** a pack refresh no longer takes the tenant's lane: it is
+  leased and run while ingest and Remember jobs run, one refresh a tenant at a time; `Settle`
+  and `PurgeErased` exclude it both ways (in SQL on Postgres, so across processes); a
+  pack-only commit is harmless to the re-pin rule. Not measured yet (spike 0181). A connector
+  `Sync` erases inside its run and is not on the erasure list (its `Settle` is).
 
 ## Suggested order
 
