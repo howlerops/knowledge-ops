@@ -4,6 +4,6 @@ spec = "docs/specs/0186-files-phone-layout.md"
 wave = "106"
 kind = "code"
 depends_on = ["0183"]
-owns = ["apps/ui/"]
+owns = ["apps/ui/**"]
 crates = []
 harness = "claude-code-standard"

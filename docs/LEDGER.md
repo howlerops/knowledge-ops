@@ -210,6 +210,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0182 | An erase lands while saves keep landing | 104 | fix | claude-code-standard | landed | 7761ad7 |
 | 0183 | Better filters on the Files screen | 105 | code | claude-code-standard | landed | 50430c6 |
 | 0184 | Seed a demo company, Acme Inc. | 105 | tooling | claude-code-standard | landed | a80076d |
+| 0185 | An admin renames the tenant | 106 | code | claude-code-standard | ready |  |
+| 0186 | Files on a phone: filters first; tenant name in settings | 106 | code | claude-code-standard | ready |  |
+| 0187 | Erasure: late ingest and sources saved during a person erase | 106 | fix | claude-code-standard | ready |  |
+| 0188 | Contradictions the detector misses | 106 | fix | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
