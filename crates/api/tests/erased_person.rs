@@ -43,8 +43,11 @@ fn marker(person: PersonId) -> Node {
     }
 }
 
+/// Refused as an erased person. The erase route also revokes her credentials (spec 0196), so
+/// a token it could revoke answers 401; one it could not answers 403 `person_erased`.
 fn is_person_erased(r: &Resp) -> bool {
-    r.status == StatusCode::FORBIDDEN && r.json()["code"] == "person_erased"
+    r.status == StatusCode::UNAUTHORIZED
+        || (r.status == StatusCode::FORBIDDEN && r.json()["code"] == "person_erased")
 }
 
 async fn erase(w: &World, f: &Fixture, who: PersonId) -> Resp {
@@ -207,7 +210,12 @@ async fn an_erased_person_is_refused_on_every_route_that_saves() {
                 }),
             )
             .await;
-        assert!(is_person_erased(&res), "{tool}: {} {}", res.status, res.text());
+        assert!(
+            is_person_erased(&res),
+            "{tool}: {} {}",
+            res.status,
+            res.text()
+        );
     }
 
     // Nothing of hers was saved: the only sources are the ones the erase tombstoned.
