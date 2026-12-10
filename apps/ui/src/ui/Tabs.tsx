@@ -1,4 +1,4 @@
-import { Text } from "nsh";
+import { Scroll, Text } from "nsh";
 import { Tab, Tabs } from "nsh/base";
 import { FOCUS } from "./Button";
 import { TC } from "./motion";
@@ -19,10 +19,12 @@ export function Segmented(props: {
   value: string;
   onChange: (id: string) => void;
 }) {
+  // On a narrow screen a row of tabs wider than the screen scrolls along; it never runs past the edge.
   return (
+    <Scroll horizontal scrollbar={false} class="max-w-full flex-none self-start">
     <Tabs
       accessibilityLabel={props.label}
-      class="flex-row gap-1 self-start rounded-(--radius-pill) border border-glass-border bg-text/8 p-1"
+      class="flex-row gap-1 rounded-(--radius-pill) border border-glass-border bg-text/8 p-1"
       indicatorClass="inset-y-1 rounded-(--radius-pill) bg-surface shadow-float dark:shadow-float-dark"
     >
       <Each of={props.items} key={(i) => i.id}>
@@ -38,5 +40,6 @@ export function Segmented(props: {
         )}
       </Each>
     </Tabs>
+    </Scroll>
   );
 }

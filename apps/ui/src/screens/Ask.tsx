@@ -199,10 +199,10 @@ function FinishedSteps(props: { turn: Turn }) {
         onPress={() => toggleSteps(t().id)}
         expanded={t().stepsOpen}
         accessibilityLabel={t().stepsOpen ? "Hide steps" : "Show steps"}
-        class={`flex-row items-center gap-1 self-start rounded-(--radius-control) py-1 pr-2 hover:bg-surface-2 ${FOCUS}`}
+        class={`min-w-0 max-w-full flex-row items-center gap-1 self-start rounded-(--radius-control) py-1 pr-2 hover:bg-surface-2 ${FOCUS}`}
       >
         <Icon name={t().stepsOpen ? "chevron-down" : "chevron-right"} tone="text-2" />
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{summarise(t().steps, t().elapsedMs)}</Text>
+        <Text class="min-w-0 shrink text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{summarise(t().steps, t().elapsedMs)}</Text>
       </BaseButton>
       <If when={t().stepsOpen}>
         <View class="pl-1">
