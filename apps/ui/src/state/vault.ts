@@ -75,6 +75,8 @@ export type SortBy = "newest" | "oldest" | "name" | "size";
 export interface Choice<T extends string = string> {
   id: T;
   label: string;
+  /** What a pill shows after its name, when the menu's row is too long for a pill. */
+  short?: string;
 }
 
 export const WHERE_CHOICES: Choice<Where>[] = [
@@ -102,14 +104,14 @@ export const ADDED_CHOICES: Choice<Added>[] = [
 export const STATUS_CHOICES: Choice<Reading>[] = [
   { id: "", label: "Any" },
   { id: "ready", label: "Ready" },
-  { id: "reading", label: "Still being read" },
-  { id: "failed", label: "Could not be read" },
+  { id: "reading", label: "Still being read", short: "Reading" },
+  { id: "failed", label: "Could not be read", short: "Failed" },
 ];
 export const SORT_CHOICES: Choice<SortBy>[] = [
-  { id: "newest", label: "Newest first" },
-  { id: "oldest", label: "Oldest first" },
-  { id: "name", label: "Name A to Z" },
-  { id: "size", label: "Largest first" },
+  { id: "newest", label: "Newest first", short: "Newest" },
+  { id: "oldest", label: "Oldest first", short: "Oldest" },
+  { id: "name", label: "Name A to Z", short: "Name" },
+  { id: "size", label: "Largest first", short: "Largest" },
 ];
 
 const labelOf = <T extends string>(choices: Choice<T>[], id: T): string => choices.find((c) => c.id === id)?.label ?? id;
@@ -357,7 +359,10 @@ export function addedSummary(): string | null {
   return added() === "" ? null : labelOf(ADDED_CHOICES, added());
 }
 export function statusSummary(): string | null {
-  return reading() === "" ? null : labelOf(STATUS_CHOICES, reading());
+  return reading() === "" ? null : (STATUS_CHOICES.find((c) => c.id === reading())?.short ?? labelOf(STATUS_CHOICES, reading()));
+}
+export function sortSummary(): string {
+  return SORT_CHOICES.find((c) => c.id === sortBy())?.short ?? "";
 }
 
 // The address: `/vault?q=budget&where=mine&type=pdf,images&added=7d&status=ready&sort=name`. It is the

@@ -76,6 +76,7 @@ import {
   WHERE_CHOICES,
   sortBy,
   SORT_CHOICES,
+  sortSummary,
   statusSummary,
   STATUS_CHOICES,
 } from "../state/vault";
@@ -275,7 +276,7 @@ function Filters() {
         <View class="min-w-2 flex-1" />
         <FilterPill
           name="Sort"
-          summary={SORT_CHOICES.find((c) => c.id === sortBy())?.label ?? null}
+          summary={sortSummary()}
           choices={SORT_CHOICES}
           selected={[sortBy()]}
           active={sortBy() !== "newest"}

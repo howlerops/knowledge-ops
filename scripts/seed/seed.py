@@ -195,7 +195,7 @@ class Client:
             return 0, str(e).encode(), {}
 
     def request(self, method: str, path: str, body=None, *, raw: bytes | None = None, ctype: str | None = None,
-                token: str | None = None, retry409: bool = True, timeout: float = 180.0, kind: str = "",
+                token: str | None = None, retry409: bool = True, timeout: float = 600.0, kind: str = "",
                 tries: int = 6, ok=(200, 201, 202, 204), dry_status: int = 200):
         """Sends one request with retries on 409/429/5xx and network errors. Returns (status, parsed body)."""
         if self.dry:
@@ -259,7 +259,7 @@ class Client:
         events: list[tuple[str, dict]] = []
         status = 0
         for attempt in range(4):
-            status, parsed = self.request("POST", path, body, kind=kind, timeout=240.0, ok=(200,))
+            status, parsed = self.request("POST", path, body, kind=kind, timeout=600.0, ok=(200,))
             if status != 200:
                 return status, []
             events = sse_events(parsed if isinstance(parsed, str) else json.dumps(parsed))
@@ -324,7 +324,7 @@ class Run:
     def limited(self, items: list) -> list:
         return items[: self.a.limit] if self.a.limit else items
 
-    def wait_idle(self, why: str, timeout: float = 600.0, stable: float = 20.0) -> None:
+    def wait_idle(self, why: str, timeout: float = 600.0, stable: float = 12.0) -> None:
         """Waits until the server's queue has nothing unfinished (jobs held back for a later time are given `stable` seconds)."""
         if self.c.dry:
             return
@@ -391,6 +391,12 @@ class Run:
         self.s.put(key, tid)
         self.st.made("threads")
         return tid
+
+    def server_turn_list(self, tid: str) -> list[str]:
+        status, body = self.c.request("GET", f"/v1/threads/{tid}", kind="thread", tries=2)
+        if status == 200 and isinstance(body, dict):
+            return [t.get("message", "") for t in body.get("turns", []) if not t.get("hidden")]
+        return []
 
     def server_turns(self, tid: str) -> set[str]:
         """Messages already in a thread on the server (to recognise saves when the state file is gone)."""
@@ -589,7 +595,7 @@ class Run:
             if f.get("labels"):
                 fields["labels"] = ",".join(f["labels"])
             body, ctype = multipart(fields, name, data, mime)
-            st, b = self.c.request("POST", "/v1/files", raw=body, ctype=ctype, kind="file", timeout=300, ok=(200, 201), dry_status=201)
+            st, b = self.c.request("POST", "/v1/files", raw=body, ctype=ctype, kind="file", timeout=600, ok=(200, 201), dry_status=201)
             if st not in (200, 201) or not isinstance(b, dict):
                 self.st.fail("file", f"{name} -> {st}")
                 continue
@@ -752,19 +758,36 @@ class Run:
     def questions(self) -> None:
         items = read_json("questions.json")["questions"]
         if self.a.sample:
-            items = items[:2]
-        for q in self.limited(items):
+            items = [dict(q, times=1) for q in items[:2]]
+        items = self.limited(items)
+        title = "Acme seed: questions nobody has answered"
+        tid = None
+        on_server: list[str] = []
+        for q in items:
             for k in range(q["times"]):
                 key = f"question:{sha(q['text'], k)}"
                 if self.s.get(key):
                     self.st.had("open question asks")
                     continue
+                if tid is None:
+                    tid = self.ensure_thread(title)
+                    if not tid:
+                        return
+                    if not self.c.dry:
+                        on_server = self.server_turn_list(tid)
+                if on_server.count(q["text"]) > k:  # recognised on the server (the state file is gone)
+                    self.s.put(key, {"answered": None})
+                    self.st.had("open question asks")
+                    continue
                 self.pacer.wait()
-                st, events = self.c.stream("/v1/ask", {"question": q["text"]}, kind="question")
+                st, events = self.c.stream(f"/v1/threads/{tid}/ask", {"message": q["text"]}, kind="question")
                 err = next((x for n, x in events if n == "error"), None)
                 if st != 200 or err:
                     self.st.fail("question", f"{short(q['text'], 50)} -> {st} {err or ''}")
                     continue
+                cap = next((x for n, x in events if n == "capture"), None)
+                if cap:
+                    self.c.request("POST", f"/v1/captures/{cap['id']}/dismiss", {}, kind="question")
                 answered = any(n == "answer" for n, _ in events)
                 self.s.put(key, {"answered": answered})
                 self.st.made("open question asks (answered anyway)" if answered else "open question asks (unanswered)")
@@ -778,13 +801,13 @@ class Run:
         if not self.c.dry:
             st, b = self.c.request("GET", "/v1/interviews", kind="interview", tries=2)
             if st == 200 and isinstance(b, dict):
-                known = {r.get("topic", ""): r.get("id", "") for r in b.get("interviews", [])}
+                known = {r.get("topic", "").strip().lower(): r.get("id", "") for r in b.get("interviews", [])}
         for d in self.limited(defs):
             key = f"interview:{sha(d['topic'])}"
             rec = self.s.get(key) or {}
-            if not rec and d["topic"] in known:
+            if not rec and d["topic"].strip().lower() in known:
                 self.st.had("interviews")
-                self.s.put(key, {"id": known[d["topic"]], "replies": len(d["replies"]), "completed": True})
+                self.s.put(key, {"id": known[d["topic"].strip().lower()], "replies": len(d["replies"]), "completed": True})
                 continue
             if rec.get("completed"):
                 self.st.had("interviews")

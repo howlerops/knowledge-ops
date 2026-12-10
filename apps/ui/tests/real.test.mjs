@@ -908,3 +908,45 @@ test("real_download_with_a_cookie_session_needs_no_link", async () => {
   assert.equal(seen.slice(before).filter((r) => /download-link/.test(r)).length, 0, "a cookie session asked for a link");
   await c.close();
 });
+
+// --- Files screen filters (spec 0183), on the real server ----------------------------------------
+test("real_files_filters_by_type_and_search_and_sorts_by_name_on_the_real_server", async () => {
+  const pdf = { name: "zz0183-report.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n% zz0183 report\n%%EOF\n") };
+  const csv = { name: "zz0183-budget.csv", mimeType: "text/csv", buffer: Buffer.from("item,cost\nrent,10\n") };
+  const png = { name: "zz0183-art.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from("zz0183 image")]) };
+  await signIn("cara-token", "/vault");
+  await pickInto("Upload files", [pdf, csv, png]);
+  await until(async () => (await api("cara-token", "/v1/files?q=zz0183")).json.total === 3, "three uploads");
+  const rows = () => page.evaluate(() => [...document.querySelectorAll('[aria-label^="Open zz0183"]')].map((e) => e.getAttribute("aria-label")));
+  // Search as you type: no button, the list narrows by itself.
+  await field(page, "Search file names").fill("zz0183");
+  await visible("3 files");
+  // Type: one group, then two.
+  await button("Type").click();
+  await page.locator('[role^="menuitem"][aria-label="PDF"]').click();
+  await visible("1 file");
+  await visible("zz0183-report.pdf");
+  assert.ok(requested(/^GET \/v1\/files\?.*q=zz0183.*type=pdf/).length >= 1, "the type filter did not reach the server");
+  await page.locator('[role^="menuitem"][aria-label="Spreadsheets"]').click();
+  await page.keyboard.press("Escape");
+  await visible("2 files");
+  await visible("zz0183-budget.csv");
+  assert.deepEqual((await rows()).sort(), ["Open zz0183-budget.csv", "Open zz0183-report.pdf"], "the list does not hold exactly the PDF and the spreadsheet");
+  // The address holds it, and a reload shows the same.
+  await until(() => /\/vault\?q=zz0183&type=pdf,spreadsheets$/.test(page.url()), "the address");
+  // Sort by name: the server's order, A to Z.
+  await button("Remove filter: PDF").click();
+  await button("Remove filter: Spreadsheets").click();
+  await visible("3 files");
+  await button("Sort: Newest").click();
+  await page.locator('[role^="menuitem"][aria-label="Name A to Z"]').click();
+  await button("Sort: Name").waitFor({ state: "visible" });
+  const names = (await api("cara-token", "/v1/files?q=zz0183&sort=name")).json.items.map((i) => i.name);
+  assert.deepEqual(names, ["zz0183-art.png", "zz0183-budget.csv", "zz0183-report.pdf"]);
+  await until(async () => {
+    const r = await rows();
+    return r.length === 3 && r[0].includes("zz0183-art.png") && r[2].includes("zz0183-report.pdf");
+  }, "the list in name order");
+  assert.equal((await api("cara-token", "/v1/files?type=bogus")).status, 400);
+  assert.deepEqual(problems, [], "console or content-security problems");
+});

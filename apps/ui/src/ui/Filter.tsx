@@ -1,5 +1,5 @@
 import { signal, Text, View } from "nsh";
-import { Button as BaseButton, Input, Menu, MenuItem } from "nsh/base";
+import { Button as BaseButton, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { composition } from "../state/composing";
 import { FOCUS } from "./Button";
 import { Icon } from "./Icon";
@@ -78,7 +78,6 @@ export function FilterPill(props: {
     <Menu
       align={props.align ?? "start"}
       offset={6}
-      open={open()}
       onOpenChange={(e) => open.set(e.open)}
       trigger={trigger}
       popupClass="min-w-56 rounded-(--radius-card) border border-border bg-surface p-1 shadow-float dark:shadow-float-dark"
@@ -105,6 +104,16 @@ export function FilterPill(props: {
           </MenuItem>
         )}
       </Each>
+      <If when={props.multiple}>
+        <MenuSeparator class="my-1 h-px bg-border" />
+        <MenuItem
+          accessibilityLabel="Done"
+          onSelect={() => undefined}
+          class="h-10 flex-row items-center justify-end rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
+        >
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-accent">Done</Text>
+        </MenuItem>
+      </If>
     </Menu>
   );
 }
