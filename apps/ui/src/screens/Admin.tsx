@@ -40,6 +40,7 @@ import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Card, Chip, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
+import { Notified } from "../ui/Toast";
 
 function SectionTitle(props: { title: string; description: string }) {
   return (
@@ -53,18 +54,7 @@ function SectionTitle(props: { title: string; description: string }) {
 }
 
 function Notice(props: { text: string | null }) {
-  return (
-    <If when={props.text}>
-      {(t) => (
-        <View class="flex-row items-start gap-2">
-          <View class="pt-0.5">
-            <Icon name="check" tone="ok" />
-          </View>
-          <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{t()}</Text>
-        </View>
-      )}
-    </If>
-  );
+  return <Notified text={props.text} />;
 }
 
 /** One role: what it is cleared for now, a box to change it, and a save that says what happened. */

@@ -1,3 +1,4 @@
+import { Notified } from "../ui/Toast";
 import { computed, effect, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
@@ -452,16 +453,7 @@ function Section(props: { title: string; children: import("nsh").JSX.Element }) 
 function Notice() {
   return (
     <>
-      <If when={actionNotice()}>
-        {(t) => (
-          <View class="flex-row items-start gap-2">
-            <View class="pt-0.5">
-              <Icon name="check" tone="ok" />
-            </View>
-            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{t()}</Text>
-          </View>
-        )}
-      </If>
+      <Notified text={actionNotice()} />
       <ErrorLine message={actionError()} />
     </>
   );

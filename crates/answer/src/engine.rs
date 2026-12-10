@@ -609,12 +609,12 @@ impl AnswerEngine {
         let (mut conflicts, unrelated) =
             open_conflicts_near(&view, &walker.claims, &seed_focus).await?;
         // A conflict whose subjects the question does not name is still a disagreement about
-        // what the question asks when the walk reached two of its sides: both values are in
+        // what the question asks when the walk itself reached two of its sides (not a pack's citation): both values are in
         // the evidence, so the composer is told (spec 0188). With one side collected it stays
         // apart, as before (a conflict a broader summary happens to touch).
         let (promoted, unrelated): (Vec<Conflict>, Vec<Conflict>) = unrelated
             .into_iter()
-            .partition(|c| c.claims.iter().filter(|id| walker.claims.contains_key(id)).count() >= 2);
+            .partition(|c| c.claims.iter().filter(|id| walker.is_walked(id)).count() >= 2);
         conflicts.extend(promoted);
         for c in &conflicts {
             let mut sides = Vec::new();

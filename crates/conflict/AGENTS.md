@@ -315,3 +315,23 @@ heads in one log read would save the log reads (about 3 ms each), not the rewrit
   node or a `Scope`) and so lets a pack-to-pack edge through but no edge from a pack to a claim
   or entity: such an edge could be of a type a job reads (`supports`, ...), and the untyped
   reads above would list it.
+
+## Contradictions the detector missed (spec 0188)
+
+- Measured on a partial real run (log only, no statements): 37 `contradicts` verdicts, 25 thrown away by the cross-subject gate of
+  `record_contradiction`; 517 of 531 pairwise checks had the full 12 candidates. Report: `docs/evals/0188-missed-contradictions.md`.
+- The gate stays, but a verdict between claims that are not the same subject, linked, or naming each other now needs a second check
+  (`detect::vouch_cross_subject`, one call per pair, `Purpose::ConflictCheck`, its own prompt `CONFIRM_SYSTEM` and schema
+  `{same_matter, explanation}`). It runs between the model calls and the apply step of `detect` and `sweep`, so a re-pin applies the
+  same answer (`Run::vouched`) without another call. A truncated, schema-violating or `false` reply confirms nothing (the verdict is
+  dropped, as before). Scripted models in tests that answer `{"results": ..}` to every request therefore confirm nothing.
+- Candidates: the lexical source asks twice, with the statement and with the statement minus its value words (anything with a digit),
+  interleaved; a third of the places (`neighbours / 3`, at least 1) go first to lexical and nearest-by-meaning claims of other
+  subjects, skipping restatements (same words and same values) of the new claim or of a reserved one, and are listed last. Same
+  `neighbours` cap, no new `DetectConfig` field.
+- Prompt: a rule for limits, thresholds and periods stated in different words or documents; a higher and a lower limit never support
+  each other.
+- Tests: `tests/missed_contradictions.rs` (fixture of the eight missed pairs in a busy tenant, candidates reach the other side, a
+  wrong cross-subject verdict stays dropped, an unusable second check confirms nothing). `real_model_*` tests there are `#[ignore]`
+  and need `KO_REAL_MODEL=1`.
+- Left: the sweep only compares claims of the sides' own subjects.

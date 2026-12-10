@@ -1,4 +1,4 @@
-import { View } from "nsh";
+import { View, windowSize } from "nsh";
 import type { JSX } from "nsh";
 import type { AccessibilityRole } from "nsh/base";
 import { solidMaterial, washShown } from "./looks";
@@ -60,14 +60,30 @@ export function Glass(props: {
  * The soft coloured wash behind everything: three blurred pools of colour (`wash-1..3`, tokens with
  * their own alpha) over `bg`, so the glass has something to refract. Drawn once at the root; not in Classic.
  */
+/** A pool of colour: the token fills the view, the mask fades it out toward the edge (no hard rim). */
+const POOL = "radial-gradient(closest-side, #000, #0000)";
+
 export function Wash() {
+  // Pools sized to the window, so a phone gets soft pools and not one flat tint.
+  const k = () => Math.min(1, windowSize().width / 1000 + 0.35);
+  const pool = (size: number) => Math.round(size * k());
   return (
     <If when={washShown()}>
       <View class="absolute inset-0 overflow-hidden" style={{ pointerEvents: "none" }} accessibilityElementsHidden>
-        <View class="absolute bg-radial from-wash-1 to-transparent" style={{ left: -260, top: -300, width: 900, height: 900, borderRadius: 450 }} />
-        <View class="absolute bg-radial from-wash-2 to-transparent" style={{ right: -300, top: 40, width: 820, height: 820, borderRadius: 410 }} />
-        <View class="absolute bg-radial from-wash-3 to-transparent" style={{ left: 160, bottom: -420, width: 880, height: 880, borderRadius: 440 }} />
+        <View class="absolute bg-wash-1" style={{ maskImage: POOL,  left: -pool(260), top: -pool(300), width: pool(1000), height: pool(1000) }} />
+        <View class="absolute bg-wash-2" style={{ maskImage: POOL,  right: -pool(300), top: pool(60), width: pool(900), height: pool(900) }} />
+        <View class="absolute bg-wash-3" style={{ maskImage: POOL,  left: pool(120), bottom: -pool(420), width: pool(1000), height: pool(1000) }} />
       </View>
     </If>
   );
+}
+
+/**
+ * The material as a class string, for the `popupClass` of a Menu, Popover or Sheet (nsh draws those
+ * itself, so they take classes, not the `Glass` view). Reads the same tokens; `backdrop-blur-xl` is
+ * the class form of the backdrop filter.
+ */
+export function material(kind: GlassKind = "strong"): string {
+  if (solidMaterial()) return "bg-glass-solid border border-glass-border";
+  return `${kind === "strong" ? "bg-glass-strong" : "bg-glass"} border border-glass-border backdrop-blur-xl backdrop-saturate-150`;
 }

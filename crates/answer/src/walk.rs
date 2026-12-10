@@ -102,6 +102,11 @@ impl<'a> Walker<'a> {
             .sum()
     }
 
+    /// Whether the walk itself reached this claim (not only a pack's citation).
+    pub fn is_walked(&self, id: &ClaimId) -> bool {
+        self.walked.contains(id)
+    }
+
     /// Like [`Walker::collect`], and the claims count as found by the walk.
     pub async fn collect_walked(&mut self, claims: Vec<Claim>) -> Result<(), AnswerError> {
         let ids: Vec<ClaimId> = claims

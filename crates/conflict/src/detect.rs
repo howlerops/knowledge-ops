@@ -75,7 +75,9 @@ the length of an on-call rotation, a recovery objective, how long an outage last
 words for one measure (a rotation and a shift, a limit and a maximum, \"at least 6\" and \"8 or \
 more\") are not different attributes. A rule that is stated for a subset (one city, one plan, \
 one customer) does not contradict a rule for another subset; a rule stated for all of them, or \
-with no exception, contradicts one that gives a different value for the same case.\n\
+with no exception, contradicts one that gives a different value for the same case. A higher \
+and a lower limit for the same approval or the same period never support each other: unless \
+one statement says it is an exception to the other, they cannot both be the rule.\n\
 \n\
 These do contradict: \"Acme pays net 30\" and \"Acme pays net 60\" (one customer, one \
 attribute, same period); \"Zed's headquarters is in Oslo\" and \"Zed's headquarters is in \
@@ -989,7 +991,13 @@ async fn gather_candidates(
                 .collect(),
             None => run
                 .store
-                .search_text(run.ctx, &run.at, query, Some(&[TypeName::new("Claim")]), limit)
+                .search_text(
+                    run.ctx,
+                    &run.at,
+                    query,
+                    Some(&[TypeName::new("Claim")]),
+                    limit,
+                )
                 .await?
                 .into_iter()
                 .map(|h| h.node)
@@ -1201,7 +1209,9 @@ renews. Different documents, different wording and a different person saying it 
 two matters. They are not about one matter when they describe different things that merely read \
 alike: the renewal dates of two customers, the start dates of two people, the prices of two \
 products, a target and an actual result. The subjects are given to help you; a statement does \
-not have to name its subject. When unsure, say they are not one matter. Reply with JSON only.";
+not have to name its subject. A threshold, limit or period that two documents set for the same \
+purpose is one matter even when one is a profile or a guide and the other a rule or a note. When \
+unsure, say they are not one matter. Reply with JSON only.";
 
 fn confirm_schema() -> serde_json::Value {
     json!({
@@ -1222,10 +1232,7 @@ struct ConfirmReply {
 /// The second check of a contradiction between claims about different, unconnected subjects:
 /// is it one matter? (spec 0188). `a` and `b` are the statements with the names of their
 /// subjects, when they have one.
-pub(crate) fn confirm_request(
-    a: (&str, Option<&str>),
-    b: (&str, Option<&str>),
-) -> ChatRequest {
+pub(crate) fn confirm_request(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> ChatRequest {
     let about = |name: Option<&str>| match name {
         Some(n) => format!(" (recorded under \"{n}\")"),
         None => String::new(),

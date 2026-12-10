@@ -12,7 +12,10 @@ use serde_json::json;
 
 /// The uptime ask of the seed run: the 99.9% claim is about the Growth plan, the 99.95% claim
 /// about the architecture; the question names neither, so neither subject is a seed entity.
-async fn uptime_tenant(status: ConflictStatus, extra_claims: usize) -> (T, ConflictId, Vec<ClaimId>) {
+async fn uptime_tenant(
+    status: ConflictStatus,
+    extra_claims: usize,
+) -> (T, ConflictId, Vec<ClaimId>) {
     let t = T::with_handler(|req| match req.purpose {
         Purpose::Router => json_reply(router_reply("Looking.", &["uptime", "availability"])),
         Purpose::Answer => {
@@ -36,18 +39,36 @@ async fn uptime_tenant(status: ConflictStatus, extra_claims: usize) -> (T, Confl
     let growth = t.node("Plan", "Growth plan").await;
     let arch = t.node("Document", "Platform architecture").await;
     let a = t
-        .claim(growth, "Growth and Scale plans have 99.9% monthly availability", 0.8, &[], &[])
+        .claim(
+            growth,
+            "Growth and Scale plans have 99.9% monthly availability",
+            0.8,
+            &[],
+            &[],
+        )
         .await;
     let b = t
-        .claim(arch, "All paid plans have 99.95% monthly availability", 0.7, &[], &[])
+        .claim(
+            arch,
+            "All paid plans have 99.95% monthly availability",
+            0.7,
+            &[],
+            &[],
+        )
         .await;
     let mut ids = vec![a, b];
     // other claims that also match the question's words, ranked above both sides
     for i in 0..extra_claims {
         let s = t.node("Document", &format!("Uptime page {i}")).await;
         ids.push(
-            t.claim(s, &format!("Uptime report {i} availability availability"), 0.95, &[], &[])
-                .await,
+            t.claim(
+                s,
+                &format!("Uptime report {i} availability availability"),
+                0.95,
+                &[],
+                &[],
+            )
+            .await,
         );
     }
     t.link(CONTRADICTS, a, b).await;
@@ -73,7 +94,10 @@ async fn both_sides_of_a_conflict_reach_the_composer_when_the_question_names_nei
     let a = answered(out.unwrap());
     let sent = serde_json::to_string(&t.requests_for(Purpose::Answer)[0]).unwrap();
     assert!(sent.contains("99.9%") && sent.contains("99.95%"));
-    assert!(sent.contains("Open disagreements"), "the composer was not told: {sent}");
+    assert!(
+        sent.contains("Open disagreements"),
+        "the composer was not told: {sent}"
+    );
     assert_eq!(a.open_conflicts, vec![cid]);
 }
 
@@ -108,7 +132,10 @@ async fn the_sides_of_an_attached_conflict_survive_the_cut() {
     let (out, _) = t.ask(&t.ctx(grace), "What uptime do we commit to?").await;
     let a = answered(out.unwrap());
     let sent = serde_json::to_string(&t.requests_for(Purpose::Answer)[0]).unwrap();
-    assert!(sent.contains("99.9%") && sent.contains("99.95%"), "a side was cut");
+    assert!(
+        sent.contains("99.9%") && sent.contains("99.95%"),
+        "a side was cut"
+    );
     assert!(sent.contains("Open disagreements"));
     assert_eq!(a.open_conflicts, vec![cid]);
 }

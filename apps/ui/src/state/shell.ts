@@ -24,8 +24,9 @@ export const chromeBottom = computed(() => (narrow() ? Math.round(safeArea().bot
 
 /** How far the open screen's large title has scrolled (phone): the navigation bar shows its own title once it has gone. */
 export const titleScroll = signal(0);
-/** The open screen draws a large title of its own (the others show the bar's title at once). */
-export const largeTitle = signal(false);
+/** How many mounted pages draw a large title of their own (a screen without one shows the bar's title at once). */
+export const largeTitles = signal(0);
+export const largeTitle = () => largeTitles() > 0;
 
 /** Bumped to ask the visible composer to take the keyboard focus (the "/" shortcut, a clarifying question). */
 export const focusRequest = signal(0);

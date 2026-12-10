@@ -279,6 +279,28 @@ pub(crate) const PURGE_ROWS: &str = "SELECT t.node_id, t.seq, v.ty, t.props, v.l
     JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq \
     WHERE t.tenant = $1 AND v.tenant = $1 AND t.node_id = ANY($2::uuid[]) AND NOT v.deleted";
 
+/// Spec 0190: every stored version of the given nodes, with the commit that wrote it.
+pub(crate) const NODE_VERSIONS: &str = "SELECT v.node_id, v.ty, t.props, v.labels, v.scopes, c.id AS commit_id \
+    FROM node_versions v \
+    JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq \
+    JOIN commits c ON c.tenant = v.tenant AND c.seq = v.seq \
+    WHERE v.tenant = $1 AND t.tenant = $1 AND v.node_id = ANY($2::uuid[]) AND NOT v.deleted";
+
+/// Spec 0190: the versions whose words hold all the words of one of the given texts (each element
+/// of `$2` is the words of one id, space-separated). The words index (`node_text_tokens`, a GIN
+/// index) answers the probe; the caller keeps the versions that really contain the id.
+pub(crate) const NODE_VERSIONS_BY_WORDS: &str = "SELECT t.node_id, v.ty, t.props, v.labels, v.scopes, c.id AS commit_id, t.seq \
+    FROM unnest($2::text[]) AS q(words) \
+    CROSS JOIN LATERAL (SELECT n.node_id, n.seq, n.props FROM node_text n \
+        WHERE n.tenant = $1 AND n.tokens @> string_to_array(q.words, ' ')) t \
+    JOIN node_versions v ON v.tenant = $1 AND v.node_id = t.node_id AND v.seq = t.seq AND NOT v.deleted \
+    JOIN commits c ON c.tenant = $1 AND c.seq = t.seq";
+
+/// Spec 0190: the edges of one type that point at one of the given nodes, in any commit.
+pub(crate) const EDGES_TO_EVER: &str = "SELECT DISTINCT ON (edge_id) edge_id, ty, from_id, to_id, props \
+    FROM edge_versions WHERE tenant = $1 AND to_id = ANY($2::uuid[]) AND ty = $3 AND NOT deleted \
+    ORDER BY edge_id, seq DESC";
+
 pub(crate) const PURGE_UPDATE: &str = "UPDATE node_text t SET props = s.props::jsonb, tokens = string_to_array(s.tok, ' ') \
     FROM unnest($2::uuid[], $3::bigint[], $4::text[], $5::text[]) AS s(id, seq, props, tok) \
     WHERE t.tenant = $1 AND t.node_id = s.id AND t.seq = s.seq";

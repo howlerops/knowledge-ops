@@ -52,13 +52,13 @@ def main(res, name, as_json):
     for k, _, a, b, _, _ in hs:
         by_kind.setdefault(k, []).append(b - a)
     out = {"kinds": {k: {"runs": len(v), "longest_s": round(max(v), 3), "total_s": round(sum(v), 3)} for k, v in sorted(by_kind.items())}}
-    lane = [h for h in hs if not h[0].startswith("pack_refresh")]
-    purges = [h for h in lane if h[0] == "purge_erased"]
+    lane = [h for h in hs if not h[0].lower().startswith("packrefresh") and not h[0].lower().startswith("pack_refresh")]
+    purges = [h for h in lane if h[0].lower() in ("purgeerased", "purge_erased")]
     out["purge_runs"] = [{"id": h[1], "start": round(h[2], 2), "hold_s": round(h[3] - h[2], 3), "end": h[4]} for h in purges]
     windows = [(h[2], h[3]) for h in purges]
     in_purge, other = [], []
     for k, _, a, b, ev, enq in hs:
-        if k != "ingest" or enq is None or ev != "done":
+        if k.lower() != "ingest" or enq is None or ev != "done":
             continue
         wait = a - enq
         (in_purge if any(w0 <= enq <= w1 for w0, w1 in windows) else other).append(wait)

@@ -74,7 +74,9 @@ fn reader() -> MockChat {
             let a = lines.get(1).copied().unwrap_or_default();
             let b = lines.get(4).copied().unwrap_or_default();
             let same = topic(a).is_some() && topic(a) == topic(b);
-            return Ok(reply(json!({ "same_matter": same, "explanation": "judged" })));
+            return Ok(reply(
+                json!({ "same_matter": same, "explanation": "judged" }),
+            ));
         }
         let new = content.lines().nth(1).unwrap_or_default().to_owned();
         let results: Vec<_> = candidates_of(req)
@@ -201,9 +203,15 @@ async fn link(w: &World, a: NodeId, b: NodeId) {
 /// it, and statements that name its subject. Each of the four sources has more than the twelve
 /// places a check has.
 async fn surround(w: &World, subject: NodeId, subject_name: &str, statement: &str, tag: &str) {
-    for (k, how) in ["in a summary", "in a faq", "on a battle card", "in a handbook", "in a deck"]
-        .iter()
-        .enumerate()
+    for (k, how) in [
+        "in a summary",
+        "in a faq",
+        "on a battle card",
+        "in a handbook",
+        "in a deck",
+    ]
+    .iter()
+    .enumerate()
     {
         let s = w.subject(&format!("{tag} summary {k}"), None).await;
         w.assert(claim(
@@ -357,9 +365,22 @@ async fn every_contradiction_between_documents_is_found() {
             .value
             .id
     };
-    assert_eq!(of("C04"), of("C05"), "the 90-day value joins the open conflict");
-    assert_eq!(of("C08"), of("C09"), "the 52-minute value joins the open conflict");
-    assert_eq!(conflicts.len(), 7, "one conflict per matter: {}", conflicts.len());
+    assert_eq!(
+        of("C04"),
+        of("C05"),
+        "the 90-day value joins the open conflict"
+    );
+    assert_eq!(
+        of("C08"),
+        of("C09"),
+        "the 52-minute value joins the open conflict"
+    );
+    assert_eq!(
+        conflicts.len(),
+        7,
+        "one conflict per matter: {}",
+        conflicts.len()
+    );
 }
 
 /// A judge that says two customers' renewal dates contradict (the mistake of spec 0054) does
@@ -381,8 +402,13 @@ async fn a_wrong_cross_subject_verdict_is_still_dropped() {
     let w = world_with(model, DetectConfig::default()).await;
     let a = w.subject("Customer A", None).await;
     let b = w.subject("Customer B", None).await;
-    w.assert(claim(a, "renewal", "march", "Account one renews every March"))
-        .await;
+    w.assert(claim(
+        a,
+        "renewal",
+        "march",
+        "Account one renews every March",
+    ))
+    .await;
     let n = w
         .assert(claim(b, "renewal", "june", "Account two renews every June"))
         .await;
@@ -419,10 +445,20 @@ async fn an_unusable_second_check_confirms_nothing() {
     let w = world_with(model, DetectConfig::default()).await;
     let a = w.subject("Policy", None).await;
     let b = w.subject("Playbook", None).await;
-    w.assert(claim(a, "p", "60", "Customer data is deleted 60 days after the contract ends"))
-        .await;
+    w.assert(claim(
+        a,
+        "p",
+        "60",
+        "Customer data is deleted 60 days after the contract ends",
+    ))
+    .await;
     let n = w
-        .assert(claim(b, "q", "30", "Customer data is deleted within 30 days of termination"))
+        .assert(claim(
+            b,
+            "q",
+            "30",
+            "Customer data is deleted within 30 days of termination",
+        ))
         .await;
     let d = w
         .engine
@@ -451,6 +487,66 @@ async fn same_subject_contradictions_need_no_second_check() {
     assert_eq!(w.model.requests().len(), 1);
 }
 
+/// Prints what the real model was asked about the pairs and what it answered.
+struct Printing(Arc<dyn ChatModel>);
+
+#[async_trait::async_trait]
+impl ChatModel for Printing {
+    fn info(&self) -> ko_models::ProviderInfo {
+        self.0.info()
+    }
+    async fn chat(
+        &self,
+        request: ChatRequest,
+    ) -> Result<ko_models::ChatResponse, ko_models::ModelError> {
+        let content = request.messages[0].content.clone();
+        let reply = self.0.chat(request).await?;
+        let confirm = content.starts_with("Statement A");
+        let head = if confirm {
+            content.lines().skip(1).collect::<Vec<_>>().join(" | ")
+        } else {
+            content.lines().nth(1).unwrap_or_default().to_owned()
+        };
+        let compact = |j: &serde_json::Value| -> String {
+            if confirm {
+                j.to_string()
+            } else {
+                j["results"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter(|r| r["relation"] != "unrelated")
+                            .map(|r| {
+                                let i = r["index"].as_i64().unwrap_or(-1);
+                                let t = candidates_of_text(&content, i);
+                                format!("{}:{} ({})", i, r["relation"], t)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    })
+                    .unwrap_or_default()
+            }
+        };
+        if let Some(j) = &reply.json {
+            println!(
+                "REAL {} :: {} => {}",
+                if confirm { "confirm" } else { "check" },
+                head,
+                compact(j)
+            );
+        }
+        Ok(reply)
+    }
+}
+
+fn candidates_of_text(prompt: &str, idx: i64) -> String {
+    prompt
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("[{idx}] ")))
+        .unwrap_or("?")
+        .to_owned()
+}
+
 /// The same fixture against the real model. Never run by default: it needs the network. Set
 /// `KO_REAL_MODEL=1` and run with `--ignored --nocapture`. The key is a dummy: the session's
 /// proxy adds the real one.
@@ -460,7 +556,7 @@ async fn real_model_seed_pairs() {
     if std::env::var_os("KO_REAL_MODEL").is_none() {
         return;
     }
-    let chat: Arc<dyn ChatModel> = Arc::new(
+    let raw: Arc<dyn ChatModel> = Arc::new(
         ko_models::OpenAiCompatChat::new(
             "https://api.z.ai/api/coding/paas/v4",
             Some("unused".to_owned()),
@@ -468,8 +564,17 @@ async fn real_model_seed_pairs() {
         )
         .thinking(Some(false)),
     );
+    // Back off on 429, as the server does.
+    let chat: Arc<dyn ChatModel> = Arc::new(ko_models::ResilientChat::new(
+        raw,
+        ko_models::RetryPolicy::default().with_max_concurrency(2),
+    ));
     let f = fixture(world_with(MockChat::new(), DetectConfig::default()).await).await;
-    let engine = ConflictEngine::new(f.w.graph.clone(), chat, DetectConfig::default());
+    let engine = ConflictEngine::new(
+        f.w.graph.clone(),
+        Arc::new(Printing(chat)),
+        DetectConfig::default(),
+    );
     let found = run(&f, &engine).await;
     println!("REAL seed contradictions: {}", table(&found));
 }
@@ -530,4 +635,109 @@ async fn two_documents_that_state_one_fact_differently_conflict() {
     assert_eq!(w.conflicts().await[0].value.claims, vec![e, n]);
     assert_eq!(w.questions().await.len(), 1);
     assert_eq!(w.edges(CONTRADICTS, n).await.len(), 1);
+}
+
+/// One pair of the fixture against the real model, nothing around it: `KO_REAL_MODEL=1
+/// KO_PAIR=C19`. Two calls at most.
+#[tokio::test]
+#[ignore = "calls a real model"]
+async fn real_model_one_pair() {
+    let (Some(_), Ok(id)) = (std::env::var_os("KO_REAL_MODEL"), std::env::var("KO_PAIR")) else {
+        return;
+    };
+    let case = CASES.iter().find(|c| c.id == id).unwrap();
+    let raw: Arc<dyn ChatModel> = Arc::new(
+        ko_models::OpenAiCompatChat::new(
+            "https://api.z.ai/api/coding/paas/v4",
+            Some("unused".to_owned()),
+            "glm-5.4",
+        )
+        .thinking(Some(false)),
+    );
+    let chat: Arc<dyn ChatModel> = Arc::new(ko_models::ResilientChat::new(
+        raw,
+        ko_models::RetryPolicy::default().with_max_concurrency(1),
+    ));
+    let w = world_with(MockChat::new(), DetectConfig::default()).await;
+    let sa = w.subject(case.subject_a, None).await;
+    let sb = w.subject(case.subject_b, None).await;
+    let e = w.assert(claim(sa, "a", "a", case.a)).await;
+    let n = w.assert(claim(sb, "b", "b", case.b)).await;
+    let engine = ConflictEngine::new(
+        w.graph.clone(),
+        Arc::new(Printing(chat)),
+        DetectConfig::default(),
+    );
+    engine.detect(&w.sys(), &main(), &[n], ts()).await.unwrap();
+    let found = w
+        .conflicts()
+        .await
+        .iter()
+        .any(|c| c.value.claims.contains(&e) && c.value.claims.contains(&n));
+    println!("REAL pair {id}: {}", if found { "found" } else { "MISSED" });
+}
+
+/// Pairs that must not become conflicts, against the real model: `KO_REAL_MODEL=1`. Each pair is
+/// two claims on different subjects, so both the check and the second check apply.
+#[tokio::test]
+#[ignore = "calls a real model"]
+async fn real_model_negatives() {
+    if std::env::var_os("KO_REAL_MODEL").is_none() {
+        return;
+    }
+    let pairs: &[(&str, &str, &str, &str)] = &[
+        (
+            "Expense and travel policy",
+            "Hotels are reimbursed up to $220 a night, taxes included, in most cities.",
+            "Travel notes",
+            "Hotels in New York are reimbursed up to $320 a night.",
+        ),
+        (
+            "Customer A",
+            "Account one renews every March.",
+            "Customer B",
+            "Account two renews every June.",
+        ),
+        (
+            "Plans and pricing",
+            "Standard support hours are 09:00 to 17:00 US Central until 2026-06-30.",
+            "Support and SLA",
+            "Standard support hours are 08:00 to 18:00 US Central from 2026-07-01.",
+        ),
+        (
+            "Engineering handbook",
+            "The Ledger service retries a failed export three times.",
+            "Support handbook",
+            "The Billing service retries a failed export five times.",
+        ),
+    ];
+    let raw: Arc<dyn ChatModel> = Arc::new(
+        ko_models::OpenAiCompatChat::new(
+            "https://api.z.ai/api/coding/paas/v4",
+            Some("unused".to_owned()),
+            "glm-5.4",
+        )
+        .thinking(Some(false)),
+    );
+    let chat: Arc<dyn ChatModel> = Arc::new(ko_models::ResilientChat::new(
+        raw,
+        ko_models::RetryPolicy::default().with_max_concurrency(1),
+    ));
+    for (sa, a, sb, b) in pairs {
+        let w = world_with(MockChat::new(), DetectConfig::default()).await;
+        let na = w.subject(sa, None).await;
+        let nb = w.subject(sb, None).await;
+        w.assert(claim(na, "a", "a", a)).await;
+        let n = w.assert(claim(nb, "b", "b", b)).await;
+        let engine = ConflictEngine::new(
+            w.graph.clone(),
+            Arc::new(Printing(chat.clone())),
+            DetectConfig::default(),
+        );
+        engine.detect(&w.sys(), &main(), &[n], ts()).await.unwrap();
+        println!(
+            "REAL negative \"{b}\": {} conflict(s)",
+            w.conflicts().await.len()
+        );
+    }
 }

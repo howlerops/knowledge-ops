@@ -872,6 +872,88 @@ impl Store for PgStore {
         Ok(done)
     }
 
+    async fn node_versions(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeVersion>, StoreError> {
+        self.require_graph(ctx).await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<Uuid> = ids.iter().map(|i| i.as_uuid()).collect();
+        let rows = sqlx::query(sql::NODE_VERSIONS)
+            .bind(ctx.tenant().as_uuid())
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(be)?;
+        rows.iter().map(version_from_row).collect()
+    }
+
+    async fn node_versions_mentioning(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeVersion>, StoreError> {
+        self.require_graph(ctx).await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The words of an id are its five groups of hex digits. The first and the last may be
+        // the end of a longer word of the text that holds the id, so the probe asks for the three
+        // between them only; the versions found are then checked for the id itself.
+        let words: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                let text = id.to_string();
+                let groups: Vec<&str> = text.split('-').collect();
+                groups[1..groups.len() - 1].join(" ")
+            })
+            .collect();
+        let rows = sqlx::query(sql::NODE_VERSIONS_BY_WORDS)
+            .bind(ctx.tenant().as_uuid())
+            .bind(&words)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(be)?;
+        let mut seen: HashSet<(Uuid, i64)> = HashSet::new();
+        let mut out = Vec::new();
+        for r in &rows {
+            let node_id: Uuid = r.try_get("node_id").map_err(be)?;
+            let seq: i64 = r.try_get("seq").map_err(be)?;
+            if !seen.insert((node_id, seq)) {
+                continue;
+            }
+            let version = version_from_row(r)?;
+            if ids.iter().any(|id| props_mention(&version.node.props, *id)) {
+                out.push(version);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn edges_to_ever(
+        &self,
+        ctx: &TenantCtx,
+        to: &[NodeId],
+        ty: &str,
+    ) -> Result<Vec<Edge>, StoreError> {
+        self.require_graph(ctx).await?;
+        if to.is_empty() {
+            return Ok(Vec::new());
+        }
+        let to: Vec<Uuid> = to.iter().map(|i| i.as_uuid()).collect();
+        let rows = sqlx::query(sql::EDGES_TO_EVER)
+            .bind(ctx.tenant().as_uuid())
+            .bind(&to)
+            .bind(ty)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(be)?;
+        rows.iter().map(edge_from_row).collect()
+    }
+
     async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
         self.require_graph(ctx).await?;
         let ids: Vec<String> = sqlx::query_scalar(

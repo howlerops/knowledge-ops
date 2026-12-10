@@ -195,3 +195,11 @@ implements it.
   or anything (the Tenant pack). Behind packs go to a separate "Older summaries" section, never "Summaries"; the newer
   claims are numbered first and marked ", newer than the older summaries"; `OLDER_RULE` tells the model the claims win.
   With no behind pack the prompt is byte for byte as before. Equal timestamps are not "newer" (existing tests).
+
+## Both values of a disagreement (spec 0188)
+
+- Cause (`tests/disagreement_figures.rs`): a conflict was put to the composer only when a side's subject was a seed entity; a question
+  that names neither subject ("what uptime do we commit to?") left it "unrelated", unsent, and the answer gave one of the two figures.
+- Now: an unrelated open conflict with two sides the walk itself reached (`Walker::is_walked`, not a pack's citation) is attached like
+  a related one; `open_conflicts_near` also takes `InReview`; the sides of attached conflicts rank first in the cut to `max_claims`
+  (at most half the places). A conflict only a tenant-wide pack cites stays out (`live_run.rs`).
