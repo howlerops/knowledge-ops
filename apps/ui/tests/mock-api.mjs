@@ -185,6 +185,9 @@ function initialState() {
     fileSeq: 100,
     tickets: new Map(),
     noVault: false,
+    // Spec 0195: `contentSearch` false is a server that searches names only, ignores `in` and sends no `match`.
+    contentSearch: true,
+    personErased: false,
     uploads: [],
     interviewFiles: {},
     attachAsks: [],
@@ -709,6 +712,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       return err(res, 403, "csrf", "cross-site request refused");
     const who = TOKENS[auth] ?? (cookie ? TOKENS[state.auth.person] : undefined);
     if (!who) return err(res, 401, "unauthorized", "missing or invalid bearer token");
+    // An erased account (spec 0195): every request, any route, answers 403 `person_erased`, as the server does.
+    if (state.personErased) return err(res, 403, "person_erased", "this account was erased");
     const reviewer = who.roles.includes("admin");
     // A new erasure is pending, due `purgeDays` after now (a fixed instant: tests never wait).
     const newErasure = (kind, sources, subject) => {
@@ -940,8 +945,14 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const sort = sp.get("sort") || "newest";
       if (!["newest", "oldest", "name", "size"].includes(sort)) return bad("sort must be newest, oldest, name or size");
       const reading = { ready: "done", reading: "pending", failed: "failed" };
+      // Where the words are looked for (spec 0195): every word must be in the name or in the text read from the file.
+      const inWhere = state.contentSearch ? (sp.get("in") ?? "all") : "name";
+      if (!["all", "name", "content"].includes(inWhere)) return bad("in must be name, content or all");
+      const words = q.split(/\s+/).filter(Boolean);
+      const inName = (f) => inWhere !== "content" && words.every((w) => f.name.toLowerCase().includes(w));
+      const inText = (f) => inWhere !== "name" && f.extraction.state === "done" && words.every((w) => (f.text ?? "").toLowerCase().includes(w));
       const rows = state.files.filter((f) => canRead(f, who.person))
-        .filter((f) => !q || f.name.toLowerCase().includes(q))
+        .filter((f) => words.length === 0 || inName(f) || inText(f))
         .filter((f) => !own || (own === "mine" ? f.uploader === who.person : f.uploader !== who.person))
         .filter((f) => !kind || placementKind(f.placement) === kind)
         .filter((f) => terms.length === 0 || terms.some((t) => (t.includes("/") ? f.mime.startsWith(t) : fileGroup(f.mime, f.name) === t)))
@@ -960,7 +971,16 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       // A test can hold the answer to one search (`state.holdFiles = "<q>"`) until `releaseFiles()`:
       // a late answer to an old search must not be shown.
       if (state.holdFiles !== null && state.holdFiles === q) await state.heldFiles;
-      return json(res, 200, { items: page.map(itemJson), next_cursor: start + limit < rows.length ? String(start + limit) : null, total: rows.length });
+      // What matched, for a row: the name, or a passage of the text around the first word.
+      const matchOf = (f) => {
+        if (!state.contentSearch || words.length === 0) return {};
+        if (inName(f)) return { match: { in: "name", snippet: f.name } };
+        const t = (f.text ?? "").replace(/\s+/g, " ");
+        const at = Math.max(0, t.toLowerCase().indexOf(words[0]));
+        const from = Math.max(0, at - 40), to = Math.min(t.length, at + 80);
+        return { match: { in: "content", snippet: `${from > 0 ? "…" : ""}${t.slice(from, to)}${to < t.length ? "…" : ""}` } };
+      };
+      return json(res, 200, { items: page.map((f) => ({ ...itemJson(f), ...matchOf(f) })), next_cursor: start + limit < rows.length ? String(start + limit) : null, total: rows.length });
     }
     // A person may only put on a file labels they are cleared for (as the server does, spec 0065):
     // admins and leads hold "confidential" and nothing else.

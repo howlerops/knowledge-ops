@@ -1,0 +1,9 @@
+id = "0197"
+title = "Phone polish from the owner's screenshot of Ask"
+spec = "docs/specs/0197-phone-polish.md"
+wave = "109"
+kind = "fix"
+depends_on = ["0195"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"
