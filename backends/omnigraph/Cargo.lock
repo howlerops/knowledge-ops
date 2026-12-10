@@ -4276,6 +4276,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "ko-graph",
+ "ko-index",
  "ko-kernel",
  "ko-models",
  "ko-policy",
