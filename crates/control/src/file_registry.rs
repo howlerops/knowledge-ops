@@ -180,6 +180,10 @@ impl TenantRegistry for FileRegistry {
         self.mutate(|t| t.set_status(id, status)).await
     }
 
+    async fn set_name(&self, id: TenantId, name: &str) -> Result<Tenant, ControlError> {
+        self.mutate(|t| t.set_name(id, name)).await
+    }
+
     async fn list(&self) -> Result<Vec<Tenant>, ControlError> {
         Ok(self.inner.table.lock().await.list())
     }

@@ -1,4 +1,5 @@
-import { computed, effect, Scroll, Text, untracked, View } from "nsh";
+import { computed, effect, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import type { ScrollRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { VaultItem } from "../api";
 import { go, location } from "../state/router";
@@ -85,6 +86,7 @@ import { Button, FOCUS, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
 import { Icon } from "../ui/Icon";
+import { LAYOUT } from "../ui/tokens";
 import { Page } from "../ui/Page";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
@@ -131,18 +133,43 @@ function ReadingChip(props: { item: { extraction: VaultItem["extraction"] } }) {
 
 // --- The list --------------------------------------------------------------------------------------
 
+/** A phone-sized window (spec 0186): the upload card is one row and the page header is just its title. */
+const phone = () => windowSize().width < LAYOUT.stackBelow;
+/** On a phone: whether the "who can read it, labels" options of the upload row are open. */
+const uploadOptions = signal(false);
+
 function UploadCard() {
+  const compact = () => phone();
+  const choiceLabel = () => placements().find((p) => p.id === uploadPlacement())?.label ?? "";
+  const options = () => !compact() || uploadOptions();
   return (
     <Card>
-      <View class="gap-1">
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
-          Add files
-        </Text>
-        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
-          Pick files from this device. Their text is read so answers can use them; the file stays as it was. This app
-          cannot take files dropped onto the window, so use the button.
-        </Text>
-      </View>
+      <If when={!compact()}>
+        <View class="gap-1">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
+            Add files
+          </Text>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
+            Pick files from this device. Their text is read so answers can use them; the file stays as it was. This app
+            cannot take files dropped onto the window, so use the button.
+          </Text>
+        </View>
+      </If>
+      <If when={compact()}>
+        <View class="flex-row items-center gap-3">
+          <Button label="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
+          <Text class="min-w-0 flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
+            {`For: ${choiceLabel()}`}
+          </Text>
+          <TextButton
+            label={uploadOptions() ? "Hide options" : "Options"}
+            meta
+            accessibilityLabel={uploadOptions() ? "Hide upload options" : "Upload options: who can read it, labels"}
+            onPress={() => uploadOptions.update((v) => !v)}
+          />
+        </View>
+      </If>
+      <If when={options()}>
       <View class="gap-2">
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Who can read what you add</Text>
         <View class="flex-row flex-wrap gap-2">
@@ -157,9 +184,12 @@ function UploadCard() {
         onChange={(v) => uploadLabels.set(v)}
         placeholder="confidential, hr"
       />
-      <View class="flex-row">
-        <Button label="Upload files" icon="plus" onPress={() => void pickAndUpload()} />
-      </View>
+      <If when={!compact()}>
+        <View class="flex-row">
+          <Button label="Upload files" icon="plus" onPress={() => void pickAndUpload()} />
+        </View>
+      </If>
+      </If>
       <Each of={uploads()} key={(u) => u.key}>
         {(u) => (
           <View class="gap-1 border-t border-border pt-3" role="group" accessibilityLabel={`Upload ${u().name}`}>
@@ -200,6 +230,12 @@ function UploadCard() {
   );
 }
 
+/** Why a file with no readable text gives answers nothing to quote. It matches no Status choice but "Any". */
+function noTextLine(e: VaultItem["extraction"]): string {
+  const why = e.state === "none" && e.why ? ` (${e.why})` : "";
+  return `No readable text${why}, so answers cannot use this file.`;
+}
+
 function Row(props: { item: VaultItem }) {
   const i = () => props.item;
   return (
@@ -216,6 +252,11 @@ function Row(props: { item: VaultItem }) {
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
           {`${kindLabel(i().mime, i().name)} · ${formatSize(i().size)} · ${i().mine ? "You" : (i().uploader_name ?? "Someone")} · ${whoSees(i())} · ${dateOf(i().uploaded_at)}`}
         </Text>
+        <If when={i().extraction.state === "none"}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel={`${i().name}: ${noTextLine(i().extraction)}`} style={{ numberOfLines: 2 }}>
+            {noTextLine(i().extraction)}
+          </Text>
+        </If>
       </View>
       <If when={i().labels.length > 0}>
         <Icon name="lock" tone="warn" />
@@ -224,6 +265,10 @@ function Row(props: { item: VaultItem }) {
     </BaseButton>
   );
 }
+
+/** Whether the scrolling part of the filter bar has more pills past its right edge (an arrow says so). */
+const moreRight = signal(true);
+let barRef: ScrollRef | undefined;
 
 /** The search box and the filter bar: one row of pills, scrolling sideways on a narrow screen, never wrapping. */
 function Filters() {
@@ -237,43 +282,64 @@ function Filters() {
         onClear={clearQuery}
         placeholder="Search by file name"
       />
-      <Scroll horizontal scrollbar={false} class="flex-none" accessibilityLabel="Filters">
-        <View class="min-w-full flex-row items-center gap-2">
-        <FilterPill
-          name="Where"
-          summary={whereSummary()}
-          choices={WHERE_CHOICES}
-          selected={[where()]}
-          active={where() !== ""}
-          onChange={([id]) => setWhere(id as Where)}
-        />
-        <FilterPill
-          name="Type"
-          summary={typeSummary()}
-          choices={TYPE_CHOICES}
-          selected={types()}
-          active={types().length > 0}
-          multiple
-          anyLabel="Any type"
-          onChange={(ids) => setTypes(ids as TypeGroup[])}
-        />
-        <FilterPill
-          name="Added"
-          summary={addedSummary()}
-          choices={ADDED_CHOICES}
-          selected={[added()]}
-          active={added() !== ""}
-          onChange={([id]) => setAdded(id as Added)}
-        />
-        <FilterPill
-          name="Status"
-          summary={statusSummary()}
-          choices={STATUS_CHOICES}
-          selected={[reading()]}
-          active={reading() !== ""}
-          onChange={([id]) => setReading(id as Reading)}
-        />
-        <View class="min-w-2 flex-1" />
+      <View class="flex-row items-center gap-2">
+        <View class="min-w-0 flex-1">
+          <Scroll
+            horizontal
+            scrollbar={false}
+            class="flex-none"
+            accessibilityLabel="Filters"
+            scrollEventThrottle={50}
+            onScroll={({ offset, contentSize, size }) => moreRight.set(offset.x + size.width < contentSize.width - 4)}
+            ref={(r: ScrollRef) => (barRef = r)}
+          >
+            <View class="flex-row items-center gap-2 pr-6">
+              <FilterPill
+                name="Where"
+                summary={whereSummary()}
+                choices={WHERE_CHOICES}
+                selected={[where()]}
+                active={where() !== ""}
+                onChange={([id]) => setWhere(id as Where)}
+              />
+              <FilterPill
+                name="Type"
+                summary={typeSummary()}
+                choices={TYPE_CHOICES}
+                selected={types()}
+                active={types().length > 0}
+                multiple
+                anyLabel="Any type"
+                onChange={(ids) => setTypes(ids as TypeGroup[])}
+              />
+              <FilterPill
+                name="Added"
+                summary={addedSummary()}
+                choices={ADDED_CHOICES}
+                selected={[added()]}
+                active={added() !== ""}
+                onChange={([id]) => setAdded(id as Added)}
+              />
+              <FilterPill
+                name="Status"
+                summary={statusSummary()}
+                choices={STATUS_CHOICES}
+                selected={[reading()]}
+                active={reading() !== ""}
+                onChange={([id]) => setReading(id as Reading)}
+              />
+            </View>
+          </Scroll>
+          <If when={moreRight()}>
+            <BaseButton
+              onPress={() => barRef?.scrollTo({ x: 10000, animated: true })}
+              accessibilityLabel="More filters"
+              class={`absolute bottom-0 right-0 top-0 w-9 items-end justify-center bg-bg ${FOCUS}`}
+            >
+              <Icon name="chevron-right" tone="text-2" />
+            </BaseButton>
+          </If>
+        </View>
         <FilterPill
           name="Sort"
           summary={sortSummary()}
@@ -283,8 +349,7 @@ function Filters() {
           align="end"
           onChange={([id]) => setSort(id as SortBy)}
         />
-        </View>
-      </Scroll>
+      </View>
       <ResultLine />
     </View>
   );
@@ -318,7 +383,7 @@ function List() {
   return (
     <Page
       title="Vault"
-      description="Files you and your colleagues added. Anyone can ask about a file they can read; what they may read is decided by where it was added and its labels."
+      description={phone() ? "" : "Files you and your colleagues added. Anyone can ask about a file they can read; what they may read is decided by where it was added and its labels."}
     >
       <View class="gap-6">
         <If when={!noVault()} else={

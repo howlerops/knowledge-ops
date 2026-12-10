@@ -128,3 +128,43 @@ async fn tenant_ctx_requires_active() {
     assert_eq!(ctx.region(), &t.region);
     assert_eq!(ctx.actor(), &actor);
 }
+
+#[tokio::test]
+async fn rename_changes_only_the_name_and_checks_it() {
+    let reg = MemoryRegistry::new();
+    let t = tenant("acme", &["acme.test"], false, TenantStatus::Active);
+    reg.create(t.clone()).await.unwrap();
+
+    let renamed = reg.set_name(t.id, "  Acme Inc.  ").await.unwrap();
+    assert_eq!(renamed.name, "Acme Inc.");
+    let stored = reg.get(t.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored,
+        Tenant {
+            name: "Acme Inc.".to_owned(),
+            ..t.clone()
+        }
+    );
+    assert_eq!(reg.by_slug("acme").await.unwrap(), Some(stored));
+
+    for (bad, why) in [
+        ("", "empty"),
+        ("   ", "blank"),
+        ("Acme\nInc", "newline"),
+        ("Acme\tInc", "tab"),
+        ("Acme\u{0}", "nul"),
+        (&"x".repeat(101), "too long"),
+    ] {
+        assert!(
+            matches!(reg.set_name(t.id, bad).await, Err(ControlError::BadName(_))),
+            "{why}"
+        );
+    }
+    assert!(reg.set_name(t.id, &"x".repeat(100)).await.is_ok());
+    assert!(matches!(
+        reg.set_name(TenantId::new(), "Nobody").await,
+        Err(ControlError::NotFound)
+    ));
+    // A refused rename left the last good name.
+    assert_eq!(reg.get(t.id).await.unwrap().unwrap().name, "x".repeat(100));
+}

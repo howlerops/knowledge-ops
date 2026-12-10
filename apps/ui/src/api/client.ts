@@ -424,6 +424,9 @@ export const api = {
   addConflictEvidence: (conflict: string, item: string, side: string | null) =>
     json<FileChip>("POST", `/v1/conflicts/${encodeURIComponent(conflict)}/evidence`, side ? { item, side } : { item }),
 
+  /** Renames the workspace (admin only; spec 0185). */
+  renameTenant: (name: string) => json<{ slug: string; name: string }>("PATCH", "/v1/tenant", { name }),
+
   // Erasure, roles, audit and the search index (spec 0048)
   /** Erases a source for good (its text and its key). Its author or an admin; anyone else gets a 404. */
   eraseSource: (id: string) => json<Erased>("DELETE", `/v1/sources/${encodeURIComponent(id)}`),

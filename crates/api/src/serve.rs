@@ -969,7 +969,8 @@ pub async fn dev_bootstrap(
     cfg: &DevBootstrap,
     now: DateTime<Utc>,
 ) -> Result<DevTokens, ApiError> {
-    dev_bootstrap_with(runtime, cfg, now, false).await
+    let name = std::env::var("KO_DEV_TENANT_NAME").ok();
+    dev_bootstrap_with(runtime, cfg, now, false, name.as_deref()).await
 }
 
 /// [`dev_bootstrap`] for a host whose graphs live in this process's memory (`ko-server`).
@@ -987,7 +988,8 @@ pub async fn dev_bootstrap_in_memory(
     cfg: &DevBootstrap,
     now: DateTime<Utc>,
 ) -> Result<DevTokens, ApiError> {
-    dev_bootstrap_with(runtime, cfg, now, true).await
+    let name = std::env::var("KO_DEV_TENANT_NAME").ok();
+    dev_bootstrap_with(runtime, cfg, now, true, name.as_deref()).await
 }
 
 async fn dev_bootstrap_with(
@@ -995,6 +997,7 @@ async fn dev_bootstrap_with(
     cfg: &DevBootstrap,
     now: DateTime<Utc>,
     rebuild_graph: bool,
+    configured_name: Option<&str>,
 ) -> Result<DevTokens, ApiError> {
     let (local, domain) = cfg
         .admin_email
@@ -1015,10 +1018,7 @@ async fn dev_bootstrap_with(
                 .provision(
                     NewTenant {
                         slug: cfg.tenant_slug.clone(),
-                        name: tenant_display_name(
-                            &cfg.tenant_slug,
-                            std::env::var("KO_DEV_TENANT_NAME").ok().as_deref(),
-                        ),
+                        name: tenant_display_name(&cfg.tenant_slug, configured_name),
                         region: Region::new("dev"),
                         domains: vec![domain.to_owned()],
                         regulated: false,
@@ -1033,6 +1033,7 @@ async fn dev_bootstrap_with(
             }
         }
         Some(tenant) => {
+            rename_to_configured(runtime, &tenant, configured_name).await;
             let rt = runtime.tenant(tenant.id).await?;
             let ctx = rt.system_ctx();
             let view = match rt.graph.view(&ctx, &Ref::main()).await {
@@ -1079,6 +1080,35 @@ async fn dev_bootstrap_with(
     let tokens = DevTokens::new();
     tokens.insert(&cfg.token, identity);
     Ok(tokens)
+}
+
+/// Renames an existing dev tenant to the configured name (`KO_DEV_TENANT_NAME`), so changing
+/// the setting takes effect on a tenant created under another name. Logs one line when it
+/// renames. Not set or blank: no change. The same name: no change and no log. A name the
+/// registry refuses or a registry that cannot rename is logged and the server still starts
+/// with the old name.
+async fn rename_to_configured(
+    runtime: &Runtime,
+    tenant: &ko_control::Tenant,
+    configured: Option<&str>,
+) {
+    let Some(name) = configured.map(str::trim).filter(|n| !n.is_empty()) else {
+        return;
+    };
+    if tenant.name == name {
+        return;
+    }
+    match runtime.registry().set_name(tenant.id, name).await {
+        Ok(_) => tracing::info!(
+            tenant = %tenant.slug,
+            "renamed the dev tenant to KO_DEV_TENANT_NAME"
+        ),
+        Err(e) => tracing::warn!(
+            tenant = %tenant.slug,
+            error = %e,
+            "cannot rename the dev tenant to KO_DEV_TENANT_NAME; keeping its name"
+        ),
+    }
 }
 
 /// The tenant's display name: `KO_DEV_TENANT_NAME` when set and not blank, else the slug with
@@ -1246,6 +1276,56 @@ mod tests {
             super::tenant_display_name("northwind", Some("Northwind Traders")),
             "Northwind Traders"
         );
+    }
+
+    #[tokio::test]
+    async fn start_up_renames_an_existing_dev_tenant_to_the_configured_name() {
+        let store = Arc::new(MemoryStore::new());
+        let registry = Arc::new(MemoryRegistry::new());
+        let cfg = DevBootstrap {
+            tenant_slug: "dev".into(),
+            admin_email: "admin@dev.example".into(),
+            token: "tok-1".into(),
+        };
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let name_of = |rt: Runtime, tokens: DevTokens| async move {
+            me(rt, tokens, "tok-1").await.1["tenant"].clone()
+        };
+
+        // Created with no name configured: the slug, capitalised.
+        let rt = runtime(&store, &registry);
+        let t = super::dev_bootstrap_with(&rt, &cfg, now, false, None)
+            .await
+            .unwrap();
+        assert_eq!(name_of(rt, t).await["name"], "Dev");
+
+        // A restart with nothing or a blank name set changes nothing.
+        for unset in [None, Some("  ")] {
+            let rt = runtime(&store, &registry);
+            let t = super::dev_bootstrap_with(&rt, &cfg, now, false, unset)
+                .await
+                .unwrap();
+            assert_eq!(name_of(rt, t).await["name"], "Dev");
+        }
+
+        // A restart with a name set renames the tenant, keeping its slug and id.
+        let id = registry.by_slug("dev").await.unwrap().unwrap().id;
+        let rt = runtime(&store, &registry);
+        let t = super::dev_bootstrap_with(&rt, &cfg, now, false, Some(" Acme Inc. "))
+            .await
+            .unwrap();
+        let tenant = name_of(rt, t).await;
+        assert_eq!(tenant["name"], "Acme Inc.");
+        assert_eq!(tenant["slug"], "dev");
+        assert_eq!(registry.by_slug("dev").await.unwrap().unwrap().id, id);
+        assert_eq!(registry.list().await.unwrap().len(), 1);
+
+        // A name the registry refuses is logged, and the server still starts.
+        let rt = runtime(&store, &registry);
+        let t = super::dev_bootstrap_with(&rt, &cfg, now, false, Some(&"x".repeat(200)))
+            .await
+            .unwrap();
+        assert_eq!(name_of(rt, t).await["name"], "Acme Inc.");
     }
 
     #[test]

@@ -5,9 +5,8 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use ko_kernel::{
     ABOUT, Actor, BranchName, Cause, Claim, ClaimId, ClaimObject, ClaimStatus, CommitId,
-    CommitMeta, DERIVED_FROM, EdgeId, HAS_ROLE, KERNEL_TYPES, KernelType, MEMBER_OF, Node, NodeId,
-    Pack, PackTarget, PersonId, REPORTS_TO, Record, Source, SourceContent, SourceId, TenantCtx,
-    TypeName,
+    CommitMeta, DERIVED_FROM, EdgeId, KERNEL_TYPES, KernelType, Node, NodeId, Pack, PackTarget,
+    PersonId, Record, Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_policy::{Action, Resource};
 use ko_store::{ChangeSet, Diff, ItemValue, Ref, StoreError};
@@ -278,8 +277,7 @@ impl Graph {
     ) -> Result<Planned, GraphError> {
         let at = Ref::Commit(head.clone());
         let mut reads = ReadSet::default();
-        let principal = self.principal(ctx, &at).await?;
-        self.record_principal_reads(ctx, &at, &mut reads).await?;
+        let principal = self.principal_reading(ctx, &at, Some(&mut reads)).await?;
         reads.node(id.into());
         let node = self
             .store
@@ -470,7 +468,7 @@ impl Graph {
 
     /// `Store::edges_from`, recorded in `reads`: the node is an anchor and both ends of every
     /// edge returned are read.
-    async fn edges_out(
+    pub(crate) async fn edges_out(
         &self,
         ctx: &TenantCtx,
         at: &Ref,
@@ -485,7 +483,7 @@ impl Graph {
     }
 
     /// `Store::edges_to`, recorded like [`Graph::edges_out`].
-    async fn edges_in(
+    pub(crate) async fn edges_in(
         &self,
         ctx: &TenantCtx,
         at: &Ref,
@@ -497,41 +495,6 @@ impl Graph {
         let edges = self.store.edges_to(ctx, at, node, ty).await?;
         edges.iter().for_each(|e| reads.edge(e));
         Ok(edges)
-    }
-
-    /// Records what `Graph::principal` reads for `ctx` at `at` (it lives in `graph.rs` and
-    /// cannot record itself): the person node, the edges of the person (`has_role`,
-    /// `member_of`) with the role nodes they reach, and the `reports_to` edges into everyone on
-    /// the reports chain. A system, connector or skill actor reads nothing.
-    async fn record_principal_reads(
-        &self,
-        ctx: &TenantCtx,
-        at: &Ref,
-        reads: &mut ReadSet,
-    ) -> Result<(), GraphError> {
-        let person: NodeId = match ctx.actor() {
-            Actor::Person(p) => (*p).into(),
-            Actor::Agent { on_behalf_of, .. } => (*on_behalf_of).into(),
-            Actor::System | Actor::Connector { .. } | Actor::Skill(_) => return Ok(()),
-        };
-        reads.node(person);
-        self.edges_out(ctx, at, person, Some(HAS_ROLE), reads)
-            .await?;
-        self.edges_out(ctx, at, person, Some(MEMBER_OF), reads)
-            .await?;
-        let mut frontier = vec![person];
-        let mut seen = BTreeSet::from([person]);
-        while let Some(next) = frontier.pop() {
-            for edge in self
-                .edges_in(ctx, at, next, Some(REPORTS_TO), reads)
-                .await?
-            {
-                if seen.insert(edge.from) {
-                    frontier.push(edge.from);
-                }
-            }
-        }
-        Ok(())
     }
 
     fn authorize_erase(

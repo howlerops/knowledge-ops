@@ -13,7 +13,9 @@ export function PageHeader(props: { title: string; description: string; actions?
         <Text class="text-(length:--fs-h1) leading-(--lh-h1) font-semibold tracking-heading text-text" role="header">
           {props.title}
         </Text>
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{props.description}</Text>
+        <If when={props.description !== ""}>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{props.description}</Text>
+        </If>
       </View>
       {props.actions}
     </View>

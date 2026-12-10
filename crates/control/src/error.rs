@@ -11,6 +11,8 @@ pub enum ControlError {
     DomainTaken(String),
     #[error("invalid slug: {0}")]
     BadSlug(String),
+    #[error("invalid tenant name: {0}")]
+    BadName(&'static str),
     #[error("not found")]
     NotFound,
     #[error("tenant is not active: {0:?}")]

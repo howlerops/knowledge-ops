@@ -29,6 +29,7 @@ mod shared_queue;
 mod signin;
 mod skills;
 mod slack;
+mod tenant_name;
 mod ui;
 mod views;
 
@@ -37,7 +38,7 @@ use std::sync::Arc;
 use axum::Extension;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use ko_worker::Runtime;
 
 pub use audit::NEXT_CURSOR_HEADER;
@@ -199,6 +200,7 @@ fn api_routes() -> Router<ApiState> {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/me", get(me))
+        .route("/v1/tenant", patch(tenant_name::rename))
         .merge(dev::routes())
         .merge(custom::routes())
         .route(

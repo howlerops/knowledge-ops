@@ -42,7 +42,7 @@ import { Icon } from "../ui/Icon";
 import { Page } from "../ui/Page";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
-import { AuditExport, Clearances, Erasures, SearchIndex } from "./Admin";
+import { AuditExport, Clearances, Erasures, SearchIndex, WorkspaceName } from "./Admin";
 import { TC } from "../ui/motion";
 
 /** The evaluation line, in secondary text; a result we have gets a quiet check mark in front. */
@@ -439,6 +439,7 @@ export function Models() {
           <ErrorLine message={selected() === null ? (saveError()?.message ?? null) : null} />
           <Reset />
         </If>
+        <WorkspaceName />
         <Clearances />
         <AuditExport />
         <SearchIndex />

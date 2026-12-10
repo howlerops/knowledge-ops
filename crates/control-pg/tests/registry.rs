@@ -88,6 +88,28 @@ async fn rules(reg: &dyn TenantRegistry) {
     ));
 }
 
+async fn rename(reg: &dyn TenantRegistry) {
+    let t = tenant("acme", &["acme.test"], false, TenantStatus::Active);
+    reg.create(t.clone()).await.unwrap();
+    let renamed = reg.set_name(t.id, "  Acme Inc.  ").await.unwrap();
+    assert_eq!(renamed.name, "Acme Inc.");
+    let got = reg.get(t.id).await.unwrap().unwrap();
+    assert_eq!(got.name, "Acme Inc.");
+    assert_eq!(got.slug, "acme");
+    assert_eq!(got.domains, vec!["acme.test"]);
+    for bad in ["", "  ", "a\nb", &"x".repeat(101)] {
+        assert!(
+            matches!(reg.set_name(t.id, bad).await, Err(ControlError::BadName(_))),
+            "{bad:?}"
+        );
+    }
+    assert!(matches!(
+        reg.set_name(TenantId::new(), "Nobody").await,
+        Err(ControlError::NotFound)
+    ));
+    assert_eq!(reg.get(t.id).await.unwrap().unwrap().name, "Acme Inc.");
+}
+
 async fn email_lookup(reg: &dyn TenantRegistry) {
     let active = tenant(
         "acme",
@@ -203,6 +225,22 @@ both!(create_and_lookup_same_as_memory, create_and_lookup);
 both!(slug_and_domain_rules_same_as_memory, rules);
 both!(email_lookup_same_as_memory, email_lookup);
 both!(status_changes_same_as_memory, status);
+both!(rename_same_as_memory, rename);
+
+#[tokio::test]
+async fn a_rename_is_seen_at_once_through_another_connection() {
+    let Some(db) = TestDb::migrated("a_rename_is_seen_at_once_through_another_connection").await
+    else {
+        return;
+    };
+    let a = PgRegistry::new(db.pool.clone());
+    let b = PgRegistry::new(db.reconnect().await);
+    let t = tenant("acme", &[], false, TenantStatus::Active);
+    a.create(t.clone()).await.unwrap();
+    a.set_name(t.id, "Acme Inc.").await.unwrap();
+    assert_eq!(b.get(t.id).await.unwrap().unwrap().name, "Acme Inc.");
+    db.cleanup().await;
+}
 both!(model_settings_same_as_memory, model_settings);
 
 #[tokio::test]

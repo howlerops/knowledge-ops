@@ -3,7 +3,9 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ko_control::{ControlError, Tenant, TenantModelSettings, TenantRegistry, TenantStatus};
+use ko_control::{
+    ControlError, Tenant, TenantModelSettings, TenantRegistry, TenantStatus, validate_tenant_name,
+};
 use ko_kernel::{Region, TenantId};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -203,6 +205,20 @@ impl TenantRegistry for PgRegistry {
             return Err(ControlError::NotFound);
         }
         Ok(())
+    }
+
+    async fn set_name(&self, id: TenantId, name: &str) -> Result<Tenant, ControlError> {
+        let name = validate_tenant_name(name)?;
+        let done = sqlx::query("UPDATE tenants SET name = $2 WHERE id = $1")
+            .bind(id.as_uuid())
+            .bind(&name)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        if done.rows_affected() == 0 {
+            return Err(ControlError::NotFound);
+        }
+        self.get(id).await?.ok_or(ControlError::NotFound)
     }
 
     async fn list(&self) -> Result<Vec<Tenant>, ControlError> {
