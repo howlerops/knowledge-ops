@@ -331,7 +331,7 @@ function Filters() {
               />
             </View>
           </Scroll>
-          <If when={moreRight()}>
+          <If when={phone() && moreRight()}>
             <BaseButton
               onPress={() => barRef?.scrollTo({ x: 10000, animated: true })}
               accessibilityLabel="More filters"

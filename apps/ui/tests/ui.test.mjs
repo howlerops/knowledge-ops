@@ -1879,6 +1879,7 @@ test("ui_vault_phone_first_screen_has_search_sort_and_filters_with_a_compact_upl
   assert.ok(await inView("Type", pp), "Type is not on the first screen");
   assert.ok(await inView("Sort: Newest", pp), "Sort is not reachable without swiping");
   // The upload card is one row: no drop-area text, no placement choices, no labels field until Options is opened.
+  assert.ok(await button("More filters", pp).count() === 1);
   const t = await body(pp);
   assert.ok(!t.includes("Pick files from this device"), "the full upload card is shown on a phone");
   assert.equal(await button("Add for: Everyone in the company", pp).count(), 0);
@@ -1898,6 +1899,14 @@ test("ui_vault_phone_first_screen_has_search_sort_and_filters_with_a_compact_upl
   await menuItem("Name A to Z", pp).click();
   await until(async () => listPaths().some((p) => p.includes("sort=name")), "the sort request");
   await phone.close();
+});
+
+test("ui_vault_desktop_has_the_full_upload_card_and_no_scroll_arrow", async () => {
+  await openVault();
+  await visible("Pick files from this device");
+  await button("Add for: Everyone in the company").waitFor({ state: "visible" });
+  assert.equal(await button("More filters").count(), 0);
+  assert.ok(await inView("Sort: Newest", page));
 });
 
 test("ui_vault_phone_uploading_works_from_the_compact_row_and_its_options_open_on_demand", async () => {
@@ -1959,6 +1968,8 @@ test("ui_settings_admin_renames_the_workspace_and_the_header_follows", async () 
   await signIn("lea-token", "/settings/models");
   await visible("Contoso Retail");
   await visible("Workspace name");
+  await field(page, "Workspace name").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
   await page.screenshot({ path: path.join(shotDir, "settings-workspace-name.png") });
 });
 

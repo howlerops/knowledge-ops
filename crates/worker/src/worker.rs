@@ -1204,11 +1204,7 @@ pub(crate) async fn run_ingest(
             rt.index_since(&before).await;
             return Ok(());
         }
-        match rt
-            .pipeline
-            .ingest(sys, &live, cause.clone(), now)
-            .await
-        {
+        match rt.pipeline.ingest(sys, &live, cause.clone(), now).await {
             Err(ko_interview::IngestError::Graph(e))
                 if e.is_source_erased() && rounds < sources.len() =>
             {

@@ -624,3 +624,17 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - A refresh commits only `Pack` nodes and no edge (`ko-packs` `tx.put`/`delete_node`); the
   re-pin rule of `ko_conflict::repin` lets such commits through (see `crates/conflict/AGENTS.md`).
   `tests/refresh_beside_lane.rs` pins that shape against a real refresh.
+
+## An ingest job and an erase of its source (spec 0187)
+
+- `run_ingest` drops sources that are erased (`Graph::erased_sources`: tombstone, or key shredded) before
+  it asks the pipeline, and when the pipeline fails with `GraphError::is_source_erased()` (the graph
+  refused a commit that derives from one: the erase landed after the extractor read the text, during the
+  model call or across a re-pin) it looks again and runs the pipeline for the sources left, at most once
+  per source. A job whose sources are all erased finishes as done (no model call, no retry). The
+  refusal itself is in `Tx::commit_at` (see `crates/graph/AGENTS.md`), so it holds for every writer.
+- `Job::Detect` drops claims in their erased form (`Graph::erased_claims`) and is done when none is left.
+  This is a head-of-job filter only: a claim erased after it runs is the conflict crate's to handle.
+- Interview completion runs `run_ingest` inside its job and gets the same behaviour.
+- Tests: `tests/erasure_gaps.rs` (a racer shreds the key and moves the head just before the extraction
+  commit; the extractor's re-pin writes again with the text it read and the graph refuses it).

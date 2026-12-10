@@ -105,7 +105,6 @@ async fn a_source_erased_while_its_job_runs_adds_no_claim_and_the_job_is_done() 
         .push_back(erase_begins(&w, s));
 
     assert!(Worker::new(w.e.rt.clone()).run_once(ts()).await);
-    eprintln!("DBG {:?} attempts {:?}", w.counting.commits(), w.counting.ingest_attempts.lock().unwrap());
 
     assert!(
         w.counting.ingest_racers.lock().unwrap().is_empty(),

@@ -5,7 +5,6 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -269,7 +268,7 @@ struct SaveDuringErase {
     side: Graph,
     ctx: TenantCtx,
     person: PersonId,
-    left: AtomicUsize,
+    left: Mutex<usize>,
     saved: Mutex<Vec<SourceId>>,
 }
 
@@ -289,12 +288,12 @@ impl TextSearch for SaveDuringErase {
         if !commit.meta.message.starts_with("erase source") {
             return;
         }
-        if self
-            .left
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_err()
         {
-            return;
+            let mut left = self.left.lock().unwrap();
+            if *left == 0 {
+                return;
+            }
+            *left -= 1;
         }
         let mut tx = self.side.tx(&self.ctx, &BranchName::main()).await.unwrap();
         let id = tx.add_source(source(self.person)).unwrap();
@@ -314,7 +313,7 @@ async fn racing_world(saves: usize) -> (World, Arc<SaveDuringErase>) {
         side,
         ctx: env.admin_ctx(),
         person: env.admin,
-        left: AtomicUsize::new(saves),
+        left: Mutex::new(saves),
         saved: Mutex::new(Vec::new()),
     });
     let graph = Graph::new(store, authorizer())
@@ -376,7 +375,7 @@ async fn a_person_who_never_stops_saving_gets_a_repeatable_error() {
     }
     assert!(!w.tombstoned(*last).await);
     // The saves stop; the repeat finishes.
-    hook.left.store(0, Ordering::SeqCst);
+    *hook.left.lock().unwrap() = 0;
     let out = w
         .graph
         .erase_person(&w.env.admin_ctx(), w.env.admin, at(11))

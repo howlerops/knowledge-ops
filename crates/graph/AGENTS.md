@@ -267,8 +267,8 @@ still sealed, so a repeated call writes the tombstone and the retractions.
   id an attempt passes to `get_node`, every node whose edges it lists (anchor), every edge a listing
   returns with BOTH ends, and every type it lists (`Pack`, only when an entity is deleted) is
   recorded. The principal's reads (person, `has_role`/`member_of` edges and role nodes, `reports_to`
-  chain) are recorded by `record_principal_reads`, which mirrors `Graph::principal` (in `graph.rs`;
-  keep the two in step). Use `edges_out`/`edges_in`, never `store.edges_*`, in the erase helpers.
+  chain) are recorded by `Graph::principal_reading` (`graph.rs`), the one function that builds a principal and
+  records what it read (spec 0187; `Graph::principal` calls it with no read set, so the two cannot drift). Use `edges_out`/`edges_in`, never `store.edges_*`, in the erase helpers.
 - `unrelated_since`: the commits between the heads form one single-parent chain (scan 64, then
   2048; at most 4096 changes), none has `derived_from` containing the source, none changes (new,
   rewritten, deleted) a node in the read set or a node of a listed type, none changes an edge in the
@@ -279,3 +279,35 @@ still sealed, so a repeated call writes the tombstone and the retractions.
 - `erase_person` authorizes every source first, then erases each; a source that runs out of attempts
   does not stop the others, and the first such error is returned at the end. What was done is learned
   from a repeated call (`already_erased_sources`, and `sources_erased` for the ones that were left).
+
+## Erasure gaps (spec 0187)
+
+- **No knowledge from an erased source.** `Tx::commit_at` refuses a commit that derives from an
+  erased source: one named in the commit's `derived_from`, or cited by a `derived_from` edge of the
+  change set (`assert_claim`). "Erased" is `Graph::node_is_erased_source`: the node is the tombstone
+  (`Shredded`), or it is `Sealed` and the vault has no key (the key goes before the tombstone commits).
+  A source this tx writes itself is not checked (a connector deletion writes `Shredded` on purpose).
+  The check reads the source at the head the commit is pinned to, just before the store commit that
+  pins it (sources a pending claim cites are read once already for labels and scopes: no extra read).
+  An erase that lands first moves the head (the writer reads again and is refused), one that lands
+  after finds the claims through the `derived_from` edge and retracts them (`erase_repin`).
+  Error: `GraphError::Vault(VaultError::Shredded)`, the one a seal under an erased id already gives
+  (no new variant: `ko-api` matches `GraphError` exhaustively). `GraphError::is_source_erased()` names it.
+- `Graph::erased_sources(system_ctx, ids)` and `Graph::erased_claims(system_ctx, ids)` list which are
+  erased at the head of `main`, for a job that wants to drop them early. They are an optimisation; the
+  commit check is the guarantee.
+- **Writers covered:** everything that commits through `Tx` with `derived_from` or `assert_claim` on an
+  existing source: the extractor (ko-interview), the interview and chat capture/memory writers, the files
+  extraction. **Not covered:** a writer that commits straight on the store (nothing in this repo does for
+  source-derived knowledge); a derivation by another route than `derived_from` (a claim that names a
+  source only in text); conflicts and beliefs, which derive from claims and not from sources (ko-conflict,
+  ko-belief; the worker drops erased claims from a `Detect` job but their own commits are theirs).
+- **`erase_person` lists again** (`ERASE_PERSON_ROUNDS` = 16). Each round lists the person's sources at the
+  head the last round committed and erases the ones this call has not handled; a round that finds none ends
+  it. A source saved while a round ran is found by the next. After the bound it returns the head-moved
+  error (`StoreError::HeadMoved`, no new variant): what was erased stays erased and repeating the call
+  finishes. `already_erased` counts sources found erased in the first round only (a later round sees only
+  new ones). What stops a new save by an erased person: nothing in this crate. The Person node stays (the
+  directory entry is not knowledge) and `erase_person` writes no marker on it, so a source saved after the
+  call returns (or after the last round's listing) lives until the next call. Blocking that needs a person
+  state read by the API's save routes.
