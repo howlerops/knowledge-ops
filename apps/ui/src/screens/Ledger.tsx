@@ -1,4 +1,5 @@
 import { effect, List, resource, Text, View } from "nsh";
+import { Markdown } from "../ui/Markdown";
 import { Tooltip } from "nsh/base";
 import { ApiError, api, describeError } from "../api";
 import type { LedgerCommit } from "../api";
@@ -64,7 +65,7 @@ function Row(props: { commit: LedgerCommit }) {
   return (
     <View class="items-center px-4">
       <View class="w-full gap-2 border-b border-border py-3" style={{ maxWidth: LAYOUT.column }}>
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{c().message}</Text>
+        <Markdown text={c().message} size="ui" />
         <View class="flex-row flex-wrap items-center gap-2">
           <Chip label={actorLabel(c().actor)} icon={icon()} />
           <Chip label={causeLabel(c().cause)} />

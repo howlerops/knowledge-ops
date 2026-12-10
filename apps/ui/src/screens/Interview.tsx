@@ -1,4 +1,5 @@
 import { batch, createMotion, effect, locale, Picker, Scroll, signal, Sound, Text, View } from "nsh";
+import { Markdown } from "../ui/Markdown";
 import type { ViewRef } from "nsh";
 import { api, describeError } from "../api";
 import type { FileChip, InterviewRow, InterviewState, InterviewWork } from "../api";
@@ -464,9 +465,7 @@ function Bubble(props: { message: Message }) {
             <Icon name="bot" tone="text-2" />
             <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Interviewer</Text>
           </View>
-          <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">
-            {m().text}
-          </Text>
+          <Markdown text={m().text} />
           <If when={m().audio}>
             {(a) => (
               <View class="flex-row">

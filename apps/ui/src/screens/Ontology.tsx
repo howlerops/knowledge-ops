@@ -1,4 +1,6 @@
 import { effect, resource, signal, Text, untracked, View, windowSize } from "nsh";
+import { BlockEditor } from "../ui/BlockEditor";
+import { Markdown } from "../ui/Markdown";
 import { Tree } from "nsh/base";
 import type { TreeItem } from "nsh/base";
 import { ApiError, api, describeError } from "../api";
@@ -69,7 +71,7 @@ function TypeDetail(props: { data: OntologyData }) {
           <>
             <View class="gap-1">
               <Text class="text-(length:--fs-h2) leading-(--lh-h2) font-semibold tracking-heading text-text">{t().name}</Text>
-              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{t().description || "No description yet."}</Text>
+              <Markdown text={t().description || "No description yet."} size="ui" tone="text-2" />
             </View>
             <View class="gap-1">
               <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">{`Properties (${t().props.length})`}</Text>
@@ -79,7 +81,7 @@ function TypeDetail(props: { data: OntologyData }) {
                     <View class="flex-1 gap-1">
                       <Text class="font-mono text-(length:--fs-meta) leading-(--lh-meta) text-text">{p().name}</Text>
                       <If when={p().description}>
-                        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{p().description}</Text>
+                        <Markdown text={p().description ?? ""} size="meta" tone="text-2" />
                       </If>
                     </View>
                     <If when={p().kind}>{(k) => <Chip label={k()} />}</If>
@@ -105,7 +107,7 @@ function TypeDetail(props: { data: OntologyData }) {
               <Icon name="chevron-right" tone="text-2" />
               <Chip label={r().to} />
             </View>
-            <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{r().description || "No description yet."}</Text>
+            <Markdown text={r().description || "No description yet."} size="ui" tone="text-2" />
           </View>
         )}
       </If>
@@ -363,7 +365,7 @@ export function Ontology() {
         <If when={showPropose()}>
           <Card>
             <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Propose a change</Text>
-            <Field label="Transcript" value={transcript()} onChange={(v) => transcript.set(v)} multiline />
+            <BlockEditor label="Transcript" value={transcript()} onChange={(v) => transcript.set(v)} />
             <Field label="Slug" value={slug()} onChange={(v) => slug.set(v)} />
             <View class="flex-row">
               <Button label="Propose ontology" onPress={() => void propose()} busy={proposing()} />

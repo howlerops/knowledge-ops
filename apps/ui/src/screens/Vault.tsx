@@ -1,4 +1,7 @@
 import { Notified } from "../ui/Toast";
+import { BlockEditor } from "../ui/BlockEditor";
+import { Markdown } from "../ui/Markdown";
+import { DocumentText } from "../ui/DocumentText";
 import { cleanup, computed, effect, keymap, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Sheet } from "nsh/base";
@@ -623,9 +626,6 @@ function LabelsBlock() {
 
 function TextBlock() {
   const d = () => detail()!;
-  const lines = () => textLines();
-  const long = () => lines().length > TEXT_PREVIEW_LINES;
-  const shown = () => (textOpen() || !long() ? lines() : lines().slice(0, TEXT_PREVIEW_LINES));
   return (
     <Section title="Text read from the file">
       <If
@@ -633,16 +633,8 @@ function TextBlock() {
         else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{readingLine(d().extraction).text}.</Text>}
       >
         <If when={text() !== null} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{textLoading() ? "Loading the text…" : "The text is not loaded."}</Text>}>
-          <View class="gap-2 rounded-(--radius-control) bg-surface-2 p-3" role="group" accessibilityLabel="Extracted text">
-            <Text class="font-mono text-(length:--fs-meta) leading-(--lh-meta) text-text">{shown().join("\n")}</Text>
-          </View>
-          <If when={long()}>
-            <TextButton
-              label={textOpen() ? "Show less" : `Show all ${lines().length} lines`}
-              onPress={toggleText}
-              icon={textOpen() ? "chevron-up" : "chevron-down"}
-            />
-          </If>
+          {/* Read-only: the server has no route that saves a new version of a file's text (spec 0198). */}
+          <DocumentText text={text()?.text ?? ""} mime={d().mime} name={d().name} />
         </If>
       </If>
     </Section>
@@ -660,13 +652,13 @@ function ViewsBlock() {
         <Each of={d().perceptions} key={(p) => p.id}>
           {(p) => (
             <View class="gap-1 rounded-(--radius-control) bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`View by ${p().mine ? "you" : (p().author_name ?? "someone")}`}>
-              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{p().text}</Text>
+              <Markdown text={p().text} size="ui" />
               <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${p().mine ? "You" : (p().author_name ?? "Someone")} · ${dateOf(p().at)}`}</Text>
             </View>
           )}
         </Each>
       </If>
-      <Field label="Your view of this file" value={viewDraft()} onChange={(v) => viewDraft.set(v)} multiline compact placeholder="For example: this is the current price list, the old one is in the archive." />
+      <BlockEditor label="Your view of this file" size="compact" value={viewDraft()} onChange={(v) => viewDraft.set(v)} placeholder="For example: this is the current price list, the old one is in the archive." />
       <View class="flex-row flex-wrap items-center gap-2">
         <Choice label="This file only" on={viewScope() === "item"} onPress={() => viewScope.set("item")} accessibilityLabel="View scope: this file only" />
         <Choice label="Just me" on={viewScope() === "personal"} onPress={() => viewScope.set("personal")} accessibilityLabel="View scope: just me" />

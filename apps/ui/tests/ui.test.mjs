@@ -907,7 +907,9 @@ test("ui_memory_page_groups_edits_deletes_adds_and_switches", async () => {
   await visible("Wants short answers with the number first.");
   // Edit.
   await button("Edit memory: Prefers amounts in US dollars.").click();
-  await field(page, "Edit memory").fill("Prefers amounts in euros.");
+  await field(page, "Edit memory").focus();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText("Prefers amounts in euros.");
   await button("Save memory").click();
   await visible("Prefers amounts in euros.");
   assert.deepEqual(requests("PATCH", "/v1/memory/mem-3")[0].body, { text: "Prefers amounts in euros." });
@@ -2213,7 +2215,7 @@ test("ui_files_two_panes_open_a_file_beside_the_list_and_the_address_keeps_the_f
   // Another row: one history entry each; back goes to the previous file, then to the list alone, and forward again.
   await rowButton("Draft pricing.csv").click();
   await until(() => pathOf() === "/vault/f-draft?sort=name", "the second file");
-  await visible("sku,price");
+  await page.getByRole("group", { name: "Extracted text" }).getByText("price", { exact: true }).first().waitFor({ state: "visible" }); // the CSV is a table now
   await page.goBack();
   await until(() => pathOf() === "/vault/f-policy?sort=name", "back to the first file");
   await visible("Line 40:");
@@ -2247,7 +2249,7 @@ test("ui_files_two_panes_open_a_file_beside_the_list_and_the_address_keeps_the_f
 
 test("ui_files_a_deep_link_to_a_file_with_filters_opens_both_after_a_reload", async () => {
   await signIn("ann-token", "/vault/f-draft?q=pr&sort=name");
-  await visible("sku,price");
+  await page.getByRole("group", { name: "Extracted text" }).getByText("price", { exact: true }).first().waitFor({ state: "visible" }); // the CSV is a table now
   await pill("Sort: Name").waitFor({ state: "visible" });
   assert.equal(await field(page, "Search files").inputValue(), "pr");
   assert.equal(await rowButton("Draft pricing.csv").getAttribute("aria-selected"), "true");
@@ -2255,7 +2257,7 @@ test("ui_files_a_deep_link_to_a_file_with_filters_opens_both_after_a_reload", as
   await page.reload();
   await field(page, "Dev token").fill("ann-token");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await visible("sku,price");
+  await page.getByRole("group", { name: "Extracted text" }).getByText("price", { exact: true }).first().waitFor({ state: "visible" }); // the CSV is a table now
   assert.equal(pathOf(), "/vault/f-draft?q=pr&sort=name");
   // A file the person cannot read, beside a list: said in the pane, the list is unharmed.
   await page.goto(mock.url + "/vault/f-salary?sort=name");
@@ -3938,4 +3940,431 @@ test("ui_phone_interviews_language_is_a_picker_of_names_and_topic_has_an_example
   } finally {
     await c.close();
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Spec 0198: Markdown shown properly, and block editing where text is edited.
+
+const MD_SAMPLE = `# Sales playbook
+
+Always **confirm** the rebate in *writing*, see [the policy](https://example.com/policy) or [mail us](mailto:sales@example.com).
+
+## Steps
+
+1. Ask the customer
+2. Write it down
+   - a nested point
+- [x] a done task
+- [ ] an open task
+
+> A quote that is long enough to wrap on a phone.
+
+Some \`inline code\` and a block:
+
+\`\`\`ts
+const rebate: number = 3;
+\`\`\`
+
+| Name | Price | Notes |
+|---|---|---|
+| Alpha | 10 | the first one has long notes to make the table wide |
+| Beta | 20 | second |
+
+---
+
+Closing paragraph.
+`;
+
+const addMd = (name = "Playbook.md", text = MD_SAMPLE, extra = {}) => mock.addFile({ id: `f-${name}`, name, mime: "text/markdown", text, ...extra });
+const openFile = async (pg, name) => {
+  await pg.getByRole("button", { name: `Open ${name}`, exact: true }).click();
+  await pg.getByText("Text read from the file").first().waitFor({ state: "visible" });
+};
+const textBox = (pg) => pg.getByRole("group", { name: "Extracted text" });
+
+test("ui_markdown_file_text_is_formatted_and_the_raw_toggle_shows_the_source", async () => {
+  addMd();
+  await openVault();
+  await openFile(page, "Playbook.md");
+  const box = textBox(page);
+  await box.getByText("Sales playbook").first().waitFor({ state: "visible" });
+  const shown = await box.innerText();
+  for (const gone of ["# Sales playbook", "**confirm**", "*writing*", "](https://", "```", "| Name |", "|---|"]) assert.ok(!shown.includes(gone), `markup left in the text: ${gone}\n${shown}`);
+  for (const kept of ["confirm", "Ask the customer", "a nested point", "a done task", "an open task", "A quote that is long enough", "inline code", "const", "Alpha", "Notes", "Closing paragraph."]) {
+    assert.ok(shown.includes(kept), `missing ${kept}\n${shown}`);
+  }
+  // Structure: a heading is bigger than the text, bold is bold, a link is a link, a table has its own cells.
+  const sizes = await box.evaluate((el) => {
+    const px = (t) => { const n = [...el.querySelectorAll("*")].find((e) => e.children.length === 0 && e.textContent.trim() === t); return n ? parseFloat(getComputedStyle(n).fontSize) : 0; };
+    const w = (t) => { const n = [...el.querySelectorAll("*")].find((e) => e.children.length === 0 && e.textContent.trim() === t); return n ? parseInt(getComputedStyle(n).fontWeight, 10) : 0; };
+    return { heading: px("Sales playbook"), step: px("Ask the customer"), strong: w("confirm"), em: [...el.querySelectorAll("*")].some((e) => e.children.length === 0 && e.textContent.trim() === "writing" && getComputedStyle(e).fontStyle === "italic"), mono: [...el.querySelectorAll("*")].some((e) => e.textContent.trim() === "inline code" && /mono|Menlo|Consolas/i.test(getComputedStyle(e).fontFamily)) };
+  });
+  assert.ok(sizes.heading > sizes.step, `heading ${sizes.heading} not larger than text ${sizes.step}`);
+  assert.ok(sizes.strong >= 600, `bold weight ${sizes.strong}`);
+  assert.ok(sizes.em, "italic");
+  assert.ok(sizes.mono, "inline code in the monospace face");
+  assert.equal(await box.locator('a[href="https://example.com/policy"]').first().count(), 1, "the link is a link");
+  // Raw shows the text as stored.
+  await page.locator('[aria-label="Raw"]').first().click();
+  await until(async () => (await box.innerText()).includes("# Sales playbook"), "the raw text");
+  const raw = await box.innerText();
+  assert.ok(raw.includes("**confirm**") && raw.includes("| Name | Price | Notes |") && raw.includes("```ts"), raw);
+  // And back; Copy takes the whole text as stored.
+  await page.locator('[aria-label="Formatted"]').first().click();
+  await until(async () => !(await box.innerText()).includes("# Sales playbook"), "the formatted text");
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button("Copy the text").click();
+  await until(async () => (await page.evaluate(() => navigator.clipboard.readText())) === MD_SAMPLE, "the clipboard to hold the source");
+});
+
+test("ui_markdown_never_reads_html_and_never_fetches_remote_content", async () => {
+  const evil = "https://evil.example";
+  addMd("Hostile.md", `# Hostile
+
+<script>window.__pwned = 1</script>
+
+<img src="${evil}/x.png" onerror="window.__pwned = 2">
+
+<iframe src="${evil}/frame"></iframe> and <b>not bold</b> and <a href="${evil}">raw anchor</a>
+
+![tracking pixel](${evil}/pixel.png)
+
+[script link](javascript:window.__pwned=3) [data link](data:text/html,<script>window.__pwned=4</script>) [path link](/v1/files/x)
+`);
+  const asked = [];
+  page.on("request", (r) => asked.push(r.url()));
+  await openVault();
+  await openFile(page, "Hostile.md");
+  const box = textBox(page);
+  await box.getByText("Hostile").first().waitFor({ state: "visible" });
+  await page.waitForTimeout(1000);
+  const shown = await box.innerText();
+  // The tags are characters on the page, not elements.
+  assert.ok(shown.includes("<script>window.__pwned = 1</script>"), shown);
+  assert.ok(shown.includes('<img src="https://evil.example/x.png"'), shown);
+  assert.ok(shown.includes("<b>not bold</b>"), shown);
+  assert.ok(shown.includes("tracking pixel"), "an image shows its alt text");
+  assert.equal(await page.evaluate(() => window.__pwned), undefined, "script ran");
+  assert.equal(await box.locator("script, iframe, img, object, embed").count(), 0, "a dangerous element in the text");
+  assert.equal(await box.locator("[onerror], [onclick], [onload]").count(), 0, "an event attribute in the text");
+  assert.deepEqual(asked.filter((u) => u.startsWith(evil)), [], "remote content was fetched");
+  // None of the unsafe links is an anchor at all, and pressing their text does nothing.
+  assert.equal(await box.locator('a[href^="javascript:"], a[href^="data:"], a[href^="/v1"]').count(), 0);
+  for (const label of ["script link", "data link", "path link"]) {
+    const popup = page.waitForEvent("popup", { timeout: 600 }).then(() => true, () => false);
+    await box.getByText(label).first().click();
+    assert.equal(await popup, false, `${label} opened something`);
+  }
+  assert.equal(await page.getByRole("group", { name: "Open this link?" }).count(), 0, "an unsafe link asked to open");
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+});
+
+test("ui_markdown_links_ask_first_and_open_in_a_new_tab_only_when_told", async () => {
+  addMd();
+  await openVault();
+  await openFile(page, "Playbook.md");
+  const box = textBox(page);
+  const before = page.url();
+  let popups = 0;
+  ctx.on("page", () => { popups += 1; });
+  await box.locator('a[href="https://example.com/policy"]').first().click();
+  const ask = page.getByRole("group", { name: "Open this link?" });
+  await ask.waitFor({ state: "visible" });
+  assert.ok((await ask.innerText()).includes("example.com"), "the host is shown");
+  assert.ok((await ask.innerText()).includes("opens in a new tab"), "an outside link is marked");
+  assert.equal(page.url(), before, "the app navigated");
+  await page.waitForTimeout(300);
+  assert.equal(popups, 0, "it opened before it was told to");
+  await button("Cancel opening the link").click();
+  await ask.waitFor({ state: "hidden" });
+  await box.locator('a[href="https://example.com/policy"]').first().click();
+  const opened = ctx.waitForEvent("page");
+  await button("Open example.com").click();
+  const tab = await opened;
+  assert.ok(tab.url().startsWith("https://example.com") || tab.url() === "about:blank", tab.url());
+  assert.equal(await tab.evaluate(() => window.opener).catch(() => null), null, "the new tab can reach the app");
+  assert.equal(page.url(), before);
+  // A mail link says what it does.
+  await box.locator('a[href^="mailto:"]').first().click();
+  await ask.waitFor({ state: "visible" });
+  assert.ok((await ask.innerText()).includes("sales@example.com") && (await ask.innerText()).includes("email"));
+});
+
+test("ui_markdown_a_megabyte_file_opens_in_pages_and_stays_fast", async () => {
+  const para = (i) => `## Section ${i}\n\nParagraph ${i} with **bold**, \`code\` and a [link](https://example.com/${i}). ${"Lorem ipsum dolor sit amet. ".repeat(12)}\n\n- one ${i}\n- two ${i}\n\n\`\`\`js\nconst n${i} = ${i};\n\`\`\`\n`;
+  let big = "# The big file\n\n";
+  for (let i = 1; big.length < 1024 * 1024; i++) big += para(i) + "\n";
+  assert.ok(big.length >= 1024 * 1024);
+  addMd("Big.md", big);
+  await openVault();
+  const t0 = Date.now();
+  await openFile(page, "Big.md");
+  const box = textBox(page);
+  await box.getByText("The big file").first().waitFor({ state: "visible" });
+  const opened = Date.now() - t0;
+  assert.ok(opened < 8000, `opening took ${opened} ms`);
+  const nodes = () => box.evaluate((el) => el.querySelectorAll("*").length);
+  const first = await nodes();
+  assert.ok(first < 1500, `${first} elements for the first screen of a 1 MB file`);
+  // "Show all" shows a page, not the file; each "Show more" adds one page.
+  await button(/Show all \d+ lines/).first().click();
+  await button("Show more of the text").waitFor({ state: "visible" });
+  const t1 = Date.now();
+  const text1 = await box.innerText();
+  assert.ok(text1.length < 200000, `a page of ${text1.length} characters`);
+  assert.ok(Date.now() - t1 < 4000);
+  const n1 = await nodes();
+  assert.ok(n1 < 12000, `${n1} elements after Show all`);
+  const label = await button("Show more of the text").innerText();
+  assert.match(label, /Show more \(\d[\d,]* of 1,0\d\d KB\)/);
+  await button("Show more of the text").click();
+  await until(async () => (await box.innerText()).length > text1.length, "another page");
+  // The page stays responsive: a click on Show less is handled promptly.
+  const t2 = Date.now();
+  await button("Show less").click();
+  await until(async () => !(await box.innerText()).includes("Section 40"), "the text to fold");
+  assert.ok(Date.now() - t2 < 4000);
+  // Copy still takes the whole file.
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button("Copy the text").click();
+  await until(async () => (await page.evaluate(() => navigator.clipboard.readText())).length === big.length, "the whole file on the clipboard");
+});
+
+test("ui_file_text_other_kinds_csv_table_code_and_plain_paragraphs", async () => {
+  mock.addFile({ id: "f-sm", name: "Prices.csv", mime: "text/csv", text: 'sku,name,price\nA1,"Widget, large",10\nB2,Gadget,"2,000"\n' });
+  mock.addFile({ id: "f-wide", name: "Wide.csv", mime: "text/csv", text: Array.from({ length: 30 }, (_, i) => `c${i}`).join(",") + "\n" + Array.from({ length: 30 }, (_, i) => i).join(",") });
+  mock.addFile({ id: "f-code", name: "config.json", mime: "application/json", text: '{\n  "rebate": 3,\n  "tiers": ["standard", "gold"]\n}\n' });
+  mock.addFile({ id: "f-plain", name: "Notes.txt", mime: "text/plain", text: "First paragraph\nstill the first.\n\nSecond paragraph with # not a heading and **no bold**." });
+  await openVault();
+  await openFile(page, "Prices.csv");
+  let box = textBox(page);
+  await box.getByText("Widget, large").first().waitFor({ state: "visible" });
+  assert.ok((await box.innerText()).includes("2,000"));
+  assert.ok(!(await box.innerText()).includes('"Widget'), "csv quotes left in");
+  assert.ok((await page.locator('[aria-label="Table"]').count()) > 0, "the toggle names the table");
+  await page.locator('[aria-label="Raw"]').first().click();
+  await until(async () => (await box.innerText()).includes('A1,"Widget, large",10'), "raw csv");
+  await button("Close file").click();
+  await openFile(page, "Wide.csv");
+  box = textBox(page);
+  await box.getByText("too big to draw").first().waitFor({ state: "visible" });
+  await button("Close file").click();
+  await openFile(page, "config.json");
+  box = textBox(page);
+  await box.getByText('"rebate"').first().waitFor({ state: "visible" });
+  assert.ok(await box.evaluate((el) => [...el.querySelectorAll("*")].some((e) => /mono|Menlo|Consolas/i.test(getComputedStyle(e).fontFamily))), "code in the monospace face");
+  await button("Close file").click();
+  await openFile(page, "Notes.txt");
+  box = textBox(page);
+  await box.getByText("Second paragraph").first().waitFor({ state: "visible" });
+  const t = await box.innerText();
+  assert.ok(t.includes("# not a heading") && t.includes("**no bold**"), "plain text is not read as Markdown");
+  assert.ok(t.includes("First paragraph\nstill the first."), "a line break is kept");
+});
+
+test("ui_markdown_answers_keep_their_citations_and_read_no_html", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.markdown);
+  await visible("Credited against the");
+  const shown = await body();
+  for (const gone of ["## Rebate rules", "**3% volume rebate**", "`30,000`", "| Tier |", "|---|"]) assert.ok(!shown.includes(gone), `markup left in the answer: ${gone}`);
+  assert.ok(shown.includes("Credited against the") && shown.includes("next invoice") && shown.includes("Gold"), shown);
+  assert.ok(shown.includes("<b>not bold</b>"), "raw HTML is text");
+  assert.equal(await page.locator('a[href^="javascript:"], img[src*="evil"]').count(), 0);
+  // The citation chips inside the rendered text still work, in the middle of a sentence and after a list item.
+  for (const n of [1, 2, 3]) await button(`Citation ${n}`).first().waitFor({ state: "visible" });
+  await button("Citation 2").first().click();
+  const panel = page.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  assert.ok((await panel.innerText()).includes("2"), "the evidence opened at the citation");
+});
+
+test("ui_phone_ask_greeting_does_not_run_under_the_top_bar_icons_at_320_by_568", async () => {
+  const { c, pg } = await phone(320, 568);
+  try {
+    await signIn("ann-token", "/", pg);
+    await pg.getByText("What would you like").first().waitFor({ state: "visible" });
+    await pg.waitForTimeout(600);
+    const g = await pg.getByText("What would you like").first().boundingBox();
+    const icons = await Promise.all([button("Command palette", pg).boundingBox(), button("New question", pg).boundingBox()]);
+    const barBottom = Math.max(...icons.map((b) => b.y + b.height));
+    assert.ok(g.y >= barBottom, `the greeting (top ${g.y}) is under the icons (bottom ${barBottom})`);
+    const tab = await tabBar(pg).boundingBox();
+    const composer = await field(pg, "Question").boundingBox();
+    assert.ok(composer.y + composer.height < tab.y, "the composer is under the tab bar");
+    assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal overflow");
+    // The suggestions that do not fit are left out rather than hidden under the bar.
+    const sug = await pg.getByText("What do we know about our").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().bottom));
+    for (const b of sug) assert.ok(b <= tab.y + 1, "a suggestion runs under the tab bar");
+  } finally {
+    await c.close();
+  }
+});
+
+const editorOf = (pg, label) => pg.locator(`textarea[aria-label="${label}"]`).first();
+const saved = () => mock.state.memories.at(-1);
+
+test("ui_block_editor_round_trips_markdown_and_saves_unchanged_text_exactly", async () => {
+  const original = "## Pricing\n\n- Net 30 for **Contoso**\n- Net 45 for *Fabrikam*\n\n> Check the contract.\n\n1. First\n2. Second";
+  mock.state.memories.push({ id: "mem-md", kind: "working_context", text: original, from_thread: null, created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" });
+  await signIn("ann-token", "/memory");
+  await visible("Pricing");
+  // Shown formatted in the list.
+  const list = await body();
+  assert.ok(!list.includes("## Pricing") && !list.includes("**Contoso**"), "memory shows its markup");
+  // Edit opens the block editor on the stored text; saving without a change sends the stored text byte for byte.
+  await button("Edit memory: " + original).click();
+  await editorOf(page, "Edit memory").waitFor({ state: "attached" });
+  await page.getByText("Check the contract.").first().waitFor({ state: "visible" });
+  await button("Save memory").click();
+  await until(() => requests("PATCH", "/v1/memory/mem-md").length === 1, "the save");
+  assert.equal(requests("PATCH", "/v1/memory/mem-md")[0].body.text, original, "text nobody edited changed");
+  // Edit one word: the rest stays and the result is valid markdown that reads back the same.
+  await button("Edit memory: " + original).click();
+  const ed = editorOf(page, "Edit memory");
+  await ed.waitFor({ state: "attached" });
+  await page.getByText("Net 45 for").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" today");
+  await button("Save memory").click();
+  await until(() => requests("PATCH", "/v1/memory/mem-md").length === 2, "the second save");
+  const next = requests("PATCH", "/v1/memory/mem-md")[1].body.text;
+  assert.ok(next.includes("## Pricing") && next.includes("**Contoso**") && next.includes("> Check the contract.") && next.includes("1. First"), next);
+  assert.ok(/Net 45 for \*Fabrikam today\*/.test(next), next);
+  assert.ok(!next.includes("<") && !next.includes("\\"), `odd characters in ${next}`);
+});
+
+test("ui_block_editor_markdown_shortcuts_and_the_slash_menu_make_blocks", async () => {
+  await signIn("ann-token", "/memory");
+  await button("Add a memory").click();
+  const ed = editorOf(page, "New memory");
+  await ed.waitFor({ state: "attached" });
+  await page.getByText("Type / for blocks.").first().click().catch(() => undefined);
+  await page.keyboard.type("# A heading");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("- one");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("two");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/quo");
+  const menu = page.getByRole("listbox", { name: "Blocks" });
+  await menu.waitFor({ state: "visible" });
+  assert.ok((await menu.innerText()).includes("Quote") && !(await menu.innerText()).includes("Table"), "the menu filters as you type");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("quoted words");
+  await menu.waitFor({ state: "hidden" });
+  await button("Save new memory").click();
+  await until(() => requests("POST", "/v1/memory").length === 1, "the save");
+  const text = requests("POST", "/v1/memory")[0].body.text;
+  assert.match(text, /^# A heading\n\n[-*] one\n[-*] two\n\n> quoted words\s*$/, JSON.stringify(text));
+});
+
+test("ui_phone_block_editor_toolbar_has_44_point_targets_and_the_slash_menu_works_by_touch", async () => {
+  const { c, pg } = await phone(390, 844);
+  try {
+    await signIn("ann-token", "/memory", pg);
+    await button("Add a memory", pg).click();
+    await editorOf(pg, "New memory").waitFor({ state: "attached" });
+    const bar = pg.getByRole("toolbar", { name: "Formatting" });
+    await bar.scrollIntoViewIfNeeded();
+    const keys = await bar.getByRole("button").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { l: e.getAttribute("aria-label"), w: r.width, h: r.height }; }));
+    assert.ok(keys.length >= 10, `${keys.length} keys`);
+    for (const k of keys) assert.ok(k.w >= 43.5 && k.h >= 43.5, `${k.l} is ${k.w}x${k.h}`);
+    assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal overflow");
+    // A touch on a toolbar key makes the block.
+    await button("Save new memory", pg).scrollIntoViewIfNeeded();
+    await pg.mouse.wheel(0, 250);
+    await pg.waitForTimeout(400);
+    await pg.getByText("One sentence").first().tap();
+    assert.equal(await pg.evaluate(() => document.activeElement?.getAttribute("aria-label")), "New memory", "a touch on the editor focuses it");
+    await bar.getByRole("button", { name: "Bulleted list" }).tap();
+    await pg.keyboard.type("by touch");
+    await button("Save new memory", pg).tap();
+    await until(() => requests("POST", "/v1/memory").length === 1, "the save");
+    assert.match(requests("POST", "/v1/memory")[0].body.text, /^[-*] by touch\s*$/);
+  } finally {
+    await c.close();
+  }
+});
+
+test("ui_editor_surfaces_correction_view_and_dev_request_use_the_block_editor", async () => {
+  await openVault();
+  await button("Open Returns policy.docx").click();
+  await editorOf(page, "Your view of this file").waitFor({ state: "attached" });
+  await page.getByText("Nobody has added").count();
+  await editorOf(page, "Your view of this file").fill("The **warehouse** applies 14 days.");
+  await button("Add your view").click();
+  await until(() => (mock.state.perceptionBodies ?? []).length === 1, "the view");
+  assert.match(mock.state.perceptionBodies.at(-1).text, /warehouse\*\* applies 14 days/);
+  await visible("The warehouse applies 14 days.");
+  assert.ok(!(await body()).includes("**warehouse**"), "a view shows its markup");
+});
+
+test("ui_markdown_and_editor_screenshots_are_written", async () => {
+  addMd();
+  mock.addFile({ id: "f-tbl", name: "Prices.csv", mime: "text/csv", text: "sku,name,price\nA1,Widget,10\nB2,Gadget,20\n" });
+  const shot = (pg, name) => pg.screenshot({ path: path.join(shotDir, name) });
+  for (const scheme of ["light", "dark"]) {
+    const { c, pg } = await phone(390, 844, scheme);
+    try {
+      await pg.emulateMedia({ colorScheme: scheme });
+      await signIn("ann-token", "/vault", pg);
+      await pg.getByRole("button", { name: "Open Playbook.md", exact: true }).click();
+      const box = textBox(pg);
+      await box.getByText("Sales playbook").first().waitFor({ state: "visible" });
+      await pg.waitForTimeout(600);
+      await box.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await pg.mouse.move(195, 500);
+      await pg.mouse.wheel(0, -150);
+      await pg.waitForTimeout(500);
+      await shot(pg, `markdown-file-phone-${scheme}.png`);
+      if (scheme === "light") {
+        await pg.locator('[aria-label="Raw"]').first().click();
+        await pg.waitForTimeout(500);
+        await box.evaluate((el) => el.scrollIntoView({ block: "start" }));
+        await pg.mouse.wheel(0, -150);
+        await pg.waitForTimeout(400);
+        await shot(pg, "markdown-raw-phone-light.png");
+      }
+      await pg.goto(mock.url + "/memory");
+      await signIn("ann-token", "/memory", pg);
+      await button("Add a memory", pg).click();
+      await editorOf(pg, "New memory").waitFor({ state: "attached" });
+      await pg.getByRole("button", { name: "Save new memory" }).scrollIntoViewIfNeeded();
+      await pg.mouse.wheel(0, 250);
+      await pg.waitForTimeout(400);
+      await pg.getByText("One sentence").first().tap();
+      await pg.keyboard.type("# Renewal notes");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.type("- net 30 for ");
+      await pg.keyboard.type("Contoso");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.type("two");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.type("/");
+      await pg.getByRole("listbox", { name: "Blocks" }).waitFor({ state: "visible" });
+      await pg.waitForTimeout(400);
+      await shot(pg, `editor-slash-phone-${scheme}.png`);
+      await pg.keyboard.press("Escape");
+      await pg.getByRole("button", { name: "Save new memory" }).scrollIntoViewIfNeeded();
+      await pg.waitForTimeout(400);
+      await shot(pg, `editor-memory-phone-${scheme}.png`);
+    } finally {
+      await c.close();
+    }
+  }
+  // Desktop: the file and the answer.
+  await openVault();
+  await openFile(page, "Playbook.md");
+  await page.waitForTimeout(600);
+  await shot(page, "markdown-file-desktop.png");
+  await nav("Ask");
+  await ask(Q.markdown);
+  mock.releaseAsk();
+  await visible("Credited against the");
+  await page.waitForTimeout(700);
+  await shot(page, "markdown-answer-desktop.png");
 });

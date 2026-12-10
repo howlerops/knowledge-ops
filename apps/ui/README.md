@@ -325,3 +325,18 @@ wide screen, a sheet on a phone), the result count and a removable chip per filt
 (`router.ts` only knows the path); unknown values are dropped. The Added window is computed from the browser's clock and
 sent as `since`. The server side is `GET /v1/files` (see `crates/api/AGENTS.md`). Tests drive the pause with Playwright's
 clock. Screenshots: `docs/vault-filters-*.png`.
+
+## Markdown and block editing (spec 0198)
+
+- **One viewer.** `ui/Markdown.tsx` wraps nsh's `TextView` (Markdown is read in Rust; no parser in the app). It
+  shows answers (with the `[n]` and `[A1]` citation chips kept, as a `cite` pattern extension), the interviewer's
+  messages, memories, evidence statements, conflict claims, ledger entries, ontology descriptions, a file's views
+  and the capture offer. `options.html` and `options.images` are off: a tag in the text is shown as characters and
+  an image shows its alt text, nothing is fetched. A press on a link shows where it goes and opens only after
+  "Open" (`safeLink` in `ui/prose.ts`: `http`, `https`, `mailto`, `tel`; no scripts, paths or anchors).
+- **File text** (`ui/DocumentText.tsx`): Markdown formatted, a small CSV as a table, code highlighted, anything else
+  as paragraphs; a Raw toggle and Copy; long texts in pages (first 40 lines, then 24 KB, then 40 KB at a time).
+  Read-only: the server has no route that saves a new version of a file's text.
+- **Block editor** (`ui/BlockEditor.tsx`): nsh's `RichEditor` with Markdown in and out, a `/` menu and a toolbar
+  (44-point keys on touch). Used for new and edited memories, corrections, a file view, a dev request and the
+  ontology transcript. `onChange` only fires for edits, so unedited text is saved exactly as loaded.

@@ -1,4 +1,6 @@
 import { signal, Text, View } from "nsh";
+import { BlockEditor } from "../ui/BlockEditor";
+import { Markdown } from "../ui/Markdown";
 import { Button as BaseButton, Switch } from "nsh/base";
 import type { Memory as MemoryItem, MemoryKind } from "../api";
 import {
@@ -73,7 +75,7 @@ function MemoryRow(props: { memory: MemoryItem; last: boolean }) {
         else={
           <View class="min-h-8 flex-row items-center gap-3">
             <View class="flex-1 gap-1">
-              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{m().text}</Text>
+              <Markdown text={m().text} size="ui" />
               <If when={m().from_thread}>
                 {(t) => (
                   <BaseButton
@@ -119,13 +121,7 @@ function MemoryRow(props: { memory: MemoryItem; last: boolean }) {
         }
       >
         <View class="gap-3">
-          <Field
-            label="Edit memory"
-            hideLabel
-            value={editText()}
-            onChange={(v) => editText.set(v)}
-            onSubmit={() => void saveEdit(m().id)}
-          />
+          <BlockEditor label="Edit memory" size="compact" autoFocus value={editText()} onChange={(v) => editText.set(v)} />
           <View class="flex-row items-center gap-2">
             <Button label="Save" small busy={busy()} accessibilityLabel="Save memory" onPress={() => void saveEdit(m().id)} />
             <TextButton label="Cancel" accessibilityLabel="Cancel editing" onPress={() => editing.set(null)} />
@@ -190,13 +186,12 @@ function AddMemory() {
             )}
           </Each>
         </View>
-        <Field
+        <BlockEditor
           label="New memory"
-          hideLabel
-          placeholder="One sentence, in your own words."
+          size="compact"
+          placeholder="One sentence, in your own words. Type / for blocks."
           value={addText()}
           onChange={(v) => addText.set(v)}
-          onSubmit={() => void saveNew()}
         />
         <View class="flex-row items-center gap-2">
           <Button label="Save" small busy={busy()} disabled={addText().trim() === ""} accessibilityLabel="Save new memory" onPress={() => void saveNew()} />

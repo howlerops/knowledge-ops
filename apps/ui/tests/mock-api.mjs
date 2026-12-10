@@ -52,6 +52,8 @@ export const Q = {
   // States a preference and asks nothing: noted, and a memory is made.
   preference: "I run renewals, so keep answers short.",
   // States a company fact and asks nothing: noted, and a capture offer follows.
+  // An answer written in Markdown, with citations inside it (spec 0198).
+  markdown: "Show me the rebate rules as a list.",
   statement: "Contoso's rebate threshold is now 50,000 dollars, up from 30,000.",
 };
 
@@ -425,6 +427,13 @@ function answerFor(question) {
         { index: 3, claim: "claim-r3", statement: "The rebate threshold was last reviewed at the 2025 renewal.", probability: 0.58, kind: "fact", sources: ["s33"] },
       ],
       confidence: 0.74, open_conflicts: [], packs_used: [],
+    };
+  }
+  if (question === Q.markdown) {
+    return {
+      text: "## Rebate rules\n\nContoso earns a **3% volume rebate** [1] once orders pass `30,000` dollars:\n\n- Credited against the *next invoice* [2]\n- Reviewed at renewal\n\n> Confirm the figure before you quote it [3].\n\n| Tier | Rebate |\n|---|---|\n| Standard | 3% |\n| Gold | 5% |\n\n<b>not bold</b> [link](javascript:alert(1)) ![pixel](https://evil.example/p.png)",
+      citations: [0, 1, 2].map((i) => cite(i)),
+      confidence: 0.8, open_conflicts: [], packs_used: [],
     };
   }
   if (question === Q.overflow) {
@@ -1315,6 +1324,15 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       ],
     }); },
     addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
+    /** A file the tests add directly (spec 0198: Markdown, CSV and big texts). `text` is its extracted text. */
+    addFile: (f) => {
+      const text = f.text ?? "";
+      const file = { id: f.id ?? `f-${state.fileSeq++}`, name: f.name, mime: f.mime ?? "text/markdown", uploader: f.uploader ?? "person-ann",
+        placement: f.placement ?? "company", labels: [], size: f.size ?? Buffer.byteLength(text), uploaded_at: "2026-12-03T10:00:00Z",
+        extraction: { state: "done", chars: text.length, parts: 1 }, text, perceptions: [], knowledge: [], bytes: Buffer.from(text) };
+      state.files.push(file);
+      return file.id;
+    },
     /** Customisation: an item the tests seed directly (it skips the server's checks, as a stored item can). */
     seedItem: (it) => seedItem(state, it),
     /** Mock state the tests look at: corrections, ratings, memories, threads. */

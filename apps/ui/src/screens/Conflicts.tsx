@@ -1,4 +1,5 @@
 import { signal, Text, View, windowSize } from "nsh";
+import { Markdown } from "../ui/Markdown";
 import { DiffView } from "nsh/base";
 import { ApiError, api, describeError } from "../api";
 import type { Conflict, ConflictClaim } from "../api";
@@ -95,7 +96,7 @@ function Statement(props: { conflict: Conflict; claim: ConflictClaim; picked: Ch
     <View
       class={`flex-1 gap-3 rounded-(--radius-control) border p-4 ${selected() ? "border-accent bg-accent-soft" : "border-border bg-surface-2"}`}
     >
-      <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{k().statement}</Text>
+      <Markdown text={k().statement} size="ui" />
       <Meter value={k().probability} />
       <SideEvidence conflict={c()} claim={k()} />
       <View class="flex-1" />
