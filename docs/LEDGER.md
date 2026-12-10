@@ -217,13 +217,15 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0189 | An erased person cannot save; an erased source answers plainly | 107 | fix | claude-code-standard | landed | d64044374861 |
 | 0190 | The purge after an erase does not hold the lane for a minute | 107 | fix | claude-code-standard | landed | d64044374861 |
 | 0191 | Glass theme and the gallery's components across the app | 107 | code | claude-code-standard | landed | d64044374861 |
-| 0192 | Detection and extraction model calls run outside the lane | 108 | code | claude-code-standard | ready |  |
-| 0193 | The scrub after an erase works in bounded steps | 108 | fix | claude-code-standard | ready |  |
-| 0194 | Files: content search, and filters answered by the store | 108 | code | claude-code-standard | ready |  |
-| 0195 | Files list and detail side by side; content search in the UI | 108 | code | claude-code-standard | ready |  |
-| 0196 | An erased person's sessions and tokens stop working | 108 | fix | claude-code-standard | ready |  |
-| 0197 | Phone polish from the owner's screenshot of Ask | 109 | fix | claude-code-standard | blocked |  |
-| 0198 | Markdown shown properly; block editing where text is edited | 109 | code | claude-code-standard | blocked |  |
+| 0192 | Detection and extraction model calls run outside the lane | 108 | code | claude-code-standard | landed | b231fd11e184 |
+| 0193 | The scrub after an erase works in bounded steps | 108 | fix | claude-code-standard | landed | b231fd11e184 |
+| 0194 | Files: content search, and filters answered by the store | 108 | code | claude-code-standard | landed | b231fd11e184 |
+| 0195 | Files list and detail side by side; content search in the UI | 108 | code | claude-code-standard | landed | b231fd11e184 |
+| 0196 | An erased person's sessions and tokens stop working | 108 | fix | claude-code-standard | landed | b231fd11e184 |
+| 0197 | Phone polish from the owner's screenshot of Ask | 109 | fix | claude-code-standard | landed | b231fd11e184 |
+| 0198 | Markdown shown properly; block editing where text is edited | 109 | code | claude-code-standard | landed | b231fd11e184 |
+| 0199 | Re-check already-saved statements for contradictions | 110 | code | claude-code-standard | ready |  |
+| 0200 | Measure one tenant at 500,000 records | 110 | spike | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

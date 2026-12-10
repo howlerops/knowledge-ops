@@ -1,0 +1,6 @@
+id = "0196"
+commit = "b231fd11e184"
+landed_at = "2026-12-10T23:52:25Z"
+agent = "w0196"
+tests_passed = 18
+notes = "verified by lead with waves 108 and 109 (check, 1354 db tests, omnigraph conformance)"
