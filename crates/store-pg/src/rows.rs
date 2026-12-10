@@ -34,6 +34,15 @@ pub(crate) fn node_from_row_as(row: &PgRow, id: NodeId) -> Result<Node, StoreErr
     })
 }
 
+/// A stored version (spec 0190): the node and the commit that wrote it.
+pub(crate) fn version_from_row(row: &PgRow) -> Result<ko_store::NodeVersion, StoreError> {
+    let commit: String = row.try_get("commit_id").map_err(be)?;
+    Ok(ko_store::NodeVersion {
+        commit: CommitId::new(commit),
+        node: node_from_row(row)?,
+    })
+}
+
 pub(crate) fn edge_from_row(row: &PgRow) -> Result<Edge, StoreError> {
     let id: Uuid = row.try_get("edge_id").map_err(be)?;
     let ty: Option<String> = row.try_get("ty").map_err(be)?;

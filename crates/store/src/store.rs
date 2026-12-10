@@ -7,8 +7,8 @@ use ko_kernel::{
 };
 
 use crate::types::{
-    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, Purge, PurgeBlock, Purged,
-    Ref, StoreError,
+    BranchInfo, ChangeSet, Commit, Diff, MergeOutcome, MergeResolution, NodeVersion, Purge,
+    PurgeBlock, Purged, Ref, StoreError,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +191,46 @@ pub trait Store: Send + Sync {
         Err(StoreError::Unsupported)
     }
 
+    // history reads for the purge (spec 0190)
+    //
+    // A purge has to find the stored versions that hold erased text. Walking every commit and
+    // reading each node it changed costs a round trip per node of the whole history; these
+    // reads answer from the versions themselves, in work proportional to what they find. They
+    // are system reads like `purge_history` (the caller authorizes), cover every commit of every
+    // branch and are not scoped to a ref. A node deleted in the commit that changed it has no
+    // stored version there. The order of the answers is not specified. `Unsupported` by
+    // default: a caller falls back to walking the commits.
+
+    /// Every stored version of the nodes `ids`, with the commit that wrote it.
+    async fn node_versions(
+        &self,
+        _ctx: &TenantCtx,
+        _ids: &[NodeId],
+    ) -> Result<Vec<NodeVersion>, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// Every stored version, of any node, whose properties hold the text of one of `ids` (its
+    /// hyphenated lower-case form, see [`props_mention`]) in a string at any depth.
+    async fn node_versions_mentioning(
+        &self,
+        _ctx: &TenantCtx,
+        _ids: &[NodeId],
+    ) -> Result<Vec<NodeVersion>, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// Every edge of type `ty` that points at one of `to` in any commit (each stored edge once,
+    /// however many commits carry it; the stored version a deletion writes is not an edge).
+    async fn edges_to_ever(
+        &self,
+        _ctx: &TenantCtx,
+        _to: &[NodeId],
+        _ty: &str,
+    ) -> Result<Vec<Edge>, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
     /// The commits whose stored content was rewritten by a purge, sorted by id. Anything that
     /// verifies commit hashes must skip these and say so. `Unsupported` by default.
     async fn redacted_commits(&self, _ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
@@ -204,6 +244,21 @@ pub trait Store: Send + Sync {
     async fn purge_blocked(&self, _ctx: &TenantCtx) -> Result<Option<PurgeBlock>, StoreError> {
         Ok(None)
     }
+}
+
+/// Whether a string anywhere in `props` (at any depth, in objects and arrays) contains the text
+/// of `id`: the rule of [`Store::node_versions_mentioning`] (case-sensitive substring).
+pub fn props_mention(props: &ko_kernel::Props, id: NodeId) -> bool {
+    fn walk(v: &serde_json::Value, needle: &str) -> bool {
+        match v {
+            serde_json::Value::String(s) => s.contains(needle),
+            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, needle)),
+            serde_json::Value::Object(m) => m.values().any(|x| walk(x, needle)),
+            _ => false,
+        }
+    }
+    let needle = id.to_string();
+    props.values().any(|v| walk(v, &needle))
 }
 
 /// `Ok` if `value` may be asked for by [`Store::nodes_by_prop`] (a string, number or bool).

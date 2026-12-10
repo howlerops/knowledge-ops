@@ -1,3 +1,7 @@
+import { Notified } from "../ui/Toast";
+import { Segmented } from "../ui/Tabs";
+import { lessTransparency, look, setLessTransparency, setLook } from "../ui/looks";
+import type { Look } from "../ui/looks";
 import { signal, Text, View } from "nsh";
 import { Button as BaseButton, Switch, Toggle } from "nsh/base";
 import type { CustomFrom, CustomItemRow, CustomKind } from "../api";
@@ -636,16 +640,7 @@ function Editor() {
               </Callout>
             </If>
             <ErrorLine message={actionError()} />
-            <If when={notice()}>
-              {(n) => (
-                <View class="flex-row items-start gap-2">
-                  <View class="pt-0.5">
-                    <Icon name="check" tone="ok" />
-                  </View>
-                  <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{n()}</Text>
-                </View>
-              )}
-            </If>
+            <Notified text={notice()} />
             <View class="flex-row flex-wrap items-center gap-2">
               <Button label="Save" busy={saving()} disabled={parseError() !== null} onPress={() => void save()} />
               <Button label={dd().isNew ? "Discard" : "Revert to last saved"} variant="secondary" disabled={!dd().isNew && !dirty(dd())} onPress={revert} />
@@ -797,26 +792,51 @@ function OrgItems() {
 
 function KindTabs() {
   return (
-    <View class="flex-row flex-wrap gap-2" role="tablist" accessibilityLabel="Kind of customisation">
-      <Each of={KINDS} key={(k) => k.id}>
-        {(k) => (
-          <BaseButton
-            onPress={() => {
-              closeEditor();
-              kind.set(k().id);
-            }}
-            selected={kind() === k().id}
-            role="tab"
-            accessibilityLabel={k().title}
-            class={`h-(--control-h) flex-row items-center rounded-full border px-4 ${TC()} hover:bg-surface-2 ${FOCUS} ${
-              kind() === k().id ? "border-accent bg-accent-soft" : "border-border"
-            }`}
-          >
-            <Text class={`text-(length:--fs-ui) leading-(--lh-ui) ${kind() === k().id ? "font-medium text-accent" : "text-text-2"}`}>{k().title}</Text>
-          </BaseButton>
-        )}
-      </Each>
-    </View>
+    <Segmented
+      label="Kind of customisation"
+      items={KINDS.map((k) => ({ id: k.id, label: k.title }))}
+      value={kind()}
+      onChange={(id) => {
+        closeEditor();
+        kind.set(id as typeof KINDS[number]["id"]);
+      }}
+    />
+  );
+}
+
+/**
+ * The look and the material, on this device (nsh `Storage`; the server's settings have no key for them).
+ * Glass is the default; Classic is the flat theme of spec 0031. Less transparency makes the material opaque
+ * (it also follows the system's own setting where the runtime reports it).
+ */
+function Appearance() {
+  return (
+    <Card>
+      <View class="gap-1">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
+          Look on this device
+        </Text>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
+          Kept on this device only. Your colours, shapes and keys below apply to either look.
+        </Text>
+      </View>
+      <Segmented
+        label="Look"
+        items={[
+          { id: "glass", label: "Glass" },
+          { id: "classic", label: "Classic" },
+        ]}
+        value={look()}
+        onChange={(id) => setLook(id as Look)}
+      />
+      <View class="flex-row items-center gap-3">
+        <SwitchControl checked={lessTransparency()} onChange={setLessTransparency} label="Less transparency" />
+        <View class="flex-1">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">Less transparency</Text>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Bars, menus and sheets are opaque instead of frosted.</Text>
+        </View>
+      </View>
+    </Card>
   );
 }
 
@@ -830,6 +850,7 @@ export function Customise() {
       title="Customise"
       description="Change how the app looks and behaves for you. Share what you make with a team, and see what your organisation sets."
     >
+      <Appearance />
       <Problems />
       <KindTabs />
       <Text class="px-1 text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{hint()}</Text>
@@ -842,16 +863,7 @@ export function Customise() {
         <Editor />
         <If when={draft() === null}>
           <ErrorLine message={actionError()} />
-          <If when={notice()}>
-            {(n) => (
-              <View class="flex-row items-start gap-2 px-1">
-                <View class="pt-0.5">
-                  <Icon name="check" tone="ok" />
-                </View>
-                <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{n()}</Text>
-              </View>
-            )}
-          </If>
+          <Notified text={notice()} />
         </If>
         <Mine />
         <TeamItems />

@@ -80,6 +80,37 @@ Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more,
   (sidebar, rail, overlay, account menu); `screens/Evidence.tsx` is the evidence panel;
   `state/thread.ts` holds the open server thread, Recent, the stream, capture offers, corrections and ratings; `state/memory.ts` and `state/share.ts` hold personal memory and thread sharing; `screens/Memory.tsx`, `Share.tsx`, `Correction.tsx` are the spec 0033 surfaces.
 
+## Glass theme, shell and palette (spec 0191)
+
+- **Look.** Glass (iOS-style, light and dark) is the default; the flat theme of spec 0031 is "Classic", chosen in
+  Customise > "Look on this device". Both go through `theme.json` and the customisation system (a person's own
+  colours, shapes and keys apply to either). Glass adds tokens: `glass`, `glass-strong`, `glass-solid`,
+  `glass-border`, `glass-hi` (the material: tinted fill, hairline, soft top highlight), `wash-1..3` (the coloured
+  wash behind content), `radius-pill`, `fs-large`, `fs-title`. Classic is `src/ui/looks.ts` (`CLASSIC`), layered
+  under the person's own items by `buildTheme`.
+- **Blur** is `backdropFilter` (`blur(28px) saturate(1.8)`, `src/ui/Glass.tsx`). nsh 0.8.0 draws it on the web and
+  Windows, a system blur material on iOS/macOS/Android (`ios.backdropMaterial`), and nothing on Linux, GPUI or the
+  terminal: there (and with "Less transparency", Classic, or the OS's `prefers-reduced-transparency` where the runtime
+  exposes it) the fill is the opaque `glass-solid` tint (`solidMaterial`). `prefers-reduced-motion` (and the existing
+  motion setting) turn springs into instant changes. Look and Less transparency are kept per device (nsh `Storage`),
+  because the server's customisation schema has no key for them.
+- **Shell** (`src/shell/Chrome.tsx`): desktop has a floating glass sidebar (search, New question, capsule rows,
+  recent, account) and a glass breadcrumb header; a phone has a floating glass tab bar (Ask, Vault, Conflicts,
+  Interviews, More: a bottom sheet) and a large title that collapses into the navigation bar. Content scrolls under
+  the bars (`UnderScroll` in `ui/Page.tsx`).
+- **Command palette** (`state/palette.ts`, `screens/Palette.tsx`): Ctrl/Cmd+K or the sidebar search. Jumps to any
+  screen, searches files (the server's name search) and conversations by title, runs actions, and its first row
+  asks whatever was typed.
+- **nsh elements used:** Command + Dialog (palette), Sheet (More, evidence), Menu (account, thread), Tabs
+  (`ui/Tabs.tsx` Segmented: settings, customise kinds, look), Tree (ontology), DiffView (conflicts), Plot (ledger
+  activity), Toast (save, upload and rename results), Progress (meters), Avatar (account, people).
+  Not used: SplitView/NavStack (the app router owns addresses and back, and these would keep a second history),
+  DataTable (the API returns no people, audit or jobs lists; erasures are a few three-field rows that read better as
+  cards), Skeleton from nsh (the app's own `Skeleton` is kept).
+- **Tests.** `ui_glass_text_on_glass_is_at_least_4_5_to_1...` computes text, text-2, accent and selected-row contrast over
+  the glass at the lightest and darkest wash points in both modes from `theme.json`. `ui_glass_screenshots` writes
+  `docs/glass-<screen>-<light|dark>-<desktop|phone>.png` at 2x.
+
 ## Settings > Models (spec 0038)
 
 `screens/Models.tsx` and `state/models.ts`: the current model, provider examples as radio cards (each with

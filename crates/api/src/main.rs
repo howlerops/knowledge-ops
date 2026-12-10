@@ -349,6 +349,28 @@ impl Store for ScrubbingStore {
             }
         }
     }
+    async fn node_versions(
+        &self,
+        c: &TenantCtx,
+        ids: &[ko_kernel::NodeId],
+    ) -> Result<Vec<ko_store::NodeVersion>, StoreError> {
+        self.inner.node_versions(c, ids).await
+    }
+    async fn node_versions_mentioning(
+        &self,
+        c: &TenantCtx,
+        ids: &[ko_kernel::NodeId],
+    ) -> Result<Vec<ko_store::NodeVersion>, StoreError> {
+        self.inner.node_versions_mentioning(c, ids).await
+    }
+    async fn edges_to_ever(
+        &self,
+        c: &TenantCtx,
+        to: &[ko_kernel::NodeId],
+        ty: &str,
+    ) -> Result<Vec<ko_kernel::Edge>, StoreError> {
+        self.inner.edges_to_ever(c, to, ty).await
+    }
     async fn redacted_commits(&self, c: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
         self.inner.redacted_commits(c).await
     }

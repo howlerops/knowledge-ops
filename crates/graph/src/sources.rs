@@ -5,9 +5,8 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use ko_kernel::{
     ABOUT, Actor, BranchName, Cause, Claim, ClaimId, ClaimObject, ClaimStatus, CommitId,
-    CommitMeta, DERIVED_FROM, EdgeId, HAS_ROLE, KERNEL_TYPES, KernelType, MEMBER_OF, Node, NodeId,
-    Pack, PackTarget, PersonId, REPORTS_TO, Record, Source, SourceContent, SourceId, TenantCtx,
-    TypeName,
+    CommitMeta, DERIVED_FROM, EdgeId, KERNEL_TYPES, KernelType, Node, NodeId, Pack, PackTarget,
+    PersonId, Record, Source, SourceContent, SourceId, TenantCtx, TypeName,
 };
 use ko_policy::{Action, Resource};
 use ko_store::{ChangeSet, Diff, ItemValue, Ref, StoreError};
@@ -71,6 +70,12 @@ pub fn erased_source_of(message: &str) -> Option<SourceId> {
 /// after a commit that did is a fresh read. By then the key is long gone and a repeated call
 /// completes the erase.
 pub const ERASE_MAX_COMMITS: usize = 256;
+
+/// Most times `erase_person` lists the person's sources again after erasing the ones it found
+/// (spec 0187). Each round erases what the previous round's head showed; a round that finds
+/// nothing ends the erase. Past the bound the call fails with the head-moved error: what was
+/// erased stays erased and a repeated call carries on.
+pub const ERASE_PERSON_ROUNDS: usize = 16;
 
 /// What the first read of an erase decided.
 enum Planned {
@@ -161,6 +166,93 @@ impl Graph {
         }
         let node = self.open_node(ctx, node).await?;
         Ok(Some(Record::<Source>::from_node(&node)?))
+    }
+
+    /// Whether the source `id` is erased at `at`: its node is the tombstone (`Shredded`), or it
+    /// is sealed and its key is gone (the key is shredded before the tombstone commits). A
+    /// missing node or a node that is not a Source is not erased. No authorization: callers
+    /// above the crate use [`Graph::erased_sources`] (system ctx); this is the check `Tx` runs
+    /// at the head it commits on (spec 0187).
+    pub(crate) async fn source_erased_at(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        id: NodeId,
+    ) -> Result<bool, GraphError> {
+        let Some(node) = self.store.get_node(ctx, at, id).await? else {
+            return Ok(false);
+        };
+        self.node_is_erased_source(ctx, &node).await
+    }
+
+    /// [`Graph::source_erased_at`] for a node already read: no store read, only the vault's
+    /// live answer for a sealed source.
+    pub(crate) async fn node_is_erased_source(
+        &self,
+        ctx: &TenantCtx,
+        node: &Node,
+    ) -> Result<bool, GraphError> {
+        if node.ty.as_str() != Source::TYPE {
+            return Ok(false);
+        }
+        let record = Record::<Source>::from_node(node)?;
+        Ok(match &record.value.content {
+            SourceContent::Shredded { .. } => true,
+            SourceContent::Inline { .. } => false,
+            SourceContent::Sealed { .. } => match &self.vault {
+                Some(v) => {
+                    !v.has_key(ctx.tenant(), &source_key_id(record.value.id))
+                        .await?
+                }
+                None => false,
+            },
+        })
+    }
+
+    /// Which of `ids` are erased at the head of `main` (see `source_erased_at`): the tombstone is
+    /// written, or the key is shredded. System ctx. Order of `ids`, each once. For a job that is
+    /// about to derive knowledge from sources and wants to drop the erased ones; the write itself
+    /// is refused by `Tx::commit` at the head it commits on whatever this said.
+    pub async fn erased_sources(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[SourceId],
+    ) -> Result<Vec<SourceId>, GraphError> {
+        let store = self.system_store(ctx)?;
+        let head = store.resolve(ctx, &Ref::main()).await?;
+        let at = Ref::Commit(head);
+        let mut out = Vec::new();
+        for id in ids {
+            if !out.contains(id) && self.source_erased_at(ctx, &at, (*id).into()).await? {
+                out.push(*id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Which of `ids` are claims in their erased form at the head of `main` (system ctx), in the
+    /// order of `ids`, each once. For a follow-up job (conflict detection) that was queued with
+    /// claim ids before the erase landed. Missing claims are not listed.
+    pub async fn erased_claims(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[ClaimId],
+    ) -> Result<Vec<ClaimId>, GraphError> {
+        let store = self.system_store(ctx)?;
+        let head = store.resolve(ctx, &Ref::main()).await?;
+        let at = Ref::Commit(head);
+        let mut out = Vec::new();
+        for id in ids {
+            if out.contains(id) {
+                continue;
+            }
+            if let Some(node) = store.get_node(ctx, &at, (*id).into()).await?
+                && is_erased_claim(&node)
+            {
+                out.push(*id);
+            }
+        }
+        Ok(out)
     }
 
     /// Erases one source: shreds its key, tombstones it and retracts the claims that no longer
@@ -278,8 +370,7 @@ impl Graph {
     ) -> Result<Planned, GraphError> {
         let at = Ref::Commit(head.clone());
         let mut reads = ReadSet::default();
-        let principal = self.principal(ctx, &at).await?;
-        self.record_principal_reads(ctx, &at, &mut reads).await?;
+        let principal = self.principal_reading(ctx, &at, Some(&mut reads)).await?;
         reads.node(id.into());
         let node = self
             .store
@@ -421,46 +512,84 @@ impl Graph {
         person: PersonId,
         now: DateTime<Utc>,
     ) -> Result<PersonErasure, GraphError> {
-        let at = Ref::Commit(self.store.resolve(ctx, &Ref::main()).await?);
-        let principal = self.principal(ctx, &at).await?;
-        let mut ids = Vec::new();
-        for node in self
-            .store
-            .nodes_by_type(ctx, &at, &TypeName::new(Source::TYPE))
-            .await?
-        {
-            let record = Record::<Source>::from_node(&node)?;
-            if record.value.author == Some(person) {
-                self.authorize_erase(ctx, &principal, &record)?;
-                ids.push(record.value.id);
-            }
-        }
         let mut total = PersonErasure::default();
         // A source whose erase ran out of attempts has lost its key (so its text is gone) but
         // not yet written its tombstone. The others are still erased, then the error is
         // returned; a repeated call reports the ones that landed as `already_erased` and
         // completes the rest.
         let mut incomplete = None;
-        for id in ids {
-            let e = match self
-                .erase_source_for(ctx, id, now, ErasureOrigin::Person(person))
-                .await
+        // Sources of this call already dealt with (erased by it, or found erased on the first
+        // round): a later round lists the person's sources again, at the head the previous
+        // round just committed, and acts only on the ones it has not seen. A source the person
+        // saved while the round ran is new in that listing (spec 0187).
+        let mut handled: BTreeSet<SourceId> = BTreeSet::new();
+        for round in 0.. {
+            let at = Ref::Commit(self.store.resolve(ctx, &Ref::main()).await?);
+            let principal = self.principal(ctx, &at).await?;
+            let mut ids = Vec::new();
+            for node in self
+                .store
+                .nodes_by_type(ctx, &at, &TypeName::new(Source::TYPE))
+                .await?
             {
-                Ok(e) => e,
-                Err(e @ GraphError::Store(StoreError::HeadMoved { .. })) => {
-                    incomplete.get_or_insert(e);
-                    continue;
+                let record = Record::<Source>::from_node(&node)?;
+                if record.value.author == Some(person) && !handled.contains(&record.value.id) {
+                    // Authorized for every source before anything of this round is erased.
+                    self.authorize_erase(ctx, &principal, &record)?;
+                    ids.push(record.value.id);
                 }
-                Err(e) => return Err(e),
-            };
-            if e.already_erased {
-                total.already_erased += 1;
-                total.already_erased_sources.push(id);
-            } else {
-                total.sources_erased.push(id);
             }
-            total.retracted_claims.extend(e.retracted_claims);
-            total.commits.extend(e.commit);
+            if round == 0 {
+                // After every source is authorized and before the first is erased: from this
+                // commit on no commit can add a source of the person (spec 0189), so the
+                // rounds below end. The commit is written even when there is nothing to erase.
+                self.authorize_mark(ctx, &principal, person)?;
+                // Not in `commits`: that lists the commits that erased sources.
+                self.mark_person_erased(ctx, person, now).await?;
+            }
+            if ids.is_empty() && round == 0 {
+                // Sources saved between the listing and the marker: one more look at the new head.
+                continue;
+            }
+            if ids.is_empty() {
+                break;
+            }
+            if round >= ERASE_PERSON_ROUNDS {
+                // The person keeps saving faster than the erase lists. What was erased stays
+                // erased; a repeated call carries on from the head.
+                let actual = self.store.resolve(ctx, &Ref::main()).await?;
+                let expected = match &at {
+                    Ref::Commit(c) => c.to_string(),
+                    _ => String::new(),
+                };
+                return Err(StoreError::HeadMoved {
+                    expected,
+                    actual: actual.to_string(),
+                }
+                .into());
+            }
+            for id in ids {
+                handled.insert(id);
+                let e = match self
+                    .erase_source_for(ctx, id, now, ErasureOrigin::Person(person))
+                    .await
+                {
+                    Ok(e) => e,
+                    Err(e @ GraphError::Store(StoreError::HeadMoved { .. })) => {
+                        incomplete.get_or_insert(e);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if e.already_erased {
+                    total.already_erased += 1;
+                    total.already_erased_sources.push(id);
+                } else {
+                    total.sources_erased.push(id);
+                }
+                total.retracted_claims.extend(e.retracted_claims);
+                total.commits.extend(e.commit);
+            }
         }
         match incomplete {
             Some(e) => Err(e),
@@ -470,7 +599,7 @@ impl Graph {
 
     /// `Store::edges_from`, recorded in `reads`: the node is an anchor and both ends of every
     /// edge returned are read.
-    async fn edges_out(
+    pub(crate) async fn edges_out(
         &self,
         ctx: &TenantCtx,
         at: &Ref,
@@ -485,7 +614,7 @@ impl Graph {
     }
 
     /// `Store::edges_to`, recorded like [`Graph::edges_out`].
-    async fn edges_in(
+    pub(crate) async fn edges_in(
         &self,
         ctx: &TenantCtx,
         at: &Ref,
@@ -497,41 +626,6 @@ impl Graph {
         let edges = self.store.edges_to(ctx, at, node, ty).await?;
         edges.iter().for_each(|e| reads.edge(e));
         Ok(edges)
-    }
-
-    /// Records what `Graph::principal` reads for `ctx` at `at` (it lives in `graph.rs` and
-    /// cannot record itself): the person node, the edges of the person (`has_role`,
-    /// `member_of`) with the role nodes they reach, and the `reports_to` edges into everyone on
-    /// the reports chain. A system, connector or skill actor reads nothing.
-    async fn record_principal_reads(
-        &self,
-        ctx: &TenantCtx,
-        at: &Ref,
-        reads: &mut ReadSet,
-    ) -> Result<(), GraphError> {
-        let person: NodeId = match ctx.actor() {
-            Actor::Person(p) => (*p).into(),
-            Actor::Agent { on_behalf_of, .. } => (*on_behalf_of).into(),
-            Actor::System | Actor::Connector { .. } | Actor::Skill(_) => return Ok(()),
-        };
-        reads.node(person);
-        self.edges_out(ctx, at, person, Some(HAS_ROLE), reads)
-            .await?;
-        self.edges_out(ctx, at, person, Some(MEMBER_OF), reads)
-            .await?;
-        let mut frontier = vec![person];
-        let mut seen = BTreeSet::from([person]);
-        while let Some(next) = frontier.pop() {
-            for edge in self
-                .edges_in(ctx, at, next, Some(REPORTS_TO), reads)
-                .await?
-            {
-                if seen.insert(edge.from) {
-                    frontier.push(edge.from);
-                }
-            }
-        }
-        Ok(())
     }
 
     fn authorize_erase(

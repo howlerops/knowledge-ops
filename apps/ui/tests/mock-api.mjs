@@ -197,6 +197,7 @@ function initialState() {
       { commit: "e2", kind: "file", sources: ["src-file"], subject: "11112222-aaaa-bbbb-cccc-ddddeeee0001", purge: { state: "pending", erased_at: "2026-11-30T09:00:00Z", purged_at: null, due_at: "2026-12-30T09:00:00Z", reason: "this storage cannot remove it from history yet" } },
       { commit: "e1", kind: "source", sources: ["src-old"], subject: null, purge: { state: "done", erased_at: "2026-11-02T09:00:00Z", purged_at: "2026-11-02T10:00:00Z", due_at: "2026-12-02T09:00:00Z" } },
     ],
+    tenantName: "Northwind", tenantBodies: [],
     roles: [{ name: "admin", clearances: ["confidential"] }, { name: "lead", clearances: ["confidential"] }, { name: "member", clearances: [] }],
     clearanceBodies: [],
     auditPageSize: 1000,
@@ -721,7 +722,17 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
     if (p === "/v1/me" && m === "GET") {
       const { dev, ...rest } = who;
-      return json(res, 200, { ...rest, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: "Northwind" } });
+      return json(res, 200, { ...rest, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: state.tenantName } });
+    }
+    // Rename the workspace (spec 0185: admin only; a bad name is a 422 with the usual error body).
+    if (p === "/v1/tenant" && m === "PATCH") {
+      if (!who.can.includes("admin")) return err(res, 403, "forbidden", "only an admin may rename the workspace");
+      state.tenantBodies.push(body);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (name === "") return err(res, 422, "invalid_name", "the workspace name cannot be empty");
+      if ([...name].length > 100) return err(res, 422, "invalid_name", "the workspace name can be at most 100 characters");
+      state.tenantName = name;
+      return json(res, 200, { slug: "northwind", name });
     }
     // Local mods (spec 0119 serves the switch; the search and node routes are the real server's, trimmed).
     if (p === "/v1/admin/local-mods" && m === "GET") {

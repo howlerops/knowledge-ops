@@ -19,4 +19,7 @@ pub use hosts::{
 pub use meter::{MemoryMeter, Meter, MeteredChat, Metric, UsageEvent};
 pub use secrets::{CHAT_API_KEY, EnvSecrets, MemorySecrets, SecretStore};
 pub use settings::{TenantModelSettings, build_tenant_models};
-pub use tenant::{MemoryRegistry, Tenant, TenantRegistry, TenantStatus, tenant_ctx};
+pub use tenant::{
+    MAX_TENANT_NAME_CHARS, MemoryRegistry, Tenant, TenantRegistry, TenantStatus, tenant_ctx,
+    validate_tenant_name,
+};

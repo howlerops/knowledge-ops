@@ -6,9 +6,15 @@
 > `/healthz` check all worked as written; `/healthz` answers 200 and an unauthenticated
 > `/v1/me` answers 401. One Machine, 2 shared CPUs, 2 GB. The model key was staged from the
 > repository secret `OPENAI_API_KEY` by the workflow. What that run did not exercise is still
-> UNVERIFIED below: a manual dispatch with inputs, a pinned flyctl version, a second deploy
-> over a running Machine, the idle exit and wake, sign-in, the UI (this image serves the API
-> only: `ui=false`), a model call, and the Omnigraph variant.
+> UNVERIFIED below: a manual dispatch with inputs, a pinned flyctl version, and the Omnigraph
+> variant.
+>
+> **Since then (2026-12-10):** three more deploys ran over the running Machine (`1c9e36e`,
+> `36bd65f`, and `d7c7b91` from `main`), all successful. The image now serves the web UI: the
+> workflow builds it with the released nsh v0.8.0 and passes `UI_DIR`. Sign-in with the dev
+> token, the idle exit and the wake on the next request, and model calls through
+> `KO_OPENAI_BASE_URL` were all exercised by the Acme seed (`docs/SEED.md`): about 2 hours,
+> 150 saves, 33 files, no request failed for good.
 
 Spec 0103. One Machine runs the persistent server (`ko-server-omnigraph`), stops by itself when
 nothing needs it, and is started by the next request.

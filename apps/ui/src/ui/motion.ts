@@ -3,9 +3,11 @@
 // durations handed to `createMotion` are 0.
 
 import { prefs } from "../state/custom";
+import { motionReduced } from "./looks";
 import { MOTION as SHIPPED } from "./tokens";
 
-export const reduced = (): boolean => prefs().reduce_motion;
+/** The person's setting, or the system's reduce-motion (`prefers-reduced-motion` on the web). */
+export const reduced = (): boolean => prefs().reduce_motion || motionReduced();
 
 /** Colour transitions on hover and press. */
 export const TC = (): string => (reduced() ? "" : "transition-colors duration-120");

@@ -4,6 +4,7 @@ import { ApiError, api, describeError } from "../api";
 import type { LedgerCommit } from "../api";
 import type { IconName } from "../ui/Icon";
 import { Chip, Column, Empty, Skeleton } from "../ui/Parts";
+import { ActivityChart, perDay } from "../ui/Activity";
 import { PageHeader } from "../ui/Page";
 import { Button } from "../ui/Button";
 import { ErrorLine } from "../ui/Text";
@@ -100,7 +101,7 @@ export function Ledger() {
   const rows = () => commits() ?? [];
   return (
     <View class="flex-1">
-      <Column class="gap-6 pb-4 pt-8">
+      <Column class="gap-6 pb-4 pt-4">
         <PageHeader
           title="Ledger"
           description="Every change to what the company knows: when, who or what acted, and why."
@@ -117,6 +118,9 @@ export function Ledger() {
           </Empty>
         </If>
         <ErrorLine message={commits.error() ? describeError(commits.error()) : null} />
+        <If when={rows().length > 0 && !forbidden()}>
+          <ActivityChart days={perDay(rows().map((c) => c.at), 14)} title="Changes, last 14 days" noun="changes" />
+        </If>
         <If when={commits.state() === "ready" && rows().length === 0 && !forbidden()}>
           <Empty icon="book" title="Nothing recorded yet">
             <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Changes appear here as soon as the first one is made.</Text>

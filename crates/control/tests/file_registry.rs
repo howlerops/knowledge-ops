@@ -174,3 +174,28 @@ async fn file_registry_concurrent_creates_single_winner_per_slug() {
         .collect();
     assert_eq!(slugs, vec!["alpha", "beta", "gamma"]);
 }
+
+#[tokio::test]
+async fn a_rename_is_persisted_and_a_bad_one_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tenants.json");
+    let reg = FileRegistry::open(&path).await.unwrap();
+    let t = tenant("acme", &["acme.test"], false, TenantStatus::Active);
+    reg.create(t.clone()).await.unwrap();
+
+    assert!(matches!(
+        reg.set_name(t.id, " ").await,
+        Err(ControlError::BadName(_))
+    ));
+    assert!(matches!(
+        reg.set_name(TenantId::new(), "X Y").await,
+        Err(ControlError::NotFound)
+    ));
+    reg.set_name(t.id, "Acme Inc.").await.unwrap();
+
+    let again = FileRegistry::open(&path).await.unwrap();
+    let got = again.get(t.id).await.unwrap().unwrap();
+    assert_eq!(got.name, "Acme Inc.");
+    assert_eq!(got.slug, "acme");
+    assert_eq!(got.id, t.id);
+}

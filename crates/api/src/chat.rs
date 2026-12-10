@@ -416,6 +416,7 @@ pub async fn ask_thread(
     Path(id): Path<String>,
     ApiJson(body): ApiJson<ThreadAskBody>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    auth.refuse_if_erased().await?;
     let id = parse_id(&id)?;
     non_empty(&body.message, "message")?;
     crate::quota::enforce(&state, &extras, &auth, crate::quota::Use::Question).await?;
@@ -487,6 +488,7 @@ pub async fn save_capture(
     Path(id): Path<String>,
     ApiJson(body): ApiJson<SaveBody>,
 ) -> ApiResult<Json<Value>> {
+    auth.refuse_if_erased().await?;
     let id = parse_id(&id)?;
     let saved = settled(
         auth.rt
@@ -520,6 +522,7 @@ pub async fn correct_turn(
     Path(id): Path<String>,
     ApiJson(body): ApiJson<CorrectionBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
     let id = parse_id(&id)?;
     non_empty(&body.correction, "correction")?;
     let saved = settled(
@@ -602,6 +605,7 @@ pub async fn add_memory(
     auth: Authed,
     ApiJson(body): ApiJson<NewMemory>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
     non_empty(&body.text, "text")?;
     let memory = settled(
         auth.rt

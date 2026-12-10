@@ -12,10 +12,10 @@ use sha2::{Digest, Sha256};
 
 use crate::merge::{Merge, three_way};
 use crate::snapshot::{Snapshot, changes_from_diff};
-use crate::store::{SearchHit, Store};
+use crate::store::{SearchHit, Store, props_mention};
 use crate::types::{
     BranchInfo, Change, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeOutcome,
-    MergeResolution, Purge, Purged, Ref, Replacement, StoreError,
+    MergeResolution, NodeVersion, Purge, Purged, Ref, Replacement, StoreError,
 };
 
 mod state;
@@ -212,6 +212,25 @@ impl Graph {
             versions,
             commits: redacted.into_iter().collect(),
         })
+    }
+
+    /// The versions the commits wrote (the commit's changed nodes, as held in its state),
+    /// those `keep` accepts, distinct by commit and node.
+    fn versions(&self, keep: impl Fn(&Node) -> bool) -> Vec<NodeVersion> {
+        let mut out = Vec::new();
+        for (id, rec) in &self.commits {
+            for node_id in &rec.commit.changed_nodes {
+                if let Some(node) = rec.snap.node(*node_id)
+                    && keep(node)
+                {
+                    out.push(NodeVersion {
+                        commit: id.clone(),
+                        node: (**node).clone(),
+                    });
+                }
+            }
+        }
+        out
     }
 
     fn write_commit(
@@ -720,5 +739,49 @@ impl Store for MemoryStore {
 
     async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
         self.with(ctx, |g| Ok(g.redacted.iter().cloned().collect()))
+    }
+
+    async fn node_versions(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeVersion>, StoreError> {
+        let wanted: BTreeSet<NodeId> = ids.iter().copied().collect();
+        self.with(ctx, |g| Ok(g.versions(|n| wanted.contains(&n.id))))
+    }
+
+    async fn node_versions_mentioning(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeVersion>, StoreError> {
+        self.with(ctx, |g| {
+            Ok(g.versions(|n| ids.iter().any(|id| props_mention(&n.props, *id))))
+        })
+    }
+
+    async fn edges_to_ever(
+        &self,
+        ctx: &TenantCtx,
+        to: &[NodeId],
+        ty: &str,
+    ) -> Result<Vec<Edge>, StoreError> {
+        let to: BTreeSet<NodeId> = to.iter().copied().collect();
+        self.with(ctx, |g| {
+            let mut seen: HashSet<EdgeId> = HashSet::new();
+            let mut out = Vec::new();
+            for rec in g.commits.values() {
+                for edge_id in &rec.commit.changed_edges {
+                    if let Some(edge) = rec.snap.edge(*edge_id)
+                        && edge.ty.as_str() == ty
+                        && to.contains(&edge.to)
+                        && seen.insert(edge.id)
+                    {
+                        out.push((**edge).clone());
+                    }
+                }
+            }
+            Ok(out)
+        })
     }
 }

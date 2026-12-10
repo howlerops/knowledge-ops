@@ -1,0 +1,9 @@
+id = "0191"
+title = "Glass theme and the gallery's components across the app"
+spec = "docs/specs/0191-glass-theme-and-components.md"
+wave = "107"
+kind = "code"
+depends_on = ["0186"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

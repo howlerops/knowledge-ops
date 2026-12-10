@@ -606,8 +606,16 @@ impl AnswerEngine {
         // a side was already collected: the subject's disagreement must not depend on what
         // packs or the walk happened to reach. Any other open conflict with a collected side
         // is kept apart, only to be reported if the answer ends up citing one of its sides.
-        let (conflicts, unrelated) =
+        let (mut conflicts, unrelated) =
             open_conflicts_near(&view, &walker.claims, &seed_focus).await?;
+        // A conflict whose subjects the question does not name is still a disagreement about
+        // what the question asks when the walk itself reached two of its sides (not a pack's citation): both values are in
+        // the evidence, so the composer is told (spec 0188). With one side collected it stays
+        // apart, as before (a conflict a broader summary happens to touch).
+        let (promoted, unrelated): (Vec<Conflict>, Vec<Conflict>) = unrelated
+            .into_iter()
+            .partition(|c| c.claims.iter().filter(|id| walker.is_walked(id)).count() >= 2);
+        conflicts.extend(promoted);
         for c in &conflicts {
             let mut sides = Vec::new();
             for id in &c.claims {
@@ -638,9 +646,21 @@ impl AnswerEngine {
             walker.claims.iter().map(|(id, c)| (*id, c)).collect();
         let in_focus = |c: &crate::walk::Cand| seed_focus.contains(&c.claim.subject);
         let is_newer = |id: &ClaimId| behind.newer.contains(id);
+        // The sides of the conflicts put to the composer come first, so that the cut below never
+        // leaves out one value of a disagreement the answer has to give (spec 0188). At most
+        // half of the places go to them.
+        let mut sides: Vec<ClaimId> = Vec::new();
+        for id in conflicts.iter().flat_map(|c| c.claims.iter()) {
+            if walker.claims.contains_key(id) && !sides.contains(id) {
+                sides.push(*id);
+            }
+        }
+        sides.truncate(self.config.max_claims / 2);
+        let is_side = |id: &ClaimId| sides.contains(id);
         ranked.sort_by(|a, b| {
-            is_newer(&b.0)
-                .cmp(&is_newer(&a.0))
+            is_side(&b.0)
+                .cmp(&is_side(&a.0))
+                .then(is_newer(&b.0).cmp(&is_newer(&a.0)))
                 .then(in_focus(b.1).cmp(&in_focus(a.1)))
                 .then(b.1.priority.total_cmp(&a.1.priority))
                 .then(a.0.cmp(&b.0))
@@ -1069,7 +1089,11 @@ async fn open_conflicts_near(
             .records_by_prop::<Conflict>("claims", &json_of(&claim)?)
             .await?
         {
-            if rec.value.status == ConflictStatus::Open {
+            // In review is still unresolved: the answer gives both sides of it too.
+            if matches!(
+                rec.value.status,
+                ConflictStatus::Open | ConflictStatus::InReview
+            ) {
                 open.entry(rec.value.id)
                     .or_insert_with(|| rec.value.clone());
             }

@@ -10,7 +10,7 @@
 //! read (`MemoryStore` keeps old snapshots for them; that is an in-memory artefact the persistent
 //! store does not share, and ADR 0014 asks for the text to be gone from storage).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashSet};
 
 use ko_kernel::{CommitId, Node, TenantCtx};
 use ko_store::{Purge, Purged, Replacement, StoreError};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::error::{PgStoreError, be};
 use crate::ident::node_token_text;
-use crate::lineage::{all_commits, descendants};
+use crate::lineage::{commits_from, descendants};
 use crate::rows::{json_text, node_from_row};
 use crate::store_impl::begin_durable;
 use crate::{PgStore, sql};
@@ -140,15 +140,26 @@ impl PgStore {
             .fetch_all(&mut *tx)
             .await
             .map_err(be)?;
-        let commits = all_commits(&mut tx, tenant).await?;
-        if !commits.contains_key(purge.before.as_str()) {
+        // The boundary's own row, then only the commits at or after it: a version is kept when
+        // the commit that wrote it is the boundary or one of its descendants, and a descendant
+        // always has a larger `seq` than its ancestors (spec 0190: the purge does not read the
+        // tenant's whole commit table).
+        let boundary: Option<i64> =
+            sqlx::query_scalar("SELECT seq FROM commits WHERE tenant = $1 AND id = $2")
+                .bind(tenant)
+                .bind(purge.before.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(be)?;
+        let Some(boundary) = boundary else {
             return Err(StoreError::CommitNotFound(purge.before.to_string()));
-        }
+        };
+        let commits = commits_from(&mut tx, tenant, boundary).await?;
         let keep = descendants(&commits, purge.before.as_str());
-        let older: HashMap<i64, &str> = commits
+        let kept_seqs: HashSet<i64> = commits
             .iter()
-            .filter(|(id, _)| !keep.contains(*id))
-            .map(|(id, r)| (r.head.seq, id.as_str()))
+            .filter(|(id, _)| keep.contains(*id))
+            .map(|(_, r)| r.head.seq)
             .collect();
         let ids: BTreeSet<Uuid> = purge
             .nodes
@@ -170,13 +181,12 @@ impl PgStore {
         let mut up_seqs = Vec::new();
         let mut up_props = Vec::new();
         let mut up_tok = Vec::new();
-        let mut redacted: BTreeSet<CommitId> = BTreeSet::new();
         let mut redacted_seqs: Vec<i64> = Vec::new();
         for r in &rows {
             let seq: i64 = r.try_get("seq").map_err(be)?;
-            let Some(commit) = older.get(&seq) else {
+            if kept_seqs.contains(&seq) {
                 continue;
-            };
+            }
             let node = node_from_row(r)?;
             let Some(new) = redact(&node, purge) else {
                 continue;
@@ -185,7 +195,6 @@ impl PgStore {
             up_seqs.push(seq);
             up_props.push(json_text(&new.props)?);
             up_tok.push(node_token_text(&new.props));
-            redacted.insert(CommitId::new(*commit));
             redacted_seqs.push(seq);
         }
         if up_ids.is_empty() {
@@ -200,14 +209,17 @@ impl PgStore {
             .execute(&mut *tx)
             .await
             .map_err(be)?;
-        sqlx::query(
-            "UPDATE commits SET redacted = true WHERE tenant = $1 AND seq = ANY($2::bigint[])",
+        let redacted: BTreeSet<CommitId> = sqlx::query_scalar::<_, String>(
+            "UPDATE commits SET redacted = true WHERE tenant = $1 AND seq = ANY($2::bigint[]) RETURNING id",
         )
         .bind(tenant)
         .bind(&redacted_seqs)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
-        .map_err(be)?;
+        .map_err(be)?
+        .into_iter()
+        .map(CommitId::new)
+        .collect();
         // A scrub is due, and no session whose snapshot is older than this transaction may be
         // left holding the old tuples when it runs.
         sqlx::query(

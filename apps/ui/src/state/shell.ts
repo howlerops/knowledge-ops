@@ -1,15 +1,32 @@
 // Shell state: the sidebar, the screens a person cannot use, and the open conflicts that
 // the sidebar badge and the Ask callouts share.
 
-import { signal } from "nsh";
+import { computed, safeArea, signal, windowSize } from "nsh";
+import { LAYOUT } from "../ui/tokens";
 import { api, describeError } from "../api";
 import type { Conflict } from "../api";
 import type { Screen } from "./router";
 
 /** The sidebar is a 56px icon rail instead of 264 wide. */
 export const collapsed = signal(false);
-/** In overlay mode (a narrow window) the sidebar is open over the content. */
+/** On a phone the "More" sheet of the tab bar (it holds what the old drawer held). */
 export const drawerOpen = signal(false);
+
+/** A narrow window: the phone layout (tab bar, navigation bar with a large title). */
+export const narrow = () => windowSize().width < LAYOUT.overlayBelow;
+
+/** Whether the glass chrome floats over the content (the default shell) or sits in the flow (a custom layout). */
+export const chromeOverlay = signal(true);
+
+/** How far the content is pushed down and up by the floating chrome: the header or navigation bar, and the tab bar. */
+export const chromeTop = computed(() => (!chromeOverlay() ? 0 : narrow() ? Math.round(safeArea().top) + LAYOUT.navBar : LAYOUT.header + 8));
+export const chromeBottom = computed(() => (narrow() ? Math.round(safeArea().bottom) + LAYOUT.tabBar + LAYOUT.tabBarGap * 2 : 0));
+
+/** How far the open screen's large title has scrolled (phone): the navigation bar shows its own title once it has gone. */
+export const titleScroll = signal(0);
+/** How many mounted pages draw a large title of their own (a screen without one shows the bar's title at once). */
+export const largeTitles = signal(0);
+export const largeTitle = () => largeTitles() > 0;
 
 /** Bumped to ask the visible composer to take the keyboard focus (the "/" shortcut, a clarifying question). */
 export const focusRequest = signal(0);

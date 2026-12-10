@@ -1,0 +1,9 @@
+id = "0187"
+title = "Erasure: late ingest and sources saved during a person erase"
+spec = "docs/specs/0187-erasure-gaps.md"
+wave = "106"
+kind = "fix"
+depends_on = ["0182"]
+owns = ["crates/graph/**", "crates/worker/**", "crates/store/src/**", "crates/files/src/**"]
+crates = ["ko-graph", "ko-worker", "ko-files"]
+harness = "claude-code-standard"

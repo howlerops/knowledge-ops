@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
+import { Progress } from "nsh/base";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import type { Tone } from "./tokens";
@@ -13,20 +14,20 @@ export function meterClass(p: number): string {
 
 export const percent = (p: number) => `${Math.round(p * 100)}%`;
 
-/** A 4px bar filled to the probability, with the percentage in tabular figures. */
+/** A 6px bar filled to the probability, with the percentage in tabular figures: nsh's `Progress` (a progressbar for screen readers). */
 export function Meter(props: { value: number; label?: string }) {
   return (
-    <View class="flex-row items-center gap-2">
-      <View
-        class="h-1 flex-1 overflow-hidden rounded-full bg-surface-2"
-        accessibilityLabel={props.label ?? `${percent(props.value)} probability`}
-      >
-        <View class={`h-1 rounded-full ${meterClass(props.value)}`} style={{ width: `${Math.round(props.value * 100)}%` }} />
-      </View>
+    <Progress
+      value={Math.round(props.value * 100)}
+      accessibilityLabel={props.label ?? `${percent(props.value)} probability`}
+      class="flex-row items-center gap-2"
+      trackClass="h-1.5 flex-1 overflow-hidden rounded-full bg-text/10"
+      indicatorClass={`h-1.5 rounded-full ${meterClass(props.value)}`}
+    >
       <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
         {percent(props.value)}
       </Text>
-    </View>
+    </Progress>
   );
 }
 

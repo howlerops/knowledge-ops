@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { Checkbox, Radio, RadioGroup } from "nsh/base";
+import { Notified } from "../ui/Toast";
 import type { ModelPreset } from "../api";
 import { go } from "../state/router";
 import { can } from "../state/session";
@@ -42,7 +43,7 @@ import { Icon } from "../ui/Icon";
 import { Page } from "../ui/Page";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
-import { AuditExport, Clearances, Erasures, SearchIndex } from "./Admin";
+import { AuditExport, Clearances, Erasures, SearchIndex, WorkspaceName } from "./Admin";
 import { TC } from "../ui/motion";
 
 /** The evaluation line, in secondary text; a result we have gets a quiet check mark in front. */
@@ -247,16 +248,7 @@ function Form(props: { preset: ModelPreset }) {
           </If>
         )}
       </If>
-      <If when={notice()}>
-        {(n) => (
-          <View class="flex-row items-start gap-2">
-            <View class="pt-0.5">
-              <Icon name="check" tone="ok" />
-            </View>
-            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{n()}</Text>
-          </View>
-        )}
-      </If>
+      <Notified text={notice()} />
     </View>
   );
 }
@@ -427,18 +419,12 @@ export function Models() {
         <ErrorLine message={loadError()} />
         <If when={view()}>
           <CurrentModel />
-          <If when={notice() && selected() === null}>
-            <View class="flex-row items-start gap-2">
-              <View class="pt-0.5">
-                <Icon name="check" tone="ok" />
-              </View>
-              <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{notice() ?? ""}</Text>
-            </View>
-          </If>
+          <Notified text={selected() === null ? notice() : null} />
           <Presets />
           <ErrorLine message={selected() === null ? (saveError()?.message ?? null) : null} />
           <Reset />
         </If>
+        <WorkspaceName />
         <Clearances />
         <AuditExport />
         <SearchIndex />

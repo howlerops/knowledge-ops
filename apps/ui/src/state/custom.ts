@@ -17,6 +17,7 @@
 import { computed, effect, setColorScheme, setTheme, signal, untracked } from "nsh";
 import type { Theme } from "nsh";
 import base from "../../theme.json";
+import { CLASSIC, look } from "../ui/looks";
 import { api, describeError } from "../api";
 import type { CustomFrom, CustomKind, Effective, KeysDoc, LayoutDoc, LayoutNode, SettingsDoc, SkippedItem, ThemeDoc } from "../api";
 import { CONTROL, TYPE } from "../ui/tokens";
@@ -261,11 +262,13 @@ export function buildTheme(doc: ThemeDoc, p: Pick<Prefs, "text_size" | "ui_scale
     for (const [k, v] of Object.entries(mine ?? {})) out[k] = fix(v);
     return out;
   };
+  const classic = look() === "classic";
+  const under = (g: "theme" | "light" | "dark") => (classic ? { ...cssVars[g], ...CLASSIC[g] } : cssVars[g]);
   return {
     cssVars: {
-      theme: { ...group(cssVars.theme, doc.theme, length), ...sizeTokens(p) },
-      light: group(cssVars.light, doc.light, colour),
-      dark: group(cssVars.dark, doc.dark, colour),
+      theme: { ...group(under("theme"), doc.theme, length), ...sizeTokens(p) },
+      light: group(under("light"), doc.light, colour),
+      dark: group(under("dark"), doc.dark, colour),
     },
   };
 }

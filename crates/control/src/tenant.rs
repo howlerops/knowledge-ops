@@ -41,6 +41,14 @@ pub trait TenantRegistry: Send + Sync {
     /// Tenant for an email address, by its domain (case-insensitive). Only `Active` tenants.
     async fn by_email(&self, email: &str) -> Result<Option<Tenant>, ControlError>;
     async fn set_status(&self, id: TenantId, status: TenantStatus) -> Result<(), ControlError>;
+    /// Changes the tenant's display name; the id, slug, domains and status do not change.
+    /// The name is checked by [`validate_tenant_name`] (`BadName` if it fails); `NotFound` for
+    /// an unknown tenant. Returns the tenant as stored. Registries that cannot rename refuse.
+    async fn set_name(&self, _id: TenantId, _name: &str) -> Result<Tenant, ControlError> {
+        Err(ControlError::Backend(
+            "this registry cannot rename a tenant".to_owned(),
+        ))
+    }
     /// Sorted by slug.
     async fn list(&self) -> Result<Vec<Tenant>, ControlError>;
     /// The tenant's own model-provider setting, if it has one. Registries that do not store
@@ -140,6 +148,13 @@ impl TenantTable {
         Ok(())
     }
 
+    pub(crate) fn set_name(&mut self, id: TenantId, name: &str) -> Result<Tenant, ControlError> {
+        let name = validate_tenant_name(name)?;
+        let tenant = self.map.get_mut(&id).ok_or(ControlError::NotFound)?;
+        tenant.name = name;
+        Ok(tenant.clone())
+    }
+
     pub(crate) fn model_settings(&self, id: TenantId) -> Option<TenantModelSettings> {
         self.settings.get(&id).cloned()
     }
@@ -188,6 +203,26 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The longest tenant display name, in characters.
+pub const MAX_TENANT_NAME_CHARS: usize = 100;
+
+/// The rule for a tenant's display name: trimmed, not empty, at most
+/// [`MAX_TENANT_NAME_CHARS`] characters, no control characters (newlines and tabs included).
+/// Returns the trimmed name.
+pub fn validate_tenant_name(name: &str) -> Result<String, ControlError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ControlError::BadName("the name is empty"));
+    }
+    if name.chars().count() > MAX_TENANT_NAME_CHARS {
+        return Err(ControlError::BadName("the name is too long"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ControlError::BadName("the name has a control character"));
+    }
+    Ok(name.to_owned())
+}
+
 /// `^[a-z0-9][a-z0-9-]{1,62}$`, checked without a regex engine.
 fn valid_slug(slug: &str) -> bool {
     if !(2..=63).contains(&slug.len()) {
@@ -229,6 +264,10 @@ impl TenantRegistry for MemoryRegistry {
 
     async fn set_status(&self, id: TenantId, status: TenantStatus) -> Result<(), ControlError> {
         lock(&self.inner).set_status(id, status)
+    }
+
+    async fn set_name(&self, id: TenantId, name: &str) -> Result<Tenant, ControlError> {
+        lock(&self.inner).set_name(id, name)
     }
 
     async fn list(&self) -> Result<Vec<Tenant>, ControlError> {

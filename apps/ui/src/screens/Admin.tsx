@@ -14,6 +14,10 @@ import {
   exportAudit,
   exporting,
   loadRoles,
+  nameChanged,
+  nameError,
+  nameNotice,
+  nameText,
   parseLabels,
   rebuildError,
   rebuildIndex,
@@ -24,8 +28,11 @@ import {
   roles,
   rolesError,
   saveClearances,
+  saveName,
+  savingName,
   savingRole,
   setDraft,
+  setNameDraft,
 } from "../state/admin";
 import { erasureList, erasuresError, loadErasures, purgeSentence, retentionSentence, whatOf } from "../state/erasures";
 import { Button } from "../ui/Button";
@@ -33,6 +40,7 @@ import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Card, Chip, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
+import { Notified } from "../ui/Toast";
 
 function SectionTitle(props: { title: string; description: string }) {
   return (
@@ -46,18 +54,7 @@ function SectionTitle(props: { title: string; description: string }) {
 }
 
 function Notice(props: { text: string | null }) {
-  return (
-    <If when={props.text}>
-      {(t) => (
-        <View class="flex-row items-start gap-2">
-          <View class="pt-0.5">
-            <Icon name="check" tone="ok" />
-          </View>
-          <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{t()}</Text>
-        </View>
-      )}
-    </If>
-  );
+  return <Notified text={props.text} />;
 }
 
 /** One role: what it is cleared for now, a box to change it, and a save that says what happened. */
@@ -98,6 +95,23 @@ function RoleCard(props: { role: RoleClearances }) {
         />
       </View>
     </Card>
+  );
+}
+
+/** The workspace's display name (admins only: the page that holds it is the admin page, and the server checks the role too). */
+export function WorkspaceName() {
+  return (
+    <View class="gap-3">
+      <SectionTitle title="Workspace" description="The name shown at the top of every screen for everyone in the workspace." />
+      <Card>
+        <Field label="Workspace name" value={nameText()} onChange={setNameDraft} onSubmit={() => void saveName()} placeholder="Northwind" />
+        <ErrorLine message={nameError()} />
+        <Notice text={nameNotice()} />
+        <View class="flex-row">
+          <Button label="Save name" accessibilityLabel="Save workspace name" variant="secondary" small disabled={!nameChanged()} busy={savingName()} onPress={() => void saveName()} />
+        </View>
+      </Card>
+    </View>
   );
 }
 

@@ -2283,6 +2283,176 @@ async fn purge_history_remove_leaves_tombstones(make: MakeStore) -> R {
     Ok(())
 }
 
+fn history_gap<T>(r: Result<T, StoreError>) -> Result<T, String> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(StoreError::Unsupported) => {
+            Err("declared gap: this backend does not support the history reads".to_owned())
+        }
+        Err(e) => Err(format!("unexpected error {e:?}")),
+    }
+}
+
+/// Spec 0190: `node_versions`, `node_versions_mentioning` and `edges_to_ever` answer from the
+/// stored versions: every version of the node on every branch with the commit that wrote it, a
+/// deleted version never, a text found at any depth of the props, other tenants never.
+async fn history_reads_find_versions(make: MakeStore) -> R {
+    let (store, ctx) = setup(&make).await?;
+    let other_ctx = ctx_for(TenantId::new());
+    store.create_graph(&other_ctx, meta(0)).await.must()?;
+
+    let target = node("Claim", &[("statement", json!("plain"))]);
+    let a = node(
+        "Pack",
+        &[(
+            "citations",
+            json!([target.id.to_string(), NodeId::new().to_string()]),
+        )],
+    );
+    let b = node(
+        "Turn",
+        &[(
+            "outcome",
+            json!({"answer": {"citations": [{"claim": target.id.to_string(), "statement": "x"}]}}),
+        )],
+    );
+    let c = node("Doc", &[("t", json!("no id here"))]);
+    let c1 = put(&store, &ctx, &main_b(), 1, |s| {
+        s.put_node(target.clone())
+            .put_node(a.clone())
+            .put_node(b.clone())
+            .put_node(c.clone());
+    })
+    .await?;
+    store
+        .create_branch(&ctx, &br("side")?, &Ref::main())
+        .await
+        .must()?;
+    let a2 = setprop(&a, "summary", json!("second version"));
+    let c2 = put(&store, &ctx, &main_b(), 2, |s| {
+        s.put_node(a2.clone());
+    })
+    .await?;
+    let a_side = setprop(&a, "summary", json!("side version"));
+    let c3 = put(&store, &ctx, &br("side")?, 3, |s| {
+        s.put_node(a_side.clone());
+    })
+    .await?;
+    // `b` is deleted: its earlier version is still stored, the deletion stores none.
+    let c4 = put(&store, &ctx, &main_b(), 4, |s| {
+        s.delete_node(b.id);
+    })
+    .await?;
+    let edge = Edge::new("spawned_by", c.id, a.id);
+    let other_edge = Edge::new("about", c.id, a.id);
+    put(&store, &ctx, &main_b(), 5, |s| {
+        s.put_edge(edge.clone()).put_edge(other_edge.clone());
+    })
+    .await?;
+    put(&store, &ctx, &main_b(), 6, |s| {
+        s.delete_edge(other_edge.id);
+    })
+    .await?;
+    // Another tenant with the same ids.
+    store
+        .commit(
+            &other_ctx,
+            &main_b(),
+            None,
+            cs(|s| {
+                s.put_node(a.clone()).put_node(b.clone());
+            }),
+            meta(1),
+        )
+        .await
+        .must()?;
+
+    let pairs = |v: Vec<crate::NodeVersion>| -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = v
+            .into_iter()
+            .map(|x| (x.node.id.to_string(), x.commit.to_string()))
+            .collect();
+        out.sort();
+        out
+    };
+    let mut want_a = vec![
+        (a.id.to_string(), c1.id.to_string()),
+        (a.id.to_string(), c2.id.to_string()),
+        (a.id.to_string(), c3.id.to_string()),
+    ];
+    want_a.sort();
+    let got = pairs(history_gap(store.node_versions(&ctx, &[a.id]).await)?);
+    ensure_eq!(got, want_a);
+    let got = pairs(history_gap(store.node_versions(&ctx, &[b.id]).await)?);
+    ensure_eq!(got, vec![(b.id.to_string(), c1.id.to_string())]);
+    let mut both = want_a.clone();
+    both.push((b.id.to_string(), c1.id.to_string()));
+    both.sort();
+    ensure_eq!(
+        pairs(history_gap(store.node_versions(&ctx, &[a.id, b.id]).await)?),
+        both
+    );
+    ensure!(
+        history_gap(store.node_versions(&ctx, &[]).await)?.is_empty(),
+        "no ids, no versions"
+    );
+    ensure!(
+        history_gap(store.node_versions(&ctx, &[NodeId::new()]).await)?.is_empty(),
+        "an unknown node has no versions"
+    );
+    // The content is the stored content.
+    let versions = history_gap(store.node_versions(&ctx, &[a.id]).await)?;
+    ensure!(
+        versions
+            .iter()
+            .any(|v| v.commit == c3.id
+                && v.node.props.get("summary") == Some(&json!("side version"))),
+        "the side branch's version is read with its own content"
+    );
+    let _ = c4;
+
+    // Mentions: `a` (its citations) in all three versions, `b` (nested) in its one, never `c`.
+    let mut want_t = want_a.clone();
+    want_t.push((b.id.to_string(), c1.id.to_string()));
+    want_t.sort();
+    ensure_eq!(
+        pairs(history_gap(
+            store.node_versions_mentioning(&ctx, &[target.id]).await
+        )?),
+        want_t
+    );
+    ensure!(
+        history_gap(store.node_versions_mentioning(&ctx, &[NodeId::new()]).await)?.is_empty(),
+        "an id nothing mentions finds nothing"
+    );
+    ensure!(
+        history_gap(store.node_versions_mentioning(&ctx, &[]).await)?.is_empty(),
+        "no ids, no versions"
+    );
+    ensure!(
+        history_gap(store.node_versions_mentioning(&other_ctx, &[c.id]).await)?.is_empty(),
+        "another tenant's history is not searched"
+    );
+
+    // Edges.
+    let edges = history_gap(store.edges_to_ever(&ctx, &[a.id], "spawned_by").await)?;
+    ensure_eq!(edges.len(), 1);
+    ensure_eq!(edges[0].id, edge.id);
+    // An edge deleted later is still stored in the commit that wrote it: history has it once.
+    let gone = history_gap(store.edges_to_ever(&ctx, &[a.id], "about").await)?;
+    ensure_eq!(gone.len(), 1);
+    ensure_eq!(gone[0].id, other_edge.id);
+    ensure!(
+        history_gap(store.edges_to_ever(&ctx, &[c.id], "spawned_by").await)?.is_empty(),
+        "only edges that point at the node"
+    );
+    ensure!(
+        history_gap(store.edges_to_ever(&other_ctx, &[a.id], "spawned_by").await)?.is_empty(),
+        "another tenant's edges are not read"
+    );
+    Ok(())
+}
+
 macro_rules! case {
     ($f:ident) => {
         Case {
@@ -3011,6 +3181,7 @@ pub fn cases() -> Vec<Case> {
         case!(nodes_by_prop_reads),
         case!(nodes_by_prop_path_reads),
         case!(get_nodes_reads),
+        case!(history_reads_find_versions),
     ]
 }
 

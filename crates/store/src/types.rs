@@ -215,6 +215,14 @@ impl Purge {
     }
 }
 
+/// One stored version of a node: the content a commit wrote, and that commit (spec 0190).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeVersion {
+    /// The commit that wrote this version.
+    pub commit: CommitId,
+    pub node: Node,
+}
+
 /// What a purge rewrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Purged {

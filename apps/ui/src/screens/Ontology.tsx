@@ -1,8 +1,9 @@
 import { effect, resource, signal, Text, untracked, View, windowSize } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Tree } from "nsh/base";
+import type { TreeItem } from "nsh/base";
 import { ApiError, api, describeError } from "../api";
 import type { BranchDiff, Ontology as OntologyData } from "../api";
-import { Button, FOCUS } from "../ui/Button";
+import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Page } from "../ui/Page";
@@ -10,7 +11,6 @@ import { Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
 import { location, setBranch } from "../state/router";
-import { TC } from "../ui/motion";
 
 const transcript = signal("");
 const slug = signal("");
@@ -116,21 +116,76 @@ function TypeDetail(props: { data: OntologyData }) {
   );
 }
 
-function ListRow(props: { label: string; meta?: string; active: boolean; onPress: () => void }) {
+const relationKey = (r: { name: string; from: string; to: string }) => `${r.name}:${r.from}:${r.to}`;
+
+/**
+ * The types and relations as nsh's `Tree`: Types with each type's properties under it, and Relations.
+ * Selecting a type, a property (its type) or a relation fills the detail beside it.
+ */
+function OntologyTree(props: { data: OntologyData }) {
+  const open = signal<string[]>(["types", "relations"]);
+  const items = (): TreeItem[] => [
+    {
+      id: "types",
+      label: "Types",
+      children: props.data.types.map((t) => ({
+        id: `type:${t.name}`,
+        label: t.name,
+        children: t.props.length === 0 ? undefined : t.props.map((p) => ({ id: `prop:${t.name}:${p.name}`, label: p.name })),
+      })),
+    },
+    ...(props.data.relations.length === 0
+      ? []
+      : [
+          {
+            id: "relations",
+            label: "Relations",
+            children: props.data.relations.map((r) => ({ id: `relation:${relationKey(r)}`, label: `${r.from} ${r.name} ${r.to}` })),
+          },
+        ]),
+  ];
+  const current = () => {
+    const s = selected();
+    return s === null ? null : s.kind === "type" ? `type:${s.key}` : `relation:${s.key}`;
+  };
   return (
-    <BaseButton
-      onPress={props.onPress}
-      selected={props.active}
-      accessibilityLabel={props.label}
-      class={`h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 ${TC()} hover:bg-surface-2 ${FOCUS} ${
-        props.active ? "bg-accent-soft" : ""
-      }`}
-    >
-      <Text class={`flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${props.active ? "font-medium text-accent" : "text-text"}`} style={{ numberOfLines: 1 }}>
-        {props.label}
-      </Text>
-      <If when={props.meta}>{(m) => <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{m()}</Text>}</If>
-    </BaseButton>
+    <Tree
+      items={items()}
+      expanded={open()}
+      selected={current()}
+      onExpandedChange={({ expanded }) => open.set(expanded)}
+      onSelectedChange={({ selected: id }) => {
+        if (id.startsWith("type:")) selected.set({ kind: "type", key: id.slice(5) });
+        else if (id.startsWith("prop:")) selected.set({ kind: "type", key: id.split(":")[1] });
+        else if (id.startsWith("relation:")) selected.set({ kind: "relation", key: id.slice(9) });
+        else open.update((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
+      }}
+      accessibilityLabel="Ontology"
+      class="rounded-(--radius-card) border border-border bg-surface"
+      style={{ width: windowSize().width >= LAYOUT.stackBelow ? 260 : undefined, height: 420 }}
+      listClass="p-2"
+      itemClass="group h-9 rounded-(--radius-pill) hover:bg-text/10 selected:bg-accent/15 focus-visible:ring-2 focus-visible:ring-accent"
+      renderItem={(entry) => {
+        const folder = entry.id === "types" || entry.id === "relations";
+        return (
+          <View class="h-9 flex-row items-center gap-2 pr-3" style={{ paddingLeft: 8 + entry.depth * 16 }}>
+            <View class="w-4 items-center">
+              <If when={entry.folder}>
+                <View class="transition-transform group-aria-expanded:rotate-90">
+                  <Icon name="chevron-right" tone="text-2" size={16} />
+                </View>
+              </If>
+            </View>
+            <Text
+              class={`flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${folder ? "font-semibold text-text-2" : "text-text group-selected:font-semibold group-selected:text-accent"} ${entry.id.startsWith("prop:") ? "font-mono text-(length:--fs-meta) text-text-2" : ""}`}
+              style={{ numberOfLines: 1 }}
+            >
+              {entry.label}
+            </Text>
+          </View>
+        );
+      }}
+    />
   );
 }
 
@@ -332,38 +387,7 @@ export function Ontology() {
         </If>
         <If when={(ontology()?.types ?? []).length > 0}>
           <View style={{ flexDirection: windowSize().width >= LAYOUT.stackBelow ? "row" : "column", gap: 16 }}>
-            <View
-              class="gap-4 rounded-(--radius-card) border border-border bg-surface p-2"
-              style={{ width: windowSize().width >= LAYOUT.stackBelow ? 240 : undefined }}
-            >
-              <View class="gap-1">
-                <Text class="px-3 py-1 text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Types</Text>
-                <Each of={ontology()?.types ?? []} key={(t) => t.name}>
-                  {(t) => (
-                    <ListRow
-                      label={t().name}
-                      meta={String(t().props.length)}
-                      active={selected()?.kind === "type" && selected()?.key === t().name}
-                      onPress={() => selected.set({ kind: "type", key: t().name })}
-                    />
-                  )}
-                </Each>
-              </View>
-              <If when={(ontology()?.relations ?? []).length > 0}>
-                <View class="gap-1">
-                  <Text class="px-3 py-1 text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Relations</Text>
-                  <Each of={ontology()?.relations ?? []} key={(r) => `${r.name}:${r.from}:${r.to}`}>
-                    {(r) => (
-                      <ListRow
-                        label={`${r().from} ${r().name} ${r().to}`}
-                        active={selected()?.kind === "relation" && selected()?.key === `${r().name}:${r().from}:${r().to}`}
-                        onPress={() => selected.set({ kind: "relation", key: `${r().name}:${r().from}:${r().to}` })}
-                      />
-                    )}
-                  </Each>
-                </View>
-              </If>
-            </View>
+            <OntologyTree data={ontology()!} />
             <If when={ontology()}>{(o) => <TypeDetail data={o()} />}</If>
           </View>
         </If>

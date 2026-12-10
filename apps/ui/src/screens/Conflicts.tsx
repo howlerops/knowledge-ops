@@ -1,4 +1,5 @@
 import { signal, Text, View, windowSize } from "nsh";
+import { DiffView } from "nsh/base";
 import { ApiError, api, describeError } from "../api";
 import type { Conflict, ConflictClaim } from "../api";
 import { Button } from "../ui/Button";
@@ -112,6 +113,45 @@ function Statement(props: { conflict: Conflict; claim: ConflictClaim; picked: Ch
   );
 }
 
+/**
+ * The two statements as a diff: nsh's `DiffView` on their texts, the words that differ marked on each side. A
+ * conflict with other than two sides has no pair to compare, and shows none.
+ */
+function Compare(props: { conflict: Conflict }) {
+  const pair = () => (props.conflict.claims.length === 2 ? props.conflict.claims : null);
+  const wide = () => windowSize().width >= LAYOUT.stackBelow;
+  const height = () => {
+    const p = pair();
+    if (p === null) return 0;
+    const per = wide() ? 34 : 56;
+    const lines = Math.max(...p.map((k) => Math.ceil(k.statement.length / per)), 1);
+    return wide() ? lines * 21 + 2 : lines * 2 * 21 + 2;
+  };
+  return (
+    <If when={pair()}>
+      {(p) => (
+        <View class="gap-2" role="group" accessibilityLabel="Where the statements differ">
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Where they differ</Text>
+          <View class="overflow-hidden rounded-(--radius-control) border border-glass-border bg-surface-2 p-2">
+          <DiffView
+            oldValue={p()[0].statement}
+            newValue={p()[1].statement}
+            layout={wide() ? "split" : "unified"}
+            inline="word"
+            lineNumbers={false}
+            softWrap
+            contextLines={0}
+            accessibilityLabel={`Compared: ${p()[0].statement} and ${p()[1].statement}`}
+            class="overflow-hidden rounded-md"
+            style={{ height: height() }}
+          />
+          </View>
+        </View>
+      )}
+    </If>
+  );
+}
+
 function ConflictCard(props: { conflict: Conflict }) {
   const c = () => props.conflict;
   const picked = () => choice()[c().id];
@@ -123,6 +163,7 @@ function ConflictCard(props: { conflict: Conflict }) {
         </View>
         <Text class="flex-1 text-(length:--fs-prose) leading-(--lh-prose) font-semibold text-text">{c().summary}</Text>
       </View>
+      <Compare conflict={c()} />
       <View style={{ flexDirection: windowSize().width >= LAYOUT.stackBelow ? "row" : "column", gap: 12 }}>
         <Each of={c().claims} key={(k) => k.id}>
           {(k) => <Statement conflict={c()} claim={k()} picked={picked()} />}

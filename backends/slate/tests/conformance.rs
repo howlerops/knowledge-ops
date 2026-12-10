@@ -15,7 +15,10 @@ use ko_store_slate::slate_slatedb::SlateStore;
 use slatedb::object_store::local::LocalFileSystem;
 
 /// (case name, why this backend fails it).
-const KNOWN_GAPS: &[(&str, &str)] = &[];
+const KNOWN_GAPS: &[(&str, &str)] = &[(
+    "history_reads_find_versions",
+    "the history reads of spec 0190 are not implemented here; the purge falls back to walking every commit",
+)];
 
 fn make_mem() -> MakeStore {
     Arc::new(|| {

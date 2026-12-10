@@ -5,6 +5,50 @@
 import { batch, Clipboard, openUrl, signal, UrlScheme } from "nsh";
 import { api, describeError, hasToken } from "../api";
 import type { RoleClearances } from "../api";
+import { me } from "./session";
+
+// --- Workspace name (spec 0186) ---------------------------------------------------------------
+
+/** What is typed in the Workspace name field; null: unchanged from the name the header shows. */
+export const nameDraft = signal<string | null>(null);
+export const savingName = signal(false);
+export const nameNotice = signal<string | null>(null);
+export const nameError = signal<string | null>(null);
+
+export const currentName = () => me()?.tenant.name ?? "";
+export const nameText = () => nameDraft() ?? currentName();
+export const nameChanged = () => nameDraft() !== null && nameDraft()!.trim() !== currentName();
+
+export function setNameDraft(v: string): void {
+  batch(() => {
+    nameDraft.set(v);
+    nameNotice.set(null);
+    nameError.set(null);
+  });
+}
+
+/** Saves the draft; on success the header changes at once, on failure the server's text is shown and the draft stays. */
+export async function saveName(): Promise<void> {
+  if (savingName() || !nameChanged()) return;
+  const name = nameDraft()!.trim();
+  savingName.set(true);
+  batch(() => {
+    nameNotice.set(null);
+    nameError.set(null);
+  });
+  try {
+    const saved = await api.renameTenant(name);
+    batch(() => {
+      me.update((m) => (m === null ? m : { ...m, tenant: { slug: saved.slug, name: saved.name } }));
+      nameDraft.set(null);
+      nameNotice.set(`The workspace is now called ${saved.name}.`);
+    });
+  } catch (e) {
+    nameError.set(describeError(e));
+  } finally {
+    savingName.set(false);
+  }
+}
 
 // --- Clearances ------------------------------------------------------------------------------
 
@@ -220,6 +264,10 @@ export async function rebuildIndex(): Promise<void> {
 
 export function resetAdminState(): void {
   batch(() => {
+    nameDraft.set(null);
+    savingName.set(false);
+    nameNotice.set(null);
+    nameError.set(null);
     roles.set(null);
     rolesError.set(null);
     clearanceDrafts.set({});

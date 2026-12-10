@@ -16,6 +16,7 @@ use ko_store::{
 use ko_vault::Vault;
 
 use crate::cache::{ScopeCache, ScopeTable, derive_table};
+use crate::erase_repin::ReadSet;
 use crate::error::GraphError;
 use crate::text_search::TextSearch;
 use crate::tx::Tx;
@@ -323,6 +324,19 @@ impl Graph {
 
     /// Builds the principal for `ctx.actor()` from the graph at `at`.
     pub async fn principal(&self, ctx: &TenantCtx, at: &Ref) -> Result<Principal, GraphError> {
+        self.principal_reading(ctx, at, None).await
+    }
+
+    /// The one function that builds a principal: `principal` calls it with no read set, the
+    /// erase calls it with its own (spec 0187), so what the erase records as read is exactly
+    /// what the principal was built from and the two cannot drift apart. Every store read here
+    /// goes through `edges_out`/`edges_in` (listings) or is recorded with `reads.node` (by id).
+    pub(crate) async fn principal_reading(
+        &self,
+        ctx: &TenantCtx,
+        at: &Ref,
+        reads: Option<&mut ReadSet>,
+    ) -> Result<Principal, GraphError> {
         let person = match ctx.actor() {
             Actor::System | Actor::Connector { .. } => return Ok(Principal::system()),
             Actor::Skill(_) => {
@@ -338,17 +352,26 @@ impl Graph {
             Actor::Person(p) => *p,
             Actor::Agent { on_behalf_of, .. } => *on_behalf_of,
         };
+        let mut scratch = ReadSet::default();
+        let reads = reads.unwrap_or(&mut scratch);
         let at = Ref::Commit(self.store.resolve(ctx, at).await?);
-        let store = &*self.store;
-        if store.get_node(ctx, &at, person.into()).await?.is_none() {
+        reads.node(person.into());
+        if self
+            .store
+            .get_node(ctx, &at, person.into())
+            .await?
+            .is_none()
+        {
             return Err(GraphError::UnknownPerson(person));
         }
         let mut principal = Principal::person(person);
-        for edge in store
-            .edges_from(ctx, &at, person.into(), Some(HAS_ROLE))
+        // The role node of each `has_role` edge is read by id; the edge listing records both
+        // of its ends, so it is in the read set too.
+        for edge in self
+            .edges_out(ctx, &at, person.into(), Some(HAS_ROLE), reads)
             .await?
         {
-            let Some(node) = store.get_node(ctx, &at, edge.to).await? else {
+            let Some(node) = self.store.get_node(ctx, &at, edge.to).await? else {
                 continue;
             };
             if node.ty.as_str() != Role::TYPE {
@@ -358,8 +381,8 @@ impl Graph {
             principal.clearances = principal.clearances.union(&role.value.clearances);
             principal.roles.insert(role.value.name);
         }
-        for edge in store
-            .edges_from(ctx, &at, person.into(), Some(MEMBER_OF))
+        for edge in self
+            .edges_out(ctx, &at, person.into(), Some(MEMBER_OF), reads)
             .await?
         {
             principal.teams.insert(edge.to.into());
@@ -368,7 +391,10 @@ impl Graph {
         let mut frontier: Vec<NodeId> = vec![person.into()];
         let mut seen: BTreeSet<NodeId> = BTreeSet::from([person.into()]);
         while let Some(next) = frontier.pop() {
-            for edge in store.edges_to(ctx, &at, next, Some(REPORTS_TO)).await? {
+            for edge in self
+                .edges_in(ctx, &at, next, Some(REPORTS_TO), reads)
+                .await?
+            {
                 if seen.insert(edge.from) {
                     principal.reports.insert(edge.from.into());
                     frontier.push(edge.from);

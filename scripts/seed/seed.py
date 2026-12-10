@@ -847,8 +847,16 @@ class Run:
             if not ok:
                 continue
             self.pacer.wait()
-            st, b = self.c.request("POST", f"/v1/interviews/{iid}/complete?wait=25", {}, kind="interview", timeout=120, ok=(200, 202))
-            if st not in (200, 202):
+            st, b = self.c.request("POST", f"/v1/interviews/{iid}/complete?wait=25", {}, kind="interview", timeout=120, ok=(200, 202, 409))
+            if st == 409:
+                # An earlier run asked for this and stopped before it could record it: the
+                # server refuses a second "complete". Done if the interview says so.
+                gs, gb = self.c.request("GET", f"/v1/interviews/{iid}", kind="interview", tries=2)
+                status = str(gb.get("status", "")).lower() if gs == 200 and isinstance(gb, dict) else ""
+                if status not in ("completed", "complete", "done", "completing"):
+                    self.st.fail("interview", f"complete -> 409 (status {status or 'unknown'})")
+                    continue
+            elif st not in (200, 202):
                 self.st.fail("interview", f"complete -> {st}")
                 continue
             self.poll_interview(iid, st)

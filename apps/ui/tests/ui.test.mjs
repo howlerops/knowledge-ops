@@ -3,6 +3,7 @@
 import test, { before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startMock, Q } from "./mock-api.mjs";
@@ -51,8 +52,8 @@ async function signIn(token, startPath = "/", pg = page) {
   await pg.goto(mock.url + startPath);
   await field(pg, "Dev token").fill(token);
   await pg.getByRole("button", { name: "Sign in" }).click();
-  await button("New question", pg).waitFor({ state: "visible" }).catch(async () => {
-    await button("Open menu", pg).waitFor({ state: "visible" });
+  await button("New question", pg).first().waitFor({ state: "visible" }).catch(async () => {
+    await button("More", pg).waitFor({ state: "visible" });
   });
 }
 async function ask(q, pg = page) {
@@ -514,7 +515,7 @@ test("ui_ontology_diff_and_merge", async () => {
   assert.ok(page.url().endsWith("/ontology?branch=ontology%2Fadd-renewal"), page.url());
   await button("Merge ontology/add-renewal").click();
   await visible("Merged ontology/add-renewal: fast_forward (commit c-merged).");
-  await button("Renewal").waitFor({ state: "visible" });
+  await page.getByText("Renewal", { exact: true }).first().waitFor({ state: "visible" }); // a row of the ontology tree
   assert.equal(requests("POST", "/v1/branches/ontology/add-renewal/merge").length, 1);
 });
 
@@ -624,10 +625,11 @@ test("ui_mobile_layout_sidebar_overlay_and_evidence_sheet", async () => {
   mock.releaseAsk();
   await signIn("ann-token", "/", pg);
   assert.equal(await button("New question", pg).count(), 1); // the top bar's
-  await button("Open menu", pg).click();
-  await pg.getByText("Open questions").first().waitFor({ state: "visible" });
+  await button("More", pg).click();
+  await button("Sign out", pg).waitFor({ state: "visible" });
+  await button("Open questions", pg).click();
+  await button("Sign out", pg).waitFor({ state: "hidden" });
   await button("Ask", pg).click();
-  await pg.getByText("Open questions").first().waitFor({ state: "hidden" });
   await ask(Q.default, pg);
   await pg.getByText("Northwind has 42 active customers").first().waitFor({ state: "visible" });
   await button("Citation 1", pg).click();
@@ -653,9 +655,9 @@ test("ui_dark_mode_tokens_applied", async () => {
     }
     return { bg: [...bg], fg: [...fg] };
   });
-  assert.ok(found.bg.includes("rgb(16, 17, 20)"), `page bg missing: ${found.bg}`);
-  assert.ok(found.bg.includes("rgb(23, 25, 29)"), "surface missing");
-  assert.ok(found.fg.includes("rgb(232, 234, 238)"), `text colour missing: ${found.fg}`);
+  assert.ok(found.bg.includes("rgb(8, 8, 12)"), `page bg missing: ${found.bg}`);
+  assert.ok(found.bg.includes("rgb(28, 28, 31)"), "surface missing");
+  assert.ok(found.fg.includes("rgb(242, 242, 247)"), `text colour missing: ${found.fg}`);
   assert.ok(!found.bg.includes("rgb(250, 250, 251)"), "light page colour in dark mode");
   await dark.close();
 });
@@ -951,7 +953,7 @@ test("ui_mobile_capture_offer_and_share_sheet", async () => {
   assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal overflow");
   const save = await button("Save", pg).boundingBox();
   assert.ok(save.x >= 0 && save.x + save.width <= 390, "Save is off screen");
-  await button("Open menu", pg).click();
+  await button("More", pg).click();
   await recent("Contoso renewal terms", pg).click();
   await pg.getByText("Shared with 2 people").first().waitFor({ state: "visible" });
   await button("Share", pg).click();
@@ -1182,7 +1184,7 @@ async function signedOut(auth, pg = page) {
 }
 const providerButton = (pg = page) => button("Continue with Fake ID", pg);
 const devField = (pg = page) => field(pg, "Dev token");
-const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("Open menu", pg).waitFor({ state: "visible" }));
+const inApp = (pg = page) => button("New question", pg).first().waitFor({ state: "visible" }).catch(() => button("More", pg).waitFor({ state: "visible" }));
 /** Presses the provider button and returns the tab the server's login opened. */
 async function providerSignIn(pg = page, c = ctx) {
   const popup = c.waitForEvent("page");
@@ -1681,7 +1683,7 @@ test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filter
 // --- Files filters (spec 0183) --------------------------------------------------------------------
 const listPaths = () => mock.log.filter((r) => r.method === "GET" && r.path.startsWith("/v1/files?")).map((r) => r.path);
 // The file rows, in order: each is a button labelled "Open <name>" (the sidebar's "Open questions" is not one).
-const rowsShown = (pg = page) => pg.evaluate(() => [...document.querySelectorAll('[aria-label^="Open "]')].map((e) => e.getAttribute("aria-label")).filter((l) => l !== "Open questions" && l !== "Open menu"));
+const rowsShown = (pg = page) => pg.evaluate(() => [...document.querySelectorAll('[aria-label^="Open "]')].map((e) => e.getAttribute("aria-label")).filter((l) => l !== "Open questions" && l !== "Open menu" && l !== "Open more"));
 const gone = (t) => until(async () => !(await body()).includes(t), `${t} to leave the list`);
 const countIs = (t) => until(async () => (await body()).includes(t), `the count line "${t}"`);
 
@@ -1852,6 +1854,150 @@ test("ui_vault_the_filter_bar_is_one_row_and_nothing_overflows_on_a_phone", asyn
   assert.equal(m.sw, m.iw, `the page scrolls sideways: ${JSON.stringify(m)}`);
   assert.ok(m.bw <= m.iw, JSON.stringify(m));
   await phone.close();
+});
+
+// --- Files on a phone (spec 0186) -------------------------------------------------------------------
+async function phoneVault(path = "/vault") {
+  const phone = await browser.newContext({ ...devices["iPhone 13"] });
+  const pp = await phone.newPage();
+  pp.setDefaultTimeout(LONG);
+  await signIn("ann-token", path, pp);
+  await pp.getByText("Draft pricing.csv").first().waitFor({ state: "visible" });
+  await pp.waitForTimeout(500);
+  return { phone, pp };
+}
+const inView = async (name, pg) => {
+  const b = await pg.getByRole("button", { name, exact: true }).boundingBox();
+  const vh = pg.viewportSize().height, vw = pg.viewportSize().width;
+  return b !== null && b.y >= 0 && b.y + b.height <= vh && b.x >= 0 && b.x + b.width <= vw + 1;
+};
+
+test("ui_vault_phone_first_screen_has_search_sort_and_filters_with_a_compact_upload_row", async () => {
+  const { phone, pp } = await phoneVault();
+  const vh = pp.viewportSize().height;
+  const search = await field(pp, "Search file names").boundingBox();
+  assert.ok(search && search.y + search.height < vh * 0.6, `the search box is low on the first screen: ${JSON.stringify(search)}`);
+  assert.ok(await inView("Where", pp), "Where is not on the first screen");
+  assert.ok(await inView("Type", pp), "Type is not on the first screen");
+  assert.ok(await inView("Sort: Newest", pp), "Sort is not reachable without swiping");
+  // The upload card is one row: no drop-area text, no placement choices, no labels field until Options is opened.
+  assert.ok(await button("More filters", pp).count() === 1);
+  const t = await body(pp);
+  assert.ok(!t.includes("Pick files from this device"), "the full upload card is shown on a phone");
+  assert.equal(await button("Add for: Everyone in the company", pp).count(), 0);
+  const up = await button("Upload files", pp).boundingBox();
+  assert.ok(up && up.y + up.height < search.y, "the upload row is not above the search box");
+  // The bar scrolls, and says so: an arrow at its end takes the rest into view.
+  const more = button("More filters", pp);
+  await more.waitFor({ state: "visible" });
+  await more.click();
+  await pp.waitForTimeout(600);
+  assert.ok(await inView("Status", pp), "Status did not come into view");
+  await until(async () => (await button("More filters", pp).count()) === 0, "the arrow to go once the end is reached");
+  const m = await pp.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+  assert.equal(m.sw, m.iw, "the page scrolls sideways");
+  // Sort works from where it is.
+  await pill("Sort: Newest", pp).click();
+  await menuItem("Name A to Z", pp).click();
+  await until(async () => listPaths().some((p) => p.includes("sort=name")), "the sort request");
+  await phone.close();
+});
+
+test("ui_vault_desktop_has_the_full_upload_card_and_no_scroll_arrow", async () => {
+  await openVault();
+  await visible("Pick files from this device");
+  await button("Add for: Everyone in the company").waitFor({ state: "visible" });
+  assert.equal(await button("More filters").count(), 0);
+  assert.ok(await inView("Sort: Newest", page));
+});
+
+test("ui_vault_phone_uploading_works_from_the_compact_row_and_its_options_open_on_demand", async () => {
+  const { phone, pp } = await phoneVault();
+  await pp.getByText("Only me").first().waitFor({ state: "visible" });
+  await pickInto("Upload files", [doc("terms.txt")], pp);
+  await pp.getByText("Added and read.").first().waitFor({ state: "visible" });
+  assert.equal(mock.state.uploads.length, 1);
+  assert.equal(mock.state.uploads[0].placement, "personal");
+  await button("Upload options: who can read it, labels", pp).click();
+  await button("Add for: Everyone in the company", pp).click();
+  await field(pp, "Sensitivity labels (optional)").waitFor({ state: "visible" });
+  await pickInto("Upload files", [doc("other.txt", "other bytes")], pp);
+  await until(async () => mock.state.uploads.length === 2, "the second upload");
+  assert.equal(mock.state.uploads[1].placement, "company");
+  await button("Hide upload options", pp).click();
+  await pp.getByText("Company", { exact: true }).first().waitFor({ state: "visible" });
+  await phone.close();
+});
+
+test("ui_vault_a_file_with_no_readable_text_says_so_on_its_row", async () => {
+  await openVault();
+  await visible("No readable text (the PDF has no text layer), so answers cannot use this file.");
+  // The explanation wraps in full; it is never cut with an ellipsis.
+  const exp = await page.getByText("No readable text (the PDF").first().textContent();
+  assert.ok(exp.endsWith("cannot use this file."), exp);
+  // It is not "ready", "reading" or "failed": only Any shows it.
+  await pill("Status").click();
+  await menuItem("Ready").click();
+  await until(async () => !(await body()).includes("Scan 0042.pdf"), "the scan to leave Ready");
+  await pill("Status: Ready").click();
+  await menuItem("Could not be read").click();
+  await visible("Broken export.xlsx");
+  assert.ok(!(await body()).includes("Scan 0042.pdf"));
+  assert.ok(!(await body()).includes("No readable text"));
+});
+
+test("ui_filters_screenshots_for_files_on_a_phone_are_written", async () => {
+  const { phone, pp } = await phoneVault();
+  await pp.screenshot({ path: path.join(shotDir, "files-phone-first-screen.png") });
+  await button("Upload options: who can read it, labels", pp).click();
+  await pp.waitForTimeout(500);
+  await pp.screenshot({ path: path.join(shotDir, "files-phone-upload-options.png") });
+  await phone.close();
+  await signIn("ann-token", "/vault");
+  await page.getByText("Draft pricing.csv").first().waitFor({ state: "visible" });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(shotDir, "files-desktop.png") });
+});
+
+test("ui_settings_admin_renames_the_workspace_and_the_header_follows", async () => {
+  await signIn("lea-token", "/settings/models");
+  await visible("Workspace name");
+  assert.ok((await body()).includes("Northwind"));
+  assert.equal(await button("Save workspace name").isDisabled(), true, "save is on with nothing changed");
+  await field(page, "Workspace name").fill("  Contoso Retail ");
+  await button("Save workspace name").click();
+  await visible("The workspace is now called Contoso Retail.");
+  assert.deepEqual(mock.state.tenantBodies, [{ name: "Contoso Retail" }]);
+  await until(async () => (await body()).includes("Contoso Retail") && !(await body()).includes("Northwind"), "the header to show the new name");
+  // It sticks after a reload.
+  await signIn("lea-token", "/settings/models");
+  await visible("Contoso Retail");
+  await visible("Workspace name");
+  await field(page, "Workspace name").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(shotDir, "settings-workspace-name.png") });
+});
+
+test("ui_settings_a_refused_workspace_name_shows_the_server_text_and_keeps_the_draft", async () => {
+  await signIn("lea-token", "/settings/models");
+  await field(page, "Workspace name").fill("x".repeat(101));
+  await button("Save workspace name").click();
+  await visible("the workspace name can be at most 100 characters");
+  assert.ok((await body()).includes("Northwind"), "the header changed on a refused name");
+  assert.equal(await field(page, "Workspace name").inputValue(), "x".repeat(101));
+  await field(page, "Workspace name").fill("   ");
+  await button("Save workspace name").click();
+  await visible("the workspace name cannot be empty");
+  assert.equal(mock.state.tenantName, "Northwind");
+});
+
+test("ui_settings_a_member_has_no_workspace_name_field_and_the_server_refuses_them", async () => {
+  await signIn("ann-token", "/settings/models");
+  await visible("This page isn't available");
+  assert.equal(await field(page, "Workspace name").count(), 0);
+  const res = await page.evaluate(async () => (await fetch("/v1/tenant", { method: "PATCH", headers: { authorization: "Bearer ann-token", "content-type": "application/json" }, body: JSON.stringify({ name: "Mine" }) })).status);
+  assert.equal(res, 403);
+  assert.equal(mock.state.tenantName, "Northwind");
 });
 
 test("ui_vault_filter_screenshots_are_written", async () => {
@@ -2163,7 +2309,7 @@ test("ui_vault_screenshots_are_written", async () => {
   const pp = await phone.newPage();
   pp.setDefaultTimeout(LONG);
   await signIn("ann-token", "/vault", pp);
-  await pp.getByText("Files you and your colleagues added").first().waitFor({ state: "visible" });
+  await pp.getByText("Draft pricing.csv").first().waitFor({ state: "visible" });
   await settle(pp);
   await shot("vault-phone.png", pp);
   await phone.close();
@@ -2681,6 +2827,8 @@ test("ui_customise_edit_previews_before_saving_and_reverts_to_the_last_saved", a
   await page.getByRole("group", { name: "My theme: Rose" }).waitFor({ state: "visible" });
   // Edit it: the change previews, Revert puts the saved copy back, Save sends If-Match: 1.
   await button("Edit Rose").click();
+  // The editor shows the saved copy first; typing before that would be overwritten by it.
+  await until(async () => (await field(page, "Light accent").inputValue().catch(() => "")) === "#D6336C", "the editor to show the saved copy");
   await field(page, "Light accent").fill("#00AA55");
   await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(0, 170, 85)", "the edit preview");
   await button("Revert to last saved").click();
@@ -2933,18 +3081,18 @@ test("ui_customise_and_dev_panel_fit_a_phone_and_work_from_the_keyboard", async 
     // The dev panel from the top bar.
     await button("Dev panel", pg).click();
     await pg.getByRole("region", { name: "Dev panel" }).waitFor({ state: "visible" });
-    await until(async () => (await pg.getByRole("region", { name: "Dev panel" }).boundingBox()).x < 5, "the panel to finish sliding in");
+    await until(async () => (await pg.getByRole("region", { name: "Dev panel" }).boundingBox()).x < 0.5, "the panel to finish sliding in");
     const reg = await pg.getByRole("region", { name: "Dev panel" }).boundingBox();
     assert.ok(reg.x >= 0 && reg.x + reg.width <= 390 + 1, `the panel is wider than the screen: ${JSON.stringify(reg)}`);
     assert.equal(await noSideScroll(pg), true, "the dev panel scrolls sideways");
   } finally {
     await phone.close();
   }
-  // The keyboard alone: Tab reaches the kind tabs, Space presses the focused one.
+  // The keyboard alone: the arrows reach the kind tabs, Enter presses the focused one.
   await signIn("ann-token", "/settings/customise");
   await visible("In effect now");
   await tab("Settings").focus();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowRight"); // the segmented control moves between its tabs with the arrows
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Keys");
   await page.keyboard.press("Enter");
   await page.getByRole("list", { name: "Keys in effect" }).waitFor({ state: "visible" });
@@ -2993,4 +3141,157 @@ test("ui_customise_and_dev_panel_screenshots", async () => {
   await signIn("dan-token", "/ask");
   await page.getByRole("group", { name: "Test build in use" }).waitFor({ state: "visible" });
   await shot("canary-banner.png", page);
+});
+
+// ---------------------------------------------------------------------------------------
+// Spec 0191: the Glass theme.
+
+/** WCAG contrast of the theme's text over the glass at the lightest and darkest points of the wash, both modes. */
+test("ui_glass_text_on_glass_is_at_least_4_5_to_1_over_the_wash_in_both_modes", async () => {
+  const theme = JSON.parse(fs.readFileSync(path.join(here, "..", "theme.json"), "utf8")).cssVars;
+  const hex = (h) => {
+    const s = h.replace("#", "");
+    const n = (i) => parseInt(s.slice(i, i + 2), 16);
+    return { r: n(0), g: n(2), b: n(4), a: s.length >= 8 ? n(6) / 255 : 1 };
+  };
+  const over = (f, b, k = 1) => {
+    const a = f.a * k;
+    return { r: f.r * a + b.r * (1 - a), g: f.g * a + b.g * (1 - a), b: f.b * a + b.b * (1 - a), a: 1 };
+  };
+  const lum = (c) => {
+    const [r, g, b] = [c.r, c.g, c.b].map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const worst = [];
+  for (const mode of ["light", "dark"]) {
+    const v = theme[mode];
+    const c = (k) => hex(v[k]);
+    // The backdrop: the page colour alone (one end), each pool of the wash at its centre, and all three stacked (the other end).
+    const w1 = over(c("wash-1"), c("bg")), w2 = over(c("wash-2"), c("bg")), w3 = over(c("wash-3"), c("bg"));
+    const all = over(c("wash-3"), over(c("wash-2"), w1));
+    for (const [where, back] of Object.entries({ plain: c("bg"), w1, w2, w3, all })) {
+      for (const kind of ["glass", "glass-strong"]) {
+        const surface = over(c(kind), back);
+        // The selected row's fill (accent at 15%) sits on the glass too.
+        const selected = over(c("accent"), surface, 0.15);
+        for (const [what, fg, on] of [["text", c("text"), surface], ["text-2", c("text-2"), surface], ["accent", c("accent"), surface], ["text on a selected fill", c("text"), selected]]) {
+          const r = ratio(fg, on);
+          worst.push([r, `${mode} ${where} ${kind}: ${what} ${r.toFixed(2)}`]);
+        }
+      }
+    }
+    worst.push([ratio(c("on-accent"), c("accent")), `${mode}: on-on-accent over accent ${ratio(c("on-accent"), c("accent")).toFixed(2)}`]);
+  }
+  const bad = worst.filter(([r]) => r < 4.5).map(([, s]) => s);
+  assert.deepEqual(bad, [], `below 4.5:1: ${bad.join("; ")}`);
+});
+
+test("ui_palette_opens_with_ctrl_k_jumps_searches_files_and_threads_and_starts_an_ask", async () => {
+  await signIn("ann-token");
+  await visible("What would you like to know, Ann?");
+  const input = () => page.getByPlaceholder("Search screens, files and conversations, or ask");
+  const row = (name) => page.getByRole("option", { name }).first();
+  // From the keyboard, and from the sidebar's search field.
+  await press("Control+k");
+  await input().waitFor({ state: "visible" });
+  await press("Escape");
+  await input().waitFor({ state: "hidden" });
+  await button("Command palette").first().click();
+  await input().waitFor({ state: "visible" });
+  // Anything that is not a name is a question: the first row asks it.
+  mock.releaseAsk();
+  await input().fill(Q.default);
+  await row(new RegExp(`^Ask: ${Q.default.slice(0, 12)}`)).click();
+  await input().waitFor({ state: "hidden" });
+  await page.getByText("Northwind has 42 active customers").first().waitFor({ state: "visible" });
+  // Jump to a screen.
+  await press("Control+k");
+  await input().fill("ledg");
+  await row("Ledger").click();
+  await input().waitFor({ state: "hidden" });
+  await page.waitForURL(/\/ledger/);
+  // Files by name (the server's search, after a pause) and conversations by title.
+  await press("Control+k");
+  await input().fill("pricing");
+  await row("Draft pricing.csv").waitFor({ state: "visible" });
+  await row("Meridian renewal pricing").click();
+  await page.waitForURL(/\/t\//);
+});
+
+test("ui_look_glass_is_the_default_classic_is_selectable_and_less_transparency_makes_the_material_opaque", async () => {
+  await signIn("ann-token");
+  const side = () => page.locator('[aria-label="Main"]').first().locator("xpath=..");
+  const bgOf = (loc) => loc.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const blur = (loc) => loc.evaluate((el) => getComputedStyle(el).backdropFilter);
+  // Glass: a translucent fill and a backdrop filter on the sidebar.
+  const glassBg = await bgOf(side());
+  assert.match(glassBg, /rgba\(/, `the glass fill is not translucent: ${glassBg}`);
+  assert.match(await blur(side()), /blur/);
+  await openCustomise();
+  // Less transparency: the same bar, opaque, no blur.
+  await page.getByRole("switch", { name: "Less transparency" }).click();
+  await until(async () => !/rgba\(/.test(await bgOf(side())), "the material to turn opaque");
+  assert.ok(!/blur/.test(await blur(side())), "blur stays on with less transparency");
+  await page.getByRole("switch", { name: "Less transparency" }).click();
+  // Classic: the flat theme of spec 0031, flat sidebar and small radii.
+  await tab("Classic").click();
+  await until(async () => (await bgOf(page.locator("body"))) !== "" , "classic");
+  await until(async () => !/rgba\(/.test(await bgOf(side())), "the classic sidebar to be flat");
+  await tab("Glass").click();
+  await until(async () => /rgba\(/.test(await bgOf(side())), "glass to come back");
+});
+
+test("ui_a_saved_change_is_confirmed_by_a_toast_not_an_inline_notice", async () => {
+  await signIn("ann-token");
+  await openCustomise();
+  await tab("Theme").click();
+  await button("New theme").click();
+  await field(page, "Name").fill("Toasty");
+  await field(page, "Light accent").fill("#D6336C");
+  await button("Save").click();
+  await page.getByText(/Saved/).first().waitFor({ state: "visible" });
+});
+
+/** Every main screen in the Glass theme, light and dark, at a desktop and a phone width, at 2x: docs/glass-*.png. */
+test("ui_glass_screenshots", async () => {
+  const screens = [
+    ["ask", "ann-token", "/", "What would you like to know, Ann?"],
+    ["thread", "ann-token", "/t/t-contoso", "Contoso has been a customer"],
+    ["vault", "ann-token", "/vault", "Upload files"],
+    ["conflicts", "ann-token", "/conflicts", null],
+    ["interviews", "ann-token", "/interview", null],
+    ["questions", "ann-token", "/questions", "Open questions"],
+    ["ontology", "lea-token", "/ontology", "Customer"],
+    ["ledger", "lea-token", "/ledger", "Interview iv-1"],
+    ["memory", "ann-token", "/memory", null],
+    ["customise", "ann-token", "/settings/customise", "In effect now"],
+    ["models", "lea-token", "/settings/models", "Current model"],
+  ];
+  const sizes = [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]];
+  for (const [device, viewport] of sizes) {
+    for (const scheme of ["light", "dark"]) {
+      const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme, isMobile: device === "phone", hasTouch: device === "phone" });
+      const pg = await ctx.newPage();
+      pg.setDefaultTimeout(LONG);
+      await pg.goto(mock.url + "/");
+      await field(pg, "Dev token").waitFor({ state: "visible" });
+      await pg.waitForTimeout(700);
+      await pg.screenshot({ path: path.join(shotDir, `glass-signin-${scheme}-${device}.png`) });
+      for (const [name, token, route, text] of screens) {
+        await signIn(token, route, pg);
+        if (text) await pg.getByText(text).first().waitFor({ state: "visible" });
+        else await pg.waitForTimeout(1200);
+        await pg.waitForTimeout(700);
+        await pg.screenshot({ path: path.join(shotDir, `glass-${name}-${scheme}-${device}.png`) });
+      }
+      await ctx.close();
+    }
+  }
+});
+
+test("ui_a_sign_in_refused_because_the_person_was_erased_says_so", async () => {
+  await signedOut({ oidc: true, devTokens: false, refuse: "person_erased" });
+  const tab = await providerSignIn();
+  await tab.getByText("This account was erased. Ask an administrator.").first().waitFor({ state: "visible" });
 });

@@ -1,0 +1,6 @@
+id = "0185"
+commit = "d64044374861"
+landed_at = "2026-12-10T19:09:09Z"
+agent = "w0185"
+tests_passed = 433
+notes = "PATCH /v1/tenant, registry set_name, start-up rename of the dev tenant"

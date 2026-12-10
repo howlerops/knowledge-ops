@@ -1,0 +1,9 @@
+id = "0188"
+title = "Contradictions the detector misses"
+spec = "docs/specs/0188-missed-contradictions.md"
+wave = "106"
+kind = "fix"
+depends_on = ["0184"]
+owns = ["crates/conflict/**", "crates/answer/**", "crates/belief/**", "evals/**", "docs/evals/**"]
+crates = ["ko-conflict", "ko-answer", "ko-belief"]
+harness = "claude-code-standard"

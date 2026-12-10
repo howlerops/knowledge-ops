@@ -1,0 +1,6 @@
+id = "0187"
+commit = "d64044374861"
+landed_at = "2026-12-10T19:09:14Z"
+agent = "w0187"
+tests_passed = 339
+notes = "late ingest from an erased source refused at the pinned head; erase_person re-lists; principal_reading"

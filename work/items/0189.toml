@@ -1,0 +1,9 @@
+id = "0189"
+title = "An erased person cannot save; an erased source answers plainly"
+spec = "docs/specs/0189-erased-person-cannot-save.md"
+wave = "107"
+kind = "fix"
+depends_on = ["0187"]
+owns = ["crates/graph/**", "crates/api/src/**", "crates/api/tests/erased_person.rs", "crates/api/AGENTS.md"]
+crates = ["ko-graph", "ko-api"]
+harness = "claude-code-standard"

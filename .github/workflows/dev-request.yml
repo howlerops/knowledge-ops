@@ -49,9 +49,11 @@ jobs:
       contents: read
     outputs:
       reason: ${{ steps.outcome.outputs.reason }}
-    env:
-      RUN_DIR: ${{ runner.temp }}/dev-request
     steps:
+      # The runner context cannot be read in a job-level `env:` (GitHub rejects the whole
+      # file), so the run directory is set here for the steps that follow.
+      - name: Set the run directory
+        run: echo "RUN_DIR=$RUNNER_TEMP/dev-request" >> "$GITHUB_ENV"
       # This repository uses SHA-256 object ids, which actions/checkout@v4 cannot fetch (it
       # initialises a SHA-1 repository and takes a 64-character id for a branch name).
       - name: Check out
@@ -110,9 +112,11 @@ jobs:
       actions: read # lets `gh run download` fetch the agent job's artifact
     outputs:
       reason: ${{ steps.guard.outputs.reason }}
-    env:
-      RUN_DIR: ${{ runner.temp }}/dev-request
     steps:
+      # The runner context cannot be read in a job-level `env:` (GitHub rejects the whole
+      # file), so the run directory is set here for the steps that follow.
+      - name: Set the run directory
+        run: echo "RUN_DIR=$RUNNER_TEMP/dev-request" >> "$GITHUB_ENV"
       - name: Check out
         env:
           REF: ${{ github.sha }}
@@ -175,9 +179,11 @@ jobs:
       branch: ${{ steps.publish.outputs.branch }}
       pr_url: ${{ steps.publish.outputs.pr_url }}
       reason: ${{ steps.publish.outputs.reason }}
-    env:
-      RUN_DIR: ${{ runner.temp }}/dev-request
     steps:
+      # The runner context cannot be read in a job-level `env:` (GitHub rejects the whole
+      # file), so the run directory is set here for the steps that follow.
+      - name: Set the run directory
+        run: echo "RUN_DIR=$RUNNER_TEMP/dev-request" >> "$GITHUB_ENV"
       - name: Check out
         env:
           REF: ${{ github.sha }}

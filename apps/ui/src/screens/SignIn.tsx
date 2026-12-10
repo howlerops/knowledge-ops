@@ -1,6 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
+import { Glass } from "../ui/Glass";
 import { ErrorLine } from "../ui/Text";
 import {
   authConfig,
@@ -19,9 +20,11 @@ export function SignIn() {
   const config = () => authConfig();
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <View
-        class="w-full gap-6 rounded-(--radius-card) border border-border bg-surface p-6 shadow-float dark:shadow-float-dark"
+      <Glass
+        kind="strong"
+        class="w-full gap-6 rounded-(--radius-card) p-6 shadow-float dark:shadow-float-dark"
         style={{ maxWidth: 400 }}
+        inset={24}
       >
         <View class="gap-2">
           <Text class="text-(length:--fs-h2) leading-(--lh-h2) font-semibold tracking-heading text-text">Knowledge Ops</Text>
@@ -64,7 +67,7 @@ export function SignIn() {
             </If>
           </If>
         </If>
-      </View>
+      </Glass>
     </View>
   );
 }

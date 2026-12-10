@@ -215,6 +215,7 @@ pub async fn voice(
     Query(params): Query<VoiceParams>,
     request: Request<Body>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
     let id: InterviewId = parse_id(&id)?;
     let wait = wait_of(&WaitParams { wait: params.wait })?;
     let ctx = auth.ctx();
@@ -699,6 +700,7 @@ pub async fn reply(
     ApiQuery(params): ApiQuery<WaitParams>,
     ApiJson(body): ApiJson<ReplyBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
     let id: InterviewId = parse_id(&id)?;
     let wait = wait_of(&params)?;
     if body.text.trim().is_empty() {
