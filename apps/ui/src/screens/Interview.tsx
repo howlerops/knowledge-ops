@@ -8,7 +8,7 @@ import { Composer } from "../ui/Composer";
 import { Icon } from "../ui/Icon";
 import { Card, Chip, Column } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
-import { PageHeader } from "../ui/Page";
+import { Page } from "../ui/Page";
 import { Field } from "../ui/Field";
 import { Select } from "../ui/Select";
 import type { SelectItem } from "../ui/Select";
@@ -547,18 +547,14 @@ function YourInterviews() {
 
 function StartCard() {
   return (
-    <Column class="gap-6 pb-12 pt-8">
-      <PageHeader
-        title="Interviews"
-        description="A short conversation that turns what you know into something the company can use."
-      />
+    <Page title="Interviews" description="A short conversation that turns what you know into something the company can use.">
       <Card>
         <Field
           label="Topic"
           value={topic()}
           onChange={(v) => topic.set(v)}
           onSubmit={() => void start()}
-          placeholder="For example: how we onboard a new supplier"
+          placeholder="For example: onboarding a supplier"
         />
         <Select label="Language" items={languageItems()} value={language()} onChange={(v) => language.set(v)} />
         <ErrorLine message={failure()} />
@@ -567,7 +563,7 @@ function StartCard() {
         </View>
       </Card>
       <YourInterviews />
-    </Column>
+    </Page>
   );
 }
 
@@ -665,7 +661,7 @@ function Conversation() {
 export function Interview() {
   return (
     <View class="flex-1">
-      <If when={interviewId()} else={<Scroll class="flex-1"><StartCard /></Scroll>}>
+      <If when={interviewId()} else={<StartCard />}>
         <Conversation />
       </If>
     </View>
