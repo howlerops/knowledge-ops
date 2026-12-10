@@ -2827,6 +2827,8 @@ test("ui_customise_edit_previews_before_saving_and_reverts_to_the_last_saved", a
   await page.getByRole("group", { name: "My theme: Rose" }).waitFor({ state: "visible" });
   // Edit it: the change previews, Revert puts the saved copy back, Save sends If-Match: 1.
   await button("Edit Rose").click();
+  // The editor shows the saved copy first; typing before that would be overwritten by it.
+  await until(async () => (await field(page, "Light accent").inputValue().catch(() => "")) === "#D6336C", "the editor to show the saved copy");
   await field(page, "Light accent").fill("#00AA55");
   await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(0, 170, 85)", "the edit preview");
   await button("Revert to last saved").click();
@@ -3272,6 +3274,10 @@ test("ui_glass_screenshots", async () => {
       const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme, isMobile: device === "phone", hasTouch: device === "phone" });
       const pg = await ctx.newPage();
       pg.setDefaultTimeout(LONG);
+      await pg.goto(mock.url + "/");
+      await field(pg, "Dev token").waitFor({ state: "visible" });
+      await pg.waitForTimeout(700);
+      await pg.screenshot({ path: path.join(shotDir, `glass-signin-${scheme}-${device}.png`) });
       for (const [name, token, route, text] of screens) {
         await signIn(token, route, pg);
         if (text) await pg.getByText(text).first().waitFor({ state: "visible" });
@@ -3282,4 +3288,10 @@ test("ui_glass_screenshots", async () => {
       await ctx.close();
     }
   }
+});
+
+test("ui_a_sign_in_refused_because_the_person_was_erased_says_so", async () => {
+  await signedOut({ oidc: true, devTokens: false, refuse: "person_erased" });
+  const tab = await providerSignIn();
+  await tab.getByText("This account was erased. Ask an administrator.").first().waitFor({ state: "visible" });
 });

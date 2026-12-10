@@ -291,6 +291,7 @@ function Filters() {
             scrollbar={false}
             class="flex-none"
             accessibilityLabel="Filters"
+            style={phone() && moreRight() ? { maskImage: "linear-gradient(90deg, #000 82%, #0000)" } : {}}
             scrollEventThrottle={50}
             onScroll={({ offset, contentSize, size }) => moreRight.set(offset.x + size.width < contentSize.width - 4)}
             ref={(r: ScrollRef) => (barRef = r)}
@@ -336,7 +337,7 @@ function Filters() {
             <BaseButton
               onPress={() => barRef?.scrollTo({ x: 10000, animated: true })}
               accessibilityLabel="More filters"
-              class={`absolute bottom-0 right-0 top-0 w-9 items-end justify-center bg-bg ${FOCUS}`}
+              class={`absolute bottom-0 right-0 top-0 w-9 items-end justify-center ${FOCUS}`}
             >
               <Icon name="chevron-right" tone="text-2" />
             </BaseButton>

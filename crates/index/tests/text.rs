@@ -359,6 +359,89 @@ async fn purge_leaves_no_term_on_disk_or_in_the_term_dictionary() {
     assert_eq!(ix.search(t, "afterwards", None, 9).await.unwrap().len(), 1);
 }
 
+/// The segment ids of the index in `dir`.
+fn segment_ids(dir: &Path) -> std::collections::BTreeSet<String> {
+    let index = tantivy::Index::open_in_dir(dir).unwrap();
+    index
+        .searchable_segment_ids()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.uuid_string())
+        .collect()
+}
+
+/// Spec 0190: a purge rewrites the segments that held the erased nodes and leaves the others
+/// (their files, their ids) as they were, so its cost is the size of those segments, not of the
+/// tenant's whole index. The erased words are gone from every file all the same.
+#[tokio::test]
+async fn purge_rewrites_only_the_segments_that_held_the_erased_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = TenantId::new();
+    let ix = TantivyTextIndex::open(dir.path()).unwrap();
+    let first: Vec<TextDoc> = (0..20)
+        .map(|i| doc("Claim", &format!("firstbatch common filler{i}")))
+        .collect();
+    let erased = doc("Claim", "common plughxyzzy secretword");
+    let last: Vec<TextDoc> = (0..20)
+        .map(|i| doc("Claim", &format!("lastbatch common filler{i}")))
+        .collect();
+    ix.upsert(t, first.clone()).await.unwrap();
+    commit_all(&ix, t, "c1").await;
+    ix.upsert(t, vec![erased.clone(), doc("Claim", "common beside")])
+        .await
+        .unwrap();
+    commit_all(&ix, t, "c2").await;
+    ix.upsert(t, last.clone()).await.unwrap();
+    commit_all(&ix, t, "c3").await;
+
+    let tdir = dir.path().join(t.to_string());
+    let before = segment_ids(&tdir);
+    assert!(
+        before.len() >= 3,
+        "a segment at least per commit: {before:?}"
+    );
+    assert!(in_dictionaries(&tdir, "text", "plughxyzzy"));
+
+    ix.purge(t, &[erased.id]).await.unwrap();
+
+    let after = segment_ids(&tdir);
+    // The segment of the erased node was rewritten (a new id); the segments of the other two
+    // commits are the same files (before this spec every segment was merged into one).
+    assert!(
+        after.intersection(&before).count() >= 2,
+        "{before:?} -> {after:?}"
+    );
+    assert!(after.len() >= 3, "{before:?} -> {after:?}");
+    assert_ne!(
+        after, before,
+        "the segment with the erased node was rewritten"
+    );
+    for (name, bytes) in all_bytes(&tdir) {
+        assert!(!contains(&bytes, "plughxyzzy"), "still in {name}");
+        assert!(!contains(&bytes, "secretword"), "still in {name}");
+        assert!(
+            !contains(&bytes, &erased.id.to_string()),
+            "id still in {name}"
+        );
+    }
+    assert!(!in_dictionaries(&tdir, "text", "secretword"));
+    assert!(in_dictionaries(&tdir, "text", "firstbatch"));
+    assert!(in_dictionaries(&tdir, "text", "lastbatch"));
+    assert!(
+        in_dictionaries(&tdir, "text", "beside"),
+        "its neighbour stays"
+    );
+    assert_eq!(ix.len(t).await.unwrap(), 41);
+    assert_eq!(ix.commit(t).await.unwrap(), Some(CommitId::new("c3")));
+    assert!(
+        ix.search(t, "secretword", None, 9)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(ix.search(t, "beside", None, 9).await.unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn purge_clears_the_term_dictionary_in_memory_too() {
     // In memory there are no files to scan; the term dictionary of every segment is checked

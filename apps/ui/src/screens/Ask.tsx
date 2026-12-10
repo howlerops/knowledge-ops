@@ -729,6 +729,7 @@ function ThreadView() {
     <Scroll
       ref={scroller}
       class="flex-1"
+      style={{ maskImage: "linear-gradient(180deg, #0000, #000 4%, #000 94%, #0000)" }}
       onScroll={({ offset, contentSize, size }) => {
         if (Date.now() - auto < 600) return;
         pinned.set(offset.y + size.height >= contentSize.height - 64);

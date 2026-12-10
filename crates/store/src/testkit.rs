@@ -2405,7 +2405,8 @@ async fn history_reads_find_versions(make: MakeStore) -> R {
     ensure!(
         versions
             .iter()
-            .any(|v| v.commit == c3.id && v.node.props.get("summary") == Some(&json!("side version"))),
+            .any(|v| v.commit == c3.id
+                && v.node.props.get("summary") == Some(&json!("side version"))),
         "the side branch's version is read with its own content"
     );
     let _ = c4;
@@ -2415,7 +2416,9 @@ async fn history_reads_find_versions(make: MakeStore) -> R {
     want_t.push((b.id.to_string(), c1.id.to_string()));
     want_t.sort();
     ensure_eq!(
-        pairs(history_gap(store.node_versions_mentioning(&ctx, &[target.id]).await)?),
+        pairs(history_gap(
+            store.node_versions_mentioning(&ctx, &[target.id]).await
+        )?),
         want_t
     );
     ensure!(

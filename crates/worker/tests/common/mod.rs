@@ -789,6 +789,14 @@ pub struct Refusing {
     pub hold: std::sync::atomic::AtomicBool,
     pub entered: tokio::sync::Notify,
     pub release: tokio::sync::Semaphore,
+    /// Spec 0190: the next `purge_history` fails before it rewrites anything (a purge that dies
+    /// at that step); the flag is cleared by the failure.
+    pub fail_purge_once: std::sync::atomic::AtomicBool,
+    /// Spec 0190: the next commit that records a purge fails (a purge that dies after the
+    /// history was rewritten and before it was recorded); cleared by the failure.
+    pub fail_record_once: std::sync::atomic::AtomicBool,
+    /// Spec 0190: false makes the history reads answer `Unsupported`, as a store that has none.
+    pub history_reads: std::sync::atomic::AtomicBool,
 }
 
 impl Refusing {
@@ -801,6 +809,9 @@ impl Refusing {
             hold: std::sync::atomic::AtomicBool::new(false),
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Semaphore::new(0),
+            fail_purge_once: std::sync::atomic::AtomicBool::new(false),
+            fail_record_once: std::sync::atomic::AtomicBool::new(false),
+            history_reads: std::sync::atomic::AtomicBool::new(true),
         })
     }
     pub fn probes(&self) -> usize {
@@ -845,6 +856,11 @@ impl Store for Refusing {
         ch: ChangeSet,
         m: CommitMeta,
     ) -> Result<Commit, StoreError> {
+        if m.message.starts_with("purged erased text")
+            && self.fail_record_once.swap(false, Ordering::SeqCst)
+        {
+            return Err(StoreError::Backend("interrupted".to_owned()));
+        }
         self.inner.commit(c, b, h, ch, m).await
     }
     async fn merge(
@@ -932,6 +948,9 @@ impl Store for Refusing {
         p: &ko_store::Purge,
     ) -> Result<ko_store::Purged, StoreError> {
         self.purge_attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail_purge_once.swap(false, Ordering::SeqCst) {
+            return Err(StoreError::Backend("interrupted".to_owned()));
+        }
         if self.hold.load(Ordering::SeqCst) {
             self.entered.notify_one();
             if let Ok(permit) = self.release.acquire().await {
@@ -942,6 +961,37 @@ impl Store for Refusing {
             return Err(StoreError::Unsupported);
         }
         self.inner.purge_history(c, p).await
+    }
+    async fn node_versions(
+        &self,
+        c: &TenantCtx,
+        ids: &[NodeId],
+    ) -> Result<Vec<ko_store::NodeVersion>, StoreError> {
+        if !self.history_reads.load(Ordering::SeqCst) {
+            return Err(StoreError::Unsupported);
+        }
+        self.inner.node_versions(c, ids).await
+    }
+    async fn node_versions_mentioning(
+        &self,
+        c: &TenantCtx,
+        ids: &[NodeId],
+    ) -> Result<Vec<ko_store::NodeVersion>, StoreError> {
+        if !self.history_reads.load(Ordering::SeqCst) {
+            return Err(StoreError::Unsupported);
+        }
+        self.inner.node_versions_mentioning(c, ids).await
+    }
+    async fn edges_to_ever(
+        &self,
+        c: &TenantCtx,
+        to: &[NodeId],
+        ty: &str,
+    ) -> Result<Vec<Edge>, StoreError> {
+        if !self.history_reads.load(Ordering::SeqCst) {
+            return Err(StoreError::Unsupported);
+        }
+        self.inner.edges_to_ever(c, to, ty).await
     }
     async fn redacted_commits(&self, c: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
         self.inner.redacted_commits(c).await

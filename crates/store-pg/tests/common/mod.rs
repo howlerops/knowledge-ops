@@ -261,7 +261,9 @@ pub async fn relay_bytes(target: (String, u16)) -> (u16, Arc<AtomicUsize>, Arc<A
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 16 * 1024];
                 loop {
-                    let Ok(n) = sr.read(&mut buf).await else { return };
+                    let Ok(n) = sr.read(&mut buf).await else {
+                        return;
+                    };
                     if n == 0 || cw.write_all(&buf[..n]).await.is_err() {
                         return;
                     }

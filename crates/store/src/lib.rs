@@ -19,6 +19,6 @@ pub use store::{
 };
 pub use types::{
     BranchInfo, Change, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeConflict,
-    MergeOutcome, MergeResolution, NodeVersion, Purge, PurgeBlock, Purged, Ref, Replacement, StoreError,
-    VersionPurge,
+    MergeOutcome, MergeResolution, NodeVersion, Purge, PurgeBlock, Purged, Ref, Replacement,
+    StoreError, VersionPurge,
 };

@@ -49,7 +49,7 @@ export function Glass(props: {
       <If when={washShown() && !solidMaterial() && props.highlight !== false}>
         <View
           class="absolute top-0 h-px bg-glass-hi"
-          style={{ left: props.inset ?? 16, right: props.inset ?? 16, pointerEvents: "none" }}
+          style={{ left: props.inset ?? 22, right: props.inset ?? 22, pointerEvents: "none", maskImage: "linear-gradient(90deg, #0000, #000 18%, #000 82%, #0000)" }}
         />
       </If>
     </View>

@@ -38,6 +38,7 @@ export const waitingForProvider = signal(false);
 const REFUSALS: Record<string, string> = {
   no_workspace: "No workspace uses this email domain. Ask your administrator to set one up.",
   not_provisioned: "Your administrator has not added you to this workspace yet. Ask them to add you.",
+  person_erased: "This account was erased. Ask an administrator.",
   deactivated: "Your account in this workspace has been deactivated.",
   email_unverified: "Your identity provider has not verified your email address, so we cannot sign you in.",
   domain_not_allowed: "Your email domain is not allowed to sign in with this provider.",

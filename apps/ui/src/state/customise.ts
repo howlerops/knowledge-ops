@@ -153,7 +153,9 @@ export const BUILT_IN_LAYOUT = {
 };
 
 /** Opens one of the caller's items for editing. */
-export async function openItem(id: string): Promise<void> {
+export async function openItem(id: string, force = false): Promise<void> {
+  // The item is already open (it was just saved): keep what the person is typing instead of reading it over.
+  if (!force && draft()?.id === id && !draft()?.isNew) return;
   actionError.set(null);
   try {
     const it = await api.customItem(id);
@@ -398,7 +400,7 @@ export async function reloadLatest(): Promise<void> {
   const d = draft();
   if (!d) return;
   stale.set(null);
-  await openItem(d.id);
+  await openItem(d.id, true);
 }
 
 export const deleteAsk = signal<string | null>(null);

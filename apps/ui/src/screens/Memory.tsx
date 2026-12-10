@@ -141,11 +141,11 @@ function Section(props: { kind: (typeof KINDS)[number] }) {
   return (
     <If when={items().length > 0}>
       <View class="gap-2" role="group" accessibilityLabel={props.kind.title}>
-        <View class="flex-row items-baseline gap-2 px-1">
+        <View class="flex-row flex-wrap items-baseline gap-x-2 px-1">
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
             {props.kind.title}
           </Text>
-          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.kind.hint}</Text>
+          <Text class="min-w-0 shrink text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.kind.hint}</Text>
         </View>
         <View class="rounded-(--radius-card) border border-border bg-surface">
           <Each of={items()} key={(m) => m.id}>

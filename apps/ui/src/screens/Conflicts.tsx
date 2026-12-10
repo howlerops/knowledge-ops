@@ -125,13 +125,14 @@ function Compare(props: { conflict: Conflict }) {
     if (p === null) return 0;
     const per = wide() ? 34 : 56;
     const lines = Math.max(...p.map((k) => Math.ceil(k.statement.length / per)), 1);
-    return wide() ? lines * 22 + 16 : lines * 2 * 22 + 24;
+    return wide() ? lines * 21 + 2 : lines * 2 * 21 + 2;
   };
   return (
     <If when={pair()}>
       {(p) => (
         <View class="gap-2" role="group" accessibilityLabel="Where the statements differ">
           <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Where they differ</Text>
+          <View class="overflow-hidden rounded-(--radius-control) border border-glass-border bg-surface-2 p-2">
           <DiffView
             oldValue={p()[0].statement}
             newValue={p()[1].statement}
@@ -141,9 +142,10 @@ function Compare(props: { conflict: Conflict }) {
             softWrap
             contextLines={0}
             accessibilityLabel={`Compared: ${p()[0].statement} and ${p()[1].statement}`}
-            class="overflow-hidden rounded-(--radius-control) border border-border"
+            class="overflow-hidden rounded-md"
             style={{ height: height() }}
           />
+          </View>
         </View>
       )}
     </If>

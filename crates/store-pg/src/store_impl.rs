@@ -11,8 +11,8 @@ use ko_store::job_reads;
 use ko_store::merge::{Merge, three_way};
 use ko_store::snapshot::{Snapshot, changes_from_diff};
 use ko_store::{
-    BranchInfo, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeOutcome, MergeResolution, NodeVersion,
-    Purge, Purged, Ref, SearchHit, Store, StoreError, props_mention,
+    BranchInfo, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeOutcome,
+    MergeResolution, NodeVersion, Purge, Purged, Ref, SearchHit, Store, StoreError, props_mention,
 };
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;

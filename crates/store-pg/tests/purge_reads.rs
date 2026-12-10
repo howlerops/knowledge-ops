@@ -70,7 +70,9 @@ async fn the_diff_of_a_commit_and_its_parent_is_the_general_diff_and_reads_only_
 
     // A graph with a few hundred nodes, then commits that add, change, delete and re-put
     // the same value (no entry), with edges.
-    let bulk: Vec<Node> = (0..1500).map(|i| node("Doc", &format!("bulk {i}"))).collect();
+    let bulk: Vec<Node> = (0..1500)
+        .map(|i| node("Doc", &format!("bulk {i}")))
+        .collect();
     let c1 = both(&pg, &mem, &c, 1, |s| {
         for n in &bulk {
             s.put_node(n.clone());
@@ -81,7 +83,9 @@ async fn the_diff_of_a_commit_and_its_parent_is_the_general_diff_and_reads_only_
     let b = node("Claim", "beta");
     let e = Edge::new("about", a.id, b.id);
     let c2 = both(&pg, &mem, &c, 2, |s| {
-        s.put_node(a.clone()).put_node(b.clone()).put_edge(e.clone());
+        s.put_node(a.clone())
+            .put_node(b.clone())
+            .put_edge(e.clone());
     })
     .await;
     let c3 = both(&pg, &mem, &c, 3, |s| {
@@ -192,7 +196,13 @@ async fn the_history_reads_answer_as_memory_does_and_do_not_walk_the_commits() {
     let norm = |v: Vec<ko_store::NodeVersion>| {
         let mut out: Vec<(String, String, String)> = v
             .into_iter()
-            .map(|x| (x.node.id.to_string(), x.commit.to_string(), format!("{:?}", x.node.props)))
+            .map(|x| {
+                (
+                    x.node.id.to_string(),
+                    x.commit.to_string(),
+                    format!("{:?}", x.node.props),
+                )
+            })
             .collect();
         out.sort();
         out
@@ -205,9 +215,16 @@ async fn the_history_reads_answer_as_memory_does_and_do_not_walk_the_commits() {
     );
     println!("probe: {} statements, {} bytes", used.0, used.1);
     assert!(used.0 <= 4, "{} statements for a probe of one id", used.0);
-    assert!(used.1 < 20_000, "{} bytes read for a probe of one id", used.1);
+    assert!(
+        used.1 < 20_000,
+        "{} bytes read for a probe of one id",
+        used.1
+    );
     assert!(got.iter().all(|v| props_mention(&v.node.props, target.id)));
-    let want = mem.node_versions_mentioning(&c, &[target.id]).await.unwrap();
+    let want = mem
+        .node_versions_mentioning(&c, &[target.id])
+        .await
+        .unwrap();
     assert_eq!(got.len(), 3, "two pack versions and the turn");
     assert_eq!(norm(got), norm(want));
 
@@ -266,7 +283,11 @@ async fn a_purge_reads_the_commits_after_its_boundary_and_not_the_whole_history(
     println!("purge: {} statements, {} bytes", used.0, used.1);
     assert_eq!(done.versions, 1, "{done:?}");
     assert_eq!(done.commits.len(), 1);
-    assert!(used.0 <= 14, "the purge's statements do not grow with history: {}", used.0);
+    assert!(
+        used.0 <= 14,
+        "the purge's statements do not grow with history: {}",
+        used.0
+    );
     assert!(
         used.1 < 12_000,
         "the purge reads the commits after its boundary, not all of them: {} bytes",
