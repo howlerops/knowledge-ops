@@ -32,7 +32,7 @@ rm -f $R/logs/S1.server.log $R/res/$NAME.jsonl $R/stub-$NAME.txt
 case $KIND in
   held) python3 -I plans192.py fixed 10000 ${6} ${5} ${7} ${9:-8} || exit 1 ;;
   start) python3 -I plans192.py start || exit 1 ;;
-  live) python3 -I plans192.py live $5 10000 || exit 1 ;;
+  live) python3 -I plans192.py live $5 ${ALREADY:-10000} || exit 1 ;;
 esac
 ( while true; do echo "$(date +%s.%N) $(curl -s http://127.0.0.1:39930/_stats)" >> $R/stub-$NAME.txt; sleep 2; done ) &
 SP=$!

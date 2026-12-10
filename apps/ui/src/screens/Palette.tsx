@@ -4,6 +4,7 @@ import type { CommandItem } from "nsh/base";
 import { closePalette, entries, paletteLoading, paletteOpen, paletteQuery, setPaletteQuery } from "../state/palette";
 import { Glass } from "../ui/Glass";
 import { Icon } from "../ui/Icon";
+import { keyboardHints } from "../state/shell";
 
 /**
  * The command palette: nsh's `Command` in a `Dialog`, drawn on the strong glass material. The
@@ -51,9 +52,10 @@ export function Palette() {
           separatorClass="h-0"
           itemClass="group h-11 flex-row items-center rounded-(--radius-pill) px-3 focus:bg-accent/15 hover:bg-text/10"
           searchPrefix={<Icon name="search" tone="text-2" size={20} />}
-          empty={<Text class="px-4 py-8 text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Nothing matches. Press Enter on Ask to put it as a question.</Text>}
+          empty={<Text class="px-4 py-8 text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{keyboardHints() ? "Nothing matches. Press Enter on Ask to put it as a question." : "Nothing matches. Tap Ask to put it as a question."}</Text>}
           footer={
-            <View class="h-9 flex-row items-center justify-between border-t border-glass-border px-4">
+            // The keys are only described where there is a keyboard.
+            !keyboardHints() ? undefined : <View class="h-9 flex-row items-center justify-between border-t border-glass-border px-4">
               <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Enter opens, Esc closes</Text>
               <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{keymap.label("mod+k")}</Text>
             </View>

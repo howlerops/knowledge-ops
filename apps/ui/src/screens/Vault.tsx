@@ -1,5 +1,5 @@
 import { Notified } from "../ui/Toast";
-import { cleanup, computed, effect, keymap, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import { cleanup, computed, effect, keymap, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Sheet } from "nsh/base";
 import type { VaultItem } from "../api";
@@ -695,7 +695,7 @@ function DetailFrame(props: { title: string; description: string; sheet: boolean
     </View>
   );
   const scroll = (
-    <Scroll class="flex-1" contentStyle={{ paddingBottom: props.sheet ? 40 : 24 }}>
+    <Scroll class="flex-1" contentStyle={{ paddingBottom: props.sheet ? 40 + Math.round(safeArea().bottom) : 24 }}>
       <View class="gap-6 px-5 pb-4 pt-2">{props.children}</View>
     </Scroll>
   );

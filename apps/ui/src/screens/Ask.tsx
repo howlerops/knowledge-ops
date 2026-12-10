@@ -5,7 +5,7 @@ import { api } from "../api";
 import type { Citation, Conflict, UnansweredReason } from "../api";
 import { go } from "../state/router";
 import { greetingName, me } from "../state/session";
-import { keyboardHints, narrow, openConflicts, touchUi } from "../state/shell";
+import { chromeBottom, keyboardHints, narrow, openConflicts, touchUi } from "../state/shell";
 import {
   activeId,
   activeThread,
@@ -44,6 +44,7 @@ import { newThread } from "../state/thread";
 import { Button, FOCUS, IconButton, LockToggle, TextButton } from "../ui/Button";
 import { AttachBar, FileChipView, hiddenFilesLine } from "../ui/Attach";
 import { Composer } from "../ui/Composer";
+import { BottomFade } from "../ui/Glass";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Callout, Column, Empty, Meter, Skeleton } from "../ui/Parts";
@@ -934,10 +935,13 @@ export function Ask() {
             class={
               empty()
                 ? "flex-1 items-center justify-center gap-6 px-4 pb-12"
-                : "absolute inset-x-0 bottom-0 items-center bg-linear-to-t from-bg via-bg/95 to-bg/0 px-4 pb-4 pt-8"
+                : "absolute inset-x-0 bottom-0 items-center px-4 pb-4 pt-8"
             }
             style={empty() ? undefined : { pointerEvents: "box-none" }}
           >
+            <If when={!empty()}>
+              <BottomFade below={chromeBottom()} />
+            </If>
             <If when={empty()}>
               <Greeting />
             </If>

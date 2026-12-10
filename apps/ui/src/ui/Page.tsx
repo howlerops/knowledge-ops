@@ -46,6 +46,26 @@ export function PageHeader(props: { title: string; description: string; actions?
   );
 }
 
+/**
+ * For a screen that is a header over a long `List` (the list is the scroll view): the same arrangement as a `Page`.
+ * Call it once in the screen; give the list its `header` (the title block), `onScroll` and `underChrome()`, so the
+ * whole screen scrolls under the bars and keeps clear of the tab bar at its foot.
+ */
+export function useLargeTitle(): { onScroll: (e: { offset: { y: number } }) => void } {
+  largeTitles.update((n) => n + 1);
+  titleScroll.set(0);
+  cleanup(() => largeTitles.update((n) => n - 1));
+  return { onScroll: (e) => titleScroll.set(e.offset.y) };
+}
+
+/** Props that make a scroll view or list run under the floating chrome and keep its content clear of it. */
+export function underChrome(): { style: Record<string, unknown>; contentStyle: Record<string, unknown> } {
+  return {
+    style: { marginTop: -chromeTop(), marginBottom: -chromeBottom() },
+    contentStyle: { paddingTop: chromeTop(), paddingBottom: chromeBottom() },
+  };
+}
+
 /** A scrolling page in the reading column, under the glass chrome. */
 export function Page(props: {
   title: string;

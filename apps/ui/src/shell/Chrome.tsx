@@ -2,6 +2,7 @@ import { keymap, Scroll, Text, View, windowSize } from "nsh";
 import { Button as BaseButton, Menu, MenuItem, Sheet } from "nsh/base";
 import { FOCUS, IconButton } from "../ui/Button";
 import { Glass, material } from "../ui/Glass";
+import { solidMaterial } from "../ui/looks";
 import { Avatar } from "../ui/Avatar";
 import { Icon } from "../ui/Icon";
 import type { IconName } from "../ui/Icon";
@@ -33,7 +34,7 @@ function Count(props: { n: number }) {
   return (
     <View class="h-5 min-w-5 items-center justify-center rounded-full bg-warn-soft px-1.5">
       <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-warn" style={{ fontVariant: ["tabular-nums"] }}>
-        {String(props.n)}
+        {props.n > 99 ? "99+" : String(props.n)}
       </Text>
     </View>
   );
@@ -397,10 +398,10 @@ function TabBadge(props: { n: number }) {
   return (
     <View
       class="absolute items-center justify-center rounded-full bg-warn-soft"
-      style={{ left: ICON, top: -6, height: 16, minWidth: 16, paddingHorizontal: 4 }}
+      style={{ left: ICON, top: -6, height: 16, width: props.n > 99 ? 28 : props.n > 9 ? 22 : 16 }}
       accessibilityLabel={`${props.n} open`}
     >
-      <Text class="font-medium text-warn" style={{ fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"], numberOfLines: 1 }}>
+      <Text class="font-medium text-warn" style={{ fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"] }}>
         {props.n > 99 ? "99+" : String(props.n)}
       </Text>
     </View>
@@ -447,6 +448,20 @@ function TabCell(props: { label: string; icon: IconName; on: boolean; onPress: (
 export function TabBar() {
   const inMore = () => MORE_IDS.includes(screen() as ScreenId) || screen() === "settings";
   return (
+    <>
+      {/* Under the bar, to the page's edge: the content that has passed beneath it blurs away here, so the page does
+          not end in a line of cut text (the browser's own toolbar may float over this strip). The fill is clear: only the blur. */}
+      <Glass
+        kind="bar"
+        class="absolute inset-x-0 bottom-0 rounded-none border-0"
+        highlight={false}
+        style={{
+          height: tabBarBottom() + LAYOUT.tabBar + LAYOUT.tabBarGap + 16,
+          pointerEvents: "none",
+          ...(solidMaterial() ? {} : { backgroundColor: "transparent" }),
+          maskImage: "linear-gradient(to bottom, #0000, #000 32px)",
+        }}
+      />
     <View
       class="absolute left-0 right-0 items-center"
       style={{ bottom: tabBarBottom(), paddingLeft: LAYOUT.tabBarGap + Math.round(safeArea().left), paddingRight: LAYOUT.tabBarGap + Math.round(safeArea().right), pointerEvents: "box-none" }}
@@ -465,6 +480,7 @@ export function TabBar() {
         <TabCell label="More" icon="dots" on={inMore()} onPress={() => drawerOpen.set(true)} />
       </Glass>
     </View>
+    </>
   );
 }
 
@@ -546,6 +562,7 @@ export function MoreSheet(props: { me: Me }) {
             <SheetRow icon="logout" label="Sign out" onPress={go2(signOut)} />
           </View>
         </Scroll>
+        <View style={{ height: Math.round(safeArea().bottom) }} />
       </View>
     </Sheet>
   );

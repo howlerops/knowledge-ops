@@ -71,6 +71,14 @@ const SWAP_RETRY_PAUSE: Duration = Duration::from_millis(25);
 /// `scrub` gives up after this many steps of a second each.
 const SCRUB_MAX_STEPS: u32 = 7_200;
 
+static SWAP_DETAIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Where the most recent swap spent its time (detach, tail copy, renames and attach), for measurements.
+#[doc(hidden)]
+pub fn last_swap_detail() -> String {
+    SWAP_DETAIL.lock().map(|d| d.clone()).unwrap_or_default()
+}
+
 static LAST_SWAP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How long the most recent swap of this process held its locks, from `BEGIN` to `COMMIT`, in
@@ -623,6 +631,7 @@ impl PgStore {
         t: &str,
         run: &Run,
     ) -> Result<Option<Unit>, PgStoreError> {
+        let t0 = Instant::now();
         // Branches first, then the run row: the order a purge takes them in.
         sqlx::query("SELECT name FROM branches WHERE tenant = $1 ORDER BY name FOR UPDATE")
             .bind(tenant)
@@ -651,6 +660,7 @@ impl PgStore {
         )))
         .execute(&mut *tx)
         .await?;
+        let t1 = Instant::now();
         let left: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM (SELECT 1 FROM commits WHERE tenant = $1 AND seq > $2 LIMIT $3) s",
         )
@@ -673,6 +683,7 @@ impl PgStore {
             SWAP_TAIL_MAX + 1,
         )
         .await?;
+        let t2 = Instant::now();
         let old = format!("{t}_old");
         let indexes: Vec<String> = sqlx::query_scalar(
             "SELECT k.relname::text FROM pg_index i JOIN pg_class k ON k.oid = i.indexrelid \
@@ -707,6 +718,14 @@ impl PgStore {
         .bind(copied)
         .execute(&mut *tx)
         .await?;
+        if let Ok(mut d) = SWAP_DETAIL.lock() {
+            *d = format!(
+                "branch_locks_and_detach_ms={} tail_rows={copied} tail_ms={} renames_attach_ms={}",
+                (t1 - t0).as_millis(),
+                (t2 - t1).as_millis(),
+                t2.elapsed().as_millis()
+            );
+        }
         Ok(None)
     }
 
@@ -775,14 +794,17 @@ async fn copy_tail(
     to: i64,
     limit: i64,
 ) -> Result<(i64, i64, Option<i64>), sqlx::Error> {
+    // One primary-key probe per (node, commit) pair: the `LIMIT 1` keeps the planner from turning
+    // the join into a scan of the whole partition, which is what it does once its statistics say the
+    // lists are long (found by the 30,000-record measurement: the swap took 70 s).
     let row = sqlx::query(AssertSqlSafe(format!(
         "WITH cs AS (SELECT seq, changed_nodes FROM commits \
                       WHERE tenant = $1 AND seq > $2 AND seq <= $3 ORDER BY seq LIMIT $4), \
-         ids AS (SELECT DISTINCT unnest(changed_nodes) AS id FROM cs), \
+         pairs AS (SELECT DISTINCT unnest(changed_nodes) AS id, seq FROM cs), \
          ins AS (INSERT INTO {shadow} (tenant, node_id, seq, props, tokens, ty) \
-                 SELECT x.tenant, x.node_id, x.seq, x.props, x.tokens, x.ty FROM {t} x \
-                 WHERE x.tenant = $1 AND x.node_id IN (SELECT id FROM ids) \
-                   AND x.seq IN (SELECT seq FROM cs) \
+                 SELECT x.tenant, x.node_id, x.seq, x.props, x.tokens, x.ty FROM pairs p \
+                 CROSS JOIN LATERAL (SELECT tenant, node_id, seq, props, tokens, ty FROM {t} \
+                                     WHERE tenant = $1 AND node_id = p.id AND seq = p.seq LIMIT 1) x \
                  ON CONFLICT DO NOTHING RETURNING 1) \
          SELECT (SELECT count(*) FROM ins) AS n, (SELECT count(*) FROM cs) AS commits, \
                 (SELECT max(seq) FROM cs) AS last"

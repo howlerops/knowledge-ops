@@ -7,7 +7,7 @@
 //     full-height box (`bottom: auto`), not one measured once.
 //  2. Whatever the app's box does not cover (the strip under Safari's floating toolbar, which Safari draws
 //     the page's own background in) is the colour of the wash at the app's edge, not white or black: the
-//     `html` background is a gradient from the wash's top-edge colour to its bottom-edge colour.
+//     `html` background is the wash's colours along its bottom edge (and along its top edge, for the stretch under the status bar).
 //  3. `theme-color` (the status bar area in Safari before iOS 26 and in Chrome) is the wash's top-edge colour.
 //
 // The edge colours are read from the app's own drawing (the root's background and the wash's three pools,
@@ -46,11 +46,11 @@ function find() {
   return { canvas, base, wash, pools };
 }
 
-/** The colour of the app at the top or bottom edge, averaged along it. */
+/** The colours of the app along its top or bottom edge: `SAMPLES` of them, left to right. */
 function edge(found, which) {
   const box = found.canvas.getBoundingClientRect();
   const y = which === TOP ? 0 : box.height;
-  let sum = [0, 0, 0];
+  const out = [];
   for (let s = 0; s < SAMPLES; s++) {
     const x = (box.width * s) / (SAMPLES - 1);
     let c = found.base.slice();
@@ -63,10 +63,15 @@ function edge(found, which) {
       const k = Math.max(0, 1 - d / radius);
       if (k > 0) c = over(c, color, k);
     }
-    sum = sum.map((v, i) => v + c[i] / SAMPLES);
+    out.push(c);
   }
-  return sum;
+  return out;
 }
+
+/** The average of a row of colours. */
+const mean = (row) => [0, 1, 2].map((i) => row.reduce((a, c) => a + c[i], 0) / row.length);
+/** A row of colours as a left-to-right gradient. */
+const across = (row) => `linear-gradient(to right, ${row.map(css).join(", ")})`;
 
 export async function createHost() {
   const html = document.documentElement;
@@ -87,16 +92,16 @@ export async function createHost() {
     if (!found) return false;
     const top = edge(found, TOP);
     const bottom = edge(found, BOTTOM);
-    const key = css(top) + css(bottom);
+    const key = top.map(css).join() + bottom.map(css).join();
     if (key === applied) return true;
     applied = key;
-    // 2. The page's own background, beyond the app's box.
-    html.style.backgroundColor = css(bottom);
-    html.style.backgroundImage = `linear-gradient(${css(top)}, ${css(bottom)})`;
+    // 2. The page's own background, beyond the app's box (Safari draws it beside its toolbar, and under the status bar):
+    // the wash's colours along the bottom edge, and along the top edge for the first stretch down from it.
+    html.style.background = `${across(top)} top / 100% 160px no-repeat, ${across(bottom)}, ${css(mean(bottom))}`;
     document.body.style.background = "transparent";
     // 3. The browser's colour for its own bars.
     for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.remove();
-    theme.content = css(top);
+    theme.content = css(mean(top));
     document.head.append(theme);
     return true;
   }

@@ -173,13 +173,14 @@ async fn blocking_time_of_the_scrub_at_two_sizes() {
             };
             println!(
                 "RESULT records={records} mode={mode} partition_mb={:.1} seed_s={:.1} scrub_s={:.2} \
-                 longest_read_ms={} longest_commit_ms={} probe_commits={writes} swap_ms={}",
+                 longest_read_ms={} longest_commit_ms={} probe_commits={writes} swap_ms={} ({})",
                 bytes as f64 / 1_048_576.0,
                 seed_s.as_secs_f64(),
                 took.as_secs_f64(),
                 read.as_millis(),
                 write.as_millis(),
-                ko_store_pg::last_swap_millis()
+                ko_store_pg::last_swap_millis(),
+                ko_store_pg::last_swap_detail()
             );
         }
     }

@@ -111,6 +111,42 @@ Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more,
   the glass at the lightest and darkest wash points in both modes from `theme.json`. `ui_glass_screenshots` writes
   `docs/glass-<screen>-<light|dark>-<desktop|phone>.png` at 2x.
 
+## Phone polish: the bar, the page under it, and text in its box (spec 0197)
+
+- **Why the tab bar looked cut off.** nsh 0.8.0 writes the page's own colours as fixed white and black (`html, body`
+  background, `theme-color`, the manifest) and gives the app a `position: fixed; inset: 0` box. On an iPhone, Safari's
+  floating toolbar leaves that box ending above it (the dynamic viewport), and what lies below the box is the page's
+  own background: flat white, where the app's wash is a lavender gradient. The wash stopped in a straight line under the
+  bar and a flat band filled the rest. The fix is on the page, in `host.js` (nsh.json `web.host`, which runs once on the
+  web page with the DOM): the app's box is `100dvh` (`100vh` first for a browser without `dvh`; never a measured
+  height), the `html` background is the wash's own colours along its bottom edge (and its top edge, under the status
+  bar), and `theme-color` is the wash's top-edge colour. The colours are read from the app's drawing (the root's
+  background and the three wash pools), so a customised theme and Classic (no wash) are followed. `viewport-fit=cover`
+  was already in nsh's page template; the safe-area insets are read by `safeArea()`.
+- **Not settable with nsh 0.8.0:** the manifest's `theme_color` and `background_color` (fixed `#ffffff`/`#000000`; they only
+  matter once the app is installed to the home screen, where the page's `theme-color` still applies), the `index.html`
+  template (no hook beyond `web.host`), and `apple-mobile-web-app-status-bar-style`. Safari from iOS 26 ignores
+  `theme-color`, and tints its bars from the page's own background and fixed elements, which is why the `html`
+  background matters most.
+- **Tab bar** (`shell/Chrome.tsx`): a floating capsule with the same gap (12) left, right and bottom (the bottom one is
+  `max(12, safe-area inset)`: `tabBarBottom()` in `state/shell.ts`), a corner radius of half its height, five equal
+  cells whose selected fill is the cell (equal insets all round), one label weight in both states (selection is colour),
+  one line, 12 points (11 below 360 wide). The count badge sits at the icon's top right, outside the icon, "99+" above 99.
+  Under the bar a clear blur layer to the page's edge softens content that has passed beneath it. Every scrolling screen
+  keeps `chromeBottom()` (bar, gap, and the same gap above it) clear at its foot (`UnderScroll`, `useLargeTitle` and
+  `underChrome` in `ui/Page.tsx` for a `List` with a header).
+- **Top bar:** glass with a mask that fades out below it (no hard edge), clear over a large title, and its own small title
+  only once the page has scrolled under it (not on the empty Ask screen, whose greeting is its heading).
+- **Touch:** `touchUi()` (a coarse pointer or a narrow window) makes buttons, text buttons, icon buttons and fields at
+  least 44 points tall and the suggestion chips a full-width list; `keyboardHints()` (no coarse pointer, 600+ wide)
+  shows "Enter to send..." and the palette's key line. Interviews: Language is a `Select` of the languages the speech
+  models name (the server takes any BCP 47 tag), defaulting to the device's language.
+- **Tests (mock suite):** `ui_phone_tab_bar_floats_with_equal_cells_gaps_and_insets` (320, 390, 430 wide, several heights),
+  `ui_phone_page_runs_under_the_bar_to_the_bottom_edge_*` (pixels under the bar, a live resize between 844, 760 and 664, and
+  a shortened box standing for Safari's toolbar), `ui_phone_no_text_escapes_its_box_or_the_screen_at_*` (every main screen,
+  the More sheet) with a self-test of the checker. Chromium cannot draw Safari's toolbar or WebKit's `dvh`; see the
+  report of 0197 for what only a real iPhone confirms.
+
 ## Files: list and file side by side, content search (spec 0195)
 
 - **Two panes** (`screens/Vault.tsx`). From 1100 wide the list stays loaded on the left and the open file shows on the

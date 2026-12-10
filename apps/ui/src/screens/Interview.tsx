@@ -22,6 +22,8 @@ import {
   refreshInterviewList,
   resumable,
 } from "../state/interviews";
+import { BottomFade } from "../ui/Glass";
+import { chromeBottom } from "../state/shell";
 import { MOTION } from "../ui/motion";
 import { PULSE } from "../ui/motion";
 
@@ -620,9 +622,10 @@ function Conversation() {
         </Scroll>
         <If when={!completed() && !finishing()}>
           <View
-            class="absolute inset-x-0 bottom-0 items-center gap-2 bg-linear-to-t from-bg via-bg/95 to-bg/0 px-4 pb-4 pt-8"
+            class="absolute inset-x-0 bottom-0 items-center gap-2 px-4 pb-4 pt-8"
             style={{ pointerEvents: "box-none" }}
           >
+            <BottomFade below={chromeBottom()} />
             <ErrorLine message={failure()} />
             <ErrorLine message={playError()} />
             <View class="flex-row">
