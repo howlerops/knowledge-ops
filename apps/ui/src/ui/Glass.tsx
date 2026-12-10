@@ -1,5 +1,6 @@
 import { View } from "nsh";
 import type { JSX } from "nsh";
+import type { AccessibilityRole } from "nsh/base";
 import { solidMaterial, washShown } from "./looks";
 
 /** Backdrop filter of the material: a strong blur and a lift in saturation, as iOS draws it. */
@@ -34,7 +35,7 @@ export function Glass(props: {
   const fill = () => (solidMaterial() ? "bg-glass-solid" : props.kind === "strong" ? "bg-glass-strong" : "bg-glass");
   return (
     <View
-      role={props.role as never}
+      role={props.role as AccessibilityRole}
       accessibilityLabel={props.accessibilityLabel}
       ios={{ backdropMaterial: props.kind === "strong" ? "thick" : "regular" }}
       class={`${fill()} border border-glass-border ${props.class ?? ""}`}
@@ -62,7 +63,7 @@ export function Glass(props: {
 export function Wash() {
   return (
     <If when={washShown()}>
-      <View class="absolute inset-0 overflow-hidden" style={{ pointerEvents: "none" }} accessibilityHidden>
+      <View class="absolute inset-0 overflow-hidden" style={{ pointerEvents: "none" }} accessibilityElementsHidden>
         <View class="absolute bg-radial from-wash-1 to-transparent" style={{ left: -260, top: -300, width: 900, height: 900, borderRadius: 450 }} />
         <View class="absolute bg-radial from-wash-2 to-transparent" style={{ right: -300, top: 40, width: 820, height: 820, borderRadius: 410 }} />
         <View class="absolute bg-radial from-wash-3 to-transparent" style={{ left: 160, bottom: -420, width: 880, height: 880, borderRadius: 440 }} />

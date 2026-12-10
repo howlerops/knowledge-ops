@@ -43,10 +43,22 @@ pub(crate) async fn all_commits(
     conn: &mut PgConnection,
     tenant: Uuid,
 ) -> Result<HashMap<String, CommitInfo>, StoreError> {
+    commits_from(conn, tenant, 0).await
+}
+
+/// The commits of the tenant with `seq >= from`, by id. A commit's parents always have a smaller
+/// `seq`, so every descendant of the commit at `from` is in this set (spec 0190): a purge reads
+/// the few commits after its boundary, not the whole history.
+pub(crate) async fn commits_from(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    from: i64,
+) -> Result<HashMap<String, CommitInfo>, StoreError> {
     let rows = sqlx::query(
-        "SELECT id, seq, line, depth, lin_lines, lin_max, parents FROM commits WHERE tenant = $1",
+        "SELECT id, seq, line, depth, lin_lines, lin_max, parents FROM commits WHERE tenant = $1 AND seq >= $2",
     )
     .bind(tenant)
+    .bind(from)
     .fetch_all(conn)
     .await
     .map_err(be)?;

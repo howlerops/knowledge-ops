@@ -240,7 +240,17 @@ impl Tenant {
         // writer, so a fresh one is made for the rewrite and then kept.
         let mut guard = lock(&self.writer);
         let mut w = self.settled_writer(&mut guard)?;
-        let segments = self.index.searchable_segment_ids().map_err(text_err)?;
+        // Only a segment that holds a deleted document can hold a term that only the removed
+        // nodes had; every other segment is left as it is (spec 0190: the rewrite is the size of
+        // the segments the erased nodes were in, not of the tenant's whole index).
+        let segments: Vec<_> = self
+            .index
+            .searchable_segment_metas()
+            .map_err(text_err)?
+            .into_iter()
+            .filter(|m| m.has_deletes())
+            .map(|m| m.id())
+            .collect();
         if !segments.is_empty() {
             w.merge(&segments).wait().map_err(text_err)?;
         }
