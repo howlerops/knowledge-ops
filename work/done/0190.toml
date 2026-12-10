@@ -1,0 +1,6 @@
+id = "0190"
+commit = "d64044374861"
+landed_at = "2026-12-10T19:09:16Z"
+agent = "w0190"
+tests_passed = 352
+notes = "purge reads versions from the store; lane hold 17.7-21.9 s to 1.6-2.7 s at 3,000 records; scrub still grows with the tenant; graph/api patch applied by the lead"

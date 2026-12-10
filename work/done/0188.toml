@@ -1,0 +1,6 @@
+id = "0188"
+commit = "d64044374861"
+landed_at = "2026-12-10T19:09:15Z"
+agent = "w0188"
+tests_passed = 207
+notes = "cross-subject verdicts vouched instead of dropped; candidate places for other subjects; answers show both values; fixture 8 of 9 with the real model, full seed not re-run"

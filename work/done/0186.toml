@@ -1,0 +1,6 @@
+id = "0186"
+commit = "d64044374861"
+landed_at = "2026-12-10T19:09:14Z"
+agent = "w0186"
+tests_passed = 142
+notes = "Files phone layout, no-text row, workspace name field; mock 142/142 by the worker, real 29/29"

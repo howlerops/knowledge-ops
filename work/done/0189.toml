@@ -1,0 +1,6 @@
+id = "0189"
+commit = "d64044374861"
+landed_at = "2026-12-10T19:09:16Z"
+agent = "w0189"
+tests_passed = 11
+notes = "PersonErased marker; 403 person_erased, 409 source_erased; sign-in refused; sessions not revoked"

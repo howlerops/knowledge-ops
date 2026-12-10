@@ -210,13 +210,13 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0182 | An erase lands while saves keep landing | 104 | fix | claude-code-standard | landed | 7761ad7 |
 | 0183 | Better filters on the Files screen | 105 | code | claude-code-standard | landed | 50430c6 |
 | 0184 | Seed a demo company, Acme Inc. | 105 | tooling | claude-code-standard | landed | a80076d |
-| 0185 | An admin renames the tenant | 106 | code | claude-code-standard | ready |  |
-| 0186 | Files on a phone: filters first; tenant name in settings | 106 | code | claude-code-standard | ready |  |
-| 0187 | Erasure: late ingest and sources saved during a person erase | 106 | fix | claude-code-standard | ready |  |
-| 0188 | Contradictions the detector misses | 106 | fix | claude-code-standard | ready |  |
-| 0189 | An erased person cannot save; an erased source answers plainly | 107 | fix | claude-code-standard | blocked |  |
-| 0190 | The purge after an erase does not hold the lane for a minute | 107 | fix | claude-code-standard | blocked |  |
-| 0191 | Glass theme and the gallery's components across the app | 107 | code | claude-code-standard | blocked |  |
+| 0185 | An admin renames the tenant | 106 | code | claude-code-standard | landed | d64044374861 |
+| 0186 | Files on a phone: filters first; tenant name in settings | 106 | code | claude-code-standard | landed | d64044374861 |
+| 0187 | Erasure: late ingest and sources saved during a person erase | 106 | fix | claude-code-standard | landed | d64044374861 |
+| 0188 | Contradictions the detector misses | 106 | fix | claude-code-standard | landed | d64044374861 |
+| 0189 | An erased person cannot save; an erased source answers plainly | 107 | fix | claude-code-standard | landed | d64044374861 |
+| 0190 | The purge after an erase does not hold the lane for a minute | 107 | fix | claude-code-standard | landed | d64044374861 |
+| 0191 | Glass theme and the gallery's components across the app | 107 | code | claude-code-standard | landed | d64044374861 |
 
 <!-- adlc:end -->
 
