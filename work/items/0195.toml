@@ -1,0 +1,9 @@
+id = "0195"
+title = "Files list and detail side by side; content search in the UI"
+spec = "docs/specs/0195-files-two-pane.md"
+wave = "108"
+kind = "code"
+depends_on = ["0191"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

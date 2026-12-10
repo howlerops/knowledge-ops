@@ -390,7 +390,7 @@ shape of the real one (`evals/results/superseded/README.md`).
   just-saved theme overwrote typing) and is fixed.
 - Not done from the open list: model calls outside the lane (the next scaling step), a
   second ingest lane, pushing the Files filters into the store, content search in Files, the
-  Postgres-default readiness list, 500,000 records. ADR 0019 is still "proposed".
+  Postgres-default readiness list, 500,000 records. ADR 0019 was accepted by the owner on 2026-12-10.
 - Known flake: `ko-store-pg` `by_prop_cost` buffer count (785 against 782), passes alone.
 
 ## Suggested order

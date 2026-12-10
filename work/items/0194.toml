@@ -1,0 +1,9 @@
+id = "0194"
+title = "Files: content search, and filters answered by the store"
+spec = "docs/specs/0194-files-search-and-store-filters.md"
+wave = "108"
+kind = "code"
+depends_on = ["0183"]
+owns = ["crates/files/**", "crates/api/src/files.rs", "crates/api/tests/files_*.rs", "crates/index/**", "crates/control/src/file*", "crates/control-pg/src/file*"]
+crates = ["ko-files", "ko-api", "ko-index"]
+harness = "claude-code-standard"

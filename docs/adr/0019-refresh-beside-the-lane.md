@@ -1,7 +1,8 @@
 # ADR 0019: A pack refresh runs beside the tenant's lane, not in it
 
-- **Status:** proposed 2026-12-09 by the lead; built under the owner's standing instruction
-  ("the most performant option regardless of the refactor required"). The owner may reject it.
+- **Status:** accepted by the owner 2026-12-10. Proposed 2026-12-09 by the lead and built
+  under the owner's standing instruction ("the most performant option regardless of the
+  refactor required").
 - **Date:** 2026-12-09
 
 ## Context
