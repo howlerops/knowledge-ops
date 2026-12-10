@@ -96,7 +96,7 @@ import { Field } from "../ui/Field";
 import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
 import { Icon } from "../ui/Icon";
 import { LAYOUT } from "../ui/tokens";
-import { material } from "../ui/Glass";
+import { Glass, material } from "../ui/Glass";
 import { Page } from "../ui/Page";
 import { Segmented } from "../ui/Tabs";
 import { collapsed } from "../state/shell";
@@ -682,10 +682,47 @@ function ViewsBlock() {
   );
 }
 
-function ErasedPage(props: { id: string }) {
+/** The frame of the open file: a pane beside the list on a wide window, the body of a sheet on a phone. */
+function DetailFrame(props: { title: string; description: string; sheet: boolean; children: import("nsh").JSX.Element }) {
+  const header = (
+    <View class="flex-row items-start gap-3 px-5 pb-3 pt-4">
+      <View class="min-w-0 flex-1 gap-1">
+        <Text class="text-(length:--fs-title) leading-(--lh-title) font-semibold tracking-heading text-text" role="header" style={{ numberOfLines: 2 }}>
+          {props.title}
+        </Text>
+        <If when={props.description !== ""}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.description}</Text>
+        </If>
+      </View>
+      <IconButton icon="close" label="Close file" onPress={() => backToList()} />
+    </View>
+  );
+  const scroll = (
+    <Scroll class="flex-1" contentStyle={{ paddingBottom: props.sheet ? 40 : 24 }}>
+      <View class="gap-6 px-5 pb-4 pt-2">{props.children}</View>
+    </Scroll>
+  );
+  return props.sheet ? (
+    <View class="flex-1" role="region" accessibilityLabel="File">
+      <View class="items-center pb-1 pt-2">
+        <View class="h-1 w-9 rounded-full bg-text/25" />
+      </View>
+      {header}
+      {scroll}
+    </View>
+  ) : (
+    <Glass class="flex-1 overflow-hidden rounded-(--radius-card)" role="region" accessibilityLabel="File">
+      {header}
+      <View class="h-px bg-border" />
+      {scroll}
+    </Glass>
+  );
+}
+
+function ErasedDetail(props: { id: string; sheet: boolean }) {
   const done = () => erased()[props.id];
   return (
-    <Page title="File erased" description={done()?.name ?? "The file is gone."}>
+    <DetailFrame title="File erased" description={done()?.name ?? "The file is gone."} sheet={props.sheet}>
       <Card>
         <View class="flex-row items-start gap-2">
           <Icon name="check" tone="ok" size={20} />
@@ -695,18 +732,17 @@ function ErasedPage(props: { id: string }) {
           <Button label="Back to the Vault" variant="secondary" onPress={() => backToList()} />
         </View>
       </Card>
-    </Page>
+    </DetailFrame>
   );
 }
 
-function ItemBody() {
+function ItemDetail(props: { sheet: boolean }) {
   const d = () => detail()!;
   return (
-    <Page
+    <DetailFrame
       title={d().name}
       description={`${kindLabel(d().mime, d().name)} · ${formatSize(d().size)} · added by ${d().mine ? "you" : (d().uploader_name ?? "someone")}${d().uploaded_at ? ` ${relative(d().uploaded_at)}` : ""}`}
-      eyebrow="Vault"
-      actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => backToList()} />}
+      sheet={props.sheet}
     >
       <View class="gap-6">
         <View class="flex-row flex-wrap items-center gap-2">
@@ -778,31 +814,13 @@ function ItemBody() {
           </If>
         </Section>
       </View>
-    </Page>
+    </DetailFrame>
   );
 }
 
-function Item(props: { id: string }) {
+function StateDetail(props: { id: string; sheet: boolean }) {
   return (
-    <If when={erased()[props.id]} else={<ItemOpen id={props.id} />}>
-      <ErasedPage id={props.id} />
-    </If>
-  );
-}
-
-function ItemOpen(props: { id: string }) {
-  return (
-    <>
-      <If when={detail()} else={<ItemState id={props.id} />}>
-        <ItemBody />
-      </If>
-    </>
-  );
-}
-
-function ItemState(props: { id: string }) {
-  return (
-    <Page title="Vault" description="One file." actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => { closeItem(); backToList(); }} />}>
+    <DetailFrame title="File" description="" sheet={props.sheet}>
       <If when={detailStatus() === "loading"}>
         <Skeleton rows={2} />
       </If>
@@ -819,37 +837,105 @@ function ItemState(props: { id: string }) {
           <Button label="Try again" variant="secondary" small icon="retry" onPress={() => void loadDetail(props.id)} />
         </View>
       </If>
-    </Page>
+    </DetailFrame>
   );
 }
 
-const open = computed(() => location().item ?? null);
+/** The open file: what the address names, in the pane or sheet it is shown in. */
+function Detail(props: { id: string; sheet: boolean }) {
+  // Escape closes the pane (a sheet closes itself); a text field or an open menu keeps its own Escape.
+  if (!props.sheet) {
+    try {
+      cleanup(keymap.bind("escape", () => backToList(), { scope: "app" }));
+    } catch (_) {
+      // the key is taken by the person's own keys
+    }
+  }
+  return (
+    <If when={erased()[props.id]} else={<If when={detail()} else={<StateDetail id={props.id} sheet={props.sheet} />}><ItemDetail sheet={props.sheet} /></If>}>
+      <ErasedDetail id={props.id} sheet={props.sheet} />
+    </If>
+  );
+}
 
-/** The Vault screen: the list, or one file when the address is `/vault/<id>`. */
+/** Wide window: the list stays loaded on the left, the open file on the right, a handle between them. */
+function Panes() {
+  // The room the two share: the window less the sidebar and the gutters.
+  const room = () => windowSize().width - (collapsed() ? LAYOUT.rail : LAYOUT.sidebar) - 40;
+  /** What the person dragged the list to; until then about 40%. */
+  const dragged = signal<number | null>(null);
+  const listSize = () => Math.min(Math.max(dragged() ?? Math.round(room() * 0.4), LIST_MIN), Math.max(LIST_MIN, room() - DETAIL_MIN));
+  return (
+    <ResizablePanelGroup
+      axis="horizontal"
+      class="flex-1"
+      handleClass="w-[3px] rounded-full bg-transparent group-hover:bg-accent/50 group-active:bg-accent"
+      handleAccessibilityLabel="Resize the list and the file"
+    >
+      <ResizablePanel
+        size={open() !== null ? listSize() : undefined}
+        minSize={open() !== null ? LIST_MIN : undefined}
+        maxSize={open() !== null ? Math.max(LIST_MIN, room() - DETAIL_MIN) : undefined}
+        onResize={({ size }) => dragged.set(Math.round(size))}
+        class="min-w-0"
+      >
+        <List />
+      </ResizablePanel>
+      <ResizablePanel visible={open() !== null} minSize={DETAIL_MIN} class="min-w-0">
+        <View class="flex-1 pb-2 pl-2">
+          <If when={open()}>{(id) => <Detail id={id()} sheet={false} />}</If>
+        </View>
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  );
+}
+const LIST_MIN = 300;
+const DETAIL_MIN = 380;
+
+/** A phone, or a window too narrow for two panes: the list, and the open file as a sheet over it. The list is not unmounted, so its scroll position and filters are as they were. */
+function Stacked() {
+  return (
+    <>
+      <List />
+      <Sheet
+        open={open() !== null && !twoPane()}
+        side="bottom"
+        closeOnSwipe
+        onOpenChange={(e) => {
+          if (!e.open && open() !== null) backToList();
+        }}
+        popupClass={`h-[90%] w-full rounded-t-(--radius-card) ${material("strong")}`}
+        backdropClass="bg-text/30"
+      >
+        <If when={open()}>{(id) => <Detail id={id()} sheet />}</If>
+      </Sheet>
+    </>
+  );
+}
+
+/** The Files screen: the list; with a file open (`/vault/<id>`), the list and the file side by side, or the file as a sheet on a phone. */
 export function Vault() {
+  // The list is up whenever the screen is: it asks once for what the address says. Opening or closing a file does not ask again.
+  effect(() => {
+    untracked(enterList);
+  });
   // The address says which file (or none) is open; this loads what it names.
   effect(() => {
     const id = open();
     untracked(() => {
-      if (id === null) {
-        closeItem();
-        enterList();
-      } else {
-        void loadDetail(id);
-      }
+      if (id === null) closeItem();
+      else void loadDetail(id);
     });
   });
   // The address can move while the list is up (a link, the back button, the sidebar): the filters follow
   // it. The router sets the address after the signal that moves the screen, so look once that is done.
   effect(() => {
     location();
-    untracked(() => {
-      if (open() === null) setTimeout(followAddress, 0);
-    });
+    untracked(() => setTimeout(followAddress, 0));
   });
   return (
-    <If when={open()} else={<List />}>
-      {(id) => <Item id={id()} />}
+    <If when={twoPane()} else={<Stacked />}>
+      <Panes />
     </If>
   );
 }
