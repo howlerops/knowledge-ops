@@ -221,8 +221,7 @@ pub trait Store: Send + Sync {
     }
 
     /// Every edge of type `ty` that points at one of `to` in any commit (each stored edge once,
-    /// however many commits carry it; an edge deleted by the commit that changed it is not
-    /// returned).
+    /// however many commits carry it; the stored version a deletion writes is not an edge).
     async fn edges_to_ever(
         &self,
         _ctx: &TenantCtx,

@@ -38,7 +38,7 @@ export function Field(props: {
         onChange={({ value }) => props.onChange(value)}
         onCompositionChange={ime.onCompositionChange}
         onSubmit={submit}
-        class={`rounded-(--radius-pill) border border-border bg-surface px-4 text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
+        class={`${props.multiline ? "rounded-(--radius-control)" : "rounded-(--radius-pill)"} border border-border bg-surface px-4 text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
           props.multiline ? (props.tall ? "min-h-72 py-2" : props.compact ? "min-h-16 py-2" : "min-h-24 py-2") : "h-(--control-h)"
         }`}
       />

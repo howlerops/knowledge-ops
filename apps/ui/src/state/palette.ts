@@ -12,6 +12,7 @@ import { can, signOut } from "./session";
 import { drawerOpen, focusRequest } from "./shell";
 import { ask as askDraft, draft, goAsk, newThread, threads } from "./thread";
 import { setLook, look } from "../ui/looks";
+import type { IconName } from "../ui/Icon";
 
 export const paletteOpen = signal(false);
 export const paletteQuery = signal("");
@@ -25,7 +26,7 @@ export interface Entry {
   keywords?: string[];
   /** A line under the label. */
   detail?: string;
-  icon: "chat" | "folder" | "gear" | "pen" | "logout" | "plus" | "file" | "spark" | "search";
+  icon: IconName;
   run: () => void;
 }
 
@@ -100,10 +101,13 @@ function open(screen: Screen): void {
 export function askFromPalette(text: string): void {
   newThread();
   go({ screen: "ask", branch: null, thread: null });
-  draft.set(text);
   drawerOpen.set(false);
-  askDraft();
-  focusRequest.update((n) => n + 1);
+  // After the address has been synced (it clears a thread the address does not name), the question is asked.
+  setTimeout(() => {
+    draft.set(text);
+    askDraft();
+    focusRequest.update((n) => n + 1);
+  }, 0);
 }
 
 /** Every entry the palette can show for the query now, in the order it shows them. */
@@ -122,7 +126,7 @@ export function entries(q: string): Entry[] {
   }
   const has = (s: string, extra: string[] = []) => text === "" || [s, ...extra].some((x) => x.toLowerCase().includes(text.toLowerCase()));
   for (const s of SCREENS) {
-    if (has(s.label, ["go to", "open"])) out.push({ id: `screen:${s.id}`, label: s.label, group: "Go to", icon: s.id === "vault" ? "folder" : "chat", detail: undefined, run: () => open(s.id) });
+    if (has(s.label, ["go to", "open"])) out.push({ id: `screen:${s.id}`, label: s.label, group: "Go to", icon: s.icon, detail: undefined, run: () => open(s.id) });
   }
   const actions: Entry[] = [
     { id: "act:new", label: "New question", group: "Actions", icon: "plus", run: () => { newThread(); go({ screen: "ask", branch: null, thread: null }); drawerOpen.set(false); focusRequest.update((n) => n + 1); } },

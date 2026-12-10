@@ -195,6 +195,14 @@ pub fn scan_dir(dir: &Path, needle: &str) -> usize {
 /// Relays connections to `target`, counting statements the client runs. Returns the relay's
 /// port and the counter.
 pub async fn relay(target: (String, u16)) -> (u16, Arc<AtomicUsize>) {
+    let (port, count, _) = relay_bytes(target).await;
+    (port, count)
+}
+
+/// [`relay`] that also counts the bytes the server sent back (what the statements read).
+pub async fn relay_bytes(target: (String, u16)) -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let sent_out = Arc::clone(&sent);
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let count = Arc::new(AtomicUsize::new(0));
@@ -249,19 +257,33 @@ pub async fn relay(target: (String, u16)) -> (u16, Arc<AtomicUsize>) {
                     }
                 }
             });
+            let sent = Arc::clone(&sent);
             tokio::spawn(async move {
-                let _ = tokio::io::copy(&mut sr, &mut cw).await;
+                let mut buf = vec![0u8; 16 * 1024];
+                loop {
+                    let Ok(n) = sr.read(&mut buf).await else { return };
+                    if n == 0 || cw.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                    sent.fetch_add(n, Ordering::SeqCst);
+                }
             });
         }
     });
-    (port, count)
+    (port, count, sent_out)
 }
 
 /// A migrated store on `db`'s schema whose connections go through a counting relay.
 pub async fn counted_store(db: &TestDb) -> (PgStore, Arc<AtomicUsize>) {
+    let (store, count, _) = counted_store_bytes(db).await;
+    (store, count)
+}
+
+/// [`counted_store`] with the bytes the server sent as a third counter.
+pub async fn counted_store_bytes(db: &TestDb) -> (PgStore, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let opts = PgConnectOptions::from_str(&db.url).unwrap();
     let target = (opts.get_host().to_owned(), opts.get_port());
-    let (port, count) = relay(target).await;
+    let (port, count, bytes) = relay_bytes(target).await;
     let via = opts
         .host("127.0.0.1")
         .port(port)
@@ -272,7 +294,7 @@ pub async fn counted_store(db: &TestDb) -> (PgStore, Arc<AtomicUsize>) {
         .connect_with(via)
         .await
         .unwrap();
-    (PgStore::from_pool(pool), count)
+    (PgStore::from_pool(pool), count, bytes)
 }
 
 /// How often, and how long between tries, a purge waits for other sessions' older snapshots to go.
@@ -471,6 +493,28 @@ impl Store for Settled {
     }
     async fn purge_history(&self, ctx: &TenantCtx, purge: &Purge) -> Result<Purged, StoreError> {
         purge_history(&self.0, ctx, purge).await
+    }
+    async fn node_versions(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[ko_kernel::NodeId],
+    ) -> Result<Vec<ko_store::NodeVersion>, StoreError> {
+        self.0.node_versions(ctx, ids).await
+    }
+    async fn node_versions_mentioning(
+        &self,
+        ctx: &TenantCtx,
+        ids: &[ko_kernel::NodeId],
+    ) -> Result<Vec<ko_store::NodeVersion>, StoreError> {
+        self.0.node_versions_mentioning(ctx, ids).await
+    }
+    async fn edges_to_ever(
+        &self,
+        ctx: &TenantCtx,
+        to: &[ko_kernel::NodeId],
+        ty: &str,
+    ) -> Result<Vec<ko_kernel::Edge>, StoreError> {
+        self.0.edges_to_ever(ctx, to, ty).await
     }
     async fn redacted_commits(&self, ctx: &TenantCtx) -> Result<Vec<CommitId>, StoreError> {
         self.0.redacted_commits(ctx).await

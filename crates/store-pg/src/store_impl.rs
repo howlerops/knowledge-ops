@@ -11,7 +11,7 @@ use ko_store::job_reads;
 use ko_store::merge::{Merge, three_way};
 use ko_store::snapshot::{Snapshot, changes_from_diff};
 use ko_store::{
-    BranchInfo, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution, NodeVersion,
+    BranchInfo, ChangeSet, Choice, Commit, Diff, DiffEntry, Item, ItemValue, MergeOutcome, MergeResolution, NodeVersion,
     Purge, Purged, Ref, SearchHit, Store, StoreError, props_mention,
 };
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
@@ -72,6 +72,50 @@ pub(crate) async fn begin_durable(
 }
 
 impl PgStore {
+    /// The diff from a commit to its only child, from the items the child changed: the same
+    /// entries `Snapshot::diff` gives (nodes first, then edges, each sorted by id, only items
+    /// whose value differs).
+    async fn diff_with_parent(
+        &self,
+        ctx: &TenantCtx,
+        parent: &str,
+        child: &str,
+        commit: &Commit,
+    ) -> Result<Diff, StoreError> {
+        let before = Ref::Commit(CommitId::new(parent));
+        let after = Ref::Commit(CommitId::new(child));
+        let mut nodes = commit.changed_nodes.clone();
+        nodes.sort();
+        nodes.dedup();
+        let old = self.get_nodes(ctx, &before, &nodes).await?;
+        let new = self.get_nodes(ctx, &after, &nodes).await?;
+        let mut entries = Vec::new();
+        for ((id, b), a) in nodes.iter().zip(old).zip(new) {
+            if b != a {
+                entries.push(DiffEntry {
+                    item: Item::Node(*id),
+                    before: b.map(ItemValue::Node),
+                    after: a.map(ItemValue::Node),
+                });
+            }
+        }
+        let mut edges = commit.changed_edges.clone();
+        edges.sort();
+        edges.dedup();
+        for id in edges {
+            let b = self.get_edge(ctx, &before, id).await?;
+            let a = self.get_edge(ctx, &after, id).await?;
+            if b != a {
+                entries.push(DiffEntry {
+                    item: Item::Edge(id),
+                    before: b.map(ItemValue::Edge),
+                    after: a.map(ItemValue::Edge),
+                });
+            }
+        }
+        Ok(Diff { entries })
+    }
+
     /// Takes the branch row `FOR UPDATE` and returns the head and a fresh sequence value. The
     /// same statement pins the transaction's `synchronous_commit` to `on`.
     pub(crate) async fn lock_branch(
@@ -561,6 +605,14 @@ impl Store for PgStore {
     async fn diff(&self, ctx: &TenantCtx, from: &Ref, to: &Ref) -> Result<Diff, StoreError> {
         let a = self.lineage(ctx, from).await?;
         let b = self.lineage(ctx, to).await?;
+        // A commit and its only parent differ in what the commit changed (spec 0190): read those
+        // items on both sides, not the whole graph twice.
+        if a.id != b.id {
+            let commit = self.get_commit(ctx, &CommitId::new(b.id.clone())).await?;
+            if commit.parents.len() == 1 && commit.parents[0].as_str() == a.id {
+                return self.diff_with_parent(ctx, &a.id, &b.id, &commit).await;
+            }
+        }
         let mut conn = self.pool.acquire().await.map_err(be)?;
         let sa = self.load_snapshot(&mut conn, ctx, &a).await?;
         let sb = self.load_snapshot(&mut conn, ctx, &b).await?;

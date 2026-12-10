@@ -633,7 +633,7 @@ async function identity(email, name, verified = true) {
   assert.equal((await fetch(`${fakeOidc}/fake/identity?${q}`)).status, 200);
 }
 const providerButton = (pg = page) => button("Continue with Fake ID", pg);
-const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("More", pg).waitFor({ state: "visible" }));
+const inApp = (pg = page) => button("New question", pg).first().waitFor({ state: "visible" }).catch(() => button("More", pg).waitFor({ state: "visible" }));
 async function viaProvider(pg = page, c = ctx) {
   const popup = c.waitForEvent("page");
   await providerButton(pg).click();

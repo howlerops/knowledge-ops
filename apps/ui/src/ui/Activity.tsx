@@ -32,9 +32,9 @@ export function perDay(times: string[], days: number): Day[] {
 export function ActivityChart(props: { days: Day[]; title: string; noun: string }) {
   const total = () => props.days.reduce((n, d) => n + d.count, 0);
   const busiest = () => props.days.reduce((a, d) => (d.count > a.count ? d : a), props.days[0] ?? { label: "", count: 0 });
-  const top = () => Math.max(4, ...props.days.map((d) => d.count));
+  const top = () => Math.max(1, Math.ceil(Math.max(0, ...props.days.map((d) => d.count)) / 4)) * 4;
   return (
-    <View class="gap-3 rounded-(--radius-card) border border-border bg-surface p-4" role="group" accessibilityLabel={props.title}>
+    <View class="gap-3 rounded-(--radius-card) border border-glass-border bg-surface p-4" role="group" accessibilityLabel={props.title}>
       <View class="flex-row items-baseline justify-between gap-2">
         <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{props.title}</Text>
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
@@ -48,7 +48,7 @@ export function ActivityChart(props: { days: Day[]; title: string; noun: string 
         accessibilityLabel={`${props.title}: ${total()} ${props.noun}; the busiest day was ${busiest().label} with ${busiest().count}`}
         class="mb-6 ml-8 h-32"
       >
-        <Grid y={[0, Math.round(top() / 2), top()]} class="stroke-border" />
+        <Grid y={[0, top() / 2, top()]} class="stroke-border" />
         <Bar value="count" class="fill-accent" cornerRadii={{ topLeft: 4, topRight: 4 }} />
         <PlotAxis placement="left" ticks={2} labelClass="pr-2 text-xs tabular-nums text-text-2" />
         <PlotAxis

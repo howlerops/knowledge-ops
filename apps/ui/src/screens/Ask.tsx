@@ -828,9 +828,9 @@ function ThreadHeader() {
   });
   return (
     <If when={th()?.id}>
-      <View class="min-h-12 flex-row items-center gap-3 border-b border-border bg-surface px-4 py-2">
+      <View class="min-h-12 flex-row items-center gap-3 px-4 py-2">
         <If when={headerMode() === "title" || !isOwner()}>
-          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" style={{ numberOfLines: 1, flexShrink: 1 }} role="header">
+          <Text class={`text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text ${narrowFooter() ? "hidden" : ""}`} style={{ numberOfLines: 1, flexShrink: 1 }} role="header">
             {th()?.title || "New conversation"}
           </Text>
           <If when={sharedLine() !== ""}>

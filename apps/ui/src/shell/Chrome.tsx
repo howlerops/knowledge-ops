@@ -57,7 +57,7 @@ function NavRow(props: { id: ScreenId; label: string; icon: IconName; rail: bool
     >
       <Icon name={props.icon} tone={active() ? "accent" : "text-2"} size={20} />
       <If when={!props.rail}>
-        <Text class={`flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${active() ? "font-semibold text-accent" : "text-text"}`}>{props.label}</Text>
+        <Text class={`flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${active() ? "font-semibold text-text" : "text-text"}`}>{props.label}</Text>
         <If when={locked()}>
           <Icon name="lock" tone="text-2" />
         </If>
@@ -320,7 +320,10 @@ const navHeight = () => Math.round(safeArea().top) + LAYOUT.navBar;
 function NavBar() {
   const solid = () => (largeTitle() ? titleScroll() > 28 : true);
   const l = () => location();
-  const title = () => screenLabel(l().screen, l().section);
+  const title = () => {
+    const c = crumbs();
+    return c.length > 2 ? c[c.length - 1].label : screenLabel(l().screen, l().section);
+  };
   return (
     <View class="absolute left-0 right-0 top-0" style={{ height: navHeight() }}>
       <Glass
@@ -416,7 +419,7 @@ export function TabBar() {
                     </View>
                   </If>
                 </View>
-                <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${on() ? "font-semibold text-accent" : "text-text-2"}`}>{t().label}</Text>
+                <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${on() ? "font-semibold text-text" : "text-text-2"}`}>{t().label}</Text>
               </BaseButton>
             );
           }}
@@ -428,14 +431,14 @@ export function TabBar() {
           class={`h-full flex-1 items-center justify-center gap-0.5 rounded-(--radius-pill) ${TC()} ${FOCUS} ${inMore() ? "bg-accent/15" : ""}`}
         >
           <Icon name="dots" tone={inMore() ? "accent" : "text-2"} size={22} />
-          <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${inMore() ? "font-semibold text-accent" : "text-text-2"}`}>More</Text>
+          <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${inMore() ? "font-semibold text-text" : "text-text-2"}`}>More</Text>
         </BaseButton>
       </Glass>
     </View>
   );
 }
 
-function SheetRow(props: { icon: IconName; label: string; onPress: () => void; description?: string; locked?: boolean }) {
+function SheetRow(props: { icon: IconName; label: string; onPress: () => void; description?: string; locked?: boolean; text?: string }) {
   return (
     <BaseButton
       onPress={props.onPress}
@@ -444,7 +447,7 @@ function SheetRow(props: { icon: IconName; label: string; onPress: () => void; d
       class={`h-12 flex-row items-center gap-3 rounded-(--radius-control) px-3 ${TC()} hover:bg-text/10 ${FOCUS}`}
     >
       <Icon name={props.icon} tone="text-2" size={20} />
-      <Text class="flex-1 text-(length:--fs-compose) leading-(--lh-compose) text-text">{props.label}</Text>
+      <Text class="flex-1 text-(length:--fs-compose) leading-(--lh-compose) text-text" style={{ numberOfLines: 1 }}>{props.text ?? props.label}</Text>
       <If when={props.locked}>
         <Icon name="lock" tone="text-2" />
       </If>
@@ -505,6 +508,7 @@ export function MoreSheet(props: { me: Me }) {
                 <SheetRow
                   icon="chat"
                   label={`Recent: ${t().title || "New conversation"}`}
+                  text={t().title || "New conversation"}
                   onPress={go2(() => go({ screen: "ask", branch: null, thread: t().id }))}
                 />
               )}

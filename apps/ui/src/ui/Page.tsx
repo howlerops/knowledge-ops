@@ -24,7 +24,7 @@ export function UnderScroll(props: { children: JSX.Element; class?: string; onSc
 /** A page title: 34 on a phone (it collapses into the navigation bar as the page scrolls), 28 elsewhere, with one line of description. */
 export function PageHeader(props: { title: string; description: string; actions?: JSX.Element; eyebrow?: string }) {
   return (
-    <View class="flex-row items-start gap-4">
+    <View class={narrow() ? "gap-4" : "flex-row items-start gap-4"}>
       <View class="flex-1 gap-2">
         <If when={props.eyebrow}>
           <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">{props.eyebrow ?? ""}</Text>
@@ -39,7 +39,9 @@ export function PageHeader(props: { title: string; description: string; actions?
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{props.description}</Text>
         </If>
       </View>
-      {props.actions}
+      <If when={props.actions}>
+        <View class="flex-row flex-wrap items-start gap-2">{props.actions}</View>
+      </If>
     </View>
   );
 }
