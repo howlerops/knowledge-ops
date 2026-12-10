@@ -1,0 +1,6 @@
+id = "0183"
+commit = "50430c6"
+landed_at = "2026-12-10T01:20:25Z"
+agent = "sonnet-0183"
+tests_passed = 1257
+notes = "Files filters in the UI and on GET /v1/files; by_prop_cost flaked once in the full run and passed alone 3 of 3"

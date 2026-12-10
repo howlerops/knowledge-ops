@@ -1,0 +1,67 @@
+{
+ "sessions": [
+  {
+   "label": "S1",
+   "server": "/var/tmp/ko-load151/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 14631,
+   "people": 128,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "search",
+     "clients": 8,
+     "secs": 25,
+     "warm": 3,
+     "profile": 6
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "ask",
+     "clients": 8,
+     "secs": 25,
+     "warm": 3,
+     "profile": 6
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "restart"
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "restart"
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ],
+   "env": {
+    "KO_INDEX_DIR": "/var/tmp/ko-load151/index",
+    "RUST_LOG": "warn,ko_worker::text_search=debug"
+   },
+   "seed_concurrency": 8,
+   "seed_drain": 3600,
+   "keep_data": true,
+   "attach": {
+    "already": 14631
+   }
+  }
+ ]
+}

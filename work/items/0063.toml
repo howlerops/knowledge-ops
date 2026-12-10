@@ -1,0 +1,9 @@
+id = "0063"
+title = "No side of a disagreement is left out"
+spec = "docs/specs/0063-no-side-left-out.md"
+wave = "28"
+kind = "fix"
+depends_on = ["0059"]
+owns = ["crates/conflict/**"]
+crates = ["ko-conflict"]
+harness = "claude-code-standard"

@@ -1,0 +1,9 @@
+id = "0165"
+title = "The kept sets of packs and conflict detection outlive a job"
+spec = "docs/specs/0165-kept-sets-outlive-a-job.md"
+wave = "89"
+kind = "fix"
+depends_on = ["0156", "0161", "0163"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/packs/**", "crates/conflict/**"]
+crates = ["ko-worker", "ko-packs", "ko-conflict"]
+harness = "claude-code-standard"

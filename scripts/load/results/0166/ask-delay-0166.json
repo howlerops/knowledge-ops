@@ -1,0 +1,107 @@
+[
+ {
+  "tok": "adly531ec331",
+  "item": "contract5",
+  "save_status": 200,
+  "save_work": "stored",
+  "first_ask": {
+   "at_s": 0.0,
+   "took_s": 0.2,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "1",
+   "other_jobs": "0"
+  },
+  "first_with_claim": {
+   "at_s": 0.0,
+   "took_s": 0.2,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "1",
+   "other_jobs": "0"
+  },
+  "polls": 0,
+  "refresh_done_after_save_s": 35.3,
+  "after_refresh": {
+   "at_s": 35.26,
+   "took_s": 0.21,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "0",
+   "other_jobs": "0"
+  }
+ },
+ {
+  "tok": "adly2603e91f",
+  "item": "license12",
+  "save_status": 200,
+  "save_work": "stored",
+  "first_ask": {
+   "at_s": 0.0,
+   "took_s": 0.17,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "1",
+   "other_jobs": "0"
+  },
+  "first_with_claim": {
+   "at_s": 0.0,
+   "took_s": 0.17,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "1",
+   "other_jobs": "0"
+  },
+  "polls": 0,
+  "refresh_done_after_save_s": 33.2,
+  "after_refresh": {
+   "at_s": 33.18,
+   "took_s": 0.2,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "0",
+   "other_jobs": "0"
+  }
+ },
+ {
+  "tok": "adlycb76de94",
+  "item": "coupling19",
+  "save_status": 200,
+  "save_work": "stored",
+  "first_ask": {
+   "at_s": 0.0,
+   "took_s": 0.17,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "1",
+   "other_jobs": "0"
+  },
+  "first_with_claim": {
+   "at_s": 0.0,
+   "took_s": 0.17,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "1",
+   "other_jobs": "0"
+  },
+  "polls": 0,
+  "refresh_done_after_save_s": 35.2,
+  "after_refresh": {
+   "at_s": 35.23,
+   "took_s": 0.23,
+   "has_claim": true,
+   "answered": true,
+   "unanswered": false,
+   "pack_refresh_queued": "0",
+   "other_jobs": "0"
+  }
+ }
+]

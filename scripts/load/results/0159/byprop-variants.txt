@@ -1,0 +1,8 @@
+# Spike 0159: the by-property statement of spec 0157 and two variants, same database (a restored copy of the migrated tenant, ko_w159), psql EXPLAIN (ANALYZE, BUFFERS)
+# EXECUTE of a prepared statement, five runs each, execution time in ms. Script: spikes/0159-load/exp_type_in_path.py (builds an extra index on the copy only).
+# Typed by hand from the terminal of the two runs (the machine was not otherwise busy); the second run is slower and noisier.
+run 1, top subject (68 rows):    after 0157 (typed, 4 probes) median 1.148 [1.09, 1.134, 1.148, 1.264, 1.69]; type in the path, 2 probes median 0.992 [0.96, 0.966, 0.992, 1.035, 1.185]
+run 1, median subject (50 rows): after 0157 (typed, 4 probes) median 0.931 [0.85, 0.869, 0.931, 0.944, 1.257]; type in the path, 2 probes median 0.742 [0.704, 0.738, 0.742, 0.913, 3.208]
+run 2, top subject (68 rows):    after 0157 median 1.267 [1.195, 1.205, 1.267, 1.291, 1.787]; typed with the two NULL-type probes removed median 1.175 [1.143, 1.146, 1.175, 1.208, 1.4]; type in the path, 2 probes median 0.964 [0.932, 0.957, 0.964, 0.989, 1.331]
+run 2, median subject (50 rows): after 0157 median 1.459 [1.233, 1.36, 1.459, 1.972, 2.156]; typed, NULL probes removed median 1.393 [1.278, 1.315, 1.393, 1.469, 1.67]; type in the path, 2 probes median 1.294 [1.044, 1.104, 1.294, 1.476, 1.484]
+# byprop-0157-before-after.txt (byprop159.py, the statement before 0157 against the one now): top subject 0.64 against 1.139 ms, median subject 0.44 against 0.951 ms (medians of 5).

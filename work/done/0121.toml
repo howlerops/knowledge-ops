@@ -1,0 +1,6 @@
+id = "0121"
+commit = "d93a70d"
+landed_at = "2026-12-07T00:26:45Z"
+agent = "worker0121"
+tests_passed = 295
+notes = "KO_STORE=postgres runs ko-server on ko-store-pg (needs KO_DATABASE_URL too); restart keeps data; 16 writers on two processes: no 404, none lost; blocked scrub leaves the erasure pending. Open: tick and repair can queue twice with several processes; first purge retry waits an hour; no healthz field; not in the chart"

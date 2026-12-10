@@ -1,0 +1,9 @@
+id = "0150"
+title = "A save's jobs do not list a whole type"
+spec = "docs/specs/0150-what-a-save-lists.md"
+wave = "78"
+kind = "fix"
+depends_on = ["0140", "0148"]
+owns = ["crates/packs/**", "crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md"]
+crates = ["ko-packs", "ko-worker"]
+harness = "claude-code-standard"

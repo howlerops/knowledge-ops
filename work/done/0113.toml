@@ -1,0 +1,6 @@
+id = "0113"
+commit = "abcd1a0"
+landed_at = "2026-12-06T12:23:20Z"
+agent = "worker0113"
+tests_passed = 57
+notes = "Wedge reproduced: commit future dropped between the data and index engine commits. Fix: unindexed flag, next writer or idle reader re-indexes the head. A commit whose index step returns Err may still appear later"

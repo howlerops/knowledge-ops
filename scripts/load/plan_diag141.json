@@ -1,0 +1,54 @@
+{
+ "sessions": [
+  {
+   "label": "S1",
+   "server": "/var/tmp/ko-load141/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 300,
+   "people": 128,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "sql",
+     "label": "node_text_props scans so far",
+     "statements": [
+      {
+       "name": "pg_stat_user_indexes (this database, since stats reset)",
+       "sql": "SELECT 'props_idx scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || '; node_versions_ty scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname = 'node_versions_ty'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname = 'node_versions_ty'),0) FROM pg_stat_user_indexes"
+      }
+     ]
+    },
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2,
+     "drain": 300
+    },
+    {
+     "workload": "sql",
+     "label": "node_text_props scans so far",
+     "statements": [
+      {
+       "name": "pg_stat_user_indexes (this database, since stats reset)",
+       "sql": "SELECT 'props_idx scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname LIKE 'node_text%\\_props\\_idx'),0) || '; node_versions_ty scans=' || coalesce(sum(idx_scan) FILTER (WHERE indexrelname = 'node_versions_ty'),0) || ' tuples_read=' || coalesce(sum(idx_tup_read) FILTER (WHERE indexrelname = 'node_versions_ty'),0) FROM pg_stat_user_indexes"
+      }
+     ]
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ],
+   "seed_concurrency": 8,
+   "seed_drain": 3600,
+   "keep_data": true,
+   "attach": {
+    "already": 300
+   }
+  }
+ ]
+}

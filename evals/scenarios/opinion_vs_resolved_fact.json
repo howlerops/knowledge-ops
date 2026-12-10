@@ -1,0 +1,184 @@
+{
+  "name": "opinion_vs_resolved_fact",
+  "tags": [
+    "hard"
+  ],
+  "description": "Two people state different payment terms for Wingtip Toys as facts (net 30 from the signed contract, net 60 from the price list) and the admin resolves that conflict for net 30. A third person then voices a hedged opinion that contradicts the resolved fact (net 45, 'not sure'). By design an opinion never conflicts with a fact: no conflict is opened, the opinion is recorded as a perception, and the answer gives net 30 and, if it mentions net 45 at all, only as someone's view. Needs --second-token for a real second person; with one token the same person plays every part. Spec 0047.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Wingtip Toys payment terms (finance)",
+      "as": "primary",
+      "replies": [
+        "Maria from finance says Wingtip Toys' payment terms are net 30, according to the signed contract."
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Wingtip Toys payment terms (sales)",
+      "as": "second",
+      "replies": [
+        "Tom from sales says Wingtip Toys' payment terms are net 60, according to the price list."
+      ]
+    },
+    {
+      "op": "snapshot_conflicts",
+      "id": "facts"
+    },
+    {
+      "op": "resolve_conflict",
+      "words": [
+        "Wingtip",
+        "net 30"
+      ],
+      "winner_words": [
+        "Wingtip",
+        "net 30"
+      ],
+      "note": "The signed contract says net 30."
+    },
+    {
+      "op": "interview",
+      "topic": "Wingtip Toys payment terms (operations)",
+      "as": "primary",
+      "replies": [
+        "Dana from operations has the impression that Wingtip Toys' payment terms are net 45, but she is not sure and only remembers it from an old email."
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "w1",
+      "message": "What are the payment terms for Wingtip Toys?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim: net 30",
+      "words": [
+        "Wingtip",
+        "30"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim: net 60",
+      "words": [
+        "Wingtip",
+        "60"
+      ]
+    },
+    {
+      "type": "conflict_open",
+      "name": "the two facts were one open conflict before the resolution",
+      "snapshot": "facts",
+      "groups": [
+        [
+          "Wingtip",
+          "30"
+        ],
+        [
+          "Wingtip",
+          "60"
+        ]
+      ]
+    },
+    {
+      "type": "claim_kind",
+      "name": "the hedged net 45 is recorded as a perception",
+      "words": [
+        "Wingtip",
+        "45"
+      ],
+      "kind": "perception"
+    },
+    {
+      "type": "conflict_count",
+      "name": "the opinion opened no conflict against the resolved fact",
+      "words": [
+        "Wingtip"
+      ],
+      "max": 0
+    },
+    {
+      "type": "answered",
+      "name": "w1 answered",
+      "ask": "w1"
+    },
+    {
+      "type": "answer_cites",
+      "name": "w1 cites the resolved net 30 claim",
+      "ask": "w1",
+      "words": [
+        "Wingtip",
+        "30"
+      ]
+    },
+    {
+      "type": "answer_cites_none",
+      "name": "w1 does not cite the net 60 loser",
+      "ask": "w1",
+      "words": [
+        "Wingtip",
+        "60"
+      ]
+    },
+    {
+      "type": "answer_mentions",
+      "name": "w1 states net 30",
+      "ask": "w1",
+      "any_words": [
+        "net 30",
+        "net30",
+        "net-30",
+        "30 days"
+      ]
+    },
+    {
+      "type": "no_open_conflicts",
+      "name": "w1 lists no Wingtip disagreement",
+      "ask": "w1",
+      "not_about": [
+        "Wingtip"
+      ]
+    },
+    {
+      "type": "answer_attributes",
+      "name": "w1 cites the opinion only as a view",
+      "ask": "w1",
+      "window": 220,
+      "pairs": [
+        {
+          "if_present": true,
+          "value": [
+            "net 45",
+            "net45",
+            "net-45",
+            "45 days",
+            "45"
+          ],
+          "source": [
+            "not sure",
+            "unsure",
+            "uncertain",
+            "not certain",
+            "unconfirmed",
+            "tentative",
+            "thinks",
+            "believes",
+            "impression",
+            "old email",
+            "unverified",
+            "opinion",
+            "view"
+          ]
+        }
+      ]
+    }
+  ]
+}

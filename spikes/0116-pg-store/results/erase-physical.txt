@@ -1,0 +1,14 @@
+CHECKPOINT
+marker rows in node_versions (SQL): 0
+after purge, before VACUUM: node_versions file has marker: 100
+after purge, before VACUUM: node_versions_tokens file has marker: 63
+after purge, before VACUUM, whole database: files containing the marker: 2
+WAL: files containing the marker: 1
+CHECKPOINT
+after VACUUM: node_versions file has marker: 100
+after VACUUM: node_versions_tokens file has marker: 64
+CHECKPOINT
+after VACUUM FULL: node_versions file has marker: 0
+after VACUUM FULL: node_versions_tokens file has marker: 0
+after VACUUM FULL, whole database: files containing the marker: 0
+WAL after VACUUM FULL (segments are recycled, not erased): files containing the marker: 1

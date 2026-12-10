@@ -1,0 +1,9 @@
+id = "0184"
+title = "Seed a demo company, Acme Inc."
+spec = "docs/specs/0184-acme-seed.md"
+wave = "105"
+kind = "tooling"
+depends_on = []
+owns = ["scripts/seed/**", "docs/SEED.md"]
+crates = []
+harness = "claude-code-standard"

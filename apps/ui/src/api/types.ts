@@ -1,0 +1,796 @@
+// Hand-written types for the HTTP API (crates/api/src/routes.rs, views.rs).
+// When the API changes, this file and client.ts are the only places to update.
+
+export interface Me {
+  person: string;
+  display_name: string | null;
+  roles: string[];
+  tenant: { slug: string; name: string };
+  /** Actions the person holds: "merge", "resolve_conflict", "manage_skill", "admin" (spec 0033). */
+  can: string[];
+  /** The teams the person is in (spec 0052): a file can be shared with one of them. Absent on an older server. */
+  teams?: { id: string; name: string }[];
+  /** Operator-granted dev access (spec 0097): shows the dev panel. Absent on an older server. */
+  dev_access?: boolean;
+  /** The canary build this session is switched to (spec 0100), or null. Absent on an older server. */
+  canary?: string | null;
+}
+
+/** `GET /auth/config`: what the sign-in card offers. */
+export interface AuthConfig {
+  oidc: boolean;
+  /** The button label's provider ("Google"); null without OpenID Connect. */
+  provider_name: string | null;
+  dev_tokens: boolean;
+}
+
+export interface ErrorBody {
+  error: string;
+  code: string;
+  details?: unknown;
+}
+
+export interface Citation {
+  index: number;
+  claim: string;
+  statement: string;
+  probability: number;
+  kind: string;
+  sources: string[];
+}
+
+export interface Answered {
+  text: string;
+  citations: Citation[];
+  confidence: number;
+  open_conflicts: string[];
+  packs_used: string[];
+  /**
+   * "views_only" when every cited statement is a perception (someone's impression, not a
+   * measured fact; spec 0037). Absent otherwise.
+   */
+  basis?: "views_only" | null;
+  /** The model that wrote this answer (spec 0038); absent in turns stored before it existed. */
+  model?: ModelUsed | null;
+  /**
+   * The names of the attached files the answer read (spec 0052), in the order `[A1]`, `[A2]`
+   * number them. A null is a file the reader may not see: the position stays.
+   */
+  attachments_used?: (string | null)[];
+}
+
+/** Which provider and model produced an answer (`{ provider, model }` from the chat model's info). */
+export interface ModelUsed {
+  provider: string;
+  model: string;
+}
+
+/** A previous turn of the thread, sent with each one-shot question (POST /v1/ask only). */
+export interface HistoryTurn {
+  question: string;
+  answer: string;
+}
+
+/**
+ * One server-sent event of POST /v1/ask and POST /v1/threads/{id}/ask. `data:` is the step's
+ * inner payload. A thread ask ends with one of the terminal events (answer, clarify,
+ * unanswered, noted, error), then `turn` (the stored turn) and, when offered, `capture`.
+ */
+export type AskEvent =
+  | { event: "ack"; data: { text: string } }
+  | { event: "tool"; data: { tool: string; detail: string } }
+  | { event: "clarify"; data: { question: string } }
+  | { event: "answer"; data: Answered }
+  /** `question` is the queued question's id, or null when the server did not queue it. */
+  | { event: "unanswered"; data: { text: string; question: string | null; reason?: UnansweredReason | null } }
+  /**
+   * The message stated a fact or a preference and asked nothing: one line of acknowledgement.
+   * `kind` "preference" means the server remembers it about the person (the memory exists by
+   * the time the stream ends); "knowledge" may come with a capture offer (spec 0034).
+   */
+  | { event: "noted"; data: { text: string; kind: NotedKind } }
+  | { event: "error"; data: ErrorBody }
+  /** Thread asks only, after the terminal event: the turn as stored (its id is needed to rate or correct). */
+  | { event: "turn"; data: StoredTurn }
+  /** Thread asks only, after `turn`: an offer to save what the person stated. */
+  | { event: "capture"; data: CaptureProposal };
+
+// --- Threads, captures, memory (spec 0032, routes of spec 0033 part A) -----------------
+
+export type ThreadRole = "owner" | "participant" | "viewer";
+
+/** Why a question went unanswered (spec 0036); absent in turns stored before it existed. */
+export type UnansweredReason =
+  | { kind: "no_candidates" }
+  | { kind: "model_said_not_answerable" }
+  | { kind: "no_valid_citations" }
+  | { kind: "low_confidence"; confidence: number; min_confidence: number };
+
+export type NotedKind = "preference" | "knowledge";
+
+/** A person as GET /v1/people lists them: id and display name only (never the caller). */
+export interface PersonHit {
+  id: string;
+  display_name: string;
+}
+
+/** A person in a thread, with their role (the owner is listed too). */
+export interface ThreadPerson {
+  person: string;
+  display_name: string | null;
+  role: ThreadRole;
+}
+
+/**
+ * One row of GET /v1/threads, and the head of GET /v1/threads/{id}. `role` is the caller's.
+ * `shared` is true when anyone besides the owner is in it. `title` is empty until the first
+ * turn names it (the server uses the first message).
+ */
+export interface ThreadSummary {
+  id: string;
+  title: string;
+  role: ThreadRole;
+  owner: string;
+  shared: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * A turn as the server stores it. `steps` replays the stream (ack, tool..., then the
+ * terminal event) in the same `{ event, data }` shape the SSE uses, so a stored turn and a
+ * streamed one go through the same code.
+ */
+export interface StoredTurn {
+  id: string;
+  index: number;
+  asker: string;
+  at: string;
+  message: string;
+  /** The message rewritten to stand alone; the message itself when nothing was rewritten. */
+  standalone_question: string;
+  intent: "question" | "statement" | "correction" | "preference" | "other";
+  /** The fact, correction or preference the router found, or null. */
+  noted: string | null;
+  steps: AskEvent[];
+  /** The caller's own proposal for this turn, while it is offered or after it was decided. */
+  capture: CaptureProposal | null;
+  /** The caller's own rating. */
+  rating: Rating | null;
+  /** Files attached to this turn that the reader may see (spec 0052). Absent without a vault. */
+  attachments?: Attachments;
+  /** For each file the answer used: its `[A1]` marker (null when the number cannot be told) and name (null: not visible). */
+  attachment_refs?: { marker: string | null; name: string | null }[];
+}
+
+/** A turn the reader may not see: only who asked and when. */
+export interface HiddenTurn {
+  hidden: true;
+  index: number;
+  asker: string;
+  at: string;
+}
+
+export interface ThreadDetail extends ThreadSummary {
+  people: ThreadPerson[];
+  turns: (StoredTurn | HiddenTurn)[];
+  /** Files attached to the conversation that the reader may see (spec 0052). */
+  attachments?: Attachments;
+}
+
+export type Rating = "helpful" | "not_helpful";
+
+export interface CaptureProposal {
+  id: string;
+  turn: string;
+  text: string;
+  /** "statement", or "correction" when the person corrected a cited claim. */
+  kind: "statement" | "correction";
+  /** The corrected claim, for a correction. */
+  claim: string | null;
+  status: "offered" | "saved" | "dismissed";
+}
+
+export type MemoryKind = "about_me" | "preference" | "working_context";
+
+export interface Memory {
+  id: string;
+  kind: MemoryKind;
+  text: string;
+  from_thread: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Interview {
+  id: string;
+  status: string;
+  topic: string;
+  mode: string;
+  language: string;
+}
+
+/** One row of `GET /v1/interviews`: the caller's own, or (for an admin) anyone's. */
+export interface InterviewRow {
+  id: string;
+  topic: string;
+  mode: string;
+  /** "scheduled", "active", "completed" or another status the server adds. */
+  status: string;
+  language: string;
+  created_at: string;
+  interviewee: string;
+  interviewee_name: string | null;
+  own: boolean;
+  /** True for the caller's own interview that is scheduled (start it) or active (resume it). */
+  resumable: boolean;
+  /** Only on the caller's own rows: how many replies were given and the interviewer's last message. */
+  replies?: number;
+  last_interviewer?: string | null;
+}
+
+/** `POST /v1/interviews/{id}/voice` (spec 0048): what was heard, and the next question. */
+export interface VoiceTurn extends Omit<InterviewState, "transcript"> {
+  /** What was heard in the recording. */
+  transcript: { text: string; language: string };
+  /** The interview's own lines (the text routes call these `transcript`). */
+  conversation: InterviewLine[];
+  /**
+   * The interviewer's message as base64 audio: only when the server has a text-to-speech provider
+   * and the work was done before the request returned (spec 0065). Otherwise null.
+   */
+  audio: string | null;
+  audio_mime: string | null;
+}
+
+/** Where the removal of erased text from stored history stands (spec 0068). Times only, never text. */
+export interface Purge {
+  state: "pending" | "done" | "overdue";
+  erased_at: string;
+  /** When the purge ran; null until it has. */
+  purged_at: string | null;
+  /** The time by which it must have run. */
+  due_at: string;
+  /** Present only while the storage cannot remove erased text from its history at all. */
+  reason?: string;
+}
+
+/** `DELETE /v1/sources/{id}`. */
+export interface Erased {
+  source: string;
+  already_erased: boolean;
+  retracted_claims: string[];
+  /** Added by spec 0068; absent from an older server, and null when no erasure commit exists. */
+  purge?: Purge | null;
+  /** Days within which stored history is purged and older backups must have expired. */
+  purge_days?: number;
+}
+
+/** One row of `GET /v1/admin/erasures`. */
+export interface ErasureRow {
+  commit: string;
+  kind: "source" | "person" | "file" | "connector";
+  sources: string[];
+  /** The person or the file the erasure was for, when it was for one. */
+  subject: string | null;
+  purge: Purge;
+}
+
+export interface ErasureList {
+  purge_days: number;
+  erasures: ErasureRow[];
+}
+
+export interface RoleClearances {
+  name: string;
+  clearances: string[];
+}
+
+export interface AuditPage {
+  /** One JSON object per line, as the server sent them. */
+  lines: string[];
+  /** Pass back as `cursor` for the next page; null on the last one. */
+  next: string | null;
+}
+
+export interface InterviewTurn {
+  interviewer: string;
+  done: boolean;
+}
+
+/** Where an interview's queued work stands (spec 0062): `GET /v1/interviews/{id}` and the 202s. */
+export interface InterviewWork {
+  state: "queued" | "running" | "done" | "failed";
+  /** Replies still to be answered, plus one while the finish is still to be done. */
+  pending: number;
+  /** A plain message, only when `state` is "failed". */
+  error: string | null;
+}
+
+/** One line of the conversation as the interviewee sees it. */
+export interface InterviewLine {
+  speaker: "interviewer" | "interviewee";
+  text: string | null;
+}
+
+/**
+ * The interview with its transcript and work: `GET /v1/interviews/{id}`, and what `reply`,
+ * `complete` and `retry` answer (202 while there is work left, 200 once there is none).
+ */
+export interface InterviewState {
+  id: string;
+  topic: string;
+  mode: string;
+  status: string;
+  language: string;
+  created_at: string;
+  /** How many replies are stored; the reply just posted is the last of them. */
+  replies: number;
+  transcript: InterviewLine[];
+  /** The interviewer's latest message; null in a 202 (the answer is not there yet). */
+  interviewer: string | null;
+  done: boolean;
+  /** The person asked to finish and it is not done yet. */
+  finishing: boolean;
+  work: InterviewWork;
+}
+
+export interface Question {
+  id: string;
+  text: string;
+  status: string;
+  priority: number;
+  score: number;
+  target: unknown;
+  /** How many times people hit this gap. */
+  asks: number;
+}
+
+export interface ConflictClaim {
+  id: string;
+  statement: string;
+  kind: string;
+  probability: number;
+}
+
+export interface Conflict {
+  id: string;
+  status: string;
+  /** Why a conflict was closed without a decision; "a side was withdrawn" after an erasure or correction. */
+  closed_reason?: string | null;
+  summary: string;
+  owner: unknown;
+  opened_at: string;
+  claims: ConflictClaim[];
+  /** Files attached as evidence (spec 0052): to the conflict, and by the id of each side's claim. */
+  evidence?: Attachments & { sides: Record<string, Attachments> };
+}
+
+export interface OntologyProp {
+  name: string;
+  kind?: string;
+  required?: boolean;
+  description?: string;
+}
+
+export interface OntologyType {
+  name: string;
+  description: string;
+  props: OntologyProp[];
+}
+
+export interface OntologyRelation {
+  name: string;
+  from: string;
+  to: string;
+  description: string;
+}
+
+export interface Ontology {
+  types: OntologyType[];
+  relations: OntologyRelation[];
+}
+
+export interface Branch {
+  name: string;
+  head: string;
+}
+
+export interface DiffEntry {
+  kind: "node" | "edge";
+  id: string;
+  change: "added" | "removed" | "changed";
+  type: string | null;
+}
+
+export interface BranchDiff {
+  entries: DiffEntry[];
+  /** Rendered text of the ontology change, or null when the branch has none. */
+  ontology_diff: string | null;
+}
+
+export interface MergeResult {
+  outcome: "up_to_date" | "fast_forward" | "merged";
+  commit?: string;
+}
+
+export interface Proposal {
+  branch: string;
+  commit: string;
+  rationale: string;
+  diff: string;
+}
+
+export interface LedgerCommit {
+  id: string;
+  /** "system" or an object such as { person: id }. */
+  actor: unknown;
+  /** "human" or an object such as { interview: id }. */
+  cause: unknown;
+  message: string;
+  at: string;
+}
+
+// --- Model providers as a tenant setting (spec 0038 part A, routes under /v1/settings) -------
+// Every shape below is an assumption read from the spec's route table; see the 0038 report.
+
+/**
+ * What we ran for one model (from `evals/summary.json`). `checks_passed` and `checks_total` are
+ * summed over all runs (3 runs of 33 checks: total 99), as in `evals/MODELS.md`.
+ */
+export interface ModelEvaluation {
+  runs: number;
+  fully_green_runs: number;
+  checks_passed: number;
+  checks_total: number;
+  mean_seconds: number;
+  /** A date, "2026-12-02" (a full timestamp is read the same way). */
+  last_run: string;
+}
+
+export type PresetId = "anthropic" | "openai" | "zai" | "self-hosted" | "custom";
+
+/** One provider example. `evaluation` is for `suggested_model`, null when we have not evaluated it. */
+export interface ModelPreset {
+  id: PresetId | string;
+  /** Display name ("OpenAI"); the UI falls back to a name of its own per id. */
+  name?: string;
+  provider: string;
+  /** The fixed address, or null when the admin enters it (or for Anthropic, which has none to show). */
+  base_url: string | null;
+  /** True when the admin may enter the address (self-hosted, custom); read from the id when absent. */
+  base_url_editable?: boolean;
+  suggested_model: string;
+  notes?: string | null;
+  /** The preset the server recommends (the product default, ADR 0009). */
+  default: boolean;
+  evaluation: ModelEvaluation | null;
+}
+
+/** The tenant's saved choice. The key is never part of it. */
+export interface ModelSettings {
+  preset: PresetId | string;
+  base_url: string | null;
+  model: string;
+  covered_by_agreement: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+/** GET /v1/settings/models (admin). `settings` is null while the tenant uses the server default. */
+export interface ModelSettingsView {
+  settings: ModelSettings | null;
+  key_set: boolean;
+  regulated: boolean;
+  source: "tenant" | "server_default";
+  presets: ModelPreset[];
+}
+
+/** PUT /v1/settings/models. An omitted `api_key` keeps the saved one. */
+export interface ModelSettingsInput {
+  preset: string;
+  base_url?: string;
+  model: string;
+  covered_by_agreement?: boolean;
+  api_key?: string;
+}
+
+/** POST /v1/settings/models/test: the same fields, minus the agreement; stores nothing. */
+export interface ModelTestInput {
+  preset: string;
+  base_url?: string;
+  model: string;
+  api_key?: string;
+}
+
+export type ModelTestError = "unauthorized" | "not_found" | "rate_limited" | "unreachable" | "bad_response";
+
+export interface ModelTestResult {
+  ok: boolean;
+  latency_ms: number;
+  model_reported: string | null;
+  structured_output: boolean;
+  error_kind?: ModelTestError | null;
+}
+
+/** GET /v1/models/current (any member): the model that will answer the caller. */
+export interface CurrentModel {
+  provider: string;
+  model: string;
+  evaluation: ModelEvaluation | null;
+}
+
+
+// --- The upload vault (spec 0052; crates/api/src/files.rs) -------------------------------------
+
+/** What reading a file's text came to. */
+export type Extraction =
+  | { state: "pending" }
+  | { state: "done"; chars: number; parts: number }
+  | { state: "none"; why: string }
+  | { state: "failed"; why: string };
+
+/** `personal`, `company`, `team:<id>`, `interview:<id>` or `thread:<id>`. */
+export type PlacementKind = "personal" | "team" | "company" | "interview" | "thread";
+
+/** One file as the list and the item page show it. */
+export interface VaultItem {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  uploader: string;
+  uploader_name: string | null;
+  /** The caller added it. */
+  mine: boolean;
+  placement: string;
+  placement_kind: PlacementKind;
+  /** Sensitivity labels: only people cleared for all of them see the file. */
+  labels: string[];
+  extraction: Extraction;
+  uploaded_at: string;
+}
+
+/** `GET /v1/files`. */
+export interface VaultPage {
+  items: VaultItem[];
+  next_cursor: string | null;
+  /** How many files match the filters, before paging (spec 0183). */
+  total: number;
+}
+
+/** `POST /v1/files`: the item, and whether the same bytes were already in that place. */
+export interface Uploaded extends VaultItem {
+  duplicate: boolean;
+}
+
+/** A file inside another payload (a turn, an interview, a conflict). */
+export interface FileChip {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  extraction: Extraction;
+}
+
+/** The files a target shows: the ones the reader may see, and how many more they may not. */
+export interface Attachments {
+  items: FileChip[];
+  hidden: number;
+}
+
+export interface FilePerception {
+  id: string;
+  author: string | null;
+  author_name: string | null;
+  mine: boolean;
+  text: string;
+  at: string;
+}
+
+export interface FileKnowledge {
+  id: string;
+  statement: string;
+  kind: string;
+  probability: number;
+}
+
+export interface FileAttachedTo {
+  kind: "thread" | "interview" | "conflict";
+  id: string;
+  label: string | null;
+}
+
+/** `GET /v1/files/{id}`. */
+export interface FileDetail extends VaultItem {
+  visibility: { kind: PlacementKind; summary: string };
+  perceptions: FilePerception[];
+  attached_to: FileAttachedTo[];
+  knowledge: FileKnowledge[];
+  can_share: boolean;
+  can_relabel: boolean;
+  can_erase: boolean;
+}
+
+/** `GET /v1/files/{id}/text`: `text` is null when the file has none (see `extraction`). */
+export interface FileText {
+  id: string;
+  extraction: Extraction;
+  text: string | null;
+}
+
+/** `DELETE /v1/files/{id}`. */
+export interface FileErased {
+  id: string;
+  erased: boolean;
+  sources_erased: number;
+  retracted_claims: string[];
+  purge?: Purge | null;
+  purge_days?: number;
+}
+
+// ---------------------------------------------------------------------------------------
+// Customisation as data (spec 0098) and dev access (specs 0097, 0100)
+
+export type CustomKind = "settings" | "keys" | "theme" | "layout";
+
+/** Where a merged part came from, highest first (`order` in `/v1/custom/effective`). */
+export type CustomSource = "org_mandatory" | "personal" | "team" | "org" | "default";
+
+/** `personal`, `org` or `team:<team id>`. */
+export type CustomScope = string;
+
+/** One row of `GET /v1/custom/items` (no content). */
+export interface CustomItemRow {
+  id: string;
+  kind: CustomKind;
+  name: string;
+  scope: CustomScope;
+  /** A person id, or null once the author was erased. */
+  author: string | null;
+  version: number;
+  content_sha256: string;
+  mandatory: boolean;
+  updated_at: string;
+  /** Team copies only. */
+  shared_from?: { item: string; version: number };
+  /** Team items only: whether the caller turned it on. */
+  enabled?: boolean;
+}
+
+/** `GET /v1/custom/items/{id}`. */
+export interface CustomItem extends CustomItemRow {
+  content: Record<string, unknown>;
+}
+
+export interface CustomFrom {
+  source: CustomSource;
+  item?: string;
+  name?: string;
+  scope?: string;
+  version?: number;
+}
+
+export interface SettingsDoc {
+  theme_mode?: "system" | "light" | "dark";
+  density?: "compact" | "comfortable";
+  text_size?: "small" | "medium" | "large";
+  ui_scale_percent?: number;
+  sidebar_collapsed?: boolean;
+  reduce_motion?: boolean;
+  send_on_enter?: boolean;
+  start_screen?: string;
+}
+
+/** Command id to chord, or null for "unbound". */
+export type KeysDoc = Record<string, string | null>;
+
+export interface ThemeDoc {
+  theme?: Record<string, string>;
+  light?: Record<string, string>;
+  dark?: Record<string, string>;
+}
+
+export interface LayoutNode {
+  id: string;
+  size?: number;
+  grow?: number;
+  direction?: "row" | "column";
+  children?: LayoutNode[];
+}
+export interface LayoutDoc {
+  root: LayoutNode;
+}
+
+/** An item the server left out of `effective` because it no longer validates. */
+export interface SkippedItem {
+  id: string;
+  kind: CustomKind;
+  name: string;
+  scope: CustomScope;
+  version: number;
+  reason: string;
+  /** JSON pointer, `/content/...`. */
+  path: string;
+}
+
+export interface EffectivePart<V, F> {
+  rule: string;
+  value: V;
+  from: F;
+}
+
+/** `GET /v1/custom/effective`. */
+export interface Effective {
+  settings: EffectivePart<SettingsDoc, Record<string, CustomFrom>>;
+  keys: EffectivePart<KeysDoc, Record<string, CustomFrom>>;
+  theme: EffectivePart<ThemeDoc, Record<string, CustomFrom>>;
+  layout: EffectivePart<LayoutDoc | null, CustomFrom>;
+  order: string[];
+  skipped: SkippedItem[];
+}
+
+/** Status of a change request: 0097 has the first four, 0100 adds the rest. */
+export type DevStatus = "queued" | "dispatched" | "failed" | "cancelled" | "opened" | "check_failed" | "refused";
+
+/** One request in `GET /v1/dev/requests` (the screenshot itself is never returned). */
+export interface DevRequest {
+  id: string;
+  status: DevStatus;
+  title: string;
+  description: string;
+  route: string | null;
+  has_screenshot: boolean;
+  reason: string | null;
+  branch: string | null;
+  pull_request_url: string | null;
+  canary_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `POST /v1/dev/requests`: what was filed and how dispatch went. */
+export interface DevFiled {
+  id: string;
+  status: DevStatus;
+  dispatch: "dispatched" | "failed" | "not_configured";
+  reason?: string;
+  message?: string;
+}
+
+/** The fields a change request carries (and no others). */
+export interface DevRequestInput {
+  title: string;
+  description: string;
+  route?: string;
+  screenshot_png_base64?: string;
+}
+
+// --- Local mods (specs 0119 and 0120) ---------------------------------------------------------
+
+/** `GET /v1/admin/local-mods`: the organisation's switch. A policy the client obeys, not a guarantee. */
+export interface LocalModsSetting {
+  local_mods: "allowed" | "off";
+}
+
+/** A node as `GET /v1/search` and `GET /v1/nodes/{id}` return it. */
+export interface NodeJson {
+  id: string;
+  type: string;
+  props: Record<string, unknown>;
+  labels: string[];
+}
+export interface SearchNode extends NodeJson {
+  score: number;
+}
+export interface NodeEdge {
+  id: string;
+  type: string;
+  from: string;
+  to: string;
+  other: { id: string; type: string };
+}
+export interface NodeView {
+  node: NodeJson;
+  edges: { out: NodeEdge[]; in: NodeEdge[] };
+}

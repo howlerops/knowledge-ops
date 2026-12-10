@@ -1,0 +1,6 @@
+id = "0071"
+commit = "c75da46"
+landed_at = "2026-12-03T20:39:14Z"
+agent = "worker71"
+tests_passed = 1000
+notes = "A tenant model URL is dialled at the checked addresses (no second lookup, redirects refused, HTTPS_PROXY not used for those calls). ModelSource::limit_scope; Runtime::tenant takes the limiter scope from it. Embeddings and speech URLs are not guarded this way."

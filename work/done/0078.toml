@@ -1,0 +1,6 @@
+id = "0078"
+commit = "ba58219"
+landed_at = "2026-12-05T03:13:44Z"
+agent = "worker78"
+tests_passed = 21
+notes = "ko-server-omnigraph runs on a bucket (KO_GRAPH_ROOT=s3://...). scripts/real/s3.sh passes on a real S3 server (Garage v1.0.1): store, restart, erase, purge, and no erased text in any object. Garage ignores If-None-Match and If-Match, so the purge probes for them and refuses unless KO_S3_ALLOW_UNCONDITIONAL_POINTER=1; a Garage NoSuchKey on deleting an absent prefix key is tolerated. Not run: AWS S3, R2, the pointer swap under contention on a real server."

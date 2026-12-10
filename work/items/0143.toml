@@ -1,0 +1,9 @@
+id = "0143"
+title = "Search goes through the text index"
+spec = "docs/specs/0143-search-through-the-text-index.md"
+wave = "72"
+kind = "code"
+depends_on = ["0142"]
+owns = ["crates/graph/src/**", "crates/graph/tests/**", "crates/graph/AGENTS.md", "crates/index/**", "crates/conflict/src/**", "crates/conflict/tests/**", "crates/conflict/AGENTS.md", "crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/api/src/**", "crates/api/tests/**", "crates/api/AGENTS.md", "deploy/helm/**", "docs/DEPLOY.md"]
+crates = ["ko-graph", "ko-index", "ko-conflict", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

@@ -1,0 +1,9 @@
+id = "0058"
+title = "Model calls that respect a provider's rate limit (adaptive concurrency, Retry-After)"
+spec = "docs/specs/0058-rate-limit-aware-model-calls.md"
+wave = "26"
+kind = "fix"
+depends_on = ["0057"]
+owns = ["crates/models/**", "crates/api/src/config.rs", "deploy/**"]
+crates = ["ko-models", "ko-api"]
+harness = "claude-code-standard"

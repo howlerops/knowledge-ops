@@ -1,0 +1,16 @@
+busy thread samples 8
+6 <tokio::runtime::park::CachedParkThread>::block_on::<core::pin::Pin<alloc::boxed::Box<ko_server::run>>>
+1 ko_store_pg::rows::node_from_row_as
+1 <alloc::collections::btree::map::IntoIter<ko_kernel::ids::PersonId, alloc::collections::btree::set_val::SetValZST>>::dying_next
+--- chains
+6 ko_server::run < ko_server::main
+1 ko_store_pg::rows::node_from_row_as < ko_store_pg::rows::node_from_row < ko_store::store::Store < ko_store::store::records_of < ko_packs::build::select_with_conflicts < ko_packs::build::PackBuilder
+1 ko_kernel::ids::PersonId < ko_kernel::graph::Node < ko_store::store::records_of < ko_packs::build::select_with_conflicts < ko_packs::build::PackBuilder < ko_interview::ingest::Pipeline
+--- leaf frames (innermost, any crate)
+6 syscall
+1 checked_request2size
+1 <alloc::collections::btree::map::IntoIter<ko_kernel::ids::PersonId, alloc::collections::btree::set_val::SetVal
+--- full ko_ frames (innermost first)
+6 <tokio::runtime::park::CachedParkThread>::block_on::<core::pin::Pin<al < tokio::runtime::context::runtime::enter_runtime::<<tokio::runtime::sch < ko_server::main
+1 ko_store_pg::rows::node_from_row_as < <core::iter::adapters::map::Map<core::slice::iter::Iter<sqlx_postgres: < core::iter::adapters::try_process::<core::iter::adapters::map::Map<cor < <ko_store_pg::PgStore as ko_store::store::Store>::nodes_by_type < <ko_server::ScrubbingStore as ko_store::store::Store>::nodes_by_type
+1 <alloc::collections::btree::map::IntoIter<ko_kernel::ids::PersonId, al < core::ptr::drop_glue::<ko_kernel::graph::Node> < ko_store::store::records_of::<ko_kernel::types::Claim> < ko_packs::build::select_with_conflicts < <ko_packs::build::PackBuilder>::plan

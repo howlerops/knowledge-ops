@@ -1,0 +1,6 @@
+id = "0156"
+commit = "df7e471"
+landed_at = "2026-12-08T09:00:41Z"
+agent = "worker0156"
+tests_passed = 520
+notes = "Open conflicts read once per builder and advanced from the log; per-claim fallback at <=2 claims and >5,000 open conflicts; purge forgets the set (lead)"

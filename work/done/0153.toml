@@ -1,0 +1,6 @@
+id = "0153"
+commit = "305a102"
+landed_at = "2026-12-08T06:20:37Z"
+agent = "worker0153"
+tests_passed = 0
+notes = "Spike: lanes measured at 1/2/4/8; 1.24x at 2 lanes, loss at 8; not adopted; patch kept"

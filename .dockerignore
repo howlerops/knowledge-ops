@@ -1,0 +1,32 @@
+# Build context for deploy/docker/* (the context is the repository root).
+# Keep it small: the Rust target directories alone are many gigabytes.
+
+# Version control and local tooling
+.git
+.github
+.claude
+.vscode
+.idea
+**/.DS_Store
+
+# Rust build output, at any depth (the workspace and backends/omnigraph each have one)
+**/target
+
+# Local secrets and environment files. Never bake these into an image.
+.env
+.env.*
+**/*.pem
+**/*.key
+**/.env
+**/credentials.json
+
+# Agent and lifecycle state, evaluation output, scratch files
+work
+evals/results
+**/__pycache__
+**/*.pyc
+**/*.log
+**/node_modules
+
+# Deliberately NOT excluded: apps/ui/.nsh/out (the built web UI). Pass it to
+# deploy/docker/Dockerfile.* with --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps.

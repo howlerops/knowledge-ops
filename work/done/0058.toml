@@ -1,0 +1,6 @@
+id = "0058"
+commit = "4f61f84"
+landed_at = "2026-12-03T12:31:51Z"
+agent = "worker58"
+tests_passed = 847
+notes = "Adaptive limit on model calls in flight (halves on 429, recovers on success), Retry-After honoured, separate budget for rate-limit retries, KO_MODEL_MAX_CONCURRENCY. glm-5.4: interview completion from timing out at 300 s to 105-140 s, failed jobs to 0. The limit is shared per provider and model name across the process; a per-tenant limit needs a change in ko-worker. One mock UI test (sign-in wait) timed out once in verification and passed on rerun."

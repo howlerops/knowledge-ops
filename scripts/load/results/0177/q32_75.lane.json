@@ -1,0 +1,1 @@
+{"name": "q32_75", "window_s": 128.2, "saves": 804, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Ingest": {"s": 88.7, "pct": 69.2, "ms_a_save": 110.3}, "pack_refresh": {"s": 39.2, "pct": 30.6, "ms_a_save": 48.8}}}

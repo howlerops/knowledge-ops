@@ -1,0 +1,6 @@
+id = "0124"
+commit = "f3da24c"
+landed_at = "2026-12-07T07:50:55Z"
+agent = "worker0124"
+tests_passed = 0
+notes = "Spike. After 0123 a save is acknowledged in 0.04 to 0.10 s at 8k records (was 0.71 s) and 8 writers get 11 acks/s (was 2), but stored still takes 9 s and readable p50 is 132 s: the worker's ingest (PackBuilder::plan via Store::diff, whole-type listings) is next, then scope table reloads, then Pack listing in ask."

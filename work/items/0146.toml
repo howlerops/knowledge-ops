@@ -1,0 +1,9 @@
+id = "0146"
+title = "The text index catches up from the log, off the save path"
+spec = "docs/specs/0146-index-catch-up-from-the-log.md"
+wave = "75"
+kind = "fix"
+depends_on = ["0143", "0145"]
+owns = ["crates/index/**", "crates/worker/src/text_search.rs", "crates/worker/src/runtime.rs", "crates/worker/tests/text_search.rs", "crates/worker/tests/text_catch_up.rs", "crates/worker/AGENTS.md"]
+crates = ["ko-index", "ko-worker"]
+harness = "claude-code-standard"

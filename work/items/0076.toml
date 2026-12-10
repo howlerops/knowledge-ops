@@ -1,0 +1,9 @@
+id = "0076"
+title = "Tenant-supplied model URLs where a proxy is the only way out"
+spec = "docs/specs/0076-tenant-models-through-an-egress-proxy.md"
+wave = "34"
+kind = "code"
+depends_on = ["0071"]
+owns = ["crates/models/**", "crates/control/**", "crates/api/**", "docs/DEPLOY.md", "deploy/**"]
+crates = ["ko-models", "ko-control", "ko-api"]
+harness = "claude-code-standard"

@@ -1,0 +1,6 @@
+id = "0111"
+commit = "422026e"
+landed_at = "2026-12-06T05:25:56Z"
+agent = "worker0111"
+tests_passed = 1219
+notes = "Coalescing only for equal scope and label sets, on by default (KO_INGEST_COALESCE); Pg queue take_waiting, abandon, heartbeat; lease default 30 s. Servers now build PgJobQueue; SharedJobQueue left unused; flush on shutdown not wired"

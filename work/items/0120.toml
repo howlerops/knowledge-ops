@@ -1,0 +1,9 @@
+id = "0120"
+title = "The local mod contract, with no engine"
+spec = "docs/specs/0120-mod-contract.md"
+wave = "56"
+kind = "code"
+depends_on = ["0101", "0102"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

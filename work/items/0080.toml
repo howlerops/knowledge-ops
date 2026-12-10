@@ -1,0 +1,9 @@
+id = "0080"
+title = "Tenant models through a real proxy, end to end"
+spec = "docs/specs/0080-tenant-models-through-a-real-proxy.md"
+wave = "35"
+kind = "tooling"
+depends_on = ["0076"]
+owns = ["scripts/real/egress*"]
+crates = []
+harness = "claude-code-standard"

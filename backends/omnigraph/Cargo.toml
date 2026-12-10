@@ -1,0 +1,70 @@
+[package]
+name = "ko-store-omnigraph"
+description = "Omnigraph-backed implementation of the ko-store Store trait (one graph per tenant)."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+# Pinned engine revision: ModernRelay/omnigraph main at c87de9c (workspace version 0.17.2).
+# crates.io is stale (0.8.0); see docs/adr/0003-omnigraph-embedding-spike.md.
+[dependencies]
+omnigraph-engine = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2" }
+omnigraph-compiler = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2" }
+ko-kernel = { path = "../../crates/kernel" }
+ko-store = { path = "../../crates/store" }
+ko-api = { path = "../../crates/api" }
+ko-auth = { path = "../../crates/auth" }
+ko-control = { path = "../../crates/control" }
+ko-models = { path = "../../crates/models" }
+ko-policy = { path = "../../crates/policy" }
+ko-skills = { path = "../../crates/skills" }
+ko-worker = { path = "../../crates/worker" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "signal"] }
+
+[[bin]]
+name = "ko-server-omnigraph"
+path = "src/bin/ko-server-omnigraph.rs"
+
+[dev-dependencies]
+# `dst` (test builds only) lets an `s3://name` root resolve to an in-memory simulated bucket
+# inside the engine (`omnigraph_storage::simulated_bucket`); nothing else about the engine
+# changes when no harness installs a seam. Used by tests/purge_objects.rs.
+omnigraph-engine = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2", features = ["dst"] }
+omnigraph-storage = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2", features = ["dst"] }
+object_store = { version = "0.14.2", default-features = false }
+futures = "0.3"
+omnigraph-compiler = { git = "https://github.com/ModernRelay/omnigraph", rev = "c87de9c29b5fd99b714d0911c0aab8865ed6e4d2" }
+ko-store = { path = "../../crates/store", features = ["testkit"] }
+tempfile = "3"
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+ko-graph = { path = "../../crates/graph" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+
+# Build the heavy dependency tree optimised and without debug info: tests run on Lance and
+# are unusably slow at opt-level 0, and debug info triples the target directory.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"
+
+[workspace]

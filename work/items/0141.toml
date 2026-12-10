@@ -1,0 +1,9 @@
+id = "0141"
+title = "Load rerun after ask and pack reads"
+spec = "docs/specs/0141-load-after-ask-and-pack-reads.md"
+wave = "70"
+kind = "spike"
+depends_on = ["0135", "0137", "0139", "0140"]
+owns = ["scripts/load/**", "docs/spikes/0141-load-after-ask-and-pack-reads.md"]
+crates = []
+harness = "claude-code-standard"

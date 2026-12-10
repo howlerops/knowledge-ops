@@ -1,0 +1,31 @@
+window 36.7 s: 78743 statements, 13.9 s inside Postgres
+-- by time inside Postgres
+   6.08 s   16946 runs    0.36 ms  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_
+   4.19 s   12126 runs    0.35 ms  WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM node_text_01a2570e54d870cfb8f75c2d0fad3a43 t WHERE t.tenant IS NOT DISTINCT
+   1.89 s    6100 runs    0.31 ms  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $n AND c.line = ANY($n::bigint[]) AND c.seq <= ($n::b
+   0.74 s   28670 runs    0.03 ms  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($n::uuid[]) AS u(id) CROSS JOIN LATERAL (SELECT * FROM node_versi
+   0.39 s     633 runs    0.62 ms  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $n AND v.to_id = $n AND NOT v.deleted AND ($n::text
+   0.15 s     212 runs    0.70 ms  WITH src AS (SELECT * FROM unnest($n::uuid[], $n::bool[], $n::text[], $n::text[], $n::text[], $n::text[], $n::text[]) AS s(id, del, ty, prop
+   0.09 s    2520 runs    0.04 ms  INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($n, $n, $n, $n)
+   0.08 s     212 runs    0.40 ms  COMMIT
+   0.07 s    6883 runs    0.01 ms  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $n AND v.from_id = $n AND NOT v.deleted AND ($n::te
+   0.07 s      32 runs    2.04 ms  select st || '?' || wt || '?' || we || '?' || n from (select coalesce(state,'?') st, coalesce(wait_event_type,'?') wt, coalesce(wait_event,'
+   0.02 s     211 runs    0.10 ms  INSERT INTO jobs (tenant_id, payload) VALUES ($n, $n) RETURNING id
+   0.02 s     211 runs    0.09 ms  UPDATE sessions SET last_seen = $n WHERE digest = $n AND expires_at > $n AND last_seen > $n RETURNING tenant_id, person_id, created_at, last
+   0.02 s     445 runs    0.04 ms  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domain ORDER BY d.ord) FROM tenant_
+   0.02 s    1549 runs    0.01 ms  SELECT head_id FROM branches WHERE tenant = $n AND name = $n
+-- by runs
+  28670 runs    0.74 s    0.03 ms  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM unnest($n::uuid[]) AS u(id) CROSS JOIN LATERAL (SELECT * FROM node_versi
+  16946 runs    6.08 s    0.36 ms  SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_
+  12126 runs    4.19 s    0.35 ms  WITH cand AS MATERIALIZED (SELECT t.node_id, t.seq, t.props FROM node_text_01a2570e54d870cfb8f75c2d0fad3a43 t WHERE t.tenant IS NOT DISTINCT
+   6883 runs    0.07 s    0.01 ms  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $n AND v.from_id = $n AND NOT v.deleted AND ($n::te
+   6100 runs    1.89 s    0.31 ms  SELECT id, parents, meta, changed_nodes, changed_edges FROM commits c WHERE c.tenant = $n AND c.line = ANY($n::bigint[]) AND c.seq <= ($n::b
+   2520 runs    0.09 s    0.04 ms  INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($n, $n, $n, $n)
+   1549 runs    0.02 s    0.01 ms  SELECT head_id FROM branches WHERE tenant = $n AND name = $n
+    633 runs    0.39 s    0.62 ms  SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $n AND v.to_id = $n AND NOT v.deleted AND ($n::text
+    445 runs    0.02 s    0.04 ms  SELECT t.id, t.slug, t.name, t.region, t.regulated, t.status, t.created_at, COALESCE((SELECT array_agg(d.domain ORDER BY d.ord) FROM tenant_
+    432 runs    0.00 s    0.01 ms  SELECT settings FROM tenant_model_settings WHERE tenant_id = $n
+    222 runs    0.00 s    0.01 ms  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max FROM branches WHERE tenant = $n AND name =
+    217 runs    0.00 s    0.02 ms  BEGIN
+    217 runs    0.01 s    0.06 ms  SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('?') AS newseq, set_config('?', '
+    212 runs    0.01 s    0.03 ms  UPDATE lines SET tip_seq = $n WHERE tenant = $n AND line = $n AND tip_seq = $n

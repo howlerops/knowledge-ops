@@ -1,0 +1,6 @@
+id = "0134"
+commit = "2599de9"
+landed_at = "2026-12-07T11:58:28Z"
+agent = "lead"
+tests_passed = 438
+notes = "ScrubbingStore::nodes_by_prop forwards to PgStore. tests/store_wrapper_forwards.rs compares the Store trait with the wrapper and fails on a method left to the default (seen failing with the forward removed). check.sh 0; ko-api, ko-store-pg, ko-worker with the database: 438 passed. Effect under load: 0135."

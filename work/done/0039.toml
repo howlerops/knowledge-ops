@@ -1,0 +1,6 @@
+id = "0039"
+commit = "609effc"
+landed_at = "2026-12-03T03:10:20Z"
+agent = "sonnet"
+tests_passed = 28
+notes = "Envelope encryption, secret store, erase_source and erase_person. Connector sync must read through open_source once a vault is wired (0041)."

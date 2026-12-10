@@ -1,0 +1,9 @@
+id = "0169"
+title = "Live writers and the pack bound after 0167 and 0168"
+spec = "docs/specs/0169-live-writers-and-pack-bound.md"
+wave = "93"
+kind = "spike"
+depends_on = ["0167", "0168"]
+owns = ["docs/spikes/0169-live-writers-and-pack-bound.md", "spikes/0169-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

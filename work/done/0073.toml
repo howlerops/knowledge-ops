@@ -1,0 +1,6 @@
+id = "0073"
+commit = "c223bc1"
+landed_at = "2026-12-03T21:07:20Z"
+agent = "worker73"
+tests_passed = 1010
+notes = "Sessions::store_reply and next_message; the worker holds no prompt. The model request is byte-for-byte unchanged (pinned by a test written before the change). Sessions::reply (Slack, voice) now writes as the worker did: pinned, with done in the entry, and returns the stored message if the reply was already answered."

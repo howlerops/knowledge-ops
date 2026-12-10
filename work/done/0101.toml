@@ -1,0 +1,6 @@
+id = "0101"
+commit = "27b03460d9add21b56d4a25bfabd0f79fc65964c4a6cf53e2f92f50ad58e981a"
+landed_at = "2026-12-05T17:54:19Z"
+agent = "worker101"
+tests_passed = 122
+notes = "Mock-API suite 97 to 122. Real-server suite not run. No screenshot capture in nsh. Canary shapes coded from spec 0100's text: reconcile against the server."

@@ -1,0 +1,6 @@
+id = "0028"
+commit = "4153ac0"
+landed_at = "2026-12-02T17:55:18Z"
+agent = "sonnet"
+tests_passed = 5
+notes = "5 integration tests pass against real Herdr 0.9.5 (run by the lead as well). Not run on a real host or with a real agent CLI."

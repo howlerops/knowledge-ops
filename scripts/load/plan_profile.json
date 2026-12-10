@@ -1,0 +1,70 @@
+{
+ "sessions": [
+  {
+   "label": "S6",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 1000,
+   "seed_concurrency": 1,
+   "people": 64,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "seed",
+     "to": 4000,
+     "concurrency": 1,
+     "mode": "interview",
+     "every": 500
+    },
+    {
+     "workload": "list_files",
+     "clients": 64,
+     "secs": 40,
+     "warm": 5,
+     "profile": 14
+    },
+    {
+     "workload": "search",
+     "clients": 64,
+     "secs": 40,
+     "warm": 5,
+     "profile": 14
+    },
+    {
+     "workload": "open",
+     "clients": 64,
+     "secs": 40,
+     "warm": 5,
+     "profile": 14
+    },
+    {
+     "workload": "ask",
+     "clients": 64,
+     "secs": 40,
+     "warm": 5,
+     "profile": 14
+    },
+    {
+     "workload": "list_files",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "search",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    },
+    {
+     "workload": "open",
+     "clients": 64,
+     "secs": 20,
+     "warm": 5
+    }
+   ]
+  }
+ ]
+}

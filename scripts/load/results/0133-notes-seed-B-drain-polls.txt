@@ -1,0 +1,12 @@
+Hand-collected during segment B of spec 0133 (database ko_w133, 1,000 to 7,066 Source nodes; the run was stopped by me at 10:41 with the queue not drained).
+Polls of `select state, count(*) from jobs group by 1` (psql, the harness' database, no URL printed). 'queued' = jobs waiting, leased = taken by the worker (20 at a time).
+Seeding wrote 6,000 chat saves' worth (records 1,000 to 6,000 by the harness' count; 7,066 Source nodes in the end because the measure rows at 1,000 had added 987 saves) in 260 s: 19 saves per second at the start, 12.5 per second over the last 500.
+time (UTC)   queued   leased   note
+10:00:51     9803     19       end of the writing (harness progress record)
+10:07        8875     17
+10:09        8585     20       (120 s later; 2.4 jobs per second)
+10:09:45     8418     2        during the first 10 gdb samples
+10:19:22     7270     20       1,150 jobs in 9.6 minutes: 2.0 per second
+10:30:04     6278     19       1,000 jobs in 10.7 minutes (25 gdb samples taken in it): 1.6 per second
+10:40:07     5413     20       865 jobs in 10 minutes: 1.4 per second
+10:41:09     5333     20       stop (kill of the harness, then of the server and the stub, by pid)

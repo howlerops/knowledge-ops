@@ -1,0 +1,6 @@
+id = "0127"
+commit = "f3fcea1"
+landed_at = "2026-12-07T08:08:44Z"
+agent = "worker0127"
+tests_passed = 111
+notes = "Ingest reads claims by subject through ABOUT edges and scopes by id; type listings once per window. Left: Person, entity types, Topic, Question listings (no Store read by name). A claim stored without an ABOUT edge is not seen as a duplicate."

@@ -1,0 +1,9 @@
+id = "0176"
+title = "Chat load does not rerun ingest, and a group's conflict checks go out together"
+spec = "docs/specs/0176-chat-load-and-detection-rounds.md"
+wave = "98"
+kind = "code"
+depends_on = ["0172", "0174"]
+owns = ["crates/conflict/src/**", "crates/conflict/tests/**", "crates/conflict/AGENTS.md", "crates/interview/src/**", "crates/interview/tests/**", "crates/interview/AGENTS.md", "crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md"]
+crates = ["ko-conflict", "ko-interview", "ko-worker"]
+harness = "claude-code-standard"

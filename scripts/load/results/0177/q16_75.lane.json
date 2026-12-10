@@ -1,0 +1,1 @@
+{"name": "q16_75", "window_s": 131.3, "saves": 804, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Ingest": {"s": 93.1, "pct": 70.9, "ms_a_save": 115.7}, "pack_refresh": {"s": 38.8, "pct": 29.5, "ms_a_save": 48.2}}}

@@ -1,0 +1,248 @@
+17:56:16.8|0.000|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:16.8|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 1
+17:56:17.09|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 2
+17:56:17.38|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 3
+17:56:17.66|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 4
+17:56:17.95|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:17.95|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:17.95|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:17.95|-0.002|SET LOCAL enable_seqscan = off
+--probe 5
+17:56:18.23|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 6
+17:56:18.53|-0.002|INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+17:56:18.53|-0.002|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:18.53|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 7
+17:56:18.83|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 8
+17:56:19.12|-0.003|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+17:56:19.12|-0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:19.12|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 9
+17:56:19.4|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:19.4|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:19.4|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 10
+--probe 11
+17:56:19.99|-0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:19.99|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 12
+--probe 13
+17:56:20.56|-0.005|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+--probe 14
+17:56:20.85|-0.001|INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+17:56:20.85|0.000|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+--probe 15
+17:56:21.15|-0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:21.15|-0.003|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:21.15|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 16
+17:56:21.44|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:21.44|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:21.44|-0.002|ROLLBACK
+--probe 17
+--probe 18
+17:56:22.04|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 19
+17:56:22.33|-0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+--probe 20
+--probe 21
+17:56:22.92|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:22.92|0.009|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:22.92|0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:22.92|0.000|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:22.92|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 22
+--probe 23
+17:56:23.49|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 24
+--probe 25
+17:56:24.05|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:24.05|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 26
+17:56:24.35|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 27
+17:56:24.66|-0.002|INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+--probe 28
+--probe 29
+--probe 30
+--probe 31
+--probe 32
+--probe 33
+--probe 34
+--probe 35
+--probe 36
+--probe 37
+--probe 38
+--probe 39
+--probe 40
+--probe 41
+--probe 42
+--probe 43
+--probe 44
+--probe 45
+--probe 46
+--probe 47
+--probe 48
+--probe 49
+--probe 50
+--probe 51
+--probe 52
+--probe 53
+--probe 54
+--probe 55
+--probe 56
+--probe 57
+--probe 58
+--probe 59
+--probe 60
+--probe 61
+--probe 62
+--probe 63
+--probe 64
+--probe 65
+--probe 66
+--probe 67
+--probe 68
+--probe 69
+--probe 70
+--probe 71
+--probe 72
+--probe 73
+--probe 74
+--probe 75
+--probe 76
+--probe 77
+--probe 78
+--probe 79
+--probe 80
+--probe 81
+--probe 82
+--probe 83
+17:56:40.35|-0.002|select xact_commit + xact_rollback from pg_stat_database where datname = current_database()
+--probe 84
+--probe 85
+--probe 86
+--probe 87
+--probe 88
+--probe 89
+--probe 90
+--probe 91
+--probe 92
+--probe 93
+--probe 94
+--probe 95
+--probe 96
+--probe 97
+--probe 98
+--probe 99
+--probe 100
+--probe 101
+--probe 102
+--probe 103
+--probe 104
+--probe 105
+--probe 106
+--probe 107
+--probe 108
+--probe 109
+--probe 110
+--probe 111
+--probe 112
+--probe 113
+--probe 114
+--probe 115
+--probe 116
+--probe 117
+--probe 118
+--probe 119
+17:56:50.5|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:50.5|0.006|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.ty = $2 AND NOT v.deleted AND v.node_id > $5 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id LIMIT $6
+17:56:50.5|0.010|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.ty = $2 AND NOT v.deleted AND v.node_id > $5 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id LIMIT $6
+17:56:50.5|-0.002|UPDATE sessions SET last_seen = $2 WHERE digest = $1 AND expires_at > $2 AND last_seen > $3 RETURNING tenant_id, person_id, created_at, last_seen, expires_at
+--probe 120
+17:56:50.79|-0.002|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+17:56:50.79|-0.001|INSERT INTO jobs (tenant_id, payload) VALUES ($1, $2) RETURNING id
+17:56:50.79|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:50.79|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:50.79|-0.002|SELECT id, seq, line, depth, lin_lines, lin_max FROM commits WHERE tenant = $1 AND id = $2
+--probe 121
+--probe 122
+17:56:51.41|-0.003|UPDATE sessions SET last_seen = $2 WHERE digest = $1 AND expires_at > $2 AND last_seen > $3 RETURNING tenant_id, person_id, created_at, last_seen, expires_at
+--probe 123
+17:56:51.72|-0.003|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:51.72|-0.003|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+--probe 124
+17:56:52.02|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 125
+17:56:52.32|0.007|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+17:56:52.32|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:52.32|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+--probe 126
+17:56:52.6|-0.001|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:52.6|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 127
+17:56:52.9|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:52.9|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND (t.props @> $5::jsonb OR t.props @> $6::jsonb) AND v.ty = $2 AND NOT v.deleted AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DES
+--probe 128
+17:56:53.18|-0.001|SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko_seq') AS newseq, set_config('synchronous_commit', 'on', true) AS durable FROM branches WHERE tenant = $1 AND name = $2 FOR UPDATE
+17:56:53.18|-0.002|UPDATE branches SET head_id = $3, head_seq = $4, head_line = $5, head_depth = $6, lin_lines = $7, lin_max = $8 WHERE tenant = $1 AND name = $2
+17:56:53.18|0.000|SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko_seq') AS newseq, set_config('synchronous_commit', 'on', true) AS durable FROM branches WHERE tenant = $1 AND name = $2 FOR UPDATE
+--probe 129
+--probe 130
+--probe 131
+--probe 132
+--probe 133
+--probe 134
+--probe 135
+17:56:55.23|-0.003|INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+17:56:55.23|-0.004|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.ty = $2 AND NOT v.deleted AND v.node_id > $5 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id LIMIT $6
+17:56:55.23|-0.004|INSERT INTO commits (tenant, seq, id, parents, meta, at, line, depth, lin_lines, lin_max, changed_nodes, changed_edges) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+17:56:55.23|-0.004|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+--probe 136
+17:56:55.52|-0.002|UPDATE sessions SET last_seen = $2 WHERE digest = $1 AND expires_at > $2 AND last_seen > $3 RETURNING tenant_id, person_id, created_at, last_seen, expires_at
+17:56:55.52|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:55.52|-0.002|INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+--probe 137
+--probe 138
+--probe 139
+17:56:56.38|0.063|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:56.38|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+--probe 140
+17:56:56.69|0.036|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+--probe 141
+17:56:56.98|-0.003|SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko_seq') AS newseq, set_config('synchronous_commit', 'on', true) AS durable FROM branches WHERE tenant = $1 AND name = $2 FOR UPDATE
+17:56:56.98|-0.001|SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko_seq') AS newseq, set_config('synchronous_commit', 'on', true) AS durable FROM branches WHERE tenant = $1 AND name = $2 FOR UPDATE
+17:56:56.98|0.043|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:56.98|-0.001|COMMIT
+17:56:56.98|-0.001|SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko_seq') AS newseq, set_config('synchronous_commit', 'on', true) AS durable FROM branches WHERE tenant = $1 AND name = $2 FOR UPDATE
+17:56:56.98|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:56.98|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:56.98|0.079|autovacuum: ANALYZE public.commits
+--probe 142
+17:56:57.27|0.368|autovacuum: ANALYZE public.commits
+--probe 143
+17:56:57.56|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.node_id = $2 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] ORDER BY v.seq DESC LIMIT 1
+17:56:57.56|0.656|autovacuum: ANALYZE public.commits
+--probe 144
+--probe 145
+17:56:58.15|-0.001|SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko_seq') AS newseq, set_config('synchronous_commit', 'on', true) AS durable FROM branches WHERE tenant = $1 AND name = $2 FOR UPDATE
+17:56:58.15|0.004|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+17:56:58.15|-0.002|SELECT head_id AS id, head_seq AS seq, head_line AS line, head_depth AS depth, lin_lines, lin_max, nextval('ko_seq') AS newseq, set_config('synchronous_commit', 'on', true) AS durable FROM branches WHERE tenant = $1 AND name = $2 FOR UPDATE
+17:56:58.15|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+--probe 146
+17:56:58.45|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+--probe 147
+17:56:58.74|-0.003|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:58.74|-0.003|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:58.74|0.024|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq = t.seq WHERE t.tenant = $1 AND v.tenant = $1 AND t.tokens && $2::text[] AND ($5::text[] IS NULL OR v.ty = ANY($5::text[])) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.l
+--probe 148
+--probe 149
+17:56:59.35|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $5) AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM edge_versions w WHERE w.tenant = v.tenant AND w.edge_id = v.edge_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.edge_id
+17:56:59.35|0.006|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t.seq = v.seq WHERE v.tenant = $1 AND v.ty = $2 AND NOT v.deleted AND v.node_id > $5 AND v.line = ANY($3::bigint[]) AND v.seq <= ($4::bigint[])[array_position($3::bigint[], v.line)] AND v.seq = (SELECT w.seq FROM node_versions w WHERE w.tenant = v.tenant AND w.node_id = v.node_id AND w.line = ANY($3::bigint[]) AND w.seq <= ($4::bigint[])[array_position($3::bigint[], w.line)] ORDER BY w.seq DESC LIMIT 1) ORDER BY v.node_id LIMIT $6
+--probe 150

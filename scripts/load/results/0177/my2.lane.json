@@ -1,0 +1,1 @@
+{"name": "my2", "window_s": 121.9, "saves": 215, "kinds": {"Tick": {"s": 0.2, "pct": 0.2, "ms_a_save": 1.0}, "Remember": {"s": 23.4, "pct": 19.2, "ms_a_save": 108.7}, "Ingest": {"s": 62.7, "pct": 51.5, "ms_a_save": 291.9}, "pack_refresh": {"s": 32.7, "pct": 26.8, "ms_a_save": 152.0}}}

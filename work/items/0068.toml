@@ -1,0 +1,9 @@
+id = "0068"
+title = "Erasure purge followed through: file erasure, retry, state in API and UI, image health check"
+spec = "docs/specs/0068-purge-follow-through.md"
+wave = "31"
+kind = "code"
+depends_on = ["0066"]
+owns = ["crates/graph/**", "crates/files/**", "crates/worker/**", "crates/api/**", "crates/slack/**", "crates/connectors/**", "apps/ui/**", "deploy/docker/**", "docs/DEPLOY.md"]
+crates = ["ko-graph", "ko-files", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

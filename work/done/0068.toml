@@ -1,0 +1,6 @@
+id = "0068"
+commit = "1ad766e"
+landed_at = "2026-12-03T20:05:46Z"
+agent = "worker68"
+tests_passed = 974
+notes = "Every erase path writes a typed marker and is purged; tick retry; purge days setting; admin erasures view; health check follows KO_BIND. Connector deletion is now a real erasure. Not built: Slack erase path; an image with the new health check. Text that can remain is listed in docs/HANDOFF.md."

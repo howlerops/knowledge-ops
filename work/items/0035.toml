@@ -1,0 +1,9 @@
+id = "0035"
+title = "Serve the UI from the server and run it against the real API"
+spec = "docs/specs/0035-serve-ui-real-server.md"
+wave = "15"
+kind = "code"
+depends_on = ["0033", "0034"]
+owns = ["crates/api/**", "apps/ui/**", "docs/adr/0008-ui-build-notes.md"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

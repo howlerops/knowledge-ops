@@ -1,0 +1,6 @@
+id = "0141"
+commit = "8a1be21"
+landed_at = "2026-12-07T18:06:49Z"
+agent = "worker0141"
+tests_passed = 0
+notes = "Sizes 1,069 / 2,500 / 5,999 / 9,999, full rows incl. 64 writers. Worker 17.8 / 13.1 / 7.9 / 4.5 jobs/s; stored 0.30 to 1.31 s; ask p50 0.18 to 0.47 s, 272 to 600 SQL tx; 31-34 acks/s; 0 lost, 0 leaked of 11,898. Text search 59-65% of worker statements; Claim listing in ensure_all_claims left; search 116 tx. Fresh tenant has no stats (property index unused) until autovacuum analyses."

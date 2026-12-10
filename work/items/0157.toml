@@ -1,0 +1,9 @@
+id = "0157"
+title = "Reading a person's memories does not read every version that names them"
+spec = "docs/specs/0157-memories-by-person.md"
+wave = "84"
+kind = "fix"
+depends_on = ["0155"]
+owns = ["crates/store-pg/**", "crates/chat/**"]
+crates = ["ko-store-pg", "ko-chat"]
+harness = "claude-code-standard"

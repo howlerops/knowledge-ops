@@ -1,0 +1,6 @@
+id = "0163"
+commit = "d3668ec"
+landed_at = "2026-12-08T14:29:27Z"
+agent = "worker0163"
+tests_passed = 0
+notes = "Spike: backlog 100 s to 61 s at latency 0, 490 s to 325 s at 0.2 s; kept sets do not outlive a job (new TenantRuntime per job)"

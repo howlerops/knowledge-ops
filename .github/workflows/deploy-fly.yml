@@ -1,0 +1,175 @@
+name: deploy-fly
+
+# Deploys ko-server (Postgres store) to Fly when asked, and only then: manual dispatch, or a
+# commit that changes deploy/fly/deploy-request. No other push, no schedule. Needs the repository secret FLY_API_TOKEN (a deploy token scoped to the one app:
+# `fly tokens create deploy -a <app>`). The app's own secrets (KO_DATABASE_URL, KO_MASTER_KEY, ...)
+# are set once with `fly secrets set` on the owner's machine, never here. See docs/DEPLOY-FLY.md,
+# "First deployment".
+#
+# NOTHING IN THIS WORKFLOW HAD BEEN RUN BEFORE 2026-12-09. Every flyctl flag and the install script are UNVERIFIED.
+#
+# One Machine only: this workflow never scales the count (`--ha=false` keeps flyctl from adding a
+# second Machine; docs/HANDOFF.md: one process per tenant graph).
+
+on:
+  # A commit that changes this one file asks for a deploy of the app named in fly.toml. It is
+  # the way to deploy from a branch before this workflow is on the default branch (a manual
+  # dispatch needs it there). No other push deploys.
+  push:
+    paths:
+      - deploy/fly/deploy-request
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "Fly app name (created beforehand with `fly apps create`)"
+        required: true
+        type: string
+      region:
+        description: "Primary region, optional (the volume must exist there); empty keeps fly.toml's"
+        required: false
+        default: ""
+        type: string
+      flyctl_version:
+        description: "flyctl version to install, for example v0.3.1, optional; empty installs Fly's latest (UNVERIFIED)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+# Two deploys of one app at once would be two writers.
+concurrency:
+  group: deploy-fly-${{ inputs.app || 'from-request-file' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # A deploy asked for by the request file has no inputs: it deploys this app.
+      APP: ${{ inputs.app || 'knowledge-ops' }}
+      REGION: ${{ inputs.region }}
+      FLYCTL_VERSION: ${{ inputs.flyctl_version }}
+      # Only whether the secret exists; the value is never copied into a step's text.
+      HAVE_TOKEN: ${{ secrets.FLY_API_TOKEN != '' }}
+    steps:
+      - name: Check the inputs and the secret
+        run: |
+          set -eu
+          if [ "$HAVE_TOKEN" != "true" ]; then
+            echo "::error::The repository secret FLY_API_TOKEN is not set. Create a deploy token with 'fly tokens create deploy -a <app>' and add it under Settings, Secrets and variables, Actions. See docs/DEPLOY-FLY.md, First deployment."
+            exit 1
+          fi
+          case "$APP" in
+            '' | *[!a-z0-9-]* | -* | *-)
+              echo "::error::The app name must be lowercase letters, digits and hyphens, not starting or ending with a hyphen."
+              exit 1 ;;
+          esac
+          case "$REGION" in
+            *[!a-z0-9]*)
+              echo "::error::The region must be a short code such as ams."
+              exit 1 ;;
+          esac
+          case "$FLYCTL_VERSION" in
+            *[!A-Za-z0-9.v-]*)
+              echo "::error::flyctl_version has characters a version does not."
+              exit 1 ;;
+          esac
+
+      # This repository uses SHA-256 object ids, which actions/checkout cannot fetch (the same
+      # step as ci.yml). No third-party action is used in this workflow, so there is nothing to pin.
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      # UNVERIFIED: that this URL and its optional version argument are as Fly documents them.
+      # UNVERIFIED: pinning. The script is fetched at run time from fly.io and is not pinned by
+      # hash or commit; a version input pins the flyctl release only if the script honours it.
+      # The alternative, superfly/flyctl-actions/setup-flyctl, was not used because a commit SHA
+      # for it could not be looked up offline, and a guessed one is worse than none.
+      - name: Install flyctl
+        run: |
+          set -eu
+          if [ -n "$FLYCTL_VERSION" ]; then
+            curl -fsSL https://fly.io/install.sh | sh -s "$FLYCTL_VERSION"
+          else
+            curl -fsSL https://fly.io/install.sh | sh
+          fi
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+
+      # The web UI (apps/ui) is built here with the pinned nsh release and copied into the image
+      # by the build argument UI_DIR below; the image itself has no nsh toolchain. nsh's installer
+      # (read before use, ADR 0004) downloads the release tarball for NSH_VERSION, checks its
+      # sha256 file and puts `nsh` in ~/.local/bin. The version is the one apps/ui/README.md pins.
+      - name: Build the web UI
+        env:
+          NSH_VERSION: v0.8.0
+        run: |
+          set -eu
+          curl -fsSL https://nsh.dev/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          nsh --version
+          cd apps/ui
+          nsh package App.tsx --target web
+          test -f .nsh/out/KnowledgeOps/index.html
+          du -sh .nsh/out/KnowledgeOps
+
+      # The model key may be kept as the repository secret OPENAI_API_KEY instead of being set
+      # on the Fly app by hand: when it exists it is staged on the app here and the deploy below
+      # applies it. The value goes from the secret to flyctl's standard input; it is never in a
+      # command line or in the log. Without the repository secret this step does nothing and
+      # the app keeps whatever `fly secrets set` gave it.
+      - name: Stage the model key from the repository secret
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          MODEL_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -eu
+          if [ -z "$MODEL_KEY" ]; then
+            echo "no repository secret OPENAI_API_KEY: the app's own secrets are used"
+            exit 0
+          fi
+          printf 'OPENAI_API_KEY=%s\n' "$MODEL_KEY" | flyctl secrets import --stage --app "$APP" >/dev/null
+          echo "OPENAI_API_KEY staged on $APP"
+
+      - name: Deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -eu
+          flyctl version
+          set -- --remote-only --ha=false --app "$APP" \
+            --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server \
+            --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps
+          if [ -n "$REGION" ]; then
+            set -- "$@" --primary-region "$REGION"
+          fi
+          flyctl deploy "$@"
+
+      # /healthz needs no token. A Machine that stopped by itself is started by this request, so
+      # the first answers can be slow or fail while it starts: try for about five minutes.
+      - name: Check /healthz
+        run: |
+          set -eu
+          url="https://${APP}.fly.dev/healthz"
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 20 -o /dev/null "$url"; then
+              echo "healthy after attempt $i: $url"
+              exit 0
+            fi
+            echo "attempt $i: not healthy yet"
+            sleep 10
+          done
+          echo "::error::${url} was not healthy within about five minutes. Check 'fly logs -a ${APP}' and 'fly status -a ${APP}'."
+          exit 1

@@ -1,0 +1,9 @@
+id = "0119"
+title = "A tenant admin can turn local code mods off"
+spec = "docs/specs/0119-local-mods-tenant-switch.md"
+wave = "56"
+kind = "code"
+depends_on = ["0098"]
+owns = ["crates/api/src/**", "crates/api/tests/**", "crates/api/AGENTS.md"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

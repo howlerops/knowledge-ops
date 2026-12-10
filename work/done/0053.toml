@@ -1,0 +1,6 @@
+id = "0053"
+commit = "6968405"
+landed_at = "2026-12-03T04:57:52Z"
+agent = "sonnet-erasure"
+tests_passed = 8
+notes = "Redaction is at the view and diff level; raw store history keeps old bytes until compaction. The settle marker records queued, not ran. API diff route still reads the raw store (fixed in 0052)."

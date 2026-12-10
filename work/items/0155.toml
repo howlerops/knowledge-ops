@@ -1,0 +1,9 @@
+id = "0155"
+title = "A worker job asks the store a repeated question once"
+spec = "docs/specs/0155-a-job-reads-once.md"
+wave = "83"
+kind = "fix"
+depends_on = ["0154"]
+owns = ["crates/store/**", "crates/store-pg/**", "crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md"]
+crates = ["ko-store", "ko-store-pg", "ko-worker"]
+harness = "claude-code-standard"

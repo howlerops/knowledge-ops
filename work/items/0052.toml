@@ -1,0 +1,9 @@
+id = "0052"
+title = "The upload vault over HTTP, MCP, Slack and in the UI"
+spec = "docs/specs/0052-upload-vault-http-ui.md"
+wave = "22"
+kind = "code"
+depends_on = ["0048", "0051"]
+owns = ["crates/api/**", "apps/ui/**", "crates/slack/**", "crates/control/src/**", "crates/worker/AGENTS.md", "crates/answer/AGENTS.md"]
+crates = ["ko-api", "ko-slack"]
+harness = "claude-code-standard"

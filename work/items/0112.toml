@@ -1,0 +1,9 @@
+id = "0112"
+title = "Load on the persistent server after the single-process fixes (measurement)"
+spec = "docs/specs/0112-load-on-the-persistent-server.md"
+wave = "53"
+kind = "spike"
+depends_on = ["0095", "0105", "0106", "0107", "0108", "0110", "0111"]
+owns = ["scripts/load/**", "docs/spikes/0112-load-on-the-persistent-server.md"]
+crates = []
+harness = "claude-code-standard"

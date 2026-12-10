@@ -1,0 +1,291 @@
+name: dev-request
+
+# Carries out one change request made in the app (docs/adr/0015, layer 3; docs/DEV-REQUESTS.md).
+# The server dispatches this workflow with the request; a coding agent works it on a branch,
+# the whole-repo check runs, and a DRAFT pull request is opened. A person reviews and merges.
+#
+# The title, description and route were typed by a person and are hostile text. They are
+# never interpolated into a `run:` script, a ref, a path or a file name: they enter through
+# `env:` only, are validated and written to files by scripts/dev/prepare_request.py, and are
+# read from those files afterwards. scripts/dev/test.sh checks that no `run:` block contains
+# an `inputs.` expression.
+#
+# Jobs and what each can do:
+#   agent    contents: read          runs the agent (model key only), hands over a patch
+#   check    contents: read, actions: read   guards the patch, applies it, runs scripts/check.sh
+#   pr       contents: write, pull-requests: write, actions: read   guards again, pushes
+#            dev/<request id>, opens the draft pull request. No agent runs here.
+#   report   contents: read          writes result.json and the job summary
+# Needs the owner to set the repository variable KO_DEV_AGENT_CMD and the secret KO_DEV_AGENT_KEY.
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Change request id (cr_ and 22 characters)
+        type: string
+        required: true
+      title:
+        description: Request title
+        type: string
+        required: true
+      description:
+        description: Request description
+        type: string
+        required: true
+      route:
+        description: App route the request was made from (may be empty)
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      reason: ${{ steps.outcome.outputs.reason }}
+    env:
+      RUN_DIR: ${{ runner.temp }}/dev-request
+    steps:
+      # This repository uses SHA-256 object ids, which actions/checkout@v4 cannot fetch (it
+      # initialises a SHA-1 repository and takes a 64-character id for a branch name).
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      # The only step that sees the request text, and it sees no key.
+      - name: Validate the request
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_TITLE: ${{ inputs.title }}
+          KO_REQUEST_DESCRIPTION: ${{ inputs.description }}
+          KO_REQUEST_ROUTE: ${{ inputs.route }}
+        run: python3 scripts/dev/prepare_request.py "$RUN_DIR/request"
+      # The only step that sees the model key, and it reads the request from files.
+      - name: Run the agent
+        id: agent
+        env:
+          KO_DEV_AGENT_CMD: ${{ vars.KO_DEV_AGENT_CMD }}
+          KO_DEV_AGENT_KEY: ${{ secrets.KO_DEV_AGENT_KEY }}
+        run: scripts/dev/run_agent.sh "$RUN_DIR/request" "$RUN_DIR/out"
+      - name: Outcome
+        id: outcome
+        if: ${{ always() }}
+        run: |
+          reason=""
+          for f in "$RUN_DIR/reason.txt" "$RUN_DIR/out/reason.txt"; do
+            if [ -f "$f" ]; then reason="$(head -n 1 "$f" | tr -cd 'a-z_')"; fi
+          done
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+      - name: Hand over the patch
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-request-agent
+          path: |
+            ${{ runner.temp }}/dev-request/out/changes.patch
+            ${{ runner.temp }}/dev-request/out/summary.md
+          if-no-files-found: error
+          retention-days: 7
+
+  check:
+    needs: agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read # lets `gh run download` fetch the agent job's artifact
+    outputs:
+      reason: ${{ steps.guard.outputs.reason }}
+    env:
+      RUN_DIR: ${{ runner.temp }}/dev-request
+    steps:
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Fetch the patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run download "$RUN_ID" --name dev-request-agent --dir "$RUN_DIR/agent"
+      - name: Guard and apply the patch
+        id: guard
+        run: |
+          set -eu
+          if ! python3 scripts/dev/guard_patch.py "$RUN_DIR/agent/changes.patch"; then
+            echo "reason=patch_refused" >> "$GITHUB_OUTPUT"; exit 1
+          fi
+          if ! git apply --index --whitespace=nowarn "$RUN_DIR/agent/changes.patch"; then
+            echo "reason=patch_does_not_apply" >> "$GITHUB_OUTPUT"; exit 1
+          fi
+          if ! python3 scripts/dev/guard_patch.py "$RUN_DIR/agent/changes.patch" --tree .; then
+            echo "reason=patch_refused" >> "$GITHUB_OUTPUT"; exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # No dependency cache here: this job builds code an agent wrote, and a cache it saved
+      # could be restored by a trusted run.
+      - name: Run the whole-repo check
+        run: scripts/dev/run_check.sh "$RUN_DIR/check"
+      - name: Hand over the check result
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-request-check
+          path: |
+            ${{ runner.temp }}/dev-request/check/outcome.txt
+            ${{ runner.temp }}/dev-request/check/tail.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  pr:
+    needs: [agent, check]
+    if: ${{ needs.agent.result == 'success' && needs.check.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read # lets `gh run download` fetch the artifacts of this run
+    outputs:
+      branch: ${{ steps.publish.outputs.branch }}
+      pr_url: ${{ steps.publish.outputs.pr_url }}
+      reason: ${{ steps.publish.outputs.reason }}
+    env:
+      RUN_DIR: ${{ runner.temp }}/dev-request
+    steps:
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Fetch the patch and the check result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          gh run download "$RUN_ID" --name dev-request-agent --dir "$RUN_DIR/agent"
+          gh run download "$RUN_ID" --name dev-request-check --dir "$RUN_DIR/check"
+      # The request is rebuilt from the dispatch inputs, not taken from the agent job.
+      - name: Validate the request
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_TITLE: ${{ inputs.title }}
+          KO_REQUEST_DESCRIPTION: ${{ inputs.description }}
+          KO_REQUEST_ROUTE: ${{ inputs.route }}
+        run: python3 scripts/dev/prepare_request.py "$RUN_DIR/request"
+      - name: Guard, push and open the draft pull request
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KO_DEV_BASE: ${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          KO_DEV_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          export KO_DEV_AUTH_HEADER
+          unset TOKEN
+          status=0
+          scripts/dev/publish.sh "$RUN_DIR/request" "$RUN_DIR/agent" "$RUN_DIR/check" "$RUN_DIR/work" || status=$?
+          for name in branch:branch.txt pr_url:pr-url.txt reason:reason.txt; do
+            key="${name%%:*}"; file="$RUN_DIR/work/${name#*:}"
+            if [ -f "$file" ]; then echo "$key=$(head -n 1 "$file" | tr -cd 'A-Za-z0-9_./:-')" >> "$GITHUB_OUTPUT"; fi
+          done
+          exit "$status"
+
+  report:
+    needs: [agent, check, pr]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+      - name: Fetch the check result
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run download "$RUN_ID" --name dev-request-check --dir "$RUNNER_TEMP/check"
+      - name: Write result.json and the summary
+        id: result
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_AGENT_RESULT: ${{ needs.agent.result }}
+          KO_CHECK_JOB_RESULT: ${{ needs.check.result }}
+          KO_PR_JOB_RESULT: ${{ needs.pr.result }}
+          KO_AGENT_REASON: ${{ needs.agent.outputs.reason }}
+          KO_CHECK_REASON: ${{ needs.check.outputs.reason }}
+          KO_PR_REASON: ${{ needs.pr.outputs.reason }}
+          KO_BRANCH: ${{ needs.pr.outputs.branch }}
+          KO_PR_URL: ${{ needs.pr.outputs.pr_url }}
+        run: |
+          set -eu
+          if [ -f "$RUNNER_TEMP/check/outcome.txt" ]; then
+            KO_CHECK_OUTCOME="$(head -n 1 "$RUNNER_TEMP/check/outcome.txt" | tr -cd 'a-z')"
+            export KO_CHECK_OUTCOME
+          fi
+          python3 scripts/dev/write_result.py "$RUNNER_TEMP/result"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result
+          path: ${{ runner.temp }}/result/result.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Fail the run unless a pull request was opened
+        env:
+          PR_RESULT: ${{ needs.pr.result }}
+        run: |
+          if [ "$PR_RESULT" != "success" ]; then
+            echo "::error::No pull request was opened. See the earlier jobs and result.json."
+            exit 1
+          fi

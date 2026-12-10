@@ -1,0 +1,6 @@
+id = "0042"
+commit = "609effc"
+landed_at = "2026-12-03T03:10:21Z"
+agent = "sonnet"
+tests_passed = 40
+notes = "Embedding index with hybrid retrieval, speech providers and voice sessions. Not wired into the worker or API yet (0041)."

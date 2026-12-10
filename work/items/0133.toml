@@ -1,0 +1,9 @@
+id = "0133"
+title = "Spike: the cost of a save at size after 0125 to 0132"
+spec = "docs/specs/0133-load-after-reads-by-property.md"
+wave = "64"
+kind = "spike"
+depends_on = ["0124", "0125", "0126", "0127", "0128", "0129", "0130", "0131", "0132"]
+owns = ["scripts/load/**", "docs/spikes/0133-load-after-reads-by-property.md"]
+crates = []
+harness = "claude-code-standard"

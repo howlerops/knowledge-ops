@@ -1,0 +1,5 @@
+id = "0055"
+commit = "5b79815"
+landed_at = "2026-12-03T07:59:28Z"
+agent = "worker55"
+notes = "Causes found from captured real-model requests: derived-entity claims became self-references and later sides were dropped as duplicates; generic search phrases crowded the named entity out of the seeds; claims attached to a Topic by name. Worker runs on gpt-5.4-mini reached 156-161 of 163. Still open: the router over-clarifies questions that name their subject (f5, r1), r2 answered from the model's own knowledge, corrections in long_interview not always marked."

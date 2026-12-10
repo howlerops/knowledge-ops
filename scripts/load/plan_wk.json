@@ -1,0 +1,59 @@
+{
+ "sessions": [
+  {
+   "label": "W8m1",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "latency": 1,
+     "secs": 20,
+     "warm": 2
+    }
+   ]
+  },
+  {
+   "label": "WK",
+   "server": "/var/tmp/ko-load95/ko-server",
+   "kind": "mem",
+   "pg": true,
+   "build": "release",
+   "seed": 60,
+   "people": 32,
+   "max_rss_mb": 6144,
+   "levels": [
+    {
+     "workload": "write_feedback",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2
+    },
+    {
+     "workload": "write_interview",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2
+    },
+    {
+     "workload": "write_file",
+     "clients": 8,
+     "secs": 20,
+     "warm": 2
+    },
+    {
+     "workload": "mix",
+     "clients": 64,
+     "secs": 20,
+     "warm": 2
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+id = "0151"
+commit = "a7f0647"
+landed_at = "2026-12-08T04:27:51Z"
+agent = "worker0151"
+tests_passed = 0
+notes = "Worker unchanged at 12 jobs/s at 10,000 (one lane per tenant); SQL per save halved; save-only writers reach 98/s; over 16 writers the branch-head lock limits commits."

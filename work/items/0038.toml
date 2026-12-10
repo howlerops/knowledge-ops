@@ -1,0 +1,9 @@
+id = "0038"
+title = "Model providers as a tenant setting, with evaluated examples in the UI"
+spec = "docs/specs/0038-model-providers-setting.md"
+wave = "18"
+kind = "code"
+depends_on = ["0035", "0036", "0037"]
+owns = ["crates/control/**", "crates/worker/**", "crates/api/**", "crates/answer/**", "evals/compare.py", "evals/summary.json", "apps/ui/**", "scripts/check.sh"]
+crates = ["ko-control", "ko-worker", "ko-api", "ko-answer"]
+harness = "claude-code-standard"

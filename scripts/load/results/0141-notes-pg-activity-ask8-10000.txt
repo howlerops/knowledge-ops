@@ -1,0 +1,230 @@
+17:42:17.45|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 1
+17:42:17.76|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:17.76|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:17.76|0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 2
+17:42:18.08|-0.002|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+--probe 3
+--probe 4
+17:42:18.67|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:18.67|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:18.67|-0.002|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+--probe 5
+--probe 6
+--probe 7
+--probe 8
+17:42:19.82|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:19.82|0.000|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:19.82|-0.002|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:19.82|-0.004|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 9
+--probe 10
+--probe 11
+17:42:20.7|-0.002|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+17:42:20.7|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 12
+17:42:21|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:21|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:21|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 13
+--probe 14
+--probe 15
+--probe 16
+17:42:22.19|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:22.19|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 17
+17:42:22.49|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:22.49|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:22.49|-0.001|UPDATE sessions SET last_seen = $2 WHERE digest = $1 AND expires_at > $2 AND last_seen > $3 RETURNING tenant_id, person_id, created_at
+--probe 18
+17:42:22.78|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:22.78|0.000|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 19
+17:42:23.08|-0.002|INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+17:42:23.08|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:23.08|-0.002|INSERT INTO usage_events (tenant_id, metric, quantity, at) VALUES ($1, $2, $3, $4)
+--probe 20
+--probe 21
+--probe 22
+17:42:23.95|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:23.95|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:23.95|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 23
+17:42:24.24|-0.002|SET LOCAL enable_seqscan = off
+17:42:24.24|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:24.24|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 24
+--probe 25
+17:42:24.83|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:24.83|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 26
+17:42:25.11|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 27
+17:42:25.43|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:25.43|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 28
+17:42:25.71|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:25.71|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 29
+17:42:26|-0.004|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 30
+17:42:26.31|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:26.31|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 31
+17:42:26.6|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:26.6|-0.003|select st || '|' || wt || '|' || we || '|' || n from (select coalesce(state,'-') st, coalesce(wait_event_type,'-') wt, coalesce(wait_event,'-') we, count(*) n f
+--probe 32
+--probe 33
+17:42:27.19|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:27.19|0.004|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:27.19|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 34
+--probe 35
+--probe 36
+17:42:28.07|-0.002|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:28.07|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:28.07|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 37
+17:42:28.38|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:28.38|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:28.38|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:28.38|-0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 38
+--probe 39
+17:42:28.98|0.005|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:28.98|0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 40
+--probe 41
+--probe 42
+17:42:29.84|-0.004|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+17:42:29.84|-0.004|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty =
+17:42:29.84|-0.004|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 43
+17:42:30.13|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:30.13|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:30.13|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:30.13|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 44
+--probe 45
+17:42:30.74|0.001|UPDATE sessions SET last_seen = $2 WHERE digest = $1 AND expires_at > $2 AND last_seen > $3 RETURNING tenant_id, person_id, created_at
+17:42:30.74|0.000|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 46
+17:42:31.03|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:31.03|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 47
+--probe 48
+17:42:31.63|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 49
+--probe 50
+--probe 51
+17:42:32.51|0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:32.51|-0.002|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:32.51|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 52
+17:42:32.79|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:32.79|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 53
+17:42:33.08|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:33.08|-0.001|select st || '|' || wt || '|' || we || '|' || n from (select coalesce(state,'-') st, coalesce(wait_event_type,'-') wt, coalesce(wait_event,'-') we, count(*) n f
+--probe 54
+--probe 55
+17:42:33.66|-0.002|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+17:42:33.66|-0.002|SET LOCAL enable_seqscan = off
+17:42:33.66|0.000|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 56
+17:42:33.96|-0.002|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 57
+--probe 58
+17:42:34.55|-0.005|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 59
+17:42:34.85|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:34.85|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty =
+--probe 60
+17:42:35.14|-0.002|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+--probe 61
+17:42:35.44|-0.005|BEGIN
+17:42:35.44|-0.004|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $
+17:42:35.44|-0.005|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+--probe 62
+17:42:35.73|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:35.73|0.005|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:35.73|-0.002|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 63
+17:42:36.02|-0.003|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 64
+17:42:36.3|0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+--probe 65
+17:42:36.59|-0.002|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.from_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty =
+--probe 66
+17:42:36.89|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 67
+--probe 68
+--probe 69
+17:42:37.75|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+17:42:37.75|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:37.75|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:37.75|-0.001|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 70
+--probe 71
+17:42:38.37|0.000|SELECT edge_id, deleted, ty, from_id, to_id, props FROM edge_versions v WHERE v.tenant = $1 AND v.to_id = $2 AND NOT v.deleted AND ($5::text IS NULL OR v.ty = $
+17:42:38.37|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 72
+--probe 73
+17:42:38.95|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:38.95|-0.002|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:38.95|0.001|SELECT v.node_id, (SELECT count(*) FROM unnest(t.tokens) x WHERE x = ANY($2::text[])) AS ov FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.n
+17:42:38.95|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 74
+17:42:39.25|-0.003|UPDATE sessions SET last_seen = $2 WHERE digest = $1 AND expires_at > $2 AND last_seen > $3 RETURNING tenant_id, person_id, created_at
+17:42:39.25|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 75
+17:42:39.55|-0.003|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_text t JOIN node_versions v ON v.tenant = t.tenant AND v.node_id = t.node_id AND v.seq 
+--probe 76
+--probe 77
+17:42:40.15|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+17:42:40.15|-0.002|SELECT head_id FROM branches WHERE tenant = $1 AND name = $2
+17:42:40.15|-0.002|SELECT v.node_id, v.deleted, v.ty, t.props, v.labels, v.scopes FROM node_versions v LEFT JOIN node_text t ON t.tenant = v.tenant AND t.node_id = v.node_id AND t
+--probe 78
+--probe 79
+--probe 80
+--probe 81
+--probe 82
+--probe 83
+--probe 84
+--probe 85
+--probe 86
+--probe 87
+--probe 88
+--probe 89
+--probe 90
+--probe 91
+--probe 92
+--probe 93
+--probe 94
+--probe 95
+--probe 96
+--probe 97
+--probe 98
+--probe 99
+--probe 100
+--probe 101
+--probe 102
+--probe 103
+--probe 104
+--probe 105
+--probe 106
+--probe 107
+--probe 108
+--probe 109
+--probe 110
+--probe 111
+--probe 112
+--probe 113
+--probe 114
+--probe 115
+--probe 116
+--probe 117
+--probe 118
+--probe 119
+--probe 120

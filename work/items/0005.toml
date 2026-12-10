@@ -1,0 +1,9 @@
+id = "0005"
+title = "Authorization: Cedar, labels, scopes, Authorized<T>"
+spec = "docs/specs/0005-policy.md"
+wave = "1"
+kind = "code"
+depends_on = ["0001"]
+owns = ["crates/policy/**"]
+crates = ["ko-policy"]
+harness = "claude-code-standard"

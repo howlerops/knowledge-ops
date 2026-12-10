@@ -1,0 +1,9 @@
+id = "0160"
+title = "The by-property read costs per call what it did before 0157"
+spec = "docs/specs/0160-by-property-cost-per-call.md"
+wave = "86"
+kind = "fix"
+depends_on = ["0157", "0159"]
+owns = ["crates/store-pg/**"]
+crates = ["ko-store-pg"]
+harness = "claude-code-standard"

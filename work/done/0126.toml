@@ -1,0 +1,6 @@
+id = "0126"
+commit = "f3fcea1"
+landed_at = "2026-12-07T08:08:41Z"
+agent = "worker0126"
+tests_passed = 67
+notes = "Scope table of a commit made by this process is derived from its parent and cached without a listing (was one listing per commit). A foreign commit still costs one listing. One existing test changed: its new commit is now a raw store commit."

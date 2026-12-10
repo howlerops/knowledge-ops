@@ -1,0 +1,9 @@
+id = "0017"
+title = "Runtime composition and background worker"
+spec = "docs/specs/0017-runtime-worker.md"
+wave = "5"
+kind = "code"
+depends_on = ["0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016"]
+owns = ["crates/worker/**"]
+crates = ["ko-worker"]
+harness = "claude-code-standard"

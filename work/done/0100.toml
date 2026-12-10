@@ -1,0 +1,6 @@
+id = "0100"
+commit = "465c003ec482fb3cee8de374286ab85732cf3f85312b281bfd0f562eb52b3641"
+landed_at = "2026-12-05T17:39:41Z"
+agent = "worker100"
+tests_passed = 230
+notes = "Clippy for the crate waits on 0103's idle_exit test. Follow-ups: CI must sign the callback; DEPLOY docs, chart and compose need the KO_DEV_* and canary variables; bundles are not yet built or uploaded by CI."

@@ -1,0 +1,6 @@
+id = "0158"
+commit = "3c53ce6"
+landed_at = "2026-12-08T09:51:25Z"
+agent = "worker0158"
+tests_passed = 616
+notes = "refresh_many writes one pinned commit; on a moved head re-plans and reuses identical summaries (4 attempts); job_scope tolerance widened by lead"

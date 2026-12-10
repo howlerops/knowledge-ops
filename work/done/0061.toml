@@ -1,0 +1,6 @@
+id = "0061"
+commit = "3d6e6a1"
+landed_at = "2026-12-03T17:51:43Z"
+agent = "worker61"
+tests_passed = 928
+notes = "Fault not reproduced on glm-5.4 (0 of 3); guard seen working in scripted tests only. Slack passes no focus, so gets no guard."

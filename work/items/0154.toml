@@ -1,0 +1,9 @@
+id = "0154"
+title = "Where one worker job waits, and fewer commits per group"
+spec = "docs/specs/0154-where-one-job-waits.md"
+wave = "82"
+kind = "spike"
+depends_on = ["0153"]
+owns = ["docs/spikes/0154-where-one-job-waits.md", "spikes/0154-job-time/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

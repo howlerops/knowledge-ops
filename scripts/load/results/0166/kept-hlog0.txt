@@ -1,0 +1,23 @@
+## ingest: 24 jobs
+group sources     claim_by_subject   conflict_by_claims   conflict_by_status       pack_by_target      claim_by_object                  all
+    1      19                  925                   20                    4                   36                   18                 1834
+    2       1                   61                    1                    0                    2                    1                  304
+    3      20                  929                   20                    0                   38                   19                 1840
+    4      20                  622                   20                    0                   38                   19                 1531
+    5      20                  728                   20                    0                   38                   19                 1632
+    6      19                  547                   19                    0                   34                   17                 1404
+    7       2                   66                    2                    0                    4                    2                  332
+    8      20                  520                   21                    0                   38                   19                 1470
+  first group: claim_by_subject 925.0 (min 925, max 925), conflict_by_claims 20.0 (min 20, max 20), conflict_by_status 4.0 (min 4, max 4), pack_by_target 36.0 (min 36, max 36), claim_by_object 18.0 (min 18, max 18), all 1834.0 (min 1834, max 1834); sources a group 19.0
+  later groups (2..n): claim_by_subject 328.0 (min 3, max 929), conflict_by_claims 15.4 (min 1, max 38), conflict_by_status 0.0 (min 0, max 0), pack_by_target 26.7 (min 2, max 40), claim_by_object 13.1 (min 1, max 20), all 1051.3 (min 236, max 1840); sources a group 14.0
+  first six groups: claim_by_subject 635.3 (min 61, max 929), conflict_by_claims 16.7 (min 1, max 20), conflict_by_status 0.7 (min 0, max 4), pack_by_target 31.0 (min 2, max 38), claim_by_object 15.5 (min 1, max 19), all 1424.2 (min 304, max 1840); sources a group 16.5
+  groups 7..n: claim_by_subject 258.7 (min 3, max 567), conflict_by_claims 15.2 (min 1, max 38), conflict_by_status 0.0 (min 0, max 0), pack_by_target 25.8 (min 2, max 40), claim_by_object 12.6 (min 1, max 20), all 970.4 (min 236, max 1506); sources a group 13.4
+## remember: 43 jobs
+  first group: claim_by_subject 0.0 (min 0, max 0), conflict_by_claims 0.0 (min 0, max 0), conflict_by_status 0.0 (min 0, max 0), pack_by_target 0.0 (min 0, max 0), claim_by_object 0.0 (min 0, max 0), all 56.0 (min 56, max 56); sources a group 8.0
+  later groups (2..n): claim_by_subject 0.0 (min 0, max 0), conflict_by_claims 0.0 (min 0, max 0), conflict_by_status 0.0 (min 0, max 0), pack_by_target 0.0 (min 0, max 0), claim_by_object 0.0 (min 0, max 0), all 53.6 (min 35, max 59); sources a group 7.9
+  first six groups: claim_by_subject 0.0 (min 0, max 0), conflict_by_claims 0.0 (min 0, max 0), conflict_by_status 0.0 (min 0, max 0), pack_by_target 0.0 (min 0, max 0), claim_by_object 0.0 (min 0, max 0), all 56.5 (min 53, max 59); sources a group 8.0
+  groups 7..n: claim_by_subject 0.0 (min 0, max 0), conflict_by_claims 0.0 (min 0, max 0), conflict_by_status 0.0 (min 0, max 0), pack_by_target 0.0 (min 0, max 0), claim_by_object 0.0 (min 0, max 0), all 53.2 (min 35, max 59); sources a group 7.9
+## tick: 1 jobs
+  first group: claim_by_subject 0.0 (min 0, max 0), conflict_by_claims 0.0 (min 0, max 0), conflict_by_status 0.0 (min 0, max 0), pack_by_target 0.0 (min 0, max 0), claim_by_object 0.0 (min 0, max 0), all 198.0 (min 198, max 198); sources a group 1.0
+  first six groups: claim_by_subject 0.0 (min 0, max 0), conflict_by_claims 0.0 (min 0, max 0), conflict_by_status 0.0 (min 0, max 0), pack_by_target 0.0 (min 0, max 0), claim_by_object 0.0 (min 0, max 0), all 198.0 (min 198, max 198); sources a group 1.0
+other by-property statements (total): {'by_prop_other:by_prop[wide] ty=Memory key=person': 281}

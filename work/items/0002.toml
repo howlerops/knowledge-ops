@@ -1,0 +1,9 @@
+id = "0002"
+title = "Spike: Omnigraph as embedded library"
+spec = "docs/specs/0002-spike-omnigraph.md"
+wave = "0"
+kind = "spike"
+depends_on = []
+owns = ["docs/adr/0003-omnigraph-embedding-spike.md"]
+crates = []
+harness = "claude-code-standard"

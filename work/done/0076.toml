@@ -1,0 +1,6 @@
+id = "0076"
+commit = "943be0e"
+landed_at = "2026-12-04T02:57:55Z"
+agent = "worker76"
+tests_passed = 1039
+notes = "The preferred design is not possible with the HTTP client (the proxy receives the host name; shown by a test). Built KO_TENANT_MODEL_EGRESS=direct|proxy, default direct. With proxy the address check still runs but the proxy resolves the name again, so the operator's proxy must refuse private and link-local destinations. NO_PROXY hosts stay pinned and direct. No end-to-end success test through a proxy."

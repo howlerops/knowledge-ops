@@ -1,0 +1,9 @@
+id = "0158"
+title = "The packs of one refresh are written in one commit"
+spec = "docs/specs/0158-one-commit-for-a-groups-packs.md"
+wave = "84"
+kind = "fix"
+depends_on = ["0155", "0156"]
+owns = ["crates/packs/**"]
+crates = ["ko-packs"]
+harness = "claude-code-standard"

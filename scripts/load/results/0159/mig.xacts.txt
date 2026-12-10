@@ -1,0 +1,1 @@
+xacts 67870 rollbacks 1

@@ -1,0 +1,1 @@
+{"name": "l8_new_1", "window_s": 128.0, "saves": 1008, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Ingest": {"s": 127.5, "pct": 99.6, "ms_a_save": 126.5}, "pack_refresh": {"s": 55.2, "pct": 43.1, "ms_a_save": 54.7}}}

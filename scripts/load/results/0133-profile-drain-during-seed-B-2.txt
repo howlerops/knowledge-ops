@@ -1,0 +1,29 @@
+busy thread samples 38
+25 <tokio::runtime::park::CachedParkThread>::block_on::<core::pin::Pin<alloc::boxed::Box<ko_server::run>>>
+5 ko_store_pg::rows::node_from_row_as
+4 core::ptr::drop_glue::<ko_kernel::graph::Node>
+3 <ko_store_pg::PgStore as ko_store::store::Store>::nodes_by_type
+1 ko_packs::build::render_prompt
+--- chains
+25 ko_server::run < ko_server::main
+5 ko_store_pg::rows::node_from_row_as < ko_store_pg::rows::node_from_row < ko_store::store::Store < ko_conflict::detect::Run < ko_conflict::detect::detect < ko_interview::ingest::Pipeline
+4 ko_kernel::graph::Node < ko_store::store::Store < ko_conflict::detect::Run < ko_conflict::detect::detect < ko_interview::ingest::Pipeline < ko_worker::worker::run_ingest
+2 ko_store::store::Store < ko_conflict::detect::Run < ko_conflict::detect::detect < ko_interview::ingest::Pipeline < ko_worker::worker::run_ingest < ko_worker::worker::Worker
+1 ko_store::store::Store < ko_interview::ingest::claims_about < ko_interview::ingest::Extractor < ko_interview::ingest::Pipeline < ko_worker::worker::run_ingest < ko_worker::worker::Worker
+1 ko_packs::build::render_prompt < ko_packs::build::PackBuilder < ko_interview::ingest::Pipeline < ko_worker::worker::run_ingest < ko_worker::worker::Worker < ko_models::resilient::Lane
+--- leaf frames (innermost, any crate)
+25 syscall
+2 __libc_recv
+2 unlink_chunk
+1 __GI___libc_realloc
+1 <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, serde_json::value::Value>>::insert_
+1 __GI___libc_malloc
+1 _int_malloc
+1 __memcpy_avx512_unaligned_erms
+--- full ko_ frames (innermost first)
+25 <tokio::runtime::park::CachedParkThread>::block_on::<core::pin::Pin<al < tokio::runtime::context::runtime::enter_runtime::<<tokio::runtime::sch < ko_server::main
+5 ko_store_pg::rows::node_from_row_as < <core::iter::adapters::map::Map<core::slice::iter::Iter<sqlx_postgres: < core::iter::adapters::try_process::<core::iter::adapters::map::Map<cor < <ko_store_pg::PgStore as ko_store::store::Store>::nodes_by_type < <ko_server::ScrubbingStore as ko_store::store::Store>::nodes_by_type
+4 core::ptr::drop_glue::<ko_kernel::graph::Node> < <alloc::vec::Vec<ko_kernel::graph::Node>>::retain::<<ko_store::memory: < <ko_server::ScrubbingStore as ko_store::store::Store>::nodes_by_prop < <ko_conflict::detect::Run>::claims_about < ko_conflict::detect::detect
+2 <ko_store_pg::PgStore as ko_store::store::Store>::nodes_by_type < <ko_server::ScrubbingStore as ko_store::store::Store>::nodes_by_type < <ko_server::ScrubbingStore as ko_store::store::Store>::nodes_by_prop < <ko_conflict::detect::Run>::claims_about < ko_conflict::detect::detect
+1 <ko_store_pg::PgStore as ko_store::store::Store>::nodes_by_type < <ko_server::ScrubbingStore as ko_store::store::Store>::nodes_by_type < <ko_server::ScrubbingStore as ko_store::store::Store>::nodes_by_prop < ko_interview::ingest::claims_about < <ko_interview::ingest::Extractor>::extract_batch
+1 ko_packs::build::render_prompt < <ko_packs::build::PackBuilder>::plan < <ko_interview::ingest::Pipeline>::ingest < ko_worker::worker::run_ingest < <ko_worker::worker::Worker>::handle

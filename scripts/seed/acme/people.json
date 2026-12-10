@@ -1,0 +1,201 @@
+{
+ "note": "Invented people. SCIM users and groups are created only when the server allows it (see docs/SEED.md).",
+ "people": [
+  {
+   "name": "Dana Whitfield",
+   "email": "dana.whitfield@acme.example",
+   "title": "Chief Executive Officer",
+   "team": "Executive",
+   "reports_to": null
+  },
+  {
+   "name": "Ravi Menon",
+   "email": "ravi.menon@acme.example",
+   "title": "Chief Technology Officer",
+   "team": "Engineering",
+   "reports_to": "Dana Whitfield"
+  },
+  {
+   "name": "Elena Brandt",
+   "email": "elena.brandt@acme.example",
+   "title": "Chief Financial Officer",
+   "team": "Finance",
+   "reports_to": "Dana Whitfield"
+  },
+  {
+   "name": "Maya Okafor",
+   "email": "maya.okafor@acme.example",
+   "title": "VP Sales",
+   "team": "Sales",
+   "reports_to": "Dana Whitfield"
+  },
+  {
+   "name": "Priya Nair",
+   "email": "priya.nair@acme.example",
+   "title": "VP Product",
+   "team": "Product",
+   "reports_to": "Dana Whitfield"
+  },
+  {
+   "name": "Sam Adeyemi",
+   "email": "sam.adeyemi@acme.example",
+   "title": "VP Customer Success",
+   "team": "Customer Success",
+   "reports_to": "Dana Whitfield"
+  },
+  {
+   "name": "Hannah Cho",
+   "email": "hannah.cho@acme.example",
+   "title": "Director of People",
+   "team": "People",
+   "reports_to": "Dana Whitfield"
+  },
+  {
+   "name": "Tomasz Kowalski",
+   "email": "tomasz.kowalski@acme.example",
+   "title": "VP Engineering",
+   "team": "Engineering",
+   "reports_to": "Ravi Menon"
+  },
+  {
+   "name": "Lucia Ferreira",
+   "email": "lucia.ferreira@acme.example",
+   "title": "Head of Security and Compliance",
+   "team": "Security",
+   "reports_to": "Ravi Menon"
+  },
+  {
+   "name": "Nikhil Rao",
+   "email": "nikhil.rao@acme.example",
+   "title": "Security Engineer",
+   "team": "Security",
+   "reports_to": "Lucia Ferreira"
+  },
+  {
+   "name": "Chloe Park",
+   "email": "chloe.park@acme.example",
+   "title": "Engineering Manager, workflow engine",
+   "team": "Engineering",
+   "reports_to": "Tomasz Kowalski"
+  },
+  {
+   "name": "Yusuf Demir",
+   "email": "yusuf.demir@acme.example",
+   "title": "Engineering Manager, integrations",
+   "team": "Engineering",
+   "reports_to": "Tomasz Kowalski"
+  },
+  {
+   "name": "Arjun Patel",
+   "email": "arjun.patel@acme.example",
+   "title": "Site Reliability lead",
+   "team": "Engineering",
+   "reports_to": "Tomasz Kowalski"
+  },
+  {
+   "name": "Ingrid Solheim",
+   "email": "ingrid.solheim@acme.example",
+   "title": "Staff Engineer, platform",
+   "team": "Engineering",
+   "reports_to": "Tomasz Kowalski"
+  },
+  {
+   "name": "Beatriz Costa",
+   "email": "beatriz.costa@acme.example",
+   "title": "Senior Product Manager, close automation",
+   "team": "Product",
+   "reports_to": "Priya Nair"
+  },
+  {
+   "name": "Owen Mitchell",
+   "email": "owen.mitchell@acme.example",
+   "title": "Design lead",
+   "team": "Product",
+   "reports_to": "Priya Nair"
+  },
+  {
+   "name": "Zoe Fitzgerald",
+   "email": "zoe.fitzgerald@acme.example",
+   "title": "Product analytics lead",
+   "team": "Product",
+   "reports_to": "Priya Nair"
+  },
+  {
+   "name": "Aoife Gallagher",
+   "email": "aoife.gallagher@acme.example",
+   "title": "Head of EMEA Sales",
+   "team": "Sales",
+   "reports_to": "Maya Okafor"
+  },
+  {
+   "name": "Diego Salazar",
+   "email": "diego.salazar@acme.example",
+   "title": "Senior Account Executive, enterprise",
+   "team": "Sales",
+   "reports_to": "Maya Okafor"
+  },
+  {
+   "name": "Naomi Hartley",
+   "email": "naomi.hartley@acme.example",
+   "title": "Account Executive, mid-market",
+   "team": "Sales",
+   "reports_to": "Maya Okafor"
+  },
+  {
+   "name": "Kwame Boateng",
+   "email": "kwame.boateng@acme.example",
+   "title": "Sales Engineering lead",
+   "team": "Sales",
+   "reports_to": "Maya Okafor"
+  },
+  {
+   "name": "Victor Salmi",
+   "email": "victor.salmi@acme.example",
+   "title": "Sales Operations manager",
+   "team": "Sales",
+   "reports_to": "Maya Okafor"
+  },
+  {
+   "name": "Jonas Lindqvist",
+   "email": "jonas.lindqvist@acme.example",
+   "title": "Head of Marketing",
+   "team": "Marketing",
+   "reports_to": "Maya Okafor"
+  },
+  {
+   "name": "Marcus Bell",
+   "email": "marcus.bell@acme.example",
+   "title": "Director of Support",
+   "team": "Customer Success",
+   "reports_to": "Sam Adeyemi"
+  },
+  {
+   "name": "Fatima Rahman",
+   "email": "fatima.rahman@acme.example",
+   "title": "Customer Success Manager, strategic accounts",
+   "team": "Customer Success",
+   "reports_to": "Sam Adeyemi"
+  },
+  {
+   "name": "Leo Nakamura",
+   "email": "leo.nakamura@acme.example",
+   "title": "Onboarding manager",
+   "team": "Customer Success",
+   "reports_to": "Sam Adeyemi"
+  },
+  {
+   "name": "Grace Tanaka",
+   "email": "grace.tanaka@acme.example",
+   "title": "Finance Controller",
+   "team": "Finance",
+   "reports_to": "Elena Brandt"
+  },
+  {
+   "name": "Carla Moreno",
+   "email": "carla.moreno@acme.example",
+   "title": "Talent partner",
+   "team": "People",
+   "reports_to": "Hannah Cho"
+  }
+ ]
+}

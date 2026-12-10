@@ -1,0 +1,6 @@
+id = "0176"
+commit = "dfcd900"
+landed_at = "2026-12-09T05:50:39Z"
+agent = "sonnet-0176"
+tests_passed = 12
+notes = "Re-pin rule lets through thread summaries, topic stats and a new People scope no watched node is in. Detection was already concurrent at 8; cap now 32, still bounded by the model limiter (default 8). Full check, 1090 database tests, conformance pass."

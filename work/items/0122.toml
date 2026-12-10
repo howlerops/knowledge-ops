@@ -1,0 +1,9 @@
+id = "0122"
+title = "Spike: load on the server with the Postgres store"
+spec = "docs/specs/0122-load-on-the-postgres-store.md"
+wave = "58"
+kind = "spike"
+depends_on = ["0112", "0121"]
+owns = ["scripts/load/**", "docs/spikes/0122-load-on-the-postgres-store.md"]
+crates = []
+harness = "claude-code-standard"

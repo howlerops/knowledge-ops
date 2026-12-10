@@ -1,0 +1,2 @@
+xacts 188614 rollbacks 1517
+pg log grew 229219554 bytes

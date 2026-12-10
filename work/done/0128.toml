@@ -1,0 +1,6 @@
+id = "0128"
+commit = "a5eeddf"
+landed_at = "2026-12-07T09:16:17Z"
+agent = "worker0128"
+tests_passed = 62
+notes = "Store::nodes_by_prop(ty, key, value) with a default that filters nodes_by_type; PgStore answers from a GIN index on the tenant partition (1 to 2 ms for 10 matches at 5k and 50k nodes; index build 4.2 s at 500k without blocking writers). The bucket store keeps the default."

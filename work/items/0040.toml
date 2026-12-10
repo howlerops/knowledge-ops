@@ -1,0 +1,9 @@
+id = "0040"
+title = "Sign-in: OIDC, cookie sessions and SCIM"
+spec = "docs/specs/0040-auth.md"
+wave = "19"
+kind = "code"
+depends_on = ["0035", "0038"]
+owns = ["crates/auth/**", "crates/api/**", "docs/adr/0010-saml-through-a-broker.md", "apps/ui/src/screens/SignIn.tsx", "apps/ui/src/state/session.ts", "apps/ui/src/api/**", "apps/ui/tests/**", "apps/ui/README.md", "apps/ui/docs/**"]
+crates = ["ko-auth", "ko-api"]
+harness = "claude-code-standard"

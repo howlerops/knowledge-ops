@@ -1,0 +1,6 @@
+id = "0150"
+commit = "9a81c5b"
+landed_at = "2026-12-08T02:44:49Z"
+agent = "worker0150"
+tests_passed = 507
+notes = "Existing Tenant/Type packs are updated from cited and changed claims (falls back to the listing when equivalence cannot be shown); Role listing cached against the log; loops use get_nodes. Left: conflict sweep (3 calls per open conflict), Company/ontology/Scope/Skill listings in other crates."

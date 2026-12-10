@@ -1,0 +1,46 @@
+{
+ "sessions": [
+  {
+   "label": "PL8",
+   "server": "/var/tmp/ko-load122/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 8,
+     "secs": 30,
+     "warm": 2,
+     "drain": 1800,
+     "latency": 1
+    }
+   ]
+  },
+  {
+   "label": "PL64",
+   "server": "/var/tmp/ko-load122/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 0,
+   "people": 64,
+   "max_rss_mb": 8192,
+   "levels": [
+    {
+     "workload": "write_chat",
+     "clients": 64,
+     "secs": 30,
+     "warm": 2,
+     "drain": 1800,
+     "latency": 1
+    }
+   ]
+  }
+ ]
+}

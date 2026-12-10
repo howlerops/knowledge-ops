@@ -1,0 +1,12 @@
+claims_ref = "refs/heads/adlc/claims"
+remote = "origin"
+lease_minutes = 240
+shared_paths = ["Cargo.lock"]
+
+[harness.claude-code-standard]
+command = "claude"
+model_tier = "standard"
+
+[harness.claude-code-economy]
+command = "claude"
+model_tier = "economy"

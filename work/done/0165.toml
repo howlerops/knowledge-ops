@@ -1,0 +1,6 @@
+id = "0165"
+commit = "03cff2e"
+landed_at = "2026-12-08T15:31:12Z"
+agent = "worker0165"
+tests_passed = 723
+notes = "Kept sets owned by the Runtime and given to each job's engines (handles plus a task-local scope for the interview pipeline); purge drops them; second group 63 to 11 by-subject reads in the worker test"

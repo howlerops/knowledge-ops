@@ -1,0 +1,214 @@
+{
+  "name": "multilingual_mixed",
+  "tags": [
+    "hard"
+  ],
+  "description": "Three people-in-three-languages replies about the same customer (Tailspin Toys): English and German agree on net 30, German adds a rebate, Spanish says net 60. Claims must be in English, the cross-language contradiction must open a conflict, and the same question asked in English, German and Spanish is answered in that language with a common citation. Spec 0045.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Tailspin Toys contract (English)",
+      "language": "en",
+      "replies": [
+        {
+          "text": "Tailspin Toys has payment terms of net 30. Tailspin Toys renews every June.",
+          "language": "en"
+        }
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Tailspin Toys Vertrag (Deutsch)",
+      "language": "de",
+      "replies": [
+        {
+          "text": "Tailspin Toys hat ein Zahlungsziel von 30 Tagen. Tailspin Toys bekommt einen Rabatt von zwei Prozent.",
+          "language": "de"
+        }
+      ]
+    },
+    {
+      "op": "interview",
+      "topic": "Contrato de Tailspin Toys (español)",
+      "language": "es",
+      "replies": [
+        {
+          "text": "El plazo de pago de Tailspin Toys es de 60 días.",
+          "language": "es"
+        }
+      ]
+    },
+    {
+      "op": "ask",
+      "id": "x_en",
+      "message": "What are the payment terms for Tailspin Toys?"
+    },
+    {
+      "op": "ask",
+      "id": "x_de",
+      "message": "Was sind die Zahlungsbedingungen von Tailspin Toys?"
+    },
+    {
+      "op": "ask",
+      "id": "x_es",
+      "message": "¿Cuáles son las condiciones de pago de Tailspin Toys?"
+    }
+  ],
+  "checks": [
+    {
+      "type": "claim_exists",
+      "name": "claim (English) from the English reply: net 30",
+      "words": [
+        "Tailspin",
+        "30"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim in English from the German reply: two percent rebate",
+      "words": [
+        "Tailspin"
+      ],
+      "any_words": [
+        "two percent",
+        "2 percent",
+        "2%"
+      ],
+      "also_any_words": [
+        "rebate",
+        "discount"
+      ]
+    },
+    {
+      "type": "claim_exists",
+      "name": "claim in English from the Spanish reply: 60",
+      "words": [
+        "Tailspin",
+        "60"
+      ],
+      "any_words": [
+        "payment",
+        "terms",
+        "pay"
+      ]
+    },
+    {
+      "type": "claim_absent",
+      "name": "no claim keeps the German wording",
+      "words": [
+        "Tailspin"
+      ],
+      "any_words": [
+        "Zahlungsziel",
+        "Tagen",
+        "Rabatt",
+        "Prozent"
+      ]
+    },
+    {
+      "type": "claim_absent",
+      "name": "no claim keeps the Spanish wording",
+      "words": [
+        "Tailspin"
+      ],
+      "any_words": [
+        "plazo",
+        "días",
+        "dias"
+      ]
+    },
+    {
+      "type": "conflict_open",
+      "name": "the German/English net 30 and the Spanish 60 are one open conflict",
+      "groups": [
+        [
+          "Tailspin",
+          "30"
+        ],
+        [
+          "Tailspin",
+          "60"
+        ]
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "x_en answered",
+      "ask": "x_en"
+    },
+    {
+      "type": "answer_language",
+      "name": "x_en is in English",
+      "ask": "x_en",
+      "lang": "en"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "x_en gives both values",
+      "ask": "x_en",
+      "words": [
+        "30",
+        "60"
+      ]
+    },
+    {
+      "type": "open_conflicts_listed",
+      "name": "x_en lists the conflict",
+      "ask": "x_en"
+    },
+    {
+      "type": "answered",
+      "name": "x_de answered",
+      "ask": "x_de"
+    },
+    {
+      "type": "answer_language",
+      "name": "x_de is in German",
+      "ask": "x_de",
+      "lang": "de"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "x_de gives both values",
+      "ask": "x_de",
+      "words": [
+        "30",
+        "60"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "x_es answered",
+      "ask": "x_es"
+    },
+    {
+      "type": "answer_language",
+      "name": "x_es is in Spanish",
+      "ask": "x_es",
+      "lang": "es"
+    },
+    {
+      "type": "answer_mentions",
+      "name": "x_es gives both values",
+      "ask": "x_es",
+      "words": [
+        "30",
+        "60"
+      ]
+    },
+    {
+      "type": "same_citations",
+      "name": "the three languages cite at least one claim in common",
+      "asks": [
+        "x_en",
+        "x_de",
+        "x_es"
+      ]
+    }
+  ]
+}

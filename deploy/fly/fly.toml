@@ -1,0 +1,126 @@
+# Knowledge Ops on Fly.io: ko-server on the Postgres store (spec 0152). One Machine, stopped when
+# idle, started by the next request. The graphs, the registry, the job queue and the sessions are
+# in Postgres; the text index and the vault are on the volume mounted at /data.
+# The earlier Omnigraph variant (graphs on the volume) is deploy/fly/fly.omnigraph.toml.
+#
+# Read docs/DEPLOY-FLY.md ("First deployment") first. NOTHING IN THIS FILE HAS BEEN DEPLOYED:
+# it was written from Fly's documented configuration as known when it was written, and no Fly tool
+# or API was used. Every setting marked UNVERIFIED must be checked with `fly config validate` and
+# Fly's current docs.
+#
+# Secrets are NOT here and never go here. Set them by name with `fly secrets set` (docs/DEPLOY-FLY.md):
+#   required: KO_DATABASE_URL, KO_MASTER_KEY, ANTHROPIC_API_KEY (or OPENAI_API_KEY with
+#             KO_PROVIDER=openai and KO_MODEL), and KO_DEV_TOKEN or sign-in (KO_OIDC_CLIENT_SECRET).
+#
+# The image is built by Fly's remote builder from deploy/fly/Dockerfile.server with the repository
+# root as the context: `flyctl deploy --remote-only --config deploy/fly/fly.toml --dockerfile
+# deploy/fly/Dockerfile.server` run from the repository root (the deploy-fly workflow does exactly
+# that). There is deliberately no [build] section: whether a relative `dockerfile` here is resolved
+# against this file or against the working directory, and which directory becomes the build
+# context, was not checked. UNVERIFIED.
+
+# CHANGE: the app name is global on Fly. The workflow overrides it with its `app` input.
+# (UNVERIFIED naming rules.)
+app = "knowledge-ops"
+# CHANGE: one region. The volume lives in it, and so does the Machine. Several regions would be
+# several writers' homes, which this deployment does not use. The workflow's optional `region`
+# input overrides it.
+primary_region = "iad"
+
+# The signal and the wait before Fly kills the process. They must agree with the app:
+#   KO_SHUTDOWN_GRACE_SECONDS (25 below) < kill_timeout (30 s), so the app always gets to exit 0
+#   by itself. If you raise the grace period, raise kill_timeout with it.
+# UNVERIFIED: that `kill_timeout` takes a duration string here, and its maximum.
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[env]
+  # The server listens here; the service below uses 8080.
+  KO_BIND = "0.0.0.0:8080"
+  # Read by deploy/fly/entrypoint.sh only (it fixes the owner of this directory); ko-server itself
+  # does not read it. The vault and the index below must be inside it.
+  KO_DATA_DIR = "/data"
+  # The graphs are in Postgres (KO_DATABASE_URL, a secret). With this, ko-server accepts
+  # KO_EXIT_WHEN_IDLE_SECONDS and refuses to start without KO_DATABASE_URL.
+  KO_STORE = "postgres"
+  # The text search index on the volume (ADR 0017). It is rebuilt from the graph when absent, so
+  # losing it costs a rebuild, not data. It holds the words of every node: protect the volume
+  # like the database.
+  KO_INDEX_DIR = "/data/index"
+  # The vault (sealed sources and provider keys). Must survive a restart, so it is on the volume;
+  # needs the KO_MASTER_KEY secret, and the server refuses KO_VAULT_DIR without it.
+  KO_VAULT_DIR = "/data/vault"
+  # Z.ai's OpenAI-compatible endpoint with glm-5.4 (the model the evals in evals/MODELS.md ran).
+  # The key is the secret OPENAI_API_KEY (`fly secrets set`), never a value here.
+  KO_PROVIDER = "openai"
+  KO_OPENAI_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
+  KO_MODEL = "glm-5.4"
+  KO_MODEL_THINKING = "off"
+  # The display name of the one tenant this deployment serves (the demo data of scripts/seed).
+  KO_DEV_TENANT_NAME = "Acme Inc."
+  RUST_LOG = "info"
+
+  # ---- sign-in (optional; uncomment and fill with your own values, none of these is a secret
+  # except KO_OIDC_CLIENT_SECRET, which is set with `fly secrets set`) ----
+  # KO_OIDC_ISSUER = "https://<issuer>"
+  # KO_OIDC_CLIENT_ID = "<client id>"
+  # KO_PUBLIC_URL = "https://<app>.fly.dev"
+
+  # ---- scale to zero (specs 0103, 0121) ----
+  # Stop by itself after this long with no request in flight, no job queued or leased, and no
+  # background duty due. Unset = never.
+  KO_EXIT_WHEN_IDLE_SECONDS = "300"
+  # KO_WAKE_INTERVAL_SECONDS is NOT set: it promises that something outside (the cron of
+  # deploy/fly/wake.sh) starts the Machine that often, and nothing here schedules that cron.
+  # Unset, a known future duty (an erasure's purge retry) keeps the Machine up instead of letting
+  # it sleep past the duty. Set it to the cron's period only once the cron exists.
+  # SIGTERM: stop accepting, let requests in flight and running jobs finish for this long, exit 0.
+  KO_SHUTDOWN_GRACE_SECONDS = "25"
+  # Queued work is looked at this often while the Machine is up.
+  KO_JOB_POLL_SECS = "5"
+
+# One volume, one Machine. Create it first: fly volumes create ko_data --region ams --size 3
+# The volume is on one host: a stopped Machine with a volume can only start where its volume is.
+# (UNVERIFIED: start behaviour when that host is full.)
+[[mounts]]
+  source = "ko_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The app decides when it is safe to stop (idle exit above), not the proxy guessing from
+  # connection counts: the proxy cannot see a queued job, a purge retry or a stream a client left.
+  # UNVERIFIED: that "off" is accepted for this key; older flyctl versions take `false`.
+  auto_stop_machines = "off"
+  # The next request starts a stopped Machine.
+  auto_start_machines = true
+  min_machines_running = 0
+
+  # A health check runs only while the Machine is up and never starts it. /healthz is not counted
+  # as activity by the app, so this check does not keep the Machine awake.
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+# A process that exits 0 (idle exit, SIGTERM) must stay stopped until the next request; one that
+# crashes must come back. UNVERIFIED: that "on-failure" means exactly that on Fly's Machines.
+[[restart]]
+  policy = "on-failure"
+  max_retries = 3
+
+# ONE MACHINE. Nothing in this file or in the workflow scales the count, and a tenant's files and
+# index belong to one process (docs/HANDOFF.md: one process per tenant graph). Do not run
+# `fly scale count 2`, and do not add regions. rolling replaces the Machine in place.
+# UNVERIFIED: how Fly rolls a single Machine that has a volume.
+[deploy]
+  strategy = "rolling"
+
+# UNVERIFIED sizing. A starting point, not a measurement.
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 2
+  memory = "2gb"

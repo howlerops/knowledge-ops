@@ -1,0 +1,7 @@
+apiVersion: v2
+name: knowledge-ops
+description: Knowledge Ops persistent server (ko-server-omnigraph) as a single-writer StatefulSet, with Service, Ingress, NetworkPolicy and PodDisruptionBudget.
+type: application
+version: 0.1.0
+# The image tag defaults to appVersion. Set it to the image you built and pushed.
+appVersion: "0.0.0"

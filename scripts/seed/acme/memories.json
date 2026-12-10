@@ -1,0 +1,9 @@
+{
+ "note": "Personal memory of the person who owns the token. Private to them.",
+ "memories": [
+  {"kind": "about_me", "text": "I run the Acme knowledge base as an administrator and I check its answers against the source documents."},
+  {"kind": "preference", "text": "Give me the number first, then the source and its date, and say plainly when two sources disagree."},
+  {"kind": "working_context", "text": "I am preparing the December board meeting: ARR bridge, the Northfield and Halvorsen renewals, and the EU data region slip."},
+  {"kind": "preference", "text": "Write dates as YYYY-MM-DD and money in US dollars with thousands separators."}
+ ]
+}

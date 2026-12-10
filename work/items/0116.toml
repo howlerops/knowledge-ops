@@ -1,0 +1,9 @@
+id = "0116"
+title = "Spike: Postgres as the graph store, measured"
+spec = "docs/specs/0116-postgres-graph-store-prototype.md"
+wave = "54"
+kind = "spike"
+depends_on = ["0112"]
+owns = ["spikes/0116-pg-store/**", "docs/spikes/0116-postgres-graph-store.md"]
+crates = []
+harness = "claude-code-standard"

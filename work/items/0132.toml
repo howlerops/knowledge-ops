@@ -1,0 +1,9 @@
+id = "0132"
+title = "Belief updates do not list every conflict"
+spec = "docs/specs/0132-belief-reads-by-property.md"
+wave = "63"
+kind = "code"
+depends_on = ["0128"]
+owns = ["crates/belief/src/**", "crates/belief/tests/**", "crates/belief/AGENTS.md"]
+crates = ["ko-belief"]
+harness = "claude-code-standard"

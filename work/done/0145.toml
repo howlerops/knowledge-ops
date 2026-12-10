@@ -1,0 +1,6 @@
+id = "0145"
+commit = "9f7f403"
+landed_at = "2026-12-07T22:59:42Z"
+agent = "worker0145"
+tests_passed = 0
+notes = "Text search left Postgres (0% of statements) but saves accepted fell to 2-5/s: index catch-up via Store::diff loads the tenant twice; per-commit index update inside the save. 10,000 not reached."

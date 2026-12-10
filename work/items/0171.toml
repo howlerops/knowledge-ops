@@ -1,0 +1,9 @@
+id = "0171"
+title = "Live writers after the refresh fix"
+spec = "docs/specs/0171-live-writers-after-refresh-fix.md"
+wave = "95"
+kind = "spike"
+depends_on = ["0170"]
+owns = ["docs/spikes/0171-live-writers-after-refresh-fix.md", "spikes/0171-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

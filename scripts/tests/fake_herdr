@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Test double for `herdr` (specs 0025 and 0028). It mimics the output shapes of the REAL Herdr 0.9.5
+(captured from a real run, see docs/adr/0007-herdr-adapter-findings.md) for the commands the adapter in
+scripts/adlc_runner/herdr.py parses: compact JSON with sorted keys, `{"id": "cli:...", "result": ...}`,
+errors as `{"error": {...}, "id": ...}` on stderr with exit 1, `pane run` printing nothing, `pane read`
+printing text without a trailing newline. It is a simplification, not the real thing: there is no
+terminal, no shell, no detection; the real binary is exercised by scripts/tests/test_herdr_real.py.
+
+State lives in $FAKE_HERDR_DIR: calls.jsonl (argv of every call, never the environment),
+state.json (workspaces and panes), scenario.json (scripted behaviour, written by the test),
+prompts/N.txt (text received after the initial task prompt), initial_prompt.txt.
+
+scenario.json keys:
+  statuses      list of agent_status values returned by successive `pane get` calls AFTER the one that
+                reports the freshly started harness as ready (the last one repeats). Values: working,
+                blocked, idle, done, unknown, "gone" (error pane_not_found), "noagent" (a pane with no
+                agent, status unknown)
+  after_prompt  list that replaces `statuses` once a prompt after the initial one has been received
+  garbage       true: every command prints unparsable text and exits 0
+  fail          true: every command exits 1 with a message
+  read_text     text returned by `pane read` (one trailing newline is dropped, as Herdr does)
+  unknown_agent true: `agent prompt` fails with agent_not_ready (a harness Herdr does not recognise), so
+                the adapter must type the text with `pane run`
+  start_status  agent_status reported by the first `pane get` after the harness was started (default idle);
+                "unknown" repeated for N polls: start_unknown_polls
+The first `pane run` on a pane runs its text as the harness command in the workspace cwd (like a shell
+would), with FAKE_HARNESS_PHASE=start; every later `agent prompt` after the initial one runs the harness
+command again with FAKE_HARNESS_PHASE=prompt, so the "agent" edits real files in the worktree.
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+D = Path(os.environ["FAKE_HERDR_DIR"])
+SCROLL = {"max_offset_from_bottom": 0, "offset_from_bottom": 0, "viewport_rows": 40}
+
+
+def load(name, default):
+    try:
+        return json.loads((D / name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save(name, data):
+    (D / name).write_text(json.dumps(data))
+
+
+def out(cmd, result):
+    print(json.dumps({"id": "cli:" + cmd, "result": result}, sort_keys=True, separators=(",", ":")))
+
+
+def err(cmd, code, message):
+    print(json.dumps({"error": {"code": code, "message": message}, "id": "cli:" + cmd}, sort_keys=True,
+                     separators=(",", ":")), file=sys.stderr)
+    return 1
+
+
+def pane_obj(state, pid, status=None, agent=None):
+    pane = state["panes"][pid]
+    ws = state["workspaces"][pane["workspace"]]
+    obj = {"agent_status": status or "unknown", "cwd": ws["cwd"], "focused": False, "foreground_cwd": ws["cwd"],
+           "pane_id": pid, "revision": 0, "scroll": SCROLL, "tab_id": pane["workspace"] + ":t1",
+           "terminal_id": "term_" + pid.replace(":", ""), "workspace_id": pane["workspace"]}
+    if agent:
+        obj["agent"] = agent
+    return obj
+
+
+def run_harness(state, pid, phase):
+    pane = state["panes"][pid]
+    ws = state["workspaces"][pane["workspace"]]
+    subprocess.run(shlex.split(pane["command"]), cwd=ws["cwd"], check=False,
+                   env={**os.environ, "FAKE_HARNESS_PHASE": phase})
+
+
+def main(argv):
+    with (D / "calls.jsonl").open("a") as fh:
+        fh.write(json.dumps({"argv": argv}) + "\n")
+    scenario = load("scenario.json", {})
+    if scenario.get("fail"):
+        print("fake herdr: scripted failure", file=sys.stderr)
+        return 1
+    if scenario.get("garbage"):
+        print("<<not what herdr prints>>")
+        return 0
+    state = load("state.json", {"workspaces": {}, "panes": {}, "n": 0, "prompted": False, "polls": 0,
+                                "initial_done": False})
+    opt = {}
+    pos = []
+    it = iter(argv)
+    for a in it:
+        if a in ("--cwd", "--label", "--workspace", "--source", "--lines"):
+            opt[a] = next(it, "")
+        elif a == "--no-focus":
+            continue
+        else:
+            pos.append(a)
+    cmd = pos[:2]
+    name = ":".join(cmd)
+    if cmd == ["workspace", "create"]:
+        state["n"] += 1
+        wid = f"w{state['n']}"
+        state["workspaces"][wid] = {"cwd": opt["--cwd"], "label": opt.get("--label", "")}
+        pid = f"{wid}:p1"
+        state["panes"][pid] = {"workspace": wid, "started": False, "command": ""}
+        save("state.json", state)
+        out(name, {"root_pane": pane_obj(state, pid), "tab": {"agent_status": "unknown", "focused": True,
+                   "label": "1", "number": 1, "pane_count": 1, "tab_id": wid + ":t1", "workspace_id": wid},
+                   "type": "workspace_created",
+                   "workspace": {"active_tab_id": wid + ":t1", "agent_status": "unknown", "focused": True,
+                                 "label": opt.get("--label", ""), "number": state["n"], "pane_count": 1,
+                                 "tab_count": 1, "workspace_id": wid}})
+    elif cmd == ["pane", "list"]:
+        wid = opt.get("--workspace")
+        if wid is not None and wid not in state["workspaces"]:
+            return err(name, "workspace_not_found", f"workspace {wid} not found")
+        panes = [pane_obj(state, p) for p, v in state["panes"].items() if wid in (None, v["workspace"])]
+        out(name, {"panes": panes, "type": "pane_list"})
+    elif cmd == ["pane", "run"]:
+        pid = pos[2]
+        if pid not in state["panes"]:
+            return err(name, "pane_not_found", f"pane {pid} not found")
+        text = " ".join(pos[3:])
+        pane = state["panes"][pid]
+        if not pane["started"]:
+            pane["started"] = True
+            pane["command"] = text
+            state["fresh"] = pid
+            save("state.json", state)
+            run_harness(state, pid, "start")
+        else:  # text typed into a running program (the fallback for programs Herdr does not recognise)
+            record_prompt(state, text, run_phase_for=pid)
+    elif cmd == ["pane", "get"]:
+        pid = pos[2]
+        if pid not in state["panes"]:
+            return err(name, "pane_not_found", f"pane {pid} not found")
+        if not state["panes"][pid]["started"]:
+            out(name, {"pane": pane_obj(state, pid), "type": "pane_info"})
+            return 0
+        if state.get("fresh") == pid:  # the first look after the harness was started: ready for input
+            n = state.get("unknown_seen", 0)
+            if n < scenario.get("start_unknown_polls", 0):
+                state["unknown_seen"] = n + 1
+                save("state.json", state)
+                out(name, {"pane": pane_obj(state, pid, "unknown", "claude"), "type": "pane_info"})
+                return 0
+            state["fresh"] = None
+            save("state.json", state)
+            out(name, {"pane": pane_obj(state, pid, scenario.get("start_status", "idle"), "claude"),
+                       "type": "pane_info"})
+            return 0
+        seq = scenario.get("after_prompt") if state["prompted"] and scenario.get("after_prompt") \
+            else scenario.get("statuses", ["idle"])
+        status = seq[min(state["polls"], len(seq) - 1)]
+        state["polls"] += 1
+        save("state.json", state)
+        if status == "gone":
+            return err(name, "pane_not_found", f"pane {pid} not found")
+        if status == "noagent":
+            out(name, {"pane": pane_obj(state, pid, "unknown"), "type": "pane_info"})
+        else:
+            out(name, {"pane": pane_obj(state, pid, status, "claude"), "type": "pane_info"})
+    elif cmd == ["agent", "prompt"]:
+        pid = pos[2]
+        text = " ".join(pos[3:])
+        if text.startswith("-"):
+            print("unknown option: " + text.split()[0], file=sys.stderr)
+            return 2
+        if scenario.get("unknown_agent"):
+            return err(name, "agent_not_ready", f"agent {pid} is not an active named agent")
+        record_prompt(state, text, run_phase_for=pid)
+        out(name, {"agent": {"agent": "claude", "agent_status": "idle", "pane_id": pid}, "type": "agent_prompted"})
+    elif cmd == ["pane", "read"]:
+        pid = pos[2]
+        if pid not in state["panes"]:
+            return err(name, "pane_not_found", f"pane {pid} not found")
+        text = scenario.get("read_text", "pane output\n")
+        sys.stdout.write(text[:-1] if text.endswith("\n") else text)
+    else:
+        print("fake herdr: unknown command " + " ".join(pos), file=sys.stderr)
+        return 2
+    return 0
+
+
+def record_prompt(state, text, run_phase_for):
+    if not state["initial_done"]:
+        state["initial_done"] = True
+        save("state.json", state)
+        (D / "initial_prompt.txt").write_text(text)
+        return
+    (D / "prompts").mkdir(exist_ok=True)
+    n = len(list((D / "prompts").iterdir())) + 1
+    (D / "prompts" / f"{n}.txt").write_text(text)
+    state["prompted"] = True
+    state["polls"] = 0
+    save("state.json", state)
+    run_harness(state, run_phase_for, "prompt")
+
+
+sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,7 @@
+target/
+*.swp
+.DS_Store
+node_modules/
+__pycache__/
+*.pyc
+work/started/

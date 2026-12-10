@@ -1,0 +1,1 @@
+{"name": "my5", "window_s": 136.9, "saves": 337, "kinds": {"Tick": {"s": 0.2, "pct": 0.2, "ms_a_save": 0.7}, "Remember": {"s": 31.7, "pct": 23.2, "ms_a_save": 94.2}, "Ingest": {"s": 67.9, "pct": 49.6, "ms_a_save": 201.4}, "pack_refresh": {"s": 36.7, "pct": 26.8, "ms_a_save": 108.8}}}

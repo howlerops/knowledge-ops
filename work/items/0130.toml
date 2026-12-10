@@ -1,0 +1,9 @@
+id = "0130"
+title = "The ingest finds people, entities, topics and questions by property"
+spec = "docs/specs/0130-ingest-reads-by-property.md"
+wave = "63"
+kind = "code"
+depends_on = ["0128"]
+owns = ["crates/interview/src/ingest.rs", "crates/interview/tests/**", "crates/interview/AGENTS.md"]
+crates = ["ko-interview"]
+harness = "claude-code-standard"

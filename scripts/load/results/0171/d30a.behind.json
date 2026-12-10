@@ -1,0 +1,1 @@
+{"written": 462, "written_behind": 0, "gap_p50": 0, "gap_p95": 0, "gap_max": 0, "refresh_commits": 1, "head": 69459, "commits": [{"seq": 69459, "packs": 462, "behind": 0, "max_gap": 0, "min_gap": 0}], "end": [{"kind": "node", "packs": 460, "behind": 58}, {"kind": "tenant", "packs": 2, "behind": 2}, {"kind": "type", "packs": 2, "behind": 2}], "end_packs": 464, "end_behind": 62}

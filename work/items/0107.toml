@@ -1,0 +1,9 @@
+id = "0107"
+title = "Typed reads and the scope table stop scanning every node"
+spec = "docs/specs/0107-typed-reads-without-scans.md"
+wave = "50"
+kind = "fix"
+depends_on = ["0094", "0095"]
+owns = ["crates/store/src/memory.rs", "crates/store/src/memory/**", "crates/store/tests/**", "crates/store/AGENTS.md", "crates/graph/src/**", "crates/graph/tests/**", "crates/graph/AGENTS.md", "crates/ontology/src/storage.rs", "crates/ontology/tests/**", "crates/ontology/AGENTS.md"]
+crates = ["ko-store", "ko-graph", "ko-ontology"]
+harness = "claude-code-standard"

@@ -1,0 +1,6 @@
+id = "0082"
+commit = "84f43b0"
+landed_at = "2026-12-05T04:56:10Z"
+agent = "worker82"
+tests_passed = 1044
+notes = "A purge the store refuses as unsafe is typed (Store::purge_blocked, PurgeBlock) and shown as blocked on the erasure in the erase response and the admin listing; tried once per tick. Verified on Garage by scripts/real/s3.sh. Found: the slow listing is not the purge: every read on the bucket takes 4 to 6 s because the engine reloads tables over S3 (spec 0086). Left for 0085: the field through HTTP tests, and the job checking the block first."

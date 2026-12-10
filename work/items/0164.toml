@@ -1,0 +1,9 @@
+id = "0164"
+title = "Packs are refreshed on a delay"
+spec = "docs/specs/0164-packs-on-a-delay.md"
+wave = "90"
+kind = "code"
+depends_on = ["0158", "0162", "0165"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/packs/**", "crates/interview/**", "crates/answer/**", "crates/api/src/**", "crates/api/tests/**", "crates/control-pg/**", "docs/DEPLOY.md"]
+crates = ["ko-worker", "ko-interview", "ko-packs", "ko-answer", "ko-api", "ko-control-pg"]
+harness = "claude-code-standard"

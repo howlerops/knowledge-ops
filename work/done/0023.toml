@@ -1,0 +1,5 @@
+id = "0023"
+commit = "982365c"
+landed_at = "2026-12-02T15:50:44Z"
+agent = "unknown"
+notes = "Landing commit found with git log; not in the hand-written ledger."

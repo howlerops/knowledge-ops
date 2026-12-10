@@ -1,0 +1,6 @@
+id = "0102"
+commit = "7c669c31949fe5cfd713cba104f875ec279dfae7547e56e2ce60d41e10eee9e7"
+landed_at = "2026-12-05T17:26:12Z"
+agent = "worker102"
+tests_passed = 0
+notes = "Recommend a Rust native module owning a QuickJS VM per mod; engine half proven standalone, not inside nsh; no desktop or mobile host run."

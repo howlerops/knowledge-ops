@@ -1,0 +1,51 @@
+diff --git a/crates/conflict/src/carry.rs b/crates/conflict/src/carry.rs
+index 60101d5..2bada84 100644
+--- a/crates/conflict/src/carry.rs
++++ b/crates/conflict/src/carry.rs
+@@ -91,6 +91,10 @@ impl Kept {
+         }
+     }
+ 
++    pub(crate) fn sizes(&self) -> (usize, usize) {
++        (self.subjects.len(), self.empty.len())
++    }
++
+     pub(crate) fn head_is(&self, head: &CommitId) -> bool {
+         self.head == *head
+     }
+diff --git a/crates/conflict/src/detect.rs b/crates/conflict/src/detect.rs
+index d66cfd5..2b9a19c 100644
+--- a/crates/conflict/src/detect.rs
++++ b/crates/conflict/src/detect.rs
+@@ -282,12 +282,19 @@ impl Run<'_> {
+             return Ok(());
+         };
+         let head = head.clone();
+-        let mut kept = carry
+-            .take(self.ctx.tenant())
+-            .unwrap_or_else(|| Kept::new(head.clone()));
+-        if !kept.head_is(&head) && !kept.advance(self.store, self.ctx, &head).await? {
++        let taken = carry.take(self.ctx.tenant());
++        let had = taken.is_some();
++        let mut kept = taken.unwrap_or_else(|| Kept::new(head.clone()));
++        let at_head = kept.head_is(&head);
++        let mut advanced = true;
++        if !at_head {
++            advanced = kept.advance(self.store, self.ctx, &head).await?;
++        }
++        if !advanced {
+             kept = Kept::new(head);
+         }
++        let (s, e) = kept.sizes();
++        tracing::warn!(target: "spike_carry", had, at_head, advanced, subjects = s, empty = e, "attach");
+         self.carried = Some(kept);
+         Ok(())
+     }
+@@ -1293,6 +1300,7 @@ pub(crate) async fn detect(
+         }
+     }
+ 
++    tracing::warn!(target: "spike_carry", reads = run.by_subject.len(), carried = run.carried.is_some(), "detect end");
+     run.release(carry);
+     run.finish(
+         branch,

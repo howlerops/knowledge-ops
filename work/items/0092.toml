@@ -1,0 +1,9 @@
+id = "0092"
+title = "Reads that do not grow with the workspace (persistent backend)"
+spec = "docs/specs/0092-reads-that-do-not-grow-with-the-workspace.md"
+wave = "41"
+kind = "code"
+depends_on = ["0086", "0089"]
+owns = ["backends/omnigraph/src/**", "backends/omnigraph/tests/**", "backends/omnigraph/AGENTS.md", "backends/omnigraph/Cargo.toml", "backends/omnigraph/Cargo.lock", "scripts/real/s3_size*", "docs/spikes/0092-after.md"]
+crates = []
+harness = "claude-code-standard"

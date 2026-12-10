@@ -1,0 +1,6 @@
+id = "0109"
+commit = "422026e"
+landed_at = "2026-12-06T05:25:55Z"
+agent = "worker0109"
+tests_passed = 0
+notes = "R2 enforces conditional writes incl. 8-way races; two server processes on one tenant: 14 of 24 writes 404, none acknowledged lost; commit of 10 items ~12 s; purge not exercised; size 5000 not run; binary from a mixed tree"

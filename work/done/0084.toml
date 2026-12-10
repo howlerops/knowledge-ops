@@ -1,0 +1,6 @@
+id = "0084"
+commit = "8496812"
+landed_at = "2026-12-05T04:18:35Z"
+agent = "lead"
+tests_passed = 1039
+notes = "Chart values objectStorage.* and the compose file pass the bucket settings (rendered in CI, not run in a cluster). The persistent image job upgrades the release to a second image tag with the data kept, then runs the control plane on a Postgres inside the kind cluster behind the chart's NetworkPolicy; green on its first run (Actions run for 8496812)."

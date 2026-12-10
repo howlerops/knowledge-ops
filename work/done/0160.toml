@@ -1,0 +1,6 @@
+id = "0160"
+commit = "967b5d9"
+landed_at = "2026-12-08T12:15:40Z"
+agent = "worker0160"
+tests_passed = 693
+notes = "By-property statement chosen per (tenant, type, key): narrow (pre-0157 text) by default, typed for wide keys; typed index rebuilt on built-ins with no statistics (0157's kept text in pg_stats)"

@@ -1,0 +1,5 @@
+id = "0002"
+commit = "4145a7d"
+landed_at = "2026-12-02T16:03:03Z"
+agent = "sonnet"
+notes = "Spike complete: docs/adr/0003 (proposed). Recommends embedding; owner decision pending."

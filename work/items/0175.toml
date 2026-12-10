@@ -1,0 +1,9 @@
+id = "0175"
+title = "migrate does not deadlock with a commit"
+spec = "docs/specs/0175-migrate-does-not-deadlock.md"
+wave = "98"
+kind = "fix"
+depends_on = ["0173"]
+owns = ["crates/store-pg/src/**", "crates/store-pg/tests/**", "crates/store-pg/migrations/**", "crates/store-pg/AGENTS.md"]
+crates = ["ko-store-pg"]
+harness = "claude-code-standard"

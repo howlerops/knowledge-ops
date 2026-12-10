@@ -1,0 +1,9 @@
+id = "0135"
+title = "Load rerun with reads by property in effect"
+spec = "docs/specs/0135-load-with-the-forward-in-place.md"
+wave = "66"
+kind = "spike"
+depends_on = ["0133", "0134", "0136"]
+owns = ["scripts/load/**", "docs/spikes/0135-load-with-the-forward-in-place.md"]
+crates = []
+harness = "claude-code-standard"

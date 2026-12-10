@@ -1,0 +1,6 @@
+id = "0085"
+commit = "4e68fde"
+landed_at = "2026-12-05T05:04:31Z"
+agent = "worker85"
+tests_passed = 1046
+notes = "The API test world takes a store from the test; over HTTP a refusing store shows blocked on the erase response and the listing (pending, and overdue for an erasure dated in the past through the runtime). The purge job asks purge_block first and touches nothing when blocked. Not asserted directly: that the index is not forgotten (no recording indexer in the harness)."

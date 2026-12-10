@@ -1,0 +1,6 @@
+id = "0123"
+commit = "9016bb0"
+landed_at = "2026-12-07T05:42:07Z"
+agent = "worker0123"
+tests_passed = 62
+notes = "Tx::start_at no longer lists every Source; a cited source is read by id once per transaction at commit. UnknownSource now arrives from commit. Checked by counted store calls at 10 and 2,000 sources; not rerun under load."

@@ -1,0 +1,6 @@
+id = "0167"
+commit = "9e4e524"
+landed_at = "2026-12-08T19:01:42Z"
+agent = "sonnet-0167"
+tests_passed = 9
+notes = "Index catch-up reads the head outside the job's read scope; an index ahead of the caller's head is current; a log failure is an error, not a rebuild. Full check, 1034 database tests and conformance pass."

@@ -1,0 +1,9 @@
+id = "0173"
+title = "The store's purge tests do not fail on another test's open snapshot"
+spec = "docs/specs/0173-purge-tests-not-flaky.md"
+wave = "96"
+kind = "fix"
+depends_on = []
+owns = ["crates/store-pg/tests/**"]
+crates = ["ko-store-pg"]
+harness = "claude-code-standard"

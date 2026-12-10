@@ -1,0 +1,9 @@
+id = "0180"
+title = "A pack refresh runs beside the tenant's lane"
+spec = "docs/specs/0180-refresh-beside-the-lane.md"
+wave = "102"
+kind = "code"
+depends_on = ["0168", "0170", "0176", "0179"]
+owns = ["crates/worker/src/**", "crates/worker/tests/refresh_beside_lane.rs", "crates/worker/tests/pack_delay.rs", "crates/worker/AGENTS.md", "crates/control-pg/src/queue.rs", "crates/control-pg/tests/refresh_beside_lane.rs", "crates/control-pg/AGENTS.md", "crates/conflict/src/repin.rs", "crates/conflict/tests/repin_pack_commits.rs", "crates/conflict/AGENTS.md"]
+crates = ["ko-worker", "ko-control-pg", "ko-conflict"]
+harness = "claude-code-standard"

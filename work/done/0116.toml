@@ -1,0 +1,6 @@
+id = "0116"
+commit = "92cf9aa"
+landed_at = "2026-12-06T12:30:11Z"
+agent = "worker0116"
+tests_passed = 3
+notes = "Spike. Postgres store prototype: 25 of 25 conformance cases; 208 to 254 commits/s at 8 writers, 414 to 712 with group commit; reads sub-ms at 500k; whole-type list, search_text, diff and merge miss 300 ms; erased text stays on disk until VACUUM FULL"

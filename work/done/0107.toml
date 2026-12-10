@@ -1,0 +1,6 @@
+id = "0107"
+commit = "2611eec"
+landed_at = "2026-12-06T04:40:14Z"
+agent = "worker0107"
+tests_passed = 117
+notes = "By-type index in MemoryStore; scope table cached per tenant and commit, dropped on purge; ontology cached per commit. Worker builds a Graph per call so gets no benefit until 0110"

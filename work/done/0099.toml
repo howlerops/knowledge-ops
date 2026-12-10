@@ -1,0 +1,6 @@
+id = "0099"
+commit = "65081c0f42a1119fa740ec06e10893da849bdd3c240a83e7a7ef943505cc6950"
+landed_at = "2026-12-05T17:04:36Z"
+agent = "worker99"
+tests_passed = 37
+notes = "Offline tests only; never run on GitHub. Owner sets KO_DEV_AGENT_CMD and KO_DEV_AGENT_KEY. Id pattern follows the server (cr_ + 22 base64url)."

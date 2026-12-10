@@ -1,0 +1,9 @@
+id = "0032"
+title = "Conversations that carry context, remember, and teach the graph"
+spec = "docs/specs/0032-chat-threads-memory.md"
+wave = "12"
+kind = "code"
+depends_on = ["0008", "0014", "0016", "0023", "0030"]
+owns = ["crates/chat/**", "crates/kernel/**", "crates/policy/**", "crates/graph/**", "crates/models/src/types.rs", "crates/answer/**", "Cargo.toml", "scripts/check_deps.py", "AGENTS.md"]
+crates = ["ko-kernel", "ko-policy", "ko-graph", "ko-answer", "ko-chat"]
+harness = "claude-code-standard"

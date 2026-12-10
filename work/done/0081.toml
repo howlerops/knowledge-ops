@@ -1,0 +1,6 @@
+id = "0081"
+commit = "4b5ac67"
+landed_at = "2026-12-05T03:13:45Z"
+agent = "lead"
+tests_passed = 1039
+notes = "The persistent-server image job installs the Helm chart on a kind cluster: defaults for pod security, NetworkPolicy, Ingress and PDB, vault on; pod ready, token enforced, a write survives deleting the pod. Green on its first run (Actions run 47464754328). Not covered: ingress controller, cloud volumes, several nodes, upgrades, Postgres or sign-in in the cluster."

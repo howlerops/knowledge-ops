@@ -1,0 +1,6 @@
+id = "0168"
+commit = "9e4e524"
+landed_at = "2026-12-08T19:01:43Z"
+agent = "sonnet-0168"
+tests_passed = 14
+notes = "A due pack refresh is the tenant's next job in both queues and never passes an earlier erasure job. Full check, 1034 database tests and conformance pass."

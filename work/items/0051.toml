@@ -1,0 +1,9 @@
+id = "0051"
+title = "The upload vault: files as evidence (library and worker)"
+spec = "docs/specs/0051-upload-vault.md"
+wave = "22"
+kind = "code"
+depends_on = ["0039", "0041", "0042"]
+owns = ["crates/files/**", "crates/worker/src/**", "crates/worker/tests/files.rs", "crates/worker/Cargo.toml", "crates/answer/src/**"]
+crates = ["ko-files", "ko-worker"]
+harness = "claude-code-standard"

@@ -1,0 +1,9 @@
+build packs | {"system": {"job": "packs"}} | 5
+chat turn | "human" | 1376
+create chat thread | "human" | 72
+erase source NaNacN-eNeN-Ne-bNc-NeeNeNfbN; retracted N claim(s) left without a source; deleted N entity node(s) | "human" | 1
+extract knowledge from N source(s) | "human" | 72
+mark sources ingested | {"system": {"job": "ingest_marker"}} | 72
+recompute claim beliefs | {"system": {"job": "belief"}} | 72
+save chat capture | "human" | 1010
+summarise chat thread | "human" | 512

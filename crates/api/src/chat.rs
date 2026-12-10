@@ -1,0 +1,692 @@
+//! Threads, captures, corrections, ratings and personal memory (specs 0032 and 0033).
+//!
+//! Thin: access is enforced by the graph inside `ko-chat`. A thread the caller is not in is
+//! a 404, never a 403, and nobody else's memories are reachable from here at all.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use chrono::{DateTime, Utc};
+use futures::Stream;
+use ko_chat::{
+    CaptureProposal, Feedback, Memory, MemoryKind, ProposalKind, ProposalStatus, Rating, Thread,
+    ThreadRole, ThreadView, Turn, TurnView,
+};
+use ko_kernel::{ClaimId, Person, PersonId};
+use ko_store::Ref;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::ApiState;
+use crate::auth::{ApiJson, ApiQuery, Authed};
+use crate::error::ApiError;
+use crate::retry::settled;
+use crate::routes::{ChannelSink, event, settle, step_parts, work_state};
+use crate::views::parse_id;
+
+type ApiResult<T> = Result<T, ApiError>;
+
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_TITLE_CHARS: usize = 200;
+const PEOPLE_LIMIT: usize = 20;
+
+fn now() -> DateTime<Utc> {
+    Utc::now()
+}
+
+fn non_empty(text: &str, what: &str) -> ApiResult<()> {
+    if text.trim().is_empty() {
+        return Err(ApiError::bad_request(format!("{what} must not be empty")));
+    }
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(ApiError::bad_request(format!("{what} is too long")));
+    }
+    Ok(())
+}
+
+fn role_str(role: ThreadRole) -> &'static str {
+    match role {
+        ThreadRole::Owner => "owner",
+        ThreadRole::Participant => "participant",
+        ThreadRole::Viewer => "viewer",
+    }
+}
+
+// ---------------------------------------------------------------- views
+
+fn thread_summary(thread: &Thread, role: ThreadRole) -> Value {
+    json!({
+        "id": thread.id,
+        "title": thread.title,
+        "role": role_str(role),
+        "owner": thread.owner,
+        "shared": !thread.participants.is_empty() || !thread.viewers.is_empty(),
+        "created_at": thread.created_at,
+        "updated_at": thread.updated_at,
+    })
+}
+
+pub(crate) fn capture_json(p: &CaptureProposal) -> Value {
+    let (kind, claim) = match &p.kind {
+        ProposalKind::Statement => ("statement", None),
+        ProposalKind::Correction { claim } => ("correction", Some(*claim)),
+    };
+    let status = match &p.status {
+        ProposalStatus::Offered => "offered",
+        ProposalStatus::Saved { .. } => "saved",
+        ProposalStatus::Dismissed => "dismissed",
+    };
+    json!({
+        "id": p.id, "turn": p.turn, "text": p.text, "kind": kind, "claim": claim,
+        "status": status,
+    })
+}
+
+fn rating_str(r: Rating) -> &'static str {
+    match r {
+        Rating::Helpful => "helpful",
+        Rating::NotHelpful => "not_helpful",
+    }
+}
+
+/// A stored turn: the steps replay the stream as `{event, data}` frames.
+pub(crate) fn turn_json(
+    turn: &Turn,
+    capture: Option<&CaptureProposal>,
+    rating: Option<Rating>,
+) -> Value {
+    let steps: Vec<Value> = turn
+        .steps
+        .iter()
+        .map(|s| {
+            let (name, data) = step_parts(s);
+            json!({ "event": name, "data": data })
+        })
+        .collect();
+    json!({
+        "id": turn.id,
+        "index": turn.index,
+        "asker": turn.asker,
+        "at": turn.at,
+        "message": turn.message,
+        "standalone_question": turn.standalone_question,
+        "intent": turn.intent,
+        "noted": turn.noted,
+        "steps": steps,
+        "capture": capture.map(capture_json),
+        "rating": rating.map(rating_str),
+    })
+}
+
+fn memory_json(m: &Memory) -> Value {
+    json!({
+        "id": m.id, "kind": m.kind, "text": m.text, "from_thread": m.from_thread,
+        "created_at": m.created_at, "updated_at": m.updated_at,
+    })
+}
+
+/// A person's display name as the caller may read it.
+async fn display_names(
+    auth: &Authed,
+    ids: Vec<PersonId>,
+) -> ApiResult<BTreeMap<PersonId, Option<String>>> {
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    let mut out = BTreeMap::new();
+    for id in ids {
+        let name = view
+            .record::<Person>(id.into())
+            .await?
+            .map(|p| p.value.display_name.clone());
+        out.insert(id, name);
+    }
+    Ok(out)
+}
+
+/// In a stored answer, replaces the names of attached files the reader may not read with null
+/// (the position stays, so `[A2]` still means the second).
+fn scrub_attachments_used(turn: &mut Value, readable: &std::collections::BTreeSet<String>) {
+    let Some(steps) = turn.get_mut("steps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for step in steps {
+        let Some(used) = step
+            .get_mut("data")
+            .and_then(|d| d.get_mut("attachments_used"))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for name in used.iter_mut() {
+            let visible = name.as_str().is_some_and(|n| readable.contains(n));
+            if !visible {
+                *name = Value::Null;
+            }
+        }
+    }
+}
+
+/// Which `[A1]` marker each used file carries. The answer engine numbers the files it read
+/// in the order of the conversation's attachments that had text; that is rebuilt here from
+/// the files this reader can see. It is exact only for the asker when nothing is hidden from
+/// them: otherwise the marker is null and the UI names the file without a number.
+fn attachment_refs(
+    turn: &Value,
+    thread_files: Option<&ko_files::Attachments>,
+    exact: bool,
+) -> Value {
+    let used: Vec<Option<String>> = turn
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("data")?.get("attachments_used")?.as_array())
+        .flatten()
+        .map(|n| n.as_str().map(str::to_owned))
+        .collect();
+    let numbered: Vec<&str> = thread_files
+        .map(|t| {
+            t.items
+                .iter()
+                .filter(|i| matches!(i.extraction, ko_files::Extraction::Done { .. }))
+                .map(|i| i.title.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    let exact = exact && thread_files.is_some_and(|t| t.hidden == 0);
+    let refs: Vec<Value> = used
+        .iter()
+        .map(|name| {
+            let marker = match name {
+                Some(n) if exact => numbered
+                    .iter()
+                    .position(|t| t == n)
+                    .map(|i| format!("A{}", i + 1)),
+                _ => None,
+            };
+            json!({ "marker": marker, "name": name })
+        })
+        .collect();
+    json!(refs)
+}
+
+async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
+    let me = auth.identity.person;
+    let ctx = auth.ctx();
+    // Proposals live in the asker's private scope and ratings in the thread's: reading them
+    // through the caller's own view returns only what they may see.
+    let graph_view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let mut captures: BTreeMap<ko_chat::TurnId, CaptureProposal> = BTreeMap::new();
+    for p in graph_view.records::<CaptureProposal>().await? {
+        if p.value.person == me && p.value.thread == view.thread.id {
+            captures.insert(p.value.turn, p.value.clone());
+        }
+    }
+    let mut ratings: BTreeMap<ko_chat::TurnId, Rating> = BTreeMap::new();
+    for f in graph_view.records::<Feedback>().await? {
+        if f.value.person == me && f.value.thread == view.thread.id {
+            ratings.insert(f.value.turn, f.value.rating);
+        }
+    }
+
+    let t = &view.thread;
+    let mut members = vec![(t.owner, ThreadRole::Owner)];
+    members.extend(t.participants.iter().map(|p| (*p, ThreadRole::Participant)));
+    members.extend(t.viewers.iter().map(|p| (*p, ThreadRole::Viewer)));
+    let names = display_names(auth, members.iter().map(|m| m.0).collect()).await?;
+    let people: Vec<Value> = members
+        .iter()
+        .map(|(p, role)| {
+            json!({
+                "person": p, "display_name": names.get(p).cloned().flatten(),
+                "role": role_str(*role),
+            })
+        })
+        .collect();
+
+    // Files on the conversation and on each turn, as this reader may see them. A name the
+    // reader may not see never leaves the server: an answer that used such a file shows a
+    // null in its `attachments_used`, and the turn counts it under `hidden`.
+    let thread_files = crate::files::thread_attachments(auth, t.id).await;
+    let mut turns: Vec<Value> = Vec::new();
+    for turn in &view.turns {
+        turns.push(match turn {
+            TurnView::Visible(turn) => {
+                let mut v = turn_json(turn, captures.get(&turn.id), ratings.get(&turn.id).copied());
+                if let Some(files) = crate::files::turn_attachments(auth, turn.id).await {
+                    let mut readable: std::collections::BTreeSet<String> =
+                        files.items.iter().map(|i| i.title.clone()).collect();
+                    if let Some(tf) = &thread_files {
+                        readable.extend(tf.items.iter().map(|i| i.title.clone()));
+                    }
+                    scrub_attachments_used(&mut v, &readable);
+                    v["attachment_refs"] =
+                        attachment_refs(&v, thread_files.as_ref(), turn.asker == me);
+                    v["attachments"] = crate::files::attachments_json(&files);
+                }
+                v
+            }
+            TurnView::Hidden { index, asker, at } => {
+                json!({ "hidden": true, "index": index, "asker": asker, "at": at })
+            }
+        });
+    }
+
+    let mut out = thread_summary(t, view.role);
+    out["people"] = json!(people);
+    out["turns"] = json!(turns);
+    if let Some(files) = &thread_files {
+        out["attachments"] = crate::files::attachments_json(files);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- threads
+
+#[derive(Deserialize)]
+pub struct NewThread {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+pub async fn create_thread(
+    auth: Authed,
+    ApiJson(body): ApiJson<NewThread>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if let Some(t) = &body.title
+        && t.chars().count() > MAX_TITLE_CHARS
+    {
+        return Err(ApiError::bad_request("title is too long"));
+    }
+    // The engine tries the commit again while it loses the race for the head (100 times;
+    // each try begins on the current head and checks that the person exists, and a lost race
+    // stored nothing, so there is never a second thread). A race still lost after that is a
+    // retryable 503, not a 409 (spec 0114).
+    let thread = settled(
+        auth.rt
+            .chat
+            .create_thread(&auth.ctx(), body.title.as_deref(), now())
+            .await,
+    )?;
+    Ok((
+        StatusCode::CREATED,
+        Json(thread_summary(&thread, ThreadRole::Owner)),
+    ))
+}
+
+pub async fn list_threads(auth: Authed) -> ApiResult<Json<Value>> {
+    let threads: Vec<Value> = auth
+        .rt
+        .chat
+        .list_threads(&auth.ctx())
+        .await?
+        .iter()
+        .map(|(t, role)| thread_summary(t, *role))
+        .collect();
+    Ok(Json(json!({ "threads": threads })))
+}
+
+pub async fn get_thread(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let view = auth.rt.chat.thread(&auth.ctx(), id).await?;
+    Ok(Json(thread_detail(&auth, view).await?))
+}
+
+#[derive(Deserialize)]
+pub struct RenameBody {
+    title: String,
+}
+
+pub async fn rename_thread(
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<RenameBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    non_empty(&body.title, "title")?;
+    if body.title.chars().count() > MAX_TITLE_CHARS {
+        return Err(ApiError::bad_request("title is too long"));
+    }
+    let ctx = auth.ctx();
+    settled(auth.rt.chat.rename(&ctx, id, &body.title, now()).await)?;
+    let view = auth.rt.chat.thread(&ctx, id).await?;
+    Ok(Json(thread_summary(&view.thread, view.role)))
+}
+
+pub async fn delete_thread(auth: Authed, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = parse_id(&id)?;
+    settled(auth.rt.chat.delete_thread(&auth.ctx(), id, now()).await)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ShareBody {
+    role: String,
+}
+
+pub async fn share_thread(
+    auth: Authed,
+    Path((id, person)): Path<(String, String)>,
+    ApiJson(body): ApiJson<ShareBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let person: PersonId = parse_id(&person)?;
+    let role = match body.role.as_str() {
+        "viewer" => ThreadRole::Viewer,
+        "participant" => ThreadRole::Participant,
+        _ => return Err(ApiError::bad_request("role must be viewer or participant")),
+    };
+    settled(
+        auth.rt
+            .chat
+            .share(&auth.ctx(), id, person, role, now())
+            .await,
+    )?;
+    Ok(Json(json!({ "person": person, "role": role_str(role) })))
+}
+
+pub async fn unshare_thread(
+    auth: Authed,
+    Path((id, person)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let id = parse_id(&id)?;
+    let person: PersonId = parse_id(&person)?;
+    settled(auth.rt.chat.unshare(&auth.ctx(), id, person, now()).await)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ThreadAskBody {
+    message: String,
+    /// Files (item ids) to attach to the thread and read for this question. The asker must be
+    /// able to read each; anything else is a 404 before a model is called.
+    #[serde(default)]
+    attachments: Vec<String>,
+}
+
+pub async fn ask_thread(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<ThreadAskBody>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let id = parse_id(&id)?;
+    non_empty(&body.message, "message")?;
+    crate::quota::enforce(&state, &extras, &auth, crate::quota::Use::Question).await?;
+    let ctx = auth.ctx();
+    // Fail before streaming: a thread the caller is not in is a 404, a viewer is refused.
+    let view = auth.rt.chat.thread(&ctx, id).await?;
+    if view.role == ThreadRole::Viewer {
+        return Err(ko_chat::ChatError::ReadOnly.into());
+    }
+    let attach = crate::files::checked_attachments(&auth, &body.attachments).await?;
+    // Files already attached to the thread are read for every later question too; a thread
+    // with none is asked exactly as before.
+    let with_files = !attach.is_empty()
+        || crate::files::thread_attachments(&auth, id)
+            .await
+            .is_some_and(|a| !a.items.is_empty());
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let sink = ChannelSink(tx.clone());
+        let asked = if with_files {
+            auth.rt
+                .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, now())
+                .await
+        } else {
+            auth.rt
+                .chat_ask(&ctx, id, &body.message, &sink, now())
+                .await
+        };
+        match asked {
+            Ok(asked) => {
+                if !attach.is_empty() {
+                    // Ids only: never the files' names or text.
+                    let _ = crate::audit::record(
+                        &auth,
+                        "attach_file",
+                        json!({ "items": attach, "to": "thread", "target": id }),
+                    )
+                    .await;
+                }
+                let turn = turn_json(&asked.turn, asked.capture.as_ref(), None);
+                let _ = tx.send(Ok(event("turn", &turn))).await;
+                if let Some(capture) = &asked.capture {
+                    let _ = tx.send(Ok(event("capture", &capture_json(capture)))).await;
+                }
+            }
+            Err(e) => {
+                let api: ApiError = e.into();
+                let _ = tx.send(Ok(event("error", &api.body()))).await;
+            }
+        }
+        // With an inline worker the queued `Remember` runs before the stream closes, so a
+        // memory made from this turn exists once the client sees the end of the stream.
+        settle(&state).await;
+    });
+    Ok(Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default()))
+}
+
+// ---------------------------------------------------------------- captures, corrections, ratings
+
+#[derive(Deserialize)]
+pub struct SaveBody {
+    #[serde(default)]
+    confidential: bool,
+}
+
+pub async fn save_capture(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<SaveBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let saved = settled(
+        auth.rt
+            .save_capture(&auth.ctx(), id, body.confidential, now())
+            .await,
+    )?;
+    settle(&state).await;
+    let work = work_state(&state, auth.identity.tenant).await;
+    Ok(Json(
+        json!({ "id": id, "status": "saved", "source": saved.source, "work": work }),
+    ))
+}
+
+pub async fn dismiss_capture(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    settled(auth.rt.chat.dismiss_capture(&auth.ctx(), id, now()).await)?;
+    Ok(Json(json!({ "id": id, "status": "dismissed" })))
+}
+
+#[derive(Deserialize)]
+pub struct CorrectionBody {
+    claim: ClaimId,
+    correction: String,
+    #[serde(default)]
+    confidential: bool,
+}
+
+pub async fn correct_turn(
+    State(state): State<ApiState>,
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<CorrectionBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let id = parse_id(&id)?;
+    non_empty(&body.correction, "correction")?;
+    let saved = settled(
+        auth.rt
+            .correct(
+                &auth.ctx(),
+                id,
+                body.claim,
+                &body.correction,
+                body.confidential,
+                now(),
+            )
+            .await,
+    )?;
+    settle(&state).await;
+    let work = work_state(&state, auth.identity.tenant).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "source": saved.source, "claim": saved.claim, "work": work })),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct RatingBody {
+    rating: Rating,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+pub async fn rate_turn(
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<RatingBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    if body
+        .comment
+        .as_deref()
+        .is_some_and(|c| c.len() > MAX_TEXT_BYTES)
+    {
+        return Err(ApiError::bad_request("comment is too long"));
+    }
+    settled(
+        auth.rt
+            .chat
+            .rate(&auth.ctx(), id, body.rating, body.comment.as_deref(), now())
+            .await,
+    )?;
+    Ok(Json(
+        json!({ "turn": id, "rating": rating_str(body.rating) }),
+    ))
+}
+
+// ---------------------------------------------------------------- memory
+
+pub async fn list_memory(auth: Authed) -> ApiResult<Json<Value>> {
+    let memories: Vec<Value> = auth
+        .rt
+        .chat
+        .memories(&auth.ctx())
+        .await?
+        .iter()
+        .map(memory_json)
+        .collect();
+    Ok(Json(json!({ "memories": memories })))
+}
+
+#[derive(Deserialize)]
+pub struct NewMemory {
+    #[serde(default = "default_kind")]
+    kind: MemoryKind,
+    text: String,
+}
+
+fn default_kind() -> MemoryKind {
+    MemoryKind::AboutMe
+}
+
+pub async fn add_memory(
+    auth: Authed,
+    ApiJson(body): ApiJson<NewMemory>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    non_empty(&body.text, "text")?;
+    let memory = settled(
+        auth.rt
+            .chat
+            .add_memory(&auth.ctx(), body.kind, &body.text, now())
+            .await,
+    )?;
+    Ok((StatusCode::CREATED, Json(memory_json(&memory))))
+}
+
+#[derive(Deserialize)]
+pub struct EditMemory {
+    text: String,
+}
+
+pub async fn update_memory(
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<EditMemory>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    non_empty(&body.text, "text")?;
+    let memory = settled(
+        auth.rt
+            .chat
+            .update_memory(&auth.ctx(), id, &body.text, now())
+            .await,
+    )?;
+    Ok(Json(memory_json(&memory)))
+}
+
+pub async fn delete_memory(auth: Authed, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = parse_id(&id)?;
+    settled(auth.rt.chat.delete_memory(&auth.ctx(), id, now()).await)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn memory_settings(auth: Authed) -> ApiResult<Json<Value>> {
+    let enabled = auth.rt.chat.memory_enabled(&auth.ctx()).await?;
+    Ok(Json(json!({ "enabled": enabled })))
+}
+
+#[derive(Deserialize)]
+pub struct SettingsBody {
+    enabled: bool,
+}
+
+pub async fn set_memory_settings(
+    auth: Authed,
+    ApiJson(body): ApiJson<SettingsBody>,
+) -> ApiResult<Json<Value>> {
+    settled(
+        auth.rt
+            .chat
+            .set_memory_enabled(&auth.ctx(), body.enabled, now())
+            .await,
+    )?;
+    Ok(Json(json!({ "enabled": body.enabled })))
+}
+
+// ---------------------------------------------------------------- people
+
+#[derive(Deserialize)]
+pub struct PeopleParams {
+    #[serde(default)]
+    q: String,
+}
+
+/// People to share a thread with: id and display name only, never the caller.
+pub async fn people(auth: Authed, ApiQuery(p): ApiQuery<PeopleParams>) -> ApiResult<Json<Value>> {
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    let needle = p.q.trim().to_lowercase();
+    let mut found: Vec<(String, PersonId)> = view
+        .records::<Person>()
+        .await?
+        .iter()
+        .filter(|r| r.value.id != auth.identity.person)
+        .filter(|r| r.value.display_name.to_lowercase().contains(&needle))
+        .map(|r| (r.value.display_name.clone(), r.value.id))
+        .collect();
+    found.sort();
+    found.truncate(PEOPLE_LIMIT);
+    let people: Vec<Value> = found
+        .into_iter()
+        .map(|(name, id)| json!({ "id": id, "display_name": name }))
+        .collect();
+    Ok(Json(json!({ "people": people })))
+}

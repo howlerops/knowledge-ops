@@ -1,0 +1,6 @@
+id = "0136"
+commit = "e87c0e3"
+landed_at = "2026-12-07T12:12:48Z"
+agent = "worker0136"
+tests_passed = 486
+notes = "JobQueue::has_unfinished(tenant) with a default over unfinished(); MemoryQueue, PgJobQueue, SharedJobQueue forward it (counting tests); PgQueue answers with one EXISTS on jobs_tenant_state (index-only scan with 20,000 other jobs, no new index). work_state uses it. Other unfinished() callers left and reported: repair, purge tick, idle status, tick pass, shutdown, admin queue. check.sh 0; 486 passed with the database."

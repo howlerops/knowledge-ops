@@ -1,0 +1,9 @@
+id = "0167"
+title = "The text index is not rebuilt whole while writers are active"
+spec = "docs/specs/0167-no-index-rebuilds-under-writers.md"
+wave = "92"
+kind = "fix"
+depends_on = ["0146", "0155", "0166"]
+owns = ["crates/index/**", "crates/worker/src/text_search.rs", "crates/worker/tests/text_*.rs", "crates/store/src/job_reads.rs", "crates/store/tests/**", "crates/store/AGENTS.md"]
+crates = ["ko-index", "ko-worker", "ko-store"]
+harness = "claude-code-standard"

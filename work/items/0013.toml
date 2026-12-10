@@ -1,0 +1,9 @@
+id = "0013"
+title = "Packs"
+spec = "docs/specs/0013-packs.md"
+wave = "3"
+kind = "code"
+depends_on = ["0006", "0008"]
+owns = ["crates/packs/**"]
+crates = ["ko-packs"]
+harness = "claude-code-standard"

@@ -1,0 +1,9 @@
+id = "0139"
+title = "An ask's store reads do not grow with the tenant"
+spec = "docs/specs/0139-ask-reads-independent-of-tenant-size.md"
+wave = "68"
+kind = "code"
+depends_on = ["0128", "0135", "0137"]
+owns = ["crates/graph/src/view.rs", "crates/graph/tests/**", "crates/graph/AGENTS.md", "crates/answer/src/**", "crates/answer/tests/**", "crates/answer/AGENTS.md", "crates/chat/src/**", "crates/chat/tests/**", "crates/chat/AGENTS.md"]
+crates = ["ko-graph", "ko-answer", "ko-chat"]
+harness = "claude-code-standard"

@@ -1,0 +1,9 @@
+id = "0111"
+title = "Coalescing safe across scopes and on in production; Postgres queue gives jobs back"
+spec = "docs/specs/0111-queue-and-coalescing-in-production.md"
+wave = "52"
+kind = "fix"
+depends_on = ["0105", "0110"]
+owns = ["crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/control-pg/src/queue.rs", "crates/control-pg/tests/**", "crates/control-pg/AGENTS.md", "crates/api/src/config.rs", "crates/api/src/serve.rs", "crates/api/src/main.rs", "crates/api/src/queue.rs", "crates/api/tests/concurrent_writes.rs", "crates/api/AGENTS.md", "backends/omnigraph/src/bin/ko-server-omnigraph.rs"]
+crates = ["ko-worker", "ko-control-pg", "ko-api"]
+harness = "claude-code-standard"

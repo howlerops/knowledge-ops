@@ -1,0 +1,9 @@
+id = "0124"
+title = "Spike: the cost of a save at size after 0123"
+spec = "docs/specs/0124-load-after-the-source-read-fix.md"
+wave = "60"
+kind = "spike"
+depends_on = ["0122", "0123"]
+owns = ["scripts/load/**", "docs/spikes/0124-load-after-the-source-read-fix.md"]
+crates = []
+harness = "claude-code-standard"

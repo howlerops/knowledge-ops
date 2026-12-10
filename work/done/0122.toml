@@ -1,0 +1,6 @@
+id = "0122"
+commit = "a5a032d"
+landed_at = "2026-12-07T05:19:32Z"
+agent = "worker0122"
+tests_passed = 0
+notes = "Spike. ko-server on Postgres: 12 to 15 saves/s at 8 writers on an empty graph (target 50), 0 at 256, about 2/s at 8,499 records; nothing lost or leaked. Limits are above the store: Tx::start_at loads every Source, one branch head, worker starved."

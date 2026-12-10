@@ -1,0 +1,6 @@
+id = "0118"
+commit = "3269faa"
+landed_at = "2026-12-07T00:04:43Z"
+agent = "worker0118"
+tests_passed = 21
+notes = "ko-store-pg: 25 conformance cases plain and grouped, differential test, tenancy, purge rule of the bucket store, scrub rewrites the tenant partition (WAL, backups, replicas are the operator's). One partition per tenant. MemoryStore and the bucket store disagree on purge at kept commits"

@@ -1,0 +1,6 @@
+id = "0159"
+commit = "9db4600"
+landed_at = "2026-12-08T11:06:04Z"
+agent = "worker0159"
+tests_passed = 0
+notes = "Spike: backlog 136 s to 100 s; by-property per-call regression from 0157 found; 490 s at 0.2 s model latency"

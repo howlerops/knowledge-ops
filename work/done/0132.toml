@@ -1,0 +1,6 @@
+id = "0132"
+commit = "bc50ea8"
+landed_at = "2026-12-07T09:35:05Z"
+agent = "worker0132"
+tests_passed = 22
+notes = "Belief evidence reads the conflicts that list the claim, not every conflict."

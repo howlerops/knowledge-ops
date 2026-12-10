@@ -1,0 +1,6 @@
+id = "0110"
+commit = "47ad0be"
+landed_at = "2026-12-06T04:57:12Z"
+agent = "worker0110"
+tests_passed = 407
+notes = "Jobs run in the background model lane; one ScopeCache per runtime; coalesced ingest (40 saves: 2 jobs, 18 commits vs 354) off by default; does not compare scope or labels yet (0111)"

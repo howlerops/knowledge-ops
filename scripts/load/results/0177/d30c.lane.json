@@ -1,0 +1,1 @@
+{"name": "d30c", "window_s": 80.5, "saves": 1122, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 4.3, "pct": 5.4, "ms_a_save": 3.8}, "Ingest": {"s": 47.7, "pct": 59.3, "ms_a_save": 42.5}, "pack_refresh": {"s": 10.4, "pct": 12.9, "ms_a_save": 9.2}}}

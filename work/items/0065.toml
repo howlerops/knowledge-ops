@@ -1,0 +1,9 @@
+id = "0065"
+title = "Gaps at the surface: withdrawn conflicts, file download, uploader's file, voice, Slack follow-ups"
+spec = "docs/specs/0065-surface-gaps.md"
+wave = "29"
+kind = "fix"
+depends_on = ["0062"]
+owns = ["crates/api/**", "crates/slack/**", "crates/files/**", "apps/ui/**"]
+crates = ["ko-api", "ko-slack", "ko-files"]
+harness = "claude-code-standard"

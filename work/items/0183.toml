@@ -1,0 +1,9 @@
+id = "0183"
+title = "Better filters on the Files screen"
+spec = "docs/specs/0183-files-filters.md"
+wave = "105"
+kind = "code"
+depends_on = []
+owns = ["apps/ui/src/screens/Vault.tsx", "apps/ui/src/state/vault.ts", "apps/ui/src/ui/Filter.tsx", "apps/ui/src/api/client.ts", "apps/ui/src/api/types.ts", "apps/ui/tests/mock-api.mjs", "apps/ui/tests/ui.test.mjs", "apps/ui/tests/real.test.mjs", "apps/ui/docs/**", "apps/ui/README.md", "crates/api/src/files.rs", "crates/api/tests/files_filters.rs", "crates/api/AGENTS.md"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

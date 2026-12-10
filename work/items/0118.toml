@@ -1,0 +1,9 @@
+id = "0118"
+title = "ko-store-pg: a Store on Postgres (stage 1, the crate)"
+spec = "docs/specs/0118-postgres-store-crate.md"
+wave = "56"
+kind = "code"
+depends_on = ["0116"]
+owns = ["crates/store-pg/**"]
+crates = ["ko-store-pg"]
+harness = "claude-code-standard"

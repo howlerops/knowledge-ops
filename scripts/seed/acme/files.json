@@ -1,0 +1,203 @@
+{
+ "note": "placement is company, personal or team:<group name>. Team placements need the SCIM groups; without them the file goes to the company.",
+ "files": [
+  {
+   "path": "docs/company/fact-sheet.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/company/org-chart.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/company/goals-2026.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/product/plans-and-pricing.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/product/roadmap-q4-2026-q1-2027.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/product/release-notes.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/product/architecture.md",
+   "placement": "company",
+   "labels": [],
+   "sample": true
+  },
+  {
+   "path": "docs/product/sla-and-support.md",
+   "placement": "company",
+   "labels": [],
+   "sample": true
+  },
+  {
+   "path": "docs/gtm/ideal-customer-profile.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/sales-playbook.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/onboarding-guide.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/security-and-retention-policy.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/incident-process.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/oncall-rota-rules.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/expense-and-travel-policy.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/hiring-process.md",
+   "placement": "company",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/battlecard-ledgerly.md",
+   "placement": "team:Sales",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/battlecard-tallyworks.md",
+   "placement": "team:Sales",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/battlecard-closewise.md",
+   "placement": "team:Sales",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/winloss-win-quillstone-2026-07.md",
+   "placement": "team:Sales",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/winloss-loss-ashgrove-2026-03.md",
+   "placement": "team:Sales",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/customers.csv",
+   "placement": "team:Customer Success",
+   "labels": [],
+   "sample": true
+  },
+  {
+   "path": "docs/gtm/call-notes-brightwater-2026-09-24.md",
+   "placement": "team:Customer Success",
+   "labels": [],
+   "sample": true
+  },
+  {
+   "path": "docs/gtm/call-notes-northfield-2026-11-10.md",
+   "placement": "team:Customer Success",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/call-notes-halvorsen-2026-10-27.md",
+   "placement": "team:Customer Success",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/gtm/call-notes-tidewater-2026-08-12.md",
+   "placement": "team:Customer Success",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/postmortem-2026-02-11-approval-email-delay.md",
+   "placement": "team:Engineering",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/postmortem-2026-05-14-database-failover.md",
+   "placement": "team:Engineering",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/postmortem-2026-08-27-stale-close-totals.md",
+   "placement": "team:Engineering",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/ops/qbr-q3-2026.md",
+   "placement": "team:Finance",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/private/1on1-notes-maya-okafor.md",
+   "placement": "personal",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/private/board-prep-private-draft.md",
+   "placement": "personal",
+   "labels": [],
+   "sample": false
+  },
+  {
+   "path": "docs/private/personal-development-notes.md",
+   "placement": "personal",
+   "labels": [],
+   "sample": false
+  }
+ ]
+}

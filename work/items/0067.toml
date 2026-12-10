@@ -1,0 +1,9 @@
+id = "0067"
+title = "Purge erased history on the Omnigraph backend"
+spec = "docs/specs/0067-omnigraph-purge.md"
+wave = "30"
+kind = "code"
+depends_on = ["0066"]
+owns = ["backends/omnigraph/**"]
+crates = []
+harness = "claude-code-standard"

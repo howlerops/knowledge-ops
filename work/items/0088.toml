@@ -1,0 +1,9 @@
+id = "0088"
+title = "Two purgers must not collide, and a loser must not delete the winner"
+spec = "docs/specs/0088-two-purgers-must-not-collide.md"
+wave = "39"
+kind = "fix"
+depends_on = ["0087"]
+owns = ["backends/omnigraph/src/**", "backends/omnigraph/tests/**", "backends/omnigraph/AGENTS.md", "docs/adr/0006-omnigraph-store-mapping.md", "scripts/real/s3*"]
+crates = []
+harness = "claude-code-standard"

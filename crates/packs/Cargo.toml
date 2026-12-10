@@ -1,0 +1,29 @@
+[package]
+name = "ko-packs"
+description = "Pre-built summaries per scope and label set; invalidation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-policy = { workspace = true }
+ko-models = { workspace = true }
+ko-graph = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
+tracing = { workspace = true }
+futures = "0.3"
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+async-trait = "0.1"

@@ -1,0 +1,9 @@
+id = "0075"
+title = "A queued job is only taken by a process that holds the tenant graph"
+spec = "docs/specs/0075-jobs-stay-with-the-process-that-holds-the-graph.md"
+wave = "34"
+kind = "code"
+depends_on = ["0070"]
+owns = ["crates/control-pg/**", "crates/worker/**", "crates/api/**", "docs/DEPLOY.md"]
+crates = ["ko-control-pg", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

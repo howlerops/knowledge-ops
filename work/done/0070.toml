@@ -1,0 +1,6 @@
+id = "0070"
+commit = "c75da46"
+landed_at = "2026-12-03T20:39:14Z"
+agent = "worker70"
+tests_passed = 1000
+notes = "Download tickets in Postgres (hash only, one atomic take), unfinished() on the Postgres queue, two real ko-server processes share sessions, tickets and the queue (190 tests with KO_TEST_DATABASE_URL). ko-server with a shared registry now starts an empty in-memory graph for a known tenant and derives the dev admin id from tenant and email. Tenant graphs are not shared: keep one replica."

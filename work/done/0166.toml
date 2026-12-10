@@ -1,0 +1,6 @@
+id = "0166"
+commit = "b209337"
+landed_at = "2026-12-08T18:12:10Z"
+agent = "worker0166"
+tests_passed = 0
+notes = "Spike: backlog 61 s to 28-31 s at latency 0, 325 s to 222 s at 0.2 s; 60 s pack bound not kept (refresh FIFO behind queue); live writers trigger whole text index rebuilds"

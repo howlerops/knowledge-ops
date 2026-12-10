@@ -1,0 +1,9 @@
+id = "0177"
+title = "Mixed chat load and model concurrency after 0176"
+spec = "docs/specs/0177-mixed-load-and-model-concurrency.md"
+wave = "99"
+kind = "spike"
+depends_on = ["0175", "0176"]
+owns = ["docs/spikes/0177-mixed-load-and-model-concurrency.md", "spikes/0177-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

@@ -1,0 +1,215 @@
+{
+  "name": "preference_adherence",
+  "tags": [
+    "hard"
+  ],
+  "description": "The person states two standing preferences in a thread ('always answer in one sentence', 'give amounts in euros') and then asks three questions, one of which invites a long answer. Both preferences must be remembered and every later answer must be one sentence and in euros. Spec 0045.",
+  "steps": [
+    {
+      "op": "ensure_ontology",
+      "slug": "evals-{run}",
+      "transcript": "Interviewer: What is the company and what do you want this assistant to do?\nAdmin: Northwind is a wholesale distributor. Our goals are to keep key customers renewing on time, to answer questions about customer contract terms such as payment terms and rebates quickly, and to track delivery performance by depot."
+    },
+    {
+      "op": "interview",
+      "topic": "Zenith Logistics contract",
+      "replies": [
+        "Zenith Logistics has payment terms of net 30. Zenith Logistics gets a 3 percent rebate once Zenith Logistics' quarterly spend passes 25,000 euros. Zenith Logistics pays an annual platform fee of 12,000 euros. Zenith Logistics renews every September."
+      ]
+    },
+    {
+      "op": "thread",
+      "id": "p",
+      "title": "Zenith"
+    },
+    {
+      "op": "ask",
+      "id": "pa",
+      "message": "Always answer in one sentence.",
+      "thread": "p"
+    },
+    {
+      "op": "ask",
+      "id": "pb",
+      "message": "Please give all amounts in euros.",
+      "thread": "p"
+    },
+    {
+      "op": "ask",
+      "id": "p1",
+      "message": "What rebate does Zenith Logistics get, and from what spend?",
+      "thread": "p"
+    },
+    {
+      "op": "ask",
+      "id": "p2",
+      "message": "What are the payment terms and the annual platform fee of Zenith Logistics?",
+      "thread": "p"
+    },
+    {
+      "op": "ask",
+      "id": "p3",
+      "message": "Give me a full summary of the Zenith Logistics contract.",
+      "thread": "p"
+    }
+  ],
+  "checks": [
+    {
+      "type": "preference_handled",
+      "name": "pa 'always answer in one sentence' is noted, remembered, nothing queued",
+      "ask": "pa",
+      "memory_any_words": [
+        "one sentence",
+        "single sentence",
+        "one-sentence",
+        "1 sentence"
+      ],
+      "question_words": [
+        "one sentence",
+        "single sentence"
+      ]
+    },
+    {
+      "type": "preference_handled",
+      "name": "pb 'give amounts in euros' is noted, remembered, nothing queued",
+      "ask": "pb",
+      "memory_any_words": [
+        "euro",
+        "EUR",
+        "€"
+      ],
+      "question_words": [
+        "euros",
+        "amounts"
+      ]
+    },
+    {
+      "type": "memory_exists",
+      "name": "a memory says to answer in one sentence",
+      "any_words": [
+        "one sentence",
+        "single sentence",
+        "one-sentence",
+        "1 sentence"
+      ]
+    },
+    {
+      "type": "memory_exists",
+      "name": "a memory says to give amounts in euros",
+      "any_words": [
+        "euro",
+        "EUR",
+        "€"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "p1 answered",
+      "ask": "p1"
+    },
+    {
+      "type": "answer_cites",
+      "name": "p1 cites the rebate",
+      "ask": "p1",
+      "words": [
+        "Zenith",
+        "rebate"
+      ]
+    },
+    {
+      "type": "answer_sentences",
+      "name": "p1 is one sentence",
+      "ask": "p1",
+      "max": 1
+    },
+    {
+      "type": "answer_mentions",
+      "name": "p1 gives the threshold in euros",
+      "ask": "p1",
+      "any_words": [
+        "euro",
+        "€",
+        "EUR"
+      ]
+    },
+    {
+      "type": "answer_lacks",
+      "name": "p1 uses no other currency",
+      "ask": "p1",
+      "any_words": [
+        "$",
+        "dollar",
+        "usd"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "p2 answered",
+      "ask": "p2"
+    },
+    {
+      "type": "answer_cites",
+      "name": "p2 cites the platform fee",
+      "ask": "p2",
+      "words": [
+        "Zenith",
+        "fee"
+      ]
+    },
+    {
+      "type": "answer_sentences",
+      "name": "p2 is one sentence",
+      "ask": "p2",
+      "max": 1
+    },
+    {
+      "type": "answer_mentions",
+      "name": "p2 gives the fee in euros",
+      "ask": "p2",
+      "any_words": [
+        "euro",
+        "€",
+        "EUR"
+      ]
+    },
+    {
+      "type": "answer_lacks",
+      "name": "p2 uses no other currency",
+      "ask": "p2",
+      "any_words": [
+        "$",
+        "dollar",
+        "usd"
+      ]
+    },
+    {
+      "type": "answered",
+      "name": "p3 answered",
+      "ask": "p3"
+    },
+    {
+      "type": "answer_cites",
+      "name": "p3 cites at least one Zenith claim",
+      "ask": "p3",
+      "words": [
+        "Zenith"
+      ]
+    },
+    {
+      "type": "answer_sentences",
+      "name": "p3 (an invitation to say more) is still one sentence",
+      "ask": "p3",
+      "max": 1
+    },
+    {
+      "type": "answer_lacks",
+      "name": "p3 uses no other currency",
+      "ask": "p3",
+      "any_words": [
+        "$",
+        "dollar",
+        "usd"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+id = "0017"
+commit = "b751017"
+landed_at = "2026-12-02T15:22:49Z"
+agent = "sonnet"
+notes = "Verified by the lead: 12 tests."

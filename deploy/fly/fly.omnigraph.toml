@@ -1,0 +1,105 @@
+# Knowledge Ops on Fly.io, OMNIGRAPH VARIANT (ko-server-omnigraph, graphs on the volume).
+# The default deployment is deploy/fly/fly.toml (ko-server on Postgres, spec 0152); this file is
+# the earlier spec 0103 configuration, kept as it was. Deploy it with
+#   fly deploy --config deploy/fly/fly.omnigraph.toml --image registry.fly.io/<app>:<tag>
+# The deploy-fly workflow does not use it.
+#
+# One Machine, stopped when idle, started by the next request.
+# Read docs/DEPLOY-FLY.md first. NOTHING IN THIS FILE HAS BEEN DEPLOYED: it was written from Fly's
+# documented configuration as known when it was written, and no Fly tool or API was used. Every
+# setting marked UNVERIFIED must be checked against `fly config validate` and Fly's current docs.
+#
+# Secrets are NOT here. Set them by name (see docs/DEPLOY-FLY.md, "Secrets"):
+#   KO_DEV_TOKEN or sign-in (KO_OIDC_CLIENT_SECRET), ANTHROPIC_API_KEY (or OPENAI_API_KEY),
+#   KO_MASTER_KEY, KO_DATABASE_URL, and with a bucket AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
+
+# CHANGE: the app name is global on Fly. (UNVERIFIED naming rules.)
+app = "knowledge-ops-example"
+# CHANGE: one region. The volume lives in it, and so does the Machine. Several regions would be
+# several writers, which this server does not support.
+primary_region = "ams"
+
+# The signal and the wait before Fly kills the process. They must agree with the app:
+#   KO_SHUTDOWN_GRACE_SECONDS (25 below) < kill_timeout (30 s), so the app always gets to exit 0
+#   by itself. If you raise the grace period, raise kill_timeout with it.
+# UNVERIFIED: that `kill_timeout` takes a duration string here, and its maximum.
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+# The image is built from deploy/docker/Dockerfile.server-omnigraph plus deploy/fly/Dockerfile
+# (which fixes the volume's ownership), pushed to Fly's registry, and deployed with
+#   fly deploy --config deploy/fly/fly.toml --image registry.fly.io/<app>:<tag>
+# so there is no [build] section. (UNVERIFIED: the registry and push steps.)
+
+[env]
+  # The server listens here; the image's health check and the service below use 8080.
+  KO_BIND = "0.0.0.0:8080"
+  # Graphs, the tenant registry and files on the volume (mounted below). For a bucket instead:
+  # set KO_GRAPH_ROOT = "s3://<bucket>/<prefix>" and AWS_ENDPOINT_URL / AWS_REGION as env, and
+  # the two AWS_* keys as secrets. KO_DATA_DIR is still needed for the registry and files.
+  KO_DATA_DIR = "/data"
+  # The vault (sealed sources and provider keys). Needs the KO_MASTER_KEY secret.
+  KO_VAULT_DIR = "/data/vault"
+  KO_PROVIDER = "anthropic"
+  RUST_LOG = "info"
+
+  # ---- scale to zero (spec 0103) ----
+  # Stop by itself after this long with no request in flight, no job queued or leased, and no
+  # background duty due before the next scheduled wake. Unset = never.
+  KO_EXIT_WHEN_IDLE_SECONDS = "300"
+  # How often something outside starts the Machine whatever happens (the cron of
+  # deploy/fly/wake.sh). A duty due sooner than this keeps the Machine up; one due later waits
+  # for a wake. Must match the cron's period. Unset = no wake promised: any known future duty keeps
+  # the Machine up.
+  KO_WAKE_INTERVAL_SECONDS = "3600"
+  # SIGTERM: stop accepting, let requests in flight and running jobs finish for this long, exit 0.
+  KO_SHUTDOWN_GRACE_SECONDS = "25"
+  # Queued work is looked at this often while the Machine is up.
+  KO_JOB_POLL_SECS = "5"
+
+# One volume, one Machine. Create it first: fly volumes create ko_data --region ams --size 3
+# The volume is on one host: a stopped Machine with a volume can only start where its volume is.
+# (UNVERIFIED: start behaviour when that host is full.)
+[[mounts]]
+  source = "ko_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The app decides when it is safe to stop (idle exit above), not the proxy guessing from
+  # connection counts: the proxy cannot see a queued job, a purge retry or a stream a client left.
+  # UNVERIFIED: that "off" is accepted for this key; older flyctl versions take `false`.
+  auto_stop_machines = "off"
+  # The next request starts a stopped Machine.
+  auto_start_machines = true
+  # With auto_stop off this changes nothing; it states that nothing is meant to be kept running.
+  min_machines_running = 0
+
+  # A health check runs only while the Machine is up and never starts it. /healthz is not counted
+  # as activity by the app, so this check does not keep the Machine awake. Keep the interval
+  # modest: each answer is one small read (the due time is reused for 30 s).
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+# A process that exits 0 (idle exit, SIGTERM) must stay stopped until the next request; one that
+# crashes must come back. UNVERIFIED: that "on-failure" means exactly that on Fly's Machines.
+[[restart]]
+  policy = "on-failure"
+  max_retries = 3
+
+# One Machine, never more than one writer on a volume or a bucket. rolling replaces it in place.
+# With a bucket (no volume) make sure a deploy never runs two Machines at once.
+[deploy]
+  strategy = "rolling"
+
+# UNVERIFIED sizing. The persistent server holds a 256 MiB read cache per open tenant graph
+# (docs/spikes/0092-after.md) plus the engine; 2 GB is a starting point, not a measurement.
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 2
+  memory = "2gb"

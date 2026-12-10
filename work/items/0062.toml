@@ -1,0 +1,9 @@
+id = "0062"
+title = "Interview replies and completion do their model work on the queue"
+spec = "docs/specs/0062-queued-interview-work.md"
+wave = "28"
+kind = "fix"
+depends_on = ["0059"]
+owns = ["crates/api/**", "crates/worker/**", "crates/slack/**", "apps/ui/**", "evals/run.py", "evals/README.md", "docs/adr/0013-queued-interview-work.md", "crates/control/**", "crates/control-pg/**"]
+crates = ["ko-api", "ko-worker"]
+harness = "claude-code-standard"

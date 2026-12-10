@@ -1,0 +1,9 @@
+id = "0170"
+title = "A pack refresh that finishes while saves keep arriving"
+spec = "docs/specs/0170-refresh-survives-writers.md"
+wave = "94"
+kind = "code"
+depends_on = ["0168", "0169"]
+owns = ["crates/packs/src/**", "crates/packs/tests/**", "crates/packs/AGENTS.md", "crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/api/src/serve.rs", "crates/api/tests/**"]
+crates = ["ko-packs", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

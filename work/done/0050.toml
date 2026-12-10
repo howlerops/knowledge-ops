@@ -1,0 +1,6 @@
+id = "0050"
+commit = "adbf758"
+landed_at = "2026-12-03T04:46:00Z"
+agent = "worker50"
+tests_passed = 11
+notes = "Pause is a flag on an active session; a withdrawn conflict is stored as dismissed with a reason prop."

@@ -1,0 +1,9 @@
+id = "0042"
+title = "Semantic retrieval and voice"
+spec = "docs/specs/0042-index-voice.md"
+wave = "19"
+kind = "code"
+depends_on = ["0016", "0015", "0036"]
+owns = ["crates/index/**", "crates/answer/**", "crates/models/src/speech.rs", "crates/models/src/lib.rs", "crates/models/tests/speech.rs", "crates/models/Cargo.toml", "crates/voice/**"]
+crates = ["ko-index", "ko-answer", "ko-models", "ko-voice"]
+harness = "claude-code-standard"

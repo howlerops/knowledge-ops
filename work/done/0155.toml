@@ -1,0 +1,6 @@
+id = "0155"
+commit = "df7e471"
+landed_at = "2026-12-08T09:00:40Z"
+agent = "worker0155"
+tests_passed = 520
+notes = "Job-scoped read memory in ko-store/ko-store-pg; worker scopes Ingest, Remember, Detect only (lead narrowed); ingest group 323 to 217 statements on a small tenant"

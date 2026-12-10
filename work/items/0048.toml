@@ -1,0 +1,9 @@
+id = "0048"
+title = "Erasure, voice, admin and Postgres over HTTP; the Omnigraph server at parity"
+spec = "docs/specs/0048-api-wiring.md"
+wave = "21"
+kind = "code"
+depends_on = ["0040", "0041", "0049"]
+owns = ["crates/api/**", "backends/omnigraph/src/bin/**", "backends/omnigraph/Cargo.toml", "apps/ui/src/**", "apps/ui/tests/**", "apps/ui/README.md", "docs/DEPLOY.md", "deploy/**"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

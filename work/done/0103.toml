@@ -1,0 +1,6 @@
+id = "0103"
+commit = "6f6b8372e508be3160d95fead3fb8ea8e29c45f7270e0f5dd3abef5d91710012"
+landed_at = "2026-12-05T17:42:37Z"
+agent = "worker103"
+tests_passed = 250
+notes = "Not deployed to Fly; fly.toml unverified. Found: Job::Tick is never scheduled, so connector syncs, scheduled skills and pack refresh run on no timer. Follow-ups: persistent binary should register its reindex and bound runtime shutdown; KO_JOB_LEASE_SECS to the Postgres queue; AGENTS.md serve notes. Code was committed in WIP checkpoint 6f6b837."

@@ -1,0 +1,6 @@
+id = "0120"
+commit = "14cd9bd"
+landed_at = "2026-12-07T00:01:49Z"
+agent = "worker0120"
+tests_passed = 38
+notes = "Mod contract, capability gate, trust flow, Settings screen. 38 logic tests and tsc pass; the TSX screens and their Playwright tests have never run (no nsh CLI here). Example mods switched off by the lead"

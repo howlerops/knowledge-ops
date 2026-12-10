@@ -1,0 +1,29 @@
+[package]
+name = "ko-connectors"
+description = "Connector trait and Slack/Drive/Notion/Jira/Linear/GitHub. CLOSED."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }
+ko-store = { workspace = true }
+ko-graph = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+
+[dev-dependencies]
+ko-policy = { workspace = true }
+wiremock = "0.6"

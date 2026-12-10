@@ -1,0 +1,6 @@
+id = "0040"
+commit = "609effc"
+landed_at = "2026-12-03T03:10:20Z"
+agent = "sonnet"
+tests_passed = 72
+notes = "OIDC with PKCE, hashed cookie sessions, SCIM. ko-auth uses a Directory trait instead of depending on ko-control. A provider that omits email_verified is refused. Not yet wired into ko-server-omnigraph."

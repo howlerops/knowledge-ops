@@ -1,0 +1,8 @@
+varied 100000 {'claims': 100000, 'old_versions': 8109, 'deleted': 2054, 'sources': 10000} generated in 2s
+v100000: copy 2s, indexes+vacuum 1s
+varied 500000 {'claims': 500000, 'old_versions': 40046, 'deleted': 10266, 'sources': 50000} generated in 11s
+v500000: copy 12s, indexes+vacuum 8s
+template 100000 {'claims': 100000, 'old_versions': 8109, 'deleted': 2054, 'sources': 10000} generated in 1s
+t100000: copy 2s, indexes+vacuum 1s
+template 500000 {'claims': 500000, 'old_versions': 40046, 'deleted': 10266, 'sources': 50000} generated in 6s
+t500000: copy 11s, indexes+vacuum 7s

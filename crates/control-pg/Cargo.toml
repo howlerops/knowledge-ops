@@ -1,0 +1,28 @@
+[package]
+name = "ko-control-pg"
+description = "Postgres implementations of the control plane: registry, job queue, meter. CLOSED."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ko-kernel = { workspace = true }
+ko-control = { workspace = true }
+ko-auth = { workspace = true }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "chrono", "uuid", "json"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+sha2 = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+ko-models = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

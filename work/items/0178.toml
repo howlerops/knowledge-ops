@@ -1,0 +1,9 @@
+id = "0178"
+title = "Slowdown control: old and new binaries in one session"
+spec = "docs/specs/0178-slowdown-control.md"
+wave = "100"
+kind = "spike"
+depends_on = ["0177"]
+owns = ["docs/spikes/0178-slowdown-control.md", "spikes/0178-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

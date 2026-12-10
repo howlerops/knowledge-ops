@@ -1,0 +1,9 @@
+id = "0126"
+title = "The scope table is not reloaded on every head move"
+spec = "docs/specs/0126-scope-table-survives-a-head-move.md"
+wave = "61"
+kind = "code"
+depends_on = ["0123"]
+owns = ["crates/graph/src/**", "crates/graph/tests/**", "crates/graph/AGENTS.md"]
+crates = ["ko-graph"]
+harness = "claude-code-standard"

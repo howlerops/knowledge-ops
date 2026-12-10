@@ -1,0 +1,4 @@
+# Files Helm should not package.
+.DS_Store
+*.swp
+*.orig

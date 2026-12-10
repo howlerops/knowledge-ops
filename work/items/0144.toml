@@ -1,0 +1,9 @@
+id = "0144"
+title = "Evals after search moved to the text index"
+spec = "docs/specs/0144-evals-after-the-text-index.md"
+wave = "73"
+kind = "spike"
+depends_on = ["0143"]
+owns = ["evals/results/**", "evals/MODELS.md", "evals/summary.json", "docs/spikes/0144-evals-after-the-text-index.md"]
+crates = []
+harness = "claude-code-standard"

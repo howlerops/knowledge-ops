@@ -1,0 +1,6 @@
+id = "0029"
+commit = "b052da7"
+landed_at = "2026-12-02T18:34:07Z"
+agent = "sonnet"
+tests_passed = 14
+notes = "14 Playwright checks against a mock API, re-run by the lead. Not yet run against the real server; nsh toolchain lives in scratch space."

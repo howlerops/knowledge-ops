@@ -1,0 +1,9 @@
+id = "0149"
+title = "The by-property read costs what it matches, under any plan"
+spec = "docs/specs/0149-by-property-plan-at-size.md"
+wave = "78"
+kind = "fix"
+depends_on = ["0137", "0148"]
+owns = ["crates/store-pg/**"]
+crates = ["ko-store-pg"]
+harness = "claude-code-standard"

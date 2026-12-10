@@ -1,0 +1,9 @@
+id = "0115"
+title = "Spike: the floor of the bucket store's cost per save"
+spec = "docs/specs/0115-bucket-store-write-floor.md"
+wave = "55"
+kind = "spike"
+depends_on = ["0112", "0113"]
+owns = ["docs/spikes/0115-bucket-store-write-floor.md", "docs/spikes/0115-prototype.patch", "backends/omnigraph/tests/write_cost.rs"]
+crates = []
+harness = "claude-code-standard"

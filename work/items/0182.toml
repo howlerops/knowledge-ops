@@ -1,0 +1,9 @@
+id = "0182"
+title = "An erase lands while saves keep landing"
+spec = "docs/specs/0182-erase-survives-saves.md"
+wave = "104"
+kind = "fix"
+depends_on = ["0172"]
+owns = ["crates/graph/src/sources.rs", "crates/graph/src/erase_repin.rs", "crates/graph/src/lib.rs", "crates/graph/src/error.rs", "crates/graph/tests/erase_survives_saves.rs", "crates/graph/AGENTS.md"]
+crates = ["ko-graph"]
+harness = "claude-code-standard"

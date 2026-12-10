@@ -1,0 +1,6 @@
+id = "0106"
+commit = "2611eec"
+landed_at = "2026-12-06T04:40:13Z"
+agent = "worker0106"
+tests_passed = 308
+notes = "Drain runs in a task that outlives the request; ledger commits retry 100 times (503 ledger_busy past it); ask retries the turn commit; work=stored|accepted on saves; GET /v1/admin/queue. SCIM path covered through the helper only"

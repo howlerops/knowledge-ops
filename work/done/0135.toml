@@ -1,0 +1,6 @@
+id = "0135"
+commit = "9326418"
+landed_at = "2026-12-07T14:07:18Z"
+agent = "worker0135"
+tests_passed = 0
+notes = "Sizes 1,000 / 3,625 / 5,998 / 9,998. Property index used by the server. Worker 13.4 / 6.6 / 4.7 / 3.0 jobs/s; stored 0.32 to 1.67 s; 27-30 acks/s; 0 lost, 0 leaked of 10,796. Next: search_text in conflict detection, Claim listing in select_with_conflicts, asks node by node. Reduced row set at 9,998 (no 64 writers)."

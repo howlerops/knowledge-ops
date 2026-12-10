@@ -1,0 +1,6 @@
+id = "0096"
+commit = "47eaa9c1ff1279cc2e25aa18f68902c43745120984d31a7e42a52bcdc43142ef"
+landed_at = "2026-12-05T16:54:56Z"
+agent = "worker96"
+tests_passed = 0
+notes = "Web: isolated frame or worker with response CSP works; default WebView leaks through popups. Desktop/mobile: no code mods from TSX. Canary by cookie, not path prefix."

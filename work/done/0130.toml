@@ -1,0 +1,6 @@
+id = "0130"
+commit = "bc50ea8"
+landed_at = "2026-12-07T09:35:01Z"
+agent = "worker0130"
+tests_passed = 112
+notes = "Ingest reads claims by the subject property (a claim without its about edge is now seen as a duplicate). Left: Person, entity, Topic and Question listings (matches fold case and compare all names)."

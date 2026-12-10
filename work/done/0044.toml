@@ -1,0 +1,6 @@
+id = "0044"
+commit = "90d9201"
+landed_at = "2026-12-03T02:24:55Z"
+agent = "sonnet"
+tests_passed = 28
+notes = "28 tests passed against a private Postgres 16 instance (run by the worker); the lead re-ran them in skip mode only."

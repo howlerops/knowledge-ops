@@ -1,0 +1,6 @@
+id = "0112"
+commit = "fce360e"
+landed_at = "2026-12-06T10:53:46Z"
+agent = "worker0112"
+tests_passed = 0
+notes = "Spike. Persistent server 40 to 65 times short of the write target; 997 records reached; wedge and 409 faults found"

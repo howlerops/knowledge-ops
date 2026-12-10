@@ -1,0 +1,6 @@
+id = "0057"
+commit = "3078dae"
+landed_at = "2026-12-03T10:18:20Z"
+agent = "worker57"
+tests_passed = 827
+notes = "Conflict checks and pack summaries run eight at a time, results applied in order: interview completion on gpt-6.2-astra 384 s to 86 s. A claim can quote the earlier statement it corrects (same speaker only); the lead reordered handling so the earlier claim is superseded only once its correction is stored. Thin evidence on corrections (2 of 24 failing before, 0 of 20 after). Watch: opinion-as-perception check failed 6 of 20 worker runs."

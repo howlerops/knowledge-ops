@@ -1,0 +1,6 @@
+id = "0177"
+commit = "533b7c1"
+landed_at = "2026-12-09T08:26:08Z"
+agent = "sonnet-0177"
+tests_passed = 0
+notes = "Reruns from thread summaries and scopes gone; late refresh lease is the missing pass clock at request drains; all timings about 2x 0174, cause unknown"

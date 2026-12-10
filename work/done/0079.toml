@@ -1,0 +1,6 @@
+id = "0079"
+commit = "cc04a11"
+landed_at = "2026-12-05T02:11:18Z"
+agent = "worker79"
+tests_passed = 1039
+notes = "Sign-in passes against a real Dex (local password connector) through the built UI in Chromium: 5 of 5 browser tests. Found: the compose and DEPLOY route used an http://dex issuer that the server refuses at start; fixed by the lead (server shares the Dex container's network, localhost issuer). Not run: the compose file itself, https issuers, key rotation, first sign-in of a new person, other providers."

@@ -1,0 +1,9 @@
+id = "0074"
+title = "The Omnigraph backend purges erased history on object storage"
+spec = "docs/specs/0074-omnigraph-purge-on-object-storage.md"
+wave = "34"
+kind = "code"
+depends_on = ["0067"]
+owns = ["backends/omnigraph/**", "docs/adr/0006-omnigraph-store-mapping.md"]
+crates = ["ko-store-omnigraph"]
+harness = "claude-code-standard"

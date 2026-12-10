@@ -1,0 +1,9 @@
+id = "0134"
+title = "The server's store wrapper forwards reads by property"
+spec = "docs/specs/0134-server-store-wrapper-forwards-property-reads.md"
+wave = "65"
+kind = "fix"
+depends_on = ["0128", "0133"]
+owns = ["crates/api/src/main.rs", "crates/api/tests/store_wrapper_forwards.rs", "crates/api/AGENTS.md"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

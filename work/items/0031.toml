@@ -1,0 +1,9 @@
+id = "0031"
+title = "UI redesign: a chat-first experience"
+spec = "docs/specs/0031-ui-redesign.md"
+wave = "11"
+kind = "code"
+depends_on = ["0029"]
+owns = ["apps/ui/**", "docs/adr/0008-ui-build-notes.md"]
+crates = []
+harness = "claude-code-standard"

@@ -1,0 +1,6 @@
+id = "0171"
+commit = "0a48aec"
+landed_at = "2026-12-08T23:23:30Z"
+agent = "sonnet-0171"
+tests_passed = 0
+notes = "Worker keeps up to 10 saves/s live (was 1.8); 60 s pack bound holds to that rate; refresh holds the lane 1.6 to 8.8 s. Next limit: ingest loses the head to the API's save commits. Stub at latency 0 only."
