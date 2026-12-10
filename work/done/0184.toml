@@ -1,0 +1,6 @@
+id = "0184"
+commit = "a80076d"
+landed_at = "2026-12-10T00:18:39Z"
+agent = "sonnet-0184"
+tests_passed = 0
+notes = "Seed script and Acme data; full run clean on stub model; real-model sample of 18 saves and 4 files made about 741 model calls; full seed never run on a real model"
