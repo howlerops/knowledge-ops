@@ -729,8 +729,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (!who.can.includes("admin")) return err(res, 403, "forbidden", "only an admin may rename the workspace");
       state.tenantBodies.push(body);
       const name = typeof body.name === "string" ? body.name.trim() : "";
-      if (name === "") return err(res, 422, "invalid", "the workspace name cannot be empty");
-      if ([...name].length > 80) return err(res, 422, "invalid", "the workspace name can be at most 80 characters");
+      if (name === "") return err(res, 422, "invalid_name", "the workspace name cannot be empty");
+      if ([...name].length > 100) return err(res, 422, "invalid_name", "the workspace name can be at most 100 characters");
       state.tenantName = name;
       return json(res, 200, { slug: "northwind", name });
     }

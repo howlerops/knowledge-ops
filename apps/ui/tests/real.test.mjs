@@ -594,6 +594,23 @@ test("real_settings_models_test_save_answer_names_the_model_and_the_key_is_never
   assert.equal(reset.json.key_set, false);
 });
 
+test("real_admin_renames_the_workspace_and_a_member_is_refused", async () => {
+  const before = (await api("ada-token", "/v1/me")).json.tenant.name;
+  await signIn("ada-token", "/settings/models");
+  await field(page, "Workspace name").fill("  Renamed Workspace ");
+  await button("Save workspace name").click();
+  await visible("The workspace is now called Renamed Workspace.");
+  assert.equal((await api("ada-token", "/v1/me")).json.tenant.name, "Renamed Workspace");
+  assert.ok((await body()).includes("Renamed Workspace"));
+  // A name the server refuses shows its text and leaves the name alone.
+  await field(page, "Workspace name").fill("x".repeat(101));
+  await button("Save workspace name").click();
+  await until(async () => (await api("ada-token", "/v1/me")).json.tenant.name === "Renamed Workspace" && (await body()).includes("1 to 100 characters"), "the refusal to show");
+  const denied = await api("ben-token", "/v1/tenant", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Mine" }) });
+  assert.equal(denied.status, 403);
+  await api("ada-token", "/v1/tenant", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: before }) });
+});
+
 test("real_settings_models_regulated_tenant_sees_the_rule_and_a_refused_save", async () => {
   await signIn("regco-admin-token", "/settings/models");
   await visible("This workspace is regulated.");

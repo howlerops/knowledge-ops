@@ -1930,6 +1930,9 @@ test("ui_vault_phone_uploading_works_from_the_compact_row_and_its_options_open_o
 test("ui_vault_a_file_with_no_readable_text_says_so_on_its_row", async () => {
   await openVault();
   await visible("No readable text (the PDF has no text layer), so answers cannot use this file.");
+  // The explanation wraps in full; it is never cut with an ellipsis.
+  const exp = await page.getByText("No readable text (the PDF").first().textContent();
+  assert.ok(exp.endsWith("cannot use this file."), exp);
   // It is not "ready", "reading" or "failed": only Any shows it.
   await pill("Status").click();
   await menuItem("Ready").click();
@@ -1975,11 +1978,11 @@ test("ui_settings_admin_renames_the_workspace_and_the_header_follows", async () 
 
 test("ui_settings_a_refused_workspace_name_shows_the_server_text_and_keeps_the_draft", async () => {
   await signIn("lea-token", "/settings/models");
-  await field(page, "Workspace name").fill("x".repeat(81));
+  await field(page, "Workspace name").fill("x".repeat(101));
   await button("Save workspace name").click();
-  await visible("the workspace name can be at most 80 characters");
+  await visible("the workspace name can be at most 100 characters");
   assert.ok((await body()).includes("Northwind"), "the header changed on a refused name");
-  assert.equal(await field(page, "Workspace name").inputValue(), "x".repeat(81));
+  assert.equal(await field(page, "Workspace name").inputValue(), "x".repeat(101));
   await field(page, "Workspace name").fill("   ");
   await button("Save workspace name").click();
   await visible("the workspace name cannot be empty");

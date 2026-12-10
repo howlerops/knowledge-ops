@@ -254,7 +254,7 @@ function Row(props: { item: VaultItem }) {
           {`${kindLabel(i().mime, i().name)} · ${formatSize(i().size)} · ${i().mine ? "You" : (i().uploader_name ?? "Someone")} · ${whoSees(i())} · ${dateOf(i().uploaded_at)}`}
         </Text>
         <If when={i().extraction.state === "none"}>
-          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel={`${i().name}: ${noTextLine(i().extraction)}`} style={{ numberOfLines: 2 }}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel={`${i().name}: ${noTextLine(i().extraction)}`}>
             {noTextLine(i().extraction)}
           </Text>
         </If>
