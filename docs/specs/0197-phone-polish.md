@@ -43,6 +43,42 @@
    and wraps awkwardly. Use the person's first name when there is a real one, otherwise
    no name; balance the wrap.
 
+## Second screenshot: the bottom tab bar (`docs/specs/assets/0197-owner-phone-interviews.png`)
+
+The owner: "More ux ui weirdness on the bottom nav. It's cut off but should be floating
+and the padding is all honked." This is the first priority of this item.
+
+8. **The bar does not float.** The page's wash stops in a straight line just under the
+   bar and a flat grey band fills the rest down to Safari's toolbar, so the bar looks
+   cut off and docked to an edge. The app's root must fill the dynamic viewport
+   (`100dvh`, not `100vh` or a measured inner height that goes stale when Safari's
+   toolbar shows or hides), the wash and the scrolling content must run under the bar
+   to the bottom edge of the page, and the bar must sit above it with a clear, equal
+   gap on the left, right and bottom (bottom gap = max(12 px, safe-area inset)), with
+   content visibly passing under it. Verify at Safari's two toolbar states (expanded
+   and collapsed) by testing several viewport heights (for example 844, 760, 664) and
+   resizing while open; and with `viewport-fit=cover` in a standalone (home screen)
+   viewport.
+9. **Padding inside the bar.** Five equal-width cells; icon and label centred in each
+   cell; the selected highlight is the same size in every cell, inset equally from the
+   bar's edge on all sides (in the screenshot the highlight is jammed against the left
+   end for Ask, and for Interviews the bold label is wider than its highlight and
+   touches "Conflicts"). Labels use one weight in both states (use colour, not bold, for
+   selection, so widths do not jump), one line, and fit at 320 px width without touching
+   (shorten the font size a step before truncating). Equal top and bottom padding
+   around icon and label; the bar's corner radius is half its height.
+10. **Top bar on this screen**: same defect as item 3 (opaque strip, hard edge, title
+    repeated above the large "Interviews" heading).
+11. **Interviews form**: "Language" is a free-text field holding "en". Make it a picker
+    of the languages the server accepts, showing names ("English"), defaulting to the
+    person's language; "Topic" gets a placeholder with an example.
+
+Add a mock-suite test for the bar's geometry at 320, 390 and 430 px widths and at two
+heights: equal cell widths, the highlight inside its cell with equal insets, no label
+overlapping a neighbour, equal left/right/bottom gaps to the viewport, and the page
+background extending to the bottom of the viewport (sample the pixel colours of a
+screenshot below the bar: not a flat band different from the wash).
+
 ## Then, the whole app on a phone
 
 Walk every screen at 390x844 and 430x932 in light and dark (Ask empty and with an
