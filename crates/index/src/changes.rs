@@ -61,10 +61,12 @@ pub async fn changes_since(
     if *from == head {
         return Ok(Delta::Current);
     }
-    let rebuild = |why| Ok(Delta::Rebuild {
-        head: head.clone(),
-        why,
-    });
+    let rebuild = |why| {
+        Ok(Delta::Rebuild {
+            head: head.clone(),
+            why,
+        })
+    };
     match walk(store, ctx, &head, from).await? {
         Walk::Found(ids) => Ok(Delta::Changed { head, ids }),
         Walk::Beyond => rebuild(RebuildReason::OverLimit),

@@ -967,3 +967,40 @@ test("real_files_filters_by_type_and_search_and_sorts_by_name_on_the_real_server
   assert.equal((await api("cara-token", "/v1/files?type=bogus")).status, 400);
   assert.deepEqual(problems, [], "console or content-security problems");
 });
+
+// --- Files: list and file side by side (spec 0195), on the real server ----------------------------
+test("real_files_open_a_file_beside_the_list_with_the_filters_in_the_address_and_back_and_forward", async () => {
+  await signIn("cara-token", "/vault");
+  await pickInto("Upload files", [termsFile("zz0195-first.txt"), termsFile("zz0195-second.txt")]);
+  await until(async () => (await api("cara-token", "/v1/files?q=zz0195")).json.total === 2, "two uploads");
+  await field(page, "Search files").fill("zz0195");
+  await page.keyboard.press("Enter");
+  await visible("2 files");
+  const pathAndQuery = () => new URL(page.url()).pathname + new URL(page.url()).search;
+  const listCalls = () => requested(/^GET \/v1\/files\?/).length;
+  const before = listCalls();
+  await page.getByRole("button", { name: "Open zz0195-first.txt", exact: true }).click();
+  await visible("Who can see it");
+  const id = (await api("cara-token", "/v1/files?q=zz0195-first")).json.items[0].id;
+  await until(() => pathAndQuery() === `/vault/${id}?q=zz0195`, "the file and the search in the address");
+  // The list is still there, with both files, and was not asked for again by opening a file.
+  await page.getByRole("button", { name: "Open zz0195-second.txt", exact: true }).waitFor({ state: "visible" });
+  assert.equal(requested(/^GET \/v1\/files\?/).length, before, "opening a file loaded the list again");
+  await page.getByRole("button", { name: "Open zz0195-second.txt", exact: true }).click();
+  const id2 = (await api("cara-token", "/v1/files?q=zz0195-second")).json.items[0].id;
+  await until(() => pathAndQuery() === `/vault/${id2}?q=zz0195`, "the second file");
+  await visible("Payment terms are net 45 days for Acme (zz0195-second.txt)");
+  await page.goBack();
+  await until(() => pathAndQuery() === `/vault/${id}?q=zz0195`, "back to the first file");
+  await page.goBack();
+  await until(() => pathAndQuery() === "/vault?q=zz0195", "back to the list alone");
+  await page.goForward();
+  await until(() => pathAndQuery() === `/vault/${id}?q=zz0195`, "forward");
+  // The scope control asks the server with `in`; the list keeps working whether or not the server sends `match`.
+  await page.getByRole("tab", { name: "Names", exact: true }).click();
+  await until(() => requested(/^GET \/v1\/files\?.*q=zz0195.*in=name/).length >= 1, "a search in names");
+  await page.getByRole("tab", { name: "Names", exact: true }).waitFor({ state: "visible" });
+  await button("Close file").click();
+  await until(() => pathAndQuery() === "/vault?q=zz0195&in=name", "the list alone, scope kept");
+  assert.deepEqual(problems, [], "console or content-security problems");
+});

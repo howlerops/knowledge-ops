@@ -10,8 +10,10 @@
 //! max; the state of an item is its newest visible version. See `schema.sql`.
 //!
 //! **Erasure.** Property text lives in `node_text`, a table with one partition per tenant graph.
-//! `purge_history` rewrites rows there; [`PgStore::scrub`] runs `VACUUM FULL` on that tenant's
-//! partition (heap, TOAST and indexes) so the old tuples leave the data files. What the crate
+//! `purge_history` rewrites rows there; [`PgStore::scrub`] replaces that tenant's partition by a
+//! copy of its live rows, in bounded steps ([`PgStore::scrub_step`], spec 0193: the tenant's reads and
+//! commits wait only for the swap, milliseconds), and drops the old heap, TOAST and indexes so the
+//! old tuples leave the data files. What the crate
 //! cannot reach (WAL, backups, replicas, the disk below the filesystem) is the operator's: see
 //! `AGENTS.md`.
 //!

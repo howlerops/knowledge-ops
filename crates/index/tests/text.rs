@@ -683,3 +683,100 @@ async fn indexer_needs_a_system_context() {
     ));
     assert_eq!(ix.len(f.tenant).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn search_all_needs_every_word_and_search_still_needs_one() {
+    let ix = TantivyTextIndex::in_memory();
+    let t = TenantId::new();
+    let both = doc("FileItem", "the quarterly budget report for sales");
+    let one = doc("FileItem", "the budget only");
+    let other = doc("FileItem", "a report only");
+    ix.upsert(t, vec![both.clone(), one.clone(), other.clone()])
+        .await
+        .unwrap();
+    commit_all(&ix, t, "c1").await;
+
+    let all = ix.search_all(t, "Budget REPORT", None, 10).await.unwrap();
+    assert_eq!(ids(&all), vec![both.id]);
+    let any = ix.search(t, "budget report", None, 10).await.unwrap();
+    assert_eq!(any.len(), 3);
+    // One word: the same as the plain search. A word nobody has: nothing.
+    assert_eq!(
+        ids(&ix.search_all(t, "budget", None, 10).await.unwrap()).len(),
+        2
+    );
+    assert!(
+        ix.search_all(t, "budget zebra", None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(ix.search_all(t, "  ", None, 10).await.unwrap().is_empty());
+    // The type filter still applies.
+    assert!(
+        ix.search_all(t, "budget report", Some(&[TypeName::new("Claim")]), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn changes_since_names_current_changed_and_rebuild() {
+    use ko_index::{Delta, RebuildReason, changes_since};
+    let store = MemoryStore::new();
+    let tenant = TenantId::new();
+    let ctx = sys(tenant);
+    let first = store.create_graph(&ctx, meta()).await.unwrap();
+    // Nothing recorded: rebuild.
+    let d = changes_since(&store, &ctx, None).await.unwrap();
+    assert_eq!(
+        d,
+        Delta::Rebuild {
+            head: first.id.clone(),
+            why: RebuildReason::NoCommit
+        }
+    );
+    // At the head: current.
+    assert_eq!(
+        changes_since(&store, &ctx, Some(&first.id)).await.unwrap(),
+        Delta::Current
+    );
+    // After a commit: the nodes it changed, and only them.
+    let node = Node {
+        id: NodeId::new(),
+        ty: TypeName::new("Topic"),
+        props: [("name".to_owned(), json!("budget"))].into_iter().collect(),
+        labels: LabelSet::empty(),
+        scopes: Default::default(),
+    };
+    let mut changes = ChangeSet::default();
+    changes.put_node(node.clone());
+    let second = store
+        .commit(&ctx, &BranchName::main(), Some(&first.id), changes, meta())
+        .await
+        .unwrap();
+    assert_eq!(
+        changes_since(&store, &ctx, Some(&first.id)).await.unwrap(),
+        Delta::Changed {
+            head: second.id.clone(),
+            ids: vec![node.id]
+        }
+    );
+    // An index ahead of the head the caller sees is current, not set back.
+    assert_eq!(
+        changes_since(&store, &ctx, Some(&second.id)).await.unwrap(),
+        Delta::Current
+    );
+    // A commit the history never had: rebuild, as purged.
+    let d = changes_since(&store, &ctx, Some(&CommitId::new("nope")))
+        .await
+        .unwrap();
+    assert!(matches!(
+        d,
+        Delta::Rebuild {
+            why: RebuildReason::Purged,
+            ..
+        }
+    ));
+}

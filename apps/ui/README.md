@@ -111,6 +111,31 @@ Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more,
   the glass at the lightest and darkest wash points in both modes from `theme.json`. `ui_glass_screenshots` writes
   `docs/glass-<screen>-<light|dark>-<desktop|phone>.png` at 2x.
 
+## Files: list and file side by side, content search (spec 0195)
+
+- **Two panes** (`screens/Vault.tsx`). From 1100 wide the list stays loaded on the left and the open file shows on the
+  right (about 40/60; nsh `ResizablePanelGroup`, drag the handle, the list keeps 300 to the window less 380). With no
+  file open the list is the full-width page as before. Selected row: accent border; Up/Down move the selection (bound
+  only while a file is open, `notEditing`, so the search box and open menus keep their arrows; no history entry per
+  step); Escape or the close button closes the file. Below 1100 (a phone) the file is a bottom `Sheet` over the list,
+  which stays mounted, so its scroll position and filters are as they were. Not SplitView/NavStack: the app router
+  owns addresses and a second history is what this avoids.
+- **Address.** `/vault?q=..&in=content&where=..&type=..&added=..&status=..&sort=..` for the list and
+  `/vault/<file>?<same filters>` with a file open. The router (`state/router.ts`) asks `state/vault.ts` for the filter
+  query whenever it writes a Files address (`setVaultQuery`), so opening or closing a file keeps the filters. Opening and
+  closing push one history entry each; a filter change pushes (as in 0183), typing and the arrow keys replace. Back and
+  forward therefore step file, file, list; a reload or a shared link brings back both the filters and the file.
+- **Content search.** The search box asks `GET /v1/files?q=..&in=name|content|all` (`in` is left out for All); a
+  Names / Contents / All control shows under the box while there is a search. A hit may carry
+  `match: {in: "name"|"content", snippet}`: a content hit shows the snippet (two lines) with the words of the search
+  marked (`snippetParts`, done here, whatever case). A missing `match`, or a server that ignores `in`, changes nothing
+  but the missing snippet. The attach picker and the command palette keep searching names (`in=name`).
+- **Erased account.** A 403 with code `person_erased` on any request (`api/client.ts`) signs out and shows "This account
+  was erased. Ask an administrator." once on the sign-in screen.
+- Mock: `GET /v1/files` takes `in` and sends `match` (`state.contentSearch = false` is a names-only server);
+  `state.personErased = true` answers every request 403 `person_erased`. Screenshots:
+  `docs/glass-vault-twopane-<light|dark>-<desktop|phone>.png` and `glass-vault-twopane-list-<light|dark>-phone.png`.
+
 ## Settings > Models (spec 0038)
 
 `screens/Models.tsx` and `state/models.ts`: the current model, provider examples as radio cards (each with

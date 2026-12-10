@@ -315,43 +315,40 @@ function Row(props: { item: VaultItem }) {
 }
 
 /**
- * Up and Down move the selection along the list while the focus is on a row (spec 0195): the file beside it
- * changes with no new history entry. They are bound only while the focus is in the rows, so the filter menus and
- * the text fields keep their arrow keys.
+ * Up and Down move the selection along the list while a file is open beside it (spec 0195): the file changes with no
+ * new history entry, and the focus follows to the row so it scrolls into view. A text field keeps its arrow keys
+ * (`notEditing`); a menu that is open takes them first.
  */
-function RowKeys(props: { children: import("nsh").JSX.Element }) {
+function useRowKeys(): void {
   let unbind: (() => void)[] = [];
-  const step = (dir: 1 | -1) => {
-    const now = open();
-    const to = neighbour(now, dir);
-    if (to === null) return;
-    selectFile(to, now !== null);
-    setTimeout(() => rowRefs.get(to)?.focus(), 0);
-  };
   const off = () => {
     for (const u of unbind) u();
     unbind = [];
   };
+  const step = (dir: 1 | -1) => {
+    const now = open();
+    if (now === null) return;
+    const to = neighbour(now, dir);
+    if (to === null) return;
+    selectFile(to, true);
+    setTimeout(() => rowRefs.get(to)?.focus(), 0);
+  };
   cleanup(off);
-  return (
-    <View
-      class="gap-2"
-      onFocusIn={() => {
-        if (unbind.length > 0) return;
-        try {
-          unbind = [
-            keymap.bind("down", () => step(1), { when: "notEditing", repeat: true }),
-            keymap.bind("up", () => step(-1), { when: "notEditing", repeat: true }),
-          ];
-        } catch (_) {
-          unbind = [];
-        }
-      }}
-      onFocusOut={off}
-    >
-      {props.children}
-    </View>
-  );
+  effect(() => {
+    const isOpen = open() !== null;
+    untracked(() => {
+      off();
+      if (!isOpen) return;
+      try {
+        unbind = [
+          keymap.bind("down", () => step(1), { scope: "app", when: "notEditing", repeat: true }),
+          keymap.bind("up", () => step(-1), { scope: "app", when: "notEditing", repeat: true }),
+        ];
+      } catch (_) {
+        unbind = [];
+      }
+    });
+  });
 }
 
 /** Whether the scrolling part of the filter bar has more pills past its right edge (an arrow says so). */
@@ -370,7 +367,7 @@ function Filters() {
         onClear={clearQuery}
         placeholder="Search names and contents"
       />
-      <If when={query().trim() !== "" || searchIn() !== "all"}>
+      <If when={query().trim() !== ""}>
         <Segmented label="Search in" items={SEARCH_IN_CHOICES} value={searchIn()} onChange={(id) => setSearchIn(id as SearchIn)} />
       </If>
       <View class="flex-row items-center gap-2">
@@ -492,11 +489,11 @@ function List() {
           <If when={items() === null}>
             <Skeleton rows={3} />
           </If>
-          <RowKeys>
+          <View class="gap-2">
             <Each of={items() ?? []} key={(i) => i.id}>
               {(i) => <Row item={i()} />}
             </Each>
-          </RowKeys>
+          </View>
           <If when={items() !== null && items()!.length === 0 && listError() === null && !listLoading()}>
             <If
               when={filtered()}
@@ -860,6 +857,7 @@ function Detail(props: { id: string; sheet: boolean }) {
 
 /** Wide window: the list stays loaded on the left, the open file on the right, a handle between them. */
 function Panes() {
+  useRowKeys();
   // The room the two share: the window less the sidebar and the gutters.
   const room = () => windowSize().width - (collapsed() ? LAYOUT.rail : LAYOUT.sidebar) - 40;
   /** What the person dragged the list to; until then about 40%. */

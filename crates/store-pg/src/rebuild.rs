@@ -317,7 +317,15 @@ impl PgStore {
                     .await?
             };
             match unit {
-                Unit::Swapped => continue,
+                Unit::Swapped => {
+                    if started.elapsed() >= budget {
+                        return Ok(ScrubStep::More(ScrubProgress {
+                            phase: ScrubPhase::Swap,
+                            rows_copied: run.rows_copied,
+                        }));
+                    }
+                    continue;
+                }
                 Unit::Gone | Unit::Progress => {}
                 Unit::Busy => {
                     busy_swaps += 1;

@@ -41,8 +41,8 @@ use chrono::{DateTime, Utc};
 use ko_graph::{ROLE_ADMIN, View};
 use ko_index::{Delta, IndexError, TantivyTextIndex, TextDoc, TextIndex, changes_since};
 use ko_kernel::{
-    CommitId, LabelSet, Node, NodeId, PersonId, Props, ScopeId, SourceContent, SourceId,
-    TenantCtx, TenantId, TypeName,
+    CommitId, LabelSet, Node, NodeId, PersonId, Props, ScopeId, SourceContent, SourceId, TenantCtx,
+    TenantId, TypeName,
 };
 use ko_policy::{Action, Principal};
 use ko_store::{Ref, Store, StoreError};
@@ -299,7 +299,6 @@ pub struct FilePage {
 /// What the catalog holds about one item.
 struct Entry {
     micros: i64,
-    title: String,
     name_lower: String,
     mime: String,
     size: u64,
@@ -317,7 +316,6 @@ impl Entry {
         let i = &s.item;
         Entry {
             micros: i.uploaded_at.timestamp_micros(),
-            title: i.title.clone(),
             name_lower: i.title.to_lowercase(),
             mime: i.mime.clone(),
             size: i.size,
@@ -575,8 +573,7 @@ impl Files {
                     TypeTerm::Group(g) => e.group == *g,
                     TypeTerm::Prefix(p) => e.mime.starts_with(p.as_str()),
                 }))
-            && q.since
-                .is_none_or(|t| e.micros >= t.timestamp_micros())
+            && q.since.is_none_or(|t| e.micros >= t.timestamp_micros())
             && q.until.is_none_or(|t| e.micros < t.timestamp_micros())
             && q.status.is_none_or(|s| e.state == Some(s))
     }
@@ -683,7 +680,10 @@ impl Files {
                 .map_err(index_error)?;
         }
         if let Some(commit) = st.commit.clone() {
-            index.set_commit(tenant, commit).await.map_err(index_error)?;
+            index
+                .set_commit(tenant, commit)
+                .await
+                .map_err(index_error)?;
         }
         Ok(())
     }
@@ -857,7 +857,11 @@ mod tests {
 
     #[test]
     fn a_snippet_is_cut_around_the_first_matching_word() {
-        let text = format!("{} budget approved for the year {}", "x ".repeat(100), "y ".repeat(100));
+        let text = format!(
+            "{} budget approved for the year {}",
+            "x ".repeat(100),
+            "y ".repeat(100)
+        );
         let s = snippet_of(&text, &words("Budget")).unwrap_or_default();
         assert!(s.contains("budget approved"));
         assert!(s.starts_with('…') && s.ends_with('…'));
@@ -880,12 +884,18 @@ mod tests {
         assert_eq!(g("application/pdf", "a"), FileGroup::Pdf);
         assert_eq!(g("text/markdown", "a.md"), FileGroup::Documents);
         assert_eq!(g("text/csv", "a.csv"), FileGroup::Spreadsheets);
-        assert_eq!(g("text/plain; charset=utf-8", "a.txt"), FileGroup::Documents);
+        assert_eq!(
+            g("text/plain; charset=utf-8", "a.txt"),
+            FileGroup::Documents
+        );
         assert_eq!(g("image/webp", "a"), FileGroup::Images);
         assert_eq!(g("audio/mp4", "a"), FileGroup::Audio);
         assert_eq!(g("application/json", "a.json"), FileGroup::Other);
         assert_eq!(g("application/zip", "a.docx"), FileGroup::Other);
-        assert_eq!(g("application/octet-stream", "Old.DOC"), FileGroup::Documents);
+        assert_eq!(
+            g("application/octet-stream", "Old.DOC"),
+            FileGroup::Documents
+        );
         assert_eq!(g("application/octet-stream", "noext"), FileGroup::Other);
     }
 }

@@ -2189,6 +2189,253 @@ test("ui_vault_says_so_when_the_server_keeps_no_files", async () => {
   await visible("No file vault here");
 });
 
+// --- Files: list and file side by side, content search (spec 0195) -----------------------------------
+const rowButton = (name, pg = page) => pg.getByRole("button", { name: `Open ${name}`, exact: true });
+const historyLength = (pg = page) => pg.evaluate(() => history.length);
+const pathOf = (pg = page) => new URL(pg.url()).pathname + new URL(pg.url()).search;
+
+test("ui_files_two_panes_open_a_file_beside_the_list_and_the_address_keeps_the_filters_and_back_and_forward_work", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  await pill("Sort: Newest").click();
+  await menuItem("Name A to Z").click();
+  await until(() => /\/vault\?sort=name$/.test(page.url()), "the sort in the address");
+  const asked = listPaths().length;
+  await rowButton("Returns policy.docx").click();
+  await until(() => pathOf() === "/vault/f-policy?sort=name", "the file and the filters in the address");
+  await visible("Who can see it");
+  // The list is still there and was not asked for again; the open file's row is the selected one.
+  await visible("Draft pricing.csv");
+  await pill("Sort: Name").waitFor({ state: "visible" });
+  assert.equal(listPaths().length, asked, "the list was loaded again for the open file");
+  assert.equal(await rowButton("Returns policy.docx").getAttribute("aria-selected"), "true", "the open file's row is not marked selected");
+  assert.notEqual(await rowButton("Draft pricing.csv").getAttribute("aria-selected"), "true");
+  // Another row: one history entry each; back goes to the previous file, then to the list alone, and forward again.
+  await rowButton("Draft pricing.csv").click();
+  await until(() => pathOf() === "/vault/f-draft?sort=name", "the second file");
+  await visible("sku,price");
+  await page.goBack();
+  await until(() => pathOf() === "/vault/f-policy?sort=name", "back to the first file");
+  await visible("Line 40:");
+  await page.goBack();
+  await until(() => pathOf() === "/vault?sort=name", "back to the list alone");
+  await button("Close file").waitFor({ state: "hidden" });
+  await visible("Draft pricing.csv");
+  await page.goForward();
+  await until(() => pathOf() === "/vault/f-policy?sort=name", "forward to the first file");
+  await visible("Who can see it");
+  // A filter changed with a file open keeps the file in the address.
+  await pill("Type").click();
+  await menuItem("Documents").click();
+  await page.keyboard.press("Escape");
+  await until(() => /^\/vault\/f-policy\?type=documents&sort=name$/.test(pathOf()), "the new filter next to the open file");
+  // Closing returns to the full-width list, filters kept.
+  await button("Close file").click();
+  await until(() => pathOf() === "/vault?type=documents&sort=name", "the list alone");
+  await button("Close file").waitFor({ state: "hidden" });
+  const wide = await rowButton("Returns policy.docx").boundingBox();
+  assert.ok(wide.width > 600, `the list did not take the full width: ${wide.width}`);
+  // Escape closes an open file too.
+  await rowButton("Returns policy.docx").click();
+  await visible("Who can see it");
+  const narrow = await rowButton("Returns policy.docx").boundingBox();
+  assert.ok(narrow.width < wide.width * 0.7, "the list did not make room for the file");
+  assert.ok(narrow.width > 280, "the list pane is too narrow to read");
+  await page.keyboard.press("Escape");
+  await until(() => pathOf() === "/vault?type=documents&sort=name", "Escape to close the file");
+});
+
+test("ui_files_a_deep_link_to_a_file_with_filters_opens_both_after_a_reload", async () => {
+  await signIn("ann-token", "/vault/f-draft?q=pr&sort=name");
+  await visible("sku,price");
+  await pill("Sort: Name").waitFor({ state: "visible" });
+  assert.equal(await field(page, "Search files").inputValue(), "pr");
+  assert.equal(await rowButton("Draft pricing.csv").getAttribute("aria-selected"), "true");
+  assert.equal(pathOf(), "/vault/f-draft?q=pr&sort=name");
+  await page.reload();
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("sku,price");
+  assert.equal(pathOf(), "/vault/f-draft?q=pr&sort=name");
+  // A file the person cannot read, beside a list: said in the pane, the list is unharmed.
+  await page.goto(mock.url + "/vault/f-salary?sort=name");
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("This file was not found");
+  await visible("Draft pricing.csv");
+});
+
+test("ui_files_up_and_down_move_the_selection_without_adding_history", async () => {
+  await signIn("ann-token", "/vault?sort=name");
+  await visible("Draft pricing.csv");
+  const order = (await rowsShown()).map((l) => l.replace(/^Open /, ""));
+  assert.ok(order.length >= 4, "too few files to step through");
+  await rowButton(order[1]).click();
+  await visible("Who can see it");
+  const id = (name) => mock.state.files.find((f) => f.name === name).id;
+  await until(() => pathOf() === `/vault/${id(order[1])}?sort=name`, "the clicked file");
+  const before = await historyLength();
+  await page.keyboard.press("ArrowDown");
+  await until(() => pathOf() === `/vault/${id(order[2])}?sort=name`, "the next file");
+  assert.equal(await rowButton(order[2]).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("ArrowDown");
+  await until(() => pathOf() === `/vault/${id(order[3])}?sort=name`, "the file after that");
+  await page.keyboard.press("ArrowUp");
+  await until(() => pathOf() === `/vault/${id(order[2])}?sort=name`, "up again");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await until(() => pathOf() === `/vault/${id(order[0])}?sort=name`, "the first file");
+  await page.keyboard.press("ArrowUp");
+  await page.waitForTimeout(300);
+  assert.equal(pathOf(), `/vault/${id(order[0])}?sort=name`, "the selection went past the first file");
+  assert.equal(await historyLength(), before, "stepping through the files added history entries");
+  // In the search box the arrow keys are the box's own.
+  await field(page, "Search files").click();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(300);
+  assert.equal(pathOf(), `/vault/${id(order[0])}?sort=name`, "an arrow key in the search box moved the selection");
+  // An open filter menu keeps the arrow keys too.
+  await pill("Sort: Name").focus();
+  await page.keyboard.press("Enter");
+  await menuItem("Newest first").waitFor({ state: "visible" });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(300);
+  assert.equal(pathOf(), `/vault/${id(order[0])}?sort=name`, "an arrow key in an open menu moved the selection");
+  await page.keyboard.press("Escape");
+  await menuItem("Newest first").waitFor({ state: "hidden" });
+  assert.match(pathOf(), /^\/vault\/f-/, "Escape in a menu closed the file");
+});
+
+test("ui_files_on_a_phone_the_file_opens_as_a_sheet_over_the_list_and_the_list_is_as_it_was", async () => {
+  // Enough files that the list scrolls.
+  for (let i = 0; i < 25; i++) {
+    mock.state.files.push({ id: `f-more-${i}`, name: `Extra ${String(i).padStart(2, "0")}.txt`, mime: "text/plain", uploader: "person-ann", placement: "personal", labels: [], size: 100,
+      uploaded_at: `2026-11-${String(1 + (i % 25)).padStart(2, "0")}T09:00:00Z`, extraction: { state: "done", chars: 5, parts: 1 }, text: `extra text ${i}`, perceptions: [], knowledge: [], bytes: Buffer.from("x") });
+  }
+  const phone = await browser.newContext({ ...devices["iPhone 13"] });
+  const pp = await phone.newPage();
+  pp.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/vault?sort=name", pp);
+  await rowButton("Broken export.xlsx", pp).waitFor({ state: "visible" });
+  await pill("Sort: Name", pp).waitFor({ state: "visible" });
+  const scrolled = () => pp.evaluate(() => Math.max(0, ...[...document.querySelectorAll("*")].map((e) => e.scrollTop)));
+  await pp.mouse.move(200, 500);
+  await pp.mouse.wheel(0, 700);
+  await until(async () => (await scrolled()) > 300, "the list to scroll");
+  const at = await scrolled();
+  const visibleRow = await pp.evaluate(() => {
+    const rows = [...document.querySelectorAll('[aria-label^="Open Extra"]')].filter((e) => { const r = e.getBoundingClientRect(); return r.top > 120 && r.bottom < 700; });
+    return rows[0]?.getAttribute("aria-label") ?? null;
+  });
+  assert.ok(visibleRow, "no row in view after scrolling");
+  // Tap where the row is (a locator's click would scroll the list to it first, which is not what a finger does).
+  const rowAt = await pp.getByRole("button", { name: visibleRow, exact: true }).boundingBox();
+  const tapRow = () => pp.touchscreen.tap(rowAt.x + rowAt.width / 2, rowAt.y + rowAt.height / 2);
+  await tapRow();
+  await pp.getByRole("region", { name: "File" }).waitFor({ state: "visible" });
+  await pp.getByText("Who can see it").first().waitFor({ state: "visible" });
+  assert.match(pathOf(pp), /^\/vault\/f-more-\d+\?sort=name$/);
+  // The sheet is one history entry: back closes it and the list is where it was, with its filters.
+  await pp.goBack();
+  await pp.getByRole("region", { name: "File" }).waitFor({ state: "hidden" });
+  await until(() => pathOf(pp) === "/vault?sort=name", "the list alone in the address");
+  assert.ok(Math.abs((await scrolled()) - at) < 4, `the list moved: ${at} -> ${await scrolled()}`);
+  await pill("Sort: Name", pp).waitFor({ state: "visible" });
+  // Close by the button.
+  // (the sheet that was just closed may still be sliding away and catch the first tap)
+  for (let tries = 0; tries < 5 && !(await button("Close file", pp).isVisible()); tries++) {
+    await tapRow();
+    await pp.waitForTimeout(700);
+  }
+  await button("Close file", pp).waitFor({ state: "visible" });
+  await button("Close file", pp).click();
+  await pp.getByRole("region", { name: "File" }).waitFor({ state: "hidden" });
+  await until(() => pathOf(pp) === "/vault?sort=name", "the list alone in the address");
+  assert.ok(Math.abs((await scrolled()) - at) < 4, `the list moved after closing by the button: ${at} -> ${await scrolled()}`);
+  await phone.close();
+});
+
+test("ui_files_search_looks_in_names_and_contents_and_shows_the_matched_passage", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  assert.equal(await tab("Contents").count(), 0, "the Names/Contents/All control shows with no search");
+  await field(page, "Search files").fill("delivery");
+  await page.keyboard.press("Enter");
+  // "delivery" is in the policy's text only: one hit, with the passage and its words marked.
+  await rowButton("Returns policy.docx").waitFor({ state: "visible" });
+  await countIs("1 file");
+  await visible("returns are accepted within 30 days of delivery");
+  assert.ok(!/[?&]in=/.test(listPaths().at(-1)), `an "in" was sent for All: ${listPaths().at(-1)}`);
+  await tab("All").waitFor({ state: "visible" });
+  assert.equal(await tab("All").getAttribute("aria-selected"), "true");
+  // Names: no file is called that.
+  await tab("Names").click();
+  await visible("No files match");
+  assert.match(listPaths().at(-1), /[?&]in=name(&|$)/);
+  assert.match(pathOf(), /^\/vault\?q=delivery&in=name$/);
+  await tab("Contents").click();
+  await rowButton("Returns policy.docx").waitFor({ state: "visible" });
+  assert.match(listPaths().at(-1), /[?&]in=content(&|$)/);
+  assert.equal(pathOf(), "/vault?q=delivery&in=content");
+  // A name hit shows no passage; Names finds it, Contents does not.
+  await field(page, "Search files").fill("playbook");
+  await page.keyboard.press("Enter");
+  await visible("No files match");
+  await tab("All").click();
+  await rowButton("Sales playbook.md").waitFor({ state: "visible" });
+  assert.ok(!(await body()).includes("Always confirm the rebate"), "a name hit showed a passage");
+  // The words are marked in the passage (several words, any case).
+  await field(page, "Search files").fill("REBATE writing");
+  await page.keyboard.press("Enter");
+  await visible("Always confirm the rebate in writing.");
+  // The scope is in the address and survives a reload; the box shows the words.
+  await field(page, "Search files").fill("delivery");
+  await tab("Contents").click();
+  await until(() => pathOf() === "/vault?q=delivery&in=content", "the scope in the address");
+  await page.reload();
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await tab("Contents").waitFor({ state: "visible" });
+  assert.equal(await tab("Contents").getAttribute("aria-selected"), "true");
+  await rowButton("Returns policy.docx").waitFor({ state: "visible" });
+  // Clearing the search puts the scope away.
+  await button("Clear search").click();
+  await until(() => pathOf() === "/vault", "the search cleared");
+  assert.equal(await tab("Contents").count(), 0);
+});
+
+test("ui_files_a_server_that_only_searches_names_still_works_with_no_match_fields", async () => {
+  mock.state.contentSearch = false;
+  await openVault();
+  await visible("Draft pricing.csv");
+  await field(page, "Search files").fill("pric");
+  await page.keyboard.press("Enter");
+  await countIs("1 file");
+  await rowButton("Draft pricing.csv").waitFor({ state: "visible" });
+  // No passage and no error; the control is still offered and changes nothing the server does not understand.
+  await field(page, "Search files").fill("delivery");
+  await page.keyboard.press("Enter");
+  await visible("No files match");
+  assert.ok(!(await body()).includes("HTTP 4"), "an error was shown");
+});
+
+test("ui_an_erased_account_gets_one_clear_message_and_is_signed_out_on_any_request", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  mock.state.personErased = true;
+  await rowButton("Draft pricing.csv").click();
+  await visible("This account was erased. Ask an administrator.");
+  await field(page, "Dev token").waitFor({ state: "visible" });
+  assert.equal(await page.getByText("This account was erased. Ask an administrator.").count(), 1, "the message is not shown exactly once");
+  assert.ok(!(await body()).includes("person_erased"), "the code was shown to the person");
+  // Signing in again as the erased person says the same, not a code.
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("This account was erased. Ask an administrator.");
+  assert.ok(!(await body()).includes("HTTP 403"));
+});
+
 test("ui_ask_attach_uploads_a_file_shows_it_on_the_turn_and_lists_it_as_a_source", async () => {
   await signIn("ann-token");
   await pickInto("Attach: upload a file", [doc("terms.txt", "Payment is due in 45 days.")]);
@@ -3284,6 +3531,29 @@ test("ui_glass_screenshots", async () => {
         else await pg.waitForTimeout(1200);
         await pg.waitForTimeout(700);
         await pg.screenshot({ path: path.join(shotDir, `glass-${name}-${scheme}-${device}.png`) });
+      }
+      await ctx.close();
+    }
+  }
+});
+
+test("ui_glass_vault_twopane_screenshots", async () => {
+  const sizes = [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]];
+  for (const [device, viewport] of sizes) {
+    for (const scheme of ["light", "dark"]) {
+      const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme, isMobile: device === "phone", hasTouch: device === "phone" });
+      const pg = await ctx.newPage();
+      pg.setDefaultTimeout(LONG);
+      // A content search with the file open beside it; on a phone the search with the file as a sheet is the second picture.
+      await signIn("ann-token", "/vault/f-policy?q=delivery", pg);
+      await pg.getByText("Who can see it").first().waitFor({ state: "visible" });
+      await pg.waitForTimeout(900);
+      await pg.screenshot({ path: path.join(shotDir, `glass-vault-twopane-${scheme}-${device}.png`) });
+      if (device === "phone") {
+        await pg.getByRole("button", { name: "Close file", exact: true }).click();
+        await pg.getByRole("region", { name: "File" }).waitFor({ state: "hidden" });
+        await pg.waitForTimeout(900);
+        await pg.screenshot({ path: path.join(shotDir, `glass-vault-twopane-list-${scheme}-${device}.png`) });
       }
       await ctx.close();
     }

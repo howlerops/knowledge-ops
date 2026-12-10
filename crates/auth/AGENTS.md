@@ -26,3 +26,11 @@ Read the root `AGENTS.md` first.
 with fixed fixture keys in `testdata/` (ES256 x2, RS256; TEST ONLY). `ko-auth` enables it for
 itself through a dev-dependency on itself; `ko-api` enables it for tests and the scripted
 server. `tests/common` has a multi-tenant in-memory `Directory`.
+
+## Revocation and restore (spec 0196)
+
+- `SessionStore::revoke_all_for(person)` is what the erase route calls (through `Authenticator::revoke` in
+  `ko-api`). It reaches only the store it is called on: a per-process `MemorySessions` of another server
+  process is not reachable, so `ko-api` also refuses an erased person on every request (the gate in `auth.rs`).
+- `Session.created_at` is what makes "old sessions stay dead" after a restore: `ko-api` compares it with the
+  `restored_at` the graph keeps. Nothing in this crate changed for 0196.

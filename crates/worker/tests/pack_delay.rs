@@ -1198,9 +1198,13 @@ async fn one_pass_over_a_backlog(
     jobs: usize,
 ) -> (usize, Option<usize>) {
     let w = world(DELAY).await;
+    // One job at a time: the lease order is what is counted. (With the model phase beside the
+    // lane (spec 0192) the pass loop also reads the clock while a tenant waits at its cap, so
+    // the stepping clock reaches the refresh a lease earlier; see `model_phase.rs`.)
+    let rt = w.e.rt.clone().with_model_phase_in_flight(1);
     let worker = match clock {
-        Some(clock) => Worker::new(w.e.rt.clone()).with_pass_clock(clock),
-        None => Worker::new(w.e.rt.clone()),
+        Some(clock) => Worker::new(rt).with_pass_clock(clock),
+        None => Worker::new(rt),
     };
     for i in 0..jobs {
         let statement = format!("Acme fact number {i}");

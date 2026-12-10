@@ -63,7 +63,7 @@ impl Default for DetectConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Detection {
     /// Opened or extended by this call.
     pub conflicts: Vec<ConflictId>,

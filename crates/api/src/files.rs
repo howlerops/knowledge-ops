@@ -19,8 +19,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ko_files::{
-    Attachments, Extraction, Files, Item, ItemFilter, ItemId, PerceptionScope, Placement,
-    PlacementKind, Target, Upload,
+    Attachments, Extraction, FileGroup, FilePos, FileQuery, FileSort, Files, Item, ItemFilter,
+    ItemId, Match, PerceptionScope, Placement, PlacementKind, ReadState, SearchIn, Target,
+    TypeTerm, Upload,
 };
 use ko_graph::{ROLE_ADMIN, View};
 use ko_kernel::{
@@ -414,7 +415,7 @@ pub struct ListParams {
     /// `personal`, `team`, `company`, `interview` or `thread`.
     #[serde(default)]
     placement: Option<String>,
-    /// Part of the file name.
+    /// Text to find: part of a file name, or words of a file's text (see `in`).
     #[serde(default)]
     q: Option<String>,
     /// `mine` (added by the caller) or `others` (shared with the caller).
@@ -437,6 +438,9 @@ pub struct ListParams {
     /// `newest` (the default), `oldest`, `name` or `size` (largest first).
     #[serde(default)]
     sort: Option<String>,
+    /// What `q` looks at: `name`, `content` or `all` (the default).
+    #[serde(default, rename = "in")]
+    search_in: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -460,88 +464,10 @@ fn parse_kind(raw: &str) -> ApiResult<PlacementKind> {
 
 // ---- type groups, status, sort and paging positions
 
-/// The kinds of file the Files screen filters by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TypeGroup {
-    Pdf,
-    Documents,
-    Spreadsheets,
-    Images,
-    Audio,
-    Other,
-}
-
-/// The group a file belongs to, from its detected media type; for a type the upload path could
-/// not name (`application/octet-stream`, for example an old binary `.doc`) from its extension.
-fn type_group(mime: &str, name: &str) -> TypeGroup {
-    let m = mime
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if m == "application/pdf" {
-        return TypeGroup::Pdf;
-    }
-    if m.starts_with("image/") {
-        return TypeGroup::Images;
-    }
-    if m.starts_with("audio/") {
-        return TypeGroup::Audio;
-    }
-    if m.contains("spreadsheetml")
-        || m == "application/vnd.ms-excel"
-        || m == "application/vnd.oasis.opendocument.spreadsheet"
-        || m == "text/csv"
-        || m == "text/tab-separated-values"
-    {
-        return TypeGroup::Spreadsheets;
-    }
-    if m.contains("wordprocessingml")
-        || m == "application/msword"
-        || m == "application/rtf"
-        || m == "application/vnd.oasis.opendocument.text"
-        || m.starts_with("text/")
-    {
-        return TypeGroup::Documents;
-    }
-    if m == "application/octet-stream" || m.is_empty() {
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        return match ext.as_str() {
-            "pdf" => TypeGroup::Pdf,
-            "doc" | "docx" | "rtf" | "odt" | "txt" | "md" | "markdown" => TypeGroup::Documents,
-            "xls" | "xlsx" | "ods" | "csv" | "tsv" => TypeGroup::Spreadsheets,
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" => TypeGroup::Images,
-            "mp3" | "wav" | "ogg" | "flac" | "m4a" => TypeGroup::Audio,
-            _ => TypeGroup::Other,
-        };
-    }
-    TypeGroup::Other
-}
-
-/// One term of `type=`: a group, or a media type prefix.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TypeTerm {
-    Group(TypeGroup),
-    Prefix(String),
-}
-
 fn parse_types(raw: &str) -> ApiResult<Vec<TypeTerm>> {
     let mut out = Vec::new();
     for term in raw.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-        let group = match term {
-            "pdf" => Some(TypeGroup::Pdf),
-            "documents" => Some(TypeGroup::Documents),
-            "spreadsheets" => Some(TypeGroup::Spreadsheets),
-            "images" => Some(TypeGroup::Images),
-            "audio" => Some(TypeGroup::Audio),
-            "other" => Some(TypeGroup::Other),
-            _ => None,
-        };
-        out.push(match group {
+        out.push(match FileGroup::parse(term) {
             Some(g) => TypeTerm::Group(g),
             // A media type prefix, as the parameter has always taken.
             None if term.contains('/') => TypeTerm::Prefix(term.to_owned()),
@@ -555,23 +481,6 @@ fn parse_types(raw: &str) -> ApiResult<Vec<TypeTerm>> {
     Ok(out)
 }
 
-fn matches_types(terms: &[TypeTerm], i: &Item) -> bool {
-    terms.is_empty()
-        || terms.iter().any(|t| match t {
-            TypeTerm::Group(g) => type_group(&i.mime, &i.title) == *g,
-            TypeTerm::Prefix(p) => i.mime.starts_with(p.as_str()),
-        })
-}
-
-/// What reading a file has come to, for the `status` filter. A file with no text to find is
-/// none of the three (the item chip says "No text found").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadState {
-    Done,
-    Waiting,
-    Failed,
-}
-
 fn parse_status(raw: &str) -> ApiResult<ReadState> {
     match raw {
         "ready" => Ok(ReadState::Done),
@@ -581,15 +490,6 @@ fn parse_status(raw: &str) -> ApiResult<ReadState> {
             "status must be ready, reading or failed",
         )),
     }
-}
-
-fn reading_matches(want: ReadState, e: &Extraction) -> bool {
-    matches!(
-        (want, e),
-        (ReadState::Done, Extraction::Done { .. })
-            | (ReadState::Waiting, Extraction::Pending)
-            | (ReadState::Failed, Extraction::Failed { .. })
-    )
 }
 
 fn parse_time(raw: &str, what: &str) -> ApiResult<DateTime<Utc>> {
@@ -602,72 +502,36 @@ fn parse_time(raw: &str, what: &str) -> ApiResult<DateTime<Utc>> {
         })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sort {
-    Newest,
-    Oldest,
-    Name,
-    Size,
+fn parse_sort(raw: &str) -> ApiResult<FileSort> {
+    Ok(match raw {
+        "newest" => FileSort::Newest,
+        "oldest" => FileSort::Oldest,
+        "name" => FileSort::Name,
+        "size" => FileSort::Size,
+        _ => {
+            return Err(ApiError::bad_request(
+                "sort must be newest, oldest, name or size",
+            ));
+        }
+    })
 }
 
-impl Sort {
-    fn parse(raw: &str) -> ApiResult<Sort> {
-        Ok(match raw {
-            "newest" => Sort::Newest,
-            "oldest" => Sort::Oldest,
-            "name" => Sort::Name,
-            "size" => Sort::Size,
-            _ => {
-                return Err(ApiError::bad_request(
-                    "sort must be newest, oldest, name or size",
-                ));
-            }
-        })
-    }
-
-    fn tag(self) -> &'static str {
-        match self {
-            Sort::Newest => "newest",
-            Sort::Oldest => "oldest",
-            Sort::Name => "name",
-            Sort::Size => "size",
-        }
+fn sort_tag(sort: FileSort) -> &'static str {
+    match sort {
+        FileSort::Newest => "newest",
+        FileSort::Oldest => "oldest",
+        FileSort::Name => "name",
+        FileSort::Size => "size",
     }
 }
 
-/// What a sort order looks at, for one item: enough to say where it stands, and to carry a
-/// page boundary in a cursor. Every order ends on the id, so no two items tie.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Pos {
-    micros: i64,
-    /// The name folded to lower case; only filled for the name order.
-    name: String,
-    size: u64,
-    id: ItemId,
-}
-
-impl Pos {
-    fn of(i: &Item, sort: Sort) -> Pos {
-        Pos {
-            micros: i.uploaded_at.timestamp_micros(),
-            name: if sort == Sort::Name {
-                i.title.to_lowercase()
-            } else {
-                String::new()
-            },
-            size: i.size,
-            id: i.id,
-        }
-    }
-
-    fn cmp(&self, other: &Pos, sort: Sort) -> std::cmp::Ordering {
-        match sort {
-            Sort::Newest => other.micros.cmp(&self.micros).then(other.id.cmp(&self.id)),
-            Sort::Oldest => self.micros.cmp(&other.micros).then(self.id.cmp(&other.id)),
-            Sort::Name => self.name.cmp(&other.name).then(self.id.cmp(&other.id)),
-            Sort::Size => other.size.cmp(&self.size).then(other.id.cmp(&self.id)),
-        }
-    }
+fn parse_search_in(raw: &str) -> ApiResult<SearchIn> {
+    Ok(match raw {
+        "all" => SearchIn::All,
+        "name" => SearchIn::Name,
+        "content" => SearchIn::Content,
+        _ => return Err(ApiError::bad_request("in must be name, content or all")),
+    })
 }
 
 fn hex(s: &str) -> String {
@@ -686,118 +550,125 @@ fn unhex(s: &str) -> Option<String> {
 }
 
 /// The position after which the next page starts. The default order keeps the original
-/// `<micros>_<id>` form; the others say which order they belong to.
-fn cursor_of(i: &Item, sort: Sort) -> String {
-    let p = Pos::of(i, sort);
+/// `<micros>_<id>` form; the others say which order they belong to. (Unchanged by spec 0194:
+/// a cursor handed out before it still works.)
+fn cursor_of(i: &Item, sort: FileSort) -> String {
+    let p = FilePos::of(i, sort);
     match sort {
-        Sort::Newest => format!("{}_{}", p.micros, p.id),
-        Sort::Oldest => format!("oldest:{}_{}", p.micros, p.id),
-        Sort::Name => format!("name:{}_{}", hex(&p.name), p.id),
-        Sort::Size => format!("size:{}_{}", p.size, p.id),
+        FileSort::Newest => format!("{}_{}", p.micros, p.id),
+        FileSort::Oldest => format!("oldest:{}_{}", p.micros, p.id),
+        FileSort::Name => format!("name:{}_{}", hex(&p.name), p.id),
+        FileSort::Size => format!("size:{}_{}", p.size, p.id),
     }
 }
 
-fn parse_cursor(raw: &str, sort: Sort) -> ApiResult<Pos> {
+fn parse_cursor(raw: &str, sort: FileSort) -> ApiResult<FilePos> {
     let bad = || ApiError::bad_request("the cursor is not valid");
     let (tag, rest) = match raw.split_once(':') {
         Some((tag, rest)) => (tag, rest),
         None => ("newest", raw),
     };
-    if tag != sort.tag() {
+    if tag != sort_tag(sort) {
         return Err(ApiError::bad_request(
             "the cursor belongs to a different sort order",
         ));
     }
     let (key, id) = rest.split_once('_').ok_or_else(bad)?;
     let id: ItemId = id.parse().map_err(|_| bad())?;
-    let mut pos = Pos {
+    let mut pos = FilePos {
         micros: 0,
         name: String::new(),
         size: 0,
         id,
     };
     match sort {
-        Sort::Newest | Sort::Oldest => pos.micros = key.parse().map_err(|_| bad())?,
-        Sort::Name => pos.name = unhex(key).ok_or_else(bad)?,
-        Sort::Size => pos.size = key.parse().map_err(|_| bad())?,
+        FileSort::Newest | FileSort::Oldest => pos.micros = key.parse().map_err(|_| bad())?,
+        FileSort::Name => pos.name = unhex(key).ok_or_else(bad)?,
+        FileSort::Size => pos.size = key.parse().map_err(|_| bad())?,
     }
     Ok(pos)
 }
 
-/// `GET /v1/files?placement=&q=&owner=&type=&since=&until=&status=&sort=&cursor=&limit=`: the
-/// items the caller can read that match every filter, in the chosen order (newest first by
+/// `GET /v1/files?placement=&q=&in=&owner=&type=&since=&until=&status=&sort=&cursor=&limit=`:
+/// the items the caller can read that match every filter, in the chosen order (newest first by
 /// default), paged. `next_cursor` is present when more follow; `total` is how many match, before
 /// paging. Only items the caller can read are ever looked at, so neither the list nor `total`
 /// says anything about a file they may not read.
+///
+/// `q` matches a part of the file name (`in=name`), every word of the file's extracted text
+/// (`in=content`) or either (`in=all`, the default). With `q`, each item carries
+/// `match: {in: "name"|"content", snippet}` (`snippet` only for a content hit, cut from the text
+/// as it is now). The filters, the order, the cursor and `total` are answered by `ko-files`
+/// from its catalog: a page reads its own records, not every file's (spec 0194).
 pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<Json<Value>> {
     let files = auth.rt.files()?;
     let me = auth.identity.person;
-    let mut filter = ItemFilter::default();
+    let mut query = FileQuery::default();
     if let Some(k) = p.placement.as_deref().filter(|s| !s.is_empty()) {
-        filter.placement = Some(parse_kind(k)?);
+        query.placement = Some(parse_kind(k)?);
     }
-    filter.name_contains = p.q.clone().filter(|q| !q.trim().is_empty());
-    let types = parse_types(p.mime.as_deref().unwrap_or(""))?;
-    let owner = p.owner.as_deref().unwrap_or("");
-    if !matches!(owner, "" | "mine" | "others") {
-        return Err(ApiError::bad_request("owner must be mine or others"));
+    query.text = p.q.clone().filter(|q| !q.trim().is_empty());
+    query.search_in = match p.search_in.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => parse_search_in(s)?,
+        None => SearchIn::All,
+    };
+    query.types = parse_types(p.mime.as_deref().unwrap_or(""))?;
+    match p.owner.as_deref().unwrap_or("") {
+        "" => {}
+        "mine" => query.uploader = Some(me),
+        "others" => query.not_uploader = Some(me),
+        _ => return Err(ApiError::bad_request("owner must be mine or others")),
     }
-    if owner == "mine" {
-        filter.uploader = Some(me);
-    }
-    let since = match p.since.as_deref().filter(|s| !s.is_empty()) {
+    query.since = match p.since.as_deref().filter(|s| !s.is_empty()) {
         Some(s) => Some(parse_time(s, "since")?),
         None => None,
     };
-    let until = match p.until.as_deref().filter(|s| !s.is_empty()) {
+    query.until = match p.until.as_deref().filter(|s| !s.is_empty()) {
         Some(s) => Some(parse_time(s, "until")?),
         None => None,
     };
-    let status = match p.status.as_deref().filter(|s| !s.is_empty()) {
+    query.status = match p.status.as_deref().filter(|s| !s.is_empty()) {
         Some(s) => Some(parse_status(s)?),
         None => None,
     };
-    let sort = match p.sort.as_deref().filter(|s| !s.is_empty()) {
-        Some(s) => Sort::parse(s)?,
-        None => Sort::Newest,
+    query.sort = match p.sort.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => parse_sort(s)?,
+        None => FileSort::Newest,
     };
-    let limit = p.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
-    let after = match p.cursor.as_deref().filter(|c| !c.is_empty()) {
-        Some(c) => Some(parse_cursor(c, sort)?),
+    query.limit = p.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
+    query.after = match p.cursor.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) => Some(parse_cursor(c, query.sort)?),
         None => None,
     };
     let ctx = auth.ctx();
-    let all = files.list(&ctx, &filter).await?;
-    let mut rows: Vec<(Pos, Item)> = all
-        .into_iter()
-        .filter(|i| owner != "others" || i.uploader != me)
-        .filter(|i| matches_types(&types, i))
-        .filter(|i| since.is_none_or(|t| i.uploaded_at >= t))
-        .filter(|i| until.is_none_or(|t| i.uploaded_at < t))
-        .filter(|i| status.is_none_or(|s| reading_matches(s, &i.extraction)))
-        .map(|i| (Pos::of(&i, sort), i))
-        .collect();
-    let total = rows.len();
-    rows.sort_by(|a, b| a.0.cmp(&b.0, sort));
-    // What comes after the cursor in this order.
-    let start = match &after {
-        Some(c) => rows.partition_point(|(p, _)| p.cmp(c, sort).is_le()),
-        None => 0,
-    };
-    let mut rows: Vec<Item> = rows.into_iter().skip(start).map(|(_, i)| i).collect();
-    let more = rows.len() > limit;
-    rows.truncate(limit);
-    let next = if more {
-        rows.last().map(|i| cursor_of(i, sort))
+    let page = files.search(&ctx, &query).await?;
+    let items: Vec<Item> = page.hits.iter().map(|h| h.item.clone()).collect();
+    let next = if page.more {
+        items.last().map(|i| cursor_of(i, query.sort))
     } else {
         None
     };
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
-    let names = names_of(&view, &rows).await;
+    let names = names_of(&view, &items).await;
+    let rows: Vec<Value> = page
+        .hits
+        .iter()
+        .map(|h| {
+            let mut row = item_json(&h.item, me, &names);
+            match &h.matched {
+                Some(Match::Name) => row["match"] = json!({ "in": "name" }),
+                Some(Match::Content { snippet }) => {
+                    row["match"] = json!({ "in": "content", "snippet": snippet });
+                }
+                None => {}
+            }
+            row
+        })
+        .collect();
     Ok(Json(json!({
-        "items": rows.iter().map(|i| item_json(i, me, &names)).collect::<Vec<_>>(),
+        "items": rows,
         "next_cursor": next,
-        "total": total,
+        "total": page.total,
     })))
 }
 
@@ -1480,45 +1351,38 @@ mod filter_tests {
     }
 
     #[test]
-    fn groups_follow_the_detected_type_then_the_extension() {
-        let g = |m: &str, n: &str| type_group(m, n);
-        assert_eq!(g("application/pdf", "a"), TypeGroup::Pdf);
-        assert_eq!(g("text/markdown", "a.md"), TypeGroup::Documents);
-        assert_eq!(g("text/csv", "a.csv"), TypeGroup::Spreadsheets);
-        assert_eq!(
-            g("text/plain; charset=utf-8", "a.txt"),
-            TypeGroup::Documents
-        );
-        assert_eq!(g("image/webp", "a"), TypeGroup::Images);
-        assert_eq!(g("audio/mp4", "a"), TypeGroup::Audio);
-        assert_eq!(g("application/json", "a.json"), TypeGroup::Other);
-        assert_eq!(g("application/zip", "a.docx"), TypeGroup::Other);
-        assert_eq!(
-            g("application/octet-stream", "Old.DOC"),
-            TypeGroup::Documents
-        );
-        assert_eq!(g("application/octet-stream", "noext"), TypeGroup::Other);
-        assert_eq!(
-            g(
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "a"
-            ),
-            TypeGroup::Spreadsheets
-        );
-    }
-
-    #[test]
     fn terms_are_groups_or_media_type_prefixes_and_nothing_else() {
         assert_eq!(
             parse_types("pdf, image/ ,,audio").unwrap(),
             vec![
-                TypeTerm::Group(TypeGroup::Pdf),
+                TypeTerm::Group(FileGroup::Pdf),
                 TypeTerm::Prefix("image/".to_owned()),
-                TypeTerm::Group(TypeGroup::Audio),
+                TypeTerm::Group(FileGroup::Audio),
             ]
         );
         assert!(parse_types("").unwrap().is_empty());
         assert!(parse_types("pdfs").is_err());
         assert!(parse_types("PDF").is_err());
+    }
+
+    #[test]
+    fn the_search_scope_is_name_content_or_all() {
+        assert_eq!(parse_search_in("name").unwrap(), SearchIn::Name);
+        assert_eq!(parse_search_in("content").unwrap(), SearchIn::Content);
+        assert_eq!(parse_search_in("all").unwrap(), SearchIn::All);
+        assert!(parse_search_in("everywhere").is_err());
+    }
+
+    #[test]
+    fn cursors_of_every_order_round_trip_and_old_ones_still_parse() {
+        let id = ItemId::new();
+        let old = format!("1700000000000000_{id}");
+        let pos = parse_cursor(&old, FileSort::Newest).unwrap();
+        assert_eq!((pos.micros, pos.id), (1_700_000_000_000_000, id));
+        assert!(parse_cursor(&old, FileSort::Name).is_err());
+        let name = parse_cursor(&format!("name:{}_{id}", hex("abc")), FileSort::Name).unwrap();
+        assert_eq!(name.name, "abc");
+        let size = parse_cursor(&format!("size:42_{id}"), FileSort::Size).unwrap();
+        assert_eq!(size.size, 42);
     }
 }

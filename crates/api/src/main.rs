@@ -38,6 +38,8 @@
 //!   (default `https://api.openai.com`), `OPENAI_API_KEY` (optional: a placeholder is used
 //!   when the credential is injected by the network)
 
+mod scrub;
+
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -132,24 +134,29 @@ pub fn store_url_from(get: Lookup<'_>) -> Result<(String, &'static str), String>
 /// What a purge does when its scrub cannot finish: [`ScrubbingStore`].
 const SCRUB_RETRY_WAITS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
 
-/// `ko_store_pg::PgStore` with the scrub of an erasure made part of the purge, so that an
-/// incomplete scrub keeps the erasure *pending* instead of failing the purge job.
+/// `ko_store_pg::PgStore` with the scrub of an erasure made part of the purge, in bounded steps
+/// (spec 0193), so that a scrub that is not finished keeps the erasure *pending* instead of
+/// failing the purge job.
 ///
-/// `PgStore::purge_history` with its own auto-scrub returns an error when a snapshot older than
-/// the purge (another session, a prepared transaction, a replication slot, a replica) may have
-/// kept erased text in the data files. As an error it would go to the worker, which counts it as
-/// a failure of the job: three of them in under a second dead-letter the job, and a blocker that
-/// lasts minutes outlasts that. This wrapper runs the store with `with_auto_scrub(false)` and
-/// calls `scrub` itself: if it is not complete it tries again after a short wait (a snapshot of
-/// a request in flight ends soon), and if it still is not, it logs the counts (never text) and
-/// answers [`StoreError::Unsupported`], the answer `ko-graph` already treats as "this purge did
-/// not happen yet": the job completes, the erasure stays `pending` (never `done`), and
+/// The store runs with `with_auto_scrub(false)`; this wrapper steps the scrub itself
+/// (`PgStore::scrub_step`: copy the live rows of the tenant's text partition into a new table
+/// while reads and commits go on, swap it in for a few milliseconds, drop the old files). A
+/// purge job spends at most `budget` (3 s) stepping, which holds the tenant's job lane but not
+/// its database locks. If the scrub is done by then the purge returns normally. If not (a big
+/// tenant), a background task of this process goes on stepping, and the purge answers
+/// [`StoreError::Unsupported`], the answer `ko-graph` treats as "this purge did not happen
+/// yet": the job completes, the erasure stays `pending` (never `done`), and
 /// `TenantRuntime::purge_tick` queues the purge again once the erasure is more than an hour old
-/// (every tick, 15 minutes by default, after that) until it is complete. The retry rewrites no
-/// rows (the purge is idempotent) and finishes the scrub (`scrub_pending` stays true).
+/// (every tick, 15 minutes by default, after that); the retry rewrites no rows and finds the scrub
+/// finished. A scrub kept waiting by an older snapshot (another session, a prepared transaction,
+/// a replication slot, a replica) is retried after a short wait and then answers the same way,
+/// with the counts logged (never text). A process that dies mid-scrub loses nothing but the
+/// batch it was copying: the state is in the database, and the next purge resumes it.
 pub struct ScrubbingStore {
     inner: ko_store_pg::PgStore,
     waits: Vec<Duration>,
+    budget: Duration,
+    background: scrub::Background,
 }
 
 impl ScrubbingStore {
@@ -157,7 +164,21 @@ impl ScrubbingStore {
         Self {
             inner: inner.with_auto_scrub(false),
             waits: SCRUB_RETRY_WAITS.to_vec(),
+            budget: scrub::JOB_BUDGET,
+            background: scrub::Background::default(),
         }
+    }
+
+    /// How long one purge job steps the scrub itself before it leaves the rest to the background
+    /// task (the erasure is pending until the scrub has finished).
+    pub fn with_budget(mut self, budget: Duration) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// Whether a background task of this process is stepping the tenant's scrub.
+    pub fn scrub_running(&self, tenant: ko_kernel::TenantId) -> bool {
+        self.background.is_running(tenant)
     }
 
     /// No waiting between scrub tries (tests).
@@ -321,31 +342,50 @@ impl Store for ScrubbingStore {
         p: &ko_store::Purge,
     ) -> Result<ko_store::Purged, StoreError> {
         let done = self.inner.purge_history(c, p).await?;
+        let started = std::time::Instant::now();
         let mut tries = 0;
         loop {
-            // A scrub that errors (lock timeout, database trouble) is a real failure: the job
-            // fails and the queue retries it.
-            let report = self.inner.scrub(c).await?;
-            if report.complete {
-                return Ok(done);
-            }
-            match self.waits.get(tries) {
-                Some(wait) => {
-                    tries += 1;
-                    tokio::time::sleep(*wait).await;
+            // A step that errors (lock timeout, database trouble) is a real failure: the job
+            // fails and the queue retries it; the run is stored and goes on where it was.
+            let left = self.budget.saturating_sub(started.elapsed());
+            match self
+                .inner
+                .scrub_step(c, left.min(scrub::STEP_BUDGET))
+                .await?
+            {
+                ko_store_pg::ScrubStep::Done(_) => return Ok(done),
+                ko_store_pg::ScrubStep::More(_) => {
+                    if started.elapsed() >= self.budget {
+                        // A tenant too big to copy within a job: the rest goes on in a task
+                        // that does not hold the tenant's lane. The erasure stays pending; the
+                        // purge check queues the purge again and it finishes quickly.
+                        self.background.start(self.inner.clone(), c.clone());
+                        tracing::info!(
+                            tenant = %c.tenant(),
+                            "erasure: the rows are rewritten and the scrub continues in the \
+                             background; the erasure stays pending until it has finished"
+                        );
+                        return Err(StoreError::Unsupported);
+                    }
                 }
-                None => {
-                    tracing::warn!(
-                        tenant = %c.tenant(),
-                        sessions = report.sessions_holding_old_snapshots,
-                        prepared_transactions = report.prepared_transactions,
-                        replication_slots = report.replication_slots,
-                        replicas = report.replicas,
-                        "erasure: the rows are rewritten but the scrub cannot finish while older \
-                         snapshots exist; the erasure stays pending and the purge check retries"
-                    );
-                    return Err(StoreError::Unsupported);
-                }
+                ko_store_pg::ScrubStep::Held(report) => match self.waits.get(tries) {
+                    Some(wait) => {
+                        tries += 1;
+                        tokio::time::sleep(*wait).await;
+                    }
+                    None => {
+                        tracing::warn!(
+                            tenant = %c.tenant(),
+                            sessions = report.sessions_holding_old_snapshots,
+                            prepared_transactions = report.prepared_transactions,
+                            replication_slots = report.replication_slots,
+                            replicas = report.replicas,
+                            "erasure: the rows are rewritten but the scrub cannot finish while older \
+                             snapshots exist; the erasure stays pending and the purge check retries"
+                        );
+                        return Err(StoreError::Unsupported);
+                    }
+                },
             }
         }
     }

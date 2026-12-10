@@ -261,6 +261,7 @@ export function searchNow(): void {
 /** The (x) in the search box. */
 export function clearQuery(): void {
   stopTyping();
+  searchIn.set("all");
   query.set("");
   commitQuery("push");
 }
@@ -338,6 +339,7 @@ export function removeFilter(what: string): void {
     else if (what === "q") {
       query.set("");
       appliedQuery.set("");
+      searchIn.set("all");
     }
   });
   changed();

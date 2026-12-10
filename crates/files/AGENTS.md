@@ -36,3 +36,28 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
 - Erase (spec 0068): `erase` goes through `Graph::erase_source_for(.., ErasureOrigin::File(item))` and
   adds the file's `ErasureMark` (blanked: item, document) to its own commit, so the purge removes the
   name, metadata, claims and perceptions from history.
+
+## Listing, filters and content search (spec 0194, `search.rs`)
+
+- `Files::search(ctx, &FileQuery) -> FilePage` answers `GET /v1/files`: owner, placement, type, since/until,
+  status, name, sort, cursor (`FilePos`), `total` and the content search. `Files::list` is unchanged (it reads
+  and decodes every visible item; the quota, MCP and older callers use it).
+- File records are `FileItem` nodes in the tenant's graph store; their text is sealed `Source` nodes, so the
+  graph's text index (which indexes node property strings) holds file names but not file text.
+- Two derived structures per tenant per process, inside `Files` (shared by clones, rebuilt when absent, never
+  persisted): the **catalog** (one small `Entry` per item: time, lower-cased name, size, type group, reading
+  state, uploader, placement, labels, scopes, source ids) and, from the first content search on, a **content
+  index** (`TantivyTextIndex::in_memory`, one document per item with extracted text; words only, never stored).
+- Both follow `main` with `ko_index::changes_since` (the log walk of spec 0146): a search reads only the nodes
+  that changed since the catalog's commit; the first search lists the `FileItem` type once.
+- Permission: the catalog decides readability with the graph's own `Authorizer::authorize_node` on a node
+  carrying the item's labels and scopes, plus `visible` (team rule); the page's records are then read again
+  through the caller's `View::nodes` (one `get_nodes` call), which decides again. Text is only read for items
+  on the returned page (snippet), from the sources as they are now.
+- Content = every word of the query in the item's text (`TextIndex::search_all`), whole words, case-folded.
+  Name = substring of the lower-cased name, as before. A name match wins over a content match for `Match`.
+- Erasure: a tombstone drops the item from the catalog and `purge`s its words from the content index
+  (`Files::erase` does it at once in this process; another process at its next search). A purge that cannot
+  prove the files are rewritten clears and rebuilds the content index.
+- Tests: `tests/search.rs` (content, permissions, erasure, every filter against `list`, reads of a page of 50
+  out of 5,000 with a counting store).

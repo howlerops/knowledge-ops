@@ -1730,7 +1730,12 @@ pub(crate) async fn plan(
     run.only_per_claim = setup.per_claim_reads;
     run.attach(setup.carry).await?;
     run.text = graph.text_search().filter(|_| branch.is_main()).cloned();
-    let findings = check_claims(&mut run, &setup, ctx, &order).await?;
+    // Only what is recorded is kept: an unrelated pair writes nothing and depends on nothing.
+    let findings: Vec<_> = check_claims(&mut run, &setup, ctx, &order)
+        .await?
+        .into_iter()
+        .filter(|(_, _, r)| !matches!(r, Relation::Unrelated))
+        .collect();
     let mut read = BTreeMap::new();
     for id in order
         .iter()

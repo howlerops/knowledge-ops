@@ -93,7 +93,7 @@ struct Plan {
 /// The upload vault over one tenant's graph.
 #[derive(Clone)]
 pub struct Files {
-    graph: Graph,
+    pub(crate) graph: Graph,
     vault: Arc<Vault>,
     stt: Option<Arc<dyn SpeechToText>>,
     regulated: bool,

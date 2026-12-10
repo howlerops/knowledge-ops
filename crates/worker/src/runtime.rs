@@ -224,6 +224,12 @@ impl JobRetry {
     }
 }
 
+/// The default of [`Runtime::with_model_phase_in_flight`]: one group in its second stage and
+/// the next one in its first. More would only make the groups smaller (a group is what the
+/// queue holds when the lane is taken), and a group's second stage costs the same few model
+/// rounds whatever its size.
+pub const DEFAULT_MODEL_PHASE_IN_FLIGHT: usize = 2;
+
 /// One lane per tenant: at most one job of a tenant runs at a time in this process, however
 /// many drains are running. Lanes of different tenants are independent.
 ///
@@ -237,6 +243,82 @@ impl JobRetry {
 pub(crate) struct Lanes {
     lanes: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>>,
     slots: Arc<Mutex<BTreeMap<TenantId, Arc<tokio::sync::Mutex<()>>>>>,
+    flights: Arc<Mutex<BTreeMap<TenantId, Flights>>>,
+}
+
+/// The ingest groups of one tenant that are between their extraction and their end (spec 0192).
+#[derive(Default)]
+struct Flights {
+    /// How many there are.
+    count: usize,
+    /// The end signal of the newest one: the next one waits for it (`Flight::turn`).
+    tail: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+/// One ingest group in its second stage (spec 0192, ADR 0020): extraction is committed and the
+/// group no longer holds the lane. Groups of a tenant take their turns in the order their
+/// extractions were committed; the flight is counted until it is dropped.
+pub(crate) struct Flight {
+    lanes: Lanes,
+    tenant: TenantId,
+    prev: Option<tokio::sync::watch::Receiver<bool>>,
+    done: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Flight {
+    /// Waits until every group of the tenant that was committed before this one has ended
+    /// (or was dropped). The model phase and the commit phase of a group run in this order.
+    pub(crate) async fn turn(&mut self) {
+        if let Some(mut prev) = self.prev.take() {
+            // An error is the sender dropped: that group is gone, which is also "ended".
+            let _ = prev.wait_for(|ended| *ended).await;
+        }
+    }
+
+    /// This group has ended: the next one may take its turn.
+    pub(crate) fn end(&mut self) {
+        if let Some(done) = self.done.take() {
+            let _ = done.send(true);
+        }
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.end();
+        let mut flights = self.lanes.flights.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = flights.get_mut(&self.tenant) {
+            f.count = f.count.saturating_sub(1);
+        }
+    }
+}
+
+/// A hold on a tenant's lane that says how long it was held (spec 0192): one info line,
+/// `ko_worker::lane`, with the tenant, what held it and the milliseconds, when it ends.
+pub(crate) struct LaneHold {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    tenant: TenantId,
+    pub(crate) what: &'static str,
+    since: std::time::Instant,
+}
+
+impl LaneHold {
+    /// Milliseconds since the lane was taken.
+    pub(crate) fn held_ms(&self) -> f64 {
+        self.since.elapsed().as_secs_f64() * 1_000.0
+    }
+}
+
+impl Drop for LaneHold {
+    fn drop(&mut self) {
+        tracing::info!(
+            target: "ko_worker::lane",
+            tenant = %self.tenant,
+            what = self.what,
+            held_ms = self.held_ms(),
+            "lane released"
+        );
+    }
 }
 
 fn mutex_of(
@@ -260,9 +342,41 @@ impl Lanes {
         self.lane(tenant).try_lock().is_ok()
     }
 
-    /// Waits for the tenant's lane (first come, first served) and holds it until dropped.
-    pub(crate) async fn enter(&self, tenant: TenantId) -> tokio::sync::OwnedMutexGuard<()> {
-        self.lane(tenant).lock_owned().await
+    /// Waits for the tenant's lane (first come, first served) and holds it until dropped; the
+    /// hold is timed and named for the lane log (spec 0192).
+    pub(crate) async fn hold(&self, tenant: TenantId, what: &'static str) -> LaneHold {
+        let guard = self.lane(tenant).lock_owned().await;
+        LaneHold {
+            _guard: guard,
+            tenant,
+            what,
+            since: std::time::Instant::now(),
+        }
+    }
+
+    /// How many ingest groups of the tenant are between their extraction and their end.
+    pub(crate) fn in_flight(&self, tenant: TenantId) -> usize {
+        self.flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tenant)
+            .map_or(0, |f| f.count)
+    }
+
+    /// Counts a group whose extraction was just committed (the caller still holds the lane, so
+    /// the order of flights is the order of commits).
+    pub(crate) fn take_off(&self, tenant: TenantId) -> Flight {
+        let (done, ended) = tokio::sync::watch::channel(false);
+        let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
+        let f = flights.entry(tenant).or_default();
+        f.count += 1;
+        let prev = f.tail.replace(ended);
+        Flight {
+            lanes: self.clone(),
+            tenant,
+            prev,
+            done: Some(done),
+        }
     }
 
     /// The tenant's refresh slot if it is free right now (no refresh and no erasing job of the
@@ -346,6 +460,9 @@ pub struct Runtime {
     /// How long after a save the packs it made stale are rebuilt (spec 0164, ADR 0018); zero
     /// rebuilds them inside the save's own job, as before.
     pack_refresh_delay: Duration,
+    /// The most ingest groups of a tenant between their extraction and their end at once
+    /// (spec 0192); below 2 the model phase stays on the lane, as before.
+    model_phase_in_flight: usize,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -385,6 +502,7 @@ impl Runtime {
             text: None,
             kept: Some(KeptSets::with_max_tenants(KeptSets::DEFAULT_MAX_TENANTS)),
             pack_refresh_delay: Duration::ZERO,
+            model_phase_in_flight: DEFAULT_MODEL_PHASE_IN_FLIGHT,
         }
     }
 
@@ -500,6 +618,24 @@ impl Runtime {
     pub fn with_pack_refresh_delay(mut self, delay: Duration) -> Self {
         self.pack_refresh_delay = delay;
         self
+    }
+
+    /// How many ingest groups of one tenant may be between their extraction and their end at once
+    /// (spec 0192, ADR 0020). A group commits its extraction on the tenant's lane, then makes its
+    /// conflict checks (the model phase) **without** the lane, so the next group's extraction runs
+    /// meanwhile, and takes the lane again only to write what the checks found, score beliefs
+    /// and mark the sources. Groups of a tenant end in the order their extractions were
+    /// committed. `0` or `1` keeps everything on the lane, as before the spec; the default is
+    /// [`DEFAULT_MODEL_PHASE_IN_FLIGHT`].
+    #[must_use]
+    pub fn with_model_phase_in_flight(mut self, groups: usize) -> Self {
+        self.model_phase_in_flight = groups;
+        self
+    }
+
+    /// See [`Runtime::with_model_phase_in_flight`].
+    pub fn model_phase_in_flight(&self) -> usize {
+        self.model_phase_in_flight
     }
 
     /// See [`Runtime::with_pack_refresh_delay`].

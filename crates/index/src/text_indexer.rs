@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ko_kernel::{Actor, CommitId, Node, NodeId, TenantCtx};
+use ko_kernel::{Actor, Node, NodeId, TenantCtx};
 use ko_store::{Commit, Ref, Store};
 
 use crate::{Delta, IndexError, TextDoc, TextIndex, changes_since, text_tokens};

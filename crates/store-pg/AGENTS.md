@@ -22,7 +22,7 @@ Closed crate, same layer as `graph`. Stage 1 only: the store, no server wiring, 
 
 ## Tables
 
-`graphs` (one row per tenant; `scrub_xid` is set while a scrub is due), `lines`, `commits`, `branches`,
+`graphs` (one row per tenant; `scrub_xid` is set while a scrub is due), `scrub_runs` (spec 0193: the state of a scrub in steps, at most one row per tenant), `lines`, `commits`, `branches`,
 `node_versions` (structure of a version: type, labels, scopes, deleted; **no text**), `node_text` (props and
 search words of a live version; **partitioned by tenant, one partition `node_text_<uuid>` per graph, made by
 `create_graph`**), `edge_versions`. `ko_seq` is the global commit sequence. Tests run each in its own schema
@@ -52,17 +52,27 @@ A branch created while it runs and written to at once is not seen; run it again 
 
 1. Text lives only in `node_text`. A purge `UPDATE`s its rows (tokens too), so no row, no GIN entry reachable by
    a query, and no search result holds the text (`tests/erasure_files.rs`).
-2. The old tuples stay in the heap, the TOAST table and the GIN/btree index files until the relation is rewritten
-   (spike 0116: also after a plain VACUUM). `scrub(&TenantCtx)` runs `VACUUM (FULL)` on **that tenant's
-   partition only** (heap, TOAST, indexes rewritten into new files, old files dropped; other tenants' partitions
-   and every other table untouched, tested by relation file path). It takes an ACCESS EXCLUSIVE lock on the
-   partition (reads and commits of that tenant wait; `lock_timeout` 30 s, then an error and `scrub` is retried),
-   and costs the size of the tenant's text, not of the purge.
+2. The old tuples stay in the heap, the TOAST table and the GIN/btree index files until the relation is replaced
+   (spike 0116: also after a plain VACUUM). `scrub(&TenantCtx)` (spec 0193, `rebuild.rs`, module docs) replaces
+   **that tenant's partition only** by a new table holding only its live rows, in steps (`scrub_step(ctx, budget)`):
+   begin (shadow table `node_text_<uuid>_next` with the same key, indexes, storage and statistics switches, a CHECK equal
+   to the partition bound, not attached), copy (key-ordered batches, no lock), catch up (rows written meanwhile, found
+   through `commits.changed_nodes`), swap (one transaction: branch locks, snapshot check, `DETACH`, last few commits,
+   renames, `ATTACH`; `lock_timeout` 400 ms, retried), drop (the detached old table and `graphs.scrub_xid = NULL` in one
+   transaction). Readers and committers of the tenant wait only inside the swap: milliseconds, not growing with the
+   tenant (`docs/spikes/0193-incremental-scrub.md`). `scrub` is the steps in a loop; with nothing due it returns at once.
+   `scrub_blocking` is the earlier `VACUUM FULL` (ACCESS EXCLUSIVE for the whole rewrite, 26 ms a MB), kept for comparison.
 3. `purge_history` calls `scrub` by default (`with_auto_scrub(false)` to run it yourself). The trait says a purge
    is atomic; here the rows are, the scrub is a second step: if it cannot finish the call returns an error
    (the erasure then stays pending in `ko-graph` and the job retries; the retry rewrites 0 rows and finishes the
-   scrub, because `scrub_pending` stays true).
-4. `VACUUM FULL` copies a dead tuple that some snapshot could still see. `scrub` therefore looks, before and after,
+   scrub, because `scrub_pending` stays true). A purge that rewrites rows while a run is copying ends the run and drops
+   its shadow in its own transaction (`rebuild::abort_copy`; what was copied is stale); the next step begins again.
+   Crash safety: every step is one transaction and the state is `scrub_runs` plus the shadow table; a crash after the swap
+   and before the drop leaves phase `drop` and `scrub_pending` true until the next step drops the old table. What is
+   different from `VACUUM FULL`: the copy does not keep row transaction ids, so a REPEATABLE READ transaction that had not
+   read `node_text` before the swap and reads it after sees none of the copied rows (one that had read it, or `pg_dump`,
+   holds a lock the swap waits for).
+4. A rewrite copies a dead tuple that some snapshot could still see. `scrub_step` therefore looks, before each step and inside the swap,
    for snapshots at or before the purge's transaction: other sessions of the database (`pg_stat_activity`
    `backend_xmin`), prepared transactions, replication slots and replicas with `hot_standby_feedback`. If there
    are any, `ScrubReport.complete` is false and the text may remain; `scrub_pending` stays true. Tested with a
