@@ -4,8 +4,8 @@ import { Button as BaseButton, Tooltip } from "nsh/base";
 import { api } from "../api";
 import type { Citation, Conflict, UnansweredReason } from "../api";
 import { go } from "../state/router";
-import { firstName, me } from "../state/session";
-import { openConflicts } from "../state/shell";
+import { greetingName, me } from "../state/session";
+import { keyboardHints, narrow, openConflicts, touchUi } from "../state/shell";
 import {
   activeId,
   activeThread,
@@ -753,10 +753,12 @@ function ThreadView() {
 }
 
 function Greeting() {
-  const name = () => (me() ? firstName(me()!) : "");
+  const name = () => (me() ? greetingName(me()!) : "");
+  // A phone breaks it where the two halves are about equal, not after "know," with the name alone below.
+  const text = () => `What would you like${narrow() ? "\n" : " "}to know${name() ? `, ${name()}` : ""}?`;
   return (
     <Text class="text-center text-(length:--fs-h1) leading-(--lh-h1) font-semibold tracking-heading text-text" role="header">
-      {`What would you like to know, ${name()}?`}
+      {text()}
     </Text>
   );
 }
@@ -772,9 +774,15 @@ function Suggestions() {
     if (openConflicts().length > 0) out.push("What do people disagree about?");
     return out.slice(0, 4);
   });
+  // A phone: a tidy list, each row the full width, the text at the left and wrapping inside the row. Wider: a wrapping row of pills.
   return (
     <If when={suggestions().length > 0}>
-      <View class="flex-row flex-wrap justify-center gap-2" style={{ maxWidth: LAYOUT.column }}>
+      <View
+        class={touchUi() ? "w-full gap-2" : "w-full flex-row flex-wrap justify-center gap-2"}
+        style={{ maxWidth: LAYOUT.column }}
+        role="group"
+        accessibilityLabel="Suggested questions"
+      >
         <Each of={suggestions()} key={(s) => s}>
           {(s) => (
             <BaseButton
@@ -783,10 +791,13 @@ function Suggestions() {
                 ask();
               }}
               accessibilityLabel={s()}
-              class={`h-8 flex-row items-center gap-2 rounded-full border border-border bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
+              class={`min-w-0 flex-row items-center gap-3 border border-border bg-surface px-4 py-2 ${TC()} hover:bg-surface-2 ${FOCUS} ${
+                touchUi() ? "w-full rounded-(--radius-card)" : "max-w-full rounded-full"
+              }`}
+              style={{ minHeight: touchUi() ? 44 : 36 }}
             >
               <Icon name="spark" tone="text-2" />
-              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text">{s()}</Text>
+              <Text class="min-w-0 shrink text-(length:--fs-ui) leading-(--lh-ui) text-text">{s()}</Text>
             </BaseButton>
           )}
         </Each>
@@ -950,8 +961,8 @@ export function Ask() {
                 autoFocus
               />
               <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
-              <If when={!hintSeen()}>
-                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
+              <If when={!hintSeen() && keyboardHints()}>
+                <Text class="max-w-full text-center text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
               </If>
             </If>
             <If when={empty()}>

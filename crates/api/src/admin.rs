@@ -144,6 +144,19 @@ pub async fn erase_person(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let person: PersonId = parse_id(&id)?;
+    // Spec 0196: the operator's break-glass identity (the dev token's admin) cannot be erased
+    // here: every credential of it would be refused and nothing could restore it.
+    let target = crate::Identity {
+        tenant: auth.identity.tenant,
+        person,
+    };
+    if state.auth.is_break_glass(&target) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "break_glass_identity",
+            "this person holds the operator's dev token and cannot be erased here",
+        ));
+    }
     let ctx = auth.ctx();
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     // The graph lets a person erase their own sources one by one; erasing everything a person
@@ -159,6 +172,10 @@ pub async fn erase_person(
     }
     let now = Utc::now();
     let erasure = auth.rt.erase_person(&ctx, person, now).await?;
+    // Spec 0196: the marker is committed; end the sessions and tokens this process holds for
+    // them. Other processes' sessions are refused by the check in `Authed` on their next
+    // request, so nothing waits on this call.
+    let revoked = state.auth.revoke(&target).await?;
     // What the person typed themselves (spec 0069): their Slack conversation turns and their
     // chat turns, titles, thread summaries and memories. Each is blanked in a commit with an
     // erasure mark; the purge then rewrites the older versions.
@@ -226,6 +243,8 @@ pub async fn erase_person(
             "person": person,
             "sources_erased": erasure.sources_erased.len(),
             "already_erased": erasure.already_erased,
+            "sessions_revoked": revoked.sessions,
+            "tokens_revoked": revoked.tokens,
             "slack_turns": slack.turns,
             "slack_replies": replies_json(&slack_replies),
             "chat_turns": chat.turns.len(),

@@ -349,10 +349,12 @@ async fn after_erase_and_purge_no_old_commit_holds_the_persons_items() {
         let r =
             s.w.get(&format!("/v1/custom/items/{}", iid(n)), &s.ann.1)
                 .await;
-        assert_eq!(r.status, StatusCode::NOT_FOUND, "item {n}");
+        // Spec 0196: she is refused as a person now, not told the item is missing.
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "item {n}");
+        assert_eq!(r.json()["code"], "person_erased", "item {n}");
     }
     let mine = s.w.get("/v1/custom/items?scope=personal", &s.ann.1).await;
-    assert_eq!(mine.json()["items"], json!([]), "{}", mine.text());
+    assert_eq!(mine.status, StatusCode::FORBIDDEN, "{}", mine.text());
 
     // The shared copy stays for the team, with its content, and has no author at any version.
     let copy =

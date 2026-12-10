@@ -936,6 +936,8 @@ async fn authed_by_ticket(
         .await
         .ok_or_else(ApiError::unauthorized)?;
     let rt = state.runtime.tenant(tenant).await?;
+    // Spec 0196: a ticket is a credential like any other; an erased person's is refused.
+    crate::auth::check_standing(&rt, &crate::Identity { tenant, person }, None).await?;
     let ctx = rt.ctx(Actor::Person(person));
     rt.graph.principal(&ctx, &Ref::main()).await?;
     Ok(Authed {

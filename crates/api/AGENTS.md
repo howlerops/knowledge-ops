@@ -769,3 +769,29 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   A session or bearer token that already exists keeps reading and is refused every save above; it is
   not revoked. Restoring (`Graph::restore_person`, system only, no route) lets the person sign in again.
 - Tests: `tests/erased_person.rs`.
+
+## An erased person's credentials stop working (spec 0196)
+
+- **The gate.** `Authed::from_request_parts` (`auth.rs`) calls `check_standing` after it knows the tenant:
+  ONE `Store::get_node` of the person's marker on `main` (`Graph::person_standing`), no cache, on every
+  authenticated request of every route family (REST, SSE, MCP, voice, file bytes, dev routes: `DevAuthed` wraps
+  it and answers 404). Erased is `403 person_erased`, reads included. A store failure is a 500 (fails closed).
+  An `Authed` made by hand must call `check_standing` too (the download ticket in `files.rs` does).
+  `refuse_if_erased` stays as the early answer (one more read, only on save routes).
+- **Across processes.** The marker is read from the shared store on each request, so another process
+  refuses the person on their next request: nothing to expire or invalidate. A request already past the gate
+  when the marker commits finishes (its saves are refused by the graph at commit). Cost: 1 point read a request.
+- **Revoked at erase** (`Authenticator::revoke`, called by `POST /v1/people/{id}/erase` after the erase): browser
+  sessions of the person in this process's `SessionStore`, bearer tokens in this process's `DevTokens` (not the
+  break-glass one). **Covered only by the gate:** sessions in another process's memory store (a shared
+  `PgSessions` is revoked by the same call), static tokens of another process, download tickets (60 s, one use;
+  the ticket path calls the gate), SCIM tokens (they act for the IdP, not for a person), Slack (the user
+  mapping refuses an erased person).
+- **Break glass.** `DevTokens::insert_break_glass` (`serve.rs` uses it for `KO_DEV_TOKEN`): the erase route
+  refuses its identity with `409 break_glass_identity`, `revoke` leaves the token, and `dev_bootstrap` lifts a
+  marker on it at start. It is not exempt from the gate: erased by another route it is refused until restored.
+- **Restore.** `Graph::restore_person` replaces the marker with a `PersonRestored` node (`restored_at_ms`).
+  A session created before it is refused with 401 on every process (`Session.created_at < restored_at`, both
+  from the server clock; a process whose clock is behind refuses a session created in the gap). A bearer token
+  has no issue time: one not revoked (another process's static token) works again after a restore.
+- Tests: `tests/erased_sessions.rs` (memory, and Postgres with `KO_TEST_DATABASE_URL`).

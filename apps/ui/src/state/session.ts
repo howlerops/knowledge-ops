@@ -219,6 +219,21 @@ export function firstName(m: Me): string {
   return full.split(/\s+/)[0] || full;
 }
 
+/** Names that say a role or an account, not a person. */
+const NOT_A_NAME = new Set(["admin", "administrator", "root", "owner", "user", "member", "lead", "guest", "test", "demo", "dev", "operator", "system", "superuser", "unknown", "anonymous"]);
+
+/**
+ * What to call the person in the greeting: the first word of a real name, or "" when the display name is
+ * missing, is the account id, an email or token, or names a role ("Admin"): then the greeting has no name.
+ */
+export function greetingName(m: Me): string {
+  const full = (m.display_name ?? "").trim();
+  if (full === "" || full === m.person || /[@\d_]/.test(full) || /-token$/i.test(full)) return "";
+  const first = full.split(/\s+/)[0] ?? "";
+  if (first.length < 2 || NOT_A_NAME.has(first.toLowerCase()) || m.roles.some((r) => r.toLowerCase() === first.toLowerCase())) return "";
+  return first;
+}
+
 /** True once signed in and this action is not among what `/v1/me` says the person can do. */
 export function forbids(action: string): boolean {
   const m = me();

@@ -85,15 +85,27 @@ second process on the same database already ran jobs of one tenant beside the fi
 pinned commits and the claim comparison above are what make that safe; nothing here relies on the
 in-process lane for correctness.
 
-## Not decided here, and what remains on the lane
+## What is off the lane, and what is not
 
-Extraction's own model request (the extractor reads at a pinned head, calls, commits pinned and
-re-pins only over harmless commits) is still made on the lane: moving it needs a split of
-`ko_interview::Extractor` into a plan and a write, or a wider harmless set in `ko_conflict::repin`
-that is checked against everything extraction reads (entity listings by type, open questions by
-text). Neither is in this spec's lane. Beliefs, the sweep (which makes model calls only when an
-open conflict has a new claim on its subject), the marker and, with no pack delay, the packs
-stay on the lane. Remember jobs are unchanged.
+Off the lane (stage two of an `Ingest` group): the conflict checks of `ConflictEngine::plan_detect`,
+that is every candidate read and every model request of detection (the pairwise checks and the
+cross-subject second check). Nothing else.
+
+Still on the lane, with the model call inside it:
+
+- **Extraction's model request.** `ko_interview::Extractor::extract` reads at a pinned head, calls the
+  model and commits in one function that this spec does not own (`crates/interview` is another
+  item's lane). The worker cannot release the lane inside it without a wrapper around the chat
+  model, and that is not safe: releasing the lane for the request lets the previous group's
+  `apply_detect` commit (and any other job) move the head under an extraction that re-pins only over
+  a narrow set of harmless commits, so a busy tenant would redo extraction's model calls, which costs
+  more than it saves. It needs a split of the extractor into a plan and a write, or a wider
+  harmless set in `ko_conflict::repin` checked against everything extraction reads (entity listings
+  by type, open questions by text). Left as a follow-up for the interview item.
+- **`Job::Detect`** (queued only by a correction of a claim, `Runtime::correct`): not staged. It is
+  rare and is not on the save path; it runs `ConflictEngine::detect` on the lane as before.
+- Beliefs, the sweep (which makes model calls only when an open conflict has a new claim on its
+  subject), the marker and, with no pack delay, the packs. Remember jobs are unchanged.
 
 ## Consequences
 

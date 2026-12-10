@@ -1,4 +1,4 @@
-import { keymap, Scroll, Text, View } from "nsh";
+import { keymap, Scroll, Text, View, windowSize } from "nsh";
 import { Button as BaseButton, Menu, MenuItem, Sheet } from "nsh/base";
 import { FOCUS, IconButton } from "../ui/Button";
 import { Glass, material } from "../ui/Glass";
@@ -13,8 +13,8 @@ import { hasDevAccess, openPanel } from "../state/dev";
 import { openPalette } from "../state/palette";
 import { go, location, SCREENS } from "../state/router";
 import { can, forbids, signOut } from "../state/session";
-import { collapsed, drawerOpen, largeTitle, narrow, openConflicts, restricted, titleScroll } from "../state/shell";
-import { activeId, goAsk, threads } from "../state/thread";
+import { collapsed, drawerOpen, largeTitle, narrow, openConflicts, restricted, tabBarBottom, titleScroll } from "../state/shell";
+import { activeId, activeThread, goAsk, threads } from "../state/thread";
 import type { Me } from "../api";
 import { safeArea } from "nsh";
 
@@ -315,10 +315,14 @@ function Header(props: { menu?: boolean }) {
  * The phone's navigation bar: it starts clear over the large title and takes the glass material, with a
  * small title, once the large title has scrolled away.
  */
+/** How far the navigation bar's glass fades out below it. */
+const FADE = 18;
 const navHeight = () => Math.round(safeArea().top) + LAYOUT.navBar;
 
 function NavBar() {
-  const solid = () => (largeTitle() ? titleScroll() > 28 : true);
+  // The empty Ask screen has its own large greeting and nothing scrolls under the bar: the bar stays clear there.
+  const askEmpty = () => screen() === "ask" && activeThread() === null;
+  const solid = () => (askEmpty() ? false : largeTitle() ? titleScroll() > 28 : true);
   const l = () => location();
   const title = () => {
     const c = crumbs();
@@ -326,10 +330,17 @@ function NavBar() {
   };
   return (
     <View class="absolute left-0 right-0 top-0" style={{ height: navHeight() }}>
+      {/* The glass reaches below the bar and fades out with a mask, so it has no hard lower edge: the content
+          blurs away under it as it does under iOS's own bars. */}
       <Glass
         kind="bar"
-        class={`absolute inset-0 rounded-none border-x-0 border-t-0 ${TC()}`}
-        style={{ opacity: solid() ? 1 : 0 }}
+        class={`absolute inset-x-0 top-0 rounded-none border-0 ${TC()}`}
+        style={{
+          height: navHeight() + FADE,
+          pointerEvents: "none",
+          opacity: solid() ? 1 : 0,
+          maskImage: `linear-gradient(to bottom, #000 ${navHeight()}px, #0000)`,
+        }}
         highlight={false}
       />
       <View class="flex-1 flex-row items-center gap-1 px-2" style={{ marginTop: Math.round(safeArea().top) }}>
@@ -381,58 +392,77 @@ const TABS: { id: ScreenId; label: string; icon: IconName }[] = [
 ];
 const MORE_IDS: ScreenId[] = ["questions", "ontology", "ledger", "memory"];
 
+/** The count on a tab: a small pill at the icon's top right that never covers it, "99+" above 99. */
+function TabBadge(props: { n: number }) {
+  return (
+    <View
+      class="absolute items-center justify-center rounded-full bg-warn-soft"
+      style={{ left: ICON, top: -6, height: 16, minWidth: 16, paddingHorizontal: 4 }}
+      accessibilityLabel={`${props.n} open`}
+    >
+      <Text class="font-medium text-warn" style={{ fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"], numberOfLines: 1 }}>
+        {props.n > 99 ? "99+" : String(props.n)}
+      </Text>
+    </View>
+  );
+}
+
+const ICON = 22;
+
+/** One of the five equal cells: icon over label, centred, one weight (the selection is colour and the fill, so widths never move). */
+function TabCell(props: { label: string; icon: IconName; on: boolean; onPress: () => void; count?: number }) {
+  // A step smaller on a very narrow phone, before any label would be cut.
+  const size = () => (windowSize().width < 360 ? 11 : 12);
+  return (
+    <BaseButton
+      onPress={props.onPress}
+      selected={props.on}
+      accessibilityLabel={props.label}
+      class={`h-full min-w-0 flex-1 items-center justify-center rounded-full ${TC()} ${FOCUS} ${props.on ? "bg-accent/15" : ""}`}
+      style={{ flexBasis: 0 }}
+    >
+      <View style={{ width: ICON, height: ICON }}>
+        <Icon name={props.icon} tone={props.on ? "accent" : "text-2"} size={ICON} />
+        <If when={(props.count ?? 0) > 0}>
+          <TabBadge n={props.count ?? 0} />
+        </If>
+      </View>
+      <Text
+        class={`mt-0.5 font-medium ${props.on ? "text-accent" : "text-text-2"}`}
+        style={{ fontSize: size(), lineHeight: 16, numberOfLines: 1 }}
+      >
+        {props.label}
+      </Text>
+    </BaseButton>
+  );
+}
+
 /**
  * The phone's floating tab bar: a glass capsule over the bottom of the content with the main
- * destinations and "More", which opens a sheet with the rest (what the drawer held).
+ * destinations and "More", which opens a sheet with the rest (what the drawer held). It floats: the same
+ * gap on the left, right and bottom (the bottom one is the larger of that gap and the safe-area inset), the
+ * content and the wash running under it to the page's edge. Five equal cells, each filled the same way when selected,
+ * inset equally from the bar's edge, and a corner radius of half the bar's height.
  */
 export function TabBar() {
   const inMore = () => MORE_IDS.includes(screen() as ScreenId) || screen() === "settings";
   return (
     <View
       class="absolute left-0 right-0 items-center"
-      style={{ bottom: Math.round(safeArea().bottom) + LAYOUT.tabBarGap, paddingHorizontal: 16, pointerEvents: "box-none" }}
+      style={{ bottom: tabBarBottom(), paddingLeft: LAYOUT.tabBarGap + Math.round(safeArea().left), paddingRight: LAYOUT.tabBarGap + Math.round(safeArea().right), pointerEvents: "box-none" }}
     >
       <Glass
         kind="bar"
         role="navigation"
         accessibilityLabel="Tabs"
-        class="w-full flex-row items-center gap-1 rounded-(--radius-pill) p-1 shadow-float dark:shadow-float-dark"
-        style={{ height: LAYOUT.tabBar, maxWidth: 520 }}
+        class="w-full flex-row items-stretch p-1 shadow-float dark:shadow-float-dark"
+        style={{ height: LAYOUT.tabBar, maxWidth: 520, borderRadius: LAYOUT.tabBar / 2 }}
         inset={28}
       >
         <Each of={TABS} key={(t) => t.id}>
-          {(t) => {
-            const on = () => screen() === t().id;
-            const n = () => (t().id === "conflicts" ? openConflicts().length : 0);
-            return (
-              <BaseButton
-                onPress={() => open(t().id)}
-                selected={on()}
-                accessibilityLabel={t().label}
-                class={`h-full flex-1 items-center justify-center gap-0.5 rounded-(--radius-pill) ${TC()} ${FOCUS} ${on() ? "bg-accent/15" : ""}`}
-              >
-                <View>
-                  <Icon name={t().icon} tone={on() ? "accent" : "text-2"} size={22} />
-                  <If when={n() > 0}>
-                    <View class="absolute -right-3 -top-2">
-                      <Count n={n()} />
-                    </View>
-                  </If>
-                </View>
-                <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${on() ? "font-semibold text-text" : "text-text-2"}`}>{t().label}</Text>
-              </BaseButton>
-            );
-          }}
+          {(t) => <TabCell label={t().label} icon={t().icon} on={screen() === t().id} onPress={() => open(t().id)} count={t().id === "conflicts" ? openConflicts().length : 0} />}
         </Each>
-        <BaseButton
-          onPress={() => drawerOpen.set(true)}
-          selected={inMore()}
-          accessibilityLabel="More"
-          class={`h-full flex-1 items-center justify-center gap-0.5 rounded-(--radius-pill) ${TC()} ${FOCUS} ${inMore() ? "bg-accent/15" : ""}`}
-        >
-          <Icon name="dots" tone={inMore() ? "accent" : "text-2"} size={22} />
-          <Text class={`text-(length:--fs-meta) leading-(--lh-meta) ${inMore() ? "font-semibold text-text" : "text-text-2"}`}>More</Text>
-        </BaseButton>
+        <TabCell label="More" icon="dots" on={inMore()} onPress={() => drawerOpen.set(true)} />
       </Glass>
     </View>
   );

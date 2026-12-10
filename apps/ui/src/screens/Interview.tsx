@@ -1,4 +1,4 @@
-import { batch, createMotion, effect, Picker, Scroll, signal, Sound, Text, View } from "nsh";
+import { batch, createMotion, effect, locale, Picker, Scroll, signal, Sound, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { api, describeError } from "../api";
 import type { FileChip, InterviewRow, InterviewState, InterviewWork } from "../api";
@@ -10,6 +10,8 @@ import { Card, Chip, Column } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { PageHeader } from "../ui/Page";
 import { Field } from "../ui/Field";
+import { Select } from "../ui/Select";
+import type { SelectItem } from "../ui/Select";
 import { go } from "../state/router";
 import {
   AUDIO_EXTENSIONS,
@@ -42,7 +44,23 @@ interface Message {
 
 // Module-level so the conversation survives navigating away and back.
 const topic = signal("");
-const language = signal("en");
+/** The languages an interview can be held in: those the speech models name (`crates/models` `normalise_language`); the server takes any BCP 47 tag. */
+const LANGUAGES: SelectItem[] = [
+  ["ar", "Arabic"], ["zh", "Chinese"], ["cs", "Czech"], ["da", "Danish"], ["nl", "Dutch"], ["en", "English"],
+  ["fi", "Finnish"], ["fr", "French"], ["de", "German"], ["el", "Greek"], ["he", "Hebrew"], ["hi", "Hindi"],
+  ["id", "Indonesian"], ["it", "Italian"], ["ja", "Japanese"], ["ko", "Korean"], ["no", "Norwegian"],
+  ["pl", "Polish"], ["pt", "Portuguese"], ["ru", "Russian"], ["es", "Spanish"], ["sv", "Swedish"],
+  ["th", "Thai"], ["tr", "Turkish"], ["uk", "Ukrainian"], ["vi", "Vietnamese"],
+].map(([value, label]) => ({ value, label }));
+
+/** The person's own language (the device's), if interviews are offered in it; English otherwise. */
+function ownLanguage(): string {
+  const primary = (locale() || "en").split(/[-_]/)[0]?.toLowerCase() ?? "en";
+  return LANGUAGES.some((l) => l.value === primary) ? primary : "en";
+}
+const language = signal(ownLanguage());
+/** The picker's items: the list, plus the language of an interview picked up again if it is not in it. */
+const languageItems = () => (LANGUAGES.some((l) => l.value === language()) ? LANGUAGES : [...LANGUAGES, { value: language(), label: language() }]);
 const interviewId = signal<string | null>(null);
 const messages = signal<Message[]>([]);
 const draft = signal("");
@@ -535,8 +553,14 @@ function StartCard() {
         description="A short conversation that turns what you know into something the company can use."
       />
       <Card>
-        <Field label="Topic" value={topic()} onChange={(v) => topic.set(v)} onSubmit={() => void start()} />
-        <Field label="Language" value={language()} onChange={(v) => language.set(v)} />
+        <Field
+          label="Topic"
+          value={topic()}
+          onChange={(v) => topic.set(v)}
+          onSubmit={() => void start()}
+          placeholder="For example: how we onboard a new supplier"
+        />
+        <Select label="Language" items={languageItems()} value={language()} onChange={(v) => language.set(v)} />
         <ErrorLine message={failure()} />
         <View class="flex-row">
           <Button label="Start interview" icon="spark" onPress={() => void start()} busy={busy()} />

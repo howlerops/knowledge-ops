@@ -354,3 +354,10 @@ purge ignores it).
 - Tests: `tests/person_erased.rs` (marker commit before the first erase, refusal for every ctx, the
   stale-head interleaving, branches, tombstones, restore, who may mark) and `tests/erasure_gaps.rs`
   (a save racing each erase commit through the text-search seam is refused).
+
+## Standing and restore (spec 0196)
+
+- `Graph::person_standing(system_ctx, person) -> PersonStanding { erased, credentials_not_before }`: one
+  `get_node` of the marker id on `main`. `restore_person` now writes a `PersonRestored` node (same id, `restored_at_ms`,
+  label `internal`) instead of deleting the marker, so "restored at T" is durable. A later erase writes the marker over
+  it. `Tx` checks only `PersonErased`. `is_person_erased` is unchanged.
