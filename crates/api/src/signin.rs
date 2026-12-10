@@ -36,7 +36,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::ApiState;
-use crate::auth::{Authenticator, Identity};
+use crate::auth::{Authenticator, Identity, Revoked};
 use crate::directory::ApiDirectory;
 use crate::error::ApiError;
 
@@ -311,7 +311,7 @@ impl SignIn {
     pub(crate) async fn authenticate_cookie(
         &self,
         parts: &Parts,
-    ) -> Result<Option<(Identity, [u8; 32])>, ApiError> {
+    ) -> Result<Option<(Identity, [u8; 32], DateTime<Utc>)>, ApiError> {
         let Some(id) = cookie_value(&parts.headers, SESSION_COOKIE).and_then(SessionId::parse)
         else {
             return Ok(None);
@@ -332,6 +332,7 @@ impl SignIn {
                 person: session.person,
             },
             id.digest(),
+            session.created_at,
         )))
     }
 
@@ -404,6 +405,32 @@ impl Authenticator for WithSignIn {
             Some(a) => a.authenticate(bearer).await,
             None => None,
         }
+    }
+
+    /// Ends every browser session of the person held by this process's session store, then
+    /// whatever the bearer authenticator holds for them (spec 0196).
+    async fn revoke(&self, identity: &Identity) -> Result<Revoked, ApiError> {
+        let sessions = self
+            .sign_in
+            .sessions
+            .revoke_all_for(identity.person)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "could not revoke the sessions of an erased person");
+                ApiError::internal()
+            })?;
+        let mut revoked = match &self.bearer {
+            Some(a) => a.revoke(identity).await?,
+            None => Revoked::default(),
+        };
+        revoked.sessions += sessions;
+        Ok(revoked)
+    }
+
+    fn is_break_glass(&self, identity: &Identity) -> bool {
+        self.bearer
+            .as_ref()
+            .is_some_and(|a| a.is_break_glass(identity))
     }
 
     fn sign_in(&self) -> Option<&SignIn> {
@@ -557,7 +584,7 @@ fn token_code(e: TokenError) -> &'static str {
     }
 }
 
-/// Whether `person` is marked erased in `tenant`'s graph.
+/// Whether `person` is marked erased in `tenant`'s graph (one point read).
 async fn erased_at_sign_in(
     state: &ApiState,
     tenant: ko_kernel::TenantId,
@@ -565,7 +592,7 @@ async fn erased_at_sign_in(
 ) -> Result<bool, ApiError> {
     let rt = state.runtime.tenant(tenant).await?;
     let system = rt.ctx(ko_kernel::Actor::System);
-    Ok(rt.graph.is_person_erased(&system, person).await?)
+    Ok(rt.graph.person_standing(&system, person).await?.erased)
 }
 
 /// `GET /auth/callback`

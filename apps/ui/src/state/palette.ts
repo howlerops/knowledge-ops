@@ -74,7 +74,7 @@ export function setPaletteQuery(q: string): void {
   timer = setTimeout(async () => {
     timer = null;
     try {
-      const page = await api.files({ q: q.trim(), limit: 6, sort: "name" });
+      const page = await api.files({ q: q.trim(), in: "name", limit: 6, sort: "name" });
       if (mine !== run) return;
       batch(() => {
         paletteFiles.set(page.items);

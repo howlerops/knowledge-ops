@@ -76,6 +76,19 @@ pub trait TextIndex: Send + Sync {
         types: Option<&[TypeName]>,
         limit: usize,
     ) -> Result<Vec<(NodeId, f32)>, IndexError>;
+    /// Like `search`, but only nodes holding every distinct word of the query (AND), best
+    /// first, ties by node id. For a search box: "budget report" finds what has both words.
+    /// The default refuses: an index that cannot answer it says so, it is never approximated by
+    /// the union.
+    async fn search_all(
+        &self,
+        _tenant: TenantId,
+        _query: &str,
+        _types: Option<&[TypeName]>,
+        _limit: usize,
+    ) -> Result<Vec<(NodeId, f32)>, IndexError> {
+        Err(text_err("this index cannot search for every word"))
+    }
     /// The commit of `main` the index reflects, if any (set by `set_commit`).
     async fn commit(&self, tenant: TenantId) -> Result<Option<CommitId>, IndexError>;
     /// Makes everything written so far durable and visible to `search`, and records that
@@ -299,6 +312,7 @@ impl Tenant {
         query: &str,
         types: Option<&[TypeName]>,
         limit: usize,
+        all: bool,
     ) -> Result<Vec<(NodeId, f32)>, IndexError> {
         if limit == 0 || types.is_some_and(<[TypeName]>::is_empty) {
             return Ok(Vec::new());
@@ -320,7 +334,10 @@ impl Tenant {
             clauses.remove(0)
         } else {
             Box::new(BooleanQuery::new(
-                clauses.into_iter().map(|q| (Occur::Should, q)).collect(),
+                clauses
+                    .into_iter()
+                    .map(|q| (if all { Occur::Must } else { Occur::Should }, q))
+                    .collect(),
             ))
         };
         let collector = TopHits {
@@ -554,8 +571,25 @@ impl TextIndex for TantivyTextIndex {
     ) -> Result<Vec<(NodeId, f32)>, IndexError> {
         let query = query.to_owned();
         let types = types.map(<[TypeName]>::to_vec);
-        self.run(tenant, move |t| t.search(&query, types.as_deref(), limit))
-            .await
+        self.run(tenant, move |t| {
+            t.search(&query, types.as_deref(), limit, false)
+        })
+        .await
+    }
+
+    async fn search_all(
+        &self,
+        tenant: TenantId,
+        query: &str,
+        types: Option<&[TypeName]>,
+        limit: usize,
+    ) -> Result<Vec<(NodeId, f32)>, IndexError> {
+        let query = query.to_owned();
+        let types = types.map(<[TypeName]>::to_vec);
+        self.run(tenant, move |t| {
+            t.search(&query, types.as_deref(), limit, true)
+        })
+        .await
     }
 
     async fn commit(&self, tenant: TenantId) -> Result<Option<CommitId>, IndexError> {

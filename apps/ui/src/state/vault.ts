@@ -8,7 +8,7 @@ import type { PickedFile } from "nsh";
 import { api, ApiError, describeError, hasToken } from "../api";
 import type { Extraction, FileChip, FileDetail, FileText, VaultItem } from "../api";
 import { followUp } from "./erasures";
-import { go } from "./router";
+import { go, replace, setVaultQuery } from "./router";
 import { me } from "./session";
 
 /** The server's default limit for one file. The server decides; this only saves a pointless upload. */
@@ -71,6 +71,8 @@ export type TypeGroup = "pdf" | "documents" | "spreadsheets" | "images" | "audio
 export type Added = "" | "today" | "7d" | "30d" | "year";
 export type Reading = "" | "ready" | "reading" | "failed";
 export type SortBy = "newest" | "oldest" | "name" | "size";
+/** Where a search looks (spec 0195): the file names, the text read from the files, or both. */
+export type SearchIn = "all" | "name" | "content";
 
 export interface Choice<T extends string = string> {
   id: T;
@@ -114,6 +116,12 @@ export const SORT_CHOICES: Choice<SortBy>[] = [
   { id: "size", label: "Largest first", short: "Largest" },
 ];
 
+export const SEARCH_IN_CHOICES: Choice<SearchIn>[] = [
+  { id: "all", label: "All" },
+  { id: "name", label: "Names" },
+  { id: "content", label: "Contents" },
+];
+
 const labelOf = <T extends string>(choices: Choice<T>[], id: T): string => choices.find((c) => c.id === id)?.label ?? id;
 
 export const items = signal<VaultItem[] | null>(null);
@@ -131,6 +139,7 @@ export const types = signal<TypeGroup[]>([]);
 export const added = signal<Added>("");
 export const reading = signal<Reading>("");
 export const sortBy = signal<SortBy>("newest");
+export const searchIn = signal<SearchIn>("all");
 /** The server has no vault (HTTP 501): the screen says so instead of an empty list. */
 export const noVault = signal(false);
 
@@ -157,6 +166,7 @@ export function sinceFor(a: Added, now: Date = new Date()): string | undefined {
 function filters(cursor: string | null) {
   return {
     q: appliedQuery().trim() || undefined,
+    in: searchIn(),
     owner: where() === "mine" ? "mine" : where() === "others" ? "others" : undefined,
     placement: where() === "company" ? "company" : where() === "team" ? "team" : undefined,
     type: types().length > 0 ? types().join(",") : undefined,
@@ -290,6 +300,32 @@ export function setSort(v: SortBy): void {
   sortBy.set(v);
   changed();
 }
+/** The Names / Contents / All control: where the search looks. It only matters while there is a search. */
+export function setSearchIn(v: SearchIn): void {
+  if (v === searchIn()) return;
+  searchIn.set(v);
+  if (appliedQuery().trim() !== "") changed();
+}
+
+/** A passage cut into runs, the words of the search marked, for a list row's snippet. Case and accents are not told apart. */
+export function snippetParts(snippet: string, q: string): { text: string; hit: boolean }[] {
+  const words = [...new Set(q.toLowerCase().split(/\s+/).filter((w) => w !== ""))].sort((a, b) => b.length - a.length);
+  if (words.length === 0 || snippet === "") return [{ text: snippet, hit: false }];
+  const lower = snippet.toLowerCase();
+  // `toLowerCase` can change a string's length for a few letters: then the marks would be off, so mark nothing.
+  if (lower.length !== snippet.length) return [{ text: snippet, hit: false }];
+  const marked = new Array<boolean>(snippet.length).fill(false);
+  for (const w of words) {
+    for (let at = lower.indexOf(w); at >= 0; at = lower.indexOf(w, at + w.length)) marked.fill(true, at, at + w.length);
+  }
+  const out: { text: string; hit: boolean }[] = [];
+  for (let i = 0; i < snippet.length; i++) {
+    const last = out[out.length - 1];
+    if (last && last.hit === marked[i]) last.text += snippet[i];
+    else out.push({ text: snippet[i], hit: marked[i] });
+  }
+  return out;
+}
 
 /** Takes one filter off. `what` is a chip's id: `where`, `type:pdf`, `added`, `status` or `q`. */
 export function removeFilter(what: string): void {
@@ -316,6 +352,7 @@ export function clearFilters(): void {
     types.set([]);
     added.set("");
     reading.set("");
+    searchIn.set("all");
   });
   changed();
 }
@@ -365,15 +402,17 @@ export function sortSummary(): string {
   return SORT_CHOICES.find((c) => c.id === sortBy())?.short ?? "";
 }
 
-// The address: `/vault?q=budget&where=mine&type=pdf,images&added=7d&status=ready&sort=name`. It is the
-// truth of the screen: a reload, the back button and a shared link bring the filters back. The router
-// (`state/router.ts`) knows only the path, so this module reads and writes the query itself.
+// The address: `/vault?q=budget&in=content&where=mine&type=pdf,images&added=7d&status=ready&sort=name`, and with a
+// file open `/vault/<file>?<the same filters>` (spec 0195). It is the truth of the screen: a reload, the back button
+// and a shared link bring the filters and the open file back. The router adds the query to every Files address it
+// writes (`setVaultQuery`), and this module reads it and keeps it up to date.
 
 /** The query part of the address for the filters now, without `?`. */
 export function filterQuery(): string {
   const parts: string[] = [];
   const q = appliedQuery().trim();
   if (q !== "") parts.push(`q=${encodeURIComponent(q)}`);
+  if (q !== "" && searchIn() !== "all") parts.push(`in=${searchIn()}`);
   if (where() !== "") parts.push(`where=${where()}`);
   if (types().length > 0) parts.push(`type=${types().join(",")}`);
   if (added() !== "") parts.push(`added=${added()}`);
@@ -384,6 +423,7 @@ export function filterQuery(): string {
 
 export interface ParsedFilters {
   q: string;
+  in: SearchIn;
   where: Where;
   types: TypeGroup[];
   added: Added;
@@ -393,7 +433,7 @@ export interface ParsedFilters {
 
 /** The filters an address names. A value that is not one of the choices is dropped, never an error. */
 export function parseFilters(url: string | null): ParsedFilters {
-  const out: ParsedFilters = { q: "", where: "", types: [], added: "", reading: "", sort: "newest" };
+  const out: ParsedFilters = { q: "", in: "all", where: "", types: [], added: "", reading: "", sort: "newest" };
   const at = (url ?? "").indexOf("?");
   if (at < 0) return out;
   const raw = (url ?? "").slice(at + 1).replace(/#.*$/, "");
@@ -413,12 +453,14 @@ export function parseFilters(url: string | null): ParsedFilters {
     seen.add(key);
     const value = get(pair.slice(eq + 1));
     if (key === "q") out.q = value.trim().slice(0, 200);
+    else if (key === "in" && (value === "name" || value === "content")) out.in = value;
     else if (key === "where" && WHERE_CHOICES.some((c) => c.id === value && value !== "")) out.where = value as Where;
     else if (key === "type") out.types = TYPE_CHOICES.map((c) => c.id).filter((id) => value.split(",").includes(id));
     else if (key === "added" && ADDED_CHOICES.some((c) => c.id === value && value !== "")) out.added = value as Added;
     else if (key === "status" && STATUS_CHOICES.some((c) => c.id === value && value !== "")) out.reading = value as Reading;
     else if (key === "sort" && SORT_CHOICES.some((c) => c.id === value)) out.sort = value as SortBy;
   }
+  if (out.q === "") out.in = "all"; // where to look means nothing without a search
   return out;
 }
 
@@ -427,17 +469,18 @@ function currentAddress(): string {
   return (UrlScheme.url() ?? "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "").replace(/#.*$/, "");
 }
 
-/** Whether the address is the Vault list (not one file, not another screen). */
-function onList(): boolean {
+/** The path of the address when it is the Files screen's (`/vault` or `/vault/<file>`), else null. */
+function vaultPath(): string | null {
   const path = currentAddress().replace(/\?.*$/, "");
-  return path === "/vault" || path === "/vault/";
+  return path === "/vault" || path === "/vault/" ? "/vault" : /^\/vault\/[^/]+$/.test(path) ? path : null;
 }
 
-/** Writes the filters into the address, when the address is the list's and differs. */
+/** Writes the filters into the address (the open file stays), when the address is the Files screen's and differs. */
 export function writeAddress(history: "push" | "replace" = "replace"): void {
-  if (!onList()) return;
+  const path = vaultPath();
+  if (path === null) return;
   const qs = filterQuery();
-  const next = qs === "" ? "/vault" : `/vault?${qs}`;
+  const next = qs === "" ? path : `${path}?${qs}`;
   if (next === currentAddress()) return;
   UrlScheme.setUrl(next, { history });
 }
@@ -447,6 +490,7 @@ export function readAddress(): boolean {
   const f = parseFilters(currentAddress());
   const same =
     f.q === appliedQuery().trim() &&
+    f.in === (f.q === "" ? "all" : searchIn()) &&
     f.where === where() &&
     f.types.join(",") === types().join(",") &&
     f.added === added() &&
@@ -457,6 +501,7 @@ export function readAddress(): boolean {
   batch(() => {
     query.set(f.q);
     appliedQuery.set(f.q);
+    searchIn.set(f.in);
     where.set(f.where);
     types.set(f.types);
     added.set(f.added);
@@ -480,14 +525,37 @@ export function enterList(): void {
 
 /** The address moved while the list is up (a link, the back button, the sidebar): the filters follow it. */
 export function followAddress(): void {
-  if (!onList()) return;
+  if (vaultPath() === null) return;
   if (readAddress()) void loadList();
+}
+
+setVaultQuery(filterQuery);
+
+/** Opens a file next to the list (a new history entry: back closes it). The filters stay in the address. */
+export function openFile(id: string): void {
+  go({ screen: "vault", branch: null, item: id });
+}
+
+/** Moves the selection to another file without a history entry (the arrow keys): back does not step through every file passed. */
+export function selectFile(id: string, open: boolean): void {
+  const next = { screen: "vault" as const, branch: null, item: id };
+  if (open) replace(next);
+  else go(next);
 }
 
 /** From one file back to the list, with the filters the person had on. */
 export function backToList(): void {
   go({ screen: "vault", branch: null, item: null });
-  writeAddress("replace");
+}
+
+/** The file one step up or down the list from `from` (the first one when none is open); null at either end or with no list. */
+export function neighbour(from: string | null, step: 1 | -1): string | null {
+  const l = items() ?? [];
+  if (l.length === 0) return null;
+  const at = from === null ? -1 : l.findIndex((i) => i.id === from);
+  if (at < 0) return step === 1 ? l[0].id : l[l.length - 1].id;
+  const to = at + step;
+  return to < 0 || to >= l.length ? null : l[to].id;
 }
 
 /** While a file in view is still being read, look again every two seconds (at most 30 times). */
@@ -619,7 +687,7 @@ export const pickerError = signal<string | null>(null);
 
 export async function loadPicker(): Promise<void> {
   try {
-    const page = await api.files({ q: pickerQuery().trim() || undefined, limit: 20 });
+    const page = await api.files({ q: pickerQuery().trim() || undefined, in: "name", limit: 20 });
     batch(() => {
       pickerItems.set(page.items);
       pickerError.set(null);
@@ -793,6 +861,8 @@ export async function saveLabels(): Promise<void> {
       labelDraft.set(null);
       actionNotice.set(labels.length === 0 ? "Labels removed." : `Labels saved: ${labels.join(", ")}.`);
     });
+    // The list is beside the file now: its lock icon follows the labels.
+    void loadList();
   } catch (e) {
     // A label you are not cleared for is refused (403, "label_not_held"): the file would be hidden from you.
     actionError.set(refusal(e, "relabel"));
@@ -937,6 +1007,7 @@ export function resetVault(): void {
     added.set("");
     reading.set("");
     sortBy.set("newest");
+    searchIn.set("all");
     noVault.set(false);
     uploads.set([]);
     uploadLabels.set("");

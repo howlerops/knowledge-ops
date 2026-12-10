@@ -1673,7 +1673,7 @@ test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filter
   // A search with no match says so and offers a way back.
   await page.keyboard.press("Escape");
   await button("Remove filter: PDF").click();
-  await field(page, "Search file names").fill("zzz");
+  await field(page, "Search files").fill("zzz");
   await page.keyboard.press("Enter");
   await visible("No files match");
   await button("Clear filters", page).first().click();
@@ -1695,7 +1695,7 @@ test("ui_vault_search_runs_after_a_pause_with_no_button_and_a_stale_answer_is_dr
   await page.clock.pauseAt(new Date("2026-12-05T10:01:00Z"));
   const before = listPaths().length;
   // Typing does not ask on every key; a pause does.
-  await field(page, "Search file names").pressSequentially("pric");
+  await field(page, "Search files").pressSequentially("pric");
   await page.clock.runFor(200);
   assert.equal(listPaths().length, before, "asked before the pause");
   await page.clock.runFor(150);
@@ -1707,10 +1707,10 @@ test("ui_vault_search_runs_after_a_pause_with_no_button_and_a_stale_answer_is_dr
   await countIs("1 file");
   // A late answer to an old search is never shown: hold "pric", search "returns", release the old one.
   mock.holdFiles("play");
-  await field(page, "Search file names").fill("play");
+  await field(page, "Search files").fill("play");
   await page.keyboard.press("Enter");
   await until(() => listPaths().some((p) => /q=play/.test(p)), "the held search");
-  await field(page, "Search file names").fill("returns");
+  await field(page, "Search files").fill("returns");
   await page.keyboard.press("Enter");
   await visible("Returns policy.docx");
   mock.releaseFiles();
@@ -1720,7 +1720,7 @@ test("ui_vault_search_runs_after_a_pause_with_no_button_and_a_stale_answer_is_dr
   // The (x) clears the box and the search.
   await button("Clear search").click();
   await visible("Draft pricing.csv");
-  assert.equal(await field(page, "Search file names").inputValue(), "");
+  assert.equal(await field(page, "Search files").inputValue(), "");
 });
 
 test("ui_vault_each_pill_opens_a_menu_by_mouse_and_by_keyboard_and_says_its_choice", async () => {
@@ -1809,7 +1809,7 @@ test("ui_vault_filters_live_in_the_address_and_survive_reload_and_back", async (
   await page.keyboard.press("Escape");
   await pill("Sort: Newest").click();
   await menuItem("Name A to Z").click();
-  await field(page, "Search file names").fill("s");
+  await field(page, "Search files").fill("s");
   await page.keyboard.press("Enter");
   await until(() => /\/vault\?q=s&type=documents&sort=name$/.test(page.url()), "the address to hold the filters");
   const shown = await rowsShown();
@@ -1821,7 +1821,7 @@ test("ui_vault_filters_live_in_the_address_and_survive_reload_and_back", async (
   await page.getByRole("button", { name: "Sign in" }).click();
   await pill("Type: Documents").waitFor({ state: "visible" });
   await pill("Sort: Name").waitFor({ state: "visible" });
-  assert.equal(await field(page, "Search file names").inputValue(), "s");
+  assert.equal(await field(page, "Search files").inputValue(), "s");
   await until(async () => (await rowsShown()).join("|") === shown.join("|"), "the same list after a reload");
   // Back goes to the filters before the last change.
   await pill("Status").click();
@@ -1875,7 +1875,7 @@ const inView = async (name, pg) => {
 test("ui_vault_phone_first_screen_has_search_sort_and_filters_with_a_compact_upload_row", async () => {
   const { phone, pp } = await phoneVault();
   const vh = pp.viewportSize().height;
-  const search = await field(pp, "Search file names").boundingBox();
+  const search = await field(pp, "Search files").boundingBox();
   assert.ok(search && search.y + search.height < vh * 0.6, `the search box is low on the first screen: ${JSON.stringify(search)}`);
   assert.ok(await inView("Where", pp), "Where is not on the first screen");
   assert.ok(await inView("Type", pp), "Type is not on the first screen");

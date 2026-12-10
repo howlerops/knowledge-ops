@@ -8,7 +8,7 @@
 //  - The dev token (only where the server enables it): a bearer token held in memory.
 
 import { UrlScheme, openUrl, signal } from "nsh";
-import { api, describeError, setSessionEndedHandler, setToken } from "../api";
+import { api, ApiError, describeError, setPersonErasedHandler, setSessionEndedHandler, setToken } from "../api";
 import type { AuthConfig, Me } from "../api";
 import { resetAdminState } from "./admin";
 import { resetErase } from "./erase";
@@ -86,7 +86,7 @@ export async function signIn(token: string): Promise<void> {
     await enter();
   } catch (e) {
     setToken(null);
-    signInError.set(describeError(e));
+    signInError.set(e instanceof ApiError && e.code === "person_erased" ? refusalMessage("person_erased") : describeError(e));
   } finally {
     signInBusy.set(false);
   }
@@ -202,6 +202,13 @@ setSessionEndedHandler(() => {
   if (me() === null) return;
   clear();
   signInError.set("Your session ended. Sign in again.");
+});
+
+// 403 `person_erased` on any request (spec 0195): the account was erased. One clear message, then signed out.
+setPersonErasedHandler(() => {
+  stopWaiting();
+  if (me() !== null) clear();
+  signInError.set(refusalMessage("person_erased"));
 });
 
 void start();

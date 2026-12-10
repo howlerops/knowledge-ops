@@ -936,7 +936,7 @@ test("real_files_filters_by_type_and_search_and_sorts_by_name_on_the_real_server
   await until(async () => (await api("cara-token", "/v1/files?q=zz0183")).json.total === 3, "three uploads");
   const rows = () => page.evaluate(() => [...document.querySelectorAll('[aria-label^="Open zz0183"]')].map((e) => e.getAttribute("aria-label")));
   // Search as you type: no button, the list narrows by itself.
-  await field(page, "Search file names").fill("zz0183");
+  await field(page, "Search files").fill("zz0183");
   await visible("3 files");
   // Type: one group, then two.
   await button("Type").click();

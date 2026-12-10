@@ -1,7 +1,7 @@
 import { Notified } from "../ui/Toast";
-import { computed, effect, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
-import type { ScrollRef } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { cleanup, computed, effect, keymap, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import type { ScrollRef, ViewRef } from "nsh";
+import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Sheet } from "nsh/base";
 import type { VaultItem } from "../api";
 import { go, location } from "../state/router";
 import {
@@ -9,6 +9,7 @@ import {
   added,
   addedSummary,
   addView,
+  appliedQuery,
   activeFilters,
   actionError,
   backToList,
@@ -39,7 +40,9 @@ import {
   listLoading,
   loadDetail,
   loadMore,
+  neighbour,
   nextCursor,
+  openFile,
   noVault,
   pickAndUpload,
   placements,
@@ -49,16 +52,21 @@ import {
   readingShort,
   removeFilter,
   saveLabels,
+  searchIn,
+  SEARCH_IN_CHOICES,
   searchNow,
+  selectFile,
   setAdded,
   setQuery,
   setReading,
+  setSearchIn,
   setSort,
   setTypes,
   setWhere,
   shareAsk,
   shareChoices,
   shareWith,
+  snippetParts,
   text,
   textLines,
   textLoading,
@@ -82,13 +90,16 @@ import {
   statusSummary,
   STATUS_CHOICES,
 } from "../state/vault";
-import type { Added, Reading, SortBy, TypeGroup, Where } from "../state/vault";
-import { Button, FOCUS, TextButton } from "../ui/Button";
+import type { Added, Reading, SearchIn, SortBy, TypeGroup, Where } from "../state/vault";
+import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
 import { Icon } from "../ui/Icon";
 import { LAYOUT } from "../ui/tokens";
+import { material } from "../ui/Glass";
 import { Page } from "../ui/Page";
+import { Segmented } from "../ui/Tabs";
+import { collapsed } from "../state/shell";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { relative } from "./Ledger";
@@ -134,13 +145,22 @@ function ReadingChip(props: { item: { extraction: VaultItem["extraction"] } }) {
 
 // --- The list --------------------------------------------------------------------------------------
 
+/** The file the address says is open, if any (`/vault/<id>`). */
+const open = computed(() => location().item ?? null);
+/**
+ * Wide enough for the list and the open file side by side (spec 0195); below this the file opens as a sheet over the
+ * list. It is the width where the evidence panel stops being a sheet, too.
+ */
+const twoPane = () => windowSize().width >= LAYOUT.sheetBelow;
 /** A phone-sized window (spec 0186): the upload card is one row and the page header is just its title. */
 const phone = () => windowSize().width < LAYOUT.stackBelow;
+/** The list is in a narrow place: a phone, or the left pane beside an open file. Its bars are one row, scrolling sideways. */
+const tight = () => phone() || (open() !== null && twoPane());
 /** On a phone: whether the "who can read it, labels" options of the upload row are open. */
 const uploadOptions = signal(false);
 
 function UploadCard() {
-  const compact = () => phone();
+  const compact = () => tight();
   // "Everyone in the company" is "Company" and "The Sales team" is "Sales team", so it fits beside the button.
   const choiceLabel = () => (placements().find((p) => p.id === uploadPlacement())?.label ?? "").replace("Everyone in the company", "Company").replace(/^The /, "");
   const options = () => !compact() || uploadOptions();
@@ -238,15 +258,40 @@ function noTextLine(e: VaultItem["extraction"]): string {
   return `No readable text${why}, so answers cannot use this file.`;
 }
 
+/** The rows' views, so the arrow keys can move the focus along with the selection. */
+const rowRefs = new Map<string, ViewRef>();
+
+/** A passage of a file's text that matched the search, the matched words in bold on a tint. */
+function Snippet(props: { text: string }) {
+  const parts = () => snippetParts(props.text, appliedQuery());
+  return (
+    <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 2 }}>
+      <Each of={parts()}>
+        {(p) => <Text class={p().hit ? "rounded-sm bg-accent-soft font-semibold text-text" : ""}>{p().text}</Text>}
+      </Each>
+    </Text>
+  );
+}
+
 function Row(props: { item: VaultItem }) {
   const i = () => props.item;
+  const selected = () => open() === i().id;
+  const snippet = () => {
+    const m = i().match;
+    return m && m.in === "content" && m.snippet.trim() !== "" ? m.snippet : null;
+  };
+  cleanup(() => rowRefs.delete(props.item.id));
   return (
     <BaseButton
-      onPress={() => go({ screen: "vault", branch: null, item: i().id })}
+      onPress={() => openFile(i().id)}
+      selected={selected()}
       accessibilityLabel={`Open ${i().name}`}
-      class={`flex-row items-center gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
+      ref={(r: ViewRef) => rowRefs.set(i().id, r)}
+      class={`flex-row items-center gap-3 rounded-(--radius-card) border px-4 py-3 ${TC()} ${FOCUS} ${
+        selected() ? "border-accent bg-accent-soft" : "border-border bg-surface hover:bg-surface-2"
+      }`}
     >
-      <Icon name="file" tone="text-2" size={20} />
+      <Icon name="file" tone={selected() ? "accent" : "text-2"} size={20} />
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text" style={{ numberOfLines: 1 }}>
           {i().name}
@@ -254,6 +299,7 @@ function Row(props: { item: VaultItem }) {
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
           {`${kindLabel(i().mime, i().name)} · ${formatSize(i().size)} · ${i().mine ? "You" : (i().uploader_name ?? "Someone")} · ${whoSees(i())} · ${dateOf(i().uploaded_at)}`}
         </Text>
+        <If when={snippet()}>{(t) => <Snippet text={t()} />}</If>
         <If when={i().extraction.state === "none"}>
           <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel={`${i().name}: ${noTextLine(i().extraction)}`}>
             {noTextLine(i().extraction)}
@@ -268,6 +314,46 @@ function Row(props: { item: VaultItem }) {
   );
 }
 
+/**
+ * Up and Down move the selection along the list while the focus is on a row (spec 0195): the file beside it
+ * changes with no new history entry. They are bound only while the focus is in the rows, so the filter menus and
+ * the text fields keep their arrow keys.
+ */
+function RowKeys(props: { children: import("nsh").JSX.Element }) {
+  let unbind: (() => void)[] = [];
+  const step = (dir: 1 | -1) => {
+    const now = open();
+    const to = neighbour(now, dir);
+    if (to === null) return;
+    selectFile(to, now !== null);
+    setTimeout(() => rowRefs.get(to)?.focus(), 0);
+  };
+  const off = () => {
+    for (const u of unbind) u();
+    unbind = [];
+  };
+  cleanup(off);
+  return (
+    <View
+      class="gap-2"
+      onFocusIn={() => {
+        if (unbind.length > 0) return;
+        try {
+          unbind = [
+            keymap.bind("down", () => step(1), { when: "notEditing", repeat: true }),
+            keymap.bind("up", () => step(-1), { when: "notEditing", repeat: true }),
+          ];
+        } catch (_) {
+          unbind = [];
+        }
+      }}
+      onFocusOut={off}
+    >
+      {props.children}
+    </View>
+  );
+}
+
 /** Whether the scrolling part of the filter bar has more pills past its right edge (an arrow says so). */
 const moreRight = signal(true);
 let barRef: ScrollRef | undefined;
@@ -277,13 +363,16 @@ function Filters() {
   return (
     <View class="gap-3">
       <SearchBox
-        label="Search file names"
+        label="Search files"
         value={query()}
         onChange={setQuery}
         onSubmit={searchNow}
         onClear={clearQuery}
-        placeholder="Search by file name"
+        placeholder="Search names and contents"
       />
+      <If when={query().trim() !== "" || searchIn() !== "all"}>
+        <Segmented label="Search in" items={SEARCH_IN_CHOICES} value={searchIn()} onChange={(id) => setSearchIn(id as SearchIn)} />
+      </If>
       <View class="flex-row items-center gap-2">
         <View class="min-w-0 flex-1">
           <Scroll
@@ -291,7 +380,7 @@ function Filters() {
             scrollbar={false}
             class="flex-none"
             accessibilityLabel="Filters"
-            style={phone() && moreRight() ? { maskImage: "linear-gradient(90deg, #000 82%, #0000)" } : {}}
+            style={tight() && moreRight() ? { maskImage: "linear-gradient(90deg, #000 82%, #0000)" } : {}}
             scrollEventThrottle={50}
             onScroll={({ offset, contentSize, size }) => moreRight.set(offset.x + size.width < contentSize.width - 4)}
             ref={(r: ScrollRef) => (barRef = r)}
@@ -333,7 +422,7 @@ function Filters() {
               />
             </View>
           </Scroll>
-          <If when={phone() && moreRight()}>
+          <If when={tight() && moreRight()}>
             <BaseButton
               onPress={() => barRef?.scrollTo({ x: 10000, animated: true })}
               accessibilityLabel="More filters"
@@ -350,7 +439,7 @@ function Filters() {
           selected={[sortBy()]}
           active={sortBy() !== "newest"}
           align="end"
-          shown={phone() && sortBy() === "newest" ? "Sort" : null}
+          shown={tight() && sortBy() === "newest" ? "Sort" : null}
           onChange={([id]) => setSort(id as SortBy)}
         />
       </View>
@@ -387,7 +476,7 @@ function List() {
   return (
     <Page
       title="Vault"
-      description={phone() ? "" : "Files you and your colleagues added. Anyone can ask about a file they can read; what they may read is decided by where it was added and its labels."}
+      description={tight() ? "" : "Files you and your colleagues added. Anyone can ask about a file they can read; what they may read is decided by where it was added and its labels."}
     >
       <View class="gap-6">
         <If when={!noVault()} else={
@@ -403,11 +492,11 @@ function List() {
           <If when={items() === null}>
             <Skeleton rows={3} />
           </If>
-          <View class="gap-2">
+          <RowKeys>
             <Each of={items() ?? []} key={(i) => i.id}>
               {(i) => <Row item={i()} />}
             </Each>
-          </View>
+          </RowKeys>
           <If when={items() !== null && items()!.length === 0 && listError() === null && !listLoading()}>
             <If
               when={filtered()}
@@ -421,7 +510,7 @@ function List() {
             >
               <Empty icon="search" title="Nothing to show">
                 <View class="items-center gap-2">
-                  <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Try a different name, or take a filter off.</Text>
+                  <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Try different words, or take a filter off.</Text>
                   <Button label="Clear filters" variant="secondary" small onPress={clearFilters} />
                 </View>
               </Empty>

@@ -101,6 +101,21 @@ export function setSessionEndedHandler(fn: (() => void) | null): void {
   onSessionEnded = fn;
 }
 
+/** Called when any request is refused with 403 `person_erased`: the account was erased, so the session is over. */
+let onPersonErased: (() => void) | null = null;
+
+export function setPersonErasedHandler(fn: (() => void) | null): void {
+  onPersonErased = fn;
+}
+
+/** The error for a refused response; the session handlers hear about the two refusals that end a session. */
+async function refused(res: Response, path: string): Promise<ApiError> {
+  if (res.status === 401 && token === null && path !== "/v1/me") onSessionEnded?.();
+  const e = await failure(res);
+  if (e.status === 403 && e.code === "person_erased") onPersonErased?.();
+  return e;
+}
+
 function headers(json: boolean): Record<string, string> {
   const h: Record<string, string> = { "X-Requested-With": "ko" };
   if (token !== null) h["Authorization"] = `Bearer ${token}`;
@@ -142,11 +157,8 @@ async function send(
     if (isAbort(e)) throw new ApiError(0, "aborted", "stopped");
     throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
   }
-  if (!res.ok) {
-    // The cookie session ended (idle, expired or revoked): back to sign-in, said plainly.
-    if (res.status === 401 && token === null && path !== "/v1/me") onSessionEnded?.();
-    throw await failure(res);
-  }
+  // The cookie session ended (idle, expired or revoked): back to sign-in, said plainly.
+  if (!res.ok) throw await refused(res, path);
   return res;
 }
 
@@ -158,10 +170,7 @@ async function sendRaw(method: string, path: string, body: Blob, contentType: st
   } catch (e) {
     throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
   }
-  if (!res.ok) {
-    if (res.status === 401 && token === null) onSessionEnded?.();
-    throw await failure(res);
-  }
+  if (!res.ok) throw await refused(res, path);
   return res;
 }
 
@@ -349,6 +358,8 @@ export const api = {
   async files(q: {
     placement?: string;
     q?: string;
+    /** Where `q` looks (spec 0195): `name`, `content` or `all` (the server's default). */
+    in?: "name" | "content" | "all";
     owner?: "mine" | "others";
     type?: string;
     since?: string;
@@ -361,6 +372,7 @@ export const api = {
     const p = new URLSearchParams();
     if (q.placement) p.set("placement", q.placement);
     if (q.q) p.set("q", q.q);
+    if (q.q && q.in && q.in !== "all") p.set("in", q.in);
     if (q.owner) p.set("owner", q.owner);
     if (q.type) p.set("type", q.type);
     if (q.since) p.set("since", q.since);
@@ -390,10 +402,7 @@ export const api = {
     } catch (e) {
       throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
     }
-    if (!res.ok) {
-      if (res.status === 401 && token === null) onSessionEnded?.();
-      throw await failure(res);
-    }
+    if (!res.ok) throw await refused(res, "/v1/files");
     return (await res.json()) as Uploaded;
   },
   /** The original bytes. The server sends them as an attachment, never as a page. */

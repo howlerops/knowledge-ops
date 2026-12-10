@@ -3,6 +3,7 @@
 //! The index holds node ids and vectors only, never text. A vector hit is a candidate id and
 //! nothing more: callers must read it through the asker's view before using it.
 
+mod changes;
 mod indexer;
 mod memory;
 mod rrf;
@@ -14,6 +15,7 @@ use ko_kernel::{KernelError, NodeId, TenantId};
 use ko_models::ModelError;
 use ko_store::StoreError;
 
+pub use changes::{Delta, changes_since};
 pub use indexer::Indexer;
 pub use memory::MemoryIndex;
 pub use rrf::rrf;
