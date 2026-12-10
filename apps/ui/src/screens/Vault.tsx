@@ -140,7 +140,8 @@ const uploadOptions = signal(false);
 
 function UploadCard() {
   const compact = () => phone();
-  const choiceLabel = () => placements().find((p) => p.id === uploadPlacement())?.label ?? "";
+  // "Everyone in the company" is "Company" and "The Sales team" is "Sales team", so it fits beside the button.
+  const choiceLabel = () => (placements().find((p) => p.id === uploadPlacement())?.label ?? "").replace("Everyone in the company", "Company").replace(/^The /, "");
   const options = () => !compact() || uploadOptions();
   return (
     <Card>
@@ -159,7 +160,7 @@ function UploadCard() {
         <View class="flex-row items-center gap-3">
           <Button label="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
           <Text class="min-w-0 flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
-            {`For: ${choiceLabel()}`}
+            {uploadOptions() ? "" : choiceLabel()}
           </Text>
           <TextButton
             label={uploadOptions() ? "Hide options" : "Options"}
@@ -347,6 +348,7 @@ function Filters() {
           selected={[sortBy()]}
           active={sortBy() !== "newest"}
           align="end"
+          shown={phone() && sortBy() === "newest" ? "Sort" : null}
           onChange={([id]) => setSort(id as SortBy)}
         />
       </View>

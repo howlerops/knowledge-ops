@@ -727,3 +727,17 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   filters, the sort and `total` are then made in memory over that list. Fine for thousands, linear in the tenant's
   files. Pushing it down needs `ItemFilter` (in `ko-files`) to carry groups, times, status and an order, and a
   store index by (tenant, uploaded_at / name / size) so a page reads only its own rows.
+
+## Tenant rename (spec 0185)
+
+- `PATCH /v1/tenant` `{"name"}` (`src/tenant_name.rs`): admin only (403 otherwise); 200
+  `{"slug","name"}`; a bad name (empty or blank, missing, over 100 characters, a control
+  character) is 422 `invalid_name`; a body that is not JSON or has a non-string name is 400.
+  The slug and id never change. One audit entry `tenant_rename` (tenant id only, no name).
+  The rule lives in `ko_control::validate_tenant_name`; registries implement `set_name`.
+- `/v1/me` reads the name from the registry on every request (`Authed` calls `Runtime::tenant`),
+  so there is no cache here: another process on the same registry (`PgRegistry`) shows a rename
+  on its next request. A `FileRegistry` is one process only.
+- Start-up: `KO_DEV_TENANT_NAME` set (not blank) and different from an existing dev tenant's
+  name renames it and logs one line; unset or blank changes nothing; a refused name is logged
+  and the server starts with the old one (`rename_to_configured` in `src/serve.rs`).

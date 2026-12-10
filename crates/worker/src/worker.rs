@@ -980,6 +980,13 @@ impl Worker {
                 trigger_since(&rt, &sys, &before).await?;
             }
             Job::Detect { claims, .. } => {
+                // Claims erased since the job was queued say nothing to compare (spec 0187).
+                let erased = rt.graph.erased_claims(&sys, &claims).await?;
+                let claims: Vec<_> = claims.into_iter().filter(|c| !erased.contains(c)).collect();
+                if claims.is_empty() {
+                    tracing::info!("detect skipped: every claim is erased");
+                    return Ok(());
+                }
                 let before = head(&rt, &sys).await?;
                 let detection = rt
                     .conflicts
@@ -1184,7 +1191,37 @@ pub(crate) async fn run_ingest(
         // retry would start.
         rt.schedule_pack_refresh(&before, now).await?;
     }
-    let ingested = rt.pipeline.ingest(sys, sources, cause, now).await;
+    // Sources erased before the job ran, or while it ran, are not read: the graph refuses any
+    // commit that derives from one (at the head it commits on), and the job then runs again
+    // without it. A job whose sources are all erased has nothing to do and is done (spec 0187).
+    let mut live: Vec<ko_kernel::SourceId> = sources.to_vec();
+    let mut rounds = 0usize;
+    let ingested = loop {
+        let erased = rt.graph.erased_sources(sys, &live).await?;
+        live.retain(|s| !erased.contains(s));
+        if live.is_empty() {
+            tracing::info!(%tenant, "ingest skipped: every source is erased");
+            rt.index_since(&before).await;
+            return Ok(());
+        }
+        match rt
+            .pipeline
+            .ingest(sys, &live, cause.clone(), now)
+            .await
+        {
+            Err(ko_interview::IngestError::Graph(e))
+                if e.is_source_erased() && rounds < sources.len() =>
+            {
+                // Erased between the read and the commit: look again at which are.
+                rounds += 1;
+                let gone = rt.graph.erased_sources(sys, &live).await?;
+                if gone.is_empty() {
+                    break Err(ko_interview::IngestError::Graph(e));
+                }
+            }
+            other => break other,
+        }
+    };
     // Commits made before a failure are indexed too; a retry resumes after them.
     rt.index_since(&before).await;
     let report = ingested?;

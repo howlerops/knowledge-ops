@@ -107,6 +107,9 @@ pub struct Tx {
     pending_seal: BTreeMap<NodeId, Node>,
     /// Sources written as `Shredded`: their keys are destroyed at commit.
     pending_shred: Vec<SourceId>,
+    /// Sources `resolve_pending_claims` read at the head and found not erased (spec 0187): the
+    /// erased-source check does not read them again.
+    live_checked: BTreeSet<NodeId>,
 }
 
 impl Tx {
@@ -152,6 +155,7 @@ impl Tx {
             on_behalf,
             pending_seal: BTreeMap::new(),
             pending_shred: Vec::new(),
+            live_checked: BTreeSet::new(),
         })
     }
 
@@ -335,6 +339,11 @@ impl Tx {
                     .await?
                     .filter(|n| n.ty.as_str() == Source::TYPE)
                     .ok_or(GraphError::UnknownSource(*s))?;
+                // Read for its labels and scopes anyway: whether it is erased costs no read.
+                if self.graph.node_is_erased_source(&self.ctx, &node).await? {
+                    return Err(GraphError::Vault(ko_vault::VaultError::Shredded));
+                }
+                self.live_checked.insert(node.id);
                 let info = (node.labels, node.scopes);
                 fetched.insert(*s, info.clone());
                 infos.push(info);
@@ -376,6 +385,7 @@ impl Tx {
             return Err(StoreError::EmptyCommit.into());
         }
         self.resolve_pending_claims().await?;
+        self.refuse_erased_sources(&derived_from).await?;
         let head_ref = Ref::Commit(self.head.clone());
         let is_main = self.branch.is_main();
         let actor = self.on_behalf.as_ref().unwrap_or(self.ctx.actor()).clone();
@@ -449,6 +459,43 @@ impl Tx {
             self.graph.text_committed(&self.ctx, &commit).await;
         }
         Ok(commit)
+    }
+
+    /// Refuses the commit when it derives knowledge from an erased source (spec 0187): a source
+    /// named in the commit's `derived_from` or cited by a `derived_from` edge of the change set
+    /// (`assert_claim`). A source this transaction writes itself is not checked (a connector
+    /// deletion writes its source `Shredded` on purpose). The error is `Vault(Shredded)`, the
+    /// one a seal under an erased source's id already gives; `GraphError::is_source_erased`
+    /// names it. The check reads the sources
+    /// at the head the commit is pinned to, in the same step that pins it: an erase that lands
+    /// first moves the head (this commit is then read again at the new head), one that lands
+    /// after finds this commit's claims and retracts them. The key of an erase that has shredded
+    /// but not yet tombstoned counts as erased.
+    async fn refuse_erased_sources(&self, derived_from: &[SourceId]) -> Result<(), GraphError> {
+        let head_ref = Ref::Commit(self.head.clone());
+        let mut cited: BTreeSet<NodeId> = BTreeSet::new();
+        for change in &self.changes.changes {
+            if let ko_store::Change::PutEdge(e) = change
+                && e.ty.as_str() == DERIVED_FROM
+                && !self.put_ids.contains(&e.to)
+            {
+                cited.insert(e.to);
+            }
+        }
+        cited.extend(derived_from.iter().map(|s| NodeId::from(*s)));
+        for id in cited {
+            if self.put_ids.contains(&id) || self.live_checked.contains(&id) {
+                continue;
+            }
+            if self
+                .graph
+                .source_erased_at(&self.ctx, &head_ref, id)
+                .await?
+            {
+                return Err(GraphError::Vault(ko_vault::VaultError::Shredded));
+            }
+        }
+        Ok(())
     }
 
     /// Seals inline sources under their own keys and destroys the keys of shredded ones. Runs

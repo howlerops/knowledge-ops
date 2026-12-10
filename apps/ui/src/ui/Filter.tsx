@@ -42,6 +42,8 @@ export function FilterPill(props: {
   onChange: (ids: string[]) => void;
   /** Where the menu lines up with the pill. */
   align?: "start" | "end";
+  /** The words drawn on the pill when they should be fewer than its label (a phone's Sort: "Sort"); the label stays full for assistive technology. */
+  shown?: string | null;
 }) {
   const open = signal(false);
   const on = (id: string) => props.selected.includes(id);
@@ -69,7 +71,7 @@ export function FilterPill(props: {
       }`}
     >
       <Text class={`text-(length:--fs-ui) leading-(--lh-ui) ${props.active ? "font-medium text-accent" : "text-text-2"}`} style={{ numberOfLines: 1 }}>
-        {label()}
+        {props.shown ?? label()}
       </Text>
       <Icon name="chevron-down" tone={props.active ? "accent" : "text-2"} />
     </View>

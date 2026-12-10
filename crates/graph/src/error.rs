@@ -31,3 +31,11 @@ pub enum GraphError {
     #[error("this graph has no vault configured")]
     VaultMissing,
 }
+
+impl GraphError {
+    /// The write was refused because it derives knowledge from, or seals under, an erased
+    /// source (spec 0187). The job that made it has nothing to write: it is done, not failed.
+    pub fn is_source_erased(&self) -> bool {
+        matches!(self, GraphError::Vault(VaultError::Shredded))
+    }
+}

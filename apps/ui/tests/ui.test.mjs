@@ -1854,6 +1854,136 @@ test("ui_vault_the_filter_bar_is_one_row_and_nothing_overflows_on_a_phone", asyn
   await phone.close();
 });
 
+// --- Files on a phone (spec 0186) -------------------------------------------------------------------
+async function phoneVault(path = "/vault") {
+  const phone = await browser.newContext({ ...devices["iPhone 13"] });
+  const pp = await phone.newPage();
+  pp.setDefaultTimeout(LONG);
+  await signIn("ann-token", path, pp);
+  await pp.getByText("Draft pricing.csv").first().waitFor({ state: "visible" });
+  await pp.waitForTimeout(500);
+  return { phone, pp };
+}
+const inView = async (name, pg) => {
+  const b = await pg.getByRole("button", { name, exact: true }).boundingBox();
+  const vh = pg.viewportSize().height, vw = pg.viewportSize().width;
+  return b !== null && b.y >= 0 && b.y + b.height <= vh && b.x >= 0 && b.x + b.width <= vw + 1;
+};
+
+test("ui_vault_phone_first_screen_has_search_sort_and_filters_with_a_compact_upload_row", async () => {
+  const { phone, pp } = await phoneVault();
+  const vh = pp.viewportSize().height;
+  const search = await field(pp, "Search file names").boundingBox();
+  assert.ok(search && search.y + search.height < vh * 0.6, `the search box is low on the first screen: ${JSON.stringify(search)}`);
+  assert.ok(await inView("Where", pp), "Where is not on the first screen");
+  assert.ok(await inView("Type", pp), "Type is not on the first screen");
+  assert.ok(await inView("Sort: Newest", pp), "Sort is not reachable without swiping");
+  // The upload card is one row: no drop-area text, no placement choices, no labels field until Options is opened.
+  const t = await body(pp);
+  assert.ok(!t.includes("Pick files from this device"), "the full upload card is shown on a phone");
+  assert.equal(await button("Add for: Everyone in the company", pp).count(), 0);
+  const up = await button("Upload files", pp).boundingBox();
+  assert.ok(up && up.y + up.height < search.y, "the upload row is not above the search box");
+  // The bar scrolls, and says so: an arrow at its end takes the rest into view.
+  const more = button("More filters", pp);
+  await more.waitFor({ state: "visible" });
+  await more.click();
+  await pp.waitForTimeout(600);
+  assert.ok(await inView("Status", pp), "Status did not come into view");
+  await until(async () => (await button("More filters", pp).count()) === 0, "the arrow to go once the end is reached");
+  const m = await pp.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+  assert.equal(m.sw, m.iw, "the page scrolls sideways");
+  // Sort works from where it is.
+  await pill("Sort: Newest", pp).click();
+  await menuItem("Name A to Z", pp).click();
+  await until(async () => listPaths().some((p) => p.includes("sort=name")), "the sort request");
+  await phone.close();
+});
+
+test("ui_vault_phone_uploading_works_from_the_compact_row_and_its_options_open_on_demand", async () => {
+  const { phone, pp } = await phoneVault();
+  await pp.getByText("Only me").first().waitFor({ state: "visible" });
+  await pickInto("Upload files", [doc("terms.txt")], pp);
+  await pp.getByText("Added and read.").first().waitFor({ state: "visible" });
+  assert.equal(mock.state.uploads.length, 1);
+  assert.equal(mock.state.uploads[0].placement, "personal");
+  await button("Upload options: who can read it, labels", pp).click();
+  await button("Add for: Everyone in the company", pp).click();
+  await field(pp, "Sensitivity labels (optional)").waitFor({ state: "visible" });
+  await pickInto("Upload files", [doc("other.txt", "other bytes")], pp);
+  await until(async () => mock.state.uploads.length === 2, "the second upload");
+  assert.equal(mock.state.uploads[1].placement, "company");
+  await button("Hide upload options", pp).click();
+  await pp.getByText("Company", { exact: true }).first().waitFor({ state: "visible" });
+  await phone.close();
+});
+
+test("ui_vault_a_file_with_no_readable_text_says_so_on_its_row", async () => {
+  await openVault();
+  await visible("No readable text (the PDF has no text layer), so answers cannot use this file.");
+  // It is not "ready", "reading" or "failed": only Any shows it.
+  await pill("Status").click();
+  await menuItem("Ready").click();
+  await until(async () => !(await body()).includes("Scan 0042.pdf"), "the scan to leave Ready");
+  await pill("Status: Ready").click();
+  await menuItem("Could not be read").click();
+  await visible("Broken export.xlsx");
+  assert.ok(!(await body()).includes("Scan 0042.pdf"));
+  assert.ok(!(await body()).includes("No readable text"));
+});
+
+test("ui_filters_screenshots_for_files_on_a_phone_are_written", async () => {
+  const { phone, pp } = await phoneVault();
+  await pp.screenshot({ path: path.join(shotDir, "files-phone-first-screen.png") });
+  await button("Upload options: who can read it, labels", pp).click();
+  await pp.waitForTimeout(500);
+  await pp.screenshot({ path: path.join(shotDir, "files-phone-upload-options.png") });
+  await phone.close();
+  await signIn("ann-token", "/vault");
+  await page.getByText("Draft pricing.csv").first().waitFor({ state: "visible" });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(shotDir, "files-desktop.png") });
+});
+
+test("ui_settings_admin_renames_the_workspace_and_the_header_follows", async () => {
+  await signIn("lea-token", "/settings/models");
+  await visible("Workspace name");
+  assert.ok((await body()).includes("Northwind"));
+  assert.equal(await button("Save workspace name").isDisabled(), true, "save is on with nothing changed");
+  await field(page, "Workspace name").fill("  Contoso Retail ");
+  await button("Save workspace name").click();
+  await visible("The workspace is now called Contoso Retail.");
+  assert.deepEqual(mock.state.tenantBodies, [{ name: "Contoso Retail" }]);
+  await until(async () => (await body()).includes("Contoso Retail") && !(await body()).includes("Northwind"), "the header to show the new name");
+  // It sticks after a reload.
+  await signIn("lea-token", "/settings/models");
+  await visible("Contoso Retail");
+  await visible("Workspace name");
+  await page.screenshot({ path: path.join(shotDir, "settings-workspace-name.png") });
+});
+
+test("ui_settings_a_refused_workspace_name_shows_the_server_text_and_keeps_the_draft", async () => {
+  await signIn("lea-token", "/settings/models");
+  await field(page, "Workspace name").fill("x".repeat(81));
+  await button("Save workspace name").click();
+  await visible("the workspace name can be at most 80 characters");
+  assert.ok((await body()).includes("Northwind"), "the header changed on a refused name");
+  assert.equal(await field(page, "Workspace name").inputValue(), "x".repeat(81));
+  await field(page, "Workspace name").fill("   ");
+  await button("Save workspace name").click();
+  await visible("the workspace name cannot be empty");
+  assert.equal(mock.state.tenantName, "Northwind");
+});
+
+test("ui_settings_a_member_has_no_workspace_name_field_and_the_server_refuses_them", async () => {
+  await signIn("ann-token", "/settings/models");
+  await visible("This page isn't available");
+  assert.equal(await field(page, "Workspace name").count(), 0);
+  const res = await page.evaluate(async () => (await fetch("/v1/tenant", { method: "PATCH", headers: { authorization: "Bearer ann-token", "content-type": "application/json" }, body: JSON.stringify({ name: "Mine" }) })).status);
+  assert.equal(res, 403);
+  assert.equal(mock.state.tenantName, "Northwind");
+});
+
 test("ui_vault_filter_screenshots_are_written", async () => {
   const shot = (name, pg) => pg.screenshot({ path: path.join(shotDir, name) });
   const settle = (pg) => pg.waitForTimeout(600);
@@ -2163,7 +2293,7 @@ test("ui_vault_screenshots_are_written", async () => {
   const pp = await phone.newPage();
   pp.setDefaultTimeout(LONG);
   await signIn("ann-token", "/vault", pp);
-  await pp.getByText("Files you and your colleagues added").first().waitFor({ state: "visible" });
+  await pp.getByText("Draft pricing.csv").first().waitFor({ state: "visible" });
   await settle(pp);
   await shot("vault-phone.png", pp);
   await phone.close();
