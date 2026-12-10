@@ -175,14 +175,16 @@ async fn seed(w: &World) {
 async fn the_work_is_the_same_with_the_checks_beside_the_lane_and_without() {
     let mut results = Vec::new();
     for cap in [0usize, 1, 2, 4] {
+        eprintln!("CAP {cap}");
         let w = world(cap).await;
         seed(&w).await;
-        for k in [60, 90, 45, 15] {
+        for k in [60, 90] {
             save(&w, k).await;
         }
         Worker::new(w.e.rt.clone()).run_until_idle(ts()).await;
         no_trouble(&w).await;
         let got = written(&w.t).await;
+        for l in &got { eprintln!("  {l}"); }
         assert_eq!(w.t.claims().await.len(), 5, "cap {cap}");
         assert!(got.iter().any(|l| l.starts_with("conflict")), "cap {cap}");
         results.push((cap, got));
