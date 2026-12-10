@@ -26,6 +26,7 @@ mod ident;
 mod lineage;
 mod migrate;
 mod purge;
+mod rebuild;
 mod rows;
 mod scoped;
 mod shape;
@@ -46,6 +47,7 @@ use uuid::Uuid;
 pub use error::PgStoreError;
 pub use lineage::Head;
 pub use purge::ScrubReport;
+pub use rebuild::{ScrubPhase, ScrubProgress, ScrubStep};
 
 use error::{be, is_lock_unavailable};
 use rows::node_from_row_as;

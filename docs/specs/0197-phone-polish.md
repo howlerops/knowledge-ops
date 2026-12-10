@@ -79,6 +79,14 @@ overlapping a neighbour, equal left/right/bottom gaps to the viewport, and the p
 background extending to the bottom of the viewport (sample the pixel colours of a
 screenshot below the bar: not a flat band different from the wash).
 
+## Third screenshot (`docs/specs/assets/0198-owner-phone-file-text.png`), layout only
+
+12. On a file's detail the text box runs under the tab bar with no bottom inset (the
+    last lines are hidden behind the bar and cut by the band below it), and the compact
+    top bar is opaque. Same fixes as items 3 and 8; every scrolling screen gets a bottom
+    inset equal to the bar's height plus its gap. (Rendering the markdown itself is
+    item 0198.)
+
 ## Then, the whole app on a phone
 
 Walk every screen at 390x844 and 430x932 in light and dark (Ask empty and with an

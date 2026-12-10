@@ -1,0 +1,9 @@
+id = "0198"
+title = "Markdown shown properly; block editing where text is edited"
+spec = "docs/specs/0198-markdown-and-block-editor.md"
+wave = "109"
+kind = "code"
+depends_on = ["0197"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

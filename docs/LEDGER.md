@@ -223,6 +223,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0195 | Files list and detail side by side; content search in the UI | 108 | code | claude-code-standard | ready |  |
 | 0196 | An erased person's sessions and tokens stop working | 108 | fix | claude-code-standard | ready |  |
 | 0197 | Phone polish from the owner's screenshot of Ask | 109 | fix | claude-code-standard | blocked |  |
+| 0198 | Markdown shown properly; block editing where text is edited | 109 | code | claude-code-standard | blocked |  |
 
 <!-- adlc:end -->
 

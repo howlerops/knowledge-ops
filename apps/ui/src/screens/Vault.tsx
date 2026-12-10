@@ -288,7 +288,7 @@ function Row(props: { item: VaultItem }) {
       accessibilityLabel={`Open ${i().name}`}
       ref={(r: ViewRef) => rowRefs.set(i().id, r)}
       class={`flex-row items-center gap-3 rounded-(--radius-card) border px-4 py-3 ${TC()} ${FOCUS} ${
-        selected() ? "border-accent bg-accent-soft" : "border-border bg-surface hover:bg-surface-2"
+        selected() ? "border-accent bg-surface shadow-float dark:shadow-float-dark" : "border-border bg-surface hover:bg-surface-2"
       }`}
     >
       <Icon name="file" tone={selected() ? "accent" : "text-2"} size={20} />

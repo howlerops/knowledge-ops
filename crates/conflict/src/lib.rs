@@ -26,7 +26,7 @@ use ko_policy::Authorized;
 use ko_store::Commit;
 use serde::{Deserialize, Serialize};
 
-pub use detect::{MAX_CONCURRENT_CHECKS, STRUCTURAL_HINT};
+pub use detect::{Applied, DetectPlan, MAX_CONCURRENT_CHECKS, STRUCTURAL_HINT};
 pub use erase::NoteErasure;
 pub use error::ConflictError;
 pub use sweep::{MAX_RECHECKS, SWEEP_MARKER_TYPE, Sweep};
@@ -284,6 +284,65 @@ impl ConflictEngine {
             now,
         )
         .await
+    }
+
+    /// The model phase of [`ConflictEngine::detect`] (spec 0192, ADR 0020): reads the head of
+    /// `branch`, gathers the candidates, makes every model check and returns what it found. It
+    /// writes nothing and holds nothing, so a caller may run it without the tenant's lane and
+    /// write the result later with [`ConflictEngine::apply_detect`]. `ctx` must be a system ctx.
+    pub async fn plan_detect(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        new_claims: &[ClaimId],
+        now: DateTime<Utc>,
+    ) -> Result<DetectPlan, ConflictError> {
+        let carry = self.carry();
+        detect::plan(
+            &self.graph,
+            self.setup(carry.as_deref()),
+            ctx,
+            branch,
+            new_claims,
+            now,
+        )
+        .await
+    }
+
+    /// The write phase for a plan from [`ConflictEngine::plan_detect`]: records the findings on
+    /// the head of `branch` as it is now, in one commit pinned to it (none when there is nothing
+    /// to record: then no head is read at all). [`Applied::Stale`] when a claim the findings
+    /// name changed since the model saw it; nothing is written then and the caller plans again.
+    /// The result of a plan that is still valid equals what `detect` would have recorded.
+    pub async fn apply_detect(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        plan: &DetectPlan,
+        now: DateTime<Utc>,
+    ) -> Result<Applied, ConflictError> {
+        let carry = self.carry();
+        detect::apply(
+            &self.graph,
+            self.setup(carry.as_deref()),
+            ctx,
+            branch,
+            plan,
+            now,
+        )
+        .await
+    }
+
+    fn setup<'a>(&'a self, carry: Option<&'a carry::Carry>) -> detect::Setup<'a> {
+        detect::Setup {
+            model: &*self.model,
+            config: &self.config,
+            index: self.index.as_ref(),
+            retries: &self.retries,
+            per_claim_reads: self.per_claim_reads,
+            carry,
+            max_checks: self.check_concurrency,
+        }
     }
 
     /// Closes conflicts whose claims were retracted (erasure, correction). Run it as the

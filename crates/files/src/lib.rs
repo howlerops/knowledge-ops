@@ -10,6 +10,7 @@ mod error;
 mod files;
 mod item;
 mod parse;
+mod search;
 mod types;
 
 pub use error::FilesError;
@@ -17,4 +18,8 @@ pub use files::{Changed, Files};
 pub use types::{
     Attachments, Erased, Extracted, Extraction, Item, ItemFilter, ItemId, Limits, Perception,
     PerceptionScope, Placement, PlacementKind, Target, ThreadId, TurnId, Upload, Uploaded,
+};
+pub use search::{
+    FileGroup, FileHit, FilePage, FilePos, FileQuery, FileSort, Match, ReadState, SearchIn,
+    TypeTerm, file_group,
 };
