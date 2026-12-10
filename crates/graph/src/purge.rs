@@ -822,7 +822,18 @@ impl Graph {
         }
 
         let blanked: BTreeSet<NodeId> = plan.blanked.keys().copied().collect();
-        let history = self.read_history(ctx, &*store, &blanked).await?;
+        // The store reads the versions that mention the erased ids; a store that cannot walks
+        // every commit (spec 0190).
+        let history = match self
+            .read_history_probed(ctx, &*store, &plan, &blanked)
+            .await
+        {
+            Ok(h) => h,
+            Err(GraphError::Store(StoreError::Unsupported)) => {
+                self.read_history(ctx, &*store, &blanked).await?
+            }
+            Err(e) => return Err(e),
+        };
         let decisions = decide(&plan, &history);
         report.retained = decisions.retained;
 
@@ -926,6 +937,94 @@ impl Graph {
             record.purge = PurgeStatus::Done { at: now };
         }
         Ok(report)
+    }
+
+    /// The same history as [`Graph::read_history`], restricted to the versions a purge can
+    /// decide on, read from the store by what they mention (spec 0190): the versions that name
+    /// an erased claim, a removed node or an erased source; the versions of the erased sources
+    /// and of the blanked nodes; the questions a `spawned_by` edge ties to a conflict found;
+    /// the thread summaries of the threads whose turns were found. Work proportional to what
+    /// the erasure touched, not to the commits of the tenant.
+    async fn read_history_probed(
+        &self,
+        ctx: &TenantCtx,
+        store: &dyn Store,
+        plan: &PurgePlan,
+        blanked: &BTreeSet<NodeId>,
+    ) -> Result<History, GraphError> {
+        let mut history = History::default();
+        let take = |history: &mut History, versions: Vec<ko_store::NodeVersion>| {
+            for v in versions {
+                let node = v.node;
+                if !INTEREST.contains(&node.ty.as_str()) && !blanked.contains(&node.id) {
+                    continue;
+                }
+                let slot = history.versions.entry(node.id).or_default();
+                if !slot.iter().any(|x| x.props == node.props) {
+                    slot.push(node);
+                }
+            }
+        };
+        let mut named: BTreeSet<NodeId> = plan.claims.clone();
+        named.extend(plan.removed.iter().copied());
+        named.extend(plan.entities.iter().copied());
+        named.extend(plan.sources.keys().copied());
+        let named: Vec<NodeId> = named.into_iter().collect();
+        take(
+            &mut history,
+            store.node_versions_mentioning(ctx, &named).await?,
+        );
+        let mut own: Vec<NodeId> = plan.sources.keys().copied().collect();
+        own.extend(blanked.iter().copied());
+        take(&mut history, store.node_versions(ctx, &own).await?);
+
+        // Questions spawned by a conflict that quotes an erased claim.
+        let claims: BTreeSet<String> = plan.claims.iter().map(ToString::to_string).collect();
+        let conflicts: Vec<NodeId> = history
+            .of("Conflict")
+            .filter(|n| {
+                strings_of(&n.props, "claims")
+                    .iter()
+                    .any(|c| claims.contains(c))
+            })
+            .map(|n| n.id)
+            .collect();
+        if !conflicts.is_empty() {
+            let edges = store.edges_to_ever(ctx, &conflicts, SPAWNED_BY).await?;
+            let questions: Vec<NodeId> = edges.iter().map(|e| e.from).collect();
+            for e in edges {
+                history.spawned.insert((e.from, e.to));
+            }
+            take(&mut history, store.node_versions(ctx, &questions).await?);
+        }
+        // The turns a capture proposal came from (the report says the person's message stays).
+        let turns: Vec<NodeId> = history
+            .of("CaptureProposal")
+            .filter_map(|n| str_of(&n.props, "turn"))
+            .filter_map(|t| t.parse::<Uuid>().ok())
+            .map(NodeId::from_uuid)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !turns.is_empty() {
+            take(&mut history, store.node_versions(ctx, &turns).await?);
+        }
+        // Thread summaries cover the turns below an index: the threads of the turns found.
+        let threads: Vec<NodeId> = history
+            .of("Turn")
+            .filter_map(|n| str_of(&n.props, "thread"))
+            .filter_map(|t| t.parse::<Uuid>().ok())
+            .map(NodeId::from_uuid)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !threads.is_empty() {
+            take(
+                &mut history,
+                store.node_versions_mentioning(ctx, &threads).await?,
+            );
+        }
+        Ok(history)
     }
 
     /// Every version of the derived node types, and every `spawned_by` edge, in the commits
