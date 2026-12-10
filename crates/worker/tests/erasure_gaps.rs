@@ -53,12 +53,11 @@ fn erase_begins(w: &World, source: SourceId) -> Racer {
                 .await
                 .unwrap();
             let mut tx = graph.tx(&sys, &BranchName::main()).await.unwrap();
-            let mut props = Props::new();
-            props.insert("title".to_owned(), serde_json::json!("unrelated"));
+            // A type the extractor's re-pin accepts as unread (`UNREAD_TYPES`).
             tx.put_node(Node {
                 id: NodeId::new(),
-                ty: TypeName::new("Doc"),
-                props,
+                ty: TypeName::new("TopicStats"),
+                props: Props::new(),
                 labels: LabelSet::empty(),
                 scopes: Default::default(),
             })
@@ -106,6 +105,7 @@ async fn a_source_erased_while_its_job_runs_adds_no_claim_and_the_job_is_done() 
         .push_back(erase_begins(&w, s));
 
     assert!(Worker::new(w.e.rt.clone()).run_once(ts()).await);
+    eprintln!("DBG {:?} attempts {:?}", w.counting.commits(), w.counting.ingest_attempts.lock().unwrap());
 
     assert!(
         w.counting.ingest_racers.lock().unwrap().is_empty(),
