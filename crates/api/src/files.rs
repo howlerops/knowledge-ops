@@ -564,29 +564,29 @@ fn matches_types(terms: &[TypeTerm], i: &Item) -> bool {
 /// What reading a file has come to, for the `status` filter. A file with no text to find is
 /// none of the three (the item chip says "No text found").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reading {
-    Ready,
-    Reading,
+enum ReadState {
+    Done,
+    Waiting,
     Failed,
 }
 
-fn parse_status(raw: &str) -> ApiResult<Reading> {
+fn parse_status(raw: &str) -> ApiResult<ReadState> {
     match raw {
-        "ready" => Ok(Reading::Ready),
-        "reading" => Ok(Reading::Reading),
-        "failed" => Ok(Reading::Failed),
+        "ready" => Ok(ReadState::Done),
+        "reading" => Ok(ReadState::Waiting),
+        "failed" => Ok(ReadState::Failed),
         _ => Err(ApiError::bad_request(
             "status must be ready, reading or failed",
         )),
     }
 }
 
-fn reading_matches(want: Reading, e: &Extraction) -> bool {
+fn reading_matches(want: ReadState, e: &Extraction) -> bool {
     matches!(
         (want, e),
-        (Reading::Ready, Extraction::Done { .. })
-            | (Reading::Reading, Extraction::Pending)
-            | (Reading::Failed, Extraction::Failed { .. })
+        (ReadState::Done, Extraction::Done { .. })
+            | (ReadState::Waiting, Extraction::Pending)
+            | (ReadState::Failed, Extraction::Failed { .. })
     )
 }
 
