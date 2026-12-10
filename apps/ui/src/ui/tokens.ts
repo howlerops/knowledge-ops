@@ -17,6 +17,13 @@ export const LAYOUT = {
   sheetBelow: 1100,
   /** Below this window width conflict statements stack. */
   stackBelow: 700,
+  /** Height of the phone's floating tab bar and its gap to the screen's edge. */
+  tabBar: 64,
+  tabBarGap: 12,
+  /** Height of the phone's navigation bar (the large title sits under it). */
+  navBar: 48,
+  /** Height of the desktop header with the breadcrumb. */
+  header: 52,
 } as const;
 
 /** Durations in milliseconds. */
@@ -37,6 +44,8 @@ export const TYPE = {
   prose: [16, 26],
   h2: [20, 26],
   h1: [28, 34],
+  title: [22, 28],
+  large: [34, 41],
 } as const;
 
 /** The shipped control heights, in points (`control-h`, `control-h-sm`). */
