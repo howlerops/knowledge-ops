@@ -1,6 +1,6 @@
 //! `impl Store for PgStore`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -11,8 +11,8 @@ use ko_store::job_reads;
 use ko_store::merge::{Merge, three_way};
 use ko_store::snapshot::{Snapshot, changes_from_diff};
 use ko_store::{
-    BranchInfo, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution, Purge,
-    Purged, Ref, SearchHit, Store, StoreError,
+    BranchInfo, ChangeSet, Choice, Commit, Diff, Item, MergeOutcome, MergeResolution, NodeVersion,
+    Purge, Purged, Ref, SearchHit, Store, StoreError, props_mention,
 };
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::error::{be, is_deadlock};
 use crate::ident::{commit_id, tokens};
 use crate::lineage::{Head, all_commits, ancestors};
-use crate::rows::{commit_from_row, edge_from_row, node_from_row};
+use crate::rows::{commit_from_row, edge_from_row, node_from_row, version_from_row};
 use crate::scoped::{edges_bytes, key, nodes_bytes, opt_edge_bytes, opt_node_bytes, scoped};
 use crate::shape::Statement;
 use crate::write::write_commit;

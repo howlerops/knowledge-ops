@@ -22,7 +22,7 @@ let browser, ctx, page;
 const problems = [];
 const button = (name, pg = page) => pg.getByRole("button", { name, exact: true });
 const providerButton = (pg = page) => button("Continue with Dex", pg);
-const inApp = (pg = page) => button("Open menu", pg).or(button("New question", pg).first()).first().waitFor({ state: "visible" });
+const inApp = (pg = page) => button("More", pg).or(button("New question", pg).first()).first().waitFor({ state: "visible" });
 const cookies = async () => (await ctx.cookies(origin)).filter((c) => c.name === "ko_session");
 const shot = (pg, name) => pg.screenshot({ path: path.join(shots, `oidc-real-${name}.png`) });
 

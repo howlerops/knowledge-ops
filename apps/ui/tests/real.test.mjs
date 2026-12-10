@@ -112,7 +112,7 @@ async function signIn(token, startPath = "/", pg = page) {
   await pg.getByRole("button", { name: "Sign in" }).click();
   // .first(): the "isn't available" page has its own New question button, and two matches reject.
   await button("New question", pg).first().waitFor({ state: "visible" }).catch(async () => {
-    await button("Open menu", pg).waitFor({ state: "visible" });
+    await button("More", pg).waitFor({ state: "visible" });
   });
 }
 async function ask(q, pg = page) {
@@ -633,7 +633,7 @@ async function identity(email, name, verified = true) {
   assert.equal((await fetch(`${fakeOidc}/fake/identity?${q}`)).status, 200);
 }
 const providerButton = (pg = page) => button("Continue with Fake ID", pg);
-const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("Open menu", pg).waitFor({ state: "visible" }));
+const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("More", pg).waitFor({ state: "visible" }));
 async function viaProvider(pg = page, c = ctx) {
   const popup = c.waitForEvent("page");
   await providerButton(pg).click();

@@ -52,7 +52,7 @@ async function signIn(token, startPath = "/", pg = page) {
   await field(pg, "Dev token").fill(token);
   await pg.getByRole("button", { name: "Sign in" }).click();
   await button("New question", pg).waitFor({ state: "visible" }).catch(async () => {
-    await button("Open menu", pg).waitFor({ state: "visible" });
+    await button("More", pg).waitFor({ state: "visible" });
   });
 }
 async function ask(q, pg = page) {
@@ -624,10 +624,11 @@ test("ui_mobile_layout_sidebar_overlay_and_evidence_sheet", async () => {
   mock.releaseAsk();
   await signIn("ann-token", "/", pg);
   assert.equal(await button("New question", pg).count(), 1); // the top bar's
-  await button("Open menu", pg).click();
-  await pg.getByText("Open questions").first().waitFor({ state: "visible" });
+  await button("More", pg).click();
+  await button("Sign out", pg).waitFor({ state: "visible" });
+  await button("Open questions", pg).click();
+  await button("Sign out", pg).waitFor({ state: "hidden" });
   await button("Ask", pg).click();
-  await pg.getByText("Open questions").first().waitFor({ state: "hidden" });
   await ask(Q.default, pg);
   await pg.getByText("Northwind has 42 active customers").first().waitFor({ state: "visible" });
   await button("Citation 1", pg).click();
@@ -653,9 +654,9 @@ test("ui_dark_mode_tokens_applied", async () => {
     }
     return { bg: [...bg], fg: [...fg] };
   });
-  assert.ok(found.bg.includes("rgb(16, 17, 20)"), `page bg missing: ${found.bg}`);
-  assert.ok(found.bg.includes("rgb(23, 25, 29)"), "surface missing");
-  assert.ok(found.fg.includes("rgb(232, 234, 238)"), `text colour missing: ${found.fg}`);
+  assert.ok(found.bg.includes("rgb(8, 8, 12)"), `page bg missing: ${found.bg}`);
+  assert.ok(found.bg.includes("rgb(28, 28, 31)"), "surface missing");
+  assert.ok(found.fg.includes("rgb(242, 242, 247)"), `text colour missing: ${found.fg}`);
   assert.ok(!found.bg.includes("rgb(250, 250, 251)"), "light page colour in dark mode");
   await dark.close();
 });
@@ -1182,7 +1183,7 @@ async function signedOut(auth, pg = page) {
 }
 const providerButton = (pg = page) => button("Continue with Fake ID", pg);
 const devField = (pg = page) => field(pg, "Dev token");
-const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("Open menu", pg).waitFor({ state: "visible" }));
+const inApp = (pg = page) => button("New question", pg).waitFor({ state: "visible" }).catch(() => button("More", pg).waitFor({ state: "visible" }));
 /** Presses the provider button and returns the tab the server's login opened. */
 async function providerSignIn(pg = page, c = ctx) {
   const popup = c.waitForEvent("page");
@@ -1681,7 +1682,7 @@ test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filter
 // --- Files filters (spec 0183) --------------------------------------------------------------------
 const listPaths = () => mock.log.filter((r) => r.method === "GET" && r.path.startsWith("/v1/files?")).map((r) => r.path);
 // The file rows, in order: each is a button labelled "Open <name>" (the sidebar's "Open questions" is not one).
-const rowsShown = (pg = page) => pg.evaluate(() => [...document.querySelectorAll('[aria-label^="Open "]')].map((e) => e.getAttribute("aria-label")).filter((l) => l !== "Open questions" && l !== "Open menu"));
+const rowsShown = (pg = page) => pg.evaluate(() => [...document.querySelectorAll('[aria-label^="Open "]')].map((e) => e.getAttribute("aria-label")).filter((l) => l !== "Open questions" && l !== "Open menu" && l !== "Open more"));
 const gone = (t) => until(async () => !(await body()).includes(t), `${t} to leave the list`);
 const countIs = (t) => until(async () => (await body()).includes(t), `the count line "${t}"`);
 

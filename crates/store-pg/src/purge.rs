@@ -209,7 +209,7 @@ impl PgStore {
             .execute(&mut *tx)
             .await
             .map_err(be)?;
-        let redacted: BTreeSet<CommitId> = sqlx::query_scalar(
+        let redacted: BTreeSet<CommitId> = sqlx::query_scalar::<_, String>(
             "UPDATE commits SET redacted = true WHERE tenant = $1 AND seq = ANY($2::bigint[]) RETURNING id",
         )
         .bind(tenant)
