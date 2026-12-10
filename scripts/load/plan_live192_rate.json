@@ -21,7 +21,7 @@
      "secs": 120,
      "warm": 2,
      "drain": 1800,
-     "pre": 679
+     "pre": 425
     },
     {
      "workload": "snapshot",
@@ -36,7 +36,7 @@
    "env": {
     "KO_INDEX_DIR": "/var/tmp/ko-load192/index",
     "RUST_LOG": "warn,ko_worker::worker=debug,ko_worker::text_search=debug,ko_worker::lane=info",
-    "KO_ACCT_FILE": "/var/tmp/ko-load192/res/acct-r40_new.jsonl"
+    "KO_ACCT_FILE": "/var/tmp/ko-load192/res/acct-r25_new.jsonl"
    },
    "seed_concurrency": 8,
    "seed_drain": 3600,
