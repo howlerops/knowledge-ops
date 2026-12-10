@@ -178,7 +178,11 @@ async fn fixture(test: &str, filler: usize) -> Option<Fixture> {
     let mut nodes = Vec::new();
     for chunk in 0..filler.div_ceil(100) {
         let batch: Vec<Node> = (chunk * 100..((chunk + 1) * 100).min(filler))
-            .map(|i| claim(&format!("filler statement number {i} of the tenant, with words")))
+            .map(|i| {
+                claim(&format!(
+                    "filler statement number {i} of the tenant, with words"
+                ))
+            })
             .collect();
         put(&store, &c, 10 + chunk as i64, &batch).await;
         nodes.extend(batch);
@@ -343,13 +347,22 @@ async fn commits_between_steps_are_copied() {
     let mut t = 30;
     for i in 0..30 {
         t += 1;
-        put(store, c, t, &[claim(&format!("written during the copy {i}"))]).await;
+        put(
+            store,
+            c,
+            t,
+            &[claim(&format!("written during the copy {i}"))],
+        )
+        .await;
         t += 1;
         put(
             store,
             c,
             t,
-            &[with(&f.filler[i * 8], &format!("rewritten during the copy {i}"))],
+            &[with(
+                &f.filler[i * 8],
+                &format!("rewritten during the copy {i}"),
+            )],
         )
         .await;
     }
@@ -389,10 +402,17 @@ async fn commits_between_steps_are_copied() {
         assert_eq!(found.len(), 1, "{text}");
     }
     let side = store
-        .nodes_by_type(c, &Ref::Branch(BranchName::new("side").unwrap()), &TypeName::new("Claim"))
+        .nodes_by_type(
+            c,
+            &Ref::Branch(BranchName::new("side").unwrap()),
+            &TypeName::new("Claim"),
+        )
         .await
         .unwrap();
-    assert!(side.iter().any(|n| n.props["statement"] == json!("on the side branch")));
+    assert!(
+        side.iter()
+            .any(|n| n.props["statement"] == json!("on the side branch"))
+    );
     f.db.cleanup().await;
 }
 
@@ -429,7 +449,11 @@ async fn a_purge_between_steps_ends_the_run_and_the_next_scrub_has_both_erasures
         .await
         .unwrap();
     assert_eq!(purged.versions, 1);
-    assert_eq!(run_phase(pool, c).await, None, "the run ended with the purge");
+    assert_eq!(
+        run_phase(pool, c).await,
+        None,
+        "the run ended with the purge"
+    );
     assert!(!table_exists(pool, &shadow).await, "its copy was dropped");
     assert!(store.scrub_pending(c).await.unwrap());
     finish(store, c).await;
@@ -476,12 +500,15 @@ async fn a_crash_between_the_swap_and_the_drop_leaves_the_scrub_due_until_the_ne
         }
     }
     assert_eq!(run_phase(pool, c).await.as_deref(), Some("drop"));
-    assert!(table_exists(pool, &old).await, "the old table is still there");
+    assert!(
+        table_exists(pool, &old).await,
+        "the old table is still there"
+    );
     assert!(
         f.store.scrub_pending(c).await.unwrap(),
         "the scrub is due while the old table holds the text"
     );
-    assert_eq!(f.store.scrub_in_progress(c).await.unwrap(), true);
+    assert!(f.store.scrub_in_progress(c).await.unwrap());
     if let Ok(fl) = &files {
         checkpoint(pool).await;
         old_files = fl.of_table(pool, &old).await;
@@ -538,7 +565,10 @@ async fn an_older_snapshot_stops_the_steps() {
     }
     assert_eq!(run_phase(pool, c).await, None, "nothing was begun");
     assert!(store.scrub_pending(c).await.unwrap());
-    sqlx::raw_sql("ROLLBACK").execute(&mut holder).await.unwrap();
+    sqlx::raw_sql("ROLLBACK")
+        .execute(&mut holder)
+        .await
+        .unwrap();
     holder.close().await.unwrap();
     finish(store, c).await;
     assert!(!store.scrub_pending(c).await.unwrap());
@@ -588,7 +618,13 @@ async fn a_database_from_before_the_table_of_runs_is_migrated_and_scrubbed() {
     old.create_graph(&c, meta(0)).await.unwrap();
     let target = claim(&format!("the {MARKER} is blue"));
     put(&old, &c, 1, std::slice::from_ref(&target)).await;
-    put(&old, &c, 2, &[with(&target, &format!("the {MARKER} again"))]).await;
+    put(
+        &old,
+        &c,
+        2,
+        &[with(&target, &format!("the {MARKER} again"))],
+    )
+    .await;
     for i in 0..30 {
         put(&old, &c, 3 + i, &[claim(&format!("old tenant row {i}"))]).await;
     }

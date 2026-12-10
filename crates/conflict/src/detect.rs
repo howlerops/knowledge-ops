@@ -1690,7 +1690,7 @@ impl DetectPlan {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
     /// Written (or nothing to write).
-    Done(Detection),
+    Done(Box<Detection>),
     /// A claim the plan depends on changed between the plan and now (retracted, superseded,
     /// reworded, erased): the findings may no longer hold, and the caller plans again.
     Stale,
@@ -1777,15 +1777,15 @@ pub(crate) async fn apply(
 ) -> Result<Applied, ConflictError> {
     if plan.structural {
         let detection = detect(graph, setup, ctx, branch, &plan.order, now).await?;
-        return Ok(Applied::Done(detection));
+        return Ok(Applied::Done(Box::new(detection)));
     }
     if plan.findings.is_empty() {
-        return Ok(Applied::Done(Detection {
+        return Ok(Applied::Done(Box::new(Detection {
             conflicts: Vec::new(),
             questions: Vec::new(),
             supports: Vec::new(),
             commit: None,
-        }));
+        })));
     }
     let store = graph.system_store(ctx)?;
     let message = format!("detect conflicts for {} new claim(s)", plan.order.len());
@@ -1810,7 +1810,7 @@ pub(crate) async fn apply(
             {
                 repins += 1;
             }
-            other => return other.map(Applied::Done),
+            other => return other.map(|found| Applied::Done(Box::new(found))),
         }
     }
 }

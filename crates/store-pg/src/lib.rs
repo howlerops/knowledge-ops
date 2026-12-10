@@ -49,6 +49,8 @@ use uuid::Uuid;
 pub use error::PgStoreError;
 pub use lineage::Head;
 pub use purge::ScrubReport;
+#[doc(hidden)]
+pub use rebuild::last_swap_millis;
 pub use rebuild::{ScrubPhase, ScrubProgress, ScrubStep};
 
 use error::{be, is_lock_unavailable};

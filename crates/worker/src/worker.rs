@@ -488,7 +488,16 @@ impl Worker {
             return Lane::Ran;
         }
 
-        if staging && !erasing && matches!(held.first(), Some(Held { job: Job::Ingest { .. }, .. })) {
+        if staging
+            && !erasing
+            && matches!(
+                held.first(),
+                Some(Held {
+                    job: Job::Ingest { .. },
+                    ..
+                })
+            )
+        {
             // Extraction on the lane, the conflict checks beside it (spec 0192).
             return self.run_staged(held, lane, now).await;
         }

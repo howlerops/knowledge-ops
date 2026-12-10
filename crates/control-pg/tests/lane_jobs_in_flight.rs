@@ -74,13 +74,11 @@ async fn a_lapsed_lease_of_one_of_several_in_flight_is_leased_again_and_the_rest
     assert_eq!(lane(&q1, &[a]).await, Some(second));
 
     // The process that held the first one stopped: its lease passes, the second's does not.
-    sqlx::query(
-        "UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1",
-    )
-    .bind(first as i64)
-    .execute(&db.pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1")
+        .bind(first as i64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     assert_eq!(lane(&q2, &[a]).await, Some(first));
     assert_eq!(lane(&q2, &[a]).await, None);
     q1.done(second).await.unwrap();

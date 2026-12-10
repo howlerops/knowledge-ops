@@ -332,7 +332,7 @@ impl Worker {
                 .scoped(rt.conflicts.apply_detect(&sys, &main, &plan, now))
                 .await?
             {
-                Applied::Done(found) => break (lane, found),
+                Applied::Done(found) => break (lane, *found),
                 Applied::Stale => {
                     replans += 1;
                     tracing::debug!(%tenant, replans, "a claim the checks name changed: checking again");

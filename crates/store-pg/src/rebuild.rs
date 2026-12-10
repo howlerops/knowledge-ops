@@ -71,6 +71,15 @@ const SWAP_RETRY_PAUSE: Duration = Duration::from_millis(25);
 /// `scrub` gives up after this many steps of a second each.
 const SCRUB_MAX_STEPS: u32 = 7_200;
 
+static LAST_SWAP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long the most recent swap of this process held its locks, from `BEGIN` to `COMMIT`, in
+/// milliseconds (0 before any). For tests and measurements.
+#[doc(hidden)]
+pub fn last_swap_millis() -> u64 {
+    LAST_SWAP_MS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Where a scrub run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrubPhase {
@@ -285,7 +294,12 @@ impl PgStore {
             let Some(due) = due else {
                 // Nothing is due. (A run left by a purge that was undone is dropped with it.)
                 let size = relation_size(&mut conn, &t).await?;
-                return Ok(ScrubStep::Done(report(Holders::default(), true, size, size)));
+                return Ok(ScrubStep::Done(report(
+                    Holders::default(),
+                    true,
+                    size,
+                    size,
+                )));
             };
             // A snapshot at or before the purge may keep the old tuples through any copy.
             let held = holders(&mut conn, &xid32(due)).await?;
@@ -345,11 +359,12 @@ impl PgStore {
                 }
             }
             if started.elapsed() >= budget {
-                let rows_copied = sqlx::query_scalar("SELECT rows_copied FROM scrub_runs WHERE tenant = $1")
-                    .bind(tenant)
-                    .fetch_optional(&self.pool)
-                    .await?
-                    .unwrap_or(run.rows_copied);
+                let rows_copied =
+                    sqlx::query_scalar("SELECT rows_copied FROM scrub_runs WHERE tenant = $1")
+                        .bind(tenant)
+                        .fetch_optional(&self.pool)
+                        .await?
+                        .unwrap_or(run.rows_copied);
                 return Ok(ScrubStep::More(ScrubProgress { phase, rows_copied }));
             }
         }
@@ -532,19 +547,29 @@ impl PgStore {
             tx.rollback().await?;
             return Ok(Unit::Gone);
         }
-        let (copied, commits, last) =
-            copy_tail(&mut tx, tenant, t, &cur.shadow, cur.wm, target, TAIL_COMMITS).await?;
+        let (copied, commits, last) = copy_tail(
+            &mut tx,
+            tenant,
+            t,
+            &cur.shadow,
+            cur.wm,
+            target,
+            TAIL_COMMITS,
+        )
+        .await?;
         let new_wm = if commits < TAIL_COMMITS {
             target.max(cur.wm)
         } else {
             last.unwrap_or(cur.wm)
         };
-        sqlx::query("UPDATE scrub_runs SET wm = $2, rows_copied = rows_copied + $3 WHERE tenant = $1")
-            .bind(tenant)
-            .bind(new_wm)
-            .bind(copied)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE scrub_runs SET wm = $2, rows_copied = rows_copied + $3 WHERE tenant = $1",
+        )
+        .bind(tenant)
+        .bind(new_wm)
+        .bind(copied)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(Unit::Progress)
     }
@@ -569,9 +594,11 @@ impl PgStore {
             }
             Ok(None) => {
                 tx.commit().await?;
+                let swap_ms = at.elapsed().as_millis() as u64;
+                LAST_SWAP_MS.store(swap_ms, std::sync::atomic::Ordering::Relaxed);
                 tracing::info!(
                     tenant = %tenant,
-                    swap_ms = at.elapsed().as_millis() as u64,
+                    swap_ms,
                     rows_copied = run.rows_copied,
                     "scrub swap"
                 );
@@ -710,11 +737,13 @@ impl PgStore {
                 .await?;
             if let Some(due) = run.due_xid {
                 // Only the mark this scrub served: a purge that committed meanwhile keeps its own.
-                sqlx::query("UPDATE graphs SET scrub_xid = NULL WHERE tenant = $1 AND scrub_xid = $2")
-                    .bind(tenant)
-                    .bind(due)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "UPDATE graphs SET scrub_xid = NULL WHERE tenant = $1 AND scrub_xid = $2",
+                )
+                .bind(tenant)
+                .bind(due)
+                .execute(&mut *tx)
+                .await?;
             }
             sqlx::query("DELETE FROM scrub_runs WHERE tenant = $1")
                 .bind(tenant)

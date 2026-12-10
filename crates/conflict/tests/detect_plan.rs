@@ -17,9 +17,7 @@ async fn contradicting_world(config: DetectConfig) -> World {
             assert_eq!(req.purpose, Purpose::ConflictCheck);
             let results: Vec<_> = candidates_of(req)
                 .into_iter()
-                .map(|(i, _)| {
-                    json!({ "index": i, "relation": "contradicts", "explanation": "x" })
-                })
+                .map(|(i, _)| json!({ "index": i, "relation": "contradicts", "explanation": "x" }))
                 .collect();
             Ok(reply(json!({ "results": results })))
         }),
@@ -116,7 +114,12 @@ async fn a_plan_with_nothing_found_writes_no_commit() {
         .plan_detect(&w.sys(), &main(), &new, ts())
         .await
         .unwrap();
-    assert!(plan.is_empty(), "{:?} {}", plan.findings(), plan.is_structural());
+    assert!(
+        plan.is_empty(),
+        "{:?} {}",
+        plan.findings(),
+        plan.is_structural()
+    );
     let head = w.head().await;
     let Applied::Done(found) = w
         .engine
@@ -199,8 +202,13 @@ async fn saves_and_unrelated_claims_between_plan_and_apply_do_not_make_it_stale(
     let asked = w.model.requests().len();
     // A claim about another subject, and a belief-only change to the new claim.
     let other = w.subject("Globex", None).await;
-    w.assert(claim(other, "payment terms", "net10", "Globex pays net 10."))
-        .await;
+    w.assert(claim(
+        other,
+        "payment terms",
+        "net10",
+        "Globex pays net 10.",
+    ))
+    .await;
     rewrite(&w, new[0], |c| c.belief = LogOdds::ZERO).await;
     let applied = w
         .engine

@@ -79,9 +79,7 @@ async fn world(cap: usize) -> World {
         prompts: Mutex::default(),
     });
     e.models = ModelSet::offline(gate.clone());
-    e.rt = e
-        .runtime(Setup::default())
-        .with_model_phase_in_flight(cap);
+    e.rt = e.runtime(Setup::default()).with_model_phase_in_flight(cap);
     let t = e.tenant("acme-co").await;
     World { e, t, gate }
 }
@@ -99,16 +97,15 @@ fn net(k: usize) -> serde_json::Value {
 async fn save(w: &World, k: usize) -> (SourceId, u64) {
     let source = w.t.source(&format!("Acme pays net {k}"), None).await;
     w.e.script_ok(net(k));
-    let id = w
-        .e
-        .queue
-        .enqueue(Job::Ingest {
-            tenant: w.t.id(),
-            sources: vec![source],
-            cause: Cause::Human,
-        })
-        .await
-        .unwrap();
+    let id =
+        w.e.queue
+            .enqueue(Job::Ingest {
+                tenant: w.t.id(),
+                sources: vec![source],
+                cause: Cause::Human,
+            })
+            .await
+            .unwrap();
     (source, id)
 }
 
@@ -126,9 +123,7 @@ async fn written(t: &T) -> Vec<String> {
     };
     let mut out: Vec<String> = claims
         .iter()
-        .map(|c| {
-            format!("{} | {:?}", c.value.statement, c.value.status)
-        })
+        .map(|c| format!("{} | {:?}", c.value.statement, c.value.status))
         .collect();
     for c in t.all::<Conflict>().await {
         let mut sides: Vec<String> = c.value.claims.iter().map(statement).collect();
@@ -156,7 +151,11 @@ where
 }
 
 async fn no_trouble(w: &World) {
-    assert!(w.e.queue.dead().await.is_empty(), "{:?}", w.e.queue.dead().await);
+    assert!(
+        w.e.queue.dead().await.is_empty(),
+        "{:?}",
+        w.e.queue.dead().await
+    );
     assert!(w.e.queue.unfinished().await.is_empty());
 }
 
@@ -200,7 +199,10 @@ async fn while_a_groups_checks_wait_the_lane_takes_the_next_save_but_not_its_che
     let worker = Worker::new(w.e.rt.clone());
     let drain = worker.run_until_idle(ts());
     let driver = async {
-        until("the first group's checks start", || async { w.gate.entered() == 1 }).await;
+        until("the first group's checks start", || async {
+            w.gate.entered() == 1
+        })
+        .await;
         // The lane is free: the second save is extracted and committed while the first's checks
         // are still out.
         until("the second save is extracted", || async {
@@ -235,7 +237,10 @@ async fn while_a_groups_checks_wait_the_lane_takes_the_next_save_but_not_its_che
         .collect::<Vec<_>>();
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
     for k in [30, 60, 90] {
-        assert!(conflicts[0].contains(&format!("Acme pays net {k}.")), "{conflicts:?}");
+        assert!(
+            conflicts[0].contains(&format!("Acme pays net {k}.")),
+            "{conflicts:?}"
+        );
     }
 }
 
@@ -252,7 +257,11 @@ async fn a_claim_erased_while_its_conflicts_were_being_checked_is_not_recorded()
     let drain = worker.run_until_idle(ts());
     let driver = async {
         until("the checks start", || async { w.gate.entered() >= 1 }).await;
-        let erased = w.t.rt.erase_source(&w.t.admin_ctx(), old_src, ts()).await.unwrap();
+        let erased =
+            w.t.rt
+                .erase_source(&w.t.admin_ctx(), old_src, ts())
+                .await
+                .unwrap();
         assert_eq!(erased.retracted_claims, vec![old]);
         w.gate.release();
     };
@@ -287,7 +296,10 @@ async fn a_drain_dropped_with_checks_out_leaves_its_jobs_to_the_next_worker() {
         let drain = worker.run_until_idle(ts());
         let driver = async {
             until("checks are out", || async { w.gate.entered() >= 1 }).await;
-            until("both saves extracted", || async { w.t.claims().await.len() == 3 }).await;
+            until("both saves extracted", || async {
+                w.t.claims().await.len() == 3
+            })
+            .await;
         };
         tokio::select! {
             _ = drain => panic!("the drain cannot end while the model waits"),
@@ -303,13 +315,12 @@ async fn a_drain_dropped_with_checks_out_leaves_its_jobs_to_the_next_worker() {
     no_trouble(&w).await;
 
     // Again: ingesting a source twice adds nothing.
-    let statements: Vec<String> = w
-        .t
-        .claims()
-        .await
-        .iter()
-        .map(|c| c.value.statement.clone())
-        .collect();
+    let statements: Vec<String> =
+        w.t.claims()
+            .await
+            .iter()
+            .map(|c| c.value.statement.clone())
+            .collect();
     let unique: BTreeSet<_> = statements.iter().collect();
     assert_eq!(unique.len(), statements.len(), "{statements:?}");
     assert_eq!(statements.len(), 3);
@@ -341,7 +352,10 @@ async fn a_second_tenant_is_not_held_by_the_first_tenants_checks() {
     let worker = Worker::new(w.e.rt.clone());
     let drain = worker.run_until_idle(ts());
     let driver = async {
-        until("the first tenant's checks are out", || async { w.gate.entered() == 1 }).await;
+        until("the first tenant's checks are out", || async {
+            w.gate.entered() == 1
+        })
+        .await;
         // The other tenant's save goes through the lane while the first one's checks are out.
         until("the other tenant's claim is stored", || async {
             other.claims().await.len() == 1

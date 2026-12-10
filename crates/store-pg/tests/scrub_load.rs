@@ -104,9 +104,15 @@ async fn with_probes<F: std::future::Future<Output = ()>>(
             let mut cs = ChangeSet::new();
             cs.put_node(claim(format!("probe write {n}")));
             let t = Instant::now();
-            s2.commit(&c2, &BranchName::main(), None, cs, meta(1_000_000 + n as i64))
-                .await
-                .unwrap();
+            s2.commit(
+                &c2,
+                &BranchName::main(),
+                None,
+                cs,
+                meta(1_000_000 + n as i64),
+            )
+            .await
+            .unwrap();
             worst = worst.max(t.elapsed());
             n += 1;
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -137,20 +143,21 @@ async fn blocking_time_of_the_scrub_at_two_sizes() {
     };
     let store = db.store().await.with_auto_scrub(false);
     for records in sizes {
-        for mode in ["vacuum_full", "steps"] {
+        let modes =
+            std::env::var("KO_SCRUB_MODES").unwrap_or_else(|_| "vacuum_full,steps".to_owned());
+        for mode in modes.split(',') {
             let c = ctx(TenantId::new());
             store.create_graph(&c, meta(0)).await.unwrap();
             let seeded = Instant::now();
             let target = seed(&store, &c, records).await;
             let seed_s = seeded.elapsed();
             erase(&store, &c, &target, 5_000_000).await;
-            let bytes: i64 = sqlx::query_scalar(
-                "SELECT pg_total_relation_size(('node_text_' || $1)::regclass)",
-            )
-            .bind(c.tenant().as_uuid().simple().to_string())
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
+            let bytes: i64 =
+                sqlx::query_scalar("SELECT pg_total_relation_size(('node_text_' || $1)::regclass)")
+                    .bind(c.tenant().as_uuid().simple().to_string())
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
             let (read, write, took, writes) = if mode == "vacuum_full" {
                 with_probes(&store, &c, target.id, async {
                     let r = store.scrub_blocking(&c).await.unwrap();
@@ -166,12 +173,13 @@ async fn blocking_time_of_the_scrub_at_two_sizes() {
             };
             println!(
                 "RESULT records={records} mode={mode} partition_mb={:.1} seed_s={:.1} scrub_s={:.2} \
-                 longest_read_ms={} longest_commit_ms={} probe_commits={writes}",
+                 longest_read_ms={} longest_commit_ms={} probe_commits={writes} swap_ms={}",
                 bytes as f64 / 1_048_576.0,
                 seed_s.as_secs_f64(),
                 took.as_secs_f64(),
                 read.as_millis(),
-                write.as_millis()
+                write.as_millis(),
+                ko_store_pg::last_swap_millis()
             );
         }
     }
