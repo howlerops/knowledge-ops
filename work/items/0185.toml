@@ -1,0 +1,9 @@
+id = "0185"
+title = "An admin renames the tenant"
+spec = "docs/specs/0185-tenant-rename.md"
+wave = "106"
+kind = "code"
+depends_on = ["0183"]
+owns = ["crates/control/", "crates/control-pg/", "crates/api/src/", "crates/api/tests/tenant_rename.rs", "crates/api/AGENTS.md"]
+crates = ["ko-control", "ko-control-pg", "ko-api"]
+harness = "claude-code-standard"
