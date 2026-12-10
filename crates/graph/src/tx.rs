@@ -531,7 +531,7 @@ impl Tx {
         };
         for person in authors {
             if self.graph.person_erased_at(&self.ctx, &at, person).await? {
-                return Err(GraphError::PersonErased(person));
+                return Err(GraphError::person_erased(person));
             }
         }
         Ok(())

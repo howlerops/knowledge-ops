@@ -201,6 +201,7 @@ pub async fn create_interview(
     auth: Authed,
     ApiJson(body): ApiJson<NewInterview>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
     non_empty(&body.topic, "topic")?;
     // One commit, begun on the current head each time: a lost race stored nothing, so the
     // whole call is run again (a new interview id each time; the person is checked again).
@@ -235,6 +236,7 @@ pub async fn start_interview(
     Path(id): Path<String>,
     ApiJson(body): ApiJson<StartBody>,
 ) -> ApiResult<Json<Value>> {
+    auth.refuse_if_erased().await?;
     let id: InterviewId = parse_id(&id)?;
     quota::enforce(&state, &extras, &auth, Use::ModelCall).await?;
     let (interviewer, done) =

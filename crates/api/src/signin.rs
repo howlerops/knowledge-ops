@@ -557,6 +557,17 @@ fn token_code(e: TokenError) -> &'static str {
     }
 }
 
+/// Whether `person` is marked erased in `tenant`'s graph.
+async fn erased_at_sign_in(
+    state: &ApiState,
+    tenant: ko_kernel::TenantId,
+    person: ko_kernel::PersonId,
+) -> Result<bool, ApiError> {
+    let rt = state.runtime.tenant(tenant).await?;
+    let system = rt.ctx(ko_kernel::Actor::System);
+    Ok(rt.graph.is_person_erased(&system, person).await?)
+}
+
 /// `GET /auth/callback`
 pub async fn callback(
     State(state): State<ApiState>,
@@ -622,6 +633,19 @@ pub async fn callback(
             return Ok(refused(si, "server_error"));
         }
     };
+    // A person `erase_person` erased does not get a session (spec 0189): the directory entry
+    // stays, so the provider still knows them, but there is nothing for them to come back to.
+    match erased_at_sign_in(&state, signed_in.tenant, signed_in.person).await {
+        Ok(false) => {}
+        Ok(true) => {
+            tracing::info!(tenant = %signed_in.tenant, "sign-in refused: person erased");
+            return Ok(refused(si, "person_erased"));
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "could not check whether the person was erased");
+            return Ok(refused(si, "server_error"));
+        }
+    }
     let id = si
         .sessions
         .create(signed_in.tenant, signed_in.person)

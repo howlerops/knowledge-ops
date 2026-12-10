@@ -307,7 +307,50 @@ still sealed, so a repeated call writes the tombstone and the retractions.
   it. A source saved while a round ran is found by the next. After the bound it returns the head-moved
   error (`StoreError::HeadMoved`, no new variant): what was erased stays erased and repeating the call
   finishes. `already_erased` counts sources found erased in the first round only (a later round sees only
-  new ones). What stops a new save by an erased person: nothing in this crate. The Person node stays (the
-  directory entry is not knowledge) and `erase_person` writes no marker on it, so a source saved after the
-  call returns (or after the last round's listing) lives until the next call. Blocking that needs a person
-  state read by the API's save routes.
+  new ones). What stops a new save by an erased person: the marker of spec 0189 (below), not this loop.
+  The Person node stays (the directory entry is not knowledge).
+
+## An erased person cannot save (spec 0189)
+
+`person_mark.rs`. `PersonErased` node (`PERSON_ERASED_TYPE`): id = v5 of the person id
+(`Graph::person_marker_id`), label `internal`, no scopes, props `person` (array of one id) and
+`erased_at_ms` only, so nothing shows or embeds it. Not an `ErasureMark` (it erases nothing, so the
+purge ignores it).
+
+- **Where it is written, and why that closes the window.** `erase_person` round 0 lists the person's
+  sources and authorizes every one of them (as before), then writes the marker in a commit of its own
+  on `main`, then erases. Before-the-rounds, not with the last round: `Tx::commit_at` reads the marker
+  at the head the commit is pinned to, immediately before the store commit that pins it. A save that
+  read the head before the marker committed either commits first (it is in the round 1 listing and
+  erased) or finds the head moved (`HeadMoved`; the writer begins again, reads the marker, is
+  refused). Written last, a save could land after the final listing and live until the next call.
+  The marker is also written for a person with no sources, and a repeat finds it and writes nothing.
+  It is not in `PersonErasure.commits` (those are erasure commits).
+- **Who may mark:** the person, the system, or a principal holding `Action::Erase` on a `Person`
+  resource (checked after the sources are authorized, before anything is written). A caller who may
+  not erase is refused even when the person has saved nothing (`Policy`), which `erase_person` did
+  not do before.
+- **Which writes check it:** any `Tx` that puts a Source node with `author = Some(p)` and content not
+  `Shredded` (a connector deletion's tombstone is an erase, not a save). Checked on `main` at the
+  commit's pinned head: no window. Not checked: a Source with no author (a file's extracted text, an
+  agent note: the caller's own route must refuse the person first, the API does); every other node an
+  erased person writes (threads, ratings, memories, interviews, files items, audit); a commit made
+  straight on the store; the merge of a branch into `main`. On another branch the marker is read at
+  the head of `main` (a marker that lands between that read and the commit is not seen).
+- **The refusal** is `GraphError::is_person_erased()` / `erased_person()`, built by
+  `GraphError::person_erased(id)`. It is a `GraphError::Store(StoreError::Backend(..))` with a fixed
+  prefix, NOT a variant: `ko-worker/src/error.rs` lists `GraphError`'s variants exhaustively
+  (`wraps!`), so a variant added here alone breaks that crate. When that list has `PersonErased`,
+  make it a variant and keep the two functions. Do not retry it: it fails until the person is restored.
+- **`erase_person` and the round bound.** With the marker, saves through `Tx` stop, so the rounds end
+  (tests `a_person_who_never_stops_saving_no_longer_hits_the_round_bound`). The bound
+  `ERASE_PERSON_ROUNDS` stays for what the marker does not guard (a raw store commit, a merge): test
+  `a_source_that_bypasses_the_check_still_gets_the_bounded_error`.
+- **Restore.** `Graph::restore_person(system_ctx, person, now)` deletes the marker in one commit
+  (`false` when there was none). It brings nothing back: sources, claims and blanked text stay gone.
+  Nothing calls it from the API; SCIM re-provisioning does not restore (a person erased and then
+  re-created keeps the marker, because the Person id stays). `Graph::is_person_erased(system_ctx,
+  person)` reads it at the head of `main`.
+- Tests: `tests/person_erased.rs` (marker commit before the first erase, refusal for every ctx, the
+  stale-head interleaving, branches, tombstones, restore, who may mark) and `tests/erasure_gaps.rs`
+  (a save racing each erase commit through the text-search seam is refused).

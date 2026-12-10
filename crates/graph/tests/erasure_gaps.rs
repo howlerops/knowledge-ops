@@ -369,11 +369,13 @@ async fn a_source_the_person_saves_during_the_erase_is_refused() {
         .erase_person(&w.env.admin_ctx(), w.env.admin, at(10))
         .await
         .unwrap();
-    let tried = hook.tried.lock().unwrap();
-    assert_eq!(tried.len(), 2);
-    for t in tried.iter() {
-        let e = t.as_ref().unwrap_err();
-        assert!(e.is_person_erased(), "{e:?}");
+    {
+        let tried = hook.tried.lock().unwrap();
+        assert_eq!(tried.len(), 2);
+        for t in tried.iter() {
+            let e = t.as_ref().unwrap_err();
+            assert!(e.is_person_erased(), "{e:?}");
+        }
     }
     assert_eq!(out.sources_erased.len(), 2);
     for s in [first, second] {

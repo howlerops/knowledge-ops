@@ -741,3 +741,31 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
 - Start-up: `KO_DEV_TENANT_NAME` set (not blank) and different from an existing dev tenant's
   name renames it and logs one line; unset or blank changes nothing; a refused name is logged
   and the server starts with the old one (`rename_to_configured` in `src/serve.rs`).
+
+## An erased person cannot save; an erased source answers plainly (spec 0189)
+
+- **Codes.** `403 person_erased` (the caller is a person `erase_person` erased) and `409 source_erased`
+  (a write that derives from, or seals under, an erased source: `GraphError::is_source_erased`,
+  also `FilesError::Vault(Shredded)` and `RuntimeError::Vault(Shredded)`). Both are in `error.rs::graph`
+  (and so reach every route through `InterviewError`, `ChatError`, `FilesError`, `SkillError`,
+  `ConflictError`, `AnswerError` and `RuntimeError`), fixed text, no ids. A retry never helps either.
+- **Early answer.** `Authed::refuse_if_erased()` is the first line of the routes that save for the
+  caller: `POST /v1/interviews`, `.../start`, `.../reply`, `.../voice`; `POST /v1/threads/{id}/ask`,
+  `/v1/captures/{id}/save`, `/v1/turns/{id}/corrections`, `POST /v1/memory`; `POST /v1/files` (before a
+  byte of the body), `.../perceptions`, the attachments of interviews and conflict evidence; MCP
+  `propose_claim` and `attach_file`. One marker read per such request. It is the early answer, not the
+  guarantee: a source authored by the person is refused again by the graph at commit (the same 403), so
+  a request that passed the check and lost the race to the erase is refused too (test
+  `a_save_that_loses_the_race_to_the_erase_is_refused_by_the_graph`). Not checked: reads, `/v1/ask`
+  (stores nothing), ratings, thread rename/delete/share, memory edit/delete, `PUT` of skills, Slack,
+  connector sync, admin routes. Add a call when a route starts storing something for the person.
+- **`source_erased` on a route.** A route never cites an existing source, so it only meets this when its
+  commit races an erase of a source it reads, or reuses a source id; the mapping is tested through every
+  wrapper (`the_two_refusals_map_through_every_engine_error`). Jobs (the inline worker) finish
+  quietly on it (0187) and answer nothing.
+- **Sign-in.** Before 0189 an erased person (still in the directory) signed in and got a session with
+  full read access. `/auth/callback` now refuses with `/?signin_error=person_erased` and opens no
+  session (`apps/ui/src/state/session.ts` has no text for that code yet: it shows the generic one).
+  A session or bearer token that already exists keeps reading and is refused every save above; it is
+  not revoked. Restoring (`Graph::restore_person`, system only, no route) lets the person sign in again.
+- Tests: `tests/erased_person.rs`.

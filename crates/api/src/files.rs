@@ -320,6 +320,8 @@ pub async fn upload(
     auth: Authed,
     request: Request,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    // 0. An erased person saves nothing (403, before a byte is read; spec 0189).
+    auth.refuse_if_erased().await?;
     // 1. Is there a vault at all (501), and what is its limit.
     let files = auth.rt.files()?;
     let limit = files.limits().max_bytes;
@@ -1148,6 +1150,7 @@ pub async fn perceive(
     Path(id): Path<String>,
     ApiJson(body): ApiJson<PerceiveBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
     let id = parse_item(&id)?;
     if body.text.trim().is_empty() {
         return Err(ApiError::bad_request("your view must not be empty"));
@@ -1294,6 +1297,7 @@ async fn attach_to(
     what: &'static str,
     target_id: NodeId,
 ) -> ApiResult<()> {
+    auth.refuse_if_erased().await?;
     let files = auth.rt.files()?;
     // An item the caller cannot read is a 404 here too, before anything else is tried.
     let found = files.get(ctx, item).await?;

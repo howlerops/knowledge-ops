@@ -1053,14 +1053,29 @@ async fn gather_candidates(
     // are counted against the cap first and listed last.
     let reserve = (config.neighbours / 3).max(1);
     let mut reserved: Vec<Claim> = Vec::new();
+    let new_words = word_set(&n.statement);
+    let mut reserved_words: Vec<BTreeSet<String>> = Vec::new();
     for id in interleave(vec![lexical, near_ids]) {
         if picked.len() + reserved.len() >= config.neighbours || reserved.len() >= reserve {
             break;
         }
-        if claims.get(&id).is_some_and(|r| r.value.subject == n.subject) {
+        let Some(c) = claims.get(&id).map(|r| &r.value) else {
+            continue;
+        };
+        if c.subject == n.subject {
             continue;
         }
+        // A restatement of the new claim, or of a claim already reserved, adds nothing the
+        // first one did not: the places go to different statements (the rival is not a copy).
+        let words = word_set(&c.statement);
+        if restates(&words, &new_words) || reserved_words.iter().any(|w| restates(&words, w)) {
+            continue;
+        }
+        let before = reserved.len();
         take(&id, &mut reserved);
+        if reserved.len() > before {
+            reserved_words.push(words);
+        }
     }
     let room = config.neighbours.saturating_sub(reserved.len());
     let mut depth = 0;
@@ -1096,6 +1111,35 @@ fn interleave(lists: Vec<Vec<ClaimId>>) -> Vec<ClaimId> {
         }
     }
     out
+}
+
+/// The lower-cased words of a statement that hold a letter or a digit, without the markers
+/// of a parenthesis or a list.
+fn word_set(statement: &str) -> BTreeSet<String> {
+    statement
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The words of a statement that carry its value: anything with a digit, and the number words.
+fn value_words(words: &BTreeSet<String>) -> BTreeSet<&str> {
+    const NUMBER_WORDS: [&str; 10] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    words
+        .iter()
+        .map(String::as_str)
+        .filter(|w| w.chars().any(|c| c.is_ascii_digit()) || NUMBER_WORDS.contains(w))
+        .collect()
+}
+
+/// Whether two statements are, but for a word or two, the same words and the same values (a
+/// restatement). Same words with another value is a rival, not a restatement.
+fn restates(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+    let union = a.union(b).count();
+    union > 0 && a.intersection(b).count() * 4 >= union * 3 && value_words(a) == value_words(b)
 }
 
 /// `statement` with every word that holds a digit left out (a number, an amount, a date, a

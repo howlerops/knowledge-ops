@@ -120,6 +120,24 @@ impl Authed {
     pub fn ctx_as(&self, actor: Actor) -> TenantCtx {
         self.rt.ctx(actor)
     }
+
+    /// 403 `person_erased` when the caller is a person `erase_person` erased (spec 0189). Every
+    /// route that saves something on behalf of the caller calls this first, so the answer is
+    /// plain and nothing is read or sent to a model. It is an early answer, not the guarantee:
+    /// a source authored by the person is refused again at commit by the graph, at the head the
+    /// commit is pinned to, and that refusal maps to the same answer.
+    pub async fn refuse_if_erased(&self) -> Result<(), ApiError> {
+        let system = self.ctx_as(Actor::System);
+        if self
+            .rt
+            .graph
+            .is_person_erased(&system, self.identity.person)
+            .await?
+        {
+            return Err(ApiError::person_erased());
+        }
+        Ok(())
+    }
 }
 
 impl FromRequestParts<ApiState> for Authed {

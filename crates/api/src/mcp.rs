@@ -324,12 +324,18 @@ async fn call_tool(
         "list_conflicts" => list_conflicts(auth, actor).await,
         "list_files" => list_files(auth, actor, args).await,
         "read_file" => read_file(auth, actor, args).await,
-        "attach_file" => attach_file(auth, actor, args).await,
+        "attach_file" => match auth.refuse_if_erased().await {
+            Ok(()) => attach_file(auth, actor, args).await,
+            Err(e) => Err(api(e)),
+        },
         "list_skills" => list_skills(auth, actor).await,
         "run_skill" => run_skill(auth, actor, args).await,
         "inbox" => inbox(auth, actor, args).await,
         "propose_claim" => {
-            let r = propose_claim(auth, agent, actor, args).await;
+            let r = match auth.refuse_if_erased().await {
+                Ok(()) => propose_claim(auth, agent, actor, args).await,
+                Err(e) => Err(api(e)),
+            };
             if matches!(&r, Ok(t) if !t.is_error) {
                 settle(state).await;
             }

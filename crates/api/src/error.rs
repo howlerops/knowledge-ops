@@ -170,6 +170,9 @@ fn store(e: &StoreError) -> ApiError {
 }
 
 fn graph(e: &GraphError) -> ApiError {
+    if e.is_person_erased() {
+        return ApiError::person_erased();
+    }
     match e {
         GraphError::Store(s) => store(s),
         GraphError::Policy(p) => policy(p),
@@ -190,7 +193,6 @@ fn graph(e: &GraphError) -> ApiError {
             "erasure_unavailable",
             "this server has no vault, so it cannot erase sources",
         ),
-        GraphError::PersonErased(_) => ApiError::person_erased(),
         // The seal or derivation under an erased source (spec 0187, `is_source_erased`).
         GraphError::Vault(VaultError::Shredded) => ApiError::source_erased(),
         GraphError::UnknownRole(_) | GraphError::NotSystem | GraphError::Vault(_) => internal(e),
