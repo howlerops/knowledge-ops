@@ -350,6 +350,47 @@ shape of the real one (`evals/results/superseded/README.md`).
 - **0184:** `scripts/seed/seed.py` and `scripts/seed/acme/` seed a demo company, Acme Inc.
   (`docs/SEED.md`). Found on a real-model sample: the planted SLA contradiction (99.9 against
   99.95 percent) was not detected and an ask about uptime gave one figure without the other.
+- **0185:** `PATCH /v1/tenant` `{"name"}` (admin; 422 `invalid_name`; audit entry
+  `tenant_rename`) and `TenantRegistry::set_name` on the memory, file and Postgres registries.
+  With `KO_DEV_TENANT_NAME` set, the server renames an existing dev tenant at start. Creation
+  still does not validate names.
+- **0186:** Files on a phone: the upload card is one row, Sort stays visible, the bar fades
+  where it scrolls; a file with no readable text says so on its row (it matches no Status
+  value); a "Workspace name" field in the admin settings.
+- **0187:** a commit that derives from an erased source (tombstoned, or key shredded) is
+  refused at the pinned head, and the ingest job finishes as done; `erase_person` lists again
+  until nothing is left (16 rounds); one function yields the principal and its read set.
+- **0188:** contradictions between differently named subjects were judged by the model and
+  then dropped by the same-matter gate (25 of 37 verdicts in a partial real seed); they now
+  get a second model check instead, and candidate selection reserves places for other
+  subjects. An answer shows both values when the walk reached two sides of a conflict.
+  Fixture of the 8 missed Acme pairs plus one: 8 of 9 with the real model (C13, expense
+  approval $500 against $1,000, still missed in full runs). Not re-measured on a full seed.
+  `docs/evals/0188-missed-contradictions.md`.
+- **0189:** `erase_person` writes a `PersonErased` marker before erasing; a save by that
+  person is refused in the graph (pinned on main) and by the API (403 `person_erased`); a
+  write whose source was erased answers 409 `source_erased`; sign-in is refused. Existing
+  sessions can still read and are not revoked. `Graph::restore_person` exists, no route calls
+  it. Sources with no author, branches and raw store commits are not checked in the graph.
+  The refusal is a `StoreError::Backend` with a fixed prefix, not a `GraphError` variant
+  (`ko-worker` lists the variants exhaustively).
+- **0190:** the purge after an erase read history by walking every commit; it now asks the
+  store for the versions (`node_versions`, `node_versions_mentioning`, `edges_to_ever`;
+  Postgres implements them, Omnigraph and Slate declare the gap and fall back to the walk).
+  One session, 3,000 records: lane hold 17.7 to 21.9 s before, 1.6 to 2.7 s after. Still
+  growing with the tenant: the `VACUUM FULL` scrub (about 26 ms a MB, blocks the tenant) and
+  one whole-log query in `plan_purge`. Not shown at 500,000 records.
+  `docs/spikes/0190-purge-lane-time.md`.
+- **0191:** the web UI's default look is Glass (light and dark; "Classic" and "Less
+  transparency" are per device): glass sidebar with search, breadcrumb header, phone tab bar
+  and collapsing title, command palette (Ctrl/Cmd+K), nsh Sheet, Menu, Tabs, Tree, DiffView,
+  Plot, Toast, Progress, Avatar. Not used: SplitView/NavStack, DataTable. Files list and
+  detail are not side by side. Blur is drawn on web, Windows, iOS, macOS and Android; Linux
+  desktop gets the opaque tint. The old failing mock test was an app bug (Edit on a
+  just-saved theme overwrote typing) and is fixed.
+- Not done from the open list: model calls outside the lane (the next scaling step), a
+  second ingest lane, pushing the Files filters into the store, content search in Files, the
+  Postgres-default readiness list, 500,000 records. ADR 0019 is still "proposed".
 - Known flake: `ko-store-pg` `by_prop_cost` buffer count (785 against 782), passes alone.
 
 ## Suggested order

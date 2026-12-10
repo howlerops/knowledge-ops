@@ -14,7 +14,10 @@ use ko_store::{MemoryStore, Store};
 use ko_store_omnigraph::{OmnigraphConfig, OmnigraphStore};
 
 /// (case name, why this backend fails it).
-const KNOWN_GAPS: &[(&str, &str)] = &[];
+const KNOWN_GAPS: &[(&str, &str)] = &[(
+    "history_reads_find_versions",
+    "the history reads of spec 0190 are not implemented here; the purge falls back to walking every commit",
+)];
 
 fn make(dirs: Arc<Mutex<Vec<tempfile::TempDir>>>) -> MakeStore {
     Arc::new(move || {
