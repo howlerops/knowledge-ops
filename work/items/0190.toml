@@ -1,0 +1,9 @@
+id = "0190"
+title = "The purge after an erase does not hold the lane for a minute"
+spec = "docs/specs/0190-purge-lane-time.md"
+wave = "107"
+kind = "fix"
+depends_on = ["0187"]
+owns = ["crates/worker/**", "crates/store/**", "crates/store-pg/**", "crates/index/**", "crates/control-pg/src/queue*", "docs/spikes/0190-purge-lane-time.md", "scripts/load/**", "spikes/0190-load/**"]
+crates = ["ko-worker", "ko-store", "ko-store-pg", "ko-index"]
+harness = "claude-code-standard"
