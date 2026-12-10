@@ -638,3 +638,37 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - Interview completion runs `run_ingest` inside its job and gets the same behaviour.
 - Tests: `tests/erasure_gaps.rs` (a racer shreds the key and moves the head just before the extraction
   commit; the extractor's re-pin writes again with the text it read and the graph refuses it).
+
+## Detection beside the lane (spec 0192, ADR 0020)
+
+- An `Ingest` job is two stages when `Runtime::with_model_phase_in_flight(n)` is 2 or more (the
+  default, `DEFAULT_MODEL_PHASE_IN_FLIGHT` = 2; 0 or 1 gives the single stage of before, byte for
+  byte). Code: `src/worker/staged.rs`.
+  - Stage one holds the lane: the extraction (`ko_interview::Extractor`) and its commit, the erased-source
+    filter of spec 0187, the pack refresh queueing.
+  - Stage two is a `Lane::Detached` future that the drain runs beside the next lane job (`Beside`;
+    `run_once` awaits it). It takes the group's turn (`Flight::turn`), plans the checks
+    (`ConflictEngine::plan_detect`, no lane, no write), takes the lane and applies the plan
+    (`apply_detect`); a stale plan is made again (at most `MAX_REPLANS` = 2) and then `detect` runs on
+    the lane. Then, on the lane: sweep, belief recompute, packs at delay 0, the metric, `mark_ingested`.
+    Indexing and the trigger jobs run after the lane is let go. The lane is let go for the whole model phase.
+- Groups of a tenant end in the order their extraction committed (`Flight` in `runtime.rs`: a watch-channel
+  chain). Plans are therefore one at a time per tenant and each sees the claims of the groups before it.
+  This is what keeps the candidates and the conflicts the same as with one lane.
+- A tenant with `n` groups in flight is not leased more lane work (`run_lane_once`); other tenants are.
+  The queue hands out several lane jobs of one tenant already (`next_lane_for_at`); nothing in a queue
+  changed. A drain that is dropped drops its futures; the leases are abandoned (memory queue) or lapse
+  (Postgres); the rerun is idempotent.
+- A failure of stage one is the queue's rule as before (the head-moved retries are inside it). A failure
+  of stage two for one job reruns the whole job once on the lane when it is a lost head race, otherwise
+  it is the queue's rule; a coalesced group runs its jobs one by one on the lane.
+- Not moved: the extraction's model call (it is inside `ko-interview`), beliefs, the sweep, the marker,
+  packs at delay 0, `Remember`, `Job::Detect` (still on the lane).
+- Beliefs are scored from the beliefs of the claims they link to, so their values depend on how many
+  scoring passes ran and in which order (as with coalescing). Tests compare claims, statuses and
+  conflicts, not beliefs, between the two shapes.
+- Log lines (`target: "ko_worker::lane"`): "lane released" (what held it, ms) and "ingest group" (turn
+  wait, off-lane ms, settle ms, replans); the load scripts read them.
+- Tests: `tests/model_phase.rs` (a gated model: the lane takes the next save while checks wait, one group's
+  checks at a time, an erase during the model phase, a dropped drain, another tenant),
+  `crates/conflict/tests/detect_plan.rs`, `crates/control-pg/tests/lane_jobs_in_flight.rs`.
