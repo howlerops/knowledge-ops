@@ -68,6 +68,8 @@ const SWAP_LOCK_TIMEOUT_MS: u32 = 400;
 const DROP_LOCK_TIMEOUT_MS: u32 = 30_000;
 /// Pause after the swap found a lock busy.
 const SWAP_RETRY_PAUSE: Duration = Duration::from_millis(25);
+/// Longest pause after one unit of copying (the copy works about half the time).
+const COPY_PAUSE_MAX: Duration = Duration::from_millis(500);
 /// `scrub` gives up after this many steps of a second each.
 const SCRUB_MAX_STEPS: u32 = 7_200;
 
@@ -332,6 +334,7 @@ impl PgStore {
             } else {
                 ScrubPhase::CatchUp
             };
+            let unit_started = Instant::now();
             let unit = if !run.base_done {
                 self.copy_batch(tenant, &t, &run).await?
             } else {
@@ -348,7 +351,16 @@ impl PgStore {
                     }
                     continue;
                 }
-                Unit::Gone | Unit::Progress => {}
+                Unit::Gone => {}
+                Unit::Progress => {
+                    // The copy writes as fast as the disk lets it, and the write-ahead log of
+                    // that (the indexes of the shadow are maintained row by row) makes
+                    // checkpoints come every few seconds, which stalls the tenant's commits for
+                    // a moment each: work about half the time (found in the 30,000-record run).
+                    if !budget.is_zero() {
+                        tokio::time::sleep(unit_started.elapsed().min(COPY_PAUSE_MAX)).await;
+                    }
+                }
                 Unit::Busy => {
                     busy_swaps += 1;
                     if started.elapsed() >= budget {

@@ -3687,7 +3687,8 @@ for (const scheme of ["light", "dark"]) {
   test(`ui_phone_page_runs_under_the_bar_to_the_bottom_edge_${scheme}`, async () => {
     const { c, pg } = await phone(390, 664, scheme);
     try {
-      await signIn("ann-token", "/memory", pg);
+      // (the empty Ask screen: nothing near the bottom edge to blur into the strip being measured)
+      await signIn("ann-token", "/", pg);
       await tabBar(pg).waitFor({ state: "visible" });
       await pg.waitForTimeout(1500);
       const sample = async (h, extra = []) => pixelsOf(await pg.screenshot(), [[3, h - 1], [3, h - 45], [387, h - 1], [387, h - 45], ...extra]);

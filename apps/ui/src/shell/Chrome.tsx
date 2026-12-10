@@ -458,7 +458,8 @@ export function TabBar() {
         style={{
           height: tabBarBottom() + LAYOUT.tabBar + LAYOUT.tabBarGap + 16,
           pointerEvents: "none",
-          ...(solidMaterial() ? {} : { backgroundColor: "transparent" }),
+          // Blur only: no lift in saturation, which would make the wash here a different colour from the page's edge below it.
+          ...(solidMaterial() ? {} : { backgroundColor: "transparent", backdropFilter: "blur(16px)" }),
           maskImage: "linear-gradient(to bottom, #0000, #000 32px)",
         }}
       />
