@@ -337,6 +337,20 @@ shape of the real one (`evals/results/superseded/README.md`).
   active claim from an already erased source; a source saved during a person's erase survives
   until the next call; `record_principal_reads` in `ko-graph` mirrors `Graph::principal` by
   hand and must be kept in step.
+- **Deployed on Fly (2026-12-09):** `https://knowledge-ops.fly.dev`, app `knowledge-ops`, one
+  Machine in `iad`, Postgres store, web UI built in the `deploy-fly` workflow with nsh 0.8.0.
+  A deploy is a commit that changes `deploy/fly/deploy-request`. See `docs/DEPLOY-FLY.md`.
+- **0183:** the Files screen's filters (search as you type; Where, Type, Added, Status, Sort
+  pills; count and chips; filters in the URL) and `GET /v1/files` `type`, `since`, `until`,
+  `status`, `sort`, `total`. Filtering is in memory over every file the caller can read. On a
+  phone the upload card still pushes the filters below the first screen. nsh for local UI
+  builds is at `/var/tmp/nsh-0.8.0/src/target/release/nsh` (tag `v0.8.0` is commit `9a8afff`;
+  ADR 0008 says `01948fb`, unchecked). One UI mock test fails before and after
+  (`ui_customise_edit_previews_before_saving_and_reverts_to_the_last_saved`).
+- **0184:** `scripts/seed/seed.py` and `scripts/seed/acme/` seed a demo company, Acme Inc.
+  (`docs/SEED.md`). Found on a real-model sample: the planted SLA contradiction (99.9 against
+  99.95 percent) was not detected and an ask about uptime gave one figure without the other.
+- Known flake: `ko-store-pg` `by_prop_cost` buffer count (785 against 782), passes alone.
 
 ## Suggested order
 

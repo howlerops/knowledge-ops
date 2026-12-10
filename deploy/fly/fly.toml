@@ -56,6 +56,8 @@ kill_timeout = "30s"
   KO_OPENAI_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
   KO_MODEL = "glm-5.4"
   KO_MODEL_THINKING = "off"
+  # The display name of the one tenant this deployment serves (the demo data of scripts/seed).
+  KO_DEV_TENANT_NAME = "Acme Inc."
   RUST_LOG = "info"
 
   # ---- sign-in (optional; uncomment and fill with your own values, none of these is a secret
