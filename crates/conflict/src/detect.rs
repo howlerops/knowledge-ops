@@ -67,6 +67,16 @@ the wording: \"Alpha renews every March\" and \"Beta renews every June\" are two
 two customers. A candidate about another subject is related to the new statement only when it \
 is about the very same thing under another name or role.\n\
 \n\
+Rules, limits, thresholds, targets and periods for the same purpose contradict when their \
+values differ, even when they come from different documents or are worded differently: how \
+long customer data is kept after a contract ends, the amount a manager may approve alone, the \
+nightly limit for a hotel, a response-time commitment, the smallest team the company sells to, \
+the length of an on-call rotation, a recovery objective, how long an outage lasted. Different \
+words for one measure (a rotation and a shift, a limit and a maximum, \"at least 6\" and \"8 or \
+more\") are not different attributes. A rule that is stated for a subset (one city, one plan, \
+one customer) does not contradict a rule for another subset; a rule stated for all of them, or \
+with no exception, contradicts one that gives a different value for the same case.\n\
+\n\
 These do contradict: \"Acme pays net 30\" and \"Acme pays net 60\" (one customer, one \
 attribute, same period); \"Zed's headquarters is in Oslo\" and \"Zed's headquarters is in \
 Bergen\". A statement may be about the same thing as the new one even when it is phrased \
@@ -223,6 +233,10 @@ pub(crate) struct Run<'a> {
     pub(crate) changes: ChangeSet,
     contradicts: BTreeSet<(NodeId, NodeId)>,
     supports: BTreeSet<(NodeId, NodeId)>,
+    /// Pairs of claims about different, unconnected subjects that a second check (spec 0188)
+    /// confirmed to be about one matter: the cross-subject gate of `record_contradiction` lets
+    /// them through. Ordered ids.
+    pub(crate) vouched: BTreeSet<(NodeId, NodeId)>,
     pub(crate) out: Detection,
 }
 
@@ -671,9 +685,11 @@ impl Run<'_> {
             return Ok(());
         };
         let (nclaim, eclaim) = (nrec0.value.clone(), erec0.value.clone());
-        if !self.same_matter(&nclaim, &eclaim).await? {
+        if !self.vouched.contains(&ordered(nn, en)) && !self.same_matter(&nclaim, &eclaim).await? {
             tracing::warn!(
                 purpose = "conflict_check",
+                new = %n,
+                other = %e,
                 "contradiction between claims about unrelated subjects ignored"
             );
             return Ok(());
@@ -954,36 +970,39 @@ async fn gather_candidates(
         }
     }
 
-    let hits: Vec<ko_kernel::NodeId> = match run.text.clone() {
-        Some(text) => text
-            .search(
-                run.ctx,
-                &n.statement,
-                Some(&[TypeName::new("Claim")]),
-                limit,
-            )
-            .await?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect(),
-        None => run
-            .store
-            .search_text(
-                run.ctx,
-                &run.at,
-                &n.statement,
-                Some(&[TypeName::new("Claim")]),
-                limit,
-            )
-            .await?
-            .into_iter()
-            .map(|h| h.node)
-            .collect(),
-    };
-    let ids: Vec<ClaimId> = hits.into_iter().map(Into::into).collect();
-    run.ensure_claims(&ids).await?;
-    sources.push(ids);
+    // Lexical neighbours: the statement as it is, and the statement without its values (numbers,
+    // amounts, dates). Two documents that disagree about a fact share its words and differ in
+    // its value, so the values only pull in claims that repeat them, and rarer words rank higher
+    // without them (spec 0188).
+    let mut queries: Vec<String> = vec![n.statement.clone()];
+    if let Some(bare) = without_values(&n.statement) {
+        queries.push(bare);
+    }
+    let mut lexical: Vec<Vec<ClaimId>> = Vec::new();
+    for query in &queries {
+        let hits: Vec<ko_kernel::NodeId> = match run.text.clone() {
+            Some(text) => text
+                .search(run.ctx, query, Some(&[TypeName::new("Claim")]), limit)
+                .await?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect(),
+            None => run
+                .store
+                .search_text(run.ctx, &run.at, query, Some(&[TypeName::new("Claim")]), limit)
+                .await?
+                .into_iter()
+                .map(|h| h.node)
+                .collect(),
+        };
+        let ids: Vec<ClaimId> = hits.into_iter().map(Into::into).collect();
+        run.ensure_claims(&ids).await?;
+        lexical.push(ids);
+    }
+    let lexical = interleave(lexical);
+    sources.push(lexical.clone());
 
+    let mut near_ids: Vec<ClaimId> = Vec::new();
     if let Some((idx, embedder)) = index {
         let near = async {
             let vectors = embedder
@@ -1000,6 +1019,7 @@ async fn gather_candidates(
             Ok(hits) => {
                 let ids: Vec<ClaimId> = hits.into_iter().map(|(id, _)| id.into()).collect();
                 run.ensure_claims(&ids).await?;
+                near_ids = ids.clone();
                 sources.push(ids);
             }
             Err(error) => tracing::warn!(
@@ -1027,10 +1047,26 @@ async fn gather_candidates(
     for id in &sources[0] {
         take(id, &mut picked);
     }
+    // A share of the places goes to what the words and the meaning find about other subjects:
+    // the same-subject and linked sources can fill every place on a subject with many claims, and
+    // the second document that states the same fact is under another subject (spec 0188). They
+    // are counted against the cap first and listed last.
+    let reserve = (config.neighbours / 3).max(1);
+    let mut reserved: Vec<Claim> = Vec::new();
+    for id in interleave(vec![lexical, near_ids]) {
+        if picked.len() + reserved.len() >= config.neighbours || reserved.len() >= reserve {
+            break;
+        }
+        if claims.get(&id).is_some_and(|r| r.value.subject == n.subject) {
+            continue;
+        }
+        take(&id, &mut reserved);
+    }
+    let room = config.neighbours.saturating_sub(reserved.len());
     let mut depth = 0;
-    while picked.len() < config.neighbours && rest.iter().any(|s| depth < s.len()) {
+    while picked.len() < room && rest.iter().any(|s| depth < s.len()) {
         for s in &mut rest {
-            if picked.len() >= config.neighbours {
+            if picked.len() >= room {
                 break;
             }
             if let Some(id) = s.get(depth) {
@@ -1039,8 +1075,39 @@ async fn gather_candidates(
         }
         depth += 1;
     }
+    picked.truncate(room);
+    picked.extend(reserved);
     picked.truncate(config.neighbours);
     Ok(picked)
+}
+
+/// The lists taken in turns: the first of each, the second of each, and so on, once each.
+fn interleave(lists: Vec<Vec<ClaimId>>) -> Vec<ClaimId> {
+    let mut out: Vec<ClaimId> = Vec::new();
+    let mut seen: BTreeSet<ClaimId> = BTreeSet::new();
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    for depth in 0..longest {
+        for list in &lists {
+            if let Some(id) = list.get(depth)
+                && seen.insert(*id)
+            {
+                out.push(*id);
+            }
+        }
+    }
+    out
+}
+
+/// `statement` with every word that holds a digit left out (a number, an amount, a date, a
+/// version), or `None` when that leaves fewer than three words or changes nothing.
+fn without_values(statement: &str) -> Option<String> {
+    let words: Vec<&str> = statement.split_whitespace().collect();
+    let kept: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| !w.chars().any(|c| c.is_ascii_digit()))
+        .collect();
+    (kept.len() >= 3 && kept.len() < words.len()).then(|| kept.join(" "))
 }
 
 /// An embedding index with the embedder that fills it.
@@ -1078,6 +1145,132 @@ pub(crate) fn check_request(n: &Claim, candidates: &[&Claim]) -> ChatRequest {
         .with_system(SYSTEM_PROMPT)
         .with_schema(schema())
         .with_max_tokens(4096)
+}
+
+const CONFIRM_SYSTEM: &str = "You decide whether two statements from a company knowledge base \
+are about one matter. Each was recorded under its own subject (a policy, a guide, a call note, a \
+person, a customer), and a first check found that they give different values. They are about one \
+matter when they describe the same attribute of the same thing, so that only one of them can be \
+true: how long customer data is kept after a contract ends, the length of one named outage, the \
+limit up to which a manager approves an expense, the price of one plan, the date one customer \
+renews. Different documents, different wording and a different person saying it do not make them \
+two matters. They are not about one matter when they describe different things that merely read \
+alike: the renewal dates of two customers, the start dates of two people, the prices of two \
+products, a target and an actual result. The subjects are given to help you; a statement does \
+not have to name its subject. When unsure, say they are not one matter. Reply with JSON only.";
+
+fn confirm_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "same_matter": { "type": "boolean" },
+            "explanation": { "type": "string" }
+        },
+        "required": ["same_matter", "explanation"]
+    })
+}
+
+#[derive(Deserialize)]
+struct ConfirmReply {
+    same_matter: bool,
+}
+
+/// The second check of a contradiction between claims about different, unconnected subjects:
+/// is it one matter? (spec 0188). `a` and `b` are the statements with the names of their
+/// subjects, when they have one.
+pub(crate) fn confirm_request(
+    a: (&str, Option<&str>),
+    b: (&str, Option<&str>),
+) -> ChatRequest {
+    let about = |name: Option<&str>| match name {
+        Some(n) => format!(" (recorded under \"{n}\")"),
+        None => String::new(),
+    };
+    let prompt = format!(
+        "Statement A{}:\n{}\n\nStatement B{}:\n{}\n\nAre A and B about the same attribute of \
+         the same thing, so that a difference between them is a real disagreement?",
+        about(a.1),
+        a.0,
+        about(b.1),
+        b.0
+    );
+    ChatRequest::new(Purpose::ConflictCheck, prompt)
+        .with_system(CONFIRM_SYSTEM)
+        .with_schema(confirm_schema())
+        .with_max_tokens(512)
+}
+
+/// `true` only for a usable reply that says the pair is one matter. A reply that is truncated or
+/// breaks the schema confirms nothing (the verdict stays unrecorded, as before spec 0188).
+async fn confirm(model: &dyn ChatModel, request: ChatRequest) -> Result<bool, ConflictError> {
+    match model.chat(request).await {
+        Ok(r) => Ok(r.parse::<ConfirmReply>().is_ok_and(|c| c.same_matter)),
+        Err(ModelError::SchemaViolation(_) | ModelError::Truncated { .. }) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Puts the contradictions the judge found between claims that are not about one subject, or
+/// linked subjects, or a statement that names the other's subject, to a second check, and
+/// lets the confirmed ones through the cross-subject gate (`Run::vouched`). Before spec 0188 the
+/// gate threw them all away, which lost a real disagreement whenever two documents state one
+/// fact under different subjects. The claims must be in `run.claims`. At most one call per pair.
+pub(crate) async fn vouch_cross_subject(
+    run: &mut Run<'_>,
+    model: &dyn ChatModel,
+    pairs: &[(ClaimId, ClaimId)],
+    max_checks: usize,
+) -> Result<(), ConflictError> {
+    let mut todo: Vec<((NodeId, NodeId), ChatRequest)> = Vec::new();
+    for (n, e) in pairs {
+        let (nn, en): (NodeId, NodeId) = ((*n).into(), (*e).into());
+        let key = ordered(nn, en);
+        if run.vouched.contains(&key) || todo.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        let (Some(nr), Some(er)) = (run.claims.get(n), run.claims.get(e)) else {
+            continue;
+        };
+        let (nc, ec) = (nr.value.clone(), er.value.clone());
+        if run.same_matter(&nc, &ec).await? {
+            continue;
+        }
+        let (nname, ename) = (
+            subject_name(run, nc.subject).await?,
+            subject_name(run, ec.subject).await?,
+        );
+        todo.push((
+            key,
+            confirm_request(
+                (&ec.statement, ename.as_deref()),
+                (&nc.statement, nname.as_deref()),
+            ),
+        ));
+    }
+    if todo.is_empty() {
+        return Ok(());
+    }
+    let calls: Vec<BoxFuture<'_, Result<bool, ConflictError>>> = todo
+        .iter()
+        .map(|(_, req)| confirm(model, req.clone()).boxed())
+        .collect();
+    let answers: Vec<Result<bool, ConflictError>> = futures::stream::iter(calls)
+        .buffered(max_checks.max(1))
+        .collect()
+        .await;
+    for ((key, _), answer) in todo.iter().zip(answers) {
+        let same = answer?;
+        tracing::info!(
+            purpose = "conflict_check",
+            phase = "cross_subject",
+            same_matter = same,
+            "cross-subject contradiction checked"
+        );
+        if same {
+            run.vouched.insert(*key);
+        }
+    }
+    Ok(())
 }
 
 /// One info line per conflict check, ids only (never statement text), so that a missing side
@@ -1154,6 +1347,7 @@ impl<'a> Run<'a> {
             changes: ChangeSet::new(),
             contradicts: BTreeSet::new(),
             supports: BTreeSet::new(),
+            vouched: BTreeSet::new(),
             out: Detection {
                 conflicts: Vec::new(),
                 questions: Vec::new(),
@@ -1324,6 +1518,16 @@ pub(crate) async fn detect(
             findings.push((job.claim, *e, r.relation));
         }
     }
+    // A contradiction between claims of unconnected subjects is recorded only if a second
+    // check says the two are one matter (spec 0188); it is made once, here, so a re-pin below
+    // applies the same answer without another call.
+    let pairs: Vec<(ClaimId, ClaimId)> = findings
+        .iter()
+        .filter(|(_, _, r)| *r == Relation::Contradicts)
+        .map(|(n, e, _)| (*n, *e))
+        .collect();
+    vouch_cross_subject(&mut run, model, &pairs, max_checks).await?;
+    let vouched = run.vouched.clone();
     apply_findings(&mut run, &findings).await?;
 
     run.release(carry);
@@ -1356,6 +1560,7 @@ pub(crate) async fn detect(
                     ids.push(*e);
                 }
                 run.ensure_claims(&ids).await?;
+                run.vouched = vouched.clone();
                 apply_findings(&mut run, &findings).await?;
             }
             other => return other,

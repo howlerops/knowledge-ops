@@ -12,7 +12,7 @@ use common::*;
 use ko_graph::{ERASE_PERSON_ROUNDS, Graph, GraphError, TextSearch, source_key_id};
 use ko_kernel::*;
 use ko_policy::{Authorizer, PolicySet};
-use ko_store::{Commit, MemoryStore, Ref, StoreError};
+use ko_store::{ChangeSet, Commit, MemoryStore, Ref, StoreError};
 use ko_vault::Vault;
 
 const STATEMENT: &str = "Zebulon prefers invoices in quarterly batches ZQX-STATEMENT-7731";
@@ -262,14 +262,25 @@ async fn erased_sources_and_claims_are_listed() {
     );
 }
 
-/// Saves a source for the person right after each of the first `left` erase commits returns
-/// from the store (it is told through the text-search seam, before `erase_source_for` returns).
+/// What the hook does right after each of the first `left` erase commits returns from the
+/// store (it is told through the text-search seam, before `erase_source_for` returns).
+#[derive(Clone, Copy)]
+enum Late {
+    /// Save a source authored by the person through a `Tx`, as a request made as them would.
+    Tx,
+    /// Commit a source of theirs straight on the store: a route the person-erased check does
+    /// not guard (the only way left to outrun the rounds).
+    Raw,
+}
+
 struct SaveDuringErase {
     side: Graph,
     ctx: TenantCtx,
     person: PersonId,
+    how: Late,
     left: Mutex<usize>,
-    saved: Mutex<Vec<SourceId>>,
+    /// Every save the hook tried: the source, or why it was refused.
+    tried: Mutex<Vec<Result<SourceId, GraphError>>>,
 }
 
 #[async_trait::async_trait]
@@ -295,16 +306,40 @@ impl TextSearch for SaveDuringErase {
             }
             *left -= 1;
         }
-        let mut tx = self.side.tx(&self.ctx, &BranchName::main()).await.unwrap();
-        let id = tx.add_source(source(self.person)).unwrap();
-        tx.commit_at(Cause::Human, "late save", Vec::new(), at(30))
-            .await
-            .unwrap();
-        self.saved.lock().unwrap().push(id);
+        let rec = source(self.person);
+        let id = rec.value.id;
+        let result = match self.how {
+            Late::Tx => {
+                let mut tx = self.side.tx(&self.ctx, &BranchName::main()).await.unwrap();
+                tx.add_source(rec).unwrap();
+                tx.commit_at(Cause::Human, "late save", Vec::new(), at(30))
+                    .await
+                    .map(|_| id)
+            }
+            Late::Raw => {
+                let sys = self.ctx.with_actor(Actor::System);
+                let store = self.side.system_store(&sys).unwrap();
+                let mut changes = ChangeSet::new();
+                changes.put_node(rec.to_node().unwrap());
+                let meta = CommitMeta {
+                    actor: Actor::System,
+                    cause: Cause::Human,
+                    message: "raw late save".to_owned(),
+                    derived_from: Vec::new(),
+                    at: at(30),
+                };
+                store
+                    .commit(&sys, &BranchName::main(), None, changes, meta)
+                    .await
+                    .map(|_| id)
+                    .map_err(GraphError::from)
+            }
+        };
+        self.tried.lock().unwrap().push(result);
     }
 }
 
-async fn racing_world(saves: usize) -> (World, Arc<SaveDuringErase>) {
+async fn racing_world(saves: usize, how: Late) -> (World, Arc<SaveDuringErase>) {
     let vault = Vault::in_memory();
     let store = Arc::new(MemoryStore::new());
     let side = Graph::new(store.clone(), authorizer()).with_vault(vault.clone());
@@ -313,8 +348,9 @@ async fn racing_world(saves: usize) -> (World, Arc<SaveDuringErase>) {
         side,
         ctx: env.admin_ctx(),
         person: env.admin,
+        how,
         left: Mutex::new(saves),
-        saved: Mutex::new(Vec::new()),
+        tried: Mutex::new(Vec::new()),
     });
     let graph = Graph::new(store, authorizer())
         .with_vault(vault.clone())
@@ -323,38 +359,65 @@ async fn racing_world(saves: usize) -> (World, Arc<SaveDuringErase>) {
 }
 
 #[tokio::test]
-async fn a_source_saved_while_the_person_is_erased_is_erased_too() {
-    let (w, hook) = racing_world(2).await;
+async fn a_source_the_person_saves_during_the_erase_is_refused() {
+    // Before spec 0189 each of these saves landed and the next round erased it.
+    let (w, hook) = racing_world(2, Late::Tx).await;
     let first = w.save(&w.graph).await;
     let second = w.save(&w.graph).await;
-    // `racing_world`'s hook is armed from now on: each of the first two erase commits is
-    // followed by a save of the person's.
     let out = w
         .graph
         .erase_person(&w.env.admin_ctx(), w.env.admin, at(10))
         .await
         .unwrap();
-    let late = hook.saved.lock().unwrap().clone();
-    assert_eq!(late.len(), 2);
-    for s in [first, second].into_iter().chain(late.iter().copied()) {
+    let tried = hook.tried.lock().unwrap();
+    assert_eq!(tried.len(), 2);
+    for t in tried.iter() {
+        let e = t.as_ref().unwrap_err();
+        assert!(e.is_person_erased(), "{e:?}");
+    }
+    assert_eq!(out.sources_erased.len(), 2);
+    for s in [first, second] {
         assert!(w.tombstoned(s).await, "{s} survived the erase");
         assert!(out.sources_erased.contains(&s));
     }
-    assert_eq!(out.sources_erased.len(), 4);
-    assert_eq!(out.commits.len(), 4);
-    // Nothing is left: a repeat finds the four erased and writes nothing.
+    // One commit per source: the marker is not an erasure commit.
+    assert_eq!(out.commits.len(), 2);
     let again = w
         .graph
         .erase_person(&w.env.admin_ctx(), w.env.admin, at(11))
         .await
         .unwrap();
     assert!(again.sources_erased.is_empty());
-    assert_eq!(again.already_erased, 4);
+    assert_eq!(again.already_erased, 2);
 }
 
 #[tokio::test]
-async fn a_person_who_never_stops_saving_gets_a_repeatable_error() {
-    let (w, hook) = racing_world(usize::MAX).await;
+async fn a_person_who_never_stops_saving_no_longer_hits_the_round_bound() {
+    // A save after every erase commit, for ever. Each is refused, so the rounds end.
+    let (w, hook) = racing_world(usize::MAX, Late::Tx).await;
+    for _ in 0..3 {
+        w.save(&w.graph).await;
+    }
+    let out = w
+        .graph
+        .erase_person(&w.env.admin_ctx(), w.env.admin, at(10))
+        .await
+        .unwrap();
+    assert_eq!(out.sources_erased.len(), 3);
+    let tried = hook.tried.lock().unwrap();
+    assert_eq!(tried.len(), 3);
+    assert!(
+        tried
+            .iter()
+            .all(|t| t.as_ref().unwrap_err().is_person_erased())
+    );
+}
+
+#[tokio::test]
+async fn a_source_that_bypasses_the_check_still_gets_the_bounded_error() {
+    // A raw store commit is not a `Tx`: nothing refuses it, so the rounds can still run out.
+    // That is what the bound is left for; the repeat finishes.
+    let (w, hook) = racing_world(usize::MAX, Late::Raw).await;
     w.save(&w.graph).await;
     let err = w
         .graph
@@ -365,16 +428,19 @@ async fn a_person_who_never_stops_saving_gets_a_repeatable_error() {
         matches!(err, GraphError::Store(StoreError::HeadMoved { .. })),
         "{err:?}"
     );
-    // One source saved per round: every one but the last (saved after the last round) is
-    // erased, none is lost.
-    let saved = hook.saved.lock().unwrap().clone();
+    let saved: Vec<SourceId> = hook
+        .tried
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| *t.as_ref().unwrap())
+        .collect();
     assert_eq!(saved.len(), ERASE_PERSON_ROUNDS);
     let (last, earlier) = saved.split_last().unwrap();
     for s in earlier {
         assert!(w.tombstoned(*s).await);
     }
     assert!(!w.tombstoned(*last).await);
-    // The saves stop; the repeat finishes.
     *hook.left.lock().unwrap() = 0;
     let out = w
         .graph

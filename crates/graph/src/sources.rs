@@ -539,6 +539,18 @@ impl Graph {
                     ids.push(record.value.id);
                 }
             }
+            if round == 0 {
+                // After every source is authorized and before the first is erased: from this
+                // commit on no commit can add a source of the person (spec 0189), so the
+                // rounds below end. The commit is written even when there is nothing to erase.
+                self.authorize_mark(ctx, &principal, person)?;
+                // Not in `commits`: that lists the commits that erased sources.
+                self.mark_person_erased(ctx, person, now).await?;
+            }
+            if ids.is_empty() && round == 0 {
+                // Sources saved between the listing and the marker: one more look at the new head.
+                continue;
+            }
             if ids.is_empty() {
                 break;
             }

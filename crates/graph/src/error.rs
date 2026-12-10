@@ -30,9 +30,18 @@ pub enum GraphError {
     /// A sealed source was read, or one had to be sealed, on a graph without a vault.
     #[error("this graph has no vault configured")]
     VaultMissing,
+    /// The write adds a source authored by a person `Graph::erase_person` has erased (spec 0189).
+    #[error("person {0} was erased and cannot save")]
+    PersonErased(PersonId),
 }
 
 impl GraphError {
+    /// The write was refused because it attributes a new source to an erased person (spec 0189).
+    /// Nothing is stored; repeating it never succeeds until the person is restored.
+    pub fn is_person_erased(&self) -> bool {
+        matches!(self, GraphError::PersonErased(_))
+    }
+
     /// The write was refused because it derives knowledge from, or seals under, an erased
     /// source (spec 0187). The job that made it has nothing to write: it is done, not failed.
     pub fn is_source_erased(&self) -> bool {

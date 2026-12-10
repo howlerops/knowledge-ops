@@ -313,6 +313,7 @@ pub(crate) async fn sweep(
         .iter()
         .flat_map(|c| c.claims.iter().map(|id| (*id, c.id)))
         .collect();
+    let mut contradictions: Vec<(ClaimId, ClaimId)> = Vec::new();
     for (sj, verdict) in jobs.iter().zip(verdicts) {
         let (claim, conflict) = (sj.job.claim, sj.conflict);
         let reply = verdict?;
@@ -332,12 +333,17 @@ pub(crate) async fn sweep(
             else {
                 continue;
             };
-            run.record_contradiction(claim, *side).await?;
+            contradictions.push((claim, *side));
         }
         if let Some(s) = markers.get_mut(&claim) {
             s.insert(conflict.to_string());
             touched.insert(claim);
         }
+    }
+    // Sides about other, unconnected subjects need the second check (spec 0188).
+    detect::vouch_cross_subject(&mut run, model, &contradictions, max_checks).await?;
+    for (claim, side) in &contradictions {
+        run.record_contradiction(*claim, *side).await?;
     }
     for claim in &touched {
         if let Some(swept) = markers.get(claim) {

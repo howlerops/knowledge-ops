@@ -18,6 +18,7 @@ use ko_ontology::OntologyError;
 use ko_policy::PolicyError;
 use ko_skills::SkillError;
 use ko_store::StoreError;
+use ko_vault::VaultError;
 use ko_worker::RuntimeError;
 use serde_json::{Value, json};
 
@@ -68,6 +69,23 @@ impl ApiError {
 
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, code, message)
+    }
+
+    /// The caller is a person `erase_person` erased: they cannot save (spec 0189).
+    pub fn person_erased() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "person_erased",
+            "this person was erased and cannot save anything",
+        )
+    }
+
+    /// A write that would derive from a source that was erased (spec 0189).
+    pub fn source_erased() -> Self {
+        Self::conflict(
+            "source_erased",
+            "a source this depends on was erased, so nothing was saved",
+        )
     }
 
     pub fn internal() -> Self {
@@ -172,6 +190,9 @@ fn graph(e: &GraphError) -> ApiError {
             "erasure_unavailable",
             "this server has no vault, so it cannot erase sources",
         ),
+        GraphError::PersonErased(_) => ApiError::person_erased(),
+        // The seal or derivation under an erased source (spec 0187, `is_source_erased`).
+        GraphError::Vault(VaultError::Shredded) => ApiError::source_erased(),
         GraphError::UnknownRole(_) | GraphError::NotSystem | GraphError::Vault(_) => internal(e),
     }
 }
@@ -354,6 +375,7 @@ fn files(e: &FilesError) -> ApiError {
         FilesError::Policy(p) => policy(p),
         FilesError::Model(m) => upstream(m),
         FilesError::Kernel(_) => ApiError::bad_request("invalid request"),
+        FilesError::Vault(VaultError::Shredded) => ApiError::source_erased(),
         FilesError::Vault(_) | FilesError::Corrupt(_) => internal(e),
         FilesError::UnknownItem(_) | FilesError::BadTarget => ApiError::not_found(),
         FilesError::BadPlacement => ApiError::new(
@@ -450,6 +472,7 @@ impl From<RuntimeError> for ApiError {
                     "the job queue is unavailable; try again",
                 )
             }
+            RuntimeError::Vault(VaultError::Shredded) => ApiError::source_erased(),
             RuntimeError::Belief(_)
             | RuntimeError::Ingest(_)
             | RuntimeError::Kernel(_)
