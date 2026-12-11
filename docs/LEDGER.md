@@ -454,3 +454,7 @@ Append-only. Newest last.
   process that holds the graph plus a background drain, tenant models through an egress
   proxy by operator setting, and the bot's Slack replies deleted on erasure. WIP
   checkpoints carry `[skip ci]` so they do not cancel image builds.
+- 2026-12-11 — A new lead session took over. 0212 and 0210 implemented by workers and landed;
+  0203 to 0212 verified together (workspace 1,918; database 1,525 with the two known
+  `by_prop_plans` cost tests passing alone; Omnigraph conformance; UI mock 255, real 34 on the
+  new `ui` workflow). Mail sign-in variables documented in DEPLOY, DEPLOY-FLY, Helm and compose.

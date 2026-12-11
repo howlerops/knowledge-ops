@@ -34,7 +34,7 @@ import { go, location } from "../state/router";
 import { formatSize } from "../state/vault";
 import { BlockEditor } from "../ui/BlockEditor";
 import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
-import { ChartDrawing, Legend } from "../ui/Charts";
+import { ChartDrawing } from "../ui/Charts";
 import { DocumentText } from "../ui/DocumentText";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
@@ -149,7 +149,6 @@ function ChartEditor(props: { d: OpenDoc }) {
         {(b) => (
           <View class="gap-2 rounded-(--radius-card) border border-border bg-surface p-3" role="group" accessibilityLabel="Chart preview">
             <ChartDrawing block={b()} />
-            <Legend block={b()} />
           </View>
         )}
       </If>

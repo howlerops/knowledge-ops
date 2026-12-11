@@ -157,7 +157,7 @@ function SavedChips(props: { turn: Turn }) {
               class={`h-7 max-w-full flex-row items-center gap-1 self-start rounded-full bg-accent-soft px-3 hover:bg-accent/20 ${FOCUS}`}
             >
               <Icon name="folder" tone="accent" />
-              <Text class="min-w-0 shrink text-(length:--fs-meta) leading-(--lh-meta) text-accent" style={{ numberOfLines: 1 }}>{`Saved: ${m().name}`}</Text>
+              <Text class="min-w-0 shrink text-(length:--fs-meta) leading-(--lh-meta) text-accent" style={{ numberOfLines: 1 }}>{`Saved in the Vault: ${m().name}`}</Text>
             </BaseButton>
           )}
         </Each>
