@@ -1,4 +1,5 @@
 import { createMotion, effect, keymap, Scroll, Text, View, windowSize } from "nsh";
+import { Markdown } from "../ui/Markdown";
 import type { ViewRef } from "nsh";
 import { Button as BaseButton, Sheet } from "nsh/base";
 import { go } from "../state/router";
@@ -116,7 +117,7 @@ function Block(props: { turn: number; citation: Citation }) {
           <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{kindOf(c())}</Text>
         </View>
       </View>
-      <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{c().statement}</Text>
+      <Markdown text={c().statement} size="ui" />
       <Meter value={c().probability} />
       <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
         {`${c().sources.length} underlying ${c().sources.length === 1 ? "source" : "sources"}`}

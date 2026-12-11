@@ -87,3 +87,22 @@ export function material(kind: GlassKind = "strong"): string {
   if (solidMaterial()) return "bg-glass-solid border border-glass-border";
   return `${kind === "strong" ? "bg-glass-strong" : "bg-glass"} border border-glass-border backdrop-blur-xl backdrop-saturate-150`;
 }
+
+/**
+ * What a docked composer sits on: glass that is clear at its top edge and frosted toward the bottom, reaching
+ * down under the tab bar to the page's edge (`below`, the height of what hangs under the composer). Messages
+ * scrolling beneath blur away into it with no hard edge, and the wash is never covered by a flat band.
+ * Put it first in the docked box; it takes no presses.
+ */
+export function BottomFade(props: { below: number }) {
+  return (
+    <View class="absolute inset-x-0 top-0" style={{ bottom: -props.below, pointerEvents: "none" }} accessibilityElementsHidden>
+      <Glass
+        kind="bar"
+        class="absolute inset-0 rounded-none border-0"
+        highlight={false}
+        style={{ pointerEvents: "none", maskImage: "linear-gradient(to bottom, #0000, #000 36px)" }}
+      />
+    </View>
+  );
+}

@@ -9,8 +9,10 @@
 --
 -- Erasure: everything that can hold erasable text (node props and the search words derived from
 -- them) lives in `node_text`, a table partitioned by tenant (one partition per tenant graph,
--- created with the graph). A purge rewrites rows there; `scrub` runs VACUUM FULL on that
--- tenant's partition only, which rewrites its heap, its TOAST table and its indexes.
+-- created with the graph). A purge rewrites rows there; `scrub` replaces that tenant's partition
+-- by a new one holding only the live rows (spec 0193: copied in bounded steps while the old one
+-- serves reads and commits, then swapped in a few milliseconds), so the old heap, TOAST table and
+-- indexes are dropped. `scrub_blocking` is the earlier VACUUM FULL of the partition.
 CREATE SEQUENCE IF NOT EXISTS ko_seq;
 
 CREATE TABLE IF NOT EXISTS graphs (
@@ -122,3 +124,25 @@ CREATE TABLE IF NOT EXISTS edge_versions (
 );
 CREATE INDEX IF NOT EXISTS edge_versions_from ON edge_versions (tenant, from_id, edge_id) WHERE NOT deleted;
 CREATE INDEX IF NOT EXISTS edge_versions_to ON edge_versions (tenant, to_id, edge_id) WHERE NOT deleted;
+
+-- Spec 0193: the scrub of a tenant's text partition in steps. At most one row per tenant, while a
+-- scrub is under way. phase 'copy': `shadow` is the new partition (not attached), rows with
+-- seq <= wm are in it once `base_done` (the keyset cursor `cur_node`, `cur_seq` walks the old
+-- partition up to `base_wm`); phase 'drop': the swap is done and `old_table` (detached, holding the
+-- erased text) is to be dropped, which also clears `graphs.scrub_xid` if it still says `due_xid`.
+-- A purge that rewrites rows deletes a 'copy' row and drops its shadow (what it copied is stale).
+CREATE TABLE IF NOT EXISTS scrub_runs (
+    tenant      uuid    PRIMARY KEY,
+    phase       text    NOT NULL,
+    shadow      text    NOT NULL,
+    old_table   text,
+    base_wm     bigint  NOT NULL,
+    wm          bigint  NOT NULL,
+    base_done   boolean NOT NULL DEFAULT false,
+    cur_node    uuid    NOT NULL,
+    cur_seq     bigint  NOT NULL,
+    due_xid     bigint,
+    rows_copied bigint  NOT NULL DEFAULT 0,
+    bytes_before bigint NOT NULL DEFAULT 0,
+    started_at  timestamptz NOT NULL DEFAULT now()
+);

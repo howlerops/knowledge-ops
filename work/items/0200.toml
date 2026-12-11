@@ -1,0 +1,9 @@
+id = "0200"
+title = "Measure one tenant at 500,000 records"
+spec = "docs/specs/0200-measure-at-500k.md"
+wave = "110"
+kind = "spike"
+depends_on = ["0192", "0193", "0194"]
+owns = ["docs/spikes/0200-measure-at-500k.md", "spikes/0200-load/**", "scripts/load/**"]
+crates = []
+harness = "claude-code-standard"

@@ -1,4 +1,5 @@
 import { openUrl, Scroll, Text, View, windowSize } from "nsh";
+import { BlockEditor } from "../ui/BlockEditor";
 import { Sheet, Switch } from "nsh/base";
 import type { DevRequest, DevStatus } from "../api";
 import {
@@ -116,7 +117,7 @@ function Form() {
         Describe a change to this app. A coding agent works on it in a branch and opens a pull request that a person reviews. Nothing changes for anyone else until it is merged.
       </Text>
       <Field label="Title" value={title()} onChange={(v) => title.set(v)} placeholder="Short name for the change" />
-      <Field label="What should change" value={description()} onChange={(v) => description.set(v)} multiline placeholder="What you see now, and what you want instead" />
+      <BlockEditor label="What should change" value={description()} onChange={(v) => description.set(v)} placeholder="What you see now, and what you want instead" />
       <View class="gap-2 rounded-(--radius-control) bg-surface-2 p-3" role="group" accessibilityLabel="What is sent">
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text">What is sent</Text>
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{CARRIES}</Text>

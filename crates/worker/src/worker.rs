@@ -17,6 +17,8 @@ use crate::queue::{Job, JobQueue, MAX_ATTEMPTS, QueuedJob};
 use crate::runtime::{Runtime, SyncSummary, record};
 use crate::tenant::TenantRuntime;
 
+mod staged;
+
 /// How many recent commits are inspected for graph events after a job.
 const EVENT_SCAN: usize = 500;
 /// Popular subjects whose packs a tick keeps fresh.
@@ -195,7 +197,7 @@ struct RefreshRun {
 }
 
 /// What one look at the lane did (`Worker::run_lane_once`).
-enum Lane {
+enum Lane<'a> {
     /// No lane job was ready for a tenant whose lane is free.
     Idle,
     /// A lane job ran to its end.
@@ -203,6 +205,10 @@ enum Lane {
     /// The queue handed out a pack refresh through its ordinary lease (one that cannot lease
     /// them separately, `JobQueue::next_refresh_for_at`): the caller runs it beside the lane.
     Refresh(RefreshRun),
+    /// An ingest group committed its extraction and let go of the lane (spec 0192, ADR 0020);
+    /// the rest of it, its conflict checks and its commit phase, is this future. The caller runs
+    /// it beside the next lane job (`run_until_idle`) or to its end (`run_once`).
+    Detached(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>),
 }
 
 /// The pack refreshes one drain pass has started and not seen end (spec 0180).
@@ -261,7 +267,7 @@ impl<'a> Beside<'a> {
 /// The lane of a tenant, and for an erasing job its refresh slot as well (taken first): both
 /// are given up together.
 struct Entered {
-    _lane: tokio::sync::OwnedMutexGuard<()>,
+    _lane: crate::runtime::LaneHold,
     _slot: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
@@ -373,6 +379,10 @@ impl Worker {
                 Box::pin(self.run_refresh(run, now)).await;
                 true
             }
+            Lane::Detached(rest) => {
+                rest.await;
+                true
+            }
         }
     }
 
@@ -414,14 +424,18 @@ impl Worker {
     }
 
     /// One job through the tenant's lane (see [`Worker::run_once`] for the rules).
-    async fn run_lane_once(&self, now: DateTime<Utc>) -> Lane {
+    async fn run_lane_once(&self, now: DateTime<Utc>) -> Lane<'_> {
         let queue = self.runtime.queue().clone();
         let lanes = self.runtime.lanes();
         let served = self.runtime.served_tenants().await;
+        let staging = self.stages_ingest();
+        let in_flight = self.runtime.model_phase_in_flight();
+        // A tenant whose lane is free but whose ingest groups are all in their second stage waits
+        // for one to end (spec 0192): a group is as big as the queue is when it is taken.
         let idle: Vec<TenantId> = served
             .iter()
             .copied()
-            .filter(|t| lanes.is_free(*t))
+            .filter(|t| lanes.is_free(*t) && (!staging || lanes.in_flight(*t) < in_flight))
             .collect();
         if idle.is_empty() && !served.is_empty() {
             // Every served tenant has a job running: that drain takes the next one.
@@ -450,7 +464,7 @@ impl Worker {
             None
         };
         let lane = Entered {
-            _lane: lanes.enter(tenant).await,
+            _lane: lanes.hold(tenant, "job").await,
             _slot: slot,
         };
         self.join_waiting(&queue, tenant, &mut held).await;
@@ -472,6 +486,20 @@ impl Worker {
                 self.conclude(job, outcome, now).await;
             }
             return Lane::Ran;
+        }
+
+        if staging
+            && !erasing
+            && matches!(
+                held.first(),
+                Some(Held {
+                    job: Job::Ingest { .. },
+                    ..
+                })
+            )
+        {
+            // Extraction on the lane, the conflict checks beside it (spec 0192).
+            return self.run_staged(held, lane, now).await;
         }
 
         if let [only] = held.as_mut_slice() {
@@ -896,6 +924,10 @@ impl Worker {
                 Lane::Ran => n += 1,
                 Lane::Refresh(run) => {
                     beside.start(self.run_refresh(run, at));
+                    n += 1;
+                }
+                Lane::Detached(rest) => {
+                    beside.start(rest);
                     n += 1;
                 }
                 Lane::Idle if beside.is_empty() => return n,

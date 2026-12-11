@@ -335,3 +335,19 @@ heads in one log read would save the log reads (about 3 ms each), not the rewrit
   wrong cross-subject verdict stays dropped, an unusable second check confirms nothing). `real_model_*` tests there are `#[ignore]`
   and need `KO_REAL_MODEL=1`.
 - Left: the sweep only compares claims of the sides' own subjects.
+
+## A detection in two halves (spec 0192, ADR 0020)
+
+- `ConflictEngine::plan_detect` is the model phase of `detect`: it reads the head, gathers the candidates,
+  makes the checks and returns a `DetectPlan` (findings that are recorded: contradicts and supports; the
+  claims it read, belief zeroed). It writes nothing and holds nothing, so a caller may run it without
+  the tenant's lane. Without a model (`use_model` off or no neighbours) the plan is structural and
+  `apply_detect` runs the whole `detect`.
+- `ConflictEngine::apply_detect` reads the head now, re-reads the claims the findings name and compares
+  them with what the plan read (belief aside). Any difference or absence is `Applied::Stale`: nothing is
+  written and the caller plans again. Otherwise it records the findings on that head, pinned, with the
+  re-pin loop of `detect`. A plan with no findings writes nothing and reads no head.
+- Claims added after the plan are not read: they are logically later and are compared by their own
+  detection. Conflicts and edges are read at the head the write is made on, not taken from the plan.
+- `detect` itself is unchanged in behaviour (it shares `check_claims` with `plan`).
+- Tests: `tests/detect_plan.rs`.

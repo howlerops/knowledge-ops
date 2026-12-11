@@ -93,11 +93,13 @@ struct Plan {
 /// The upload vault over one tenant's graph.
 #[derive(Clone)]
 pub struct Files {
-    graph: Graph,
+    pub(crate) graph: Graph,
     vault: Arc<Vault>,
     stt: Option<Arc<dyn SpeechToText>>,
     regulated: bool,
     limits: Limits,
+    /// Derived listing and content-search state (spec 0194), shared by clones.
+    pub(crate) catalog: Arc<crate::search::Catalog>,
 }
 
 impl Files {
@@ -109,6 +111,7 @@ impl Files {
             stt: None,
             regulated: false,
             limits: Limits::default(),
+            catalog: Arc::new(crate::search::Catalog::new()),
         }
     }
 
@@ -1433,6 +1436,8 @@ impl Files {
         })
         .await?;
         erased.commits.push(commit);
+        // This process's catalog and content index forget the item now, not at the next search.
+        self.catalog.erased(tenant, item).await;
         Ok(erased)
     }
 }

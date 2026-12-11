@@ -402,6 +402,22 @@ impl TenantRuntime {
         }
     }
 
+    /// [`TenantRuntime::index_since`] for exactly these commits (the ones one ingest group made,
+    /// spec 0192: its window on the log also holds the commits of the next group, which that group
+    /// indexes itself).
+    pub(crate) async fn index_commits(&self, commits: &[Commit]) {
+        let Some(indexer) = &self.indexer else {
+            return;
+        };
+        let sys = self.system_ctx();
+        for commit in commits {
+            if let Err(e) = indexer.apply(&sys, commit).await {
+                tracing::warn!(tenant = %self.tenant.id, error = %e, "index update failed");
+                return;
+            }
+        }
+    }
+
     /// Re-embeds everything on `main` (`Job::Reindex`). Without an index there is nothing to
     /// do. Unlike the incremental update this reports failure so the job is retried.
     pub async fn reindex(&self) -> Result<usize, RuntimeError> {

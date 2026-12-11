@@ -1,0 +1,9 @@
+id = "0196"
+title = "An erased person's sessions and tokens stop working"
+spec = "docs/specs/0196-revoke-erased-sessions.md"
+wave = "108"
+kind = "fix"
+depends_on = ["0189"]
+owns = ["crates/auth/**", "crates/api/src/auth.rs", "crates/api/src/signin.rs", "crates/api/src/session*", "crates/api/src/erasure*", "crates/api/tests/erased_sessions.rs", "crates/graph/src/person_mark.rs"]
+crates = ["ko-auth", "ko-api", "ko-graph"]
+harness = "claude-code-standard"

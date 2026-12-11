@@ -15,12 +15,31 @@ export const drawerOpen = signal(false);
 /** A narrow window: the phone layout (tab bar, navigation bar with a large title). */
 export const narrow = () => windowSize().width < LAYOUT.overlayBelow;
 
+/** A coarse pointer (a finger): read once, a device does not change it while the page is open. */
+const coarsePointer: boolean = (() => {
+  try {
+    const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+    return typeof g.matchMedia === "function" && g.matchMedia("(pointer: coarse)").matches;
+  } catch (_) {
+    return false;
+  }
+})();
+/** A phone or tablet in the hand: targets are 44 points, and there is no hardware keyboard to describe. */
+export const touchUi = () => coarsePointer || narrow();
+/** Keyboard hints ("Enter to send"): only where there is a keyboard to press (not on a touch device, nor a narrow window). */
+export const keyboardHints = () => !coarsePointer && windowSize().width >= 600;
+/** A control's minimum height: its own size on a desktop, 44 under a finger. */
+export const touchMin = (own = 0): number | undefined => (touchUi() ? Math.max(own, 44) : own || undefined);
+
 /** Whether the glass chrome floats over the content (the default shell) or sits in the flow (a custom layout). */
 export const chromeOverlay = signal(true);
 
 /** How far the content is pushed down and up by the floating chrome: the header or navigation bar, and the tab bar. */
 export const chromeTop = computed(() => (!chromeOverlay() ? 0 : narrow() ? Math.round(safeArea().top) + LAYOUT.navBar : LAYOUT.header + 8));
-export const chromeBottom = computed(() => (narrow() ? Math.round(safeArea().bottom) + LAYOUT.tabBar + LAYOUT.tabBarGap * 2 : 0));
+/** The tab bar's gap to the bottom of the page: the same as at its sides, or the safe-area inset (home indicator) if that is more. */
+export const tabBarBottom = () => Math.max(LAYOUT.tabBarGap, Math.round(safeArea().bottom));
+/** What a scrolling page keeps clear at its foot: the bar, its gap to the edge and the same gap above it. */
+export const chromeBottom = computed(() => (narrow() ? tabBarBottom() + LAYOUT.tabBar + LAYOUT.tabBarGap : 0));
 
 /** How far the open screen's large title has scrolled (phone): the navigation bar shows its own title once it has gone. */
 export const titleScroll = signal(0);

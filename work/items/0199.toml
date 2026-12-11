@@ -1,0 +1,9 @@
+id = "0199"
+title = "Re-check already-saved statements for contradictions"
+spec = "docs/specs/0199-recheck-saved-statements.md"
+wave = "110"
+kind = "code"
+depends_on = ["0188", "0192"]
+owns = ["crates/conflict/**", "crates/worker/**", "crates/api/src/recheck*", "crates/api/src/lib.rs", "crates/api/src/serve.rs", "crates/api/tests/recheck.rs", "crates/api/AGENTS.md", "docs/evals/0199-recheck.md"]
+crates = ["ko-conflict", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

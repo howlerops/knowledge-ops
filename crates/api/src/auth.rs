@@ -3,13 +3,14 @@
 //! The tenant and person come only from the token's `Identity`; nothing in a request body,
 //! query or path can name a tenant.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use axum::extract::{FromRequest, FromRequestParts, Query, Request};
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
+use chrono::{DateTime, Utc};
 use ko_kernel::{Actor, PersonId, TenantCtx, TenantId};
 use ko_store::Ref;
 use ko_worker::TenantRuntime;
@@ -40,6 +41,30 @@ pub trait Authenticator: Send + Sync {
     fn sign_in(&self) -> Option<&SignIn> {
         None
     }
+
+    /// Ends every credential this authenticator holds for `identity` (spec 0196): browser
+    /// sessions, tokens. Called by the erase route after the person's marker is written.
+    /// Best effort by design: what it cannot reach (another process's sessions, a static
+    /// operator token) is refused by the check in [`Authed`] on every request anyway.
+    /// Default: holds nothing.
+    async fn revoke(&self, _identity: &Identity) -> Result<Revoked, ApiError> {
+        Ok(Revoked::default())
+    }
+
+    /// Whether `identity` is the operator's break-glass identity (the dev token's admin).
+    /// The erase route refuses to erase it: nothing could sign in to undo that. Default: no.
+    fn is_break_glass(&self, _identity: &Identity) -> bool {
+        false
+    }
+}
+
+/// What [`Authenticator::revoke`] ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Revoked {
+    /// Browser sessions (cookie) of the person in this process's session store.
+    pub sessions: usize,
+    /// Bearer tokens that stood for the person.
+    pub tokens: usize,
 }
 
 /// Refuses every bearer token: for a server whose only way in is signing in.
@@ -62,6 +87,8 @@ fn digest(token: &str) -> [u8; 32] {
 #[derive(Clone, Default)]
 pub struct DevTokens {
     table: Arc<RwLock<HashMap<[u8; 32], Identity>>>,
+    /// Identities whose token is the operator's break-glass way in (spec 0196).
+    break_glass: Arc<RwLock<HashSet<(TenantId, PersonId)>>>,
 }
 
 impl std::fmt::Debug for DevTokens {
@@ -81,6 +108,18 @@ impl DevTokens {
             .unwrap_or_else(|e| e.into_inner())
             .insert(digest(token), identity);
     }
+
+    /// [`DevTokens::insert`] for the operator's own token (`KO_DEV_TOKEN`): its identity cannot
+    /// be erased through the API and [`Authenticator::revoke`] leaves the token in place, so a
+    /// restore makes it work again without a restart (spec 0196). Nothing exempts it from the
+    /// erased check: a person erased by another route is refused, token or not.
+    pub fn insert_break_glass(&self, token: &str, identity: Identity) {
+        self.insert(token, identity);
+        self.break_glass
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((identity.tenant, identity.person));
+    }
 }
 
 #[async_trait]
@@ -91,6 +130,26 @@ impl Authenticator for DevTokens {
             .unwrap_or_else(|e| e.into_inner())
             .get(&digest(bearer))
             .copied()
+    }
+
+    async fn revoke(&self, identity: &Identity) -> Result<Revoked, ApiError> {
+        if self.is_break_glass(identity) {
+            return Ok(Revoked::default());
+        }
+        let mut table = self.table.write().unwrap_or_else(|e| e.into_inner());
+        let before = table.len();
+        table.retain(|_, i| i != identity);
+        Ok(Revoked {
+            sessions: 0,
+            tokens: before - table.len(),
+        })
+    }
+
+    fn is_break_glass(&self, identity: &Identity) -> bool {
+        self.break_glass
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(identity.tenant, identity.person))
     }
 }
 
@@ -121,23 +180,42 @@ impl Authed {
         self.rt.ctx(actor)
     }
 
-    /// 403 `person_erased` when the caller is a person `erase_person` erased (spec 0189). Every
-    /// route that saves something on behalf of the caller calls this first, so the answer is
-    /// plain and nothing is read or sent to a model. It is an early answer, not the guarantee:
-    /// a source authored by the person is refused again at commit by the graph, at the head the
-    /// commit is pinned to, and that refusal maps to the same answer.
+    /// 403 `person_erased` when the caller is a person `erase_person` erased (spec 0189). Since
+    /// spec 0196 the extractor refuses an erased person on every request, so a route that built
+    /// `Authed` through it never reaches this; it stays as the early answer for an `Authed`
+    /// made by hand (the download ticket) and for the graph's own commit-time refusal.
     pub async fn refuse_if_erased(&self) -> Result<(), ApiError> {
-        let system = self.ctx_as(Actor::System);
-        if self
-            .rt
-            .graph
-            .is_person_erased(&system, self.identity.person)
-            .await?
-        {
-            return Err(ApiError::person_erased());
-        }
-        Ok(())
+        check_standing(&self.rt, &self.identity, None).await
     }
+}
+
+/// The one gate every credential passes (spec 0196): ONE point read of the person's marker
+/// node on `main` (`Graph::person_standing`), no cache.
+///
+/// - erased: 403 `person_erased`, reads included;
+/// - restored after `issued_at`: the credential is older than the restore, 401 (a bearer
+///   token has no issue time, `None`, and is not refused for this);
+/// - a store failure is a 500: the gate fails closed.
+///
+/// Never cached on purpose: the marker is read from the shared store on each request, so a
+/// second process sees an erase as soon as the store does. The worst a stale session lives is
+/// the request that was already past this line when the marker committed.
+pub(crate) async fn check_standing(
+    rt: &TenantRuntime,
+    identity: &Identity,
+    issued_at: Option<DateTime<Utc>>,
+) -> Result<(), ApiError> {
+    let system = rt.ctx(Actor::System);
+    let standing = rt.graph.person_standing(&system, identity.person).await?;
+    if standing.erased {
+        return Err(ApiError::person_erased());
+    }
+    if let (Some(not_before), Some(issued)) = (standing.credentials_not_before, issued_at)
+        && issued < not_before
+    {
+        return Err(ApiError::unauthorized());
+    }
+    Ok(())
 }
 
 impl FromRequestParts<ApiState> for Authed {
@@ -149,21 +227,25 @@ impl FromRequestParts<ApiState> for Authed {
     ) -> Result<Self, Self::Rejection> {
         // An Authorization header means bearer authentication and nothing else: a bad
         // token is a 401, never a fall-back to a cookie.
-        let (identity, token_digest) = if parts.headers.contains_key(AUTHORIZATION) {
+        let (identity, token_digest, issued_at) = if parts.headers.contains_key(AUTHORIZATION) {
             let token = bearer(parts).ok_or_else(ApiError::unauthorized)?;
             let identity = state
                 .auth
                 .authenticate(token)
                 .await
                 .ok_or_else(ApiError::unauthorized)?;
-            (identity, digest(token))
+            (identity, digest(token), None)
         } else {
             let si = state.auth.sign_in().ok_or_else(ApiError::unauthorized)?;
-            si.authenticate_cookie(parts)
+            let (identity, digest, created) = si
+                .authenticate_cookie(parts)
                 .await?
-                .ok_or_else(ApiError::unauthorized)?
+                .ok_or_else(ApiError::unauthorized)?;
+            (identity, digest, Some(created))
         };
         let rt = state.runtime.tenant(identity.tenant).await?;
+        // Spec 0196: an erased person is refused here, on every route, reads included.
+        check_standing(&rt, &identity, issued_at).await?;
         // Unknown person in this tenant is a 403.
         let ctx = rt.ctx(Actor::Person(identity.person));
         rt.graph.principal(&ctx, &Ref::main()).await?;

@@ -48,6 +48,7 @@ pub(crate) const SCHEMA_OBJECTS: &[&str] = &[
     "edge_versions",
     "edge_versions_from",
     "edge_versions_to",
+    "scrub_runs",
 ];
 
 /// How many times a busy lock is retried (about a minute and a half in all) before `migrate` gives up

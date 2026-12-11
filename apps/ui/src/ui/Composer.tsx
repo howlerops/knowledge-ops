@@ -51,8 +51,8 @@ export function Composer(props: {
   const canSend = () => props.value.trim() !== "" && !props.disabled;
   return (
     <View
-      class={`w-full flex-row items-end gap-2 rounded-(--radius-composer) border bg-surface p-2 shadow-float dark:shadow-float-dark ${
-        props.lock?.on ? "border-warn" : "border-border focus-within:border-accent"
+      class={`w-full flex-row items-end gap-1 rounded-(--radius-composer) border bg-surface p-1.5 shadow-float dark:shadow-float-dark ${
+        props.lock?.on ? "border-warn" : "border-text/15 focus-within:border-accent"
       }`}
       style={{ maxWidth: LAYOUT.column }}
     >
@@ -83,29 +83,37 @@ export function Composer(props: {
         onCompositionChange={ime.onCompositionChange}
         onContentSizeChange={({ size }) => height.set(Math.min(LINE * MAX_LINES, Math.max(LINE, Math.ceil(size.height))))}
         class="min-w-0 flex-1 bg-transparent px-2 py-1 text-(length:--fs-compose) leading-(--lh-compose) text-text placeholder:text-text-2"
-        style={{ height: height() + 8 }}
+        style={{ height: height() + 8, marginBottom: 6 }}
       />
       <If
         when={props.running}
         else={
+          // A 44-point target around a 36-point disc: accent with an arrow when there is text to send, an
+          // outline and a quiet arrow when there is not.
           <BaseButton
             onPress={send}
             disabled={!canSend()}
             accessibilityLabel="Send"
-            class={`h-8 w-8 items-center justify-center rounded-full ${TC()} ${FOCUS} ${
-              canSend() ? "bg-accent hover:opacity-90" : "bg-surface-2"
-            }`}
+            class={`h-11 w-11 items-center justify-center rounded-full ${FOCUS}`}
           >
-            <Icon name="send" tone={canSend() ? "on-accent" : "text-2"} />
+            <View
+              class={`h-9 w-9 items-center justify-center rounded-full border ${TC()} ${
+                canSend() ? "border-accent bg-accent" : "border-text/20 bg-transparent"
+              }`}
+            >
+              <Icon name="send" tone={canSend() ? "on-accent" : "text-2"} />
+            </View>
           </BaseButton>
         }
       >
         <BaseButton
           onPress={() => props.onStop?.()}
           accessibilityLabel="Stop"
-          class={`h-8 w-8 items-center justify-center rounded-full bg-accent hover:opacity-90 ${FOCUS}`}
+          class={`h-11 w-11 items-center justify-center rounded-full ${FOCUS}`}
         >
-          <Icon name="stop" tone="on-accent" size={20} />
+          <View class="h-9 w-9 items-center justify-center rounded-full bg-accent">
+            <Icon name="stop" tone="on-accent" size={20} />
+          </View>
         </BaseButton>
       </If>
     </View>

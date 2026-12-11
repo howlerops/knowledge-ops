@@ -1,4 +1,5 @@
-import { batch, createMotion, effect, Picker, Scroll, signal, Sound, Text, View } from "nsh";
+import { batch, createMotion, effect, locale, Picker, Scroll, signal, Sound, Text, View } from "nsh";
+import { Markdown } from "../ui/Markdown";
 import type { ViewRef } from "nsh";
 import { api, describeError } from "../api";
 import type { FileChip, InterviewRow, InterviewState, InterviewWork } from "../api";
@@ -8,8 +9,10 @@ import { Composer } from "../ui/Composer";
 import { Icon } from "../ui/Icon";
 import { Card, Chip, Column } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
-import { PageHeader } from "../ui/Page";
+import { Page } from "../ui/Page";
 import { Field } from "../ui/Field";
+import { Select } from "../ui/Select";
+import type { SelectItem } from "../ui/Select";
 import { go } from "../state/router";
 import {
   AUDIO_EXTENSIONS,
@@ -20,6 +23,8 @@ import {
   refreshInterviewList,
   resumable,
 } from "../state/interviews";
+import { BottomFade } from "../ui/Glass";
+import { chromeBottom } from "../state/shell";
 import { MOTION } from "../ui/motion";
 import { PULSE } from "../ui/motion";
 
@@ -42,7 +47,23 @@ interface Message {
 
 // Module-level so the conversation survives navigating away and back.
 const topic = signal("");
-const language = signal("en");
+/** The languages an interview can be held in: those the speech models name (`crates/models` `normalise_language`); the server takes any BCP 47 tag. */
+const LANGUAGES: SelectItem[] = [
+  ["ar", "Arabic"], ["zh", "Chinese"], ["cs", "Czech"], ["da", "Danish"], ["nl", "Dutch"], ["en", "English"],
+  ["fi", "Finnish"], ["fr", "French"], ["de", "German"], ["el", "Greek"], ["he", "Hebrew"], ["hi", "Hindi"],
+  ["id", "Indonesian"], ["it", "Italian"], ["ja", "Japanese"], ["ko", "Korean"], ["no", "Norwegian"],
+  ["pl", "Polish"], ["pt", "Portuguese"], ["ru", "Russian"], ["es", "Spanish"], ["sv", "Swedish"],
+  ["th", "Thai"], ["tr", "Turkish"], ["uk", "Ukrainian"], ["vi", "Vietnamese"],
+].map(([value, label]) => ({ value, label }));
+
+/** The person's own language (the device's), if interviews are offered in it; English otherwise. */
+function ownLanguage(): string {
+  const primary = (locale() || "en").split(/[-_]/)[0]?.toLowerCase() ?? "en";
+  return LANGUAGES.some((l) => l.value === primary) ? primary : "en";
+}
+const language = signal(ownLanguage());
+/** The picker's items: the list, plus the language of an interview picked up again if it is not in it. */
+const languageItems = () => (LANGUAGES.some((l) => l.value === language()) ? LANGUAGES : [...LANGUAGES, { value: language(), label: language() }]);
 const interviewId = signal<string | null>(null);
 const messages = signal<Message[]>([]);
 const draft = signal("");
@@ -444,9 +465,7 @@ function Bubble(props: { message: Message }) {
             <Icon name="bot" tone="text-2" />
             <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Interviewer</Text>
           </View>
-          <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">
-            {m().text}
-          </Text>
+          <Markdown text={m().text} />
           <If when={m().audio}>
             {(a) => (
               <View class="flex-row">
@@ -529,21 +548,23 @@ function YourInterviews() {
 
 function StartCard() {
   return (
-    <Column class="gap-6 pb-12 pt-8">
-      <PageHeader
-        title="Interviews"
-        description="A short conversation that turns what you know into something the company can use."
-      />
+    <Page title="Interviews" description="A short conversation that turns what you know into something the company can use.">
       <Card>
-        <Field label="Topic" value={topic()} onChange={(v) => topic.set(v)} onSubmit={() => void start()} />
-        <Field label="Language" value={language()} onChange={(v) => language.set(v)} />
+        <Field
+          label="Topic"
+          value={topic()}
+          onChange={(v) => topic.set(v)}
+          onSubmit={() => void start()}
+          placeholder="For example: onboarding a supplier"
+        />
+        <Select label="Language" items={languageItems()} value={language()} onChange={(v) => language.set(v)} />
         <ErrorLine message={failure()} />
         <View class="flex-row">
           <Button label="Start interview" icon="spark" onPress={() => void start()} busy={busy()} />
         </View>
       </Card>
       <YourInterviews />
-    </Column>
+    </Page>
   );
 }
 
@@ -600,9 +621,10 @@ function Conversation() {
         </Scroll>
         <If when={!completed() && !finishing()}>
           <View
-            class="absolute inset-x-0 bottom-0 items-center gap-2 bg-linear-to-t from-bg via-bg/95 to-bg/0 px-4 pb-4 pt-8"
+            class="absolute inset-x-0 bottom-0 items-center gap-2 px-4 pb-4 pt-8"
             style={{ pointerEvents: "box-none" }}
           >
+            <BottomFade below={chromeBottom()} />
             <ErrorLine message={failure()} />
             <ErrorLine message={playError()} />
             <View class="flex-row">
@@ -641,7 +663,7 @@ function Conversation() {
 export function Interview() {
   return (
     <View class="flex-1">
-      <If when={interviewId()} else={<Scroll class="flex-1"><StartCard /></Scroll>}>
+      <If when={interviewId()} else={<StartCard />}>
         <Conversation />
       </If>
     </View>

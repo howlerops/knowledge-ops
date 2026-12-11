@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "build": 1,
   "web": {
-    "base": "/"
+    "base": "/",
+    "host": "./host.js"
   },
   "theme": "theme.json",
   "tailwind": {

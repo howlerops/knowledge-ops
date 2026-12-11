@@ -1077,8 +1077,14 @@ async fn dev_bootstrap_with(
         }
     };
 
+    // Spec 0196: the dev admin cannot be locked out. The erase route refuses this identity; a
+    // marker written some other way is lifted at start, so a restart always brings it back.
+    let rt = runtime.tenant(identity.tenant).await?;
+    rt.graph
+        .restore_person(&rt.ctx(ko_kernel::Actor::System), identity.person, now)
+        .await?;
     let tokens = DevTokens::new();
-    tokens.insert(&cfg.token, identity);
+    tokens.insert_break_glass(&cfg.token, identity);
     Ok(tokens)
 }
 

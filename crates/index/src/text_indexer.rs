@@ -1,19 +1,13 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ko_kernel::{Actor, CommitId, Node, NodeId, TenantCtx};
-use ko_store::{Commit, Ref, Store, StoreError};
+use ko_kernel::{Actor, Node, NodeId, TenantCtx};
+use ko_store::{Commit, Ref, Store};
 
-use crate::{IndexError, TextDoc, TextIndex, text_tokens};
+use crate::{Delta, IndexError, TextDoc, TextIndex, changes_since, text_tokens};
 
 const HISTORY_LIMIT: usize = 1_000_000;
 const BATCH: usize = 5_000;
-/// A catch-up over more changed nodes than this is a rebuild instead.
-const CATCH_UP_LIMIT: usize = 100_000;
-/// The log is read in windows of this many commits, times `WINDOW_GROWTH` each time, up to `WINDOW_MAX`.
-const WINDOW_START: usize = 64;
-const WINDOW_GROWTH: usize = 8;
-const WINDOW_MAX: usize = 32_768;
 
 fn collect_strings(v: &serde_json::Value, out: &mut BTreeSet<String>) {
     match v {
@@ -75,16 +69,6 @@ impl RebuildReason {
             Self::OverLimit => "over_limit",
         }
     }
-}
-
-/// What `TextIndexer::walk` found.
-enum Walk {
-    /// `target` is on the first-parent chain of `top`: the nodes changed after it.
-    Found(Vec<NodeId>),
-    /// The whole history was read and `target` is not on the chain (or `top` is unknown).
-    Missing,
-    /// Too far or too many to tell.
-    Beyond,
 }
 
 /// Keeps the text index in step with `main`. Runs as the system and reads through the
@@ -165,31 +149,16 @@ impl TextIndexer {
         ctx: &TenantCtx,
     ) -> Result<(CatchUp, Option<RebuildReason>), IndexError> {
         Self::system(ctx)?;
-        let head = self.store.resolve(ctx, &Ref::main()).await?;
-        let Some(from) = self.index.commit(ctx.tenant()).await? else {
-            return self.rebuilt(ctx, RebuildReason::NoCommit).await;
-        };
-        if from == head {
-            return Ok((CatchUp::Current, None));
-        }
-        let ids = match self.walk(ctx, &head, &from).await? {
-            Walk::Found(ids) => ids,
-            Walk::Beyond => return self.rebuilt(ctx, RebuildReason::OverLimit).await,
-            Walk::Missing => {
-                // The caller's head may be older than the index's commit: the index is then
-                // ahead of it, which is current enough, and must not be set back.
-                return match self.walk(ctx, &from, &head).await? {
-                    Walk::Found(_) => Ok((CatchUp::Current, None)),
-                    Walk::Beyond => self.rebuilt(ctx, RebuildReason::OverLimit).await,
-                    Walk::Missing => self.rebuilt(ctx, RebuildReason::Purged).await,
-                };
+        let from = self.index.commit(ctx.tenant()).await?;
+        match changes_since(&*self.store, ctx, from.as_ref()).await? {
+            Delta::Current => Ok((CatchUp::Current, None)),
+            Delta::Changed { head, ids } => {
+                self.sync(ctx, &ids, &Ref::Commit(head.clone())).await?;
+                self.index.set_commit(ctx.tenant(), head).await?;
+                Ok((CatchUp::Applied(ids.len()), None))
             }
-        };
-        let at = Ref::Commit(head.clone());
-        self.sync(ctx, &ids, &at).await?;
-        let seen = ids.len();
-        self.index.set_commit(ctx.tenant(), head).await?;
-        Ok((CatchUp::Applied(seen), None))
+            Delta::Rebuild { why, .. } => self.rebuilt(ctx, why).await,
+        }
     }
 
     async fn rebuilt(
@@ -198,52 +167,6 @@ impl TextIndexer {
         why: RebuildReason,
     ) -> Result<(CatchUp, Option<RebuildReason>), IndexError> {
         Ok((CatchUp::Rebuilt(self.rebuild(ctx).await?), Some(why)))
-    }
-
-    /// The nodes changed by the commits after `target` on the first-parent chain of `top`, or
-    /// why that cannot be told cheaply and safely (see `catch_up`). `top` unknown to the store
-    /// is `Missing`; any other failure of the log is an error.
-    async fn walk(
-        &self,
-        ctx: &TenantCtx,
-        top: &CommitId,
-        target: &CommitId,
-    ) -> Result<Walk, IndexError> {
-        let at = Ref::Commit(top.clone());
-        let mut window = WINDOW_START;
-        loop {
-            let log = match self.store.log(ctx, &at, window).await {
-                Ok(log) => log,
-                Err(StoreError::CommitNotFound(_)) => return Ok(Walk::Missing),
-                Err(e) => return Err(e.into()),
-            };
-            let by_id: HashMap<&CommitId, &Commit> = log.iter().map(|c| (&c.id, c)).collect();
-            let mut ids: BTreeSet<NodeId> = BTreeSet::new();
-            let mut cur = top;
-            loop {
-                if cur == target {
-                    return Ok(Walk::Found(ids.into_iter().collect()));
-                }
-                let Some(commit) = by_id.get(cur) else { break };
-                ids.extend(commit.changed_nodes.iter().copied());
-                if ids.len() > CATCH_UP_LIMIT {
-                    return Ok(Walk::Beyond);
-                }
-                match commit.parents.first() {
-                    Some(parent) => cur = parent,
-                    // The root: the target is not below it.
-                    None => return Ok(Walk::Missing),
-                }
-            }
-            // Not found in this window. A short log is the whole history: nothing to widen to.
-            if log.len() < window {
-                return Ok(Walk::Missing);
-            }
-            if window >= WINDOW_MAX {
-                return Ok(Walk::Beyond);
-            }
-            window = (window * WINDOW_GROWTH).min(WINDOW_MAX);
-        }
     }
 
     /// Reads `ids` again at the head of `main` and writes their current documents (a node that

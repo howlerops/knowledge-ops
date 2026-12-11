@@ -43,8 +43,11 @@ fn marker(person: PersonId) -> Node {
     }
 }
 
+/// Refused as an erased person. The erase route also revokes her credentials (spec 0196), so
+/// a token it could revoke answers 401; one it could not answers 403 `person_erased`.
 fn is_person_erased(r: &Resp) -> bool {
-    r.status == StatusCode::FORBIDDEN && r.json()["code"] == "person_erased"
+    r.status == StatusCode::UNAUTHORIZED
+        || (r.status == StatusCode::FORBIDDEN && r.json()["code"] == "person_erased")
 }
 
 async fn erase(w: &World, f: &Fixture, who: PersonId) -> Resp {
@@ -190,7 +193,7 @@ async fn an_erased_person_is_refused_on_every_route_that_saves() {
         assert!(is_person_erased(r), "{what}: {} {}", r.status, r.text());
         assert!(!r.text().contains("ZQX-LATE"), "{what} echoed the text");
     }
-    // MCP writes say so too.
+    // MCP is refused at the door too (spec 0196: the HTTP request, before any tool runs).
     for (tool, args) in [
         (
             "propose_claim",
@@ -198,16 +201,29 @@ async fn an_erased_person_is_refused_on_every_route_that_saves() {
         ),
         ("attach_file", json!({ "id": file, "thread": thread })),
     ] {
-        let res = w.tool(&mia_t, tool, args).await;
-        assert_eq!(res["isError"], true, "{tool}: {res}");
-        assert!(res.to_string().contains("erased"), "{tool}: {res}");
+        let res = w
+            .rpc(
+                &mia_t,
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }),
+            )
+            .await;
+        assert!(
+            is_person_erased(&res),
+            "{tool}: {} {}",
+            res.status,
+            res.text()
+        );
     }
 
     // Nothing of hers was saved: the only sources are the ones the erase tombstoned.
     assert!(!w.history_contains(&f, "ZQX-LATE").await);
-    // She can still read (the directory entry stays), and nobody else is affected.
+    // Spec 0196: she cannot read either (the directory entry stays, her credentials do not
+    // work), and nobody else is affected.
     let me = w.get("/v1/me", &mia_t).await;
-    assert_eq!(me.status, StatusCode::OK, "{}", me.text());
+    assert!(is_person_erased(&me), "{} {}", me.status, me.text());
     let r = w
         .post("/v1/memory", &dan_t, json!({ "text": "Dan likes tea" }))
         .await;
@@ -390,7 +406,7 @@ mod signin {
     use http_body_util::BodyExt;
     use ko_api::{ApiState, DevTokens, SESSION_COOKIE, SignIn, router};
     use ko_auth::testkit::FakeOidc;
-    use ko_auth::{ManualClock, MemorySessions, OidcClient, SessionConfig};
+    use ko_auth::{Clock, ManualClock, MemorySessions, OidcClient, SessionConfig};
     use ko_control::MemorySecrets;
     use ko_kernel::{Actor, PersonId, Region};
     use ko_models::{MockChat, ModelSet};
@@ -426,6 +442,7 @@ mod signin {
     }
 
     struct Rig {
+        clock: ManualClock,
         rt: Runtime,
         router: axum::Router,
         _fake: FakeOidc,
@@ -478,6 +495,7 @@ mod signin {
             worker_inline: true,
         });
         Rig {
+            clock,
             rt,
             router,
             _fake: fake,
@@ -582,12 +600,14 @@ mod signin {
             .await
             .unwrap();
 
-        // Today and still: the session that existed reads (the directory entry stays) ...
+        // Spec 0196: the session that existed is refused too, reads included ...
+        let read = r.send("GET", "/v1/me", &jar, None).await;
+        assert_eq!(read.status, StatusCode::FORBIDDEN);
         assert_eq!(
-            r.send("GET", "/v1/me", &jar, None).await.status,
-            StatusCode::OK
+            serde_json::from_slice::<Value>(&read.body).unwrap()["code"],
+            "person_erased"
         );
-        // ... but saves nothing.
+        // ... and saves nothing.
         let late = r
             .send("POST", "/v1/memory", &ui, Some(json!({ "text": "late" })))
             .await;
@@ -599,15 +619,29 @@ mod signin {
         assert_eq!(again.status, StatusCode::FOUND);
         assert_eq!(again.location(), "/?signin_error=person_erased");
         assert!(again.cookie(SESSION_COOKIE).is_none());
-        // Restored (system only): signing in works again.
+        // Restored (system only), at the session clock's time: signing in works again, the
+        // session from before stays dead (spec 0196).
+        r.clock.advance(chrono::Duration::seconds(60));
         assert!(
             rt.graph
-                .restore_person(&rt.ctx(Actor::System), r.admin, Utc::now())
+                .restore_person(&rt.ctx(Actor::System), r.admin, r.clock.now())
                 .await
                 .unwrap()
         );
+        r.clock.advance(chrono::Duration::seconds(60));
+        assert_eq!(
+            r.send("GET", "/v1/me", &jar, None).await.status,
+            StatusCode::UNAUTHORIZED
+        );
         let back = r.sign_in().await;
         assert!(back.cookie(SESSION_COOKIE).is_some(), "{}", back.location());
+        // The new session saves; the old cookie (`ui`) is dead and is not the one to use.
+        let fresh = back.cookie(SESSION_COOKIE).unwrap();
+        let ui = [
+            ("cookie", format!("{SESSION_COOKIE}={fresh}")),
+            ("x-requested-with", "ko".to_owned()),
+            ("origin", PUBLIC.to_owned()),
+        ];
         let ok = r
             .send("POST", "/v1/memory", &ui, Some(json!({ "text": "back" })))
             .await;

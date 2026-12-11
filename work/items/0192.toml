@@ -1,0 +1,9 @@
+id = "0192"
+title = "Detection and extraction model calls run outside the lane"
+spec = "docs/specs/0192-model-calls-off-the-lane.md"
+wave = "108"
+kind = "code"
+depends_on = ["0190"]
+owns = ["docs/adr/0020-model-calls-off-the-lane.md", "crates/worker/src/**", "crates/worker/tests/**", "crates/worker/AGENTS.md", "crates/conflict/**", "crates/belief/**", "crates/control-pg/src/queue*", "crates/control-pg/tests/**", "docs/spikes/0192-model-calls-off-the-lane.md", "scripts/load/**", "spikes/0192-load/**"]
+crates = ["ko-worker", "ko-conflict", "ko-belief", "ko-control-pg"]
+harness = "claude-code-standard"

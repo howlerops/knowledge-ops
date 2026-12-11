@@ -200,6 +200,10 @@ impl PgStore {
         if up_ids.is_empty() {
             return Ok(Purged::default());
         }
+        // A scrub that is copying the partition holds a copy of the text this purge rewrites:
+        // end it and drop its copy (spec 0193). The branches are locked, as the scrub's own swap
+        // locks them before the run row, so the two cannot wait for each other.
+        crate::rebuild::abort_copy(&mut tx, tenant).await?;
         sqlx::query(sql::PURGE_UPDATE)
             .bind(tenant)
             .bind(&up_ids)
@@ -249,7 +253,8 @@ impl PgStore {
         }
     }
 
-    /// Removes erased text from the tenant's data files: `VACUUM FULL` of this tenant's text
+    /// The scrub before spec 0193, kept for comparison and for an operator who prefers it:
+    /// removes erased text from the tenant's data files with `VACUUM FULL` of this tenant's text
     /// partition, which rewrites its heap, its TOAST table and its indexes into new files and
     /// drops the old ones. Other tenants' partitions and tables are not touched. The partition is
     /// locked exclusively while it runs (reads and commits of this tenant wait), and the work
@@ -259,7 +264,7 @@ impl PgStore {
     /// (WAL, backups, replicas, the storage below the filesystem). It returns a report; when
     /// `complete` is false an older snapshot kept some old tuples, and `scrub` must be run
     /// again later.
-    pub async fn scrub(&self, ctx: &TenantCtx) -> Result<ScrubReport, PgStoreError> {
+    pub async fn scrub_blocking(&self, ctx: &TenantCtx) -> Result<ScrubReport, PgStoreError> {
         let tenant = ctx.tenant().as_uuid();
         let pending: Option<Option<i64>> =
             sqlx::query_scalar("SELECT scrub_xid FROM graphs WHERE tenant = $1")
@@ -334,11 +339,11 @@ impl PgStore {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct Holders {
-    sessions: i64,
-    prepared: i64,
-    slots: i64,
-    replicas: i64,
+pub(crate) struct Holders {
+    pub(crate) sessions: i64,
+    pub(crate) prepared: i64,
+    pub(crate) slots: i64,
+    pub(crate) replicas: i64,
 }
 
 impl Holders {
@@ -354,7 +359,7 @@ impl Holders {
 
 /// What holds a snapshot at or before transaction `xid32` (the purge's): VACUUM FULL keeps a
 /// dead tuple while any such snapshot could still see it.
-async fn holders(conn: &mut PgConnection, xid32: &str) -> Result<Holders, sqlx::Error> {
+pub(crate) async fn holders(conn: &mut PgConnection, xid32: &str) -> Result<Holders, sqlx::Error> {
     let row = sqlx::query(
         "SELECT \
          (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() \

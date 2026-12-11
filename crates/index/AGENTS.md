@@ -89,3 +89,12 @@ Read the root `AGENTS.md` first. The spec is listed in `work/items/`.
 - `TextIndexer::sync` reads the nodes of a catch-up with `Store::get_nodes`, in chunks of 5,000 ids, and writes once per
   chunk. `tests/catch_up.rs` counts one `get_nodes` call (4 and 150 ids) and no `get_node`. The embedding `Indexer`
   (`indexer.rs`) still reads node by node.
+
+## Changes since a commit; every-word search (spec 0194)
+
+- `changes_since(store, ctx, from) -> Delta` (`changes.rs`) is the log walk of spec 0146, pulled out of
+  `TextIndexer` so other derived indexes use it (the file catalog of `ko-files`): `Current`, `Changed { head, ids }`
+  or `Rebuild { head, why }`. `TextIndexer::catch_up` is a client of it; behaviour and tests are unchanged.
+- `TextIndex::search_all(tenant, query, types, limit)`: only nodes holding every distinct word (AND). The trait's
+  default refuses (`IndexError::Text`), so the two test doubles in `ko-worker` still compile; `TantivyTextIndex`
+  implements it. Tests: `tests/text.rs` (`search_all_*`, `changes_since_*`).

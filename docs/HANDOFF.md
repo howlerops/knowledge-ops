@@ -388,9 +388,32 @@ shape of the real one (`evals/results/superseded/README.md`).
   detail are not side by side. Blur is drawn on web, Windows, iOS, macOS and Android; Linux
   desktop gets the opaque tint. The old failing mock test was an app bug (Edit on a
   just-saved theme overwrote typing) and is fixed.
-- Not done from the open list: model calls outside the lane (the next scaling step), a
-  second ingest lane, pushing the Files filters into the store, content search in Files, the
-  Postgres-default readiness list, 500,000 records. ADR 0019 is still "proposed".
+- 0192 to 0198 (2026-12-10 and 11), verified together (repo check, 1,354 database tests,
+  Omnigraph conformance; UI mock 174, real 30):
+  - 0192 contradiction checks run beside the lane (ADR 0020). One tenant's knee moved from
+    13 to 17 acknowledged saves a second to 17 to 20 (stub model, one row a setting):
+    `docs/spikes/0192-model-calls-off-the-lane.md`. Extraction's model call still holds the
+    lane; that is the next step and needs extraction restructured.
+  - 0193 the scrub after an erase copies the tenant's text beside the live partition and
+    blocks only for the swap (12 to 28 ms at 3,000 and 30,000 records). A tenant too large
+    to scrub in 3 s is recorded done only when the purge is re-queued (after an hour).
+  - 0194 `GET /v1/files?q=&in=name|content|all`, filters answered from a catalog. The
+    catalog and the content index are per process and in memory.
+  - 0195 Files: two panes from 1,100 px, link to a file, names or contents search.
+  - 0196 an erased person is refused on every request (403 `person_erased`); the erase
+    revokes sessions and tokens (401 afterwards); the operator's dev identity cannot be
+    erased through the API.
+  - 0197 phone polish from the owner's screenshots: floating tab bar, the wash under
+    Safari's toolbar (`apps/ui/host.js`), chips, top bar, language picker. Checked in
+    Chromium only; needs the owner's iPhone.
+  - 0198 Markdown is rendered wherever stored text is shown; block editor (nsh RichEditor)
+    for memories, corrections, feedback, a person's view of a file, ontology transcripts.
+    File text, capture text and ontology descriptions are read-only: no route saves them.
+- Not done from the open list: extraction's model call off the lane, a second ingest lane,
+  re-checking saved statements (spec 0199 written), 500,000 records (spec 0200 written),
+  routes to save file text, capture text and ontology descriptions, a persisted file
+  catalog, the Postgres-default readiness list. ADR 0019 was accepted by the owner on
+  2026-12-10.
 - Known flake: `ko-store-pg` `by_prop_cost` buffer count (785 against 782), passes alone.
 
 ## Suggested order

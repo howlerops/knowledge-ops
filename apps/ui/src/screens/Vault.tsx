@@ -1,7 +1,10 @@
 import { Notified } from "../ui/Toast";
-import { computed, effect, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
-import type { ScrollRef } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { BlockEditor } from "../ui/BlockEditor";
+import { Markdown } from "../ui/Markdown";
+import { DocumentText } from "../ui/DocumentText";
+import { cleanup, computed, effect, keymap, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import type { ScrollRef, ViewRef } from "nsh";
+import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Sheet } from "nsh/base";
 import type { VaultItem } from "../api";
 import { go, location } from "../state/router";
 import {
@@ -9,6 +12,7 @@ import {
   added,
   addedSummary,
   addView,
+  appliedQuery,
   activeFilters,
   actionError,
   backToList,
@@ -39,7 +43,9 @@ import {
   listLoading,
   loadDetail,
   loadMore,
+  neighbour,
   nextCursor,
+  openFile,
   noVault,
   pickAndUpload,
   placements,
@@ -49,16 +55,21 @@ import {
   readingShort,
   removeFilter,
   saveLabels,
+  searchIn,
+  SEARCH_IN_CHOICES,
   searchNow,
+  selectFile,
   setAdded,
   setQuery,
   setReading,
+  setSearchIn,
   setSort,
   setTypes,
   setWhere,
   shareAsk,
   shareChoices,
   shareWith,
+  snippetParts,
   text,
   textLines,
   textLoading,
@@ -82,13 +93,16 @@ import {
   statusSummary,
   STATUS_CHOICES,
 } from "../state/vault";
-import type { Added, Reading, SortBy, TypeGroup, Where } from "../state/vault";
-import { Button, FOCUS, TextButton } from "../ui/Button";
+import type { Added, Reading, SearchIn, SortBy, TypeGroup, Where } from "../state/vault";
+import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
 import { Icon } from "../ui/Icon";
 import { LAYOUT } from "../ui/tokens";
+import { Glass, material } from "../ui/Glass";
 import { Page } from "../ui/Page";
+import { Segmented } from "../ui/Tabs";
+import { collapsed } from "../state/shell";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { relative } from "./Ledger";
@@ -134,13 +148,22 @@ function ReadingChip(props: { item: { extraction: VaultItem["extraction"] } }) {
 
 // --- The list --------------------------------------------------------------------------------------
 
+/** The file the address says is open, if any (`/vault/<id>`). */
+const open = computed(() => location().item ?? null);
+/**
+ * Wide enough for the list and the open file side by side (spec 0195); below this the file opens as a sheet over the
+ * list. It is the width where the evidence panel stops being a sheet, too.
+ */
+const twoPane = () => windowSize().width >= LAYOUT.sheetBelow;
 /** A phone-sized window (spec 0186): the upload card is one row and the page header is just its title. */
 const phone = () => windowSize().width < LAYOUT.stackBelow;
+/** The list is in a narrow place: a phone, or the left pane beside an open file. Its bars are one row, scrolling sideways. */
+const tight = () => phone() || (open() !== null && twoPane());
 /** On a phone: whether the "who can read it, labels" options of the upload row are open. */
 const uploadOptions = signal(false);
 
 function UploadCard() {
-  const compact = () => phone();
+  const compact = () => tight();
   // "Everyone in the company" is "Company" and "The Sales team" is "Sales team", so it fits beside the button.
   const choiceLabel = () => (placements().find((p) => p.id === uploadPlacement())?.label ?? "").replace("Everyone in the company", "Company").replace(/^The /, "");
   const options = () => !compact() || uploadOptions();
@@ -238,15 +261,40 @@ function noTextLine(e: VaultItem["extraction"]): string {
   return `No readable text${why}, so answers cannot use this file.`;
 }
 
+/** The rows' views, so the arrow keys can move the focus along with the selection. */
+const rowRefs = new Map<string, ViewRef>();
+
+/** A passage of a file's text that matched the search, the matched words in bold on a tint. */
+function Snippet(props: { text: string }) {
+  const parts = () => snippetParts(props.text, appliedQuery());
+  return (
+    <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 2 }}>
+      <Each of={parts()}>
+        {(p) => <Text class={p().hit ? "rounded-sm bg-accent-soft font-semibold text-text" : ""}>{p().text}</Text>}
+      </Each>
+    </Text>
+  );
+}
+
 function Row(props: { item: VaultItem }) {
   const i = () => props.item;
+  const selected = () => open() === i().id;
+  const snippet = () => {
+    const m = i().match;
+    return m && m.in === "content" && m.snippet.trim() !== "" ? m.snippet : null;
+  };
+  cleanup(() => rowRefs.delete(props.item.id));
   return (
     <BaseButton
-      onPress={() => go({ screen: "vault", branch: null, item: i().id })}
+      onPress={() => openFile(i().id)}
+      selected={selected()}
       accessibilityLabel={`Open ${i().name}`}
-      class={`flex-row items-center gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
+      ref={(r: ViewRef) => rowRefs.set(i().id, r)}
+      class={`flex-row items-center gap-3 rounded-(--radius-card) border px-4 py-3 ${TC()} ${FOCUS} ${
+        selected() ? "border-accent bg-surface shadow-float dark:shadow-float-dark" : "border-border bg-surface hover:bg-surface-2"
+      }`}
     >
-      <Icon name="file" tone="text-2" size={20} />
+      <Icon name="file" tone={selected() ? "accent" : "text-2"} size={20} />
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text" style={{ numberOfLines: 1 }}>
           {i().name}
@@ -254,6 +302,7 @@ function Row(props: { item: VaultItem }) {
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
           {`${kindLabel(i().mime, i().name)} · ${formatSize(i().size)} · ${i().mine ? "You" : (i().uploader_name ?? "Someone")} · ${whoSees(i())} · ${dateOf(i().uploaded_at)}`}
         </Text>
+        <If when={snippet()}>{(t) => <Snippet text={t()} />}</If>
         <If when={i().extraction.state === "none"}>
           <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel={`${i().name}: ${noTextLine(i().extraction)}`}>
             {noTextLine(i().extraction)}
@@ -268,6 +317,43 @@ function Row(props: { item: VaultItem }) {
   );
 }
 
+/**
+ * Up and Down move the selection along the list while a file is open beside it (spec 0195): the file changes with no
+ * new history entry, and the focus follows to the row so it scrolls into view. A text field keeps its arrow keys
+ * (`notEditing`); a menu that is open takes them first.
+ */
+function useRowKeys(): void {
+  let unbind: (() => void)[] = [];
+  const off = () => {
+    for (const u of unbind) u();
+    unbind = [];
+  };
+  const step = (dir: 1 | -1) => {
+    const now = open();
+    if (now === null) return;
+    const to = neighbour(now, dir);
+    if (to === null) return;
+    selectFile(to, true);
+    setTimeout(() => rowRefs.get(to)?.focus(), 0);
+  };
+  cleanup(off);
+  effect(() => {
+    const isOpen = open() !== null;
+    untracked(() => {
+      off();
+      if (!isOpen) return;
+      try {
+        unbind = [
+          keymap.bind("down", () => step(1), { scope: "app", when: "notEditing", repeat: true }),
+          keymap.bind("up", () => step(-1), { scope: "app", when: "notEditing", repeat: true }),
+        ];
+      } catch (_) {
+        unbind = [];
+      }
+    });
+  });
+}
+
 /** Whether the scrolling part of the filter bar has more pills past its right edge (an arrow says so). */
 const moreRight = signal(true);
 let barRef: ScrollRef | undefined;
@@ -277,13 +363,16 @@ function Filters() {
   return (
     <View class="gap-3">
       <SearchBox
-        label="Search file names"
+        label="Search files"
         value={query()}
         onChange={setQuery}
         onSubmit={searchNow}
         onClear={clearQuery}
-        placeholder="Search by file name"
+        placeholder="Search names and contents"
       />
+      <If when={query().trim() !== ""}>
+        <Segmented label="Search in" items={SEARCH_IN_CHOICES} value={searchIn()} onChange={(id) => setSearchIn(id as SearchIn)} />
+      </If>
       <View class="flex-row items-center gap-2">
         <View class="min-w-0 flex-1">
           <Scroll
@@ -291,7 +380,7 @@ function Filters() {
             scrollbar={false}
             class="flex-none"
             accessibilityLabel="Filters"
-            style={phone() && moreRight() ? { maskImage: "linear-gradient(90deg, #000 82%, #0000)" } : {}}
+            style={tight() && moreRight() ? { maskImage: "linear-gradient(90deg, #000 82%, #0000)" } : {}}
             scrollEventThrottle={50}
             onScroll={({ offset, contentSize, size }) => moreRight.set(offset.x + size.width < contentSize.width - 4)}
             ref={(r: ScrollRef) => (barRef = r)}
@@ -333,7 +422,7 @@ function Filters() {
               />
             </View>
           </Scroll>
-          <If when={phone() && moreRight()}>
+          <If when={tight() && moreRight()}>
             <BaseButton
               onPress={() => barRef?.scrollTo({ x: 10000, animated: true })}
               accessibilityLabel="More filters"
@@ -350,7 +439,7 @@ function Filters() {
           selected={[sortBy()]}
           active={sortBy() !== "newest"}
           align="end"
-          shown={phone() && sortBy() === "newest" ? "Sort" : null}
+          shown={tight() && sortBy() === "newest" ? "Sort" : null}
           onChange={([id]) => setSort(id as SortBy)}
         />
       </View>
@@ -387,7 +476,7 @@ function List() {
   return (
     <Page
       title="Vault"
-      description={phone() ? "" : "Files you and your colleagues added. Anyone can ask about a file they can read; what they may read is decided by where it was added and its labels."}
+      description={tight() ? "" : "Files you and your colleagues added. Anyone can ask about a file they can read; what they may read is decided by where it was added and its labels."}
     >
       <View class="gap-6">
         <If when={!noVault()} else={
@@ -421,7 +510,7 @@ function List() {
             >
               <Empty icon="search" title="Nothing to show">
                 <View class="items-center gap-2">
-                  <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Try a different name, or take a filter off.</Text>
+                  <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Try different words, or take a filter off.</Text>
                   <Button label="Clear filters" variant="secondary" small onPress={clearFilters} />
                 </View>
               </Empty>
@@ -537,9 +626,6 @@ function LabelsBlock() {
 
 function TextBlock() {
   const d = () => detail()!;
-  const lines = () => textLines();
-  const long = () => lines().length > TEXT_PREVIEW_LINES;
-  const shown = () => (textOpen() || !long() ? lines() : lines().slice(0, TEXT_PREVIEW_LINES));
   return (
     <Section title="Text read from the file">
       <If
@@ -547,16 +633,8 @@ function TextBlock() {
         else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{readingLine(d().extraction).text}.</Text>}
       >
         <If when={text() !== null} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{textLoading() ? "Loading the text…" : "The text is not loaded."}</Text>}>
-          <View class="gap-2 rounded-(--radius-control) bg-surface-2 p-3" role="group" accessibilityLabel="Extracted text">
-            <Text class="font-mono text-(length:--fs-meta) leading-(--lh-meta) text-text">{shown().join("\n")}</Text>
-          </View>
-          <If when={long()}>
-            <TextButton
-              label={textOpen() ? "Show less" : `Show all ${lines().length} lines`}
-              onPress={toggleText}
-              icon={textOpen() ? "chevron-up" : "chevron-down"}
-            />
-          </If>
+          {/* Read-only: the server has no route that saves a new version of a file's text (spec 0198). */}
+          <DocumentText text={text()?.text ?? ""} mime={d().mime} name={d().name} />
         </If>
       </If>
     </Section>
@@ -574,13 +652,13 @@ function ViewsBlock() {
         <Each of={d().perceptions} key={(p) => p.id}>
           {(p) => (
             <View class="gap-1 rounded-(--radius-control) bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`View by ${p().mine ? "you" : (p().author_name ?? "someone")}`}>
-              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{p().text}</Text>
+              <Markdown text={p().text} size="ui" />
               <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${p().mine ? "You" : (p().author_name ?? "Someone")} · ${dateOf(p().at)}`}</Text>
             </View>
           )}
         </Each>
       </If>
-      <Field label="Your view of this file" value={viewDraft()} onChange={(v) => viewDraft.set(v)} multiline compact placeholder="For example: this is the current price list, the old one is in the archive." />
+      <BlockEditor label="Your view of this file" size="compact" value={viewDraft()} onChange={(v) => viewDraft.set(v)} placeholder="For example: this is the current price list, the old one is in the archive." />
       <View class="flex-row flex-wrap items-center gap-2">
         <Choice label="This file only" on={viewScope() === "item"} onPress={() => viewScope.set("item")} accessibilityLabel="View scope: this file only" />
         <Choice label="Just me" on={viewScope() === "personal"} onPress={() => viewScope.set("personal")} accessibilityLabel="View scope: just me" />
@@ -593,10 +671,47 @@ function ViewsBlock() {
   );
 }
 
-function ErasedPage(props: { id: string }) {
+/** The frame of the open file: a pane beside the list on a wide window, the body of a sheet on a phone. */
+function DetailFrame(props: { title: string; description: string; sheet: boolean; children: import("nsh").JSX.Element }) {
+  const header = (
+    <View class="flex-row items-start gap-3 px-5 pb-3 pt-4">
+      <View class="min-w-0 flex-1 gap-1">
+        <Text class="text-(length:--fs-title) leading-(--lh-title) font-semibold tracking-heading text-text" role="header" style={{ numberOfLines: 2 }}>
+          {props.title}
+        </Text>
+        <If when={props.description !== ""}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.description}</Text>
+        </If>
+      </View>
+      <IconButton icon="close" label="Close file" onPress={() => backToList()} />
+    </View>
+  );
+  const scroll = (
+    <Scroll class="flex-1" contentStyle={{ paddingBottom: props.sheet ? 40 + Math.round(safeArea().bottom) : 24 }}>
+      <View class="gap-6 px-5 pb-4 pt-2">{props.children}</View>
+    </Scroll>
+  );
+  return props.sheet ? (
+    <View class="flex-1" role="region" accessibilityLabel="File">
+      <View class="items-center pb-1 pt-2">
+        <View class="h-1 w-9 rounded-full bg-text/25" />
+      </View>
+      {header}
+      {scroll}
+    </View>
+  ) : (
+    <Glass class="flex-1 overflow-hidden rounded-(--radius-card)" role="region" accessibilityLabel="File">
+      {header}
+      <View class="h-px bg-border" />
+      {scroll}
+    </Glass>
+  );
+}
+
+function ErasedDetail(props: { id: string; sheet: boolean }) {
   const done = () => erased()[props.id];
   return (
-    <Page title="File erased" description={done()?.name ?? "The file is gone."}>
+    <DetailFrame title="File erased" description={done()?.name ?? "The file is gone."} sheet={props.sheet}>
       <Card>
         <View class="flex-row items-start gap-2">
           <Icon name="check" tone="ok" size={20} />
@@ -606,18 +721,17 @@ function ErasedPage(props: { id: string }) {
           <Button label="Back to the Vault" variant="secondary" onPress={() => backToList()} />
         </View>
       </Card>
-    </Page>
+    </DetailFrame>
   );
 }
 
-function ItemBody() {
+function ItemDetail(props: { sheet: boolean }) {
   const d = () => detail()!;
   return (
-    <Page
+    <DetailFrame
       title={d().name}
       description={`${kindLabel(d().mime, d().name)} · ${formatSize(d().size)} · added by ${d().mine ? "you" : (d().uploader_name ?? "someone")}${d().uploaded_at ? ` ${relative(d().uploaded_at)}` : ""}`}
-      eyebrow="Vault"
-      actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => backToList()} />}
+      sheet={props.sheet}
     >
       <View class="gap-6">
         <View class="flex-row flex-wrap items-center gap-2">
@@ -689,31 +803,13 @@ function ItemBody() {
           </If>
         </Section>
       </View>
-    </Page>
+    </DetailFrame>
   );
 }
 
-function Item(props: { id: string }) {
+function StateDetail(props: { id: string; sheet: boolean }) {
   return (
-    <If when={erased()[props.id]} else={<ItemOpen id={props.id} />}>
-      <ErasedPage id={props.id} />
-    </If>
-  );
-}
-
-function ItemOpen(props: { id: string }) {
-  return (
-    <>
-      <If when={detail()} else={<ItemState id={props.id} />}>
-        <ItemBody />
-      </If>
-    </>
-  );
-}
-
-function ItemState(props: { id: string }) {
-  return (
-    <Page title="Vault" description="One file." actions={<Button label="Back" variant="ghost" small icon="chevron-left" accessibilityLabel="Back to the Vault" onPress={() => { closeItem(); backToList(); }} />}>
+    <DetailFrame title="File" description="" sheet={props.sheet}>
       <If when={detailStatus() === "loading"}>
         <Skeleton rows={2} />
       </If>
@@ -730,37 +826,106 @@ function ItemState(props: { id: string }) {
           <Button label="Try again" variant="secondary" small icon="retry" onPress={() => void loadDetail(props.id)} />
         </View>
       </If>
-    </Page>
+    </DetailFrame>
   );
 }
 
-const open = computed(() => location().item ?? null);
+/** The open file: what the address names, in the pane or sheet it is shown in. */
+function Detail(props: { id: string; sheet: boolean }) {
+  // Escape closes the pane (a sheet closes itself); a text field or an open menu keeps its own Escape.
+  if (!props.sheet) {
+    try {
+      cleanup(keymap.bind("escape", () => backToList(), { scope: "app" }));
+    } catch (_) {
+      // the key is taken by the person's own keys
+    }
+  }
+  return (
+    <If when={erased()[props.id]} else={<If when={detail()} else={<StateDetail id={props.id} sheet={props.sheet} />}><ItemDetail sheet={props.sheet} /></If>}>
+      <ErasedDetail id={props.id} sheet={props.sheet} />
+    </If>
+  );
+}
 
-/** The Vault screen: the list, or one file when the address is `/vault/<id>`. */
+/** Wide window: the list stays loaded on the left, the open file on the right, a handle between them. */
+function Panes() {
+  useRowKeys();
+  // The room the two share: the window less the sidebar and the gutters.
+  const room = () => windowSize().width - (collapsed() ? LAYOUT.rail : LAYOUT.sidebar) - 40;
+  /** What the person dragged the list to; until then about 40%. */
+  const dragged = signal<number | null>(null);
+  const listSize = () => Math.min(Math.max(dragged() ?? Math.round(room() * 0.4), LIST_MIN), Math.max(LIST_MIN, room() - DETAIL_MIN));
+  return (
+    <ResizablePanelGroup
+      axis="horizontal"
+      class="flex-1"
+      handleClass="w-[3px] rounded-full bg-transparent group-hover:bg-accent/50 group-active:bg-accent"
+      handleAccessibilityLabel="Resize the list and the file"
+    >
+      <ResizablePanel
+        size={open() !== null ? listSize() : undefined}
+        minSize={open() !== null ? LIST_MIN : undefined}
+        maxSize={open() !== null ? Math.max(LIST_MIN, room() - DETAIL_MIN) : undefined}
+        onResize={({ size }) => dragged.set(Math.round(size))}
+        class="min-w-0"
+      >
+        <List />
+      </ResizablePanel>
+      <ResizablePanel visible={open() !== null} minSize={DETAIL_MIN} class="min-w-0">
+        <View class="flex-1 pb-2 pl-2">
+          <If when={open()}>{(id) => <Detail id={id()} sheet={false} />}</If>
+        </View>
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  );
+}
+const LIST_MIN = 300;
+const DETAIL_MIN = 380;
+
+/** A phone, or a window too narrow for two panes: the list, and the open file as a sheet over it. The list is not unmounted, so its scroll position and filters are as they were. */
+function Stacked() {
+  return (
+    <>
+      <List />
+      <Sheet
+        open={open() !== null && !twoPane()}
+        side="bottom"
+        closeOnSwipe
+        onOpenChange={(e) => {
+          if (!e.open && open() !== null) backToList();
+        }}
+        popupClass={`h-[90%] w-full rounded-t-(--radius-card) ${material("strong")}`}
+        backdropClass="bg-text/30"
+      >
+        <If when={open()}>{(id) => <Detail id={id()} sheet />}</If>
+      </Sheet>
+    </>
+  );
+}
+
+/** The Files screen: the list; with a file open (`/vault/<id>`), the list and the file side by side, or the file as a sheet on a phone. */
 export function Vault() {
+  // The list is up whenever the screen is: it asks once for what the address says. Opening or closing a file does not ask again.
+  effect(() => {
+    untracked(enterList);
+  });
   // The address says which file (or none) is open; this loads what it names.
   effect(() => {
     const id = open();
     untracked(() => {
-      if (id === null) {
-        closeItem();
-        enterList();
-      } else {
-        void loadDetail(id);
-      }
+      if (id === null) closeItem();
+      else void loadDetail(id);
     });
   });
   // The address can move while the list is up (a link, the back button, the sidebar): the filters follow
   // it. The router sets the address after the signal that moves the screen, so look once that is done.
   effect(() => {
     location();
-    untracked(() => {
-      if (open() === null) setTimeout(followAddress, 0);
-    });
+    untracked(() => setTimeout(followAddress, 0));
   });
   return (
-    <If when={open()} else={<List />}>
-      {(id) => <Item id={id()} />}
+    <If when={twoPane()} else={<Stacked />}>
+      <Panes />
     </If>
   );
 }

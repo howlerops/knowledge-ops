@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { BlockEditor } from "../ui/BlockEditor";
 import {
   closeCorrection,
   correctionFor,
@@ -56,11 +57,9 @@ export function CorrectionForm(props: { turn: number; index: number; where: "car
             {`Source ${props.index}: ${props.statement}`}
           </Text>
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">What is right instead?</Text>
-          <Field
+          <BlockEditor
             label={`What is right instead of source ${props.index}`}
-            hideLabel
-            multiline
-            compact
+            size="compact"
             placeholder="Say what you know to be true."
             value={c().text}
             onChange={(v) => editCorrection(props.turn, props.index, { text: v })}

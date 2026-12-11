@@ -111,6 +111,67 @@ Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more,
   the glass at the lightest and darkest wash points in both modes from `theme.json`. `ui_glass_screenshots` writes
   `docs/glass-<screen>-<light|dark>-<desktop|phone>.png` at 2x.
 
+## Phone polish: the bar, the page under it, and text in its box (spec 0197)
+
+- **Why the tab bar looked cut off.** nsh 0.8.0 writes the page's own colours as fixed white and black (`html, body`
+  background, `theme-color`, the manifest) and gives the app a `position: fixed; inset: 0` box. On an iPhone, Safari's
+  floating toolbar leaves that box ending above it (the dynamic viewport), and what lies below the box is the page's
+  own background: flat white, where the app's wash is a lavender gradient. The wash stopped in a straight line under the
+  bar and a flat band filled the rest. The fix is on the page, in `host.js` (nsh.json `web.host`, which runs once on the
+  web page with the DOM): the app's box is `100dvh` (`100vh` first for a browser without `dvh`; never a measured
+  height), the `html` background is the wash's own colours along its bottom edge (and its top edge, under the status
+  bar), and `theme-color` is the wash's top-edge colour. The colours are read from the app's drawing (the root's
+  background and the three wash pools), so a customised theme and Classic (no wash) are followed. `viewport-fit=cover`
+  was already in nsh's page template; the safe-area insets are read by `safeArea()`.
+- **Not settable with nsh 0.8.0:** the manifest's `theme_color` and `background_color` (fixed `#ffffff`/`#000000`; they only
+  matter once the app is installed to the home screen, where the page's `theme-color` still applies), the `index.html`
+  template (no hook beyond `web.host`), and `apple-mobile-web-app-status-bar-style`. Safari from iOS 26 ignores
+  `theme-color`, and tints its bars from the page's own background and fixed elements, which is why the `html`
+  background matters most.
+- **Tab bar** (`shell/Chrome.tsx`): a floating capsule with the same gap (12) left, right and bottom (the bottom one is
+  `max(12, safe-area inset)`: `tabBarBottom()` in `state/shell.ts`), a corner radius of half its height, five equal
+  cells whose selected fill is the cell (equal insets all round), one label weight in both states (selection is colour),
+  one line, 12 points (11 below 360 wide). The count badge sits at the icon's top right, outside the icon, "99+" above 99.
+  Under the bar a clear blur layer to the page's edge softens content that has passed beneath it. Every scrolling screen
+  keeps `chromeBottom()` (bar, gap, and the same gap above it) clear at its foot (`UnderScroll`, `useLargeTitle` and
+  `underChrome` in `ui/Page.tsx` for a `List` with a header).
+- **Top bar:** glass with a mask that fades out below it (no hard edge), clear over a large title, and its own small title
+  only once the page has scrolled under it (not on the empty Ask screen, whose greeting is its heading).
+- **Touch:** `touchUi()` (a coarse pointer or a narrow window) makes buttons, text buttons, icon buttons and fields at
+  least 44 points tall and the suggestion chips a full-width list; `keyboardHints()` (no coarse pointer, 600+ wide)
+  shows "Enter to send..." and the palette's key line. Interviews: Language is a `Select` of the languages the speech
+  models name (the server takes any BCP 47 tag), defaulting to the device's language.
+- **Tests (mock suite):** `ui_phone_tab_bar_floats_with_equal_cells_gaps_and_insets` (320, 390, 430 wide, several heights),
+  `ui_phone_page_runs_under_the_bar_to_the_bottom_edge_*` (pixels under the bar, a live resize between 844, 760 and 664, and
+  a shortened box standing for Safari's toolbar), `ui_phone_no_text_escapes_its_box_or_the_screen_at_*` (every main screen,
+  the More sheet) with a self-test of the checker. Chromium cannot draw Safari's toolbar or WebKit's `dvh`; see the
+  report of 0197 for what only a real iPhone confirms.
+
+## Files: list and file side by side, content search (spec 0195)
+
+- **Two panes** (`screens/Vault.tsx`). From 1100 wide the list stays loaded on the left and the open file shows on the
+  right (about 40/60; nsh `ResizablePanelGroup`, drag the handle, the list keeps 300 to the window less 380). With no
+  file open the list is the full-width page as before. Selected row: accent border; Up/Down move the selection (bound
+  only while a file is open, `notEditing`, so the search box and open menus keep their arrows; no history entry per
+  step); Escape or the close button closes the file. Below 1100 (a phone) the file is a bottom `Sheet` over the list,
+  which stays mounted, so its scroll position and filters are as they were. Not SplitView/NavStack: the app router
+  owns addresses and a second history is what this avoids.
+- **Address.** `/vault?q=..&in=content&where=..&type=..&added=..&status=..&sort=..` for the list and
+  `/vault/<file>?<same filters>` with a file open. The router (`state/router.ts`) asks `state/vault.ts` for the filter
+  query whenever it writes a Files address (`setVaultQuery`), so opening or closing a file keeps the filters. Opening and
+  closing push one history entry each; a filter change pushes (as in 0183), typing and the arrow keys replace. Back and
+  forward therefore step file, file, list; a reload or a shared link brings back both the filters and the file.
+- **Content search.** The search box asks `GET /v1/files?q=..&in=name|content|all` (`in` is left out for All); a
+  Names / Contents / All control shows under the box while there is a search. A hit may carry
+  `match: {in: "name"|"content", snippet}`: a content hit shows the snippet (two lines) with the words of the search
+  marked (`snippetParts`, done here, whatever case). A missing `match`, or a server that ignores `in`, changes nothing
+  but the missing snippet. The attach picker and the command palette keep searching names (`in=name`).
+- **Erased account.** A 403 with code `person_erased` on any request (`api/client.ts`) signs out and shows "This account
+  was erased. Ask an administrator." once on the sign-in screen.
+- Mock: `GET /v1/files` takes `in` and sends `match` (`state.contentSearch = false` is a names-only server);
+  `state.personErased = true` answers every request 403 `person_erased`. Screenshots:
+  `docs/glass-vault-twopane-<light|dark>-<desktop|phone>.png` and `glass-vault-twopane-list-<light|dark>-phone.png`.
+
 ## Settings > Models (spec 0038)
 
 `screens/Models.tsx` and `state/models.ts`: the current model, provider examples as radio cards (each with
@@ -264,3 +325,18 @@ wide screen, a sheet on a phone), the result count and a removable chip per filt
 (`router.ts` only knows the path); unknown values are dropped. The Added window is computed from the browser's clock and
 sent as `since`. The server side is `GET /v1/files` (see `crates/api/AGENTS.md`). Tests drive the pause with Playwright's
 clock. Screenshots: `docs/vault-filters-*.png`.
+
+## Markdown and block editing (spec 0198)
+
+- **One viewer.** `ui/Markdown.tsx` wraps nsh's `TextView` (Markdown is read in Rust; no parser in the app). It
+  shows answers (with the `[n]` and `[A1]` citation chips kept, as a `cite` pattern extension), the interviewer's
+  messages, memories, evidence statements, conflict claims, ledger entries, ontology descriptions, a file's views
+  and the capture offer. `options.html` and `options.images` are off: a tag in the text is shown as characters and
+  an image shows its alt text, nothing is fetched. A press on a link shows where it goes and opens only after
+  "Open" (`safeLink` in `ui/prose.ts`: `http`, `https`, `mailto`, `tel`; no scripts, paths or anchors).
+- **File text** (`ui/DocumentText.tsx`): Markdown formatted, a small CSV as a table, code highlighted, anything else
+  as paragraphs; a Raw toggle and Copy; long texts in pages (first 40 lines, then 24 KB, then 40 KB at a time).
+  Read-only: the server has no route that saves a new version of a file's text.
+- **Block editor** (`ui/BlockEditor.tsx`): nsh's `RichEditor` with Markdown in and out, a `/` menu and a toolbar
+  (44-point keys on touch). Used for new and edited memories, corrections, a file view, a dev request and the
+  ontology transcript. `onChange` only fires for edits, so unedited text is saved exactly as loaded.

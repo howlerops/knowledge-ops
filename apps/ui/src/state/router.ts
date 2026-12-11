@@ -31,9 +31,23 @@ export interface Location {
   section?: "models" | "customise" | "mods" | null;
 }
 
+/**
+ * The Files screen's filters as a query (`q=budget&type=pdf`), set by `state/vault.ts`. The Files address is
+ * `/vault[/<file>][?<filters>]`: opening or closing a file keeps the list's filters in the address, so back,
+ * forward, a reload and a shared link all say both which list and which file (spec 0195).
+ */
+let vaultQuery: () => string = () => "";
+
+export function setVaultQuery(fn: () => string): void {
+  vaultQuery = fn;
+}
+
 export function pathFor(loc: Location): string {
   if (loc.screen === "ask" && loc.thread) return `/t/${encodeURIComponent(loc.thread)}`;
-  if (loc.screen === "vault" && loc.item) return `/vault/${encodeURIComponent(loc.item)}`;
+  if (loc.screen === "vault") {
+    const qs = vaultQuery();
+    return `/vault${loc.item ? `/${encodeURIComponent(loc.item)}` : ""}${qs === "" ? "" : `?${qs}`}`;
+  }
   if (loc.screen === "settings") return loc.section === "customise" ? "/settings/customise" : loc.section === "mods" && LOCAL_MODS_AVAILABLE ? "/settings/mods" : "/settings/models";
   const base = `/${loc.screen}`;
   return loc.branch ? `${base}?branch=${encodeURIComponent(loc.branch)}` : base;

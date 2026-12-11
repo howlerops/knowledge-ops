@@ -4,6 +4,7 @@ import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import type { Tone } from "./tokens";
 import { TC } from "./motion";
+import { touchMin, touchUi } from "../state/shell";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost";
 
@@ -38,6 +39,7 @@ export function Button(props: {
       onPress={props.onPress}
       disabled={props.disabled || props.busy}
       busy={props.busy}
+      style={{ minHeight: touchMin() }}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       class={`flex-row items-center justify-center gap-2 rounded-(--radius-pill) px-4 ${TC()} ${FOCUS} ${
         props.small ? "h-(--control-h-sm)" : "h-(--control-h)"
@@ -63,6 +65,7 @@ export function IconButton(props: {
       onPress={props.onPress}
       disabled={props.disabled}
       selected={props.selected}
+      style={touchUi() ? { width: 44, height: 44 } : undefined}
       accessibilityLabel={props.label}
       class={`h-(--control-h-sm) w-(--control-h-sm) items-center justify-center rounded-(--radius-pill) ${TC()} hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
         props.disabled ? "opacity-50" : ""
@@ -89,6 +92,7 @@ export function TextButton(props: {
     <BaseButton
       onPress={props.onPress}
       disabled={props.disabled}
+      style={{ minHeight: touchMin() }}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       class={`h-(--control-h-sm) flex-row items-center gap-1 self-start rounded-(--radius-pill) px-2 ${TC()} hover:bg-surface-2 active:bg-surface-2 ${FOCUS} ${
         props.disabled ? "opacity-50" : ""

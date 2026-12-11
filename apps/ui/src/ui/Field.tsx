@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { composition } from "../state/composing";
+import { touchMin } from "../state/shell";
 
 /** A labelled text box, 36 tall. Enter submits unless an IME composition is open. */
 export function Field(props: {
@@ -34,6 +35,7 @@ export function Field(props: {
         masked={props.masked}
         multiline={props.multiline}
         readonly={props.disabled}
+        style={props.multiline ? undefined : { minHeight: touchMin() }}
         submitBehavior={props.multiline ? "newline" : "submit"}
         onChange={({ value }) => props.onChange(value)}
         onCompositionChange={ime.onCompositionChange}

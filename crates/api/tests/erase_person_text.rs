@@ -279,8 +279,11 @@ async fn erasing_a_person_blanks_their_chat_turns_and_leaves_other_peoples() {
     assert_eq!(ben_turn["message"], KEPT_CHAT_Q);
 
     // Memories: hers are gone, his stay.
-    let mine = s.w.get("/v1/memory", &s.ann_t).await.json();
-    assert_eq!(mine["memories"], json!([]));
+    // Spec 0196: Ann is refused on every request now, reads included, so her memories are
+    // not read as her; the history check below is what shows they are gone.
+    let mine = s.w.get("/v1/memory", &s.ann_t).await;
+    // The erase revoked her token, so it no longer authenticates at all.
+    assert_eq!(mine.status, StatusCode::UNAUTHORIZED, "{}", mine.text());
     let his = s.w.get("/v1/memory", &s.ben_t).await.json();
     assert!(his.to_string().contains("KEPT-MEMORY-10"), "{his}");
 
@@ -359,11 +362,11 @@ async fn the_erase_response_counts_what_was_blanked() {
     assert_eq!(ben["slack_turns"], 1, "{ben}");
     assert_eq!(ben["chat_turns"], 1, "{ben}");
 
-    // A non-admin cannot erase anyone.
+    // Ben's token was revoked with his erase: he can do nothing now.
     let r =
         s.w.post(&format!("/v1/people/{}/erase", s.ann), &s.ben_t, json!({}))
             .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text());
 }
 
 #[tokio::test]

@@ -4,8 +4,8 @@ import { Button as BaseButton, Tooltip } from "nsh/base";
 import { api } from "../api";
 import type { Citation, Conflict, UnansweredReason } from "../api";
 import { go } from "../state/router";
-import { firstName, me } from "../state/session";
-import { openConflicts } from "../state/shell";
+import { greetingName, me } from "../state/session";
+import { chromeBottom, chromeTop, keyboardHints, narrow, openConflicts, touchUi } from "../state/shell";
 import {
   activeId,
   activeThread,
@@ -44,6 +44,7 @@ import { newThread } from "../state/thread";
 import { Button, FOCUS, IconButton, LockToggle, TextButton } from "../ui/Button";
 import { AttachBar, FileChipView, hiddenFilesLine } from "../ui/Attach";
 import { Composer } from "../ui/Composer";
+import { BottomFade } from "../ui/Glass";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Callout, Column, Empty, Meter, Skeleton } from "../ui/Parts";
@@ -52,6 +53,7 @@ import { chordLabel, chordOf } from "../state/commands";
 import { evidencePlaced, prefs } from "../state/custom";
 import { LAYOUT } from "../ui/tokens";
 import { MOTION } from "../ui/motion";
+import { Markdown } from "../ui/Markdown";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
 import { ShareControl } from "./Share";
@@ -117,25 +119,16 @@ function FileMarker(props: { turn: number; marker: string }) {
   );
 }
 
-/** The answer's paragraphs; `[n]` markers become citation chips, `[A1]` markers file chips. */
+/** The answer, as Markdown; `[n]` markers become citation chips, `[A1]` markers file chips. */
 function Prose(props: { turn: number; text: string }) {
-  const paragraphs = props.text
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter((p) => p !== "");
   return (
-    <View class="gap-4">
-      {paragraphs.map((p) => (
-        <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">
-          {p.split(/(\[A?\d+\])/).map((seg) => {
-            const m = /^\[(\d+)\]$/.exec(seg);
-            if (m) return <CitationChip turn={props.turn} index={Number(m[1])} />;
-            const a = /^\[(A\d+)\]$/.exec(seg);
-            return a ? <FileMarker turn={props.turn} marker={a[1]} /> : seg;
-          })}
-        </Text>
-      ))}
-    </View>
+    <Markdown
+      text={props.text}
+      cite={(marker) => {
+        const n = /^\d+$/.exec(marker);
+        return n ? <CitationChip turn={props.turn} index={Number(marker)} /> : <FileMarker turn={props.turn} marker={marker} />;
+      }}
+    />
   );
 }
 
@@ -180,7 +173,7 @@ function WorkBlock(props: { turn: Turn }) {
   const t = () => props.turn;
   return (
     <View class="gap-3">
-      <If when={t().ack}>{(a) => <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">{a()}</Text>}</If>
+      <If when={t().ack}>{(a) => <Markdown text={a()} />}</If>
       <If when={t().steps.length > 0}>
         <If when={t().status === "working"} else={<FinishedSteps turn={t()} />}>
           <Steps turn={t()} />
@@ -199,10 +192,10 @@ function FinishedSteps(props: { turn: Turn }) {
         onPress={() => toggleSteps(t().id)}
         expanded={t().stepsOpen}
         accessibilityLabel={t().stepsOpen ? "Hide steps" : "Show steps"}
-        class={`flex-row items-center gap-1 self-start rounded-(--radius-control) py-1 pr-2 hover:bg-surface-2 ${FOCUS}`}
+        class={`min-w-0 max-w-full flex-row items-center gap-1 self-start rounded-(--radius-control) py-1 pr-2 hover:bg-surface-2 ${FOCUS}`}
       >
         <Icon name={t().stepsOpen ? "chevron-down" : "chevron-right"} tone="text-2" />
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{summarise(t().steps, t().elapsedMs)}</Text>
+        <Text class="min-w-0 shrink text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{summarise(t().steps, t().elapsedMs)}</Text>
       </BaseButton>
       <If when={t().stepsOpen}>
         <View class="pl-1">
@@ -280,7 +273,7 @@ function Callouts(props: { turn: Turn }) {
           </Callout>
         )}
       </If>
-      <If when={t().clarify}>{(q) => <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">{q()}</Text>}</If>
+      <If when={t().clarify}>{(q) => <Markdown text={q()} />}</If>
       <If when={t().status === "stopped"}>
         <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">You stopped this answer.</Text>
       </If>
@@ -545,7 +538,7 @@ function NotedLine(props: { turn: Turn }) {
             <Icon name="check" tone="text-2" size={20} />
           </View>
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-(length:--fs-prose) leading-(--lh-prose) text-text">{note().remembered ? "I'll remember that." : note().text}</Text>
+            <Markdown text={note().remembered ? "I'll remember that." : note().text} />
             <If when={note().remembered}>
               <BaseButton
                 onPress={() => go({ screen: "memory", branch: null })}
@@ -590,7 +583,7 @@ function CaptureCard(props: { turn: Turn }) {
               <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Save this to company knowledge?</Text>
             </View>
             <View class="border-l-2 border-text-2/40 pl-3">
-              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{cap().text}</Text>
+              <Markdown text={cap().text} size="ui" />
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
               <Button
@@ -753,12 +746,25 @@ function ThreadView() {
 }
 
 function Greeting() {
-  const name = () => (me() ? firstName(me()!) : "");
+  const name = () => (me() ? greetingName(me()!) : "");
+  // A phone breaks it where the two halves are about equal, not after "know," with the name alone below.
+  const text = () => `What would you like${narrow() ? "\n" : " "}to know${name() ? `, ${name()}` : ""}?`;
   return (
     <Text class="text-center text-(length:--fs-h1) leading-(--lh-h1) font-semibold tracking-heading text-text" role="header">
-      {`What would you like to know, ${name()}?`}
+      {text()}
     </Text>
   );
+}
+
+/**
+ * How many suggestions fit under the composer. On a short phone (320 by 568) the whole empty state is taller than the
+ * screen and centring it pushed the greeting up under the top-bar icons, so what does not fit is left out: the
+ * greeting, the composer and the attach row are fixed, each suggestion takes about 76 points.
+ */
+function fitSuggestions(): number {
+  if (!narrow()) return 4;
+  const free = windowSize().height - chromeTop() - chromeBottom();
+  return Math.max(0, Math.min(4, Math.floor((free - 250) / 76)));
 }
 
 function Suggestions() {
@@ -770,11 +776,17 @@ function Suggestions() {
       out.push(`What do we know about our ${t.name}s?`);
     }
     if (openConflicts().length > 0) out.push("What do people disagree about?");
-    return out.slice(0, 4);
+    return out.slice(0, fitSuggestions());
   });
+  // A phone: a tidy list, each row the full width, the text at the left and wrapping inside the row. Wider: a wrapping row of pills.
   return (
     <If when={suggestions().length > 0}>
-      <View class="flex-row flex-wrap justify-center gap-2" style={{ maxWidth: LAYOUT.column }}>
+      <View
+        class={touchUi() ? "w-full gap-2" : "w-full flex-row flex-wrap justify-center gap-2"}
+        style={{ maxWidth: LAYOUT.column }}
+        role="group"
+        accessibilityLabel="Suggested questions"
+      >
         <Each of={suggestions()} key={(s) => s}>
           {(s) => (
             <BaseButton
@@ -783,10 +795,13 @@ function Suggestions() {
                 ask();
               }}
               accessibilityLabel={s()}
-              class={`h-8 flex-row items-center gap-2 rounded-full border border-border bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
+              class={`min-w-0 flex-row items-center gap-3 border border-border bg-surface px-4 py-2 ${TC()} hover:bg-surface-2 ${FOCUS} ${
+                touchUi() ? "w-full rounded-(--radius-card)" : "max-w-full rounded-full"
+              }`}
+              style={{ minHeight: touchUi() ? 44 : 36 }}
             >
               <Icon name="spark" tone="text-2" />
-              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text">{s()}</Text>
+              <Text class="min-w-0 shrink text-(length:--fs-ui) leading-(--lh-ui) text-text">{s()}</Text>
             </BaseButton>
           )}
         </Each>
@@ -923,10 +938,13 @@ export function Ask() {
             class={
               empty()
                 ? "flex-1 items-center justify-center gap-6 px-4 pb-12"
-                : "absolute inset-x-0 bottom-0 items-center bg-linear-to-t from-bg via-bg/95 to-bg/0 px-4 pb-4 pt-8"
+                : "absolute inset-x-0 bottom-0 items-center px-4 pb-4 pt-8"
             }
-            style={empty() ? undefined : { pointerEvents: "box-none" }}
+            style={empty() ? (narrow() ? { paddingTop: chromeTop(), paddingBottom: chromeBottom() } : undefined) : { pointerEvents: "box-none" }}
           >
+            <If when={!empty()}>
+              <BottomFade below={chromeBottom()} />
+            </If>
             <If when={empty()}>
               <Greeting />
             </If>
@@ -950,8 +968,8 @@ export function Ask() {
                 autoFocus
               />
               <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
-              <If when={!hintSeen()}>
-                <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
+              <If when={!hintSeen() && keyboardHints()}>
+                <Text class="max-w-full text-center text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
               </If>
             </If>
             <If when={empty()}>

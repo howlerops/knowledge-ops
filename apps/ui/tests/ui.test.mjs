@@ -907,7 +907,9 @@ test("ui_memory_page_groups_edits_deletes_adds_and_switches", async () => {
   await visible("Wants short answers with the number first.");
   // Edit.
   await button("Edit memory: Prefers amounts in US dollars.").click();
-  await field(page, "Edit memory").fill("Prefers amounts in euros.");
+  await field(page, "Edit memory").focus();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText("Prefers amounts in euros.");
   await button("Save memory").click();
   await visible("Prefers amounts in euros.");
   assert.deepEqual(requests("PATCH", "/v1/memory/mem-3")[0].body, { text: "Prefers amounts in euros." });
@@ -1673,7 +1675,7 @@ test("ui_vault_lists_what_the_person_can_read_with_each_reading_state_and_filter
   // A search with no match says so and offers a way back.
   await page.keyboard.press("Escape");
   await button("Remove filter: PDF").click();
-  await field(page, "Search file names").fill("zzz");
+  await field(page, "Search files").fill("zzz");
   await page.keyboard.press("Enter");
   await visible("No files match");
   await button("Clear filters", page).first().click();
@@ -1695,7 +1697,7 @@ test("ui_vault_search_runs_after_a_pause_with_no_button_and_a_stale_answer_is_dr
   await page.clock.pauseAt(new Date("2026-12-05T10:01:00Z"));
   const before = listPaths().length;
   // Typing does not ask on every key; a pause does.
-  await field(page, "Search file names").pressSequentially("pric");
+  await field(page, "Search files").pressSequentially("pric");
   await page.clock.runFor(200);
   assert.equal(listPaths().length, before, "asked before the pause");
   await page.clock.runFor(150);
@@ -1707,10 +1709,10 @@ test("ui_vault_search_runs_after_a_pause_with_no_button_and_a_stale_answer_is_dr
   await countIs("1 file");
   // A late answer to an old search is never shown: hold "pric", search "returns", release the old one.
   mock.holdFiles("play");
-  await field(page, "Search file names").fill("play");
+  await field(page, "Search files").fill("play");
   await page.keyboard.press("Enter");
   await until(() => listPaths().some((p) => /q=play/.test(p)), "the held search");
-  await field(page, "Search file names").fill("returns");
+  await field(page, "Search files").fill("returns");
   await page.keyboard.press("Enter");
   await visible("Returns policy.docx");
   mock.releaseFiles();
@@ -1720,7 +1722,7 @@ test("ui_vault_search_runs_after_a_pause_with_no_button_and_a_stale_answer_is_dr
   // The (x) clears the box and the search.
   await button("Clear search").click();
   await visible("Draft pricing.csv");
-  assert.equal(await field(page, "Search file names").inputValue(), "");
+  assert.equal(await field(page, "Search files").inputValue(), "");
 });
 
 test("ui_vault_each_pill_opens_a_menu_by_mouse_and_by_keyboard_and_says_its_choice", async () => {
@@ -1809,7 +1811,7 @@ test("ui_vault_filters_live_in_the_address_and_survive_reload_and_back", async (
   await page.keyboard.press("Escape");
   await pill("Sort: Newest").click();
   await menuItem("Name A to Z").click();
-  await field(page, "Search file names").fill("s");
+  await field(page, "Search files").fill("s");
   await page.keyboard.press("Enter");
   await until(() => /\/vault\?q=s&type=documents&sort=name$/.test(page.url()), "the address to hold the filters");
   const shown = await rowsShown();
@@ -1821,7 +1823,7 @@ test("ui_vault_filters_live_in_the_address_and_survive_reload_and_back", async (
   await page.getByRole("button", { name: "Sign in" }).click();
   await pill("Type: Documents").waitFor({ state: "visible" });
   await pill("Sort: Name").waitFor({ state: "visible" });
-  assert.equal(await field(page, "Search file names").inputValue(), "s");
+  assert.equal(await field(page, "Search files").inputValue(), "s");
   await until(async () => (await rowsShown()).join("|") === shown.join("|"), "the same list after a reload");
   // Back goes to the filters before the last change.
   await pill("Status").click();
@@ -1875,7 +1877,7 @@ const inView = async (name, pg) => {
 test("ui_vault_phone_first_screen_has_search_sort_and_filters_with_a_compact_upload_row", async () => {
   const { phone, pp } = await phoneVault();
   const vh = pp.viewportSize().height;
-  const search = await field(pp, "Search file names").boundingBox();
+  const search = await field(pp, "Search files").boundingBox();
   assert.ok(search && search.y + search.height < vh * 0.6, `the search box is low on the first screen: ${JSON.stringify(search)}`);
   assert.ok(await inView("Where", pp), "Where is not on the first screen");
   assert.ok(await inView("Type", pp), "Type is not on the first screen");
@@ -2187,6 +2189,253 @@ test("ui_vault_says_so_when_the_server_keeps_no_files", async () => {
   mock.state.noVault = true;
   await openVault();
   await visible("No file vault here");
+});
+
+// --- Files: list and file side by side, content search (spec 0195) -----------------------------------
+const rowButton = (name, pg = page) => pg.getByRole("button", { name: `Open ${name}`, exact: true });
+const historyLength = (pg = page) => pg.evaluate(() => history.length);
+const pathOf = (pg = page) => new URL(pg.url()).pathname + new URL(pg.url()).search;
+
+test("ui_files_two_panes_open_a_file_beside_the_list_and_the_address_keeps_the_filters_and_back_and_forward_work", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  await pill("Sort: Newest").click();
+  await menuItem("Name A to Z").click();
+  await until(() => /\/vault\?sort=name$/.test(page.url()), "the sort in the address");
+  const asked = listPaths().length;
+  await rowButton("Returns policy.docx").click();
+  await until(() => pathOf() === "/vault/f-policy?sort=name", "the file and the filters in the address");
+  await visible("Who can see it");
+  // The list is still there and was not asked for again; the open file's row is the selected one.
+  await visible("Draft pricing.csv");
+  await pill("Sort: Name").waitFor({ state: "visible" });
+  assert.equal(listPaths().length, asked, "the list was loaded again for the open file");
+  assert.equal(await rowButton("Returns policy.docx").getAttribute("aria-selected"), "true", "the open file's row is not marked selected");
+  assert.notEqual(await rowButton("Draft pricing.csv").getAttribute("aria-selected"), "true");
+  // Another row: one history entry each; back goes to the previous file, then to the list alone, and forward again.
+  await rowButton("Draft pricing.csv").click();
+  await until(() => pathOf() === "/vault/f-draft?sort=name", "the second file");
+  await page.getByRole("group", { name: "Extracted text" }).getByText("price", { exact: true }).first().waitFor({ state: "visible" }); // the CSV is a table now
+  await page.goBack();
+  await until(() => pathOf() === "/vault/f-policy?sort=name", "back to the first file");
+  await visible("Line 40:");
+  await page.goBack();
+  await until(() => pathOf() === "/vault?sort=name", "back to the list alone");
+  await button("Close file").waitFor({ state: "hidden" });
+  await visible("Draft pricing.csv");
+  await page.goForward();
+  await until(() => pathOf() === "/vault/f-policy?sort=name", "forward to the first file");
+  await visible("Who can see it");
+  // A filter changed with a file open keeps the file in the address.
+  await pill("Type").click();
+  await menuItem("Documents").click();
+  await page.keyboard.press("Escape");
+  await until(() => /^\/vault\/f-policy\?type=documents&sort=name$/.test(pathOf()), "the new filter next to the open file");
+  // Closing returns to the full-width list, filters kept.
+  await button("Close file").click();
+  await until(() => pathOf() === "/vault?type=documents&sort=name", "the list alone");
+  await button("Close file").waitFor({ state: "hidden" });
+  const wide = await rowButton("Returns policy.docx").boundingBox();
+  assert.ok(wide.width > 600, `the list did not take the full width: ${wide.width}`);
+  // Escape closes an open file too.
+  await rowButton("Returns policy.docx").click();
+  await visible("Who can see it");
+  const narrow = await rowButton("Returns policy.docx").boundingBox();
+  assert.ok(narrow.width < wide.width * 0.7, "the list did not make room for the file");
+  assert.ok(narrow.width > 280, "the list pane is too narrow to read");
+  await page.keyboard.press("Escape");
+  await until(() => pathOf() === "/vault?type=documents&sort=name", "Escape to close the file");
+});
+
+test("ui_files_a_deep_link_to_a_file_with_filters_opens_both_after_a_reload", async () => {
+  await signIn("ann-token", "/vault/f-draft?q=pr&sort=name");
+  await page.getByRole("group", { name: "Extracted text" }).getByText("price", { exact: true }).first().waitFor({ state: "visible" }); // the CSV is a table now
+  await pill("Sort: Name").waitFor({ state: "visible" });
+  assert.equal(await field(page, "Search files").inputValue(), "pr");
+  assert.equal(await rowButton("Draft pricing.csv").getAttribute("aria-selected"), "true");
+  assert.equal(pathOf(), "/vault/f-draft?q=pr&sort=name");
+  await page.reload();
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("group", { name: "Extracted text" }).getByText("price", { exact: true }).first().waitFor({ state: "visible" }); // the CSV is a table now
+  assert.equal(pathOf(), "/vault/f-draft?q=pr&sort=name");
+  // A file the person cannot read, beside a list: said in the pane, the list is unharmed.
+  await page.goto(mock.url + "/vault/f-salary?sort=name");
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("This file was not found");
+  await visible("Draft pricing.csv");
+});
+
+test("ui_files_up_and_down_move_the_selection_without_adding_history", async () => {
+  await signIn("ann-token", "/vault?sort=name");
+  await visible("Draft pricing.csv");
+  const order = (await rowsShown()).map((l) => l.replace(/^Open /, ""));
+  assert.ok(order.length >= 4, "too few files to step through");
+  await rowButton(order[1]).click();
+  await visible("Who can see it");
+  const id = (name) => mock.state.files.find((f) => f.name === name).id;
+  await until(() => pathOf() === `/vault/${id(order[1])}?sort=name`, "the clicked file");
+  const before = await historyLength();
+  await page.keyboard.press("ArrowDown");
+  await until(() => pathOf() === `/vault/${id(order[2])}?sort=name`, "the next file");
+  assert.equal(await rowButton(order[2]).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("ArrowDown");
+  await until(() => pathOf() === `/vault/${id(order[3])}?sort=name`, "the file after that");
+  await page.keyboard.press("ArrowUp");
+  await until(() => pathOf() === `/vault/${id(order[2])}?sort=name`, "up again");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await until(() => pathOf() === `/vault/${id(order[0])}?sort=name`, "the first file");
+  await page.keyboard.press("ArrowUp");
+  await page.waitForTimeout(300);
+  assert.equal(pathOf(), `/vault/${id(order[0])}?sort=name`, "the selection went past the first file");
+  assert.equal(await historyLength(), before, "stepping through the files added history entries");
+  // In the search box the arrow keys are the box's own.
+  await field(page, "Search files").click();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(300);
+  assert.equal(pathOf(), `/vault/${id(order[0])}?sort=name`, "an arrow key in the search box moved the selection");
+  // An open filter menu keeps the arrow keys too.
+  await pill("Sort: Name").focus();
+  await page.keyboard.press("Enter");
+  await menuItem("Newest first").waitFor({ state: "visible" });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(300);
+  assert.equal(pathOf(), `/vault/${id(order[0])}?sort=name`, "an arrow key in an open menu moved the selection");
+  await page.keyboard.press("Escape");
+  await menuItem("Newest first").waitFor({ state: "hidden" });
+  assert.match(pathOf(), /^\/vault\/f-/, "Escape in a menu closed the file");
+});
+
+test("ui_files_on_a_phone_the_file_opens_as_a_sheet_over_the_list_and_the_list_is_as_it_was", async () => {
+  // Enough files that the list scrolls.
+  for (let i = 0; i < 25; i++) {
+    mock.state.files.push({ id: `f-more-${i}`, name: `Extra ${String(i).padStart(2, "0")}.txt`, mime: "text/plain", uploader: "person-ann", placement: "personal", labels: [], size: 100,
+      uploaded_at: `2026-11-${String(1 + (i % 25)).padStart(2, "0")}T09:00:00Z`, extraction: { state: "done", chars: 5, parts: 1 }, text: `extra text ${i}`, perceptions: [], knowledge: [], bytes: Buffer.from("x") });
+  }
+  const phone = await browser.newContext({ ...devices["iPhone 13"] });
+  const pp = await phone.newPage();
+  pp.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/vault?sort=name", pp);
+  await rowButton("Broken export.xlsx", pp).waitFor({ state: "visible" });
+  await pill("Sort: Name", pp).waitFor({ state: "visible" });
+  const scrolled = () => pp.evaluate(() => Math.max(0, ...[...document.querySelectorAll("*")].map((e) => e.scrollTop)));
+  await pp.mouse.move(200, 500);
+  await pp.mouse.wheel(0, 700);
+  await until(async () => (await scrolled()) > 300, "the list to scroll");
+  const at = await scrolled();
+  const visibleRow = await pp.evaluate(() => {
+    const rows = [...document.querySelectorAll('[aria-label^="Open Extra"]')].filter((e) => { const r = e.getBoundingClientRect(); return r.top > 120 && r.bottom < 700; });
+    return rows[0]?.getAttribute("aria-label") ?? null;
+  });
+  assert.ok(visibleRow, "no row in view after scrolling");
+  // Tap where the row is (a locator's click would scroll the list to it first, which is not what a finger does).
+  const rowAt = await pp.getByRole("button", { name: visibleRow, exact: true }).boundingBox();
+  const tapRow = () => pp.touchscreen.tap(rowAt.x + rowAt.width / 2, rowAt.y + rowAt.height / 2);
+  await tapRow();
+  await pp.getByRole("region", { name: "File" }).waitFor({ state: "visible" });
+  await pp.getByText("Who can see it").first().waitFor({ state: "visible" });
+  assert.match(pathOf(pp), /^\/vault\/f-more-\d+\?sort=name$/);
+  // The sheet is one history entry: back closes it and the list is where it was, with its filters.
+  await pp.goBack();
+  await pp.getByRole("region", { name: "File" }).waitFor({ state: "hidden" });
+  await until(() => pathOf(pp) === "/vault?sort=name", "the list alone in the address");
+  assert.ok(Math.abs((await scrolled()) - at) < 4, `the list moved: ${at} -> ${await scrolled()}`);
+  await pill("Sort: Name", pp).waitFor({ state: "visible" });
+  // Close by the button.
+  // (the sheet that was just closed may still be sliding away and catch the first tap)
+  for (let tries = 0; tries < 5 && !(await button("Close file", pp).isVisible()); tries++) {
+    await tapRow();
+    await pp.waitForTimeout(700);
+  }
+  await button("Close file", pp).waitFor({ state: "visible" });
+  await button("Close file", pp).click();
+  await pp.getByRole("region", { name: "File" }).waitFor({ state: "hidden" });
+  await until(() => pathOf(pp) === "/vault?sort=name", "the list alone in the address");
+  assert.ok(Math.abs((await scrolled()) - at) < 4, `the list moved after closing by the button: ${at} -> ${await scrolled()}`);
+  await phone.close();
+});
+
+test("ui_files_search_looks_in_names_and_contents_and_shows_the_matched_passage", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  assert.equal(await tab("Contents").count(), 0, "the Names/Contents/All control shows with no search");
+  await field(page, "Search files").fill("delivery");
+  await page.keyboard.press("Enter");
+  // "delivery" is in the policy's text only: one hit, with the passage and its words marked.
+  await rowButton("Returns policy.docx").waitFor({ state: "visible" });
+  await countIs("1 file");
+  await visible("returns are accepted within 30 days of delivery");
+  assert.ok(!/[?&]in=/.test(listPaths().at(-1)), `an "in" was sent for All: ${listPaths().at(-1)}`);
+  await tab("All").waitFor({ state: "visible" });
+  assert.equal(await tab("All").getAttribute("aria-selected"), "true");
+  // Names: no file is called that.
+  await tab("Names").click();
+  await visible("No files match");
+  assert.match(listPaths().at(-1), /[?&]in=name(&|$)/);
+  assert.match(pathOf(), /^\/vault\?q=delivery&in=name$/);
+  await tab("Contents").click();
+  await rowButton("Returns policy.docx").waitFor({ state: "visible" });
+  assert.match(listPaths().at(-1), /[?&]in=content(&|$)/);
+  assert.equal(pathOf(), "/vault?q=delivery&in=content");
+  // A name hit shows no passage; Names finds it, Contents does not.
+  await field(page, "Search files").fill("playbook");
+  await page.keyboard.press("Enter");
+  await visible("No files match");
+  await tab("All").click();
+  await rowButton("Sales playbook.md").waitFor({ state: "visible" });
+  assert.ok(!(await body()).includes("Always confirm the rebate"), "a name hit showed a passage");
+  // The words are marked in the passage (several words, any case).
+  await field(page, "Search files").fill("REBATE writing");
+  await page.keyboard.press("Enter");
+  await visible("Always confirm the rebate in writing.");
+  // The scope is in the address and survives a reload; the box shows the words.
+  await field(page, "Search files").fill("delivery");
+  await tab("Contents").click();
+  await until(() => pathOf() === "/vault?q=delivery&in=content", "the scope in the address");
+  await page.reload();
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await tab("Contents").waitFor({ state: "visible" });
+  assert.equal(await tab("Contents").getAttribute("aria-selected"), "true");
+  await rowButton("Returns policy.docx").waitFor({ state: "visible" });
+  // Clearing the search puts the scope away.
+  await button("Clear search").click();
+  await until(() => pathOf() === "/vault", "the search cleared");
+  assert.equal(await tab("Contents").count(), 0);
+});
+
+test("ui_files_a_server_that_only_searches_names_still_works_with_no_match_fields", async () => {
+  mock.state.contentSearch = false;
+  await openVault();
+  await visible("Draft pricing.csv");
+  await field(page, "Search files").fill("pric");
+  await page.keyboard.press("Enter");
+  await countIs("1 file");
+  await rowButton("Draft pricing.csv").waitFor({ state: "visible" });
+  // No passage and no error; the control is still offered and changes nothing the server does not understand.
+  await field(page, "Search files").fill("delivery");
+  await page.keyboard.press("Enter");
+  await visible("No files match");
+  assert.ok(!(await body()).includes("HTTP 4"), "an error was shown");
+});
+
+test("ui_an_erased_account_gets_one_clear_message_and_is_signed_out_on_any_request", async () => {
+  await openVault();
+  await visible("Draft pricing.csv");
+  mock.state.personErased = true;
+  await rowButton("Draft pricing.csv").click();
+  await visible("This account was erased. Ask an administrator.");
+  await field(page, "Dev token").waitFor({ state: "visible" });
+  assert.equal(await page.getByText("This account was erased. Ask an administrator.").count(), 1, "the message is not shown exactly once");
+  assert.ok(!(await body()).includes("person_erased"), "the code was shown to the person");
+  // Signing in again as the erased person says the same, not a code.
+  await field(page, "Dev token").fill("ann-token");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await visible("This account was erased. Ask an administrator.");
+  assert.ok(!(await body()).includes("HTTP 403"));
 });
 
 test("ui_ask_attach_uploads_a_file_shows_it_on_the_turn_and_lists_it_as_a_source", async () => {
@@ -3263,7 +3512,7 @@ test("ui_glass_screenshots", async () => {
     ["interviews", "ann-token", "/interview", null],
     ["questions", "ann-token", "/questions", "Open questions"],
     ["ontology", "lea-token", "/ontology", "Customer"],
-    ["ledger", "lea-token", "/ledger", "Interview iv-1"],
+    ["ledger", "lea-token", "/ledger", "Changes, last 14 days"],
     ["memory", "ann-token", "/memory", null],
     ["customise", "ann-token", "/settings/customise", "In effect now"],
     ["models", "lea-token", "/settings/models", "Current model"],
@@ -3290,8 +3539,832 @@ test("ui_glass_screenshots", async () => {
   }
 });
 
+test("ui_glass_vault_twopane_screenshots", async () => {
+  const sizes = [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]];
+  for (const [device, viewport] of sizes) {
+    for (const scheme of ["light", "dark"]) {
+      const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme, isMobile: device === "phone", hasTouch: device === "phone" });
+      const pg = await ctx.newPage();
+      pg.setDefaultTimeout(LONG);
+      // A content search with the file open beside it; on a phone the search with the file as a sheet is the second picture.
+      await signIn("ann-token", "/vault/f-policy?q=delivery", pg);
+      await pg.getByText("Who can see it").first().waitFor({ state: "visible" });
+      await pg.waitForTimeout(900);
+      await pg.screenshot({ path: path.join(shotDir, `glass-vault-twopane-${scheme}-${device}.png`) });
+      if (device === "phone") {
+        await pg.getByRole("button", { name: "Close file", exact: true }).click();
+        await pg.getByRole("region", { name: "File" }).waitFor({ state: "hidden" });
+        await pg.waitForTimeout(900);
+        await pg.screenshot({ path: path.join(shotDir, `glass-vault-twopane-list-${scheme}-${device}.png`) });
+      }
+      await ctx.close();
+    }
+  }
+});
+
 test("ui_a_sign_in_refused_because_the_person_was_erased_says_so", async () => {
   await signedOut({ oidc: true, devTokens: false, refuse: "person_erased" });
   const tab = await providerSignIn();
   await tab.getByText("This account was erased. Ask an administrator.").first().waitFor({ state: "visible" });
+});
+
+// ---------------------------------------------------------------------------------------
+// Phone polish (spec 0197): the floating tab bar, the page under it, and text that stays in its box.
+// Emulated with Chromium and the iPhone 14 descriptor (touch, mobile, coarse pointer); the window height
+// stands for Safari's toolbar states: 844 is the toolbar collapsed, 664 expanded (the descriptor's own).
+// What Chromium cannot do is draw Safari's floating toolbar itself, so "the strip under the toolbar"
+// is made by shortening the app's box and looking at what the page paints below it.
+
+async function phone(width, height, scheme = "light") {
+  const c = await browser.newContext({ ...devices["iPhone 14"], viewport: { width, height }, screen: { width, height }, deviceScaleFactor: 1, colorScheme: scheme });
+  const pg = await c.newPage();
+  pg.setDefaultTimeout(LONG);
+  return { c, pg };
+}
+const tabBar = (pg) => pg.getByRole("navigation", { name: "Tabs" });
+const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} vs ${b} (tolerance ${tol})`);
+
+/** Reads pixels of a PNG (a screenshot) through a canvas in another page of the same browser. */
+async function pixelsOf(png, points) {
+  const c = await browser.newContext();
+  const pg = await c.newPage();
+  try {
+    return await pg.evaluate(async ([b64, pts]) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const cv = document.createElement("canvas");
+      cv.width = img.width;
+      cv.height = img.height;
+      const g = cv.getContext("2d");
+      g.drawImage(img, 0, 0);
+      return pts.map(([x, y]) => [...g.getImageData(x, y, 1, 1).data].slice(0, 3));
+    }, [png.toString("base64"), points]);
+  } finally {
+    await c.close();
+  }
+}
+const maxDiff = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+
+test("ui_phone_tab_bar_floats_with_equal_cells_gaps_and_insets", async () => {
+  for (const [w, h] of [[320, 664], [320, 844], [390, 664], [390, 844], [430, 760], [430, 932]]) {
+    const { c, pg } = await phone(w, h);
+    try {
+      await signIn("ann-token", "/", pg);
+      await tabBar(pg).waitFor({ state: "visible" });
+      await pg.waitForTimeout(500);
+      const where = `${w}x${h}`;
+      const bar = await tabBar(pg).boundingBox();
+      const cells = await Promise.all((await tabBar(pg).getByRole("button").all()).map((b) => b.boundingBox()));
+      assert.equal(cells.length, 5, `${where}: five cells`);
+      // Floating: the same gap left, right and bottom.
+      near(bar.x, 12, 1, `${where} left gap`);
+      near(w - (bar.x + bar.width), 12, 1, `${where} right gap`);
+      near(h - (bar.y + bar.height), 12, 1, `${where} bottom gap`);
+      // Equal cells, and the selected fill (a cell) inset the same on every side of the bar.
+      for (const q of cells) near(q.width, cells[0].width, 1.1, `${where} cell width`);
+      const top = cells[0].y - bar.y;
+      near(bar.y + bar.height - (cells[0].y + cells[0].height), top, 1, `${where} bottom inset`);
+      near(cells[0].x - bar.x, top, 1, `${where} left inset`);
+      const last = cells[4];
+      near(bar.x + bar.width - (last.x + last.width), top, 1, `${where} right inset`);
+      for (let i = 1; i < 5; i++) near(cells[i].x, cells[i - 1].x + cells[i - 1].width, 1.5, `${where} cells touch`);
+      // Each label sits inside its own cell, one line, centred, and never touches its neighbour's.
+      const labels = [];
+      for (const [i, name] of ["Ask", "Vault", "Conflicts", "Interviews", "More"].entries()) {
+        const t = await tabBar(pg).getByRole("button").nth(i).getByText(name, { exact: true }).boundingBox();
+        assert.ok(t.x >= cells[i].x - 0.5 && t.x + t.width <= cells[i].x + cells[i].width + 0.5, `${where}: "${name}" inside its cell ${JSON.stringify([t, cells[i]])}`);
+        assert.ok(t.height < 22, `${where}: "${name}" is one line (${t.height})`);
+        near(t.x + t.width / 2, cells[i].x + cells[i].width / 2, 1.5, `${where} "${name}" centred`);
+        labels.push(t);
+      }
+      for (let i = 1; i < 5; i++) assert.ok(labels[i].x - (labels[i - 1].x + labels[i - 1].width) >= 3, `${where}: "${i}" touches the label before it`);
+      // Icon and label are centred vertically in the cell: the same space above and below.
+      const icon = await tabBar(pg).getByRole("button").nth(1).locator(".nsh-v").first().boundingBox();
+      const topSpace = icon.y - cells[1].y;
+      const bottomSpace = cells[1].y + cells[1].height - (labels[1].y + labels[1].height);
+      near(topSpace, bottomSpace, 4, `${where}: space above the icon and below the label`);
+      // The corner radius is half the bar's height.
+      const radius = await tabBar(pg).evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+      near(radius, bar.height / 2, 1, `${where} corner radius`);
+      // The selected cell is the same size as the others (the fill is the cell).
+      near(cells[0].height, cells[1].height, 1.1, `${where} cell height`);
+    } finally {
+      await c.close();
+    }
+  }
+});
+
+test("ui_phone_tab_bar_badge_beside_its_icon_and_99_plus_fits", async () => {
+  const { c, pg } = await phone(320, 664);
+  try {
+    await signIn("ann-token", "/", pg);
+    await tabBar(pg).waitFor({ state: "visible" });
+    const cell = tabBar(pg).getByRole("button", { name: "Conflicts", exact: true });
+    const badge = async () => cell.getByLabel(/open$/).boundingBox();
+    const icon = await cell.locator(".nsh-v").first().boundingBox();
+    const one = await badge();
+    assert.ok(one.x >= icon.x + icon.width - 2, `the badge is right of the icon: ${JSON.stringify([one, icon])}`);
+    assert.ok(one.y <= icon.y, "the badge is at the icon's top");
+    // 150 open conflicts: "99+", inside the bar.
+    mock.state.conflicts = Array.from({ length: 150 }, (_, i) => ({
+      id: `c-${i}`, status: "open", owner: null, summary: `Disagreement ${i}`, opened_at: "2026-11-30T09:00:00Z",
+      claims: [{ id: `a-${i}`, statement: "A", kind: "fact", probability: 0.5 }, { id: `b-${i}`, statement: "B", kind: "fact", probability: 0.5 }],
+    }));
+    await pg.reload();
+    await field(pg, "Dev token").fill("ann-token");
+    await pg.getByRole("button", { name: "Sign in" }).click();
+    await cell.getByText("99+", { exact: true }).waitFor({ state: "visible" });
+    const big = await badge();
+    const bar = await tabBar(pg).boundingBox();
+    assert.ok(big.x + big.width <= bar.x + bar.width - 4, `99+ fits inside the bar: ${JSON.stringify([big, bar])}`);
+    const next = await tabBar(pg).getByRole("button", { name: "Interviews", exact: true }).getByText("Interviews", { exact: true }).boundingBox();
+    assert.ok(big.y + big.height < next.y, "the badge is above the next label, not on it");
+  } finally {
+    await c.close();
+  }
+});
+
+for (const scheme of ["light", "dark"]) {
+  test(`ui_phone_page_runs_under_the_bar_to_the_bottom_edge_${scheme}`, async () => {
+    const { c, pg } = await phone(390, 664, scheme);
+    try {
+      // (the empty Ask screen: nothing near the bottom edge to blur into the strip being measured)
+      await signIn("ann-token", "/", pg);
+      await tabBar(pg).waitFor({ state: "visible" });
+      await pg.waitForTimeout(1500);
+      const sample = async (h, extra = []) => pixelsOf(await pg.screenshot(), [[3, h - 1], [3, h - 45], [387, h - 1], [387, h - 45], ...extra]);
+      // Below the bar the wash goes on to the page's edge: no flat band of another colour.
+      let [b1, a1, b2, a2] = await sample(664);
+      assert.ok(maxDiff(b1, a1) <= 12, `the bottom row ${b1} differs from 45px above it ${a1}`);
+      assert.ok(maxDiff(b2, a2) <= 12, `the bottom row (right) ${b2} differs from 45px above it ${a2}`);
+      // The app's box is the dynamic viewport, and follows a resize: Safari's toolbar going away.
+      for (const h of [844, 760, 664]) {
+        await pg.setViewportSize({ width: 390, height: h });
+        await pg.waitForTimeout(700);
+        const box = await pg.evaluate(() => JSON.parse(JSON.stringify(document.getElementById("app").getBoundingClientRect())));
+        near(box.height, h, 1, `the app is ${h} tall after the resize`);
+        const bar = await tabBar(pg).boundingBox();
+        near(h - (bar.y + bar.height), 12, 1, `the bar keeps its gap at ${h}`);
+        [b1, a1] = await sample(h);
+        assert.ok(maxDiff(b1, a1) <= 12, `${h}: the bottom row ${b1} differs from 45px above it ${a1}`);
+      }
+      // What the app's box does not cover (Safari draws the page's own background beside its toolbar) is the wash's colour:
+      // shorten the box by 70 and look at the strip.
+      await pg.evaluate(() => { document.getElementById("app").style.height = "calc(100dvh - 70px)"; });
+      await pg.waitForTimeout(800);
+      // (the bar and its shadow are hidden: only the page is compared)
+      await tabBar(pg).evaluate((el) => { el.parentElement.style.visibility = "hidden"; });
+      await pg.waitForTimeout(200);
+      const px = await sample(664, [[3, 664 - 70 - 3], [387, 664 - 70 - 3]]);
+      const [strip, stripRight, edge, edgeRight] = [px[0], px[2], px[4], px[5]];
+      const flat = scheme === "light" ? [255, 255, 255] : [0, 0, 0];
+      // (the dark page colour itself is #08080C, 12 from black at its quietest corner, so the bar is a little lower there)
+      assert.ok(maxDiff(strip, flat) > (scheme === "light" ? 12 : 6) || maxDiff(stripRight, flat) > 6, `the strip is not plain ${flat}: ${strip}`);
+      assert.ok(maxDiff(strip, edge) <= 14, `the strip ${strip} does not match the wash at the app's edge ${edge}`);
+      assert.ok(maxDiff(stripRight, edgeRight) <= 14, `the strip's right ${stripRight} does not match the wash at the app's edge ${edgeRight}`);
+      // The browser's bar colour is the wash's top edge, not white or black.
+      const theme = await pg.evaluate(() => [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.content));
+      assert.equal(theme.length, 1, "one theme-color");
+      assert.notEqual(theme[0], "rgb(255,255,255)");
+      assert.notEqual(theme[0], "rgb(0,0,0)");
+    } finally {
+      await c.close();
+    }
+  });
+}
+
+test("ui_phone_viewport_meta_covers_the_screen", async () => {
+  const { c, pg } = await phone(390, 844);
+  try {
+    await pg.goto(mock.url + "/");
+    await field(pg, "Dev token").waitFor({ state: "visible" });
+    const meta = await pg.evaluate(() => document.querySelector('meta[name="viewport"]').content);
+    assert.match(meta, /viewport-fit=cover/);
+    // The app's box is as tall as the dynamic viewport, from the top.
+    const css = await pg.evaluate(() => { const s = document.getElementById("app").style; return [s.height, s.bottom]; });
+    assert.deepEqual(css.map((v) => v.replace("100vh", "100dvh")), ["100dvh", "auto"]);
+  } finally {
+    await c.close();
+  }
+});
+
+/** The page-side check: text and boxes that escape their container, or the viewport. */
+const OVERFLOW = (rootSel) => {
+  const root = document.querySelector(rootSel);
+  const vw = document.documentElement.clientWidth;
+  const out = [];
+  const cs = (e) => getComputedStyle(e);
+  const transparent = (col) => !col || col === "transparent" || /rgba\(.*,\s*0\)$/.test(col);
+  const isBox = (e) => {
+    const s = cs(e);
+    return ["Top", "Right", "Bottom", "Left"].some((k) => parseFloat(s[`border${k}Width`]) > 0 && s[`border${k}Style`] !== "none") || !transparent(s.backgroundColor);
+  };
+  const clipped = (e) => { const s = cs(e); return s.overflowX !== "visible" || s.overflowY !== "visible"; };
+  const hscroll = (e) => { const s = cs(e); return s.overflowX === "auto" || s.overflowX === "scroll"; };
+  const skip = (e) => !!e.closest(".nsh-live, .nsh-offscreen, .nsh-inert, [aria-hidden=true], .nsh-probe");
+  const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n; (n = tw.nextNode()); ) {
+    const text = n.textContent.trim();
+    const el = n.parentElement;
+    if (!text || !el || skip(el)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    const rects = [...range.getClientRects()].filter((q) => q.width > 0 && q.height > 0);
+    if (!rects.length) continue;
+    const box = { l: Math.min(...rects.map((q) => q.left)), r: Math.max(...rects.map((q) => q.right)) };
+    let scrolls = false;
+    for (let u = el; u && u !== root; u = u.parentElement) if (hscroll(u)) scrolls = true;
+    if (scrolls) continue;
+    if (box.r > vw + 1 || box.l < -1) { out.push(`past the screen: "${text.slice(0, 40)}" ${Math.round(box.l)}..${Math.round(box.r)} of ${vw}`); continue; }
+    let clip = null;
+    for (let a = el; a && a !== root; a = a.parentElement) {
+      if (a !== el && clipped(a) && !clip) clip = a.getBoundingClientRect();
+      if (!isBox(a)) continue;
+      const q = a.getBoundingClientRect();
+      const cut = clip && (box.r > clip.right + 1.5 || box.l < clip.left - 1.5) && clip.right <= q.right + 1.5 && clip.left >= q.left - 1.5;
+      if ((box.r > q.right + 1.5 || box.l < q.left - 1.5) && !cut) out.push(`out of its box: "${text.slice(0, 40)}" ${Math.round(box.l)}..${Math.round(box.r)} in ${Math.round(q.left)}..${Math.round(q.right)}`);
+      break;
+    }
+  }
+  return out;
+};
+
+test("ui_overflow_check_catches_text_past_its_pill_and_the_screen", async () => {
+  const { c, pg } = await phone(390, 844);
+  try {
+    await pg.goto(mock.url + "/");
+    await pg.evaluate(() => {
+      document.body.insertAdjacentHTML("beforeend", `<div id="selfroot"><div id="self" style="position:fixed;left:20px;top:300px;width:120px;border:1px solid #888;border-radius:12px;padding:4px"><span style="white-space:nowrap">What do we know about our Competitors?</span></div><div id="self2" style="position:fixed;left:330px;top:400px"><span style="white-space:nowrap">past the right edge</span></div></div>`);
+    });
+    const found = await pg.evaluate(`(${OVERFLOW})("#selfroot")`);
+    assert.ok(found.some((m) => m.startsWith("out of its box")), `a pill's text running past it is found: ${found}`);
+    assert.ok(found.some((m) => m.startsWith("past the screen")), `text past the screen is found: ${found}`);
+  } finally {
+    await c.close();
+  }
+});
+
+const PHONE_SCREENS = [
+  ["ask", "ann-token", "/", "What would you like to know"],
+  ["a thread", "ann-token", "/t/t-contoso", "Contoso has been a customer"],
+  ["files", "ann-token", "/vault", "Upload files"],
+  ["a file", "ann-token", "/vault/f-policy", "Who can see it"],
+  ["conflicts", "ann-token", "/conflicts", "Contoso payment terms disagree"],
+  ["interviews", "ann-token", "/interview", "Start interview"],
+  ["open questions", "ann-token", "/questions", "Open questions"],
+  ["ontology", "lea-token", "/ontology", "Customer"],
+  ["ledger", "lea-token", "/ledger", "Changes, last 14 days"],
+  ["memory", "ann-token", "/memory", "Memory"],
+  ["customise", "ann-token", "/settings/customise", "In effect now"],
+  ["models", "lea-token", "/settings/models", "Current model"],
+];
+for (const [w, h] of [[320, 568], [390, 844], [430, 932]]) {
+  test(`ui_phone_no_text_escapes_its_box_or_the_screen_at_${w}`, async () => {
+    const { c, pg } = await phone(w, h);
+    try {
+      const bad = [];
+      for (const [name, token, route, wait] of PHONE_SCREENS) {
+        await signIn(token, route, pg);
+        await pg.getByText(wait).first().waitFor({ state: "visible" });
+        await pg.waitForTimeout(700);
+        for (const m of await pg.evaluate(`(${OVERFLOW})("#app")`)) bad.push(`${name}: ${m}`);
+      }
+      // The More sheet and the command palette.
+      await signIn("ann-token", "/", pg);
+      await pg.getByRole("button", { name: "More", exact: true }).click();
+      await pg.getByRole("button", { name: "Memory", exact: true }).waitFor({ state: "visible" });
+      await pg.waitForTimeout(500);
+      for (const m of await pg.evaluate(`(${OVERFLOW})("body")`)) bad.push(`More: ${m}`);
+      await pg.keyboard.press("Escape");
+      assert.deepEqual(bad, [], `text out of its box:\n${bad.join("\n")}`);
+    } finally {
+      await c.close();
+    }
+  });
+}
+
+test("ui_phone_ask_has_tidy_chips_no_keyboard_hint_and_44_point_actions", async () => {
+  const { c, pg } = await phone(390, 844);
+  try {
+    await signIn("ann-token", "/", pg);
+    await pg.getByText("What would you like to know").first().waitFor({ state: "visible" });
+    assert.ok(!(await body(pg)).includes("Shift+Enter"), "a phone has no keyboard hint");
+    // The suggestions are a full-width list, all of one width and one left edge, each wholly on screen.
+    const chips = await Promise.all((await pg.getByRole("group", { name: "Suggested questions" }).getByRole("button").all()).map((b) => b.boundingBox()));
+    assert.ok(chips.length >= 3, "suggestions");
+    for (const q of chips) {
+      near(q.x, chips[0].x, 0.6, "chips share a left edge");
+      near(q.width, chips[0].width, 0.6, "chips share a width");
+      assert.ok(q.x >= 0 && q.x + q.width <= 390, "a chip is on the screen");
+      assert.ok(q.height >= 44, `a chip is at least 44 tall (${q.height})`);
+    }
+    for (const name of ["Attach: upload a file", "Attach: pick from the Vault", "Send"]) {
+      const q = await pg.getByRole("button", { name, exact: true }).boundingBox();
+      assert.ok(q.height >= 43.5 && q.width >= 43.5 || (name.startsWith("Attach") && q.height >= 43.5), `${name} is a 44-point target (${q.width}x${q.height})`);
+    }
+    // The send button says there is something to send once there is text.
+    const quiet = await pg.getByRole("button", { name: "Send", exact: true }).screenshot();
+    await composer(pg).fill("What is our refund policy?");
+    await pg.waitForTimeout(300);
+    const [idle, ready] = [await pixelsOf(quiet, [[22, 22]]), await pixelsOf(await pg.getByRole("button", { name: "Send", exact: true }).screenshot(), [[22, 22]])];
+    assert.ok(maxDiff(idle[0], ready[0]) > 60, `the send button changes with text: ${idle[0]} then ${ready[0]}`);
+    // The greeting names the person with a real name only.
+    await pg.route("**/v1/me", async (route) => {
+      const r = await route.fetch();
+      await route.fulfill({ response: r, json: { ...(await r.json()), display_name: "Admin" } });
+    });
+    await pg.reload();
+    await field(pg, "Dev token").fill("ann-token");
+    await pg.getByRole("button", { name: "Sign in" }).click();
+    await pg.getByText(/What would you like\s+to know\?/).first().waitFor({ state: "visible" });
+    assert.ok(!(await body(pg)).includes("Admin"), "a role-like display name is not used");
+  } finally {
+    await c.close();
+  }
+});
+
+test("ui_phone_top_bar_is_clear_over_a_large_title_and_has_no_hard_edge", async () => {
+  const { c, pg } = await phone(390, 520);
+  try {
+    await signIn("ann-token", "/interview", pg);
+    await pg.getByText("Start interview").first().waitFor({ state: "visible" });
+    await pg.waitForTimeout(800);
+    // The screen's name is shown once: as the large heading, not also in the bar (a clear bar's title has no opacity).
+    const shownAtTop = () => pg.evaluate(() => [...document.querySelectorAll("#app *")].filter((e) => {
+      if (![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() === "Interviews")) return false;
+      let o = 1;
+      for (let u = e; u; u = u.parentElement) o *= parseFloat(getComputedStyle(u).opacity);
+      return o > 0.5 && e.getBoundingClientRect().top < 120;
+    }).length);
+    assert.equal(await shownAtTop(), 1, `"Interviews" appears once at the top, not twice`);
+    // No hard line under the bar: down a column of pixels beside the content no neighbouring rows jump.
+    const png = await pg.screenshot();
+    const col = await pixelsOf(png, Array.from({ length: 40 }, (_, i) => [4, 40 + i * 2]));
+    for (let i = 1; i < col.length; i++) assert.ok(maxDiff(col[i], col[i - 1]) <= 6, `a hard edge under the top bar at y=${40 + i * 2}: ${col[i - 1]} -> ${col[i]}`);
+    // Once the content has scrolled under it, the bar is glass and carries the small title.
+    await pg.evaluate(() => { const s = [...document.querySelectorAll(".nsh-scroll")].find((e) => e.scrollHeight > e.clientHeight + 20); s.scrollTop = 300; });
+    await pg.waitForTimeout(700);
+    let seen = false;
+    for (let i = 0; i < 40 && !seen; i++) {
+      seen = (await shownAtTop()) >= 2 || (await pg.evaluate(() => [...document.querySelectorAll("#app *")].some((e) => {
+        if (![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() === "Interviews")) return false;
+        let o = 1;
+        for (let u = e; u; u = u.parentElement) o *= parseFloat(getComputedStyle(u).opacity);
+        return o > 0.5 && e.getBoundingClientRect().top < 60;
+      })));
+      if (!seen) await pg.waitForTimeout(50);
+    }
+    assert.ok(seen, "the small title shows once the page has scrolled under the bar");
+  } finally {
+    await c.close();
+  }
+});
+
+test("ui_phone_interviews_language_is_a_picker_of_names_and_topic_has_an_example", async () => {
+  const { c, pg } = await phone(390, 844);
+  try {
+    await signIn("ann-token", "/interview", pg);
+    await pg.getByText("Start interview").first().waitFor({ state: "visible" });
+    assert.ok(await field(pg, "Topic").getAttribute("placeholder").then((p) => /example/i.test(p ?? ""), () => true), "an example in the topic box");
+    assert.equal(await field(pg, "Language").count(), 0, "language is not a free-text box");
+    const picker = pg.getByRole("button", { name: "Language", exact: true });
+    await picker.getByText("English", { exact: true }).waitFor({ state: "visible" });
+    await picker.click();
+    await pg.getByRole("menuitem", { name: "German" }).click();
+    await pg.getByRole("button", { name: "Language", exact: true }).getByText("German", { exact: true }).waitFor({ state: "visible" });
+    await field(pg, "Topic").fill("Contoso payments");
+    await button("Start interview", pg).click();
+    await until(() => requests("POST", "/v1/interviews").length === 1, "the interview to start");
+    assert.deepEqual(requests("POST", "/v1/interviews")[0].body, { topic: "Contoso payments", language: "de" });
+  } finally {
+    await c.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Spec 0198: Markdown shown properly, and block editing where text is edited.
+
+const MD_SAMPLE = `# Sales playbook
+
+Always **confirm** the rebate in *writing*, see [the policy](https://example.com/policy) or [mail us](mailto:sales@example.com).
+
+## Steps
+
+1. Ask the customer
+2. Write it down
+   - a nested point
+- [x] a done task
+- [ ] an open task
+
+> A quote that is long enough to wrap on a phone.
+
+Some \`inline code\` and a block:
+
+\`\`\`ts
+const rebate: number = 3;
+\`\`\`
+
+| Name | Price | Notes |
+|---|---|---|
+| Alpha | 10 | the first one has long notes to make the table wide |
+| Beta | 20 | second |
+
+---
+
+Closing paragraph.
+`;
+
+const addMd = (name = "Playbook.md", text = MD_SAMPLE, extra = {}) => mock.addFile({ id: `f-${name}`, name, mime: "text/markdown", text, ...extra });
+const openFile = async (pg, name) => {
+  await pg.getByRole("button", { name: `Open ${name}`, exact: true }).click();
+  await pg.getByText("Text read from the file").first().waitFor({ state: "visible" });
+};
+const textBox = (pg) => pg.getByRole("group", { name: "Extracted text" });
+
+test("ui_markdown_file_text_is_formatted_and_the_raw_toggle_shows_the_source", async () => {
+  addMd();
+  await openVault();
+  await openFile(page, "Playbook.md");
+  const box = textBox(page);
+  await box.getByText("Sales playbook").first().waitFor({ state: "visible" });
+  const shown = await box.innerText();
+  for (const gone of ["# Sales playbook", "**confirm**", "*writing*", "](https://", "```", "| Name |", "|---|"]) assert.ok(!shown.includes(gone), `markup left in the text: ${gone}\n${shown}`);
+  for (const kept of ["confirm", "Ask the customer", "a nested point", "a done task", "an open task", "A quote that is long enough", "inline code", "const", "Alpha", "Notes", "Closing paragraph."]) {
+    assert.ok(shown.includes(kept), `missing ${kept}\n${shown}`);
+  }
+  // Structure: a heading is bigger than the text, bold is bold, a link is a link, a table has its own cells.
+  const sizes = await box.evaluate((el) => {
+    const px = (t) => { const n = [...el.querySelectorAll("*")].find((e) => e.children.length === 0 && e.textContent.trim() === t); return n ? parseFloat(getComputedStyle(n).fontSize) : 0; };
+    const w = (t) => { const n = [...el.querySelectorAll("*")].find((e) => e.children.length === 0 && e.textContent.trim() === t); return n ? parseInt(getComputedStyle(n).fontWeight, 10) : 0; };
+    return { heading: px("Sales playbook"), step: px("Ask the customer"), strong: w("confirm"), em: [...el.querySelectorAll("*")].some((e) => e.children.length === 0 && e.textContent.trim() === "writing" && getComputedStyle(e).fontStyle === "italic"), mono: [...el.querySelectorAll("*")].some((e) => e.textContent.trim() === "inline code" && /mono|Menlo|Consolas/i.test(getComputedStyle(e).fontFamily)) };
+  });
+  assert.ok(sizes.heading > sizes.step, `heading ${sizes.heading} not larger than text ${sizes.step}`);
+  assert.ok(sizes.strong >= 600, `bold weight ${sizes.strong}`);
+  assert.ok(sizes.em, "italic");
+  assert.ok(sizes.mono, "inline code in the monospace face");
+  assert.equal(await box.locator('a[href="https://example.com/policy"]').first().count(), 1, "the link is a link");
+  // Raw shows the text as stored.
+  await page.locator('[aria-label="Raw"]').first().click();
+  await until(async () => (await box.innerText()).includes("# Sales playbook"), "the raw text");
+  const raw = await box.innerText();
+  assert.ok(raw.includes("**confirm**") && raw.includes("| Name | Price | Notes |") && raw.includes("```ts"), raw);
+  // And back; Copy takes the whole text as stored.
+  await page.locator('[aria-label="Formatted"]').first().click();
+  await until(async () => !(await box.innerText()).includes("# Sales playbook"), "the formatted text");
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button("Copy the text").click();
+  await until(async () => (await page.evaluate(() => navigator.clipboard.readText())) === MD_SAMPLE, "the clipboard to hold the source");
+});
+
+test("ui_markdown_never_reads_html_and_never_fetches_remote_content", async () => {
+  const evil = "https://evil.example";
+  addMd("Hostile.md", `# Hostile
+
+<script>window.__pwned = 1</script>
+
+<img src="${evil}/x.png" onerror="window.__pwned = 2">
+
+<iframe src="${evil}/frame"></iframe> and <b>not bold</b> and <a href="${evil}">raw anchor</a>
+
+![tracking pixel](${evil}/pixel.png)
+
+[script link](javascript:window.__pwned=3) [data link](data:text/html,<script>window.__pwned=4</script>) [path link](/v1/files/x)
+`);
+  const asked = [];
+  page.on("request", (r) => asked.push(r.url()));
+  await openVault();
+  await openFile(page, "Hostile.md");
+  const box = textBox(page);
+  await box.getByText("Hostile").first().waitFor({ state: "visible" });
+  await page.waitForTimeout(1000);
+  const shown = await box.innerText();
+  // The tags are characters on the page, not elements.
+  assert.ok(shown.includes("<script>window.__pwned = 1</script>"), shown);
+  assert.ok(shown.includes('<img src="https://evil.example/x.png"'), shown);
+  assert.ok(shown.includes("<b>not bold</b>"), shown);
+  assert.ok(shown.includes("tracking pixel"), "an image shows its alt text");
+  assert.equal(await page.evaluate(() => window.__pwned), undefined, "script ran");
+  assert.equal(await box.locator("script, iframe, img, object, embed").count(), 0, "a dangerous element in the text");
+  assert.equal(await box.locator("[onerror], [onclick], [onload]").count(), 0, "an event attribute in the text");
+  assert.deepEqual(asked.filter((u) => u.startsWith(evil)), [], "remote content was fetched");
+  // None of the unsafe links is an anchor at all, and pressing their text does nothing.
+  assert.equal(await box.locator('a[href^="javascript:"], a[href^="data:"], a[href^="/v1"]').count(), 0);
+  for (const label of ["script link", "data link", "path link"]) {
+    const popup = page.waitForEvent("popup", { timeout: 600 }).then(() => true, () => false);
+    await box.getByText(label).first().click();
+    assert.equal(await popup, false, `${label} opened something`);
+  }
+  assert.equal(await page.getByRole("group", { name: "Open this link?" }).count(), 0, "an unsafe link asked to open");
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+});
+
+test("ui_markdown_links_ask_first_and_open_in_a_new_tab_only_when_told", async () => {
+  addMd();
+  await openVault();
+  await openFile(page, "Playbook.md");
+  const box = textBox(page);
+  const before = page.url();
+  let popups = 0;
+  ctx.on("page", () => { popups += 1; });
+  await box.locator('a[href="https://example.com/policy"]').first().click();
+  const ask = page.getByRole("group", { name: "Open this link?" });
+  await ask.waitFor({ state: "visible" });
+  assert.ok((await ask.innerText()).includes("example.com"), "the host is shown");
+  assert.ok((await ask.innerText()).includes("opens in a new tab"), "an outside link is marked");
+  assert.equal(page.url(), before, "the app navigated");
+  await page.waitForTimeout(300);
+  assert.equal(popups, 0, "it opened before it was told to");
+  await button("Cancel opening the link").click();
+  await ask.waitFor({ state: "hidden" });
+  await box.locator('a[href="https://example.com/policy"]').first().click();
+  const opened = ctx.waitForEvent("page");
+  await button("Open example.com").click();
+  const tab = await opened;
+  assert.ok(tab.url().startsWith("https://example.com") || tab.url() === "about:blank", tab.url());
+  assert.equal(await tab.evaluate(() => window.opener).catch(() => null), null, "the new tab can reach the app");
+  assert.equal(page.url(), before);
+  // A mail link says what it does.
+  await box.locator('a[href^="mailto:"]').first().click();
+  await ask.waitFor({ state: "visible" });
+  assert.ok((await ask.innerText()).includes("sales@example.com") && (await ask.innerText()).includes("email"));
+});
+
+test("ui_markdown_a_megabyte_file_opens_in_pages_and_stays_fast", async () => {
+  const para = (i) => `## Section ${i}\n\nParagraph ${i} with **bold**, \`code\` and a [link](https://example.com/${i}). ${"Lorem ipsum dolor sit amet. ".repeat(12)}\n\n- one ${i}\n- two ${i}\n\n\`\`\`js\nconst n${i} = ${i};\n\`\`\`\n`;
+  let big = "# The big file\n\n";
+  for (let i = 1; big.length < 1024 * 1024; i++) big += para(i) + "\n";
+  assert.ok(big.length >= 1024 * 1024);
+  addMd("Big.md", big);
+  await openVault();
+  const t0 = Date.now();
+  await openFile(page, "Big.md");
+  const box = textBox(page);
+  await box.getByText("The big file").first().waitFor({ state: "visible" });
+  const opened = Date.now() - t0;
+  assert.ok(opened < 8000, `opening took ${opened} ms`);
+  const nodes = () => box.evaluate((el) => el.querySelectorAll("*").length);
+  const first = await nodes();
+  assert.ok(first < 1500, `${first} elements for the first screen of a 1 MB file`);
+  // "Show all" shows a page, not the file; each "Show more" adds one page.
+  await button(/Show all \d+ lines/).first().click();
+  await button("Show more of the text").waitFor({ state: "visible" });
+  const t1 = Date.now();
+  const text1 = await box.innerText();
+  assert.ok(text1.length < 200000, `a page of ${text1.length} characters`);
+  assert.ok(Date.now() - t1 < 4000);
+  const n1 = await nodes();
+  assert.ok(n1 < 12000, `${n1} elements after Show all`);
+  const label = await button("Show more of the text").innerText();
+  assert.match(label, /Show more \(\d[\d,]* of 1,0\d\d KB\)/);
+  await button("Show more of the text").click();
+  await until(async () => (await box.innerText()).length > text1.length, "another page");
+  // The page stays responsive: a click on Show less is handled promptly.
+  const t2 = Date.now();
+  await button("Show less").click();
+  await until(async () => !(await box.innerText()).includes("Section 40"), "the text to fold");
+  assert.ok(Date.now() - t2 < 4000);
+  // Copy still takes the whole file.
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button("Copy the text").click();
+  await until(async () => (await page.evaluate(() => navigator.clipboard.readText())).length === big.length, "the whole file on the clipboard");
+});
+
+test("ui_file_text_other_kinds_csv_table_code_and_plain_paragraphs", async () => {
+  mock.addFile({ id: "f-sm", name: "Prices.csv", mime: "text/csv", text: 'sku,name,price\nA1,"Widget, large",10\nB2,Gadget,"2,000"\n' });
+  mock.addFile({ id: "f-wide", name: "Wide.csv", mime: "text/csv", text: Array.from({ length: 30 }, (_, i) => `c${i}`).join(",") + "\n" + Array.from({ length: 30 }, (_, i) => i).join(",") });
+  mock.addFile({ id: "f-code", name: "config.json", mime: "application/json", text: '{\n  "rebate": 3,\n  "tiers": ["standard", "gold"]\n}\n' });
+  mock.addFile({ id: "f-plain", name: "Notes.txt", mime: "text/plain", text: "First paragraph\nstill the first.\n\nSecond paragraph with # not a heading and **no bold**." });
+  await openVault();
+  await openFile(page, "Prices.csv");
+  let box = textBox(page);
+  await box.getByText("Widget, large").first().waitFor({ state: "visible" });
+  assert.ok((await box.innerText()).includes("2,000"));
+  assert.ok(!(await box.innerText()).includes('"Widget'), "csv quotes left in");
+  assert.ok((await page.locator('[aria-label="Table"]').count()) > 0, "the toggle names the table");
+  await page.locator('[aria-label="Raw"]').first().click();
+  await until(async () => (await box.innerText()).includes('A1,"Widget, large",10'), "raw csv");
+  await button("Close file").click();
+  await openFile(page, "Wide.csv");
+  box = textBox(page);
+  await box.getByText("too big to draw").first().waitFor({ state: "visible" });
+  await button("Close file").click();
+  await openFile(page, "config.json");
+  box = textBox(page);
+  await box.getByText('"rebate"').first().waitFor({ state: "visible" });
+  assert.ok(await box.evaluate((el) => [...el.querySelectorAll("*")].some((e) => /mono|Menlo|Consolas/i.test(getComputedStyle(e).fontFamily))), "code in the monospace face");
+  await button("Close file").click();
+  await openFile(page, "Notes.txt");
+  box = textBox(page);
+  await box.getByText("Second paragraph").first().waitFor({ state: "visible" });
+  const t = await box.innerText();
+  assert.ok(t.includes("# not a heading") && t.includes("**no bold**"), "plain text is not read as Markdown");
+  assert.ok(t.includes("First paragraph\nstill the first."), "a line break is kept");
+});
+
+test("ui_markdown_answers_keep_their_citations_and_read_no_html", async () => {
+  await signIn("ann-token");
+  mock.releaseAsk();
+  await ask(Q.markdown);
+  await visible("Credited against the");
+  const shown = await body();
+  for (const gone of ["## Rebate rules", "**3% volume rebate**", "`30,000`", "| Tier |", "|---|"]) assert.ok(!shown.includes(gone), `markup left in the answer: ${gone}`);
+  assert.ok(shown.includes("Credited against the") && shown.includes("next invoice") && shown.includes("Gold"), shown);
+  assert.ok(shown.includes("<b>not bold</b>"), "raw HTML is text");
+  assert.equal(await page.locator('a[href^="javascript:"], img[src*="evil"]').count(), 0);
+  // The citation chips inside the rendered text still work, in the middle of a sentence and after a list item.
+  for (const n of [1, 2, 3]) await button(`Citation ${n}`).first().waitFor({ state: "visible" });
+  await button("Citation 2").first().click();
+  const panel = page.getByRole("region", { name: "Evidence" });
+  await panel.waitFor({ state: "visible" });
+  assert.ok((await panel.innerText()).includes("2"), "the evidence opened at the citation");
+});
+
+test("ui_phone_ask_greeting_does_not_run_under_the_top_bar_icons_at_320_by_568", async () => {
+  const { c, pg } = await phone(320, 568);
+  try {
+    await signIn("ann-token", "/", pg);
+    await pg.getByText("What would you like").first().waitFor({ state: "visible" });
+    await pg.waitForTimeout(600);
+    const g = await pg.getByText("What would you like").first().boundingBox();
+    const icons = await Promise.all([button("Command palette", pg).boundingBox(), button("New question", pg).boundingBox()]);
+    const barBottom = Math.max(...icons.map((b) => b.y + b.height));
+    assert.ok(g.y >= barBottom, `the greeting (top ${g.y}) is under the icons (bottom ${barBottom})`);
+    const tab = await tabBar(pg).boundingBox();
+    const composer = await field(pg, "Question").boundingBox();
+    assert.ok(composer.y + composer.height < tab.y, "the composer is under the tab bar");
+    assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal overflow");
+    // The suggestions that do not fit are left out rather than hidden under the bar.
+    const sug = await pg.getByText("What do we know about our").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().bottom));
+    for (const b of sug) assert.ok(b <= tab.y + 1, "a suggestion runs under the tab bar");
+  } finally {
+    await c.close();
+  }
+});
+
+const editorOf = (pg, label) => pg.locator(`textarea[aria-label="${label}"]`).first();
+const saved = () => mock.state.memories.at(-1);
+
+test("ui_block_editor_round_trips_markdown_and_saves_unchanged_text_exactly", async () => {
+  const original = "## Pricing\n\n- Net 30 for **Contoso**\n- Net 45 for *Fabrikam*\n\n> Check the contract.\n\n1. First\n2. Second";
+  mock.state.memories.push({ id: "mem-md", kind: "working_context", text: original, from_thread: null, created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" });
+  await signIn("ann-token", "/memory");
+  await visible("Pricing");
+  // Shown formatted in the list.
+  const list = await body();
+  assert.ok(!list.includes("## Pricing") && !list.includes("**Contoso**"), "memory shows its markup");
+  // Edit opens the block editor on the stored text; saving without a change sends the stored text byte for byte.
+  await button("Edit memory: " + original).click();
+  await editorOf(page, "Edit memory").waitFor({ state: "attached" });
+  await page.getByText("Check the contract.").first().waitFor({ state: "visible" });
+  await button("Save memory").click();
+  await until(() => requests("PATCH", "/v1/memory/mem-md").length === 1, "the save");
+  assert.equal(requests("PATCH", "/v1/memory/mem-md")[0].body.text, original, "text nobody edited changed");
+  // Edit one word: the rest stays and the result is valid markdown that reads back the same.
+  await button("Edit memory: " + original).click();
+  const ed = editorOf(page, "Edit memory");
+  await ed.waitFor({ state: "attached" });
+  await page.getByText("Net 45 for").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" today");
+  await button("Save memory").click();
+  await until(() => requests("PATCH", "/v1/memory/mem-md").length === 2, "the second save");
+  const next = requests("PATCH", "/v1/memory/mem-md")[1].body.text;
+  assert.ok(next.includes("## Pricing") && next.includes("**Contoso**") && next.includes("> Check the contract.") && next.includes("1. First"), next);
+  assert.ok(/Net 45 for \*Fabrikam today\*/.test(next), next);
+  assert.ok(!next.includes("<") && !next.includes("\\"), `odd characters in ${next}`);
+});
+
+test("ui_block_editor_markdown_shortcuts_and_the_slash_menu_make_blocks", async () => {
+  await signIn("ann-token", "/memory");
+  await button("Add a memory").click();
+  const ed = editorOf(page, "New memory");
+  await ed.waitFor({ state: "attached" });
+  await page.getByText("Type / for blocks.").first().click().catch(() => undefined);
+  await page.keyboard.type("# A heading");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("- one");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("two");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/quo");
+  const menu = page.getByRole("listbox", { name: "Blocks" });
+  await menu.waitFor({ state: "visible" });
+  assert.ok((await menu.innerText()).includes("Quote") && !(await menu.innerText()).includes("Table"), "the menu filters as you type");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("quoted words");
+  await menu.waitFor({ state: "hidden" });
+  await button("Save new memory").click();
+  await until(() => requests("POST", "/v1/memory").length === 1, "the save");
+  const text = requests("POST", "/v1/memory")[0].body.text;
+  assert.match(text, /^# A heading\n\n[-*] one\n[-*] two\n\n> quoted words\s*$/, JSON.stringify(text));
+});
+
+test("ui_phone_block_editor_toolbar_has_44_point_targets_and_the_slash_menu_works_by_touch", async () => {
+  const { c, pg } = await phone(390, 844);
+  try {
+    await signIn("ann-token", "/memory", pg);
+    await button("Add a memory", pg).click();
+    await editorOf(pg, "New memory").waitFor({ state: "attached" });
+    const bar = pg.getByRole("toolbar", { name: "Formatting" });
+    await bar.scrollIntoViewIfNeeded();
+    const keys = await bar.getByRole("button").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { l: e.getAttribute("aria-label"), w: r.width, h: r.height }; }));
+    assert.ok(keys.length >= 10, `${keys.length} keys`);
+    for (const k of keys) assert.ok(k.w >= 43.5 && k.h >= 43.5, `${k.l} is ${k.w}x${k.h}`);
+    assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal overflow");
+    // A touch on a toolbar key makes the block.
+    await button("Save new memory", pg).scrollIntoViewIfNeeded();
+    await pg.mouse.wheel(0, 250);
+    await pg.waitForTimeout(400);
+    await pg.getByText("One sentence").first().tap();
+    assert.equal(await pg.evaluate(() => document.activeElement?.getAttribute("aria-label")), "New memory", "a touch on the editor focuses it");
+    await bar.getByRole("button", { name: "Bulleted list" }).tap();
+    await pg.keyboard.type("by touch");
+    await button("Save new memory", pg).tap();
+    await until(() => requests("POST", "/v1/memory").length === 1, "the save");
+    assert.match(requests("POST", "/v1/memory")[0].body.text, /^[-*] by touch\s*$/);
+  } finally {
+    await c.close();
+  }
+});
+
+test("ui_editor_surfaces_correction_view_and_dev_request_use_the_block_editor", async () => {
+  await openVault();
+  await button("Open Returns policy.docx").click();
+  await editorOf(page, "Your view of this file").waitFor({ state: "attached" });
+  await page.getByText("Nobody has added").count();
+  await editorOf(page, "Your view of this file").fill("The **warehouse** applies 14 days.");
+  await button("Add your view").click();
+  await until(() => (mock.state.perceptionBodies ?? []).length === 1, "the view");
+  assert.match(mock.state.perceptionBodies.at(-1).text, /warehouse\*\* applies 14 days/);
+  await visible("The warehouse applies 14 days.");
+  assert.ok(!(await body()).includes("**warehouse**"), "a view shows its markup");
+});
+
+test("ui_markdown_and_editor_screenshots_are_written", async () => {
+  addMd();
+  mock.addFile({ id: "f-tbl", name: "Prices.csv", mime: "text/csv", text: "sku,name,price\nA1,Widget,10\nB2,Gadget,20\n" });
+  const shot = (pg, name) => pg.screenshot({ path: path.join(shotDir, name) });
+  for (const scheme of ["light", "dark"]) {
+    const { c, pg } = await phone(390, 844, scheme);
+    try {
+      await pg.emulateMedia({ colorScheme: scheme });
+      await signIn("ann-token", "/vault", pg);
+      await pg.getByRole("button", { name: "Open Playbook.md", exact: true }).click();
+      const box = textBox(pg);
+      await box.getByText("Sales playbook").first().waitFor({ state: "visible" });
+      await pg.waitForTimeout(600);
+      await box.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await pg.mouse.move(195, 500);
+      await pg.mouse.wheel(0, -150);
+      await pg.waitForTimeout(500);
+      await shot(pg, `markdown-file-phone-${scheme}.png`);
+      if (scheme === "light") {
+        await pg.locator('[aria-label="Raw"]').first().click();
+        await pg.waitForTimeout(500);
+        await box.evaluate((el) => el.scrollIntoView({ block: "start" }));
+        await pg.mouse.wheel(0, -150);
+        await pg.waitForTimeout(400);
+        await shot(pg, "markdown-raw-phone-light.png");
+      }
+      await pg.goto(mock.url + "/memory");
+      await signIn("ann-token", "/memory", pg);
+      await button("Add a memory", pg).click();
+      await editorOf(pg, "New memory").waitFor({ state: "attached" });
+      await pg.getByRole("button", { name: "Save new memory" }).scrollIntoViewIfNeeded();
+      await pg.mouse.wheel(0, 250);
+      await pg.waitForTimeout(400);
+      await pg.getByText("One sentence").first().tap();
+      await pg.keyboard.type("# Renewal notes");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.type("- net 30 for ");
+      await pg.keyboard.type("Contoso");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.type("two");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.press("Enter");
+      await pg.keyboard.type("/");
+      await pg.getByRole("listbox", { name: "Blocks" }).waitFor({ state: "visible" });
+      await pg.waitForTimeout(400);
+      await shot(pg, `editor-slash-phone-${scheme}.png`);
+      await pg.keyboard.press("Escape");
+      await pg.getByRole("button", { name: "Save new memory" }).scrollIntoViewIfNeeded();
+      await pg.waitForTimeout(400);
+      await shot(pg, `editor-memory-phone-${scheme}.png`);
+    } finally {
+      await c.close();
+    }
+  }
+  // Desktop: the file and the answer.
+  await openVault();
+  await openFile(page, "Playbook.md");
+  await page.waitForTimeout(600);
+  await shot(page, "markdown-file-desktop.png");
+  await nav("Ask");
+  await ask(Q.markdown);
+  mock.releaseAsk();
+  await visible("Credited against the");
+  await page.waitForTimeout(700);
+  await shot(page, "markdown-answer-desktop.png");
 });

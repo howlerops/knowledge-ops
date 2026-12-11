@@ -1,0 +1,1 @@
+{"name": "r20_old", "window_s": 208.2, "saves": 2065, "kinds": {"Tick": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Remember": {"s": 0.0, "pct": 0.0, "ms_a_save": 0.0}, "Ingest": {"s": 207.7, "pct": 99.7, "ms_a_save": 100.6}, "pack_refresh": {"s": 90.7, "pct": 43.6, "ms_a_save": 43.9}}}

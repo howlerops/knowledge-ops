@@ -95,6 +95,10 @@ impl SlackDirectory for ApiSlackDirectory {
         let sys = rt.system_ctx();
         let view = rt.graph.view(&sys, &Ref::main()).await.ok()?;
         view.record::<Person>(person.into()).await.ok()??;
+        // Spec 0196: an erased person is nobody to Slack either (unmapped reads nothing).
+        if rt.graph.person_standing(&sys, person).await.ok()?.erased {
+            return None;
+        }
         Some(person)
     }
 }

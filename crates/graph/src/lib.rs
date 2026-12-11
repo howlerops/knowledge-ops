@@ -16,7 +16,7 @@ pub use cache::{DEFAULT_CAPACITY, DEFAULT_PER_TENANT, ScopeCache, ScopeTable};
 pub use error::GraphError;
 pub use graph::{Bootstrap, Graph, LABEL_CONFIDENTIAL, ROLE_ADMIN, ROLE_LEAD, ROLE_MEMBER};
 pub use mark::{ERASURE_MARK_TYPE, ErasureMark, ErasureOrigin};
-pub use person_mark::PERSON_ERASED_TYPE;
+pub use person_mark::{PERSON_ERASED_TYPE, PERSON_RESTORED_TYPE, PersonStanding};
 pub use purge::{
     DEFAULT_PURGE_DAYS, DERIVED_TEXT, DerivedText, ErasureRecord, ErasureState, PURGE_DAYS_ENV,
     PURGE_RECORD_TYPE, PurgePlan, PurgeReport, PurgeStatus, Retained, Treatment, purge_days_from,

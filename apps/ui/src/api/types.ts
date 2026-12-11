@@ -549,6 +549,14 @@ export interface VaultItem {
   labels: string[];
   extraction: Extraction;
   uploaded_at: string;
+  /** Why a search listed this file (spec 0195): its name, or a passage of its text. Absent without a search, and from a server that does not search contents yet. */
+  match?: FileMatch | null;
+}
+
+/** What a search found in a file: `in` says where; `snippet` is a short passage around the words. */
+export interface FileMatch {
+  in: "name" | "content";
+  snippet: string;
 }
 
 /** `GET /v1/files`. */

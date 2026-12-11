@@ -1456,44 +1456,28 @@ impl<'a> Run<'a> {
     }
 }
 
-pub(crate) async fn detect(
-    graph: &Graph,
-    setup: Setup<'_>,
+/// Phases 1 to 3 of a detection: the candidates and prompts of every new claim (serial reads
+/// at the run's head), the model checks (concurrent), the verdicts read in claim order and the
+/// second check of cross-subject contradictions (spec 0188). Returns what the model found as
+/// `(new claim, candidate, relation)`, so that it can be applied on this head or a later one.
+/// Without a model the structural verdicts are recorded in `run` and nothing is returned.
+async fn check_claims(
+    run: &mut Run<'_>,
+    setup: &Setup<'_>,
     ctx: &TenantCtx,
-    branch: &BranchName,
-    new_claims: &[ClaimId],
-    now: DateTime<Utc>,
-) -> Result<Detection, ConflictError> {
+    order: &[ClaimId],
+) -> Result<Vec<(ClaimId, ClaimId, Relation)>, ConflictError> {
     let Setup {
         model,
         config,
         index,
         retries,
-        per_claim_reads,
-        carry,
         max_checks,
+        ..
     } = setup;
-    let store = graph.system_store(ctx)?;
-    let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
-    let at = Ref::Commit(head.clone());
-    let mut run = Run::load(&*store, ctx, at, now).await?;
-    run.only_per_claim = per_claim_reads;
-    run.attach(carry).await?;
-    // The index reflects `main` only; another branch keeps the store's search.
-    run.text = graph.text_search().filter(|_| branch.is_main()).cloned();
-
-    // Distinct new claims, in call order. A new claim is compared with every other eligible
-    // claim except new claims that come after it (those compare against it in their turn).
-    let mut order: Vec<ClaimId> = Vec::new();
-    for id in new_claims {
-        if !order.contains(id) {
-            order.push(*id);
-        }
-    }
-
     // Phase 1 (serial): candidates and prompts. They read only the stored head and the claim
     // map, which the verdicts below never change, so they do not depend on earlier verdicts.
-    run.ensure_claims(&order).await?;
+    run.ensure_claims(order).await?;
 
     let mut jobs: Vec<Job> = Vec::new();
     for (i, nid) in order.iter().enumerate() {
@@ -1522,7 +1506,7 @@ pub(crate) async fn detect(
             continue;
         }
 
-        let candidates = gather_candidates(&mut run, &n, later, config, index).await?;
+        let candidates = gather_candidates(run, &n, later, config, *index).await?;
         if candidates.is_empty() {
             continue;
         }
@@ -1537,10 +1521,10 @@ pub(crate) async fn detect(
     // results in job order whatever order the calls finish in.
     let calls: Vec<BoxFuture<'_, Result<Option<ModelReply>, ConflictError>>> = jobs
         .iter()
-        .map(|job| judge(model, job.request.clone()).boxed())
+        .map(|job| judge(*model, job.request.clone()).boxed())
         .collect();
     let verdicts: Vec<Result<Option<ModelReply>, ConflictError>> = futures::stream::iter(calls)
-        .buffered(max_checks.max(1))
+        .buffered((*max_checks).max(1))
         .collect()
         .await;
 
@@ -1577,13 +1561,49 @@ pub(crate) async fn detect(
         .filter(|(_, _, r)| *r == Relation::Contradicts)
         .map(|(n, e, _)| (*n, *e))
         .collect();
-    vouch_cross_subject(&mut run, model, &pairs, max_checks).await?;
+    vouch_cross_subject(run, *model, &pairs, *max_checks).await?;
+    Ok(findings)
+}
+
+/// Distinct new claims, in call order.
+fn distinct(new_claims: &[ClaimId]) -> Vec<ClaimId> {
+    let mut order: Vec<ClaimId> = Vec::new();
+    for id in new_claims {
+        if !order.contains(id) {
+            order.push(*id);
+        }
+    }
+    order
+}
+
+pub(crate) async fn detect(
+    graph: &Graph,
+    setup: Setup<'_>,
+    ctx: &TenantCtx,
+    branch: &BranchName,
+    new_claims: &[ClaimId],
+    now: DateTime<Utc>,
+) -> Result<Detection, ConflictError> {
+    let store = graph.system_store(ctx)?;
+    let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+    let at = Ref::Commit(head.clone());
+    let mut run = Run::load(&*store, ctx, at, now).await?;
+    run.only_per_claim = setup.per_claim_reads;
+    run.attach(setup.carry).await?;
+    // The index reflects `main` only; another branch keeps the store's search.
+    run.text = graph.text_search().filter(|_| branch.is_main()).cloned();
+
+    // A new claim is compared with every other eligible claim except new claims that come
+    // after it (those compare against it in their turn).
+    let order = distinct(new_claims);
+    let findings = check_claims(&mut run, &setup, ctx, &order).await?;
     let vouched = run.vouched.clone();
     apply_findings(&mut run, &findings).await?;
 
-    run.release(carry);
+    run.release(setup.carry);
+    let per_claim_reads = setup.per_claim_reads;
     let message = format!("detect conflicts for {} new claim(s)", order.len());
-    let judged_by_model = config.use_model && config.neighbours > 0;
+    let judged_by_model = setup.config.use_model && setup.config.neighbours > 0;
     let mut head = head;
     let mut repins = 0usize;
     loop {
@@ -1615,6 +1635,182 @@ pub(crate) async fn detect(
                 apply_findings(&mut run, &findings).await?;
             }
             other => return other,
+        }
+    }
+}
+
+/// What the model phase of a detection found (spec 0192): everything `detect` computes before
+/// it writes, so that the write can be made later, at a head the caller chooses, and the lane
+/// held only for that.
+#[derive(Debug, Clone)]
+pub struct DetectPlan {
+    /// The head the checks were made at.
+    head: ko_kernel::CommitId,
+    order: Vec<ClaimId>,
+    findings: Vec<(ClaimId, ClaimId, Relation)>,
+    vouched: BTreeSet<(NodeId, NodeId)>,
+    /// Every claim the write depends on (the new claims, and the candidate of each finding),
+    /// as read at `head`, belief left out: it is rescored all the time and nothing here reads it.
+    read: BTreeMap<ClaimId, Record<Claim>>,
+    /// No model judges (`use_model` off or no neighbours): nothing was planned, `apply` runs the
+    /// whole structural detection.
+    structural: bool,
+}
+
+impl DetectPlan {
+    /// Whether applying the plan writes nothing and so needs no head and no lane: the model found
+    /// no contradiction and no support.
+    pub fn is_empty(&self) -> bool {
+        !self.structural && self.findings.is_empty()
+    }
+
+    /// Whether detection has no model phase (structural verdicts): `apply` does all the work,
+    /// and the caller should run it as `detect` is run.
+    pub fn is_structural(&self) -> bool {
+        self.structural
+    }
+
+    /// The head the model phase read.
+    pub fn head(&self) -> &ko_kernel::CommitId {
+        &self.head
+    }
+
+    /// The claims the plan was made for, in call order.
+    pub fn claims(&self) -> &[ClaimId] {
+        &self.order
+    }
+
+    /// The findings, as `(new claim, candidate, relation)`.
+    pub fn findings(&self) -> &[(ClaimId, ClaimId, Relation)] {
+        &self.findings
+    }
+}
+
+/// What `apply` did with a plan.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Applied {
+    /// Written (or nothing to write).
+    Done(Box<Detection>),
+    /// A claim the plan depends on changed between the plan and now (retracted, superseded,
+    /// reworded, erased): the findings may no longer hold, and the caller plans again.
+    Stale,
+}
+
+/// The claim as the plan read it, without its belief.
+fn unscored(record: &Record<Claim>) -> Record<Claim> {
+    let mut r = record.clone();
+    r.value.belief = ko_kernel::LogOdds::ZERO;
+    r
+}
+
+/// The model phase of `detect`: reads at the head, makes every check and returns what it found,
+/// writing nothing and holding nothing. See [`DetectPlan`].
+pub(crate) async fn plan(
+    graph: &Graph,
+    setup: Setup<'_>,
+    ctx: &TenantCtx,
+    branch: &BranchName,
+    new_claims: &[ClaimId],
+    now: DateTime<Utc>,
+) -> Result<DetectPlan, ConflictError> {
+    let store = graph.system_store(ctx)?;
+    let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+    let order = distinct(new_claims);
+    if !(setup.config.use_model && setup.config.neighbours > 0) {
+        return Ok(DetectPlan {
+            head,
+            order,
+            findings: Vec::new(),
+            vouched: BTreeSet::new(),
+            read: BTreeMap::new(),
+            structural: true,
+        });
+    }
+    let mut run = Run::load(&*store, ctx, Ref::Commit(head.clone()), now).await?;
+    run.only_per_claim = setup.per_claim_reads;
+    run.attach(setup.carry).await?;
+    run.text = graph.text_search().filter(|_| branch.is_main()).cloned();
+    // Only what is recorded is kept: an unrelated pair writes nothing and depends on nothing.
+    let findings: Vec<_> = check_claims(&mut run, &setup, ctx, &order)
+        .await?
+        .into_iter()
+        .filter(|(_, _, r)| !matches!(r, Relation::Unrelated))
+        .collect();
+    let mut read = BTreeMap::new();
+    for id in order
+        .iter()
+        .chain(findings.iter().flat_map(|(n, e, _)| [n, e]))
+    {
+        if let Some(record) = run.claims.get(id) {
+            read.insert(*id, unscored(record));
+        }
+    }
+    let vouched = run.vouched.clone();
+    run.release(setup.carry);
+    Ok(DetectPlan {
+        head,
+        order,
+        findings,
+        vouched,
+        read,
+        structural: false,
+    })
+}
+
+/// The write phase of `detect` for a plan made by [`plan`]: records what the model found on the
+/// head of `branch` now and commits pinned to it, again on the new head when another writer
+/// moved it meanwhile (at most `MAX_REPINS` times).
+///
+/// What the findings depend on is the claims they name, not the head: the contradictions and
+/// supports are recorded from the conflicts and edges of the head they are written on, which
+/// is read here. So the plan stays valid across any commit that leaves those claims as they were
+/// when the model saw them (belief aside); [`Applied::Stale`] is returned as soon as one of them
+/// was changed or is gone. Claims added in between are logically later than the plan (a claim
+/// the plan did not see is compared with it by its own detection), so they are not read.
+pub(crate) async fn apply(
+    graph: &Graph,
+    setup: Setup<'_>,
+    ctx: &TenantCtx,
+    branch: &BranchName,
+    plan: &DetectPlan,
+    now: DateTime<Utc>,
+) -> Result<Applied, ConflictError> {
+    if plan.structural {
+        let detection = detect(graph, setup, ctx, branch, &plan.order, now).await?;
+        return Ok(Applied::Done(Box::new(detection)));
+    }
+    if plan.findings.is_empty() {
+        return Ok(Applied::Done(Box::new(Detection {
+            conflicts: Vec::new(),
+            questions: Vec::new(),
+            supports: Vec::new(),
+            commit: None,
+        })));
+    }
+    let store = graph.system_store(ctx)?;
+    let message = format!("detect conflicts for {} new claim(s)", plan.order.len());
+    let ids: Vec<ClaimId> = plan.read.keys().copied().collect();
+    let mut repins = 0usize;
+    loop {
+        let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
+        let mut run = Run::load(&*store, ctx, Ref::Commit(head.clone()), now).await?;
+        run.only_per_claim = setup.per_claim_reads;
+        run.ensure_claims(&ids).await?;
+        for (id, seen) in &plan.read {
+            match run.claims.get(id) {
+                Some(now_read) if unscored(now_read) == *seen => {}
+                _ => return Ok(Applied::Stale),
+            }
+        }
+        run.vouched = plan.vouched.clone();
+        apply_findings(&mut run, &plan.findings).await?;
+        match run.finish(branch, &head, JOB, message.clone()).await {
+            Err(ConflictError::Store(StoreError::HeadMoved { .. }))
+                if repins < repin::MAX_REPINS =>
+            {
+                repins += 1;
+            }
+            other => return other.map(|found| Applied::Done(Box::new(found))),
         }
     }
 }

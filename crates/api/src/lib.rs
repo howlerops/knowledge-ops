@@ -42,7 +42,7 @@ use axum::routing::{delete, get, patch, post, put};
 use ko_worker::Runtime;
 
 pub use audit::NEXT_CURSOR_HEADER;
-pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens};
+pub use auth::{Authenticator, DevTokens, Identity, MAX_BODY_BYTES, NoTokens, Revoked};
 pub use config::{
     Assembled, Backend, ConfigError, PgJobQueue, assemble, dev_from, env_lookup,
     erasure_purge_days_from, index_from, reindex_all, slack_config_from, text_index_from,

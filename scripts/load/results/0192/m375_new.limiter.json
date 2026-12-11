@@ -1,0 +1,1 @@
+{"name": "m375_new", "latency_s": 0.2, "ingest_sample": null, "sources_a_job": null, "job_wall_ms": null, "limiter_wait_ms_a_job": null, "model_ms_a_job": null, "model_calls_a_job": null, "steps_ms": null, "stub_peak_in_flight": 8, "ask": {"n": 1277, "p50": 0.7523, "p95": 0.9808, "p99": 1.0191, "errors": {}}}
