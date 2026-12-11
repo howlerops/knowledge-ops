@@ -162,10 +162,7 @@ impl View {
                 .collect();
             let mut nodes = nodes;
             if claim_at.len() > 1 {
-                let claims: Vec<Node> = claim_at
-                    .iter()
-                    .filter_map(|i| nodes[*i].take())
-                    .collect();
+                let claims: Vec<Node> = claim_at.iter().filter_map(|i| nodes[*i].take()).collect();
                 let redacted = self
                     .graph
                     .redact_erased_many(&self.ctx, &self.commit, claims)

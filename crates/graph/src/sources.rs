@@ -864,10 +864,7 @@ impl Graph {
             return Ok(nodes);
         }
         let ids: Vec<NodeId> = check.iter().map(|i| nodes[*i].id).collect();
-        let now = self
-            .store
-            .get_nodes(ctx, &Ref::Commit(head), &ids)
-            .await?;
+        let now = self.store.get_nodes(ctx, &Ref::Commit(head), &ids).await?;
         for (i, now) in check.into_iter().zip(now) {
             if let Some(now) = now
                 && is_erased_claim(&now)
