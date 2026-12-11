@@ -235,9 +235,9 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0207 | The app draws answer blocks and edits versioned Vault documents | 112 | code | claude-code-standard | landed | 3a4139b |
 | 0208 | Sign in by emailed link, invitations, and managing admins | 112 | code | claude-code-standard | landed | 56d8eef |
 | 0209 | Sign-in by link and a Members screen | 113 | code | claude-code-standard | landed | fc45d61 |
-| 0210 | The Iron Rain colours as the app's default theme | 113 | code | claude-code-standard | blocked |  |
+| 0210 | The Iron Rain colours as the app's default theme | 113 | code | claude-code-standard | landed | c575d91 |
 | 0211 | Documents by the answer they came from, list fields, blocks in the scripted server | 113 | code | claude-code-standard | landed | 43475df |
-| 0212 | Document panel beside the chat, saved chips that last, sources kept, real blocks | 113 | code | claude-code-standard | ready |  |
+| 0212 | Document panel beside the chat, saved chips that last, sources kept, real blocks | 113 | code | claude-code-standard | landed | c575d91 |
 
 <!-- adlc:end -->
 
