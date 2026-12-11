@@ -96,7 +96,8 @@ async fn a_pass_finds_what_the_save_path_missed_and_the_status_says_so() {
     assert!(started["pass"].is_string());
     assert!(started["max_model_calls"].as_u64().unwrap() >= 1);
 
-    // The test world runs the queue after the request: the pass is over.
+    // The route answers at once; the queue works the pass.
+    drain(&w).await;
     let s = status(&w, &f).await;
     assert_eq!(s["status"], "done", "{s}");
     assert_eq!(s["pass"], started["pass"]);
@@ -119,6 +120,7 @@ async fn a_pass_finds_what_the_save_path_missed_and_the_status_says_so() {
     let again = w.post(URI, &f.admin_token, json!({})).await;
     assert_eq!(again.status, StatusCode::ACCEPTED);
     assert_eq!(again.json()["full"], false);
+    drain(&w).await;
     let s2 = status(&w, &f).await;
     assert_eq!(s2["status"], "done");
     assert_ne!(s2["pass"], s["pass"]);
@@ -131,6 +133,7 @@ async fn a_pass_finds_what_the_save_path_missed_and_the_status_says_so() {
     let full = w.post(URI, &f.admin_token, json!({ "full": true })).await;
     assert_eq!(full.status, StatusCode::ACCEPTED, "{}", full.text());
     assert_eq!(full.json()["full"], true);
+    drain(&w).await;
     let s3 = status(&w, &f).await;
     assert_eq!(s3["status"], "done");
     assert_eq!(s3["full"], true);
@@ -154,6 +157,7 @@ async fn reading_the_status_writes_nothing() {
 
     let r = w.post(URI, &f.admin_token, json!({})).await;
     assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text());
+    drain(&w).await;
     assert_eq!(status(&w, &f).await["status"], "done");
     let before = commits(&w, &f).await;
     for _ in 0..5 {
@@ -207,6 +211,7 @@ async fn it_stops_at_the_ceiling_and_says_so() {
         .await;
     assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text());
     assert_eq!(r.json()["max_model_calls"], 4);
+    drain(&w).await;
     let s = status(&w, &f).await;
     assert_eq!(s["status"], "stopped_at_cap", "{s}");
     assert_eq!(s["model_calls"], 4);
@@ -223,6 +228,7 @@ async fn it_stops_at_the_ceiling_and_says_so() {
         .post(URI, &f.admin_token, json!({ "max_model_calls": 100 }))
         .await;
     assert_eq!(r.status, StatusCode::ACCEPTED);
+    drain(&w).await;
     let s = status(&w, &f).await;
     assert_eq!(s["status"], "done");
     assert_eq!(s["statements_total"], 5);
@@ -240,6 +246,7 @@ async fn another_tenant_sees_nothing_of_it() {
         w.post(URI, &a.admin_token, json!({})).await.status,
         StatusCode::ACCEPTED
     );
+    drain(&w).await;
     assert_eq!(status(&w, &a).await["status"], "done");
     assert_eq!(conflicts(&w, &a).await, 1);
     assert_eq!(status(&w, &b).await["status"], "idle");

@@ -22,7 +22,7 @@ use crate::audit;
 use crate::auth::{ApiJson, Authed};
 use crate::error::ApiError;
 use crate::quota::{self, Use};
-use crate::routes::settle;
+use crate::routes::spawn_worker;
 use crate::skills::require_admin;
 use crate::{ApiExtras, ApiState};
 
@@ -157,7 +157,9 @@ async fn start(
         }),
     )
     .await?;
-    settle(&state).await;
+    // The pass is long: answer 202 now and let the queue work it (an inline worker would
+    // otherwise run the whole pass inside this request).
+    spawn_worker(&state);
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({
