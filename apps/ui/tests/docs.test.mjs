@@ -292,6 +292,8 @@ test("doc_edit_a_markdown_document_and_save_a_version_with_base_version", async 
   assert.ok(!(await body()).includes("Unsaved changes"));
   await ed.fill("# Plan\n\nEdited by hand.");
   await shows(page, "Unsaved changes");
+  await page.waitForTimeout(400);
+  await shot(page, "doc-view-desktop.png");
   await field(page, "Note about this version (optional)").fill("Reworded");
   await button("Save version").click();
   await until(() => saves().length === 1, "the save");
@@ -635,4 +637,15 @@ test("docs_colours_are_told_apart_without_colour_alone_and_hold_in_both_themes",
       await c.close();
     }
   }
+});
+
+test("doc_the_editors_own_form_of_a_text_is_not_an_unsaved_change", async () => {
+  // The Markdown editor writes `[1]` back as `\[1\]` and drops the last line break: opening is not editing.
+  const id = mock.addDoc({ name: "Answer.md", kind: "markdown", versions: ["Acme renews every January. [1]\n"] });
+  await signIn("ann-token", `/vault/${id}`);
+  await shows(page, "Version 1");
+  await page.locator('textarea[aria-label="Document text"]').first().waitFor({ state: "attached" });
+  await page.waitForTimeout(800);
+  assert.ok(!(await body()).includes("Unsaved changes"), "opening marked the document as changed");
+  assert.equal(saves().length, 0);
 });

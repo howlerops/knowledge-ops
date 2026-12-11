@@ -761,12 +761,18 @@ function ItemDetail(props: { sheet: boolean }) {
           <Chip label={d().visibility.kind === "company" ? "Company" : d().visibility.kind === "personal" ? "Private" : d().visibility.kind} icon="users" />
         </View>
         <Notice />
+        {/* A document comes first: it is what the person opened the file for; the file's own details follow. */}
+        <If when={isDocument(d())}>
+          <TextBlock />
+        </If>
         <Section title="Who can see it">
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{d().visibility.summary}</Text>
           <ShareBlock />
         </Section>
         <LabelsBlock />
-        <TextBlock />
+        <If when={!isDocument(d())}>
+          <TextBlock />
+        </If>
         <ViewsBlock />
         <Section title="Where it is attached">
           <If when={d().attached_to.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Not attached to a conversation, an interview or a conflict you can see.</Text>}>

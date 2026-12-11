@@ -378,3 +378,32 @@ clock. Screenshots: `docs/vault-filters-*.png`.
   it), so a checked row takes no press and a new audience is still confirmed before the call.
 - **Steps** (`stepDetail` in `state/thread.ts`): a title line and, only when the server's detail adds something, the specific part
   in a quieter colour on its own line ("Reading the summary" / "Tallyworks").
+
+## Answer blocks and Vault documents (spec 0207)
+
+- **Blocks** (`blocks/model.ts`, `ui/Blocks.tsx`, `ui/Charts.tsx`). `parseBlocks` mirrors the server's `parse_blocks`: Markdown and
+  fenced `ko:<type>` blocks in order. A valid block is drawn by the app (table, chart, figures, steps); an invalid or unknown fence
+  shows nothing; an unclosed fence of a known type shows a quiet placeholder ("A table is being written"), never JSON. The server
+  sends an answer whole in one `answer` event, so the placeholder shows for an unclosed fence in an answer, not token by token.
+  Tables sort by header (ascending, descending, original), hold the first column and scroll the rest sideways in the card.
+  Charts use `nsh/base/plot`; each series has a marker shape, a bar pattern, a dash and a dot shape as well as a colour
+  (`chart-1..6` in `theme.json`, both themes), a value readout on hover or touch, and a Chart/Table switch. Every block has a menu
+  (copy as Markdown, Save to the Vault), a note and citation chips that open the same evidence as `[n]` in the text.
+- **Save to the Vault** (`state/docs.ts`, `screens/SaveSheet.tsx`). The answer menu saves the answer as a Markdown document (blocks
+  as their fallback Markdown); a block's menu saves a table as CSV, a chart as its block JSON, figures and steps as Markdown. The
+  sheet has a name (suggested from the question), where it goes (personal or a team, `AudiencePicker`) and a note; it posts
+  `origin: {thread, message}`. A chip then links to the document. "New document" in the Vault makes an empty Markdown, table or
+  chart. The chips live in memory for the session: the server has no route that lists documents by origin.
+- **Document view** (`screens/Doc.tsx`, `ui/GridEditor.tsx`). Shown in the Vault where the text of a file was: beside the list on a
+  wide window, in the file's sheet on a phone. Markdown uses `BlockEditor`; a table uses the grid editor (cells, rows, columns,
+  paste from a spreadsheet, a type per column that sets alignment and marks cells that do not fit; the type is a view over the CSV,
+  not stored); a chart shows the drawing, kind/title/x label/unit fields and its data in the grid, updating as you type. "Save
+  version" sends `base_version` and an optional note. Unsaved changes are marked and kept per document and version in memory and in
+  local storage (guarded). A 409 `version_conflict` offers "See their version", "Save mine as the next version" (sent again on the
+  new base) and "Discard mine". The versions list opens any version read-only, compares it with the current one (changed lines or
+  cells marked, with words as well as colour) and restores it as a new version; a 410 says the version is no longer kept.
+  `editable: false` says why. `origin` shows "Made from a chat". "Ask about this" and "Ask for a change" start a chat with the
+  document attached; for a change, the answer offers "Save as the next version" (text, or the table or chart block).
+- **Tests.** `tests/docs.test.mjs` (mock, run by `tests/run.mjs` after `ui.test.mjs`), including the overflow check at 320, 375,
+  393 and 430 wide on every new surface; `real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_restored` in
+  `tests/real.test.mjs`. Screenshots: `docs/block-*.png`, `save-sheet.png`, `doc-*.png`.

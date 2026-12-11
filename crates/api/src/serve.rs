@@ -87,6 +87,7 @@ pub async fn serve_with(
     ui_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
     let settings = ServeSettings::from_env()?;
+    bootstrap_first_admin(&state).await?;
     let shutdown = Shutdown::new();
     let signals = {
         let shutdown = shutdown.clone();
@@ -95,6 +96,27 @@ pub async fn serve_with(
     let result = serve_with_settings(state, extras, addr, ui_dir, settings, shutdown).await;
     signals.abort();
     result.map(|_| ())
+}
+
+/// `KO_BOOTSTRAP_ADMIN_EMAIL` (spec 0208): when set, the workspace `KO_DEV_TENANT` (default `dev`)
+/// gets that address as an admin member if it has no active admin member. Read from the
+/// environment only; the address is never logged. An address that is not one stops the start.
+async fn bootstrap_first_admin(state: &ApiState) -> std::io::Result<()> {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let Some(email) = set("KO_BOOTSTRAP_ADMIN_EMAIL") else {
+        return Ok(());
+    };
+    let slug = set("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
+    match crate::members::bootstrap_admin(state, slug.trim(), &email).await {
+        Ok(outcome) => {
+            tracing::info!(?outcome, "KO_BOOTSTRAP_ADMIN_EMAIL checked");
+            Ok(())
+        }
+        Err(e) => Err(std::io::Error::other(format!(
+            "KO_BOOTSTRAP_ADMIN_EMAIL: {}",
+            e.message
+        ))),
+    }
 }
 
 /// How often a server process checks for erasures whose purge did not run (and queues it again).

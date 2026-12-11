@@ -25,8 +25,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
 use ko_auth::{
-    AuthError, Clock, MemorySessions, OidcClient, OidcProvider, Scim, ScimConfig, Secret,
-    SessionId, SessionStore, SignInError, SystemClock, TokenError, random_token, resolve_sign_in,
+    AuthError, Clock, MagicTokens, Mailer, MemoryMagicTokens, MemorySessions, OidcClient,
+    OidcProvider, ResendMailer, Scim, ScimConfig, Secret, SessionId, SessionStore, SignInError,
+    SystemClock, TokenError, random_token, resolve_sign_in,
 };
 use ko_control::SecretStore;
 use ko_worker::Runtime;
@@ -71,25 +72,37 @@ struct Pending {
     created: DateTime<Utc>,
 }
 
-/// A small fixed-window limiter per client address.
-struct RateLimiter {
+/// A small fixed-window limiter per key (a client address, or the hash of an email).
+#[derive(Default)]
+pub(crate) struct RateLimiter {
     windows: Mutex<HashMap<String, (DateTime<Utc>, u32)>>,
 }
 
 impl RateLimiter {
     /// `Err(seconds to wait)` when `who` is over the limit.
     fn hit(&self, who: &str, now: DateTime<Utc>) -> Result<(), i64> {
+        self.hit_in(who, now, RATE_LIMIT, RATE_WINDOW)
+    }
+
+    /// [`RateLimiter::hit`] with its own limit and window.
+    pub(crate) fn hit_in(
+        &self,
+        who: &str,
+        now: DateTime<Utc>,
+        limit: u32,
+        window: Duration,
+    ) -> Result<(), i64> {
         let mut map = lock(&self.windows);
         if map.len() > 10_000 {
-            map.retain(|_, (start, _)| now - *start < RATE_WINDOW);
+            map.retain(|_, (start, _)| now - *start < window);
         }
         let entry = map.entry(who.to_owned()).or_insert((now, 0));
-        if now - entry.0 >= RATE_WINDOW {
+        if now - entry.0 >= window {
             *entry = (now, 0);
         }
         entry.1 += 1;
-        if entry.1 > RATE_LIMIT {
-            Err((RATE_WINDOW - (now - entry.0)).num_seconds().max(1))
+        if entry.1 > limit {
+            Err((window - (now - entry.0)).num_seconds().max(1))
         } else {
             Ok(())
         }
@@ -111,12 +124,22 @@ pub struct SignIn {
     pending: Mutex<HashMap<String, Pending>>,
     limiter: RateLimiter,
     clock: Arc<dyn Clock>,
+    /// Sign-in links (spec 0208): where tokens are kept, who sends the mail, and the limits.
+    pub(crate) magic: Arc<dyn MagicTokens>,
+    pub(crate) mailer: Option<Arc<dyn Mailer>>,
+    pub(crate) mail_tasks: tokio::sync::Mutex<tokio::task::JoinSet<()>>,
+    pub(crate) email_limiter: RateLimiter,
+    pub(crate) start_limiter: RateLimiter,
+    pub(crate) start_floor: std::time::Duration,
 }
 
 impl SignIn {
     /// Sign-in without a provider yet (cookies, SCIM). `secrets` holds the SCIM tokens.
     pub fn new(runtime: Runtime, secrets: Arc<dyn SecretStore>) -> Result<Self, ApiError> {
         let sessions: Arc<dyn SessionStore> = Arc::new(MemorySessions::default());
+        let magic: Arc<dyn MagicTokens> = sessions
+            .magic_tokens()
+            .unwrap_or_else(|| Arc::new(MemoryMagicTokens::new()));
         let directory = Arc::new(ApiDirectory::new(runtime, secrets.clone()));
         let scim = Scim::new(directory.clone(), sessions.clone(), ScimConfig::default());
         // No randomness means no safe cookies: refuse to build rather than sign with a
@@ -136,10 +159,14 @@ impl SignIn {
             public_origin: None,
             login_key,
             pending: Mutex::default(),
-            limiter: RateLimiter {
-                windows: Mutex::default(),
-            },
+            limiter: RateLimiter::default(),
             clock: Arc::new(SystemClock),
+            magic,
+            mailer: None,
+            mail_tasks: tokio::sync::Mutex::default(),
+            email_limiter: RateLimiter::default(),
+            start_limiter: RateLimiter::default(),
+            start_floor: crate::magic::START_FLOOR,
         })
     }
 
@@ -171,6 +198,10 @@ impl SignIn {
         }
         if get("KO_INSECURE_COOKIES").as_deref() == Some("1") {
             s = s.insecure_cookies();
+        }
+        if let Some(provider) = get("KO_MAIL_PROVIDER") {
+            let mailer = mailer_from(&provider, &get, s.public_origin.as_deref())?;
+            s = s.with_mailer(mailer);
         }
         if let Some(issuer) = get("KO_OIDC_ISSUER") {
             let client_id = get("KO_OIDC_CLIENT_ID").ok_or_else(|| {
@@ -221,6 +252,27 @@ impl SignIn {
         Ok(self)
     }
 
+    /// Turns on sign-in by emailed link, sending through `mailer`. Needs the public URL (the
+    /// link's origin): [`SignIn::with_public_url`] first.
+    pub fn with_mailer(mut self, mailer: Arc<dyn Mailer>) -> Self {
+        self.mailer = Some(mailer);
+        self
+    }
+
+    /// Where one-time links are kept. [`SignIn::with_sessions`] takes the session store's own
+    /// when it has one (Postgres); otherwise they stay in memory.
+    pub fn with_magic_tokens(mut self, magic: Arc<dyn MagicTokens>) -> Self {
+        self.magic = magic;
+        self
+    }
+
+    /// The least time `POST /auth/magic/start` takes to answer (default 250 ms), so a known and
+    /// an unknown address cannot be told apart by the time. Tests set it to zero.
+    pub fn with_start_floor(mut self, floor: std::time::Duration) -> Self {
+        self.start_floor = floor;
+        self
+    }
+
     pub fn with_dev_tokens(mut self, on: bool) -> Self {
         self.dev_tokens = on;
         self
@@ -238,6 +290,9 @@ impl SignIn {
             sessions.clone(),
             ScimConfig::default(),
         );
+        if let Some(magic) = sessions.magic_tokens() {
+            self.magic = magic;
+        }
         self.sessions = sessions;
         self
     }
@@ -265,13 +320,27 @@ impl SignIn {
         &self.sessions
     }
 
-    fn now(&self) -> DateTime<Utc> {
+    pub(crate) fn now(&self) -> DateTime<Utc> {
         self.clock.now()
+    }
+
+    pub(crate) fn directory(&self) -> &Arc<ApiDirectory> {
+        &self.directory
+    }
+
+    /// The server's own origin, when configured (`KO_PUBLIC_URL`).
+    pub(crate) fn public_origin(&self) -> Option<&str> {
+        self.public_origin.as_deref()
+    }
+
+    /// Whether sign-in by emailed link is on: a mail provider is configured.
+    pub fn magic_links_on(&self) -> bool {
+        self.mailer.is_some()
     }
 
     // ---- cookies ----
 
-    fn cookie(&self, name: &str, value: &str, path: &str, max_age: i64) -> HeaderValue {
+    pub(crate) fn cookie(&self, name: &str, value: &str, path: &str, max_age: i64) -> HeaderValue {
         let secure = if self.secure_cookies { "; Secure" } else { "" };
         let text = format!(
             "{name}={value}; HttpOnly{secure}; SameSite=Lax; Path={path}; Max-Age={max_age}"
@@ -293,7 +362,7 @@ impl SignIn {
         same.then_some(id)
     }
 
-    fn rate_limit(&self, who: &str) -> Result<(), ApiError> {
+    pub(crate) fn rate_limit(&self, who: &str) -> Result<(), ApiError> {
         self.limiter.hit(who, self.now()).map_err(|wait| {
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -455,13 +524,45 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientAddr {
     }
 }
 
-fn no_store(mut r: Response) -> Response {
+/// The mailer `KO_MAIL_PROVIDER` names (`resend`), from `KO_MAIL_API_KEY` and `KO_MAIL_FROM`.
+/// Links need the server's public URL, so that is required too. Messages name variables, never
+/// their values.
+fn mailer_from(
+    provider: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+    public_origin: Option<&str>,
+) -> Result<Arc<dyn Mailer>, ApiError> {
+    if !provider.trim().eq_ignore_ascii_case("resend") {
+        return Err(ApiError::bad_request(
+            "KO_MAIL_PROVIDER must be `resend` (or unset)",
+        ));
+    }
+    let key = get("KO_MAIL_API_KEY").ok_or_else(|| {
+        ApiError::bad_request("KO_MAIL_API_KEY is not set: KO_MAIL_PROVIDER needs it")
+    })?;
+    let from = get("KO_MAIL_FROM")
+        .map(|f| f.trim().to_owned())
+        .filter(|f| !f.is_empty() && f.len() <= 200 && !f.chars().any(char::is_control))
+        .ok_or_else(|| {
+            ApiError::bad_request("KO_MAIL_FROM is not set or is not a sender address")
+        })?;
+    if public_origin.is_none() {
+        return Err(ApiError::bad_request(
+            "KO_PUBLIC_URL is not set: links in mail need the server's public URL",
+        ));
+    }
+    let mailer = ResendMailer::new(Secret::new(key.trim()), from)
+        .map_err(|_| ApiError::bad_request("the mail sender could not be built"))?;
+    Ok(Arc::new(mailer))
+}
+
+pub(crate) fn no_store(mut r: Response) -> Response {
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
 
-fn redirect(to: &str, cookies: Vec<HeaderValue>) -> Response {
+pub(crate) fn redirect(to: &str, cookies: Vec<HeaderValue>) -> Response {
     let mut r = Response::new(axum::body::Body::empty());
     *r.status_mut() = StatusCode::FOUND;
     if let Ok(v) = HeaderValue::from_str(to) {
@@ -480,7 +581,7 @@ fn refused(si: &SignIn, code: &str) -> Response {
     )
 }
 
-fn not_configured() -> ApiError {
+pub(crate) fn not_configured() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         "not_configured",
@@ -490,17 +591,26 @@ fn not_configured() -> ApiError {
 
 // ---------------------------------------------------------------- routes
 
-/// `GET /auth/config`: what the sign-in page offers.
+/// `GET /auth/config`: what the sign-in page offers: `oidc`, `provider_name`, `dev_tokens`, and
+/// `magic_link: true` when sign-in by emailed link is on. The key is absent, not false, when it is
+/// off: `tests/auth.rs` pins the exact body of a server without it (spec 0208).
 pub async fn config(State(state): State<ApiState>) -> Response {
-    let body = match state.auth.sign_in() {
+    let mut body = match state.auth.sign_in() {
         Some(si) => json!({
             "oidc": si.oidc.is_some(),
             "provider_name": si.oidc.as_ref().map(|o| o.name.clone()),
             "dev_tokens": si.dev_tokens,
         }),
         // A bearer-only server (tests, dev): the token field is all there is.
-        None => json!({ "oidc": false, "provider_name": null, "dev_tokens": true }),
+        None => {
+            json!({ "oidc": false, "provider_name": null, "dev_tokens": true })
+        }
     };
+    if state.auth.sign_in().is_some_and(SignIn::magic_links_on)
+        && let Some(map) = body.as_object_mut()
+    {
+        map.insert("magic_link".to_owned(), json!(true));
+    }
     no_store(Json(body).into_response())
 }
 
@@ -585,7 +695,7 @@ fn token_code(e: TokenError) -> &'static str {
 }
 
 /// Whether `person` is marked erased in `tenant`'s graph (one point read).
-async fn erased_at_sign_in(
+pub(crate) async fn erased_at_sign_in(
     state: &ApiState,
     tenant: ko_kernel::TenantId,
     person: ko_kernel::PersonId,
@@ -682,6 +792,13 @@ pub async fn callback(
             ApiError::internal()
         })?;
     tracing::info!(tenant = %signed_in.tenant, person = %signed_in.person, "signed in");
+    if let Err(e) = si
+        .directory
+        .touch_sign_in(signed_in.tenant, signed_in.person, si.now())
+        .await
+    {
+        tracing::warn!(error = %e, "could not record the sign-in time");
+    }
     let max_age = ko_auth::ABSOLUTE_LIFETIME.num_seconds();
     let target = if safe_return_to(&pending.return_to) {
         pending.return_to

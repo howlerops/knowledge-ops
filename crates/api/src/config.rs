@@ -30,6 +30,10 @@
 //!   0097); see [`dev_from`]. All unset: no one has dev access. `KO_DEV_CALLBACK_SECRET` (at
 //!   least 32 characters; needs `KO_DEV_REPO`) turns on the CI result callback and
 //!   `KO_UI_CANARY_DIR` the canary UI bundles (spec 0100).
+//! - `KO_MAIL_PROVIDER` (`resend`), `KO_MAIL_API_KEY`, `KO_MAIL_FROM` (the sender) and `KO_PUBLIC_URL`
+//!   (the origin of the link): turn on sign-in by emailed link (spec 0208; read by
+//!   `SignIn::from_env`). `KO_BOOTSTRAP_ADMIN_EMAIL`: the first admin member (read by `serve_with`).
+//!   With `KO_DATABASE_URL` the one-time links are kept in Postgres beside the sessions.
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
 //! - `KO_TENANT_MODEL_EGRESS` (`direct`, the default, or `proxy`): how a tenant's own model URL
 //!   leaves the deployment. `proxy` sends it through `HTTPS_PROXY` (honouring `NO_PROXY`), which
@@ -49,7 +53,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ko_auth::{Secret, SessionStore};
+use ko_auth::{MagicTokens, PgMagicTokens, Secret, Session, SessionError, SessionId, SessionStore};
 use ko_control::{HostPolicy, MemoryMeter, MemorySecrets, Meter, SecretStore, TenantRegistry};
 use ko_control_pg::{JsonJobQueue, PgMeter, PgQueue, PgRegistry, PgSessions, PgTickets};
 use ko_index::MemoryIndex;
@@ -683,6 +687,54 @@ type ControlPlane = (
     Arc<dyn TicketStore>,
 );
 
+/// The Postgres sessions, carrying the one-time sign-in links in the same database (spec 0208,
+/// ADR 0022): a restart or a second process loses none and spends none twice.
+struct SessionsWithLinks {
+    sessions: PgSessions,
+    links: Arc<PgMagicTokens>,
+}
+
+impl SessionsWithLinks {
+    async fn new(pool: &ko_control_pg::PgPool) -> Result<Self, ConfigError> {
+        let links = PgMagicTokens::new(pool.clone());
+        links
+            .ensure_schema()
+            .await
+            .map_err(|_| err("could not prepare the sign-in link table"))?;
+        Ok(Self {
+            sessions: PgSessions::new(pool.clone()),
+            links: Arc::new(links),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl SessionStore for SessionsWithLinks {
+    async fn create(
+        &self,
+        tenant: ko_kernel::TenantId,
+        person: ko_kernel::PersonId,
+    ) -> Result<SessionId, SessionError> {
+        self.sessions.create(tenant, person).await
+    }
+
+    async fn get(&self, id: &SessionId) -> Result<Option<Session>, SessionError> {
+        self.sessions.get(id).await
+    }
+
+    async fn revoke(&self, id: &SessionId) -> Result<bool, SessionError> {
+        self.sessions.revoke(id).await
+    }
+
+    async fn revoke_all_for(&self, person: ko_kernel::PersonId) -> Result<usize, SessionError> {
+        self.sessions.revoke_all_for(person).await
+    }
+
+    fn magic_tokens(&self) -> Option<Arc<dyn MagicTokens>> {
+        Some(self.links.clone())
+    }
+}
+
 /// What the host binary brings: where graphs and tenants live by default.
 pub struct Backend {
     pub store: Arc<dyn Store>,
@@ -753,7 +805,7 @@ pub async fn assemble(
                     pool.clone(),
                     job_lease,
                 )))),
-                Some(Arc::new(PgSessions::new(pool.clone()))),
+                Some(Arc::new(SessionsWithLinks::new(&pool).await?)),
                 Arc::new(PgTicketStore::new(PgTickets::new(pool))),
             )
         }

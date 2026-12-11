@@ -842,3 +842,38 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   `save_document`, `restore_version`; a save enqueues `Job::Settle` per erased commit and `Job::Ingest` for the new text
   (not for personal or thread items).
 - `/var/tmp/0205.patch` (not applied) hooks person erasure in `admin.rs`; its test is `#[ignore]`d.
+
+## Sign-in by link, members and admins (spec 0208, ADR 0022)
+
+- Routes. `src/magic.rs`: `POST /auth/magic/start {email}` (always 202 `{"status":"check_your_email"}` for a well-formed
+  address, 400 for a malformed one, 429 `rate_limited` per client address (10 a minute); sends the mail from a background
+  task and never answers sooner than `SignIn::with_start_floor`, default 250 ms; the same lookup runs for known and unknown
+  addresses), `GET /auth/magic/verify?token=` (never signs in: 302 to `/?magic=<token>`, or `/?signin_error=link_invalid`;
+  `Referrer-Policy: no-referrer`, `no-store`), `POST /auth/magic/finish {token}` (CSRF headers like any cookie request;
+  200 `{"redirect":"/"}` plus the `ko_session` cookie; 410 `link_invalid` for a used, expired, unknown or malformed token, all
+  the same body; 403 `deactivated` or `person_erased` after the token was spent). `GET /auth/config` has `magic_link: true`
+  only when mail is on (the key is absent otherwise: `tests/auth.rs` pins the exact body).
+- `src/members.rs` (all admin only, audited by id): `GET /v1/members` -> `{members:[{id,name,email,admin,active,
+  last_sign_in,invited_by,pending}], scim_managed, magic_link}`; `POST /v1/members {email,name?,admin?,send_link?}` -> 201
+  `{member, link_sent}`; `PATCH /v1/members/{id} {admin?,active?,name?}` -> the member row; `POST
+  /v1/members/{id}/signin-link` -> 201 `{url, expires_at, expires_in_seconds}` (30 minutes, works without mail; `url` is
+  a path when `KO_PUBLIC_URL` is unset). Errors: 409 `last_admin`, `break_glass_identity`, `scim_managed`, `already_member`,
+  `email_in_use`, `member_inactive`; 429 `too_many_links`; 404 for an unknown or erased person.
+- Representation. A member is a `Person` with an email; admin is the `admin` role (`HAS_ROLE`), nothing else. Who invited,
+  when and the last sign-in live in the person's internal `ScimUser` node (`directory.rs::Extra`). "Counted" admins (the
+  last-admin rule) are active, not erased and not break-glass (`Authenticator::is_break_glass`) holders of the role,
+  email or not. SCIM-managed (a SCIM token exists): adding, renaming, activating and deactivating are refused, and so is
+  removing an admin role a SCIM group granted.
+- `POST /v1/people/{id}/erase` is now `members::erase_person`: the last admin is refused (409), then `admin::erase_person`
+  runs, then the person's pending links are deleted and their email is blanked in a commit with an `ErasureMark` (purge
+  queued). Response gains `email_removed`, `signin_links_revoked`.
+- Tokens live in the session store's `magic_tokens()` (Postgres with `KO_DATABASE_URL`, via `config.rs::SessionsWithLinks`),
+  else in memory. `SignIn::with_mailer`, `with_magic_tokens`, `with_start_floor`; `from_lookup` reads `KO_MAIL_PROVIDER`
+  (`resend`), `KO_MAIL_API_KEY`, `KO_MAIL_FROM`, `KO_PUBLIC_URL` (required with mail). `SignIn::flush_mail()` waits for
+  background mail (tests, shutdown).
+- First admin: `KO_BOOTSTRAP_ADMIN_EMAIL`, read by `serve_with` (`members::bootstrap_admin`, also public) for the
+  `KO_DEV_TENANT` workspace (default `dev`); idempotent, never logged.
+- Never log or return in an error: tokens, hashes, links, addresses, keys (`tests/magic_links.rs` scans the logs).
+  Deactivation ends sessions through `Authenticator::revoke` (every process with Postgres sessions) and deletes the
+  person's pending links; there is no per-request deactivation gate (erasure has one).
+- Tests: `tests/magic_links.rs` (incl. two processes on Postgres), `tests/members.rs`.

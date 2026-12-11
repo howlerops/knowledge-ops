@@ -17,7 +17,9 @@ mod files;
 mod idle;
 mod interviews;
 mod local_mods;
+mod magic;
 mod mcp;
+mod members;
 mod model_settings;
 mod presets;
 mod quota;
@@ -71,7 +73,9 @@ pub use idle::{
     background_work, instrument, purge_status, run_idle_loop, serve_until, shutdown_grace_from,
     wait_for_signal,
 };
+pub use magic::START_FLOOR;
 pub use mcp::PROTOCOL_VERSION;
+pub use members::{Bootstrap, bootstrap_admin};
 pub use quota::Quotas;
 pub use serve::{
     DEFAULT_JOB_LEASE, DEFAULT_JOB_POLL, DEFAULT_PACK_REFRESH_DELAY, DevBootstrap, dev_bootstrap,
@@ -297,7 +301,7 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/ledger", get(ledger))
         .route("/v1/audit", get(audit::export))
         .route("/v1/sources/{id}", delete(admin::erase_source))
-        .route("/v1/people/{id}/erase", post(admin::erase_person))
+        .route("/v1/people/{id}/erase", post(members::erase_person))
         .route("/v1/roles", get(admin::list_roles))
         .route("/v1/roles/{role}/clearances", put(admin::put_clearances))
         .route("/v1/admin/reindex", post(admin::reindex))
@@ -340,6 +344,13 @@ fn api_routes() -> Router<ApiState> {
         .route("/auth/login", get(signin::login))
         .route("/auth/callback", get(signin::callback))
         .route("/auth/logout", post(signin::logout))
+        // Sign-in by emailed link, and the people it lets in (spec 0208).
+        .route("/auth/magic/start", post(magic::start))
+        .route("/auth/magic/verify", get(magic::verify))
+        .route("/auth/magic/finish", post(magic::finish))
+        .route("/v1/members", get(members::list).post(members::invite))
+        .route("/v1/members/{id}", patch(members::change))
+        .route("/v1/members/{id}/signin-link", post(members::signin_link))
         .route("/v1/settings/scim", get(scim::settings))
         .route(
             "/v1/settings/scim/token",

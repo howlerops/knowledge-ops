@@ -60,6 +60,17 @@ pub async fn resolve_sign_in(
     claims: &IdClaims,
 ) -> Result<SignedIn, SignInError> {
     let email = normalize_email(&claims.email);
+    // A member an administrator added is theirs by exact email, whatever the domain (spec 0208).
+    if let Some((tenant, user)) = directory.member_by_email(&email).await? {
+        return if user.active {
+            Ok(SignedIn {
+                tenant,
+                person: user.id,
+            })
+        } else {
+            Err(SignInError::Refused(Refusal::Deactivated))
+        };
+    }
     let tenant = directory
         .tenant_for_email(&email)
         .await?

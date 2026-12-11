@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ko_auth::{DirGroup, DirUser, Directory, DirectoryError, NewUser, UserUpdate, normalize_email};
 use ko_control::SecretStore;
-use ko_graph::{GraphError, ROLE_MEMBER};
+use ko_graph::{GraphError, ROLE_ADMIN, ROLE_MEMBER};
 use ko_kernel::{
     Cause, Label, LabelSet, Node, NodeId, Person, PersonId, Record, Role, Team, TeamId, TenantId,
     TypeName,
@@ -54,6 +55,16 @@ struct Extra {
     external_id: Option<String>,
     scim_roles: BTreeSet<String>,
     scim_teams: BTreeSet<String>,
+    /// Who added the person as a member (spec 0208), when, and the last time they signed in.
+    invited_by: Option<PersonId>,
+    invited_at: Option<DateTime<Utc>>,
+    last_sign_in: Option<DateTime<Utc>>,
+}
+
+fn time_prop(node: &Node, key: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(node.props.get(key)?.as_str()?)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
 }
 
 impl Extra {
@@ -92,6 +103,12 @@ impl Extra {
                 .map(str::to_owned),
             scim_roles: text_set("scim_roles"),
             scim_teams: text_set("scim_teams"),
+            invited_by: node
+                .props
+                .get("invited_by")
+                .and_then(|v| v.as_str()?.parse().ok()),
+            invited_at: time_prop(node, "invited_at"),
+            last_sign_in: time_prop(node, "last_sign_in"),
         }
     }
 }
@@ -114,6 +131,15 @@ fn extra_node(person: PersonId, e: &Extra) -> Result<Node, DirectoryError> {
     props.insert("external_id".to_owned(), json!(e.external_id));
     props.insert("scim_roles".to_owned(), json!(e.scim_roles));
     props.insert("scim_teams".to_owned(), json!(e.scim_teams));
+    props.insert("invited_by".to_owned(), json!(e.invited_by));
+    props.insert(
+        "invited_at".to_owned(),
+        json!(e.invited_at.map(|t| t.to_rfc3339())),
+    );
+    props.insert(
+        "last_sign_in".to_owned(),
+        json!(e.last_sign_in.map(|t| t.to_rfc3339())),
+    );
     Ok(Node {
         id: user_node_id(person),
         ty: TypeName::new(SCIM_USER),
@@ -190,6 +216,29 @@ impl Snapshot {
     }
 }
 
+/// A member as the admin routes show them (spec 0208).
+#[derive(Debug, Clone)]
+pub(crate) struct Member {
+    pub id: PersonId,
+    pub name: String,
+    pub email: String,
+    pub admin: bool,
+    pub active: bool,
+    /// The admin role came from a SCIM group, so SCIM owns it.
+    pub scim_admin: bool,
+    pub last_sign_in: Option<DateTime<Utc>>,
+    pub invited_by: Option<PersonId>,
+    /// Added by an administrator and not signed in yet.
+    pub pending: bool,
+}
+
+/// One person who holds the admin role, for the last-admin rule.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AdminRow {
+    pub id: PersonId,
+    pub active: bool,
+}
+
 impl ApiDirectory {
     pub(crate) fn new(runtime: Runtime, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
@@ -256,6 +305,272 @@ impl ApiDirectory {
         Err(backend(last.map(|e| e.to_string()).unwrap_or_default()))
     }
 
+    /// The names of the roles `person` holds.
+    async fn role_names(
+        view: &ko_graph::View,
+        person: PersonId,
+    ) -> Result<BTreeSet<String>, DirectoryError> {
+        Ok(view
+            .out(person.into(), Some(HAS_ROLE))
+            .await
+            .map_err(backend)?
+            .iter()
+            .filter_map(|(_, n)| {
+                n.props
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect())
+    }
+
+    /// Everyone with an email who has not been deleted, with what the admin screens show.
+    pub(crate) async fn members(&self, tenant: TenantId) -> Result<Vec<Member>, DirectoryError> {
+        let rt = self.rt(tenant).await?;
+        let snap = self.snapshot(&rt).await?;
+        let view = rt
+            .graph
+            .view(&rt.system_ctx(), &Ref::main())
+            .await
+            .map_err(backend)?;
+        let mut out = Vec::new();
+        for p in snap.live() {
+            let id = p.value.id;
+            let extra = snap.extra(id);
+            let roles = Self::role_names(&view, id).await?;
+            out.push(Member {
+                id,
+                name: p.value.display_name.clone(),
+                email: normalize_email(p.value.email.as_deref().unwrap_or_default()),
+                admin: roles.contains(ROLE_ADMIN),
+                active: extra.active && !extra.deleted,
+                scim_admin: extra.scim_roles.contains(ROLE_ADMIN),
+                last_sign_in: extra.last_sign_in,
+                invited_by: extra.invited_by,
+                pending: extra.invited_at.is_some() && extra.last_sign_in.is_none(),
+            });
+        }
+        out.sort_by(|a, b| a.email.cmp(&b.email));
+        Ok(out)
+    }
+
+    /// Everyone who holds the admin role, email or not (a person with a token and no email can
+    /// still administer), for the rule that the last admin stays.
+    pub(crate) async fn admin_rows(
+        &self,
+        tenant: TenantId,
+    ) -> Result<Vec<AdminRow>, DirectoryError> {
+        let rt = self.rt(tenant).await?;
+        let snap = self.snapshot(&rt).await?;
+        let view = rt
+            .graph
+            .view(&rt.system_ctx(), &Ref::main())
+            .await
+            .map_err(backend)?;
+        let mut out = Vec::new();
+        for p in &snap.people {
+            let id = p.value.id;
+            let extra = snap.extra(id);
+            if extra.deleted {
+                continue;
+            }
+            if Self::role_names(&view, id).await?.contains(ROLE_ADMIN) {
+                out.push(AdminRow {
+                    id,
+                    active: extra.active,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether SCIM manages this workspace's people.
+    pub(crate) async fn scim_managed(&self, tenant: TenantId) -> Result<bool, DirectoryError> {
+        Ok(!self.auto_provision(tenant).await?)
+    }
+
+    /// The workspace that has a live person with this email, if any (any domain).
+    pub(crate) async fn workspace_of(
+        &self,
+        email: &str,
+    ) -> Result<Option<(TenantId, DirUser)>, DirectoryError> {
+        let want = normalize_email(email);
+        for tenant in self.runtime.registry().list().await.map_err(backend)? {
+            if tenant.status != ko_control::TenantStatus::Active {
+                continue;
+            }
+            // A workspace that cannot be read right now is skipped, never guessed at.
+            let Ok(rt) = self.rt(tenant.id).await else {
+                continue;
+            };
+            let Ok(snap) = self.snapshot(&rt).await else {
+                tracing::warn!(tenant = %tenant.id, "a workspace could not be read for a member lookup");
+                continue;
+            };
+            if let Some(p) = snap
+                .live()
+                .find(|p| normalize_email(p.value.email.as_deref().unwrap_or_default()) == want)
+            {
+                return Ok(Some((tenant.id, snap.user(p))));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Changes a person's `ScimUser` node under the write lock.
+    async fn update_extra(
+        &self,
+        tenant: TenantId,
+        person: PersonId,
+        message: &str,
+        change: impl FnOnce(&mut Extra),
+    ) -> Result<(), DirectoryError> {
+        let _guard = self.write.lock().await;
+        let rt = self.rt(tenant).await?;
+        let snap = self.snapshot(&rt).await?;
+        snap.live()
+            .find(|p| p.value.id == person)
+            .ok_or(DirectoryError::NotFound)?;
+        let mut extra = snap.extra(person);
+        change(&mut extra);
+        self.put_extra(&rt, person, &extra, message).await
+    }
+
+    /// Records who added a person and when.
+    pub(crate) async fn mark_invited(
+        &self,
+        tenant: TenantId,
+        person: PersonId,
+        by: Option<PersonId>,
+        now: DateTime<Utc>,
+    ) -> Result<(), DirectoryError> {
+        self.update_extra(tenant, person, "members: invited", |e| {
+            e.invited_by = by;
+            e.invited_at = Some(now);
+        })
+        .await
+    }
+
+    /// Records a sign-in. Best effort for the caller: a failure here never blocks a sign-in.
+    pub(crate) async fn touch_sign_in(
+        &self,
+        tenant: TenantId,
+        person: PersonId,
+        now: DateTime<Utc>,
+    ) -> Result<(), DirectoryError> {
+        self.update_extra(tenant, person, "members: signed in", |e| {
+            e.last_sign_in = Some(now);
+        })
+        .await
+    }
+
+    /// Gives or takes back the `admin` role. Taking it back keeps `member`. A person who is
+    /// already as asked is left alone (`Ok(false)`).
+    pub(crate) async fn set_admin(
+        &self,
+        tenant: TenantId,
+        person: PersonId,
+        admin: bool,
+    ) -> Result<bool, DirectoryError> {
+        let _guard = self.write.lock().await;
+        let rt = self.rt(tenant).await?;
+        let sys = rt.system_ctx();
+        let me: NodeId = person.into();
+        self.retry(|| async {
+            let view = rt.graph.view(&sys, &Ref::main()).await?;
+            let roles = view.records::<Role>().await?;
+            let edges = view.out(me, Some(HAS_ROLE)).await?;
+            let holds = |name: &str| {
+                edges
+                    .iter()
+                    .any(|(_, n)| n.props.get("name").and_then(Value::as_str) == Some(name))
+            };
+            let named = |name: &str| roles.iter().find(|r| r.value.name == name);
+            if holds(ROLE_ADMIN) == admin {
+                return Ok(false);
+            }
+            let mut tx = rt
+                .graph
+                .tx_at(&sys, &ko_kernel::BranchName::main(), view.commit())
+                .await?;
+            if admin {
+                let role = named(ROLE_ADMIN)
+                    .ok_or_else(|| GraphError::UnknownRole(ROLE_ADMIN.to_owned()))?;
+                tx.link(HAS_ROLE, me, role.value.id.into());
+            } else {
+                for (edge, node) in &edges {
+                    if node.props.get("name").and_then(Value::as_str) == Some(ROLE_ADMIN) {
+                        tx.unlink(edge.id);
+                    }
+                }
+                if !holds(ROLE_MEMBER)
+                    && let Some(role) = named(ROLE_MEMBER)
+                {
+                    tx.link(HAS_ROLE, me, role.value.id.into());
+                }
+            }
+            tx.commit(
+                Cause::System {
+                    job: "members".to_owned(),
+                },
+                if admin {
+                    "members: grant admin"
+                } else {
+                    "members: remove admin"
+                },
+                Vec::new(),
+            )
+            .await?;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// The person's email removed from the graph, in one commit that carries an erasure mark, so
+    /// the purge rewrites older stored versions of the person too (spec 0208, person erasure).
+    /// `Ok(None)` when the person has no email left. The caller queues the purge.
+    pub(crate) async fn erase_email(
+        &self,
+        tenant: TenantId,
+        person: PersonId,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ko_kernel::CommitId>, DirectoryError> {
+        let _guard = self.write.lock().await;
+        let rt = self.rt(tenant).await?;
+        let sys = rt.system_ctx();
+        self.retry(|| async {
+            let view = rt.graph.view(&sys, &Ref::main()).await?;
+            let Some(record) = view.record::<Person>(person.into()).await? else {
+                return Ok(None);
+            };
+            let mut record = record.into_inner();
+            if record.value.email.is_none() {
+                return Ok(None);
+            }
+            record.value.email = None;
+            let mut tx = rt
+                .graph
+                .tx_at(&sys, &ko_kernel::BranchName::main(), view.commit())
+                .await?;
+            tx.put(record.clone())?;
+            tx.put_node(
+                ko_graph::ErasureMark::text(person, vec![person.into()], now.timestamp_millis())
+                    .to_node()?,
+            )?;
+            let commit = tx
+                .commit(
+                    Cause::System {
+                        job: "members".to_owned(),
+                    },
+                    "members: erase email",
+                    Vec::new(),
+                )
+                .await?;
+            Ok(Some(commit.id))
+        })
+        .await
+    }
+
     async fn put_extra(
         &self,
         rt: &TenantRuntime,
@@ -292,6 +607,13 @@ impl Directory for ApiDirectory {
             .await
             .map_err(backend)?
             .map(|t| t.id))
+    }
+
+    async fn member_by_email(
+        &self,
+        email: &str,
+    ) -> Result<Option<(TenantId, DirUser)>, DirectoryError> {
+        self.workspace_of(email).await
     }
 
     async fn auto_provision(&self, tenant: TenantId) -> Result<bool, DirectoryError> {

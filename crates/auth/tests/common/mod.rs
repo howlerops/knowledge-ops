@@ -75,6 +75,19 @@ impl Directory for TestDirectory {
             .map(|(id, _)| *id))
     }
 
+    async fn member_by_email(
+        &self,
+        email: &str,
+    ) -> Result<Option<(TenantId, DirUser)>, DirectoryError> {
+        let all = self.tenants.lock().unwrap();
+        Ok(all.iter().find_map(|(id, t)| {
+            t.users
+                .values()
+                .find(|(u, deleted)| !deleted && u.user_name == email)
+                .map(|(u, _)| (*id, u.clone()))
+        }))
+    }
+
     async fn auto_provision(&self, tenant: TenantId) -> Result<bool, DirectoryError> {
         Ok(nf(self.tenants.lock().unwrap().get(&tenant))?.auto_provision)
     }

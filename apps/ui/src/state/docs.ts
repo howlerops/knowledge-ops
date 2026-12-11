@@ -310,7 +310,7 @@ export async function loadDoc(d: FileDetail): Promise<void> {
     const editable = (t.editable ?? d.editable) === true;
     const kept = editable ? await readDraft(d.id) : null;
     if (mine !== loadRun) return;
-    const restored = kept !== null && kept.version === version && kept.text !== base;
+    const restored = kept !== null && kept.version === version && !sameText(edit, kept.text, base);
     if (kept !== null && !restored) forgetDraft(d.id);
     openDoc.set({
       id: d.id,
@@ -351,12 +351,26 @@ function patchDoc(p: Partial<OpenDoc>): void {
   openDoc.update((d) => (d === null ? d : { ...d, ...p }));
 }
 
-export const unsaved = (d: OpenDoc | null): boolean => d !== null && d.draft !== d.base;
+/**
+ * Whether two texts are the same document. The Markdown editor writes a text back in its own form (a trailing line break is
+ * dropped, `[1]` becomes `\\[1\\]`), so a text that only differs that way is not an edit and is not "unsaved".
+ */
+export function sameText(edit: EditKind, a: string, b: string): boolean {
+  if (a === b) return true;
+  if (edit === "markdown") {
+    const plain = (t: string) => t.replace(/\\(?=[\\`*_{}[\]()#+\-.!|<>~])/g, "").trim();
+    return plain(a) === plain(b);
+  }
+  if (edit === "plain") return a.trim() === b.trim();
+  return false;
+}
+
+export const unsaved = (d: OpenDoc | null): boolean => d !== null && !sameText(d.edit, d.draft, d.base);
 
 /** The editor changed the text. */
 export function setDraft(text: string): void {
   const d = openDoc();
-  if (d === null || !d.editable || text === d.draft) return;
+  if (d === null || !d.editable || sameText(d.edit, text, d.draft)) return;
   patchDoc({ draft: text, error: null, notice: null });
   keepDraft(d.id, d.version, text, d.base);
 }
@@ -403,13 +417,13 @@ async function savedAs(id: string, version: number, text: string, note: string):
 /** "Save version": the text as the next version, from the version the edit started at. */
 export async function saveVersion(): Promise<void> {
   const d = openDoc();
-  if (d === null || d.saving || !d.editable || d.draft === d.base) return;
+  if (d === null || d.saving || !d.editable || !unsaved(d)) return;
   patchDoc({ saving: true, error: null });
   const text = d.draft;
   try {
     const out = await api.saveFileText(d.id, text, d.version, d.note.trim() === "" ? undefined : d.note.trim());
     await savedAs(d.id, out.version ?? d.version + 1, text, `Saved as version ${out.version ?? d.version + 1}.`);
-    toast({ title: "Version saved", description: `Version ${out.version ?? ""}`, kind: "success" });
+    toast({ title: "Version saved", description: `Version ${out.version ?? d.version + 1}`, kind: "success" });
   } catch (e) {
     const cur = currentOf(e);
     if (cur !== null) patchDoc({ saving: false, conflict: { current: cur, theirs: null, loading: false } });
@@ -441,7 +455,7 @@ export async function saveMineOnTop(): Promise<void> {
   try {
     const out = await api.saveFileText(d.id, text, d.conflict.current, d.note.trim() === "" ? undefined : d.note.trim());
     await savedAs(d.id, out.version ?? d.conflict.current + 1, text, `Saved as version ${out.version ?? d.conflict.current + 1}, on top of the version someone else saved.`);
-    toast({ title: "Version saved", description: `Version ${out.version ?? ""}`, kind: "success" });
+    toast({ title: "Version saved", description: `Version ${out.version ?? d.conflict.current + 1}`, kind: "success" });
   } catch (e) {
     const cur = currentOf(e);
     if (cur !== null) patchDoc({ saving: false, conflict: { current: cur, theirs: null, loading: false }, viewing: null });
@@ -512,15 +526,16 @@ export async function restore(n: number): Promise<void> {
   try {
     const out = await api.restoreFileVersion(d.id, n, d.version);
     const t = await api.fileText(d.id);
+    const newest = out.version ?? t.version ?? d.version + 1;
     forgetDraft(d.id);
     patchDoc({
-      version: out.version ?? t.version ?? d.version + 1,
+      version: newest,
       base: t.text ?? "",
       draft: t.text ?? "",
       busyVersion: null,
       viewing: null,
       conflict: null,
-      notice: `Version ${n} was restored as version ${out.version ?? ""}.`,
+      notice: `Version ${n} was restored as version ${newest}.`,
     });
     void loadVersions(true);
     void loadDetail(d.id, true);
