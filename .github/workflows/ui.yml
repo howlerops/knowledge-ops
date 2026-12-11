@@ -16,7 +16,9 @@ on:
       - apps/ui/tests/ui-request
 
 permissions:
-  contents: read
+  # write only for the last step, which commits the rewritten screenshots back to the branch that
+  # asked for the run (a push of ui-request), never on a pull request.
+  contents: write
 
 concurrency:
   group: ui-${{ github.ref }}
@@ -78,6 +80,19 @@ jobs:
         if: always()
         shell: bash
         run: node apps/ui/tests/run-real.mjs 2>&1 | tee "$RUNNER_TEMP/real.log"
+      - name: Commit the screenshots to the branch
+        if: success() && github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git add apps/ui/docs
+          if git diff --cached --quiet; then echo "no screenshot changed"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "UI screenshots from the ui run on ${GITHUB_SHA:0:7} [skip ci]"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" push origin "HEAD:refs/heads/$BRANCH"
       - name: Upload screenshots and logs
         if: always()
         uses: actions/upload-artifact@v4
