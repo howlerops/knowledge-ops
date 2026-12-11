@@ -159,6 +159,20 @@ spec:
                   name: {{ .Values.secrets.name }}
                   key: {{ .Values.slack.botTokenKey }}
             {{- end }}
+            {{- if .Values.mail.provider }}
+            - name: KO_MAIL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.name }}
+                  key: {{ required "mail.apiKeyKey is required when mail.provider is set" .Values.mail.apiKeyKey }}
+            {{- end }}
+            {{- with .Values.secrets.bootstrapAdminEmail }}
+            - name: KO_BOOTSTRAP_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secrets.name }}
+                  key: {{ . }}
+            {{- end }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           resources:
