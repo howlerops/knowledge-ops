@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use ko_conflict::recheck::{RecheckPass, RecheckStatus, claims_in_scope, read_pass};
+use ko_conflict::recheck::{Lower, RecheckPass, RecheckStatus, Scope, claims_in_scope, read_pass};
 use ko_conflict::{DetectConfig, STRUCTURAL_HINT};
 use ko_kernel::*;
 use ko_models::{ChatRequest, MockChat, Purpose};
@@ -79,12 +79,34 @@ async fn the_scope_is_the_active_facts_asserted_by_the_start_in_id_order() {
     w.assert(perception).await;
     w.assert(later).await;
 
-    let scope = claims_in_scope(&w.graph, &w.sys(), &main(), ts())
+    let covers = Scope {
+        lower: Lower::Start,
+        as_of: ts(),
+    };
+    let scope = claims_in_scope(&w.graph, &w.sys(), &main(), &covers)
         .await
         .unwrap();
     let mut want = ids[1..].to_vec();
     want.sort();
-    assert_eq!(scope, want);
+    let mut got: Vec<_> = scope.iter().map(|m| m.id).collect();
+    got.sort();
+    assert_eq!(got, want);
+    // After the last of them, nothing is left; after the first, all but it.
+    let after = |m| Scope {
+        lower: Lower::After(m),
+        as_of: ts(),
+    };
+    let last = *scope.last().unwrap();
+    assert!(
+        claims_in_scope(&w.graph, &w.sys(), &main(), &after(last))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let rest = claims_in_scope(&w.graph, &w.sys(), &main(), &after(scope[0]))
+        .await
+        .unwrap();
+    assert_eq!(rest, scope[1..].to_vec());
 }
 
 #[tokio::test]

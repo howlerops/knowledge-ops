@@ -332,7 +332,13 @@ mod tests {
         assert!(scope.contains(&b));
         assert!(!scope.contains(&c), "asserted after the pass began");
         let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        assert!(Scope { lower: Lower::Start, ..scope }.postpones(&lo, &hi));
+        assert!(
+            Scope {
+                lower: Lower::Start,
+                ..scope
+            }
+            .postpones(&lo, &hi)
+        );
         assert!(!scope.postpones(&hi, &lo));
         assert!(!scope.postpones(&b, &c), "outside the pass: judged now");
     }

@@ -58,16 +58,18 @@ pub(super) async fn run_batch(
         rt.advance_recheck(&pass, &next, now).await?;
         return Ok(());
     }
-    let scope = claims_in_scope(&rt.graph, sys, &main, pass.started_at).await?;
+    let covers = pass.scope();
+    let scope = claims_in_scope(&rt.graph, sys, &main, &covers).await?;
     let limit = RECHECK_BATCH.min(usize::try_from(left).unwrap_or(usize::MAX));
-    let batch = next_batch(&scope, pass.cursor, limit);
-    let Some(last) = batch.last().copied() else {
+    let batch_marks = next_batch(&scope, pass.cursor, limit);
+    let Some(last) = batch_marks.last().copied() else {
         next.status = RecheckStatus::Done;
         next.finished_at = Some(now);
         rt.advance_recheck(&pass, &next, now).await?;
         return Ok(());
     };
     // A claim erased since the scope was read says nothing to compare (spec 0187).
+    let batch: Vec<ClaimId> = batch_marks.iter().map(|m| m.id).collect();
     let erased = rt.graph.erased_claims(sys, &batch).await?;
     let claims: Vec<ClaimId> = batch.into_iter().filter(|c| !erased.contains(c)).collect();
 
@@ -78,6 +80,7 @@ pub(super) async fn run_batch(
     } else {
         rt.conflicts
             .with_model(counter.clone())
+            .for_pass(covers)
             .detect(sys, &main, &claims, now)
             .await
     };
@@ -87,6 +90,18 @@ pub(super) async fn run_batch(
             rt.index_since(&before).await;
             trigger_since(rt, sys, &before).await?;
             next.cursor = Some(last);
+            // A statement the model gave no usable answer for is not covered: the next pass
+            // starts from the first of them.
+            next.unchecked += detection.unchecked.len() as u64;
+            let first_unchecked = batch_marks
+                .iter()
+                .filter(|m| detection.unchecked.contains(&m.id))
+                .min()
+                .copied();
+            next.hold = match (next.hold, first_unchecked) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             next.checked += claims.len() as u64;
             next.model_calls += counter.used();
             next.contradictions += detection.contradictions.len() as u64;

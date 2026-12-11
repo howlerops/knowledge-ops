@@ -167,9 +167,11 @@ impl TenantRuntime {
     ///
     /// - A pass that is running (a job of it is queued or leased) is [`RecheckStart::AlreadyRunning`].
     /// - A pass marked running whose job is gone is carried on from its cursor.
-    /// - Otherwise, whatever the last pass ended as (`done`, `stopped_at_cap`, `failed`), a new
-    ///   one begins from the start. Statements the earlier pass saw are looked at again, but a pair
-    ///   already recorded as a conflict (in any state) is never recorded twice.
+    /// - Otherwise a new pass begins. Unless `full`, it covers only what the last pass did not
+    ///   reach (it stopped at its ceiling or failed, or the model gave no usable answer for a
+    ///   statement) and what was asserted after it: a pass with nothing to cover is `done` with no
+    ///   model call. `full` covers every statement again (after a detection upgrade). Either way a
+    ///   pair already recorded as a conflict (in any state) is never recorded twice.
     ///
     /// The record is written pinned to the head it was read at, so two requests at once cannot
     /// both start a pass.
@@ -177,6 +179,7 @@ impl TenantRuntime {
         &self,
         ctx: &TenantCtx,
         max_model_calls: Option<u64>,
+        full: bool,
         now: DateTime<Utc>,
     ) -> Result<RecheckStart, RuntimeError> {
         self.require_recheck_admin(ctx).await?;
@@ -187,7 +190,7 @@ impl TenantRuntime {
         for _ in 0..PASS_TRIES {
             let head = store.resolve(&sys, &Ref::Branch(main.clone())).await?;
             let current = read_pass(&*store, &sys, &Ref::Commit(head.clone())).await?;
-            if let Some(pass) = current
+            if let Some(pass) = current.clone()
                 && pass.status == RecheckStatus::Running
             {
                 if self.recheck_job_unfinished().await {
@@ -196,8 +199,13 @@ impl TenantRuntime {
                 self.enqueue_recheck(pass.id).await?;
                 return Ok(RecheckStart::Resumed(pass));
             }
-            let total = claims_in_scope(&self.graph, &sys, &main, now).await?.len() as u64;
-            let pass = RecheckPass::begin(Uuid::new_v4(), total, ceiling, now);
+            // The new pass covers what the last one did not reach and what was asserted since;
+            // `full` covers everything.
+            let mut pass = RecheckPass::begin(Uuid::new_v4(), 0, ceiling, now)
+                .following(current.as_ref(), full);
+            pass.total = claims_in_scope(&self.graph, &sys, &main, &pass.scope())
+                .await?
+                .len() as u64;
             let mut tx = self.graph.tx_at(&sys, &main, &head).await?;
             tx.put_node(pass.to_node()?)?;
             let committed = tx

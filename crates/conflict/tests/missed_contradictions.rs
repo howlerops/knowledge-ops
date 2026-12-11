@@ -756,24 +756,37 @@ async fn found_now(f: &Fixture) -> Vec<(&'static str, bool)> {
         .collect()
 }
 
-/// One pass: the claims in pass order, in batches, each through `detect` (what the worker's batch
-/// job runs). Returns the contradictions recorded and the batches run.
-async fn pass(f: &Fixture) -> (usize, usize) {
-    use ko_conflict::recheck::{DEFAULT_BATCH, claims_in_scope, next_batch};
-    let scope = claims_in_scope(&f.w.graph, &f.w.sys(), &main(), ts())
+/// One pass over what `lower` leaves: the claims in pass order, in batches, each through `detect`
+/// (what the worker's batch job runs). `once` is the rule that judges a pair once, from its later
+/// statement; without it, as in the first version, a pair is asked from both sides. Returns the
+/// contradictions recorded, the batches run and the last claim covered.
+async fn pass(
+    f: &Fixture,
+    lower: ko_conflict::recheck::Lower,
+    once: bool,
+) -> (usize, usize, Option<ko_conflict::recheck::Mark>) {
+    use ko_conflict::recheck::{DEFAULT_BATCH, Scope, claims_in_scope, next_batch};
+    let covers = Scope { lower, as_of: ts() };
+    let scope = claims_in_scope(&f.w.graph, &f.w.sys(), &main(), &covers)
         .await
         .unwrap();
+    let engine = f.w.engine.with_model(f.w.model.clone());
+    let engine = if once {
+        engine.for_pass(covers)
+    } else {
+        engine
+    };
     let (mut cursor, mut recorded, mut batches) = (None, 0, 0);
     loop {
         let batch = next_batch(&scope, cursor, DEFAULT_BATCH);
         let Some(last) = batch.last().copied() else {
-            return (recorded, batches);
+            return (recorded, batches, cursor);
         };
-        let found =
-            f.w.engine
-                .detect(&f.w.sys(), &main(), &batch, ts())
-                .await
-                .unwrap();
+        let ids: Vec<_> = batch.iter().map(|m| m.id).collect();
+        let found = engine
+            .detect(&f.w.sys(), &main(), &ids, ts())
+            .await
+            .unwrap();
         recorded += found.contradictions.len();
         batches += 1;
         cursor = Some(last);
@@ -785,51 +798,59 @@ async fn pass(f: &Fixture) -> (usize, usize) {
 /// Same scripted careful reader as above (the 0188 judge); the numbers are printed for the eval.
 #[tokio::test]
 async fn a_recheck_pass_finds_what_was_never_checked_at_save_time() {
+    use ko_conflict::recheck::Lower;
+    // The first version of the pass, which asks about a pair from both sides.
+    let both = fixture(world_with(reader(), DetectConfig::default()).await).await;
+    let (_, _, _) = pass(&both, Lower::Start, false).await;
+    let both_calls = both.w.model.requests().len();
+    let both_found = found_now(&both).await;
+    let both_pairs: usize = both
+        .w
+        .model
+        .requests()
+        .iter()
+        .map(|r| candidates_of(r).len())
+        .sum();
+
     let f = fixture(world_with(reader(), DetectConfig::default()).await).await;
-    let claims = ko_conflict::recheck::claims_in_scope(&f.w.graph, &f.w.sys(), &main(), ts())
-        .await
-        .unwrap()
-        .len();
     let before = found_now(&f).await;
     println!("before the pass: {}", table(&before));
     assert!(before.iter().all(|(_, found)| !*found));
     assert_eq!(f.w.model.requests().len(), 0);
 
-    let (recorded, batches) = pass(&f).await;
+    let (recorded, batches, last) = pass(&f, Lower::Start, true).await;
     let calls = f.w.model.requests().len();
     let after = found_now(&f).await;
     let conflicts = f.w.conflicts().await.len();
     println!("after the pass:  {}", table(&after));
+    let pairs: usize =
+        f.w.model
+            .requests()
+            .iter()
+            .map(|r| candidates_of(r).len())
+            .sum();
+    println!("pairs put to the model: {both_pairs} from both sides, {pairs} judged once");
     println!(
-        "claims {claims}, batches {batches}, model calls {calls}, contradictions recorded {recorded}, conflicts {conflicts}"
+        "pair asked from both sides: {both_calls} model calls, {} found; pair judged once: batches {batches}, model calls {calls}, contradictions recorded {recorded}, conflicts {conflicts}",
+        both_found.iter().filter(|(_, x)| *x).count()
     );
     assert!(after.iter().all(|(_, found)| *found), "{}", table(&after));
-    for c in f.w.conflicts().await {
-        let named: Vec<_> = f
-            .cases
-            .iter()
-            .filter(|(_, e, n)| c.value.claims.contains(e) && c.value.claims.contains(n))
-            .map(|(id, _, _)| *id)
-            .collect();
-        println!(
-            "conflict claims {} cases {named:?} summary {}",
-            c.value.claims.len(),
-            c.value.summary
-        );
-    }
-    // The save path ends with 7 conflicts for the 7 matters. The pass compares claims in id order
-    // and in batches, so one pair of restatements of C05 ("90 days" in a faq against "30 days" in
-    // a summary) opens its own conflict before C05 joins C04's, and the two are not merged:
-    // 8 conflicts, one of them a second conflict for a matter that is already covered.
+    assert!(calls < both_calls, "{calls} against {both_calls}");
     assert_eq!(
-        conflicts, 8,
-        "7 matters, and one separate conflict between two restatements"
+        conflicts, 7,
+        "one conflict per matter, as through the save path"
     );
 
-    // Again: every pair is known, so nothing is recorded or opened a second time.
-    let (again, _) = pass(&f).await;
-    let calls_again = f.w.model.requests().len() - calls;
-    println!("second pass: {calls_again} model calls, {again} recorded");
+    // The next pass starts after the last statement covered: nothing is new, nothing is asked.
+    let last = last.unwrap();
+    let (again, _, _) = pass(&f, Lower::After(last), true).await;
     assert_eq!(again, 0);
+    assert_eq!(f.w.model.requests().len(), calls, "no model call");
+    assert_eq!(f.w.conflicts().await.len(), conflicts);
+    // A full pass asks again and still records nothing twice.
+    let (full, _, _) = pass(&f, Lower::Start, true).await;
+    let full_calls = f.w.model.requests().len() - calls;
+    println!("full pass: {full_calls} model calls, {full} recorded");
+    assert_eq!(full, 0);
     assert_eq!(f.w.conflicts().await.len(), conflicts);
 }

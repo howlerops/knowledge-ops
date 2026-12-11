@@ -63,6 +63,15 @@ async fn status(w: &World, f: &Fixture) -> Value {
     r.json()
 }
 
+/// Commits on the tenant's `main`: anything a request writes, the audit entry included, is one.
+async fn commits(w: &World, f: &Fixture) -> usize {
+    use ko_store::Ref;
+    let rt = w.rt.tenant(f.tenant).await.unwrap();
+    let sys = rt.system_ctx();
+    let store = rt.graph.system_store(&sys).unwrap();
+    store.log(&sys, &Ref::main(), 100_000).await.unwrap().len()
+}
+
 async fn drain(w: &World) {
     Worker::new(w.rt.clone())
         .run_until_idle(chrono::Utc::now())
@@ -99,21 +108,64 @@ async fn a_pass_finds_what_the_save_path_missed_and_the_status_says_so() {
     assert!(s["started_at"].is_string() && s["finished_at"].is_string());
     assert_eq!(conflicts(&w, &f).await, 2);
 
-    // Both calls are in the audit ledger.
+    // Starting a pass is in the audit ledger; reading it is not (a page polls it).
     let audit = w.get("/v1/audit", &f.admin_token).await;
     let log = audit.text();
     assert!(log.contains("audit: conflict_recheck_start"), "{log}");
-    assert!(log.contains("audit: conflict_recheck_status"), "{log}");
+    assert!(!log.contains("conflict_recheck_status"), "{log}");
     assert!(!log.contains("Acme term_"), "no statement in the ledger");
 
-    // Asked again, nothing new is found and nothing is recorded twice.
+    // Asked again, nothing is new: the pass has nothing to cover and asks the model nothing.
     let again = w.post(URI, &f.admin_token, json!({})).await;
     assert_eq!(again.status, StatusCode::ACCEPTED);
+    assert_eq!(again.json()["full"], false);
     let s2 = status(&w, &f).await;
     assert_eq!(s2["status"], "done");
     assert_ne!(s2["pass"], s["pass"]);
+    assert_eq!(s2["statements_total"], 0);
+    assert_eq!(s2["model_calls"], 0);
     assert_eq!(s2["conflicts_found"], 0);
     assert_eq!(conflicts(&w, &f).await, 2);
+
+    // `full` asks about everything again, and still records nothing twice.
+    let full = w.post(URI, &f.admin_token, json!({ "full": true })).await;
+    assert_eq!(full.status, StatusCode::ACCEPTED, "{}", full.text());
+    assert_eq!(full.json()["full"], true);
+    let s3 = status(&w, &f).await;
+    assert_eq!(s3["status"], "done");
+    assert_eq!(s3["full"], true);
+    assert_eq!(s3["statements_total"], 4);
+    assert_eq!(s3["model_calls"], 3);
+    assert_eq!(s3["conflicts_found"], 0);
+    assert_eq!(conflicts(&w, &f).await, 2);
+}
+
+#[tokio::test]
+async fn reading_the_status_writes_nothing() {
+    let w = World::new();
+    let f = w.tenant("acme-co").await;
+    missed(&w, &f, 1).await;
+    assert_eq!(status(&w, &f).await["status"], "idle");
+    let before = commits(&w, &f).await;
+    for _ in 0..5 {
+        assert_eq!(status(&w, &f).await["status"], "idle");
+    }
+    assert_eq!(commits(&w, &f).await, before, "idle reads leave no commit");
+
+    let r = w.post(URI, &f.admin_token, json!({})).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text());
+    assert_eq!(status(&w, &f).await["status"], "done");
+    let before = commits(&w, &f).await;
+    for _ in 0..5 {
+        assert_eq!(status(&w, &f).await["status"], "done");
+    }
+    assert_eq!(
+        commits(&w, &f).await,
+        before,
+        "reads of a pass leave no commit"
+    );
+    let audit = w.get("/v1/audit", &f.admin_token).await;
+    assert!(!audit.text().contains("conflict_recheck_status"));
 }
 
 #[tokio::test]
@@ -159,16 +211,21 @@ async fn it_stops_at_the_ceiling_and_says_so() {
     assert_eq!(s["status"], "stopped_at_cap", "{s}");
     assert_eq!(s["model_calls"], 4);
     assert_eq!(s["max_model_calls"], 4);
-    assert_eq!(s["statements_checked"], 4);
+    assert_eq!(
+        s["statements_checked"], 5,
+        "the first statement of the pass makes no call"
+    );
     assert_eq!(s["statements_total"], 10);
     assert!(s["finished_at"].is_string());
-    // A stopped pass is not running: another may be started, with room to finish.
+    // A stopped pass is not running: another may be started, with room to finish. It covers
+    // only what the first did not reach.
     let r = w
         .post(URI, &f.admin_token, json!({ "max_model_calls": 100 }))
         .await;
     assert_eq!(r.status, StatusCode::ACCEPTED);
     let s = status(&w, &f).await;
     assert_eq!(s["status"], "done");
+    assert_eq!(s["statements_total"], 5);
     assert_eq!(conflicts(&w, &f).await, 5);
 }
 

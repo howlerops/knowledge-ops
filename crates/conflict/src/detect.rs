@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::carry::{Carry, Kept};
+use crate::recheck::{Mark, Scope};
 use crate::repin;
 use crate::{ConflictError, DetectConfig, Detection, Relation, eligible, structurally_contradict};
 
@@ -848,8 +849,29 @@ async fn subject_name(run: &Run<'_>, subject: NodeId) -> Result<Option<String>, 
 /// linked to this one, statements naming this subject, lexical neighbours, and the nearest
 /// claims by meaning when an index is supplied. Everything is read as the system.
 /// Whether `c` may be a candidate for `n`: another eligible claim that is not a later new claim.
-fn is_other(c: &Claim, n: &Claim, later: &[ClaimId]) -> bool {
-    c.id != n.id && eligible(c) && !later.contains(&c.id)
+///
+/// A re-check pass (spec 0199) also leaves out a candidate the pass will check itself later: that
+/// pair is judged once, from the later statement.
+#[derive(Clone, Copy)]
+struct Excl<'a> {
+    later: &'a [ClaimId],
+    pass: Option<&'a Scope>,
+}
+
+fn mark_of(c: &Claim) -> Mark {
+    Mark {
+        at: c.asserted_at,
+        id: c.id,
+    }
+}
+
+fn is_other(c: &Claim, n: &Claim, ex: Excl<'_>) -> bool {
+    c.id != n.id
+        && eligible(c)
+        && !ex.later.contains(&c.id)
+        && !ex
+            .pass
+            .is_some_and(|s| s.postpones(&mark_of(n), &mark_of(c)))
 }
 
 /// With a text index, the claims asked for to find the statements that name a subject: this
@@ -864,7 +886,7 @@ const NAME_MATCH_MIN: usize = 64;
 async fn gather_candidates(
     run: &mut Run<'_>,
     n: &Claim,
-    later: &[ClaimId],
+    later: Excl<'_>,
     config: &DetectConfig,
     index: Option<&NearIndex>,
 ) -> Result<Vec<Claim>, ConflictError> {
@@ -911,7 +933,9 @@ async fn gather_candidates(
             about_linked.extend(
                 known
                     .iter()
-                    .filter(|(id, eligible)| **eligible && **id != n.id && !later.contains(id))
+                    .filter(|(id, eligible)| {
+                        **eligible && **id != n.id && !later.later.contains(id)
+                    })
                     .map(|(id, _)| *id),
             );
             continue;
@@ -1183,6 +1207,9 @@ pub(crate) struct Setup<'a> {
     pub carry: Option<&'a Carry>,
     /// Most conflict checks in flight at once (at least 1).
     pub max_checks: usize,
+    /// The re-check pass this run is part of, if any (spec 0199): a pair with a statement the
+    /// pass checks later is left to that check.
+    pub postpone: Option<Scope>,
 }
 
 /// The conflict-check request for `n` against `candidates` (numbered from 0).
@@ -1410,6 +1437,7 @@ impl<'a> Run<'a> {
                 supports: Vec::new(),
                 contradictions: Vec::new(),
                 opened: Vec::new(),
+                unchecked: Vec::new(),
                 commit: None,
             },
         })
@@ -1498,7 +1526,10 @@ async fn check_claims(
         if !eligible(&n) {
             continue;
         }
-        let later: &[ClaimId] = &order[i + 1..];
+        let later = Excl {
+            later: &order[i + 1..],
+            pass: setup.postpone.as_ref(),
+        };
 
         let judged_by_model = config.use_model && config.neighbours > 0;
         if !judged_by_model {
@@ -1551,6 +1582,7 @@ async fn check_claims(
         // pass checks it again.
         let Some(reply) = reply else {
             retries.unusable_pairwise(ctx.tenant(), job.claim);
+            run.out.unchecked.push(job.claim);
             continue;
         };
         retries.usable_pairwise(ctx.tenant(), job.claim);

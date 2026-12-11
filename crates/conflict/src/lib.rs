@@ -77,6 +77,9 @@ pub struct Detection {
     pub contradictions: Vec<(ClaimId, ClaimId)>,
     /// The conflicts this call opened, as opposed to extended or merged into another.
     pub opened: Vec<ConflictId>,
+    /// Claims whose check got no usable answer from the model: they are not found clean, and a
+    /// re-check pass looks at them again (spec 0199).
+    pub unchecked: Vec<ClaimId>,
     pub commit: Option<Commit>,
 }
 
@@ -170,6 +173,8 @@ pub struct ConflictEngine {
     per_subject_reads: bool,
     /// Most conflict checks in flight at once ([`MAX_CONCURRENT_CHECKS`] unless changed).
     check_concurrency: usize,
+    /// The re-check pass this engine serves, if any (spec 0199).
+    pass: Option<recheck::Scope>,
 }
 
 impl ConflictEngine {
@@ -185,6 +190,7 @@ impl ConflictEngine {
             shared: None,
             per_subject_reads: false,
             check_concurrency: MAX_CONCURRENT_CHECKS,
+            pass: None,
         }
     }
 
@@ -215,7 +221,16 @@ impl ConflictEngine {
             shared: self.shared.clone(),
             per_subject_reads: self.per_subject_reads,
             check_concurrency: self.check_concurrency,
+            pass: None,
         }
+    }
+
+    /// The same engine for a batch of a re-check pass over `scope` (spec 0199): a pair with a
+    /// statement the pass checks later is left to that check, so each pair is judged once.
+    #[must_use]
+    pub fn for_pass(mut self, scope: recheck::Scope) -> Self {
+        self.pass = Some(scope);
+        self
     }
 
     /// Also draws candidates from the claims nearest in meaning to each new claim. Use the
@@ -303,6 +318,7 @@ impl ConflictEngine {
                 per_claim_reads: self.per_claim_reads,
                 carry: carry.as_deref(),
                 max_checks: self.check_concurrency,
+                postpone: self.pass,
             },
             ctx,
             branch,
@@ -368,6 +384,7 @@ impl ConflictEngine {
             per_claim_reads: self.per_claim_reads,
             carry,
             max_checks: self.check_concurrency,
+            postpone: self.pass,
         }
     }
 
@@ -430,6 +447,7 @@ impl ConflictEngine {
                 per_claim_reads: self.per_claim_reads,
                 carry: carry.as_deref(),
                 max_checks: self.check_concurrency,
+                postpone: self.pass,
             },
             ctx,
             branch,

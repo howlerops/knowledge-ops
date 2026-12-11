@@ -684,6 +684,8 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   (`NotPermitted`); the pass then ends `stopped_at_cap` without advancing the cursor. Settle's own calls are
   metered but not counted. `DEFAULT_RECHECK_MODEL_CALLS` = 500 (the API lowers it to the tenant's token
   quota left / 1,500 when one is set).
+- Incremental: `start_recheck(ctx, ceiling, full, now)` begins a pass that covers what the last one did not
+  reach and what was asserted since (`full`: everything); with nothing to cover it ends `done` with no call.
 - Restart: the cursor is in the graph. `start_recheck` on a running pass with no job returns `Resumed`;
   `Job::Tick` calls `resume_orphaned_recheck`; a dead-lettered batch ends the pass as `failed`.
 - `RecheckStart::AlreadyRunning` is an `Ok` variant (the API makes it a 409), not an error.

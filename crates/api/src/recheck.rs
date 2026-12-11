@@ -2,7 +2,7 @@
 //!
 //! `POST /v1/conflicts/recheck` starts a pass and `GET /v1/conflicts/recheck` says where it
 //! stands. Thin: the runtime owns the pass (`ko_worker::TenantRuntime::start_recheck`, the batch
-//! job in `ko-worker`), each handler authorizes, delegates and leaves an audit entry. Numbers,
+//! job in `ko-worker`), each handler authorizes and delegates; starting a pass leaves an audit entry, reading it does not. Numbers,
 //! ids and times only; never a statement.
 
 use std::sync::Arc;
@@ -43,6 +43,9 @@ pub(crate) fn routes() -> Router<ApiState> {
 #[serde(deny_unknown_fields)]
 struct StartBody {
     max_model_calls: Option<u64>,
+    /// Examine every statement again, not only what is new since the last pass.
+    #[serde(default)]
+    full: bool,
 }
 
 /// The ceiling when the caller names none: [`DEFAULT_RECHECK_MODEL_CALLS`] (500), or less when
@@ -79,6 +82,8 @@ fn pass_json(pass: Option<&RecheckPass>) -> Value {
             "max_model_calls": null,
             "conflicts_found": 0,
             "contradictions_found": 0,
+            "full": false,
+            "statements_unchecked": 0,
             "started_at": null,
             "finished_at": null,
         });
@@ -94,13 +99,16 @@ fn pass_json(pass: Option<&RecheckPass>) -> Value {
         // `contradictions_found` only.
         "conflicts_found": p.conflicts_opened,
         "contradictions_found": p.contradictions,
+        "full": p.full,
+        // Statements the model gave no usable answer for; the next pass looks at them again.
+        "statements_unchecked": p.unchecked,
         "started_at": p.started_at.to_rfc3339(),
         "finished_at": p.finished_at.map(|t| t.to_rfc3339()),
     })
 }
 
-/// `POST /v1/conflicts/recheck` `{ "max_model_calls"?: n }`: starts a pass over the workspace's
-/// current statements. 202 with the pass id and its ceiling; 409 `recheck_running` while one is
+/// `POST /v1/conflicts/recheck` `{ "max_model_calls"?: n, "full"?: bool }`: starts a pass over what is
+/// new since the last one and what it did not reach (`full`: every statement). 202 with the pass id and its ceiling; 409 `recheck_running` while one is
 /// running; 400 for a ceiling of 0 or over [`MAX_MODEL_CALLS`]; 429 when the daily token quota
 /// is spent. Admin. A pass that stopped with its process is carried on (`resumed: true`).
 async fn start(
@@ -124,7 +132,7 @@ async fn start(
     };
     let started = auth
         .rt
-        .start_recheck(&auth.ctx(), Some(ceiling), Utc::now())
+        .start_recheck(&auth.ctx(), Some(ceiling), body.full, Utc::now())
         .await?;
     let (pass, resumed) = match started {
         RecheckStart::AlreadyRunning(pass) => {
@@ -144,6 +152,7 @@ async fn start(
             "pass": pass.id,
             "max_model_calls": pass.max_model_calls,
             "statements_total": pass.total,
+            "full": pass.full,
             "resumed": resumed,
         }),
     )
@@ -156,6 +165,7 @@ async fn start(
             "status": RecheckStatus::Running.as_str(),
             "statements_total": pass.total,
             "max_model_calls": pass.max_model_calls,
+            "full": pass.full,
             "resumed": resumed,
         })),
     ))
@@ -164,15 +174,9 @@ async fn start(
 /// `GET /v1/conflicts/recheck`: the latest pass. `status` is `idle` (none was ever started),
 /// `running`, `done`, `stopped_at_cap` or `failed`; with the statements checked and the total,
 /// the model calls used and their ceiling, the conflicts found and the start and finish times.
-/// Admin; the read is audited.
+/// Admin. A read: it writes nothing (no audit entry, no commit), so a page may poll it.
 async fn status(auth: Authed) -> ApiResult<Json<Value>> {
     require_admin(&auth).await?;
     let pass = auth.rt.recheck_status(&auth.ctx()).await?;
-    audit::record(
-        &auth,
-        "conflict_recheck_status",
-        json!({ "pass": pass.as_ref().map(|p| p.id), "status": pass.as_ref().map_or("idle", |p| p.status.as_str()) }),
-    )
-    .await?;
     Ok(Json(pass_json(pass.as_ref())))
 }

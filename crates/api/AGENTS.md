@@ -798,12 +798,13 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
 
 ## Re-check of saved statements (spec 0199)
 
-- `src/recheck.rs`, admin only, both calls audited (`conflict_recheck_start`, `conflict_recheck_status`).
-  `POST /v1/conflicts/recheck {"max_model_calls"?: n}` answers 202 `{pass, status, statements_total,
+- `src/recheck.rs`, admin only. The POST is audited (`conflict_recheck_start`); the GET writes nothing (no
+  audit entry, no commit: a page polls it). `POST /v1/conflicts/recheck {"max_model_calls"?: n, "full"?: bool}` answers 202 `{pass, status, statements_total,
   max_model_calls, resumed}`, or 409 `recheck_running` (`details.pass`) when one runs; 400 for 0, over
   100,000, or unknown fields; 429 when the tenant's quota is spent. `GET` answers `{status, pass,
   statements_checked, statements_total, model_calls, max_model_calls, conflicts_found,
-  contradictions_found, started_at, finished_at}`; status `idle` has nulls and zeros.
+  contradictions_found, full, statements_unchecked, started_at, finished_at}`; status `idle` has nulls and
+  zeros. A pass covers only what is new since the last one and what it did not reach; `full` covers everything.
 - Default ceiling: 500 calls, or when `KO_QUOTA_TOKENS_PER_DAY` is set, tokens left today / 1,500 (1..=500).
 - `conflicts_found` is conflicts opened by the pass; `contradictions_found` counts the pairs recorded.
 - Tests: `tests/recheck.rs` (memory queue; the Postgres-queue test runs with `KO_TEST_DATABASE_URL`).

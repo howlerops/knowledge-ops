@@ -151,7 +151,7 @@ impl Lab {
     }
 
     async fn start(&self, t: &T, cap: Option<u64>) -> RecheckStart {
-        t.rt.start_recheck(&t.admin_ctx(), cap, pass_at())
+        t.rt.start_recheck(&t.admin_ctx(), cap, false, pass_at())
             .await
             .unwrap()
     }
@@ -361,7 +361,7 @@ async fn it_carries_on_from_its_cursor_after_the_worker_that_ran_it_was_lost() {
     let t2 = rt2.tenant(lab.t.id()).await.unwrap();
     // Asking to start again carries the pass on rather than beginning another.
     let resumed = t2
-        .start_recheck(&lab.t.admin_ctx(), None, pass_at())
+        .start_recheck(&lab.t.admin_ctx(), None, false, pass_at())
         .await
         .unwrap();
     assert!(
@@ -379,9 +379,10 @@ async fn it_carries_on_from_its_cursor_after_the_worker_that_ran_it_was_lost() {
     assert_eq!(done.status, RecheckStatus::Done);
     assert_eq!((done.checked, done.total), (20, 20));
     assert_eq!(done.contradictions, 10);
-    // The first 8 were not checked again: every claim was asked about exactly once.
-    assert_eq!(lab.checks() - base, 20);
-    assert_eq!(done.model_calls, 20);
+    // The first 8 were not checked again: every claim but the first of the pass (nothing comes
+    // before it) was asked about exactly once.
+    assert_eq!(lab.checks() - base, 19);
+    assert_eq!(done.model_calls, 19);
     assert_eq!(lab.t.all::<Conflict>().await.len(), 10);
 }
 
@@ -435,7 +436,13 @@ async fn only_an_admin_starts_or_reads_a_pass() {
     let lab = lab().await;
     let member = lab.t.add_person("Bo", &[]).await;
     let ctx = lab.t.rt_ctx(member);
-    assert!(lab.t.rt.start_recheck(&ctx, None, pass_at()).await.is_err());
+    assert!(
+        lab.t
+            .rt
+            .start_recheck(&ctx, None, false, pass_at())
+            .await
+            .is_err()
+    );
     assert!(lab.t.rt.recheck_status(&ctx).await.is_err());
     assert_eq!(lab.e.queue.pending().await, 0);
 }
@@ -457,7 +464,8 @@ async fn it_stops_at_the_ceiling_and_says_so() {
         11,
         "not one request past the ceiling"
     );
-    assert_eq!(pass.checked, 11);
+    // Batches of 8 and 4 statements: the first one of the pass makes no call.
+    assert_eq!(pass.checked, 12);
     assert!(pass.checked < pass.total);
     assert!(pass.finished_at.is_some());
     assert!(
@@ -465,13 +473,15 @@ async fn it_stops_at_the_ceiling_and_says_so() {
         "no further batch is queued"
     );
 
-    // Asking again begins a new pass from the start, with its own ceiling; what the first one
-    // recorded is not recorded twice.
+    // Asking again begins a new pass with its own ceiling, from where the first one got to: only
+    // the 8 statements it did not reach are looked at. What the first one recorded is not
+    // recorded twice.
     let found_first = lab.t.all::<Conflict>().await.len();
     lab.start(&lab.t, Some(1_000)).await;
     lab.run().await;
     let second = lab.pass(&lab.t).await;
     assert_eq!(second.status, RecheckStatus::Done);
+    assert_eq!((second.total, second.checked), (8, 8));
     assert_eq!(lab.t.all::<Conflict>().await.len(), 10);
     assert!(
         found_first < 10,
@@ -533,7 +543,7 @@ async fn live_saves_wait_for_one_batch_at_most() {
         .count();
     assert_eq!(
         checks_before,
-        ko_conflict::recheck::DEFAULT_BATCH,
+        ko_conflict::recheck::DEFAULT_BATCH - 1, // the first statement of the pass makes no call
         "the save was worked after the first batch, before the second"
     );
     let pass = lab.pass(&lab.t).await;
@@ -671,4 +681,132 @@ async fn a_batch_that_keeps_failing_ends_the_pass_as_failed() {
         lab.start(&lab.t, None).await,
         RecheckStart::Started(_)
     ));
+}
+
+/// Starts a pass at `now` and works it through.
+async fn pass_at_time(lab: &Lab, cap: Option<u64>, full: bool, now: DateTime<Utc>) -> RecheckPass {
+    let started = lab
+        .t
+        .rt
+        .start_recheck(&lab.t.admin_ctx(), cap, full, now)
+        .await
+        .unwrap();
+    assert!(matches!(started, RecheckStart::Started(_)), "{started:?}");
+    Worker::new(lab.e.rt.clone()).run_until_idle(now).await;
+    assert!(lab.e.queue.dead().await.is_empty());
+    lab.pass(&lab.t).await
+}
+
+#[tokio::test]
+async fn a_second_pass_on_unchanged_data_makes_no_model_call() {
+    let lab = lab().await;
+    lab.missed(3).await;
+    let first = pass_at_time(&lab, None, false, pass_at()).await;
+    assert_eq!(first.status, RecheckStatus::Done);
+    assert_eq!(first.contradictions, 3);
+    let calls = lab.checks();
+
+    let second = pass_at_time(&lab, None, false, pass_at() + Duration::hours(1)).await;
+    assert_eq!(second.status, RecheckStatus::Done);
+    assert_ne!(second.id, first.id);
+    assert_eq!(
+        (second.total, second.checked, second.model_calls),
+        (0, 0, 0)
+    );
+    assert_eq!(lab.checks(), calls, "nothing was asked");
+    assert!(!second.full);
+    assert_eq!(lab.t.all::<Conflict>().await.len(), 3);
+}
+
+#[tokio::test]
+async fn after_one_new_statement_a_pass_makes_only_that_statements_calls() {
+    let lab = lab().await;
+    lab.missed(3).await;
+    pass_at_time(&lab, None, false, pass_at()).await;
+    let conflicts = lab.t.all::<Conflict>().await.len();
+
+    // A new statement whose check fails when it is saved, a day later.
+    let saved = ts() + Duration::days(1);
+    lab.judge_down.store(true, Ordering::SeqCst);
+    lab.save_for(&lab.t, "term_0", "90", None, saved).await;
+    lab.judge_down.store(false, Ordering::SeqCst);
+    let calls = lab.checks();
+
+    let pass = pass_at_time(&lab, None, false, saved + Duration::hours(1)).await;
+    assert_eq!(pass.status, RecheckStatus::Done);
+    assert_eq!((pass.total, pass.checked), (1, 1));
+    assert_eq!(pass.model_calls, 1);
+    assert_eq!(
+        lab.checks() - calls,
+        1,
+        "one request, for the new statement"
+    );
+    // It disagrees with the 30 and the 60 of its matter: two pairs, joining that matter's
+    // conflict.
+    assert_eq!(pass.contradictions, 2);
+    assert_eq!(lab.t.all::<Conflict>().await.len(), conflicts);
+}
+
+#[tokio::test]
+async fn full_looks_at_everything_again() {
+    let lab = lab().await;
+    lab.missed(3).await; // 6 statements, 5 calls in a pass
+    let first = pass_at_time(&lab, None, false, pass_at()).await;
+    assert_eq!(first.model_calls, 5);
+    let calls = lab.checks();
+
+    let full = pass_at_time(&lab, None, true, pass_at() + Duration::hours(1)).await;
+    assert!(full.full);
+    assert_eq!(full.status, RecheckStatus::Done);
+    assert_eq!((full.total, full.checked), (6, 6));
+    assert_eq!(full.model_calls, 5, "the same calls as the first pass");
+    assert_eq!(lab.checks() - calls, 5);
+    // The pairs were known: nothing recorded or opened again.
+    assert_eq!((full.contradictions, full.conflicts_opened), (0, 0));
+    assert_eq!(lab.t.all::<Conflict>().await.len(), 3);
+}
+
+#[tokio::test]
+async fn statements_the_model_gave_no_answer_for_are_looked_at_by_the_next_pass() {
+    let lab = lab().await;
+    lab.missed(2).await; // 4 statements
+    // The judge is still down during the pass: nothing usable comes back.
+    lab.judge_down.store(true, Ordering::SeqCst);
+    let first = pass_at_time(&lab, None, false, pass_at()).await;
+    assert_eq!(first.status, RecheckStatus::Done);
+    assert_eq!(first.contradictions, 0);
+    assert_eq!(
+        first.unchecked, 3,
+        "the first of them had nothing to be asked about"
+    );
+    assert!(first.hold.is_some());
+    lab.judge_down.store(false, Ordering::SeqCst);
+
+    // The pass after it starts from the first one it could not judge, though it ended `done`.
+    let second = pass_at_time(&lab, None, false, pass_at() + Duration::hours(1)).await;
+    assert_eq!(second.status, RecheckStatus::Done);
+    assert_eq!(second.contradictions, 2);
+    assert_eq!(second.unchecked, 0);
+    assert!(second.total >= 3);
+    let third = pass_at_time(&lab, None, false, pass_at() + Duration::hours(2)).await;
+    assert_eq!(
+        (third.total, third.model_calls),
+        (0, 0),
+        "now it is all covered"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_that_stopped_at_its_ceiling_is_finished_by_the_next_one_only() {
+    let lab = lab().await;
+    lab.missed(5).await; // 10 statements
+    let first = pass_at_time(&lab, Some(4), false, pass_at()).await;
+    assert_eq!(first.status, RecheckStatus::StoppedAtCap);
+    let done_by_first = first.checked;
+    let calls = lab.checks();
+    let second = pass_at_time(&lab, None, false, pass_at() + Duration::hours(1)).await;
+    assert_eq!(second.status, RecheckStatus::Done);
+    assert_eq!(second.total, 10 - done_by_first);
+    assert_eq!(lab.t.all::<Conflict>().await.len(), 5);
+    assert!(lab.checks() - calls <= (10 - done_by_first) as usize);
 }
