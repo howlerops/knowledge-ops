@@ -10,6 +10,9 @@ use std::time::Instant;
 
 struct Clock {
     first: Instant,
+    /// Set by [`write_report`]: the start is over and later marks are ignored, so code that
+    /// also runs on every request (a tenant's runtime) records nothing after the start.
+    done: bool,
     uptime_at_first: Option<f64>,
     steps: Vec<(&'static str, u128)>,
 }
@@ -30,9 +33,13 @@ pub fn mark(step: &'static str) {
     let Ok(mut clock) = CLOCK.lock() else { return };
     let clock = clock.get_or_insert_with(|| Clock {
         first: Instant::now(),
+        done: false,
         uptime_at_first: uptime(),
         steps: Vec::new(),
     });
+    if clock.done {
+        return;
+    }
     let ms = clock.first.elapsed().as_millis();
     clock.steps.push((step, ms));
     tracing::info!(step, ms, "start step");
@@ -55,6 +62,11 @@ pub fn report() -> serde_json::Value {
 /// Writes [`report`] to `KO_DATA_DIR/last-start.json` when that variable is set. A failure is
 /// logged and otherwise ignored: the report is for people, the start does not depend on it.
 pub fn write_report() {
+    if let Ok(mut clock) = CLOCK.lock()
+        && let Some(c) = clock.as_mut()
+    {
+        c.done = true;
+    }
     let Some(dir) = std::env::var_os("KO_DATA_DIR") else {
         return;
     };

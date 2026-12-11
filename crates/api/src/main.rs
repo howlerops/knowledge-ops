@@ -524,6 +524,7 @@ pub async fn dev_bootstrap_shared(
 
 async fn run() -> Result<(), String> {
     ko_api::startup::mark("process started");
+    ko_worker::set_start_step_hook(ko_api::startup::mark);
     let bind = var("KO_BIND").unwrap_or_else(|| "127.0.0.1:8080".to_owned());
     let slug = var("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());

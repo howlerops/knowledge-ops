@@ -529,6 +529,7 @@ pub async fn bootstrap_admin(
     else {
         return Ok(Bootstrap::NoWorkspace);
     };
+    crate::startup::mark("first admin: workspace found");
     let dir = si.directory();
     let tenant = tenant.id;
     let counted: BTreeSet<PersonId> = counted_admins(state, dir, tenant)
@@ -536,7 +537,9 @@ pub async fn bootstrap_admin(
         .into_iter()
         .map(|r| r.id)
         .collect();
+    crate::startup::mark("first admin: admins counted");
     let members = dir.members(tenant).await.map_err(directory_error)?;
+    crate::startup::mark("first admin: members read");
     if members.iter().any(|m| counted.contains(&m.id)) {
         return Ok(Bootstrap::NotNeeded);
     }

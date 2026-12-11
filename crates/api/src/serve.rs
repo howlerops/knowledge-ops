@@ -1070,8 +1070,11 @@ async fn dev_bootstrap_with(
             }
         }
         Some(tenant) => {
+            crate::startup::mark("tenant: found in the registry");
             rename_to_configured(runtime, &tenant, configured_name).await;
+            crate::startup::mark("tenant: name checked");
             let rt = runtime.tenant(tenant.id).await?;
+            crate::startup::mark("tenant: runtime built");
             let ctx = rt.system_ctx();
             let view = match rt.graph.view(&ctx, &Ref::main()).await {
                 Ok(view) => view,
@@ -1087,6 +1090,7 @@ async fn dev_bootstrap_with(
                 }
                 Err(e) => return Err(e.into()),
             };
+            crate::startup::mark("tenant: graph view open");
             let found = view
                 .records::<Person>()
                 .await?
@@ -1098,6 +1102,7 @@ async fn dev_bootstrap_with(
                         .is_some_and(|e| e.eq_ignore_ascii_case(&cfg.admin_email))
                 })
                 .map(|r| r.value.id);
+            crate::startup::mark("tenant: people read");
             let person = match found {
                 Some(id) => id,
                 None => {
@@ -1117,6 +1122,7 @@ async fn dev_bootstrap_with(
     // Spec 0196: the dev admin cannot be locked out. The erase route refuses this identity; a
     // marker written some other way is lifted at start, so a restart always brings it back.
     let rt = runtime.tenant(identity.tenant).await?;
+    crate::startup::mark("tenant: runtime built again");
     rt.graph
         .restore_person(&rt.ctx(ko_kernel::Actor::System), identity.person, now)
         .await?;

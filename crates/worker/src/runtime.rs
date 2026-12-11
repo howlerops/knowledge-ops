@@ -50,6 +50,20 @@ pub trait ModelSource: Send + Sync {
     }
 }
 
+static START_STEP: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::new();
+
+/// Lets the server record how long the parts of a start take (`ko_api::startup::mark`). The
+/// hook is told the name of each step; it decides when the start is over and later steps count.
+pub fn set_start_step_hook(hook: fn(&'static str)) {
+    let _ = START_STEP.set(hook);
+}
+
+fn start_step(step: &'static str) {
+    if let Some(hook) = START_STEP.get() {
+        hook(step);
+    }
+}
+
 /// The same model set for every tenant (dev, tests).
 pub struct FixedModels(pub ModelSet);
 
@@ -794,14 +808,18 @@ impl Runtime {
             .get(id)
             .await?
             .ok_or(RuntimeError::UnknownTenant(id))?;
+        start_step("tenant runtime: registry read");
         // Also the active-status gate.
         tenant_ctx(&tenant, Actor::System)?;
         let models = self.models.models_for(&tenant).await?;
+        start_step("tenant runtime: models ready");
         models.validate(tenant.regulated)?;
         // A tenant's own provider settings mean its own credential, so its own rate limit; every
         // other tenant calls with the platform's credential and shares one limiter.
         let limit_scope = self.models.limit_scope(&tenant).await?;
+        start_step("tenant runtime: limit scope read");
         let connectors = self.connectors.connectors_for(&tenant).await?;
+        start_step("tenant runtime: connectors ready");
         let settings = SkillSettings {
             allowed_actions: self.allowed_actions.clone(),
             regulated: tenant.regulated,
@@ -829,6 +847,7 @@ impl Runtime {
                 pack_refresh_delay: self.pack_refresh_delay,
             },
         );
+        start_step("tenant runtime: built");
         // Crash repair, once per tenant after start. A failure is logged and tried again on
         // the tenant's next use; it never keeps the tenant from working.
         let first = self
@@ -842,6 +861,9 @@ impl Runtime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
+        }
+        if first {
+            start_step("tenant runtime: crash repair done");
         }
         Ok(rt)
     }
