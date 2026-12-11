@@ -1,0 +1,6 @@
+id = "0207"
+commit = "3a4139b"
+landed_at = "2026-12-11T17:21:48Z"
+agent = "w0207"
+tests_passed = 246
+notes = "Blocks drawn natively, save to Vault, document editor with versions. No beside-the-chat panel. Not seen on an iPhone."
