@@ -4,6 +4,6 @@ spec = "docs/specs/0206-answer-blocks.md"
 wave = "112"
 kind = "code"
 depends_on = ["0204"]
-owns = ["crates/answer/**"]
+owns = ["crates/answer/**", "docs/evals/0206-answer-blocks.md", "evals/0206-blocks/**"]
 crates = ["ko-answer"]
 harness = "claude-code-standard"

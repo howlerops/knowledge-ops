@@ -23,6 +23,9 @@ export interface AudienceOption {
   onHint?: string;
 }
 
+/** A label as it starts a line: "the Sales team" is "The Sales team". */
+const sentence = (label: string) => label.charAt(0).toUpperCase() + label.slice(1);
+
 function Row(props: { option: AudienceOption; verb: string; onPick: (id: string) => void }) {
   const o = () => props.option;
   return (
@@ -37,7 +40,7 @@ function Row(props: { option: AudienceOption; verb: string; onPick: (id: string)
           <Icon name="check" tone="accent" />
         </If>
       </View>
-      <Text class={`min-w-0 flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${o().on ? "font-medium text-text" : "text-text"}`}>{o().label}</Text>
+      <Text class={`min-w-0 flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${o().on ? "font-medium text-text" : "text-text"}`}>{sentence(o().label)}</Text>
       <If when={o().on}>
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{o().onHint ?? "Has it"}</Text>
       </If>
@@ -195,7 +198,11 @@ export function AudiencePicker(props: {
         </Sheet>
       </If>
       <Each of={props.audience ?? []} key={(a) => a}>
-        {(a) => <Chip label={a()} icon="users" />}
+        {(a) => (
+          <View class="self-center">
+            <Chip label={a()} icon="users" />
+          </View>
+        )}
       </Each>
     </View>
   );
