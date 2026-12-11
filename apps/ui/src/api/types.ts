@@ -22,6 +22,55 @@ export interface AuthConfig {
   /** The button label's provider ("Google"); null without OpenID Connect. */
   provider_name: string | null;
   dev_tokens: boolean;
+  /** Sign-in by emailed link is on (spec 0208). The server leaves the key out when it is off. */
+  magic_link?: boolean;
+}
+
+/** One person of the workspace, as `GET /v1/members` lists them (spec 0208). Admins only. */
+export interface Member {
+  id: string;
+  name: string;
+  email: string | null;
+  admin: boolean;
+  active: boolean;
+  /** RFC 3339, or null when the person never signed in. */
+  last_sign_in: string | null;
+  invited_by: string | null;
+  /** Never signed in. */
+  pending: boolean;
+}
+
+export interface MemberList {
+  members: Member[];
+  /** An identity provider (SCIM) owns adding, renaming, activating and deactivating. */
+  scim_managed: boolean;
+  /** Sign-in by emailed link is on: an invitation can send one. */
+  magic_link: boolean;
+}
+
+export interface MemberAdded {
+  member: Member;
+  link_sent: boolean;
+}
+
+export interface MemberInput {
+  email: string;
+  name?: string;
+  admin?: boolean;
+  send_link?: boolean;
+}
+
+export interface MemberChange {
+  admin?: boolean;
+  active?: boolean;
+  name?: string;
+}
+
+/** `POST /v1/members/{id}/signin-link`: a one-time link to hand over. */
+export interface SigninLink {
+  url: string;
+  expires_at: string;
+  expires_in_seconds: number;
 }
 
 export interface ErrorBody {

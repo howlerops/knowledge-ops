@@ -7,7 +7,7 @@
 //    A reload, or a second tab, restores the session from the cookie.
 //  - The dev token (only where the server enables it): a bearer token held in memory.
 
-import { UrlScheme, openUrl, signal } from "nsh";
+import { UrlScheme, batch, openUrl, signal } from "nsh";
 import { api, ApiError, describeError, setPersonErasedHandler, setSessionEndedHandler, setToken } from "../api";
 import type { AuthConfig, Me } from "../api";
 import { resetAdminState } from "./admin";
@@ -18,6 +18,7 @@ import { resetCustomise } from "./customise";
 import { resetDev } from "./dev";
 import { startMods, stopMods } from "../mods/state";
 import { resetInterviewList } from "./interviews";
+import { resetMembers } from "./members";
 import { resetVault } from "./vault";
 import { resetDocs } from "./docs";
 import { refreshMemory, resetMemory } from "./memory";
@@ -35,6 +36,188 @@ export const authConfig = signal<AuthConfig | null>(null);
 export const sessionChecking = signal(true);
 /** True while the sign-in tab is open and this one waits for it. */
 export const waitingForProvider = signal(false);
+
+// --- Sign-in by emailed link (spec 0208) ---------------------------------------------------------
+
+/** What is typed in the email box of the sign-in card. */
+export const emailText = signal("");
+/** "form": the box; "sent": the "Check your email" state, the same for any address. */
+export const emailPhase = signal<"form" | "sent">("form");
+export const emailBusy = signal(false);
+export const emailError = signal<string | null>(null);
+/** The clock the "Send again" countdown reads (milliseconds), moved once a second while it matters. */
+export const emailClock = signal(Date.now());
+let sentAt = 0;
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+/** How long after a link was asked for the next one may be asked for. */
+export const RESEND_AFTER_MS = 30_000;
+/** Whether the dev-token box under "Sign in with a token" is open (only matters when links are on). */
+export const tokenOpen = signal(false);
+
+/** Seconds until "Send again" is allowed; 0 when it is. */
+export const resendIn = (): number => Math.max(0, Math.ceil((sentAt + RESEND_AFTER_MS - emailClock()) / 1000));
+
+function stopClock(): void {
+  if (clockTimer !== undefined) clearInterval(clockTimer);
+  clockTimer = undefined;
+}
+
+function startClock(): void {
+  stopClock();
+  emailClock.set(Date.now());
+  clockTimer = setInterval(() => {
+    emailClock.set(Date.now());
+    if (resendIn() === 0) stopClock();
+  }, 1000);
+}
+
+/** When to try again, in words, from the server's `retry_after_seconds`. */
+export function waitWords(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "in a moment";
+  if (seconds < 90) return `in ${Math.ceil(seconds)} seconds`;
+  return `in ${Math.ceil(seconds / 60)} minutes`;
+}
+
+/** The server's refusal of a request for a link, in words. Never says whether the address is known. */
+function startFailure(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.status === 400) return "That does not look like an email address.";
+    if (e.status === 429) {
+      const d = e.details as { retry_after_seconds?: unknown } | undefined;
+      const s = typeof d?.retry_after_seconds === "number" ? d.retry_after_seconds : null;
+      return `Too many tries. Try again ${waitWords(s)}.`;
+    }
+  }
+  return describeError(e);
+}
+
+/** Asks for a sign-in link. The answer is the same for any well-formed address, so is what the screen says. */
+export async function sendLink(): Promise<void> {
+  if (emailBusy()) return;
+  const email = emailText().trim();
+  if (email === "") {
+    emailError.set("That does not look like an email address.");
+    return;
+  }
+  batch(() => {
+    emailBusy.set(true);
+    emailError.set(null);
+  });
+  try {
+    await api.magicStart(email);
+    batch(() => {
+      emailPhase.set("sent");
+      sentAt = Date.now();
+    });
+    startClock();
+  } catch (e) {
+    emailError.set(startFailure(e));
+  } finally {
+    emailBusy.set(false);
+  }
+}
+
+/** Back to the box, keeping what was typed. */
+export function useDifferentAddress(): void {
+  stopClock();
+  batch(() => {
+    emailPhase.set("form");
+    emailError.set(null);
+  });
+}
+
+// The link landing. The token lives in this variable and nowhere else: never in web storage, never logged, and
+// the address bar is cleaned the moment the link is used or refused.
+
+/** True while the page was opened by a sign-in link that has not been used: the "Sign in" card shows. */
+export const linkLanding = signal(false);
+/** The link was used, expired or malformed: the card says so and offers a new one. */
+export const linkExpired = signal(false);
+export const finishBusy = signal(false);
+export const finishError = signal<string | null>(null);
+let magicToken: string | null = null;
+
+/** The `magic` token of a URL, if it carries one of a plausible shape (never anything else). */
+export function magicOf(url: string | null): string | null {
+  const m = /[?&]magic=([A-Za-z0-9_~.-]{8,512})(?:&|#|$)/.exec(url ?? "");
+  return m ? m[1] : null;
+}
+
+/** True when the URL has a `magic` parameter at all (a malformed one is an expired link). */
+function hasMagicParam(url: string | null): boolean {
+  return /[?&]magic=/.test(url ?? "");
+}
+
+function cleanAddress(): void {
+  UrlScheme.setUrl("/", { history: "replace" });
+}
+
+/** Leaves the landing card without signing in: the usual sign-in options show. */
+export function leaveLanding(): void {
+  magicToken = null;
+  batch(() => {
+    linkLanding.set(false);
+    finishError.set(null);
+  });
+  cleanAddress();
+}
+
+/** The "Sign in" button of the landing card: spends the link. */
+export async function finishLink(): Promise<void> {
+  const token = magicToken;
+  if (token === null || finishBusy()) return;
+  batch(() => {
+    finishBusy.set(true);
+    finishError.set(null);
+  });
+  try {
+    await api.magicFinish(token);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 429) {
+      // Nothing was spent: the same card stays, with when to try again.
+      const d = e.details as { retry_after_seconds?: unknown } | undefined;
+      const s = typeof d?.retry_after_seconds === "number" ? d.retry_after_seconds : null;
+      batch(() => {
+        finishError.set(`Too many tries. Try again ${waitWords(s)}.`);
+        finishBusy.set(false);
+      });
+      return;
+    }
+    if (e instanceof ApiError && e.status === 0) {
+      // Not reached the server: the link may still be good.
+      batch(() => {
+        finishError.set(describeError(e));
+        finishBusy.set(false);
+      });
+      return;
+    }
+    magicToken = null;
+    cleanAddress();
+    batch(() => {
+      linkLanding.set(false);
+      finishBusy.set(false);
+      if (e instanceof ApiError && e.status === 410) linkExpired.set(true);
+      else if (e instanceof ApiError && (e.code === "deactivated" || e.code === "person_erased")) signInError.set(refusalMessage(e.code));
+      else signInError.set(describeError(e));
+    });
+    return;
+  }
+  magicToken = null;
+  cleanAddress();
+  try {
+    await enter();
+    batch(() => {
+      linkLanding.set(false);
+      finishBusy.set(false);
+    });
+  } catch (e) {
+    batch(() => {
+      linkLanding.set(false);
+      finishBusy.set(false);
+      signInError.set(e instanceof ApiError && e.code === "person_erased" ? refusalMessage("person_erased") : describeError(e));
+    });
+  }
+}
 
 /** The words for each reason the server gives when a sign-in is refused (`/?signin_error=<code>`). */
 const REFUSALS: Record<string, string> = {
@@ -151,12 +334,20 @@ export async function signInWithProvider(): Promise<void> {
 function clear(): void {
   setToken(null);
   me.set(null);
+  stopClock();
+  batch(() => {
+    emailPhase.set("form");
+    emailError.set(null);
+    linkExpired.set(false);
+    tokenOpen.set(false);
+  });
   resetShell();
   resetRecheck();
   resetThreads();
   resetMemory();
   resetModelsState();
   resetAdminState();
+  resetMembers();
   resetInterviewList();
   resetErase();
   resetErasures();
@@ -180,11 +371,25 @@ export function signOut(): void {
 
 /** The first look: what the server offers, then whether a cookie from an earlier visit still works. */
 async function start(): Promise<void> {
-  const refusal = refusalOf(UrlScheme.url());
-  if (refusal !== null) {
+  const url = UrlScheme.url();
+  const refusal = refusalOf(url);
+  const landed = hasMagicParam(url);
+  if (refusal === "link_invalid") {
+    linkExpired.set(true);
+    UrlScheme.setUrl("/", { history: "replace" });
+  } else if (refusal !== null) {
     signInError.set(refusalMessage(refusal));
     // The reason is shown once; a reload starts clean.
     UrlScheme.setUrl("/", { history: "replace" });
+  } else if (landed) {
+    // Opened by a sign-in link: ask first, never sign in by itself.
+    magicToken = magicOf(url);
+    if (magicToken === null) {
+      linkExpired.set(true);
+      cleanAddress();
+    } else {
+      linkLanding.set(true);
+    }
   }
   try {
     authConfig.set(await api.authConfig());
@@ -192,7 +397,7 @@ async function start(): Promise<void> {
     // An older server without /auth/config: the dev token is all there is.
     authConfig.set({ oidc: false, provider_name: null, dev_tokens: true });
   }
-  if (refusal === null && authConfig()?.oidc) {
+  if (refusal === null && !landed && (authConfig()?.oidc || authConfig()?.magic_link === true)) {
     try {
       await enter();
     } catch (_) {

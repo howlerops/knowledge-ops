@@ -53,6 +53,12 @@ import type {
   ModelTestInput,
   ModelTestResult,
   AuthConfig,
+  Member,
+  MemberAdded,
+  MemberChange,
+  MemberInput,
+  MemberList,
+  SigninLink,
   Ontology,
   PersonHit,
   Proposal,
@@ -240,7 +246,19 @@ export const api = {
   logout: async (): Promise<void> => {
     await send("POST", "/auth/logout", {});
   },
+  /** Asks for a sign-in link by email (spec 0208). The server answers 202 the same way for any well-formed address. */
+  magicStart: async (email: string): Promise<void> => {
+    await send("POST", "/auth/magic/start", { email });
+  },
+  /** Spends a sign-in link: the server sets the session cookie. 410 `link_invalid`, 403 `deactivated` / `person_erased`. */
+  magicFinish: (token: string) => json<{ redirect: string }>("POST", "/auth/magic/finish", { token }),
   me: () => json<Me>("GET", "/v1/me"),
+
+  // --- Members (spec 0208; admins only) ---
+  members: () => json<MemberList>("GET", "/v1/members"),
+  addMember: (input: MemberInput) => json<MemberAdded>("POST", "/v1/members", input),
+  changeMember: (id: string, change: MemberChange) => json<Member>("PATCH", `/v1/members/${encodeURIComponent(id)}`, change),
+  memberSigninLink: (id: string) => json<SigninLink>("POST", `/v1/members/${encodeURIComponent(id)}/signin-link`, {}),
 
   /**
    * POST /v1/ask: a one-shot question with no thread. Calls `onEvent` for each event as it
