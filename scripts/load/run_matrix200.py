@@ -21,6 +21,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import loadgen  # noqa: E402
 import run_matrix  # noqa: E402
 
+# run_matrix waits for /healthz in `for _ in range(120)` (about 60 s). The server's start-up repair scan grows with the
+# records (about 45 s at 30,000), so lengthen that one wait (the only range(120) in run_matrix) by KO_START_WAIT_MULT.
+_builtin_range = range
+_MULT = int(os.environ.get("KO_START_WAIT_MULT", "40"))
+run_matrix.range = lambda *a: _builtin_range(a[0] * _MULT) if a == (120,) else _builtin_range(*a)
+
 
 async def files_search(self):
     q = self.w.rng.choice(loadgen.ITEMS)
@@ -107,7 +113,18 @@ async def run_level(*a, **kw):
     if len(a) >= 3 and a[1] == "save_and_ask" and kw.get("pre"):
         os.environ["KO_LOAD_SAVE_RATE"] = str(round((kw["pre"] - 4) * 8 / (a[3] + 15), 2))
         os.environ.setdefault("KO_LOAD_PACE_N", "8")
+    scrub = len(a) >= 2 and a[1] == "scrub_probe"
+    if scrub:  # the erase (loadgen.erase_driver) and the per-request log are on for this level only
+        os.environ["KO_LOAD_ERASE_AT"] = os.environ.get("KO_SCRUB_ERASE_AT", "30")
+        os.environ["KO_LOAD_ERASE_MODE"] = "person"
+        os.environ.setdefault("KO_LOAD_ERASE_WHO", "3")
+        if os.environ.get("KO_OPS_LOG_SCRUB"):
+            os.environ["KO_OPS_LOG"] = os.environ["KO_OPS_LOG_SCRUB"]
+        os.environ["KO_OPS_LOG_KINDS"] = "search,open,thread_create"
     rec = await _orig_run_level(*a, **kw)
+    if scrub:
+        for k in ("KO_LOAD_ERASE_AT", "KO_OPS_LOG"):
+            os.environ.pop(k, None)
     if len(a) >= 3 and a[1] == "save_and_ask" and kw.get("pre"):
         rec["offered_rate"] = float(os.environ["KO_LOAD_SAVE_RATE"])
     st = _last_stats.get("s")

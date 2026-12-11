@@ -65,6 +65,11 @@ if __name__ == "__main__":
         secs = int(sys.argv[4]) if len(sys.argv) > 4 else 120
         S = r.SETTLE_SHORT
         lv = [q.SNAP]
+        # the first search after a start rebuilds the text index (about 4 minutes at 100,000 records, when the first
+        # two search levels recorded no completed request): a warm-up level lets it finish before the measured levels
+        warm = int(os.environ.get("KO_WARM_S", "0" if int(already) < 150000 else "420"))
+        if warm:
+            lv.append({"workload": "search", "clients": 1, "secs": warm, "warm": 0})
         for wk in ("search", "open", "list_files"):
             for c in (1, 8):
                 lv.append({"workload": wk, "clients": c, "secs": 20, "warm": 4})
@@ -73,7 +78,14 @@ if __name__ == "__main__":
             lv += [S, q.SNAP, {"workload": "save_and_ask", "clients": 8 + int(os.environ.get("KO_LOAD_ASK_N", "2")), "secs": secs, "warm": 2,
                                "drain": int(os.environ.get("KO_DRAIN_S", "900")), "pre": pre}, q.SNAP]
         lv += [S, {"workload": "files_search_few", "clients": 1, "secs": int(os.environ.get("KO_FS_SECS", "120")), "warm": 0}, S, q.SNAP]
-        p.write("plan_stage200.json", [seg(lv, already)])
+        if int(already) >= 400000 or os.environ.get("KO_STAGE_SCRUB"):  # the largest stage ends with the erase row, in the same session (a start costs minutes there)
+            lv += [{"workload": "scrub_probe", "clients": 10, "secs": int(os.environ.get("KO_SCRUB_SECS", "600")), "warm": 2}, q.SNAP]
+        p.write("plan_stage200.json", [seg(lv, already, max_rss_mb=12000 if int(already) >= 400000 else 8192)])
+    elif k == "scrub":  # the erase row: a warm-up search (the text index rebuilds on the first one), then probes (commits, opens, searches) while one person is erased at KO_LOAD_ERASE_AT s
+        secs = int(sys.argv[4]) if len(sys.argv) > 4 else int(os.environ.get("KO_SCRUB_SECS", "600"))
+        lv = [q.SNAP, {"workload": "search", "clients": 1, "secs": int(os.environ.get("KO_WARM_S", "420")), "warm": 0},
+              {"workload": "scrub_probe", "clients": 10, "secs": secs, "warm": 2}, q.SNAP]
+        p.write("plan_scrub200.json", [seg(lv, already)])
     elif k in ("rate", "rateonly"):
         rate = float(sys.argv[3])
         secs = int(sys.argv[4]) if len(sys.argv) > 4 else 120

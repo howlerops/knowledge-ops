@@ -4,6 +4,7 @@
 #   run_row200.sh reads NAME ALREADY           search, open, Files list, Files content search at 1 and 8 clients
 #   run_row200.sh rate  NAME ALREADY RATE      8 save-only writers paced at RATE saves a second in all (2 min) with 2 read clients beside them (search, open, Files list, Files content search in turn), tail 75 s
 #   run_row200.sh stage NAME ALREADY RATES      one session for a stage: the read levels, then one save level per rate in RATES (comma separated, 120 s each), then the content searches; split into NAME_r<rate> after
+#   run_row200.sh scrub NAME ALREADY           the erase row (KO_LOAD_ERASE_AT, KO_LOAD_ERASE_MODE=person, KO_LOAD_ERASE_WHO in the environment): probes while one person is erased
 #   run_row200.sh rateonly NAME ALREADY RATE   the same without the read clients
 # Result: $R/res/NAME.jsonl, with the server log gzipped, the job lease log, the claims and turns of the row, commits by message, transactions, the stub's /_stats and the queue every 5 s beside it.
 set -u
@@ -15,6 +16,7 @@ export KO_LOAD_NO_PROBE=${NOPROBE:-}
 export KO_DRAIN_S=${KO_DRAIN_S:-900}
 [ -z "${KO_FS_SECS:-}" ] && export KO_FS_SECS=$(( ALREADY < 60000 ? 120 : ALREADY < 150000 ? 300 : 600 ))
 export KO_FS_LOG=$R/res/$NAME.fs.log
+export KO_OPS_LOG_SCRUB=$R/res/$NAME.scrub.ops
 PSQL="psql -h 127.0.0.1 -p 55432 -U ko -d ko_w200 -Atq"
 cd $REPO/scripts/load
 mkdir -p $R/res
@@ -27,6 +29,7 @@ case $KIND in
   start) PLANFILE=plan_start200.json ;;
   reads) PLANFILE=plan_reads200.json ;;
   stage) PLANFILE=plan_stage200.json ;;
+  scrub) PLANFILE=plan_scrub200.json ;;
   rate|rateonly) PLANFILE=plan_${KIND}200_${RATE}.json ;;
 esac
 [ "$KIND" = rateonly ] && unset KO_LOAD_ASK_AS_READS

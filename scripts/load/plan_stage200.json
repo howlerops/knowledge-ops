@@ -1,0 +1,141 @@
+{
+ "sessions": [
+  {
+   "label": "S1",
+   "server": "/var/tmp/ko-load200/ko-server",
+   "kind": "pgstore",
+   "storage": "postgres",
+   "pg": true,
+   "build": "release",
+   "seed": 507482,
+   "people": 128,
+   "max_rss_mb": 12000,
+   "levels": [
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "search",
+     "clients": 1,
+     "secs": 420,
+     "warm": 0
+    },
+    {
+     "workload": "search",
+     "clients": 1,
+     "secs": 20,
+     "warm": 4
+    },
+    {
+     "workload": "search",
+     "clients": 8,
+     "secs": 20,
+     "warm": 4
+    },
+    {
+     "workload": "open",
+     "clients": 1,
+     "secs": 20,
+     "warm": 4
+    },
+    {
+     "workload": "open",
+     "clients": 8,
+     "secs": 20,
+     "warm": 4
+    },
+    {
+     "workload": "list_files",
+     "clients": 1,
+     "secs": 20,
+     "warm": 4
+    },
+    {
+     "workload": "list_files",
+     "clients": 8,
+     "secs": 20,
+     "warm": 4
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "save_and_ask",
+     "clients": 10,
+     "secs": 120,
+     "warm": 2,
+     "drain": 300,
+     "pre": 20
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "save_and_ask",
+     "clients": 10,
+     "secs": 120,
+     "warm": 2,
+     "drain": 300,
+     "pre": 37
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "files_search_few",
+     "clients": 1,
+     "secs": 600,
+     "warm": 0
+    },
+    {
+     "workload": "settle",
+     "secs": 25
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    },
+    {
+     "workload": "scrub_probe",
+     "clients": 10,
+     "secs": 600,
+     "warm": 2
+    },
+    {
+     "workload": "snapshot",
+     "deep": true
+    }
+   ],
+   "env": {
+    "KO_INDEX_DIR": "/var/tmp/ko-load200/index",
+    "RUST_LOG": "warn,ko_worker::worker=debug,ko_worker::text_search=debug,ko_worker::lane=info"
+   },
+   "seed_concurrency": 8,
+   "seed_drain": 3600,
+   "keep_data": true,
+   "attach": {
+    "already": 507482
+   }
+  }
+ ]
+}
