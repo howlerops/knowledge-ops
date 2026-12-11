@@ -28,7 +28,7 @@ export interface Location {
   /** The file open on the Vault screen: its address is `/vault/<id>`. */
   item?: string | null;
   /** Settings has two parts (spec 0101): the admin's model and organisation settings, and everyone's Customise. */
-  section?: "models" | "customise" | "mods" | null;
+  section?: "models" | "customise" | "mods" | "members" | null;
 }
 
 /**
@@ -48,7 +48,7 @@ export function pathFor(loc: Location): string {
     const qs = vaultQuery();
     return `/vault${loc.item ? `/${encodeURIComponent(loc.item)}` : ""}${qs === "" ? "" : `?${qs}`}`;
   }
-  if (loc.screen === "settings") return loc.section === "customise" ? "/settings/customise" : loc.section === "mods" && LOCAL_MODS_AVAILABLE ? "/settings/mods" : "/settings/models";
+  if (loc.screen === "settings") return loc.section === "customise" ? "/settings/customise" : loc.section === "members" ? "/settings/members" : loc.section === "mods" && LOCAL_MODS_AVAILABLE ? "/settings/mods" : "/settings/models";
   const base = `/${loc.screen}`;
   return loc.branch ? `${base}?branch=${encodeURIComponent(loc.branch)}` : base;
 }
@@ -91,7 +91,7 @@ export function parseLocation(url: string | null): Location {
       }
     }
   }
-  const section = screen === "settings" ? (parts[1] === "customise" ? "customise" : parts[1] === "mods" && LOCAL_MODS_AVAILABLE ? "mods" : "models") : null;
+  const section = screen === "settings" ? (parts[1] === "customise" ? "customise" : parts[1] === "members" ? "members" : parts[1] === "mods" && LOCAL_MODS_AVAILABLE ? "mods" : "models") : null;
   return { screen, branch, thread: null, item: null, section };
 }
 
