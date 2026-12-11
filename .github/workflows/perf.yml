@@ -74,10 +74,23 @@ jobs:
       - name: Measure against the live app
         if: ${{ !contains(github.event.head_commit.message, 'local only') }}
         shell: bash
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -eu
           u=https://knowledge-ops.fly.dev
-          # The first request may find the Machine stopped: this one shows how long it takes to answer.
+          if [[ "$MESSAGE" == *cold* ]]; then
+            # A wake: the Machine stops after 300 s with nothing to do (KO_EXIT_WHEN_IDLE_SECONDS),
+            # so after 330 s the first load below finds it stopped, as a visitor after a quiet spell
+            # would. The first phone load (empty cache) is that wake.
+            echo "waiting 330 s for the Machine to stop when idle"
+            sleep 330
+            PERF_LOADS=2 node apps/ui/tests/perf.mjs "$u/" live-cold
+            exit 0
+          fi
+          # The first request may find the Machine stopped: the page, then the API, show how long
+          # each takes to answer (the page is served while the server starts).
+          curl -s -o /dev/null -w "LIVE first / %{http_code} connect=%{time_connect}s firstbyte=%{time_starttransfer}s total=%{time_total}s\n" "$u/"
           curl -s -o /dev/null -w "LIVE first /healthz %{http_code} connect=%{time_connect}s firstbyte=%{time_starttransfer}s total=%{time_total}s\n" "$u/healthz"
           for p in / /auth/config /healthz; do
             curl -s -o /dev/null -H 'Accept-Encoding: br, gzip' -w "LIVE $p %{http_code} %{size_download}B firstbyte=%{time_starttransfer}s total=%{time_total}s\n" "$u$p"
