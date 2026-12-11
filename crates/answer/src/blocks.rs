@@ -1364,6 +1364,12 @@ fn fallback_part(block: &Block, why: &str, parts: &mut Vec<String>) -> BlockOutc
 /// `text` with every block replaced by its Markdown fallback and every invalid fence dropped:
 /// for a prompt that carries an earlier answer as context, where JSON would be noise.
 pub(crate) fn for_context(text: &str) -> String {
+    without_blocks(text)
+}
+
+/// `text` as plain Markdown: every block replaced by its Markdown fallback and every invalid
+/// fence dropped. For a surface that cannot draw blocks (Slack, MCP, exports).
+pub fn without_blocks(text: &str) -> String {
     let raws = split_fences(text);
     if !raws.iter().any(|r| matches!(r, Raw::Fence { .. })) {
         return text.to_owned();

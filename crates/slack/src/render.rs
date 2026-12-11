@@ -73,7 +73,7 @@ pub(crate) fn render(outcome: &Outcome, notes: &[String], quote: Option<&str>) -
     let lead = quote.map_or_else(String::new, |q| format!("> {}\n", escape(q)));
     match outcome {
         Outcome::Answered(a) => {
-            let text = format!("{lead}{}", escape(&a.text));
+            let text = format!("{lead}{}", escape(&ko_answer::without_blocks(&a.text)));
             let mut blocks = vec![section(&text)];
             for note in notes {
                 blocks.push(section(note));

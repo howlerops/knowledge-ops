@@ -20,7 +20,7 @@ pub use blocks::{
     ChartKind, ChartSeries, ChartX, ColumnKind, Figure, FiguresBlock, MAX_BLOCKS, MAX_BODY_BYTES,
     MAX_COLUMNS, MAX_FIGURES, MAX_ROWS, MAX_SERIES, MAX_STEPS, MAX_X_VALUES, MIN_STEPS, Sanitized,
     Segment, StepsBlock, TableBlock, TableColumn, TableRow, check_citations, numbers_in,
-    parse_blocks, render_block, render_fallback, sanitize_blocks, validate,
+    parse_blocks, render_block, render_fallback, sanitize_blocks, validate, without_blocks,
 };
 pub use engine::{AnswerEngine, public_principal};
 pub use router::model_error_kind;
