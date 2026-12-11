@@ -573,7 +573,8 @@ test("panel_a_saved_chip_lasts_after_a_reload_and_opens_the_document_beside_the_
   const panelBox = await docPanel(page).boundingBox();
   const askBox = await composer().boundingBox();
   assert.ok(askBox && panelBox.x >= askBox.x + askBox.width - 1, "the panel is at the right of the conversation");
-  for (const s of ["Chart", "Version 1", "Open in the Vault", "Save version", "Show the versions"]) assert.ok((await docPanel(page).innerText()).includes(s), `the panel lacks ${s}`);
+  for (const s of ["Chart", "Version 1", "Open in the Vault", "Save version"]) assert.ok((await docPanel(page).innerText()).includes(s), `the panel lacks ${s}`);
+  assert.equal(await docPanel(page).getByRole("button", { name: "Show the versions" }).count(), 1, "the panel lacks the versions button");
   await composer().fill("Still usable");
   assert.equal(await composer().inputValue(), "Still usable", "the composer takes text beside the panel");
   await composer().fill("");
@@ -663,9 +664,10 @@ test("panel_ask_for_a_change_stays_in_the_thread_and_saves_the_next_version_afte
   await field(docPanel(page), "Row 1, name").waitFor({ state: "visible" });
   await button("Ask for a change").click();
   await field(page, "What should change?").fill("add an owner column");
+  const asked = requests("POST", /\/ask$/).length;
   mock.releaseAsk();
   await button("Send to the assistant").click();
-  await until(() => requests("POST", /\/ask$/).length === 1, "the change to be asked");
+  await until(() => requests("POST", /\/ask$/).length === asked + 1, "the change to be asked");
   assert.equal(mock.state.threads.length, threads, "no new conversation");
   assert.equal(mock.state.threads.at(-1).turns.length, 2, "the change is a turn of the same conversation");
   assert.ok((mock.state.threads.at(-1).files ?? []).includes(id), "the document is attached to the change");
@@ -738,7 +740,7 @@ test("panel_sources_a_saved_table_has_a_sources_column_and_markdown_a_sources_li
   await button("Save version").click();
   await until(() => saves().length === 1, "the save");
   const after = saves()[0].body.text.trim().split("\n");
-  assert.ok(after[1].endsWith("edited, not from a source"), `the edited row is marked: ${after[1]}`);
+  assert.ok(after[1].endsWith(',"edited, not from a source"'), `the edited row is marked (a quoted CSV cell): ${after[1]}`);
   assert.ok(after[2].includes("New customers are onboarded"), `an untouched row keeps its source: ${after[2]}`);
 });
 

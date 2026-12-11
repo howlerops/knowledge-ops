@@ -82,8 +82,8 @@ Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more,
 
 ## Glass theme, shell and palette (spec 0191)
 
-- **Look.** Glass (iOS-style, light and dark) is the default; the flat theme of spec 0031 is "Classic", chosen in
-  Customise > "Look on this device". Both go through `theme.json` and the customisation system (a person's own
+- **Look.** Glass (iOS-style, light and dark) was the default until spec 0210 made Iron Rain the default (below); Glass
+  and the flat theme of spec 0031, "Classic", are chosen in Customise > "Look on this device". Both go through `theme.json` and the customisation system (a person's own
   colours, shapes and keys apply to either). Glass adds tokens: `glass`, `glass-strong`, `glass-solid`,
   `glass-border`, `glass-hi` (the material: tinted fill, hairline, soft top highlight), `wash-1..3` (the coloured
   wash behind content), `radius-pill`, `fs-large`, `fs-title`. Classic is `src/ui/looks.ts` (`CLASSIC`), layered
@@ -457,3 +457,52 @@ clock. Screenshots: `docs/vault-filters-*.png`.
   disabled with the reason; changing your own row asks first; SCIM-owned actions are disabled with the reason.
 - **Tests**: `tests/members.test.mjs` (mock; `tests/mock-members.mjs` holds the server's shapes), and the last test of
   `tests/real.test.mjs` (add a member, make a link, finish it in a fresh browser, sign out). Screenshots: `docs/members-*.png`.
+
+## The Iron Rain look (spec 0210)
+
+- **Default look.** "Iron Rain" takes the colours of the owner's Iron Rain page: warm near-black (dark) or warm paper
+  (light) surfaces, warm off-white or near-black text, one gold accent, thin warm borders, radii 18 (cards, bubbles, the
+  composer), 12 (controls) and 8, and a faint gold glow for the wash. The glass structure of 0191 and 0197 stays (floating
+  tab bar and sidebar, translucent blurred material in the card colour, the large title). The tokens are
+  `src/ui/ironRain.ts` (plain data), layered over the Glass tokens of `theme.json` by `lookTokens` in `src/ui/looks.ts` and
+  `buildTheme` in `state/custom.ts`, so a person's own colours still apply on top. A device that never chose a look gets
+  Iron Rain; a stored "glass" or "classic" (nsh `Storage`, `ko.look`) is kept. Customise > "Look on this device" offers
+  Iron Rain, Glass and Classic; the command palette offers "Switch to the ... look" for the two not in use. The theme is
+  now applied from the app's root (`installTheme`), so the sign-in screen is in the look as well.
+- **Two golds.** No one gold is 4.5:1 both under `#130E00` text and as text on the light mode's paper, so the look has
+  `accent-fill` (the filled gold `#C49B21`: primary button, send and stop, the "New question" buttons, switches and
+  check boxes, the conflict count) with `on-accent` `#130E00` on it, and `accent` (text, links, icons, the active tab,
+  focus rings, progress): `#C49B21` in dark (7.6:1 on the background, so any size and weight) and a deeper dark gold,
+  `#70570F`, in light (6.6:1 on the background, 4.8:1 on a selected row). `accent-fill` is a new token of `theme.json`
+  (equal to `accent` in Glass and Classic); the server's customisation schema does not know it, so a person's own accent
+  colours the fill too (`buildTheme`). The conflict count on the tab bar and sidebar is filled gold in Iron Rain and stays
+  amber in Glass and Classic.
+- **Warnings and errors** are a warm orange-red (`warn`, the "People disagree" callout and the scales icon) and a crimson
+  (`danger`), 26 to 61 degrees of hue from the gold. Muted text is the page's medium muted in dark (`#9A9088`; its plain
+  `#6E6860` is 3.6:1) and `#6B635B` in light (the page's `#706860` is 4.3:1 on the hover colour that fills chips).
+- **Cards** are the card colour, opaque: `surface` also fills menus and popovers, where a translucent fill would show text
+  under text; on the near-black base a translucent card would look the same. The translucent material is the glass.
+- **Charts** (`chart-1..6`): gold first, then blue, rust (light) or vermillion (dark), bluish green, magenta and a warm grey
+  (charcoal in light), spread in lightness so no two collapse with protanopia, deuteranopia or tritanopia (closest pair
+  at least 19.9 CIE76 in every case); each mark is at least 3:1 on the card. Markers, patterns and dashes (spec 0207) still
+  tell series apart without colour.
+- **Type: not changed.** The page uses DM Sans, Instrument Serif (display headings) and Fira Code. nsh 0.8.0 can bundle a
+  font with the build (import a `.ttf`, `.otf`, `.woff` or `.woff2` file from TSX: it is registered before the first frame,
+  no font CDN at run time), but none of the three font files is in the repository or on the build machine, and they could
+  not be downloaded there. The system font stack of Glass stays, which also keeps the text measuring of spec 0203 as it was
+  proven. To adopt the page's fonts later: add the font files (all three are SIL Open Font License, which allows bundling)
+  under `apps/ui/fonts/`, import them for their side effect from `looks.ts` (`ironRain.ts` stays free of imports for the
+  contrast test), set `font-sans`/`font-mono` (and a
+  display family for headings) in `IRON_RAIN_THEME`, and run the overflow check at every phone width.
+- **Page edges.** `host.js` already reads the edge colours and `theme-color` from the app's drawing, so it follows the look
+  with no change: the base colour with the faint glow at the top-left corner.
+- **Tests.** `tests/contrast.test.mjs` (plain `node --test`, no browser, first in `tests/run.mjs`) computes from the tokens:
+  text and muted text 4.5:1 on the background, card, hover colour, glass, accent tint and (text) a selected row, over the
+  plain base and the glow, both modes; gold text 4.5:1 on the same; `#130E00` on the gold fill; warn, danger and ok text;
+  warn and danger apart from the gold in hue and colour difference (the colour-vision numbers are reported); every
+  colour token set (nothing of Glass's blue shows); and the chart palette. Mock suite: `ui_iron_rain_screenshots`
+  (`docs/iron-rain-<signin|ask|answer|vault|conflicts|document|settings>-<light|dark>-<desktop|phone>.png`, each screen
+  through the 0203 overflow check, `theme-color` near the page colour), `ui_look_iron_rain_is_the_default_...` (the
+  default, the gold button, Glass and Classic selectable, the choice kept over a reload), `ui_dark_mode_tokens_applied`
+  (Iron Rain's dark values). `ui_glass_screenshots` and `ui_glass_vault_twopane_screenshots` now choose Glass first
+  (`useLook`, which writes nsh's storage key) and check the page colour, so `glass-*.png` still shows Glass.

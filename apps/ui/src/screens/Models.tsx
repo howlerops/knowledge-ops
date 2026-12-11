@@ -186,7 +186,7 @@ function Form(props: { preset: ModelPreset }) {
           onChange={({ checked }) => agreement.set(checked)}
           accessibilityLabel="My organisation has an agreement with this provider"
           class={`flex-row items-start gap-3 rounded-(--radius-control) ${FOCUS}`}
-          indicatorClass={`mt-0.5 h-5 w-5 items-center justify-center rounded border border-border bg-surface ${TC()} checked:border-accent checked:bg-accent`}
+          indicatorClass={`mt-0.5 h-5 w-5 items-center justify-center rounded border border-border bg-surface ${TC()} checked:border-accent-fill checked:bg-accent-fill`}
           indicator={
             <If when={agreement()}>
               <Icon name="check" tone="on-accent" />

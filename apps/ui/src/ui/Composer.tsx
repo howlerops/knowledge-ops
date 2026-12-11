@@ -98,7 +98,7 @@ export function Composer(props: {
           >
             <View
               class={`h-9 w-9 items-center justify-center rounded-full border ${TC()} ${
-                canSend() ? "border-accent bg-accent" : "border-text/20 bg-transparent"
+                canSend() ? "border-accent-fill bg-accent-fill" : "border-text/20 bg-transparent"
               }`}
             >
               <Icon name="send" tone={canSend() ? "on-accent" : "text-2"} />
@@ -111,7 +111,7 @@ export function Composer(props: {
           accessibilityLabel="Stop"
           class={`h-11 w-11 items-center justify-center rounded-full ${FOCUS}`}
         >
-          <View class="h-9 w-9 items-center justify-center rounded-full bg-accent">
+          <View class="h-9 w-9 items-center justify-center rounded-full bg-accent-fill">
             <Icon name="stop" tone="on-accent" size={20} />
           </View>
         </BaseButton>

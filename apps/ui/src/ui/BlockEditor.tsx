@@ -48,7 +48,7 @@ const EDITOR_CLASSES = {
   content: "gap-2 px-3 py-2",
   placeholder: "text-text-2",
   listMarker: "text-text-2",
-  taskCheckbox: "size-4 mr-2 mt-1 rounded border border-border checked:bg-accent checked:border-accent",
+  taskCheckbox: "size-4 mr-2 mt-1 rounded border border-border checked:bg-accent-fill checked:border-accent-fill",
   taskCheckmark: "text-on-accent",
   nodes: {
     paragraph: "text-(length:--fs-compose) leading-(--lh-compose) text-text",

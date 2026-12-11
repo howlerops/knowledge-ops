@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { startMock, Q } from "./mock-api.mjs";
+import { startMock, Q, BLOCKS } from "./mock-api.mjs";
 import { assertNoOverflow, overflowing } from "./overflow.mjs";
 import { forceNarrowMeasure } from "./forced.mjs";
 
@@ -58,6 +58,20 @@ async function signIn(token, startPath = "/", pg = page) {
     await button("More", pg).waitFor({ state: "visible" });
   });
 }
+/** The colour the app's root is drawn in (the page behind the wash): what `host.js` reads too. */
+const pageColour = (pg = page) =>
+  pg.evaluate(() => {
+    const root = document.querySelector("#app .nsh-root");
+    const canvas = root && [...root.children].find((c) => c.classList.contains("nsh-v"));
+    return canvas ? getComputedStyle(canvas).backgroundColor : "";
+  });
+/** The page colours of the looks (spec 0210 Iron Rain, the default; spec 0191 Glass). */
+const IRON_RAIN_BG = { light: "rgb(250, 250, 247)", dark: "rgb(9, 9, 10)" };
+const GLASS_BG = { light: "rgb(242, 242, 247)", dark: "rgb(8, 8, 12)" };
+/** nsh keeps the app's `Storage` in `localStorage` under `nsh:<nsh.json id>:`; the look is `ko.look` (ui/looks.ts). */
+const LOOK_KEY = `nsh:${JSON.parse(fs.readFileSync(path.join(here, "..", "nsh.json"), "utf8")).id}:ko.look`;
+/** Every page of `context` opens with `look` chosen on the device, as if the person had picked it in Customise. */
+const useLook = (context, look) => context.addInitScript(([k, v]) => localStorage.setItem(k, v), [LOOK_KEY, look]);
 async function ask(q, pg = page) {
   await composer(pg).fill(q);
   await pg.keyboard.press("Enter");
@@ -658,10 +672,12 @@ test("ui_dark_mode_tokens_applied", async () => {
     }
     return { bg: [...bg], fg: [...fg] };
   });
-  assert.ok(found.bg.includes("rgb(8, 8, 12)"), `page bg missing: ${found.bg}`);
-  assert.ok(found.bg.includes("rgb(28, 28, 31)"), "surface missing");
-  assert.ok(found.fg.includes("rgb(242, 242, 247)"), `text colour missing: ${found.fg}`);
-  assert.ok(!found.bg.includes("rgb(250, 250, 251)"), "light page colour in dark mode");
+  // The default look is Iron Rain (spec 0210): its dark background, card and text.
+  assert.ok(found.bg.includes("rgb(9, 9, 10)"), `page bg missing: ${found.bg}`);
+  assert.ok(found.bg.includes("rgb(17, 16, 19)"), "surface missing");
+  assert.ok(found.fg.includes("rgb(240, 236, 226)"), `text colour missing: ${found.fg}`);
+  assert.ok(!found.bg.includes("rgb(250, 250, 247)"), "light page colour in dark mode");
+  assert.ok(!found.bg.includes("rgb(8, 8, 12)"), "the Glass page colour under Iron Rain");
   await dark.close();
 });
 
@@ -3499,27 +3515,43 @@ test("ui_palette_opens_with_ctrl_k_jumps_searches_files_and_threads_and_starts_a
   await page.waitForURL(/\/t\//);
 });
 
-test("ui_look_glass_is_the_default_classic_is_selectable_and_less_transparency_makes_the_material_opaque", async () => {
+test("ui_look_iron_rain_is_the_default_glass_and_classic_are_selectable_and_less_transparency_makes_the_material_opaque", async () => {
   await signIn("ann-token");
   const side = () => page.locator('[aria-label="Main"]').first().locator("xpath=..");
   const bgOf = (loc) => loc.evaluate((el) => getComputedStyle(el).backgroundColor);
   const blur = (loc) => loc.evaluate((el) => getComputedStyle(el).backdropFilter);
-  // Glass: a translucent fill and a backdrop filter on the sidebar.
-  const glassBg = await bgOf(side());
-  assert.match(glassBg, /rgba\(/, `the glass fill is not translucent: ${glassBg}`);
+  // Iron Rain (spec 0210): the warm paper page, the gold fill of the primary button, and the glass structure kept:
+  // a translucent fill and a backdrop filter on the sidebar.
+  await until(async () => (await pageColour()) === IRON_RAIN_BG.light, "the Iron Rain page colour");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(196, 155, 33)", "the gold button");
+  assert.equal(await css(button("New question").getByText("New question", { exact: true }), "color"), "rgb(19, 14, 0)", "text on the gold");
+  const ironBg = await bgOf(side());
+  assert.match(ironBg, /rgba\(241, 237, 230,/, `the Iron Rain glass is not the card colour, translucent: ${ironBg}`);
   assert.match(await blur(side()), /blur/);
   await openCustomise();
+  assert.equal(await tab("Iron Rain").getAttribute("aria-selected"), "true", "Iron Rain is the chosen look");
   // Less transparency: the same bar, opaque, no blur.
   await page.getByRole("switch", { name: "Less transparency" }).click();
   await until(async () => !/rgba\(/.test(await bgOf(side())), "the material to turn opaque");
   assert.ok(!/blur/.test(await blur(side())), "blur stays on with less transparency");
   await page.getByRole("switch", { name: "Less transparency" }).click();
+  // Glass (spec 0191): its own page colour and blue accent, still translucent.
+  await tab("Glass").click();
+  await until(async () => (await pageColour()) === GLASS_BG.light, "the Glass page colour");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(0, 98, 224)", "the blue button");
+  await until(async () => /rgba\(/.test(await bgOf(side())), "glass to stay translucent");
   // Classic: the flat theme of spec 0031, flat sidebar and small radii.
   await tab("Classic").click();
   await until(async () => (await bgOf(page.locator("body"))) !== "" , "classic");
   await until(async () => !/rgba\(/.test(await bgOf(side())), "the classic sidebar to be flat");
-  await tab("Glass").click();
+  await tab("Iron Rain").click();
   await until(async () => /rgba\(/.test(await bgOf(side())), "glass to come back");
+  await until(async () => (await pageColour()) === IRON_RAIN_BG.light, "Iron Rain to come back");
+  // The choice is kept on this device: a reload with Glass chosen opens in Glass.
+  await tab("Glass").click();
+  await until(async () => (await pageColour()) === GLASS_BG.light, "Glass again");
+  await signIn("ann-token");
+  await until(async () => (await pageColour()) === GLASS_BG.light, "Glass after a reload");
 });
 
 test("ui_a_saved_change_is_confirmed_by_a_toast_not_an_inline_notice", async () => {
@@ -3533,7 +3565,8 @@ test("ui_a_saved_change_is_confirmed_by_a_toast_not_an_inline_notice", async () 
   await page.getByText(/Saved/).first().waitFor({ state: "visible" });
 });
 
-/** Every main screen in the Glass theme, light and dark, at a desktop and a phone width, at 2x: docs/glass-*.png. */
+/** Every main screen in the Glass theme, light and dark, at a desktop and a phone width, at 2x: docs/glass-*.png.
+ * Glass is no longer the default (spec 0210), so each context chooses it first, and the page colour proves it. */
 test("ui_glass_screenshots", async () => {
   const screens = [
     ["ask", "ann-token", "/", "What would you like to know, Ann?"],
@@ -3552,10 +3585,12 @@ test("ui_glass_screenshots", async () => {
   for (const [device, viewport] of sizes) {
     for (const scheme of ["light", "dark"]) {
       const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme, isMobile: device === "phone", hasTouch: device === "phone" });
+      await useLook(ctx, "glass");
       const pg = await ctx.newPage();
       pg.setDefaultTimeout(LONG);
       await pg.goto(mock.url + "/");
       await field(pg, "Dev token").waitFor({ state: "visible" });
+      await until(async () => (await pageColour(pg)) === GLASS_BG[scheme], `the Glass page colour (${scheme})`);
       await pg.waitForTimeout(700);
       await pg.screenshot({ path: path.join(shotDir, `glass-signin-${scheme}-${device}.png`) });
       for (const [name, token, route, text] of screens) {
@@ -3576,11 +3611,13 @@ test("ui_glass_vault_twopane_screenshots", async () => {
   for (const [device, viewport] of sizes) {
     for (const scheme of ["light", "dark"]) {
       const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme, isMobile: device === "phone", hasTouch: device === "phone" });
+      await useLook(ctx, "glass");
       const pg = await ctx.newPage();
       pg.setDefaultTimeout(LONG);
       // A content search with the file open beside it; on a phone the search with the file as a sheet is the second picture.
       await signIn("ann-token", "/vault/f-policy?q=delivery", pg);
       await pg.getByText("Who can see it").first().waitFor({ state: "visible" });
+      await until(async () => (await pageColour(pg)) === GLASS_BG[scheme], `the Glass page colour (${scheme})`);
       await pg.waitForTimeout(900);
       await pg.screenshot({ path: path.join(shotDir, `glass-vault-twopane-${scheme}-${device}.png`) });
       if (device === "phone") {
@@ -3589,6 +3626,69 @@ test("ui_glass_vault_twopane_screenshots", async () => {
         await pg.waitForTimeout(900);
         await pg.screenshot({ path: path.join(shotDir, `glass-vault-twopane-list-${scheme}-${device}.png`) });
       }
+      await ctx.close();
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------------------
+// Spec 0210: the Iron Rain colours as the default look.
+
+/**
+ * Ask (empty and with an answer that has the orange-red "People disagree" callout beside gold), the Vault, Conflicts,
+ * a chart document (the series palette), the sign-in screen and Settings (Customise, where the look is chosen), in the
+ * Iron Rain look with no choice stored, light and dark, at a desktop and a phone width, at 2x: docs/iron-rain-*.png.
+ * Every screen is also run through the overflow check of spec 0203, and the browser's bar colour (`theme-color`,
+ * written by host.js from the app's drawing) is the look's page colour.
+ */
+test("ui_iron_rain_screenshots", async () => {
+  const chart = JSON.stringify({ ...BLOCKS.chart, cite: undefined });
+  const doc = mock.addDoc({ name: "Revenue.chart.json", kind: "chart", versions: [chart] });
+  const screens = [
+    ["ask", "ann-token", "/", "What would you like to know, Ann?"],
+    ["vault", "ann-token", "/vault", "Upload files"],
+    ["conflicts", "ann-token", "/conflicts", null],
+    ["document", "ann-token", `/vault/${doc}`, null],
+    ["settings", "ann-token", "/settings/customise", "In effect now"],
+  ];
+  const sizes = [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]];
+  for (const [device, viewport] of sizes) {
+    for (const scheme of ["light", "dark"]) {
+      const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: scheme, isMobile: device === "phone", hasTouch: device === "phone" });
+      const pg = await ctx.newPage();
+      pg.setDefaultTimeout(LONG);
+      const where = (name) => `iron rain ${name}, ${scheme}, ${device}`;
+      await pg.goto(mock.url + "/");
+      await field(pg, "Dev token").waitFor({ state: "visible" });
+      // The sign-in screen is drawn in the look too (the theme is applied before anyone signs in).
+      await until(async () => (await pageColour(pg)) === IRON_RAIN_BG[scheme], `the Iron Rain page colour on sign-in (${scheme})`);
+      await pg.waitForTimeout(700);
+      await pg.screenshot({ path: path.join(shotDir, `iron-rain-signin-${scheme}-${device}.png`) });
+      await assertNoOverflow(pg, where("sign-in"));
+      for (const [name, token, route, ready] of screens) {
+        await signIn(token, route, pg);
+        if (name === "document") await pg.locator('[aria-label="Chart preview"]').first().waitFor({ state: "visible" });
+        else if (ready) await pg.getByText(ready).first().waitFor({ state: "visible" });
+        else await pg.waitForTimeout(1200);
+        await pg.waitForTimeout(700);
+        assert.equal(await pageColour(pg), IRON_RAIN_BG[scheme], `${where(name)}: not the Iron Rain page`);
+        await pg.screenshot({ path: path.join(shotDir, `iron-rain-${name}-${scheme}-${device}.png`) });
+        await assertNoOverflow(pg, where(name));
+      }
+      // An answer with a disagreement: the warning's orange-red callout and scales icon next to the gold citations.
+      await signIn("ann-token", "/", pg);
+      mock.releaseAsk();
+      await ask(Q.payment, pg);
+      await pg.getByText("People disagree about this").first().waitFor({ state: "visible" });
+      await pg.waitForTimeout(700);
+      await pg.screenshot({ path: path.join(shotDir, `iron-rain-answer-${scheme}-${device}.png`) });
+      await assertNoOverflow(pg, where("answer with a disagreement"));
+      // The browser's bar colour follows the look: near the page colour (a faint gold glow at most), never white or black.
+      const theme = await pg.evaluate(() => [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.content));
+      assert.equal(theme.length, 1, "one theme-color");
+      const [r, g, b] = theme[0].match(/\d+/g).map(Number);
+      const [pr, pgr, pb] = IRON_RAIN_BG[scheme].match(/\d+/g).map(Number);
+      assert.ok(Math.max(Math.abs(r - pr), Math.abs(g - pgr), Math.abs(b - pb)) <= 12, `theme-color ${theme[0]} is not the Iron Rain page ${IRON_RAIN_BG[scheme]}`);
       await ctx.close();
     }
   }
@@ -3751,7 +3851,8 @@ for (const scheme of ["light", "dark"]) {
       const px = await sample(664, [[3, 664 - 70 - 3], [387, 664 - 70 - 3]]);
       const [strip, stripRight, edge, edgeRight] = [px[0], px[2], px[4], px[5]];
       const flat = scheme === "light" ? [255, 255, 255] : [0, 0, 0];
-      // (the dark page colour itself is #08080C, 12 from black at its quietest corner, so the bar is a little lower there)
+      // (the dark page colour itself is #09090A in Iron Rain, the default look (#08080C in Glass), about 10 from black at its
+      // quietest corner, and the light one #FAFAF7, 8 from white, so the bar is a little lower there)
       assert.ok(maxDiff(strip, flat) > (scheme === "light" ? 12 : 6) || maxDiff(stripRight, flat) > 6, `the strip is not plain ${flat}: ${strip}`);
       assert.ok(maxDiff(strip, edge) <= 14, `the strip ${strip} does not match the wash at the app's edge ${edge}`);
       assert.ok(maxDiff(stripRight, edgeRight) <= 14, `the strip's right ${stripRight} does not match the wash at the app's edge ${edgeRight}`);

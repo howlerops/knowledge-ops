@@ -217,7 +217,7 @@ function Switcher() {
           onChange={({ checked }) => void setEnabled(checked)}
           accessibilityLabel="Remember things about me"
           class={`rounded-full ${FOCUS}`}
-          trackClass={`h-6 w-10 justify-center rounded-full border border-border bg-surface-2 ${TC()} checked:border-accent checked:bg-accent`}
+          trackClass={`h-6 w-10 justify-center rounded-full border border-border bg-surface-2 ${TC()} checked:border-accent-fill checked:bg-accent-fill`}
           thumbClass={`ml-0.5 h-5 w-5 rounded-full bg-text-2 ${TT()} checked:translate-x-4 checked:bg-on-accent`}
         />
       </View>

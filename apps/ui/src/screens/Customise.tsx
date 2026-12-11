@@ -1,6 +1,6 @@
 import { Notified } from "../ui/Toast";
 import { Segmented } from "../ui/Tabs";
-import { lessTransparency, look, setLessTransparency, setLook } from "../ui/looks";
+import { lessTransparency, look, LOOKS, setLessTransparency, setLook } from "../ui/looks";
 import type { Look } from "../ui/looks";
 import { signal, Text, View } from "nsh";
 import { Button as BaseButton, Switch, Toggle } from "nsh/base";
@@ -189,7 +189,7 @@ function SwitchControl(props: { checked: boolean; onChange: (on: boolean) => voi
       onChange={({ checked }) => props.onChange(checked)}
       accessibilityLabel={props.label}
       class={`rounded-full ${FOCUS} ${props.disabled ? "opacity-60" : ""}`}
-      trackClass={`h-6 w-10 justify-center rounded-full border border-border bg-surface-2 ${TC()} checked:border-accent checked:bg-accent`}
+      trackClass={`h-6 w-10 justify-center rounded-full border border-border bg-surface-2 ${TC()} checked:border-accent-fill checked:bg-accent-fill`}
       thumbClass={`ml-0.5 h-5 w-5 rounded-full bg-text-2 ${TT()} checked:translate-x-4 checked:bg-on-accent`}
     />
   );
@@ -807,7 +807,8 @@ function KindTabs() {
 
 /**
  * The look and the material, on this device (nsh `Storage`; the server's settings have no key for them).
- * Glass is the default; Classic is the flat theme of spec 0031. Less transparency makes the material opaque
+ * Iron Rain is the default (spec 0210); Glass is the blue glass of spec 0191 and Classic the flat theme of spec 0031.
+ * Less transparency makes the material opaque
  * (it also follows the system's own setting where the runtime reports it).
  */
 function Appearance() {
@@ -818,15 +819,12 @@ function Appearance() {
           Look on this device
         </Text>
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
-          Kept on this device only. Your colours, shapes and keys below apply to either look.
+          Kept on this device only. Your colours, shapes and keys below apply to any look.
         </Text>
       </View>
       <Segmented
         label="Look"
-        items={[
-          { id: "glass", label: "Glass" },
-          { id: "classic", label: "Classic" },
-        ]}
+        items={LOOKS}
         value={look()}
         onChange={(id) => setLook(id as Look)}
       />

@@ -20,7 +20,7 @@ import { LocalModsMarker } from "./mods/ModsScreen";
 import { EvidencePanel } from "./screens/Evidence";
 import { SaveSheet } from "./screens/SaveSheet";
 import { installKeys } from "./state/commands";
-import { effective, installCustomisation, layout, prefs } from "./state/custom";
+import { effective, installCustomisation, installTheme, layout, prefs } from "./state/custom";
 import { leaveCustomise } from "./state/customise";
 import { go, location, replace, SCREENS } from "./state/router";
 import { me } from "./state/session";
@@ -234,6 +234,7 @@ function Shell(props: { me: Me }) {
 }
 
 export function App() {
+  installTheme();
   return (
     <View class="flex-1 overflow-hidden bg-bg font-sans text-text">
       <Wash />

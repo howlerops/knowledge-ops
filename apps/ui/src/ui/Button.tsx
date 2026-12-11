@@ -9,7 +9,7 @@ import { touchMin, touchUi } from "../state/shell";
 export type ButtonVariant = "primary" | "secondary" | "ghost";
 
 const VARIANT: Record<ButtonVariant, { box: string; text: string; tone: Tone }> = {
-  primary: { box: "bg-accent hover:opacity-90 active:opacity-80", text: "text-on-accent", tone: "on-accent" },
+  primary: { box: "bg-accent-fill hover:opacity-90 active:opacity-80", text: "text-on-accent", tone: "on-accent" },
   secondary: {
     box: "border border-border bg-surface hover:bg-surface-2 active:bg-surface-2",
     text: "text-text",

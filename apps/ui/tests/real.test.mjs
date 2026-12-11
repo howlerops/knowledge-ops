@@ -1184,7 +1184,7 @@ test("real_northwind_save_a_chart_and_a_table_reload_open_in_the_panel_edit_and_
   await button("Save version").click();
   await docPanel().getByText("Version 2", { exact: false }).first().waitFor({ state: "visible" });
   const rows = (await api("ben-token", `/v1/files/${plans.id}/text`)).json.text.trim().split("\n");
-  assert.ok(rows[1].startsWith("Basic Plus") && rows[1].endsWith("edited, not from a source"), rows[1]);
+  assert.ok(rows[1].startsWith("Basic Plus") && rows[1].endsWith(',"edited, not from a source"'), rows[1]);
   assert.ok(rows[2].includes("Northwind Growth plan is priced at $2,100 a seat."), rows[2]);
   // A later session, on the Vault page: the chart's sources still open the same evidence.
   const { c, pg } = await newPage();
