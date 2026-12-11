@@ -1,1 +1,1 @@
-deploy requested 2026-12-11 23:17Z: port bound at start, finer start timing (ci, ui and the server image green on ab57539)
+deploy requested 2026-12-11 23:52Z: crash repair beside the start (ci, ui and the server image green on 66e35b4)
