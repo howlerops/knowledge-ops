@@ -523,6 +523,7 @@ pub async fn dev_bootstrap_shared(
 }
 
 async fn run() -> Result<(), String> {
+    ko_api::startup::mark("process started");
     let bind = var("KO_BIND").unwrap_or_else(|| "127.0.0.1:8080".to_owned());
     let slug = var("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
@@ -552,14 +553,12 @@ async fn run() -> Result<(), String> {
     // Everything else the environment configures (database, vault, index, speech, quotas,
     // Slack) is read in one place, shared with `ko-server-omnigraph`. Tenants choose their own
     // provider in Settings; this environment's is their default.
-    let assembled = assemble(
-        &env_lookup,
-        backend_from(&env_lookup, store_kind).await?,
-        models,
-        dev_token.is_some(),
-    )
-    .await
-    .map_err(|e| e.0)?;
+    let backend = backend_from(&env_lookup, store_kind).await?;
+    ko_api::startup::mark("knowledge store ready");
+    let assembled = assemble(&env_lookup, backend, models, dev_token.is_some())
+        .await
+        .map_err(|e| e.0)?;
+    ko_api::startup::mark("control plane ready");
     let runtime = assembled.runtime.clone();
 
     // Without a dev token the tenant is still created; the unused token is random and never
@@ -583,6 +582,7 @@ async fn run() -> Result<(), String> {
         }
     }
     .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
+    ko_api::startup::mark("tenant ready");
 
     let addr: SocketAddr = bind
         .parse()

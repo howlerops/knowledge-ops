@@ -88,6 +88,7 @@ pub async fn serve_with(
 ) -> std::io::Result<()> {
     let settings = ServeSettings::from_env()?;
     bootstrap_first_admin(&state).await?;
+    crate::startup::mark("first admin checked");
     let shutdown = Shutdown::new();
     let signals = {
         let shutdown = shutdown.clone();
@@ -239,6 +240,8 @@ pub async fn serve_with_settings(
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
+    crate::startup::mark("listening");
+    crate::startup::write_report();
     // The peer address is what the sign-in rate limit keys on.
     let outcome = serve_until(listener, app, shutdown.clone(), settings.grace).await;
     let stopped_at = shutdown.state().map(|(_, at)| at);

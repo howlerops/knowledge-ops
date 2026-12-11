@@ -32,6 +32,7 @@ mod shared_queue;
 mod signin;
 mod skills;
 mod slack;
+pub mod startup;
 mod tenant_name;
 mod ui;
 mod views;
