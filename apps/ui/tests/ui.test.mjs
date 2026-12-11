@@ -3520,10 +3520,10 @@ test("ui_look_iron_rain_is_the_default_glass_and_classic_are_selectable_and_less
   const side = () => page.locator('[aria-label="Main"]').first().locator("xpath=..");
   const bgOf = (loc) => loc.evaluate((el) => getComputedStyle(el).backgroundColor);
   const blur = (loc) => loc.evaluate((el) => getComputedStyle(el).backdropFilter);
-  // Iron Rain (spec 0210): the warm paper page, the gold fill of the primary button, and the glass structure kept:
+  // Iron Rain (spec 0210): the warm paper page, the deeper gold fill of the primary button in light (#9C7A14, so its edge is 3:1), and the glass structure kept:
   // a translucent fill and a backdrop filter on the sidebar.
   await until(async () => (await pageColour()) === IRON_RAIN_BG.light, "the Iron Rain page colour");
-  await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(196, 155, 33)", "the gold button");
+  await until(async () => (await css(button("New question"), "backgroundColor")) === "rgb(156, 122, 20)", "the gold button");
   assert.equal(await css(button("New question").getByText("New question", { exact: true }), "color"), "rgb(19, 14, 0)", "text on the gold");
   const ironBg = await bgOf(side());
   assert.match(ironBg, /rgba\(241, 237, 230,/, `the Iron Rain glass is not the card colour, translucent: ${ironBg}`);
