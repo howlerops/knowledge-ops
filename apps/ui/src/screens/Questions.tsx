@@ -6,7 +6,7 @@ import { Chip, Empty, Skeleton } from "../ui/Parts";
 import { Column } from "../ui/Parts";
 import { PageHeader, underChrome, useLargeTitle } from "../ui/Page";
 import { ErrorLine } from "../ui/Text";
-import { openConflicts } from "../state/shell";
+import { ensureConflicts, openConflicts } from "../state/shell";
 import { startOn } from "./Interview";
 
 /** A question that targets a claim in an open conflict came from a disagreement. */
@@ -15,6 +15,7 @@ function fromDisagreement(q: Question): boolean {
 }
 
 export function Questions() {
+  ensureConflicts(); // for the "From a disagreement" chip
   const items = resource(() => api.questions());
   const rows = () => items() ?? [];
   const title = useLargeTitle();

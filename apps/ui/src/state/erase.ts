@@ -5,7 +5,7 @@ import { batch, signal } from "nsh";
 import { api, ApiError, describeError } from "../api";
 import type { Erased } from "../api";
 import { followUp } from "./erasures";
-import { refreshConflicts } from "./shell";
+import { conflictsChanged } from "./shell";
 
 /** The source whose confirmation is open, or null. */
 export const eraseAsk = signal<string | null>(null);
@@ -44,7 +44,7 @@ export async function eraseSource(source: string): Promise<void> {
       eraseOutcome.update((o) => ({ ...o, [source]: { ok: true, text: confirmation(r) } }));
       eraseAsk.set(null);
     });
-    void refreshConflicts();
+    conflictsChanged();
   } catch (e) {
     const text =
       e instanceof ApiError && e.status === 404

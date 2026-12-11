@@ -340,3 +340,18 @@ clock. Screenshots: `docs/vault-filters-*.png`.
 - **Block editor** (`ui/BlockEditor.tsx`): nsh's `RichEditor` with Markdown in and out, a `/` menu and a toolbar
   (44-point keys on touch). Used for new and edited memories, corrections, a file view, a dev request and the
   ontology transcript. `onChange` only fires for edits, so unedited text is saved exactly as loaded.
+
+## Conflicts: the count, pages and the re-check (spec 0202)
+
+- **Badge.** The tab bar and sidebar read `GET /v1/conflicts?count=1` (`openCount` in `state/shell.ts`): after sign-in, when the
+  Conflicts screen loads and after a resolve, an attached file or an erase. The list is never read for the badge. Features that
+  need the sides of conflicts (the answer's disagreement callout, "Part of an open disagreement" on a citation, the "From a
+  disagreement" chip on Open questions) call `ensureConflicts()`, which loads the first page once.
+- **Pages.** The list asks `?limit=50` (and `include=closed`), then `&cursor=<next_cursor>` while one is sent: "Show more
+  conflicts" and, through `Page`'s `onNearEnd`, when the end of the page scrolls into view. Pages are concatenated in order; a
+  refresh reloads as many pages as were showing. Closed conflicts show below the open ones, once those are all loaded.
+- **Re-check** (admins; `state/recheck.ts`). "Check saved statements again" posts `{}`; "Check everything again" first says it
+  costs model calls, then posts `{full: true}`. Progress is read every 3 s only while `running` and the Conflicts screen is open;
+  the end is worded (finished, stopped at the limit with the statements not reached, failed). 409 `recheck_running` shows the
+  running pass. Members see nothing and never read the route. Mock: `mock.recheckSet(patch)`, `setOpenConflicts(n)`,
+  `setClosedConflicts(n)`. Screenshots: `docs/conflicts-recheck-<state>-<desktop|phone>.png`.

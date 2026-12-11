@@ -14,7 +14,7 @@ import { hasDevAccess, openPanel } from "../state/dev";
 import { openPalette } from "../state/palette";
 import { go, location, SCREENS } from "../state/router";
 import { can, forbids, signOut } from "../state/session";
-import { collapsed, drawerOpen, largeTitle, narrow, openConflicts, restricted, tabBarBottom, titleScroll } from "../state/shell";
+import { collapsed, drawerOpen, largeTitle, narrow, openCount, restricted, tabBarBottom, titleScroll } from "../state/shell";
 import { activeId, activeThread, goAsk, threads } from "../state/thread";
 import type { Me } from "../api";
 import { safeArea } from "nsh";
@@ -45,7 +45,7 @@ function NavRow(props: { id: ScreenId; label: string; icon: IconName; rail: bool
   const active = () => screen() === props.id;
   // `/v1/me` says what the person can do; a 403 on the screen itself also marks it.
   const locked = () => restricted()[props.id] === true || (props.id === "ledger" && forbids("merge"));
-  const count = () => (props.id === "conflicts" ? openConflicts().length : 0);
+  const count = () => (props.id === "conflicts" ? openCount() : 0);
   return (
     <BaseButton
       onPress={() => open(props.id)}
@@ -476,7 +476,7 @@ export function TabBar() {
         inset={28}
       >
         <Each of={TABS} key={(t) => t.id}>
-          {(t) => <TabCell label={t().label} icon={t().icon} on={screen() === t().id} onPress={() => open(t().id)} count={t().id === "conflicts" ? openConflicts().length : 0} />}
+          {(t) => <TabCell label={t().label} icon={t().icon} on={screen() === t().id} onPress={() => open(t().id)} count={t().id === "conflicts" ? openCount() : 0} />}
         </Each>
         <TabCell label="More" icon="dots" on={inMore()} onPress={() => drawerOpen.set(true)} />
       </Glass>

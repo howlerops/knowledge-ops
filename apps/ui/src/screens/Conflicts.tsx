@@ -1,4 +1,4 @@
-import { signal, Text, View, windowSize } from "nsh";
+import { cleanup, signal, Text, View, windowSize } from "nsh";
 import { Markdown } from "../ui/Markdown";
 import { DiffView } from "nsh/base";
 import { ApiError, api, describeError } from "../api";
@@ -7,11 +7,34 @@ import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Page } from "../ui/Page";
-import { Empty, Meter, Skeleton } from "../ui/Parts";
+import { Callout, Empty, Meter, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
 import { AttachBar, FileChipView, hiddenFilesLine } from "../ui/Attach";
-import { closedConflicts, conflictsError, conflictsStatus, openConflicts, refreshConflicts } from "../state/shell";
+import {
+  closedConflicts,
+  closedCursor,
+  conflictsError,
+  conflictsMoreBusy,
+  conflictsStatus,
+  loadMoreAtEnd,
+  loadMoreConflicts,
+  openConflicts,
+  openCursor,
+  refreshConflicts,
+} from "../state/shell";
+import { can } from "../state/session";
+import {
+  leaveRecheck,
+  loadRecheck,
+  recheck,
+  recheckAskFull,
+  recheckError,
+  recheckRunning,
+  recheckStarting,
+  recheckWords,
+  startRecheck,
+} from "../state/recheck";
 
 // A choice is two steps: pick a statement (or "both can be true"), then confirm with a note.
 type Choice = { winner: string | null }; // a claim id, or null for "both can be true"
@@ -239,16 +262,109 @@ function ClosedCard(props: { conflict: Conflict }) {
 /** Closed conflicts, without the ones resolved in this session (those already show as one line). */
 const closedList = () => closedConflicts().filter((c) => !resolved().some((r) => r.id === c.id));
 
+/**
+ * Admins: look again at the saved statements for contradictions. One plain action for what is new since the last
+ * pass, and a second choice for every statement, which says first that it costs model calls.
+ */
+function Recheck() {
+  const r = () => recheck();
+  const running = () => recheckRunning();
+  const words = () => {
+    const x = r();
+    return x === null ? null : recheckWords(x);
+  };
+  const share = () => {
+    const x = r();
+    return x === null || x.statements_total === 0 ? 0 : Math.min(1, x.statements_checked / x.statements_total);
+  };
+  return (
+    <View class="gap-4 rounded-(--radius-card) border border-border bg-surface p-4" role="group" accessibilityLabel="Check saved statements again">
+      <View class="gap-1">
+        <Text class="text-(length:--fs-prose) leading-(--lh-prose) font-semibold text-text">Saved statements</Text>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
+          Look at the saved statements again for ones that disagree. A check covers what is new since the last one, and what it did not reach.
+        </Text>
+      </View>
+      <If when={running()}>
+        <View class="gap-2" role="group" accessibilityLabel="Re-check progress">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{words()?.title ?? ""}</Text>
+          <Meter value={share()} label="Statements checked" />
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{words()?.detail ?? ""}</Text>
+        </View>
+      </If>
+      <If when={!running() && r() !== null && r()?.status !== "idle"}>
+        <Callout
+          tone={r()?.status === "failed" ? "danger" : r()?.status === "stopped_at_cap" ? "warn" : "neutral"}
+          icon={r()?.status === "failed" || r()?.status === "stopped_at_cap" ? "alert" : "check"}
+          title={words()?.title ?? ""}
+        >
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{words()?.detail ?? ""}</Text>
+        </Callout>
+      </If>
+      <If when={!running() && r()?.status === "idle"}>
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{words()?.detail ?? ""}</Text>
+      </If>
+      <ErrorLine message={recheckError()} />
+      <If when={!running()}>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Button
+            label="Check saved statements again"
+            busy={recheckStarting()}
+            onPress={() => void startRecheck(false)}
+          />
+          <Button
+            label="Check everything again"
+            variant="ghost"
+            disabled={recheckStarting() || recheckAskFull()}
+            onPress={() => recheckAskFull.set(true)}
+          />
+        </View>
+      </If>
+      <If when={!running() && recheckAskFull()}>
+        <View class="gap-3 rounded-(--radius-control) border border-warn/40 bg-warn-soft p-3" role="group" accessibilityLabel="Check everything again: warning">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
+            This looks at every saved statement again, not only the new ones. It costs model calls and can take a while.
+          </Text>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Button label="Check everything" onPress={() => void startRecheck(true)} />
+            <Button label="Cancel" variant="ghost" onPress={() => recheckAskFull.set(false)} />
+          </View>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 export function Conflicts() {
   void refreshConflicts();
+  const admin = can("admin");
+  if (admin) void loadRecheck();
+  cleanup(leaveRecheck);
   const loading = () => conflictsStatus() === "loading" && openConflicts().length === 0;
+  // Closed conflicts come last: while open ones are still to be loaded, "Show more" is the end of the page.
+  const showClosed = () => openCursor() === null && closedList().length > 0;
   return (
     <Page
       title="Conflicts"
       description="Statements that disagree. Say which one holds, or that both can be true."
-      actions={<Button label="Refresh" variant="secondary" icon="retry" small onPress={() => void refreshConflicts()} />}
+      actions={
+        <Button
+          label="Refresh"
+          variant="secondary"
+          icon="retry"
+          small
+          onPress={() => {
+            void refreshConflicts();
+            if (admin) void loadRecheck();
+          }}
+        />
+      }
+      onNearEnd={loadMoreAtEnd}
     >
       <View class="gap-4">
+        <If when={admin}>
+          <Recheck />
+        </If>
         <ErrorLine message={conflictsError()} />
         <Each of={resolved()} key={(r) => r.id}>
           {(r) => (
@@ -269,22 +385,42 @@ export function Conflicts() {
         <Each of={openConflicts()} key={(c) => c.id}>
           {(c) => <ConflictCard conflict={c()} />}
         </Each>
-        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && resolved().length === 0 && closedList().length === 0}>
+        <If when={openCursor() !== null}>
+          <View class="flex-row">
+            <Button
+              label="Show more conflicts"
+              variant="secondary"
+              busy={conflictsMoreBusy()}
+              onPress={() => void loadMoreConflicts(false)}
+            />
+          </View>
+        </If>
+        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && openCursor() === null && resolved().length === 0 && closedList().length === 0}>
           <Empty icon="check" title="No open conflicts">
             <Text class="text-center text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
               When two statements disagree they will show up here for a lead to decide.
             </Text>
           </Empty>
         </If>
-        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && (resolved().length > 0 || closedList().length > 0)}>
+        <If when={conflictsStatus() === "ready" && openConflicts().length === 0 && openCursor() === null && (resolved().length > 0 || closedList().length > 0)}>
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">No open conflicts.</Text>
         </If>
-        <If when={closedList().length > 0}>
+        <If when={showClosed()}>
           <View class="gap-3">
             <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Closed</Text>
             <Each of={closedList()} key={(k) => k.id}>
               {(k) => <ClosedCard conflict={k()} />}
             </Each>
+            <If when={closedCursor() !== null}>
+              <View class="flex-row">
+                <Button
+                  label="Show more closed conflicts"
+                  variant="secondary"
+                  busy={conflictsMoreBusy()}
+                  onPress={() => void loadMoreConflicts(true)}
+                />
+              </View>
+            </If>
           </View>
         </If>
       </View>

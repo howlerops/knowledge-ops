@@ -5,7 +5,7 @@ import { api } from "../api";
 import type { Citation, Conflict, UnansweredReason } from "../api";
 import { go } from "../state/router";
 import { greetingName, me } from "../state/session";
-import { chromeBottom, chromeTop, keyboardHints, narrow, openConflicts, touchUi } from "../state/shell";
+import { chromeBottom, chromeTop, ensureConflicts, keyboardHints, narrow, openConflicts, openCount, touchUi } from "../state/shell";
 import {
   activeId,
   activeThread,
@@ -227,6 +227,8 @@ function reasonLine(reason: UnansweredReason | null | undefined): string | null 
 
 function Callouts(props: { turn: Turn }) {
   const t = () => props.turn;
+  // The summary of a conflict an answer names comes from the list; it is loaded once, only when an answer needs it.
+  if ((props.turn.answer?.open_conflicts.length ?? 0) > 0) ensureConflicts();
   const conflicts = () => {
     const ids = t().answer?.open_conflicts ?? [];
     return ids.map((id) => openConflicts().find((c) => c.id === id)).filter((c): c is Conflict => c !== undefined);
@@ -775,7 +777,7 @@ function Suggestions() {
       if (out.length >= 3) break;
       out.push(`What do we know about our ${t.name}s?`);
     }
-    if (openConflicts().length > 0) out.push("What do people disagree about?");
+    if (openCount() > 0) out.push("What do people disagree about?");
     return out.slice(0, fitSuggestions());
   });
   // A phone: a tidy list, each row the full width, the text at the left and wrapping inside the row. Wider: a wrapping row of pills.

@@ -162,6 +162,12 @@ function initialState() {
     localModsFail: false,
     aborted: 0,
     conflicts: [conflictOne()],
+    // Spec 0199: the latest re-check pass (`idle` until one starts), how many statements a pass covers, and a refusal to make.
+    recheck: { status: "idle", pass: null, full: false, statements_checked: 0, statements_total: 0, statements_unchecked: 0, model_calls: 0,
+      max_model_calls: null, conflicts_found: 0, contradictions_found: 0, started_at: null, finished_at: null },
+    recheckSeq: 0,
+    recheckTotal: 400,
+    recheckRefuse: null,
     ontologyTypes: ONTOLOGY.types.map((t) => ({ ...t })),
     branches: [{ name: "main", head: "c0" }, { name: "ontology/add-renewal", head: "c9" }],
     interviewReplies: 0,
@@ -1221,10 +1227,44 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       return json(res, 200, { questions });
     }
 
-    if (p === "/v1/conflicts" && m === "GET" && url.searchParams.get("include") === "closed")
-      return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status !== "open").map((c) => ({ closed_reason: null, ...c })) });
-    if (p === "/v1/conflicts" && m === "GET")
-      return json(res, 200, { conflicts: state.conflicts.filter((c) => c.status === "open").map((c) => ({ ...c, evidence: conflictEvidence(c, who.person) })) });
+    // Spec 0201: `count=1` is `{ open }`; the list takes `limit` (1..200, default 50) and `cursor` (opaque: here `o<offset>`)
+    // and sends `next_cursor` only while more follow.
+    if (p === "/v1/conflicts" && m === "GET" && url.searchParams.get("count") === "1")
+      return json(res, 200, { open: state.conflicts.filter((c) => c.status === "open").length });
+    if (p === "/v1/conflicts" && m === "GET") {
+      const closed = url.searchParams.get("include") === "closed";
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 50;
+      if (!Number.isInteger(limit) || limit < 1) return err(res, 400, "bad_request", "limit must be a positive number");
+      const cur = url.searchParams.get("cursor");
+      if (cur !== null && !/^o\d+$/.test(cur)) return err(res, 400, "bad_request", "bad cursor");
+      const at = cur === null ? 0 : Number(cur.slice(1));
+      const all = state.conflicts.filter((c) => (closed ? c.status !== "open" : c.status === "open"));
+      const page = all.slice(at, at + Math.min(limit, 200));
+      const out = {
+        conflicts: page.map((c) => (closed ? { closed_reason: null, ...c } : { ...c, evidence: conflictEvidence(c, who.person) })),
+      };
+      if (at + page.length < all.length) out.next_cursor = `o${at + page.length}`;
+      return json(res, 200, out);
+    }
+    // Spec 0199: the re-check of saved statements (admin). A pass is a record the tests move with `recheckSet`.
+    if (p === "/v1/conflicts/recheck" && m === "GET") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      return json(res, 200, state.recheck);
+    }
+    if (p === "/v1/conflicts/recheck" && m === "POST") {
+      if (!reviewer) return err(res, 403, "forbidden", "not permitted");
+      if (state.recheck.status === "running") return err(res, 409, "recheck_running", "a re-check pass is already running", { pass: state.recheck.pass });
+      if (state.recheckRefuse) return err(res, state.recheckRefuse.status, state.recheckRefuse.code, "refused");
+      state.recheckSeq += 1;
+      state.recheck = {
+        status: "running", pass: `pass-${state.recheckSeq}`, full: body?.full === true, statements_checked: 0,
+        statements_total: body?.full === true ? state.recheckTotal * 2 : state.recheckTotal, statements_unchecked: 0,
+        model_calls: 0, max_model_calls: body?.max_model_calls ?? 500, conflicts_found: 0, contradictions_found: 0,
+        started_at: "2026-12-05T10:00:00+00:00", finished_at: null,
+      };
+      return json(res, 202, { pass: state.recheck.pass, status: "running", statements_total: state.recheck.statements_total,
+        max_model_calls: state.recheck.max_model_calls, full: state.recheck.full, resumed: false });
+    }
     if ((r = p.match(/^\/v1\/conflicts\/([^/]+)\/resolve$/)) && m === "POST") {
       if (!reviewer) return err(res, 403, "forbidden", "not permitted");
       const c = state.conflicts.find((x) => x.id === r[1]);
@@ -1323,6 +1363,24 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         { id: "claim-w2", statement: "Northwind ships on Fridays.", kind: "fact", probability: 0.5 },
       ],
     }); },
+    /** Spec 0202: `n` open conflicts, oldest first as the server orders them. */
+    setOpenConflicts: (n) => {
+      state.conflicts = state.conflicts.filter((c) => c.status !== "open").concat(Array.from({ length: n }, (_, i) => ({
+        id: `c-${String(i).padStart(3, "0")}`, status: "open", owner: null, summary: `Disagreement ${i + 1}`,
+        opened_at: new Date(Date.UTC(2026, 10, 1) + i * 60000).toISOString(),
+        claims: [{ id: `a-${i}`, statement: `Statement A${i + 1}`, kind: "fact", probability: 0.5 }, { id: `b-${i}`, statement: `Statement B${i + 1}`, kind: "fact", probability: 0.5 }],
+      })));
+    },
+    /** Spec 0202: `n` closed (resolved) conflicts. */
+    setClosedConflicts: (n) => {
+      state.conflicts = state.conflicts.filter((c) => c.status === "open").concat(Array.from({ length: n }, (_, i) => ({
+        id: `x-${String(i).padStart(3, "0")}`, status: "resolved", owner: null, summary: `Settled ${i + 1}`,
+        opened_at: new Date(Date.UTC(2026, 9, 1) + i * 60000).toISOString(),
+        claims: [{ id: `xa-${i}`, statement: `Old A${i + 1}`, kind: "fact", probability: 0.5 }, { id: `xb-${i}`, statement: `Old B${i + 1}`, kind: "fact", probability: 0.5 }],
+      })));
+    },
+    /** Spec 0199: moves the latest re-check pass (what the server's worker does between two polls). */
+    recheckSet: (patch) => { state.recheck = { ...state.recheck, ...patch }; },
     addSecondConflict: () => { state.conflicts.push(conflictTwo()); },
     /** A file the tests add directly (spec 0198: Markdown, CSV and big texts). `text` is its extracted text. */
     addFile: (f) => {

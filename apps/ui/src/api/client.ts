@@ -22,6 +22,8 @@ import type {
   BranchDiff,
   AuditPage,
   Conflict,
+  ConflictsPage,
+  Recheck,
   CurrentModel,
   CustomItem,
   CustomItemRow,
@@ -64,6 +66,9 @@ import type {
 } from "./types";
 
 /** A failed API call: HTTP status (0 for a network failure), stable code, safe message. */
+/** How many conflicts one request asks for (the server's default and a fine page). */
+const CONFLICTS_PAGE = 50;
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -468,13 +473,28 @@ export const api = {
     return (await json<{ questions: Question[] }>("GET", "/v1/questions")).questions;
   },
 
-  async conflicts(): Promise<Conflict[]> {
-    return (await json<{ conflicts: Conflict[] }>("GET", "/v1/conflicts")).conflicts;
+  /** One page of conflicts (open, or `include=closed`), `limit` of them, after `cursor` (spec 0201). */
+  async conflictsPage(opts: { closed?: boolean; limit?: number; cursor?: string | null }): Promise<ConflictsPage> {
+    const q: string[] = [];
+    if (opts.closed) q.push("include=closed");
+    q.push(`limit=${opts.limit ?? CONFLICTS_PAGE}`);
+    if (opts.cursor) q.push(`cursor=${encodeURIComponent(opts.cursor)}`);
+    const r = await json<{ conflicts: Conflict[]; next_cursor?: string | null }>("GET", `/v1/conflicts?${q.join("&")}`);
+    return { conflicts: r.conflicts, next_cursor: r.next_cursor ?? null };
   },
-  /** Conflicts that are no longer open: resolved, or closed because a side was withdrawn. */
-  async closedConflicts(): Promise<Conflict[]> {
-    return (await json<{ conflicts: Conflict[] }>("GET", "/v1/conflicts?include=closed")).conflicts;
+  /** How many conflicts are open, without their sides or files (the badge). */
+  async conflictCount(): Promise<number> {
+    return (await json<{ open: number }>("GET", "/v1/conflicts?count=1")).open;
   },
+  /** Where the re-check of saved statements stands (admin). */
+  recheckStatus: () => json<Recheck>("GET", "/v1/conflicts/recheck"),
+  /** Starts a re-check pass (admin): what is new since the last pass, or with `full` every statement. 409 `recheck_running` while one runs. */
+  startRecheck: (full: boolean) =>
+    json<{ pass: string; status: string; statements_total: number; max_model_calls: number | null; full: boolean; resumed: boolean }>(
+      "POST",
+      "/v1/conflicts/recheck",
+      full ? { full: true } : {},
+    ),
   /** `winner` is a claim id, or null for "both stand". */
   resolveConflict: (id: string, winner: string | null, note: string) =>
     json<{ id: string; status: string; winner: string | null; commit: string }>(

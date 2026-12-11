@@ -3,7 +3,7 @@ import { Markdown } from "../ui/Markdown";
 import type { ViewRef } from "nsh";
 import { Button as BaseButton, Sheet } from "nsh/base";
 import { go } from "../state/router";
-import { openConflicts } from "../state/shell";
+import { ensureConflicts, openConflicts } from "../state/shell";
 import { activeThread, closeEvidence, evidence, highlight, usedFiles } from "../state/thread";
 import type { Turn } from "../state/thread";
 import type { Citation } from "../api";
@@ -97,6 +97,8 @@ function Block(props: { turn: number; citation: Citation }) {
   let ref: ViewRef | undefined;
   const active = () => evidence()?.index === c().index;
   // Open the panel scrolled to this citation.
+  // Whether a citation is part of an open disagreement comes from the conflicts list: loaded once, when a citation is shown.
+  ensureConflicts();
   effect(() => {
     if (active()) setTimeout(() => ref?.reveal({ vertical: "start", animated: false }), 0);
   });
