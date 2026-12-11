@@ -55,6 +55,11 @@ import { evidencePlaced, prefs } from "../state/custom";
 import { LAYOUT } from "../ui/tokens";
 import { MOTION } from "../ui/motion";
 import { Markdown } from "../ui/Markdown";
+import { answerAsMarkdown, parseBlocks } from "../blocks/model";
+import type { Block } from "../blocks/model";
+import { BlockMenu, BlockView, PendingBlock } from "../ui/Blocks";
+import { changeFor } from "../state/thread";
+import { madeDocs, madeKey, nextVersionText, openSaveAnswer, openSaveBlock, saveAsNextVersion } from "../state/docs";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
 import { ShareControl } from "./Share";
@@ -120,7 +125,7 @@ function FileMarker(props: { turn: number; marker: string }) {
   );
 }
 
-/** The answer, as Markdown; `[n]` markers become citation chips, `[A1]` markers file chips. */
+/** Text of the answer between its blocks, as Markdown; `[n]` markers become citation chips, `[A1]` markers file chips. */
 function Prose(props: { turn: number; text: string }) {
   return (
     <Markdown
@@ -130,6 +135,93 @@ function Prose(props: { turn: number; text: string }) {
         return n ? <CitationChip turn={props.turn} index={Number(marker)} /> : <FileMarker turn={props.turn} marker={marker} />;
       }}
     />
+  );
+}
+
+/** A chip linking to the document made from an answer or one of its blocks. */
+function MadeChip(props: { turn: number; block: string | null }) {
+  const made = () => madeDocs()[madeKey(props.turn, props.block)];
+  return (
+    <If when={made()}>
+      {(m) => (
+        <BaseButton
+          onPress={() => go({ screen: "vault", branch: null, item: m().id })}
+          accessibilityLabel={`Saved in the Vault: ${m().name}`}
+          class={`h-7 max-w-full flex-row items-center gap-1 self-start rounded-full bg-accent-soft px-3 hover:bg-accent/20 ${FOCUS}`}
+        >
+          <Icon name="folder" tone="accent" />
+          <Text class="min-w-0 shrink text-(length:--fs-meta) leading-(--lh-meta) text-accent" style={{ numberOfLines: 1 }}>{`Saved: ${m().name}`}</Text>
+        </BaseButton>
+      )}
+    </If>
+  );
+}
+
+/**
+ * The answer: Markdown and blocks in the order they were written (spec 0207). A block is drawn by the app, with the same
+ * citation chips as the text; a fence that is not a valid block shows nothing; one still being written shows a placeholder.
+ */
+function AnswerBody(props: { turn: number; text: string; canSave: boolean }) {
+  const segments = () => parseBlocks(props.text);
+  const host = () => ({
+    cite: (n: number) => <CitationChip turn={props.turn} index={n} />,
+    onSave: props.canSave ? (b: Block) => openSaveBlock(props.turn, b) : undefined,
+    saved: (b: Block) => <MadeChip turn={props.turn} block={b.id || b.type} />,
+  });
+  return (
+    <View class="min-w-0 gap-4">
+      <Each of={segments()}>
+        {(seg) => {
+          const s = seg();
+          if (s.kind === "markdown") return s.text.trim() === "" ? <View /> : <Prose turn={props.turn} text={s.text} />;
+          if (s.kind === "block") return <BlockView block={s.block} host={host()} />;
+          if (s.kind === "pending") return <PendingBlock type={s.type} />;
+          return <View />;
+        }}
+      </Each>
+    </View>
+  );
+}
+
+/** After "Ask for a change": the answer offers to become the document's next version. */
+function ChangeOffer(props: { turn: Turn }) {
+  const ch = () => changeFor()[props.turn.id];
+  const offer = () => {
+    const c = ch();
+    const a = props.turn.answer;
+    return c && a ? nextVersionText(c.edit, a.text) : null;
+  };
+  return (
+    <If when={ch()}>
+      {(c) => (
+        <View class="gap-2 rounded-(--radius-card) border border-border bg-surface p-4" role="group" accessibilityLabel={`Change to ${c().name}`}>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{`A change to "${c().name}"`}</Text>
+          <If
+            when={offer()}
+            else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{`This answer has no ${c().edit === "table" ? "table" : c().edit === "chart" ? "chart" : "text"} to save as a version.`}</Text>}
+          >
+            {(o) => (
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${o().what} can become the next version of the document.`}</Text>
+            )}
+          </If>
+          <If when={c().saved === null} else={
+            <BaseButton
+              onPress={() => go({ screen: "vault", branch: null, item: c().id })}
+              accessibilityLabel={`Open ${c().name}`}
+              class={`h-8 flex-row items-center gap-1 self-start rounded-full bg-accent-soft px-3 ${FOCUS}`}
+            >
+              <Icon name="check" tone="accent" />
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-accent">{`Saved as version ${c().saved ?? ""}: open it`}</Text>
+            </BaseButton>
+          }>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button label="Save as the next version" small disabled={offer() === null} busy={c().busy} onPress={() => void saveAsNextVersion(props.turn.id)} />
+            </View>
+          </If>
+          <ErrorLine message={c().error} />
+        </View>
+      )}
+    </If>
   );
 }
 
@@ -508,13 +600,21 @@ function Footer(props: { turn: Turn }) {
               label="Copy answer"
               tone={copied() ? "ok" : "text-2"}
               onPress={() => {
-                void Clipboard.writeText(a().text);
+                void Clipboard.writeText(a().text.includes("ko:") ? answerAsMarkdown(a().text) : a().text);
                 copied.set(true);
                 setTimeout(() => copied.set(false), 1500);
               }}
             />
             <If when={canAsk()}>
               <IconButton icon="retry" label="Ask again" onPress={() => reask(t().id)} disabled={running()} />
+            </If>
+            <If when={true}>
+              <BlockMenu
+                label="Answer menu"
+                copyLabel="Copy answer"
+                onCopy={() => void Clipboard.writeText(a().text.includes("ko:") ? answerAsMarkdown(a().text) : a().text)}
+                onSave={() => openSaveAnswer(t().id)}
+              />
             </If>
           </View>
           <If when={narrowFooter() ? a().model : null}>
@@ -675,7 +775,9 @@ function TurnView(props: { turn: Turn; first: boolean }) {
             answered.play({ duration: MOTION.row, keyframes: { opacity: [0, 1] } });
             return (
               <View class="gap-6" style={answered.style}>
-                <Prose turn={t().id} text={a().text} />
+                <AnswerBody turn={t().id} text={a().text} canSave />
+                <MadeChip turn={t().id} block={null} />
+                <ChangeOffer turn={t()} />
                 <Callouts turn={t()} />
                 <Sources turn={t()} />
                 <FilesRead turn={t()} />

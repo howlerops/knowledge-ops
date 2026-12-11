@@ -233,6 +233,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0205 | Vault documents written in the app: create, edit, versions | 111 | code | claude-code-standard | landed | 4c837b9 |
 | 0206 | Answers can carry typed blocks: table, chart, figures | 112 | code | claude-code-standard | landed | 24490ec |
 | 0207 | The app draws answer blocks and edits versioned Vault documents | 112 | code | claude-code-standard | ready |  |
+| 0208 | Sign in by emailed link, invitations, and managing admins | 112 | code | claude-code-standard | ready |  |
+| 0209 | Sign-in by link and a Members screen | 113 | code | claude-code-standard | blocked |  |
 
 <!-- adlc:end -->
 

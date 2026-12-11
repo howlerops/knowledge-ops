@@ -18,6 +18,7 @@ import { Settings } from "./screens/Settings";
 import { CanaryBanner, DevPanel } from "./screens/DevPanel";
 import { LocalModsMarker } from "./mods/ModsScreen";
 import { EvidencePanel } from "./screens/Evidence";
+import { SaveSheet } from "./screens/SaveSheet";
 import { installKeys } from "./state/commands";
 import { effective, installCustomisation, layout, prefs } from "./state/custom";
 import { leaveCustomise } from "./state/customise";
@@ -226,6 +227,7 @@ function Shell(props: { me: Me }) {
       <MoreSheet me={props.me} />
       <Palette />
       <DevPanel />
+      <SaveSheet />
       <Toaster />
     </View>
   );

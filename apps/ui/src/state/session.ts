@@ -19,6 +19,7 @@ import { resetDev } from "./dev";
 import { startMods, stopMods } from "../mods/state";
 import { resetInterviewList } from "./interviews";
 import { resetVault } from "./vault";
+import { resetDocs } from "./docs";
 import { refreshMemory, resetMemory } from "./memory";
 import { resetModelsState } from "./models";
 import { resetRecheck } from "./recheck";
@@ -160,6 +161,7 @@ function clear(): void {
   resetErase();
   resetErasures();
   resetVault();
+  resetDocs();
   resetCustom();
   resetCustomise();
   resetDev();

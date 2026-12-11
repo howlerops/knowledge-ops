@@ -634,8 +634,19 @@ export interface FileAttachedTo {
   label: string | null;
 }
 
+/** What kind of written document a Vault item is (spec 0205). `null` on an upload. */
+export type DocKind = "markdown" | "table" | "chart";
+
+/** The document fields of `GET /v1/files/{id}`, `/text` and of a save (spec 0205). `origin` is shown only to a reader who can read that thread. */
+export interface DocFields {
+  kind?: DocKind | null;
+  version?: number;
+  editable?: boolean;
+  origin?: { thread: string; message: string } | null;
+}
+
 /** `GET /v1/files/{id}`. */
-export interface FileDetail extends VaultItem {
+export interface FileDetail extends VaultItem, DocFields {
   visibility: { kind: PlacementKind; summary: string };
   perceptions: FilePerception[];
   attached_to: FileAttachedTo[];
@@ -646,10 +657,31 @@ export interface FileDetail extends VaultItem {
 }
 
 /** `GET /v1/files/{id}/text`: `text` is null when the file has none (see `extraction`). */
-export interface FileText {
+export interface FileText extends DocFields {
   id: string;
   extraction: Extraction;
   text: string | null;
+}
+
+/** `POST /v1/files/documents` (201) and `PUT /v1/files/{id}/text`, `POST .../restore` (200): the item with its document fields. */
+export interface DocItem extends VaultItem, DocFields {
+  work?: unknown;
+}
+
+/** One row of `GET /v1/files/{id}/versions`, newest first. `author` is null for a person who was erased. */
+export interface VersionRow {
+  n: number;
+  author: string | null;
+  author_name: string | null;
+  at: string;
+  note: string | null;
+  size: number;
+  current: boolean;
+}
+
+/** `GET /v1/files/{id}/versions/{n}`: a row with the version's exact text. */
+export interface VersionText extends VersionRow {
+  text: string;
 }
 
 /** `DELETE /v1/files/{id}`. */

@@ -2,6 +2,9 @@ import { Notified } from "../ui/Toast";
 import { BlockEditor } from "../ui/BlockEditor";
 import { Markdown } from "../ui/Markdown";
 import { DocumentText } from "../ui/DocumentText";
+import { DocView } from "./Doc";
+import { closeDoc, isDocument, loadDoc, openDoc, openNewDocument, whyNot } from "../state/docs";
+import { editKindOf } from "../blocks/doc";
 import { cleanup, computed, effect, keymap, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Sheet } from "nsh/base";
@@ -490,6 +493,9 @@ function List() {
           </Empty>
         }>
           <UploadCard />
+          <View class="flex-row">
+            <Button label="New document" variant="secondary" small icon="plus" onPress={() => openNewDocument()} />
+          </View>
           <Filters />
           <ErrorLine message={listError()} />
           <If when={items() === null}>
@@ -624,7 +630,26 @@ function LabelsBlock() {
 function TextBlock() {
   const d = () => detail()!;
   return (
+    <If
+      when={isDocument(d())}
+      else={<ReadText />}
+    >
+      <Section title={d().kind ? "Document" : "Text"}>
+        <If when={openDoc()} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Loading the document…</Text>}>
+          {(od) => <DocView d={od()} />}
+        </If>
+      </Section>
+    </If>
+  );
+}
+
+function ReadText() {
+  const d = () => detail()!;
+  return (
     <Section title="Text read from the file">
+      <If when={d().editable === false}>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel="Why this cannot be edited">{whyNot(d(), editKindOf(d()))}</Text>
+      </If>
       <If
         when={d().extraction.state === "done"}
         else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{readingLine(d().extraction).text}.</Text>}
@@ -912,6 +937,16 @@ export function Vault() {
     untracked(() => {
       if (id === null) closeItem();
       else void loadDetail(id);
+    });
+  });
+  // A document (written in the app, or an editable text file) opens in the document view when its detail arrives; a
+  // quiet reload of the same file (after a save) leaves it as it is.
+  effect(() => {
+    const d = detail();
+    untracked(() => {
+      if (d === null || !isDocument(d)) {
+        if (openDoc() !== null) closeDoc();
+      } else if (openDoc()?.id !== d.id) void loadDoc(d);
     });
   });
   // The address can move while the list is up (a link, the back button, the sidebar): the filters follow

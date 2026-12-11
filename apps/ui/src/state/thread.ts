@@ -23,6 +23,7 @@ import type {
 import { go, replace } from "./router";
 import { focusRequest } from "./shell";
 import { memoryEnabled, refreshMemory } from "./memory";
+import type { EditKind } from "../blocks/doc";
 
 export interface Step {
   id: number;
@@ -90,6 +91,19 @@ export interface Turn {
   fileRefs: { marker: string | null; name: string | null }[];
 }
 
+/** A question that asks for a change to a Vault document (spec 0207): its answer offers "Save as the next version". */
+export interface ChangeFor {
+  id: string;
+  name: string;
+  edit: EditKind;
+  /** The document's version when the change was asked for: the next version is saved on top of it. */
+  version: number;
+  busy: boolean;
+  error: string | null;
+  /** The version the answer was saved as. */
+  saved: number | null;
+}
+
 export interface Thread {
   /** Null until the server has created it (the first question creates it). */
   id: string | null;
@@ -110,6 +124,11 @@ export const threadLoadError = signal<string | null>(null);
 export const draft = signal("");
 /** Set once a first question has been sent: the composer's hint is for the first time only. */
 export const hintSeen = signal(false);
+
+/** Set by "Ask for a change" on a document: the next question asked is about it. */
+export const pendingChange = signal<{ id: string; name: string; edit: EditKind; version: number } | null>(null);
+/** Which turns asked for a change to which document, by the turn's local id. */
+export const changeFor = signal<Record<number, ChangeFor>>({});
 
 /** The citation the evidence panel shows: the panel is open while this is not null. */
 export const evidence = signal<{ turn: number; index: number | null } | null>(null);
@@ -553,6 +572,13 @@ export function ask(): void {
     hintSeen.set(true);
     evidence.set(null);
   });
+  const change = pendingChange();
+  if (change !== null) {
+    batch(() => {
+      changeFor.update((m) => ({ ...m, [turn.id]: { ...change, busy: false, error: null, saved: null } }));
+      pendingChange.set(null);
+    });
+  }
   void stream(turn.id, q, attach);
 }
 
@@ -605,6 +631,8 @@ export function resetThreads(): void {
     corrections.set({});
     pendingFiles.set([]);
     attachNote.set(null);
+    changeFor.set({});
+    pendingChange.set(null);
   });
 }
 

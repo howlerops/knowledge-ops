@@ -12,8 +12,12 @@ import type {
   AskEvent,
   Attachments,
   FileChip,
+  DocItem,
+  DocKind,
   FileDetail,
   FileErased,
+  VersionRow,
+  VersionText,
   FileText,
   Uploaded,
   VaultItem,
@@ -410,6 +414,27 @@ export const api = {
     if (!res.ok) throw await refused(res, "/v1/files");
     return (await res.json()) as Uploaded;
   },
+  /**
+   * A document written in the app or made from a chat (spec 0205): version 1 of a new item. `kind` says how `text` is read:
+   * Markdown, CSV for a table, or one JSON object for a chart. `origin` names the thread and message it was made from.
+   */
+  createDocument: (input: {
+    name: string;
+    kind: DocKind;
+    text: string;
+    placement?: string;
+    labels?: string[];
+    note?: string;
+    origin?: { thread: string; message: string };
+  }) => json<DocItem>("POST", "/v1/files/documents", input),
+  /** Saves `text` as the next version; `base_version` is the one the edit started from (409 `version_conflict` otherwise). */
+  saveFileText: (id: string, text: string, baseVersion: number, note?: string) =>
+    json<DocItem>("PUT", `/v1/files/${encodeURIComponent(id)}/text`, { text, base_version: baseVersion, ...(note ? { note } : {}) }),
+  fileVersions: async (id: string): Promise<VersionRow[]> =>
+    (await json<{ versions: VersionRow[] }>("GET", `/v1/files/${encodeURIComponent(id)}/versions`)).versions,
+  fileVersion: (id: string, n: number) => json<VersionText>("GET", `/v1/files/${encodeURIComponent(id)}/versions/${n}`),
+  restoreFileVersion: (id: string, n: number, baseVersion: number) =>
+    json<DocItem>("POST", `/v1/files/${encodeURIComponent(id)}/versions/${n}/restore`, { base_version: baseVersion }),
   /** The original bytes. The server sends them as an attachment, never as a page. */
   async downloadFile(id: string): Promise<Blob> {
     const res = await send("GET", `/v1/files/${encodeURIComponent(id)}/content`);

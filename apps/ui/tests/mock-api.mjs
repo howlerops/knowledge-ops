@@ -54,6 +54,16 @@ export const Q = {
   // States a company fact and asks nothing: noted, and a capture offer follows.
   // An answer written in Markdown, with citations inside it (spec 0198).
   markdown: "Show me the rebate rules as a list.",
+  // Answers with blocks (spec 0206/0207), in the server's wire format.
+  table: "Compare Northbeam, Quillstone and Ledgerly on close module price, implementation time and user limit.",
+  chart: "Rank our 2025 revenue by region.",
+  line: "Show our monthly orders over the year.",
+  pie: "How is revenue split by segment?",
+  figures: "Give me our headline numbers: payment term, uptime commitment and support first response time.",
+  steps: "How do we onboard a new vendor?",
+  // An answer whose last block never closes, and one with a fence the server would have removed.
+  partial: "Show me the unfinished comparison.",
+  badFence: "Show me the invalid block.",
   statement: "Contoso's rebate threshold is now 50,000 dollars, up from 30,000.",
 };
 
@@ -392,7 +402,39 @@ const CITES = [
   { statement: "Contoso's main contact is the purchasing lead in Portland.", probability: 0.67, kind: "fact", sources: ["s10"] },
 ];
 
+const FENCE = (type, o) => "```ko:" + type + "\n" + JSON.stringify(o) + "\n```";
+export const BLOCKS = {
+  table: { type: "table", v: 1, id: "b1", title: "Close module comparison", note: "Prices are per month for a 25-user team.", columns: [{ key: "name", label: "Vendor", kind: "text" }, { key: "price", label: "Price (25-user team)", kind: "money", unit: "USD/month" }, { key: "impl", label: "Implementation (multi-entity)", kind: "text" }, { key: "limit", label: "User limit", kind: "number" }, { key: "share", label: "Win rate", kind: "percent" }],
+    rows: [{ cells: { impl: "90 days", limit: 250, name: "Northbeam", price: 2100, share: 31 }, cite: [1, 2] }, { cells: { impl: "45 days", limit: 100, name: "Quillstone", price: 1600, share: 44 }, cite: [3] }, { cells: { impl: "30 days", limit: 50, name: "Ledgerly", price: 1200, share: 25 }, cite: [4] }] },
+  chart: { type: "chart", v: 1, id: "b1", title: "Ledgerline 2025 revenue by region", kind: "bar", x: { label: "Region", values: ["North America", "Europe", "UK", "APAC", "LATAM"] }, series: [{ name: "Revenue", unit: "USD", values: [9800000, 6100000, 2400000, 1900000, 900000], cite: [1, 2] }] },
+  line: { type: "chart", v: 1, id: "b1", title: "Orders per month", kind: "line", x: { label: "Month", values: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"] }, series: [{ name: "Wholesale", unit: "orders", values: [120, 135, 150, 148, 170, 190], cite: [1] }, { name: "Restaurants", unit: "orders", values: [80, 82, 90, 110, 105, 120], cite: [2] }] },
+  pie: { type: "chart", v: 1, id: "b1", title: "Revenue by segment", kind: "pie", x: { values: ["Wholesale", "Restaurants", "Retail"] }, series: [{ name: "Share", unit: "%", values: [64, 26, 10], cite: [1] }] },
+  figures: { type: "figures", v: 1, id: "b1", title: "Headline numbers", items: [{ label: "Payment term", value: "Net 30", cite: [1] }, { label: "Uptime commitment", value: "99.9", unit: "%", change: "+0.1 pt", cite: [2] }, { label: "Support first response", value: "4 hours", cite: [3] }] },
+  steps: { type: "steps", v: 1, id: "b1", title: "Vendor onboarding", items: [{ title: "Collect the vendor's W-9 and bank details", cite: [3] }, { title: "Verify the bank account with a micro-deposit", cite: [1] }, { title: "Add the vendor to the payable module and set its payment term", detail: "Standard term is net 30 from the invoice date", cite: [2] }, { title: "First payment goes out in the next weekly batch", cite: [2] }] },
+};
+const BLOCK_INTRO = { table: "Ledgerly is cheapest and fastest to implement but has the lowest user limit [1]; Northbeam is the slowest [2].", chart: "North America leads 2025 revenue at $9.8M, followed by Europe at $6.1M [1] [2].", line: "Both segments grew through the first half [1] [2].", pie: "Wholesale brings in about two thirds of revenue [1].", figures: "The payment term is net 30, uptime is 99.9% and first response is 4 hours [1] [2] [3].", steps: "Vendor onboarding takes four steps [1] [2] [3]." };
+function blockAnswer(question) {
+  const cite = (i) => ({ index: i + 1, claim: `claim-${i + 1}`, ...CITES[i] });
+  const key = Object.keys(BLOCK_INTRO).find((k) => Q[k] === question);
+  if (key) return { text: `${BLOCK_INTRO[key]}\n\n${FENCE(BLOCKS[key].type, BLOCKS[key])}`, citations: [0, 1, 2, 3].map(cite), confidence: 0.8, open_conflicts: [], packs_used: [] };
+  // "Ask for a change" (spec 0207): the app asks for the whole new text, or the table or chart as a block.
+  if (/^Change the document "/.test(question)) {
+    if (/as a table block/.test(question)) {
+      const t = { ...BLOCKS.table, title: "Prices", note: undefined, columns: [{ key: "sku", label: "SKU", kind: "text" }, { key: "name", label: "Name", kind: "text" }, { key: "price", label: "Price", kind: "number" }, { key: "owner", label: "Owner", kind: "text" }],
+        rows: [{ cells: { sku: "A1", name: "Widget", price: 10, owner: "Ann" }, cite: [1] }, { cells: { sku: "B2", name: "Gadget", price: 20, owner: "Lea" }, cite: [] }] };
+      return { text: `Here is the table with an owner column [1].\n\n${FENCE("table", t)}`, citations: [cite(0)], confidence: 0.8, open_conflicts: [], packs_used: [] };
+    }
+    if (/as a chart block/.test(question)) return { text: `Here is the chart [1].\n\n${FENCE("chart", { ...BLOCKS.chart, title: "Revenue, changed" })}`, citations: [cite(0)], confidence: 0.8, open_conflicts: [], packs_used: [] };
+    return { text: "# Changed\n\nThis is the new text of the document [1].", citations: [cite(0)], confidence: 0.8, open_conflicts: [], packs_used: [] };
+  }
+  if (question === Q.partial) return { text: `Here is the comparison [1].\n\n\`\`\`ko:table\n{"type":"table","v":1,"id":"b1","title":"Close module comp`, citations: [cite(0)], confidence: 0.6, open_conflicts: [], packs_used: [] };
+  if (question === Q.badFence) return { text: `Here is the figure [1].\n\n\`\`\`ko:table\n{"type":"table","v":1,"id":"b1","columns":[],"rows":[]}\n\`\`\`\n\nAnd a second one.\n\n\`\`\`ko:scatter\n{"v":1}\n\`\`\`\n\nThat is all.`, citations: [cite(0)], confidence: 0.6, open_conflicts: [], packs_used: [] };
+  return null;
+}
+
 function answerFor(question) {
+  const blocked = blockAnswer(question);
+  if (blocked) return blocked;
   const cite = (i, claim) => ({ index: i + 1, claim: claim ?? `claim-${i + 1}`, ...CITES[i] });
   if (question === Q.payment) {
     return {
@@ -933,7 +975,18 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     const itemJson = (f) => ({
       id: f.id, name: f.name, mime: f.mime, size: f.size, uploader: f.uploader, uploader_name: nameOf(f.uploader), mine: f.uploader === who.person,
       placement: f.placement, placement_kind: placementKind(f.placement), labels: f.labels, extraction: f.extraction, uploaded_at: f.uploaded_at,
+      ...docFields(f),
     });
+    // Spec 0205: a document (or an editable upload) carries its kind, version, whether this person may edit it, and where it came from.
+    const docFields = (f) => (f.doc ? { kind: f.doc.kind, version: f.doc.versions.at(-1).n, editable: f.doc.editable !== false && (f.uploader === who.person || who.roles.includes("admin")), origin: f.doc.origin ?? null } : {});
+    const conflict409 = (cur) => json(res, 409, { error: "someone saved a newer version first; read it and save again", code: "version_conflict", details: { current: cur }, current: cur });
+    const versionRow = (f, v) => ({ n: v.n, author: v.author, author_name: nameOf(v.author), at: v.at, note: v.note ?? null, size: Buffer.byteLength(v.text), current: v.n === f.doc.versions.at(-1).n });
+    const pushVersion = (f, text, note, author) => {
+      const n = f.doc.versions.at(-1).n + 1;
+      f.doc.versions.push({ n, author, at: new Date(Date.UTC(2026, 11, 3, 12, 0, 0) + n * 60000).toISOString(), note: note ?? null, text });
+      f.text = text; f.size = Buffer.byteLength(text); f.bytes = Buffer.from(text);
+      return n;
+    };
     const visibility = (f) => {
       const who1 = f.uploader === who.person ? "Only you" : `Only ${nameOf(f.uploader)}`;
       const base = f.placement === "personal" ? who1 : f.placement === "company" ? "Everyone in the company"
@@ -1025,6 +1078,52 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       state.files.push(f);
       return json(res, 201, { ...itemJson(f), duplicate: false });
     }
+    if (p === "/v1/files/documents" && m === "POST") {
+      if (!["markdown", "table", "chart"].includes(body.kind)) return err(res, 400, "bad_request", "kind must be markdown, table or chart");
+      if (typeof body.name !== "string" || body.name.trim() === "") return err(res, 400, "bad_request", "the document needs a name");
+      if (body.kind === "chart") { try { JSON.parse(body.text); } catch (_) { return err(res, 422, "invalid_chart", "the text of a chart must be one chart"); } }
+      if (body.origin && !state.threads.some((t) => t.id === body.origin.thread)) return err(res, 422, "unknown_origin", "that conversation or message does not exist, or you may not read it");
+      const asked = body.labels ?? [];
+      if (notHeld(asked) !== undefined) return err(res, 403, "label_not_held", LABEL_REFUSAL);
+      state.docBodies = [...(state.docBodies ?? []), body];
+      const ext = { markdown: "md", table: "csv", chart: "chart.json" }[body.kind];
+      const name = /\.[a-z]+$/i.test(body.name) ? body.name : `${body.name}.${ext}`;
+      const text = String(body.text ?? "");
+      const f = { id: `f-${state.fileSeq++}`, name, mime: { markdown: "text/markdown", table: "text/csv", chart: "application/json" }[body.kind], uploader: who.person,
+        placement: body.placement || "personal", size: Buffer.byteLength(text), labels: asked, uploaded_at: new Date().toISOString(), extraction: { state: "done", chars: text.length, parts: 1 },
+        text, perceptions: [], knowledge: [], bytes: Buffer.from(text),
+        doc: { kind: body.kind, origin: body.origin ?? null, versions: [{ n: 1, author: who.person, at: new Date().toISOString(), note: body.note ?? null, text }] } };
+      state.files.push(f);
+      return json(res, 201, { ...itemJson(f), work: null });
+    }
+    if ((r = p.match(/^\/v1\/files\/([^/]+)\/(text|versions)(?:\/(\d+)(?:\/(restore))?)?$/)) && (r[2] === "versions" || m === "PUT")) {
+      const f = fileOf(r[1]);
+      if (!f) return noFile();
+      if (!f.doc) return err(res, 422, "not_editable", "this file cannot be edited as text");
+      const mayEdit = f.uploader === who.person || reviewer;
+      const cur = f.doc.versions.at(-1).n;
+      if (r[2] === "text") {
+        if (!mayEdit || f.doc.editable === false) return err(res, 422, "not_editable", "only the owner or an admin can edit this");
+        if (typeof body.text !== "string" || !Number.isInteger(body.base_version)) return err(res, 400, "bad_request", "send text and base_version");
+        if (body.note && String(body.note).length > 200) return err(res, 422, "note_too_long", "the note is too long");
+        if (body.base_version !== cur) return conflict409(cur);
+        if (f.doc.kind === "chart") { try { JSON.parse(body.text); } catch (_) { return err(res, 422, "invalid_chart", "the text of a chart must be one chart"); } }
+        state.saves = [...(state.saves ?? []), { id: f.id, base: body.base_version, note: body.note ?? null }];
+        pushVersion(f, body.text, body.note, who.person);
+        return json(res, 200, { ...itemJson(f), work: null });
+      }
+      if (r[3] === undefined && m === "GET") return json(res, 200, { versions: [...f.doc.versions].reverse().filter((v) => !v.gone).map((v) => versionRow(f, v)) });
+      const v = f.doc.versions.find((x) => x.n === Number(r[3]));
+      if (!v) return err(res, 404, "not_found", "there is no such version");
+      if (v.gone) return err(res, 410, "version_gone", "that version is no longer kept");
+      if (r[4] === "restore" && m === "POST") {
+        if (!mayEdit) return err(res, 422, "not_editable", "only the owner or an admin can edit this");
+        if (body.base_version !== cur) return conflict409(cur);
+        pushVersion(f, v.text, `Restored from version ${v.n}`, who.person);
+        return json(res, 200, { ...itemJson(f), work: null });
+      }
+      if (r[4] === undefined && m === "GET") return json(res, 200, { ...versionRow(f, v), text: v.text });
+    }
     if ((r = p.match(/^\/v1\/files\/([^/]+)(?:\/(text|content|download-link|perceptions|share|labels))?$/))) {
       const f = fileOf(r[1]);
       if (!f) return noFile();
@@ -1038,7 +1137,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
           perceptions: f.perceptions.map((v) => ({ id: v.id, author: v.author, author_name: nameOf(v.author), mine: v.author === who.person, text: v.text, at: v.at })),
           attached_to: attached, knowledge: f.knowledge, can_share: manage && f.placement !== "company", can_relabel: manage, can_erase: manage });
       }
-      if (sub === "text" && m === "GET") return json(res, 200, { id: f.id, extraction: f.extraction, text: f.text });
+      if (sub === "text" && m === "GET") return json(res, 200, { id: f.id, extraction: f.extraction, text: f.text, ...docFields(f) });
       if (sub === "download-link" && m === "POST") {
         const ticket = `t-${state.tickets.size + 1}-${f.id}`;
         state.tickets.set(ticket, { item: f.id, person: who.person });
@@ -1391,6 +1490,27 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       state.files.push(file);
       return file.id;
     },
+    /** Spec 0207: a document the tests add directly. `versions` is a list of texts (the last is current). */
+    addDoc: (d) => {
+      const versions = (d.versions ?? [d.text ?? ""]).map((text, i) => ({ n: i + 1, author: d.author ?? d.uploader ?? "person-ann", at: new Date(Date.UTC(2026, 11, 3, 10, i)).toISOString(), note: d.notes?.[i] ?? null, text }));
+      const text = versions.at(-1).text;
+      const kind = d.kind ?? "markdown";
+      const f = { id: d.id ?? `f-${state.fileSeq++}`, name: d.name, mime: d.mime ?? { markdown: "text/markdown", table: "text/csv", chart: "application/json" }[kind], uploader: d.uploader ?? "person-ann",
+        placement: d.placement ?? "personal", labels: [], size: Buffer.byteLength(text), uploaded_at: "2026-12-03T10:00:00Z", extraction: { state: "done", chars: text.length, parts: 1 },
+        text, perceptions: [], knowledge: [], bytes: Buffer.from(text), doc: { kind: d.upload ? null : kind, origin: d.origin ?? null, editable: d.editable, versions } };
+      state.files.push(f);
+      return f.id;
+    },
+    /** Another person saves a version of a document (what makes the next save a 409). */
+    saveElsewhere: (id, text, note = "Their edit") => {
+      const f = state.files.find((x) => x.id === id);
+      const n = f.doc.versions.at(-1).n + 1;
+      f.doc.versions.push({ n, author: "person-lea", at: new Date(Date.UTC(2026, 11, 4, 9, n)).toISOString(), note, text });
+      f.text = text; f.size = Buffer.byteLength(text);
+      return n;
+    },
+    /** A version the server no longer keeps (410). */
+    dropVersion: (id, n) => { const f = state.files.find((x) => x.id === id); f.doc.versions.find((v) => v.n === n).gone = true; },
     /** Customisation: an item the tests seed directly (it skips the server's checks, as a stored item can). */
     seedItem: (it) => seedItem(state, it),
     /** Mock state the tests look at: corrections, ratings, memories, threads. */
