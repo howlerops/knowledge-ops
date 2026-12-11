@@ -535,6 +535,9 @@ async fn run() -> Result<(), String> {
                 .to_owned(),
         );
     }
+    let addr: SocketAddr = bind
+        .parse()
+        .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
     let store_kind = store_kind_from(&env_lookup)?;
     // A server that exits when idle must not forget anything it knows: with the graphs in memory
     // it would. With the Postgres store the graphs, the registry, the queue, the sessions and the
@@ -548,6 +551,12 @@ async fn run() -> Result<(), String> {
         );
     }
     let models = models_from_env().map_err(|e| e.message)?;
+    // Bind the port now, before the store and the tenant are ready, and serve the UI files from
+    // it: after an idle stop the browser downloads and compiles the app during the start
+    // instead of after it. Everything else waits for the full server (see `ko_api::early`).
+    ko_api::early::start(addr, ui_dir_from_env().as_deref())
+        .await
+        .map_err(|e| format!("cannot listen on {bind}: {e}"))?;
     let info = models.chat.info();
     let (provider, model) = (info.name, info.model);
     // Everything else the environment configures (database, vault, index, speech, quotas,
@@ -584,9 +593,6 @@ async fn run() -> Result<(), String> {
     .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
     ko_api::startup::mark("tenant ready");
 
-    let addr: SocketAddr = bind
-        .parse()
-        .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
     tracing::info!(
         tenant = %slug,
         %provider,

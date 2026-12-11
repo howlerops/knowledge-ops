@@ -89,7 +89,8 @@ pub async fn serve_with(
     let settings = ServeSettings::from_env()?;
     bootstrap_first_admin(&state).await?;
     crate::startup::mark("first admin checked");
-    let shutdown = Shutdown::new();
+    // A port bound early (see `crate::early`) stops with the same switch the signals pull.
+    let shutdown = crate::early::shutdown_for(addr).unwrap_or_default();
     let signals = {
         let shutdown = shutdown.clone();
         tokio::spawn(async move { shutdown.trigger(wait_for_signal().await) })
@@ -237,13 +238,24 @@ pub async fn serve_with_settings(
         );
     }
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let bound = listener.local_addr()?;
-    tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
-    crate::startup::mark("listening");
-    crate::startup::write_report();
     // The peer address is what the sign-in rate limit keys on.
-    let outcome = serve_until(listener, app, shutdown.clone(), settings.grace).await;
+    let outcome = match crate::early::take(addr) {
+        // The port is already bound and serving the UI files: hand the full router over.
+        Some(early) => {
+            tracing::info!(addr = %early.addr(), ui = ui_dir.is_some(), "listening");
+            crate::startup::mark("listening");
+            crate::startup::write_report();
+            early.serve(app, shutdown.clone(), settings.grace).await
+        }
+        None => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            let bound = listener.local_addr()?;
+            tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
+            crate::startup::mark("listening");
+            crate::startup::write_report();
+            serve_until(listener, app, shutdown.clone(), settings.grace).await
+        }
+    };
     let stopped_at = shutdown.state().map(|(_, at)| at);
     let remaining =
         |grace: Duration| stopped_at.map_or(grace, |at| grace.saturating_sub(at.elapsed()));

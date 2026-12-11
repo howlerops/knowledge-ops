@@ -12,6 +12,7 @@ mod custom;
 mod dev;
 mod directory;
 mod download;
+pub mod early;
 mod error;
 mod files;
 mod idle;
