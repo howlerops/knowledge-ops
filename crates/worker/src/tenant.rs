@@ -70,10 +70,13 @@ pub struct TenantRuntime {
 
 mod erasures;
 mod interview_work;
+mod recheck;
 
 pub use erasures::{CANNOT_PURGE_REASON, ErasureEntry, PurgeInfo, PurgeState, PurgeTick};
 
 pub use interview_work::{InterviewWork, WorkState};
+pub(crate) use recheck::CountingChat;
+pub use recheck::{DEFAULT_RECHECK_MODEL_CALLS, RecheckStart};
 
 /// Node type of the marker that says a source has been through ingest.
 const MARKER_TYPE: &str = "IngestMarker";

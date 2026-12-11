@@ -1,0 +1,9 @@
+id = "0202"
+title = "Conflicts screen uses the count, pages, and can start a re-check"
+spec = "docs/specs/0202-conflicts-ui-count-paging-recheck.md"
+wave = "110"
+kind = "code"
+depends_on = ["0199", "0201"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

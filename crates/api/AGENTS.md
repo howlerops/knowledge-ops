@@ -795,3 +795,35 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   from the server clock; a process whose clock is behind refuses a session created in the gap). A bearer token
   has no issue time: one not revoked (another process's static token) works again after a restore.
 - Tests: `tests/erased_sessions.rs` (memory, and Postgres with `KO_TEST_DATABASE_URL`).
+
+## Re-check of saved statements (spec 0199)
+
+- `src/recheck.rs`, admin only. The POST is audited (`conflict_recheck_start`); the GET writes nothing (no
+  audit entry, no commit: a page polls it). `POST /v1/conflicts/recheck {"max_model_calls"?: n, "full"?: bool}` answers 202 `{pass, status, statements_total,
+  max_model_calls, resumed}`, or 409 `recheck_running` (`details.pass`) when one runs; 400 for 0, over
+  100,000, or unknown fields; 429 when the tenant's quota is spent. `GET` answers `{status, pass,
+  statements_checked, statements_total, model_calls, max_model_calls, conflicts_found,
+  contradictions_found, full, statements_unchecked, started_at, finished_at}`; status `idle` has nulls and
+  zeros. A pass covers only what is new since the last one and what it did not reach; `full` covers everything.
+- Default ceiling: 500 calls, or when `KO_QUOTA_TOKENS_PER_DAY` is set, tokens left today / 1,500 (1..=500).
+- `conflicts_found` is conflicts opened by the pass; `contradictions_found` counts the pairs recorded.
+- Tests: `tests/recheck.rs` (memory queue; the Postgres-queue test runs with `KO_TEST_DATABASE_URL`).
+
+## The conflicts list is cheap (spec 0201)
+
+- `GET /v1/conflicts` (`routes.rs::list_conflicts`, `views.rs`, `files.rs::conflicts_evidence_json`) reads in
+  bulk: one listing of the conflicts, one `View::nodes` for the claims of the whole page, one
+  `Store::edges_to_ever` (system read, `attached_to`) that names the conflicts a file was ever attached to.
+  Only those are read for evidence (`conflict_evidence_json`, as before, eight at a time); the rest get the
+  empty evidence of their sides without a read. A store answering `Unsupported` gets every conflict read.
+  The edge type `"attached_to"` is `ko-files`' private word: the evidence tests fail if the two differ.
+- Parameters: `limit` (1..=200, default 50; 0 or not a number is 400, a larger number is capped), `cursor`
+  (the previous page's `next_cursor`, opaque; a bad one is 400), `count=1` (`{ "open": n }`, the open and
+  in-review conflicts the caller may read, no sides, no files; ignores `include`), `include=closed` as before.
+  A page is a slice of the unpaged order (`opened_at`, then id); `next_cursor` is present only when more
+  follow. Without parameters the body is the first 50 and has the old shape.
+- Access is unchanged: conflicts, sides and files go through the caller's `View` and `Files::attachments`.
+- `tests/conflicts_list_cost.rs` counts store calls (a wrapper that forwards every `Store` method). The
+  golden texts in it were recorded from the one-read-per-side list. `the_whole_cost_is_constant` is
+  `#[ignore]`d until `ko-graph`'s `View::nodes` checks claims for an erasure together (each claim read costs
+  two store calls otherwise); run it with `--ignored`.

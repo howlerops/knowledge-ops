@@ -491,7 +491,7 @@ test("ui_withdrawn_conflict_says_a_side_was_withdrawn", async () => {
   // The open conflict is still decided as before, and the closed one has no buttons.
   await visible("Contoso pays net 30.");
   assert.equal(await button("Winner: Northwind ships on Fridays.").count(), 0);
-  assert.ok(requests("GET", "/v1/conflicts?include=closed").length >= 1);
+  assert.ok(requests("GET", "/v1/conflicts?include=closed&limit=50").length >= 1);
 });
 
 test("ui_api_error_is_shown_not_swallowed", async () => {
@@ -4367,4 +4367,235 @@ test("ui_markdown_and_editor_screenshots_are_written", async () => {
   await visible("Credited against the");
   await page.waitForTimeout(700);
   await shot(page, "markdown-answer-desktop.png");
+});
+
+// --- Conflicts: the count, pages and the re-check (spec 0202) ------------------------------------------
+const conflictLists = () => mock.log.filter((r) => r.method === "GET" && r.path.startsWith("/v1/conflicts?") && !r.path.includes("count=1")).map((r) => r.path);
+const countCalls = () => requests("GET", "/v1/conflicts?count=1").length;
+const rechecks = (m) => requests(m, "/v1/conflicts/recheck");
+/** Real time: a poll is three seconds, and the app's timers are the page's own. */
+const pollWait = (pg = page) => pg.waitForTimeout(3600);
+const rshot = (pg, name) => pg.screenshot({ path: path.join(shotDir, name) });
+
+test("ui_conflicts_badge_reads_the_count_route_and_never_the_list", async () => {
+  mock.setOpenConflicts(120);
+  await signIn("lea-token");
+  await until(() => countCalls() >= 1, "the count");
+  await visible("What would you like to know");
+  // The badge shows all of it; the list was not read for it.
+  await page.getByText("99+", { exact: true }).first().waitFor({ state: "visible" });
+  assert.deepEqual(conflictLists(), [], "the list was asked for without the Conflicts screen");
+  await nav("Questions").catch(() => {});
+  await nav("Ask");
+  assert.deepEqual(conflictLists(), [], "the list was asked for by another screen");
+  // The Conflicts screen reads the count again and the first page, 50.
+  const before = countCalls();
+  await nav("Conflicts");
+  await visible("Disagreement 1");
+  await until(() => countCalls() > before, "the count on the screen's load");
+  assert.deepEqual(conflictLists().filter((p) => !p.includes("include=closed")), ["/v1/conflicts?limit=50"]);
+  // Resolving one reads the count again.
+  mock.setOpenConflicts(3);
+  const n = countCalls();
+  await button("Winner: Statement A1").click();
+  await button("Confirm").click();
+  await visible("Resolved: Disagreement 1");
+  await until(() => countCalls() > n, "the count after a resolve");
+  await until(async () => (await page.getByRole("button", { name: "Conflicts", exact: true }).first().innerText()).includes("2"), "the badge to read 2");
+});
+
+test("ui_conflicts_page_in_order_with_show_more_and_the_closed_list_too", async () => {
+  mock.setOpenConflicts(120);
+  mock.setClosedConflicts(60);
+  await signIn("ann-token");
+  await nav("Conflicts");
+  await visible("Disagreement 50");
+  assert.ok(!(await body()).includes("Disagreement 51"), "more than the first page");
+  assert.ok(!(await body()).includes("Settled 1"), "closed conflicts show before the open ones are all there");
+  // Bringing the button into view is also the end of the page coming into view, which loads the page by itself: either is fine.
+  const more = async (cursor, last) => {
+    await button("Show more conflicts").click({ timeout: 2000 }).catch(() => {});
+    await until(() => conflictLists().some((p) => p.endsWith(`cursor=${cursor}`)), `the page after ${cursor}`);
+    await visible(last);
+  };
+  await more("o50", "Disagreement 100");
+  await more("o100", "Disagreement 120");
+  await until(async () => (await button("Show more conflicts").count()) === 0, "no button at the end of the list");
+  const open = conflictLists().filter((p) => !p.includes("include=closed"));
+  assert.deepEqual(open, ["/v1/conflicts?limit=50", "/v1/conflicts?limit=50&cursor=o50", "/v1/conflicts?limit=50&cursor=o100"]);
+  // Pages are concatenated in order.
+  const t = await body();
+  let last = -1;
+  for (const i of [1, 50, 51, 100, 101, 120]) {
+    const at = t.indexOf(`Disagreement ${i}\n`);
+    assert.ok(at > last, `Disagreement ${i} is out of order`);
+    last = at;
+  }
+  // The closed list: 50 first, the rest on request.
+  await visible("Settled 50");
+  assert.ok(!(await body()).includes("Settled 51"));
+  await button("Show more closed conflicts").click({ timeout: 2000 }).catch(() => {});
+  await visible("Settled 60");
+  assert.deepEqual(conflictLists().filter((p) => p.includes("include=closed")), [
+    "/v1/conflicts?include=closed&limit=50",
+    "/v1/conflicts?include=closed&limit=50&cursor=o50",
+  ]);
+});
+
+test("ui_conflicts_load_the_next_page_when_the_end_scrolls_into_view", async () => {
+  mock.setOpenConflicts(120);
+  await signIn("ann-token");
+  await nav("Conflicts");
+  await visible("Disagreement 50");
+  await page.mouse.move(700, 500);
+  for (let i = 0; i < 40 && !conflictLists().some((p) => p.endsWith("cursor=o50")); i++) {
+    await page.mouse.wheel(0, 6000);
+    await page.waitForTimeout(150);
+  }
+  await until(() => conflictLists().some((p) => p.endsWith("cursor=o50")), "the second page, without a click");
+  await visible("Disagreement 51");
+});
+
+test("ui_recheck_idle_running_done_with_polling_only_while_running_and_on_screen", async () => {
+  await signIn("lea-token");
+  await nav("Conflicts");
+  await visible("Check saved statements again");
+  await visible("No check of the saved statements has been started.");
+  await page.waitForTimeout(600);
+  await rshot(page, "conflicts-recheck-idle-desktop.png");
+  await button("Check saved statements again").click();
+  await visible("Checking saved statements");
+  await visible("0 of 400 statements checked so far");
+  assert.deepEqual(rechecks("POST").map((r) => r.body), [{}]);
+  assert.equal(await button("Check saved statements again").count(), 0, "the action is offered while a pass runs");
+  // Three seconds later it asks again, and shows what the server now says.
+  mock.recheckSet({ statements_checked: 120, model_calls: 120, conflicts_found: 2, contradictions_found: 3 });
+  await visible("120 of 400 statements checked so far. 2 new conflicts found.");
+  await rshot(page, "conflicts-recheck-running-desktop.png");
+  // Leaving the screen stops the polling.
+  await nav("Ask");
+  const left = rechecks("GET").length;
+  await pollWait();
+  assert.equal(rechecks("GET").length, left, "polled while the Conflicts screen was closed");
+  // Back: it reads again at once and goes on.
+  await nav("Conflicts");
+  await until(() => rechecks("GET").length > left, "a read on return");
+  mock.recheckSet({ status: "done", statements_checked: 400, model_calls: 400, conflicts_found: 3, finished_at: "2026-12-05T10:04:00+00:00" });
+  await visible("Check finished");
+  await visible("Checked 400 statements. 3 new conflicts found.");
+  await page.waitForTimeout(600);
+  await rshot(page, "conflicts-recheck-done-desktop.png");
+  // A finished pass is not polled.
+  const done = rechecks("GET").length;
+  await pollWait();
+  assert.equal(rechecks("GET").length, done, "polled after the pass ended");
+  assert.equal(await button("Check saved statements again").count(), 1);
+});
+
+test("ui_recheck_a_pass_that_found_conflicts_brings_them_into_the_list", async () => {
+  await signIn("lea-token");
+  await nav("Conflicts");
+  await button("Check saved statements again").click();
+  await visible("Checking saved statements");
+  mock.setOpenConflicts(2);
+  mock.recheckSet({ status: "done", statements_checked: 400, conflicts_found: 2 });
+  await visible("Disagreement 2");
+});
+
+test("ui_recheck_stopped_at_the_limit_says_how_many_statements_were_not_reached", async () => {
+  await signIn("lea-token");
+  await nav("Conflicts");
+  await button("Check saved statements again").click();
+  await visible("Checking saved statements");
+  mock.recheckSet({ status: "stopped_at_cap", statements_checked: 310, model_calls: 500, max_model_calls: 500, conflicts_found: 1, statements_unchecked: 4 });
+  await visible("Stopped at the limit");
+  await visible("Stopped at the limit of 500 model calls. 90 statements were not reached; the next check carries on from there. 1 new conflict found.");
+  await visible("4 statements got no usable answer from the model");
+  await page.waitForTimeout(600);
+  await rshot(page, "conflicts-recheck-stopped-desktop.png");
+  assert.equal(await button("Check saved statements again").count(), 1, "a stopped pass can be started again");
+});
+
+test("ui_recheck_failed_and_a_refused_start_are_said_in_words", async () => {
+  await signIn("lea-token");
+  await nav("Conflicts");
+  mock.state.recheckRefuse = { status: 429, code: "quota_exceeded" };
+  await button("Check saved statements again").click();
+  await visible("The model quota for today is spent");
+  mock.state.recheckRefuse = null;
+  await button("Check saved statements again").click();
+  await visible("Checking saved statements");
+  mock.recheckSet({ status: "failed", statements_checked: 40, conflicts_found: 0 });
+  await visible("The check failed");
+  await visible("It stopped after 40 of 400 statements. 0 new conflicts found before it stopped. Start it again to carry on.");
+  await page.waitForTimeout(600);
+  await rshot(page, "conflicts-recheck-failed-desktop.png");
+});
+
+test("ui_recheck_everything_again_warns_first_and_a_pass_already_running_is_shown_not_an_error", async () => {
+  await signIn("lea-token");
+  await nav("Conflicts");
+  await visible("No check of the saved statements has been started.");
+  await button("Check everything again").click();
+  await visible("It costs model calls");
+  assert.equal(rechecks("POST").length, 0, "started before the warning was confirmed");
+  await page.waitForTimeout(500);
+  await rshot(page, "conflicts-recheck-warning-desktop.png");
+  await button("Cancel").click();
+  assert.ok(!(await body()).includes("It costs model calls"));
+  await button("Check everything again").click();
+  await button("Check everything", ).click();
+  await visible("0 of 800 statements checked so far");
+  assert.deepEqual(rechecks("POST").map((r) => r.body), [{ full: true }]);
+  // Another admin started one while this page showed a finished pass: the 409 shows the running one.
+  mock.recheckSet({ status: "done", statements_checked: 800 });
+  await nav("Ask");
+  await nav("Conflicts");
+  await visible("Check finished");
+  mock.recheckSet({ status: "running", pass: "pass-other", statements_checked: 5, statements_total: 400, full: false });
+  await button("Check saved statements again").click();
+  await visible("5 of 400 statements checked so far");
+  assert.ok(!(await body()).includes("recheck_running"), "a 409 shown as an error");
+  assert.ok(!(await body()).includes("HTTP 409"), "a 409 shown as an error");
+});
+
+test("ui_recheck_is_not_offered_to_a_member", async () => {
+  await signIn("ann-token");
+  await nav("Conflicts");
+  await visible("Contoso payment terms disagree");
+  assert.equal(await button("Check saved statements again").count(), 0);
+  assert.equal(await button("Check everything again").count(), 0);
+  assert.ok(!(await body()).includes("Saved statements"));
+  await page.waitForTimeout(500);
+  assert.equal(rechecks("GET").length, 0, "a member read the re-check");
+});
+
+test("ui_recheck_on_a_phone_screenshots", async () => {
+  const { c, pg } = await phone(390, 844);
+  try {
+    await signIn("lea-token", "/conflicts", pg);
+    await pg.getByText("Check saved statements again").first().waitFor({ state: "visible" });
+    await pg.waitForTimeout(700);
+    await rshot(pg, "conflicts-recheck-idle-phone.png");
+    await pg.getByRole("button", { name: "Check everything again", exact: true }).click();
+    await pg.getByText("It costs model calls").first().waitFor({ state: "visible" });
+    await pg.waitForTimeout(500);
+    await rshot(pg, "conflicts-recheck-warning-phone.png");
+    await pg.getByRole("button", { name: "Cancel", exact: true }).click();
+    await pg.getByRole("button", { name: "Check saved statements again", exact: true }).click();
+    await pg.getByText("0 of 400 statements checked so far").first().waitFor({ state: "visible" });
+    mock.recheckSet({ statements_checked: 150, conflicts_found: 1 });
+    await pg.getByText("150 of 400 statements checked so far").first().waitFor({ state: "visible" });
+    await pg.waitForTimeout(500);
+    await rshot(pg, "conflicts-recheck-running-phone.png");
+    mock.recheckSet({ status: "stopped_at_cap", statements_checked: 310, model_calls: 500, max_model_calls: 500 });
+    await pg.getByText("90 statements were not reached").first().waitFor({ state: "visible" });
+    await pg.waitForTimeout(500);
+    await rshot(pg, "conflicts-recheck-stopped-phone.png");
+    // No text escapes its box.
+    const wide = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(wide <= 1, `the page scrolls sideways by ${wide}`);
+  } finally {
+    await c.close();
+  }
 });

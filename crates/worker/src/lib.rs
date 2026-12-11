@@ -20,8 +20,8 @@ pub use runtime::{
 };
 pub use secrets::VaultSecrets;
 pub use tenant::{
-    CANNOT_PURGE_REASON, ErasureEntry, InterviewWork, PurgeInfo, PurgeState, PurgeTick,
-    TenantRuntime, WorkState,
+    CANNOT_PURGE_REASON, DEFAULT_RECHECK_MODEL_CALLS, ErasureEntry, InterviewWork, PurgeInfo,
+    PurgeState, PurgeTick, RecheckStart, TenantRuntime, WorkState,
 };
 pub use tenant_models::{
     Candidate, ConnectionReport, ConnectionTest, ProviderErrorKind, TEST_INTERVAL, TenantModels,

@@ -366,6 +366,31 @@ export interface Conflict {
   evidence?: Attachments & { sides: Record<string, Attachments> };
 }
 
+/** A page of `GET /v1/conflicts` (spec 0201): `next_cursor` is present only while more follow. */
+export interface ConflictsPage {
+  conflicts: Conflict[];
+  next_cursor: string | null;
+}
+
+export type RecheckState = "idle" | "running" | "done" | "stopped_at_cap" | "failed";
+
+/** `GET /v1/conflicts/recheck` (spec 0199): the latest re-check pass. Numbers and times only. */
+export interface Recheck {
+  status: RecheckState;
+  pass: string | null;
+  full: boolean;
+  statements_checked: number;
+  statements_total: number;
+  /** Statements the model gave no usable answer for; the next pass looks at them again. */
+  statements_unchecked: number;
+  model_calls: number;
+  max_model_calls: number | null;
+  conflicts_found: number;
+  contradictions_found: number;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
 export interface OntologyProp {
   name: string;
   kind?: string;

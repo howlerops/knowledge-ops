@@ -7,6 +7,7 @@ mod carry;
 mod detect;
 mod erase;
 mod error;
+pub mod recheck;
 pub mod repin;
 mod resolve;
 mod sweep;
@@ -71,6 +72,14 @@ pub struct Detection {
     pub questions: Vec<QuestionId>,
     /// `(supporter, supported)` edges added.
     pub supports: Vec<(ClaimId, ClaimId)>,
+    /// `(new claim, other claim)`: the contradictions recorded by this call (spec 0199). A pair
+    /// that already had a `contradicts` edge, in any state of its conflict, is not listed.
+    pub contradictions: Vec<(ClaimId, ClaimId)>,
+    /// The conflicts this call opened, as opposed to extended or merged into another.
+    pub opened: Vec<ConflictId>,
+    /// Claims whose check got no usable answer from the model: they are not found clean, and a
+    /// re-check pass looks at them again (spec 0199).
+    pub unchecked: Vec<ClaimId>,
     pub commit: Option<Commit>,
 }
 
@@ -164,6 +173,8 @@ pub struct ConflictEngine {
     per_subject_reads: bool,
     /// Most conflict checks in flight at once ([`MAX_CONCURRENT_CHECKS`] unless changed).
     check_concurrency: usize,
+    /// The re-check pass this engine serves, if any (spec 0199).
+    pass: Option<recheck::Scope>,
 }
 
 impl ConflictEngine {
@@ -179,6 +190,7 @@ impl ConflictEngine {
             shared: None,
             per_subject_reads: false,
             check_concurrency: MAX_CONCURRENT_CHECKS,
+            pass: None,
         }
     }
 
@@ -189,6 +201,35 @@ impl ConflictEngine {
     #[must_use]
     pub fn with_check_concurrency(mut self, max: usize) -> Self {
         self.check_concurrency = max.max(1);
+        self
+    }
+
+    /// The same engine asking `model` instead (spec 0199: the re-check pass counts its calls and
+    /// stops at a ceiling by wrapping the tenant's model). Everything else is shared: the graph,
+    /// the index, the kept sets and the settings. The bookkeeping of unusable replies
+    /// (`sweep`) starts empty.
+    #[must_use]
+    pub fn with_model(&self, model: Arc<dyn ChatModel>) -> Self {
+        Self {
+            graph: self.graph.clone(),
+            model,
+            config: self.config.clone(),
+            index: self.index.clone(),
+            retries: sweep::Retries::default(),
+            per_claim_reads: self.per_claim_reads,
+            carry: self.carry.clone(),
+            shared: self.shared.clone(),
+            per_subject_reads: self.per_subject_reads,
+            check_concurrency: self.check_concurrency,
+            pass: None,
+        }
+    }
+
+    /// The same engine for a batch of a re-check pass over `scope` (spec 0199): a pair with a
+    /// statement the pass checks later is left to that check, so each pair is judged once.
+    #[must_use]
+    pub fn for_pass(mut self, scope: recheck::Scope) -> Self {
+        self.pass = Some(scope);
         self
     }
 
@@ -277,6 +318,7 @@ impl ConflictEngine {
                 per_claim_reads: self.per_claim_reads,
                 carry: carry.as_deref(),
                 max_checks: self.check_concurrency,
+                postpone: self.pass,
             },
             ctx,
             branch,
@@ -342,6 +384,7 @@ impl ConflictEngine {
             per_claim_reads: self.per_claim_reads,
             carry,
             max_checks: self.check_concurrency,
+            postpone: self.pass,
         }
     }
 
@@ -404,6 +447,7 @@ impl ConflictEngine {
                 per_claim_reads: self.per_claim_reads,
                 carry: carry.as_deref(),
                 max_checks: self.check_concurrency,
+                postpone: self.pass,
             },
             ctx,
             branch,

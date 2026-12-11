@@ -8,13 +8,22 @@ import { Column } from "./Parts";
  * and the tab bar, and pads its content by their height so the first and last rows can still be reached.
  * It takes `onScroll` so a page can tell the navigation bar how far a large title has gone.
  */
-export function UnderScroll(props: { children: JSX.Element; class?: string; onScroll?: (offset: number) => void }) {
+export function UnderScroll(props: {
+  children: JSX.Element;
+  class?: string;
+  onScroll?: (offset: number) => void;
+  /** Called while the end of the content is near the bottom of the view (a screen that pages its list asks for more). */
+  onNearEnd?: () => void;
+}) {
   return (
     <Scroll
       class={`flex-1 ${props.class ?? ""}`}
       style={{ marginTop: -chromeTop(), marginBottom: -chromeBottom() }}
       contentStyle={{ paddingTop: chromeTop(), paddingBottom: chromeBottom() }}
-      onScroll={(e) => props.onScroll?.(e.offset.y)}
+      onScroll={(e) => {
+        props.onScroll?.(e.offset.y);
+        if (props.onNearEnd && e.offset.y + e.size.height >= e.contentSize.height - 240) props.onNearEnd();
+      }}
     >
       {props.children}
     </Scroll>
@@ -72,13 +81,15 @@ export function Page(props: {
   description: string;
   actions?: JSX.Element;
   eyebrow?: string;
+  /** See `UnderScroll`. */
+  onNearEnd?: () => void;
   children: JSX.Element;
 }) {
   largeTitles.update((n) => n + 1);
   titleScroll.set(0);
   cleanup(() => largeTitles.update((n) => n - 1));
   return (
-    <UnderScroll onScroll={(y) => titleScroll.set(y)}>
+    <UnderScroll onScroll={(y) => titleScroll.set(y)} onNearEnd={props.onNearEnd}>
       <Column class="gap-6 pb-12 pt-4">
         <PageHeader title={props.title} description={props.description} actions={props.actions} eyebrow={props.eyebrow} />
         {props.children}

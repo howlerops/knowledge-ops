@@ -152,8 +152,33 @@ impl View {
                 .store
                 .get_nodes(&self.ctx, &self.at(), &wanted)
                 .await?;
-            for (id, node) in wanted.iter().zip(nodes) {
+            // The claims among them are checked for an erasure together (one read of the head
+            // of `main` for all, spec 0201), as `present` does for one.
+            let claim_at: Vec<usize> = nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.as_ref().is_some_and(|n| n.ty.as_str() == Claim::TYPE))
+                .map(|(i, _)| i)
+                .collect();
+            let mut nodes = nodes;
+            if claim_at.len() > 1 {
+                let claims: Vec<Node> = claim_at.iter().filter_map(|i| nodes[*i].take()).collect();
+                let redacted = self
+                    .graph
+                    .redact_erased_many(&self.ctx, &self.commit, claims)
+                    .await?;
+                for (i, node) in claim_at.iter().zip(redacted) {
+                    nodes[*i] = Some(node);
+                }
+            }
+            let batched: std::collections::HashSet<usize> = if claim_at.len() > 1 {
+                claim_at.into_iter().collect()
+            } else {
+                Default::default()
+            };
+            for (i, (id, node)) in wanted.iter().zip(nodes).enumerate() {
                 let read = match node {
+                    Some(n) if batched.contains(&i) => self.authorize(n),
                     Some(n) => self.present(n).await?,
                     None => None,
                 };

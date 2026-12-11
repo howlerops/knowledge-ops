@@ -113,6 +113,16 @@ pub enum Job {
         #[serde(default)]
         generation: u32,
     },
+    /// One batch of the tenant's conflict re-check pass (spec 0199): the next few statements
+    /// after the stored cursor are put through conflict detection, the cursor moves on, and the
+    /// job queues the next batch behind whatever else is waiting (so a save never waits for more
+    /// than one batch). Carries the pass id only; the cursor, the counters and the ceiling on
+    /// model calls are in the graph, so a job queued twice or left over from an earlier pass
+    /// does nothing. Idempotent.
+    RecheckConflicts {
+        tenant: TenantId,
+        pass: uuid::Uuid,
+    },
 }
 
 /// What [`JobQueue::enqueue_once`] did.
@@ -150,6 +160,7 @@ impl Job {
             Job::ExtractFile { .. } => "extract_file",
             Job::InterviewWork { .. } => "interview_work",
             Job::PurgeErased { .. } => "purge_erased",
+            Job::RecheckConflicts { .. } => "recheck_conflicts",
             Job::PackRefresh { generation: 0, .. } => "pack_refresh",
             Job::PackRefresh { .. } => "pack_refresh_retry",
         }
@@ -197,6 +208,7 @@ impl Job {
             | Job::ExtractFile { tenant, .. }
             | Job::InterviewWork { tenant, .. }
             | Job::PurgeErased { tenant }
+            | Job::RecheckConflicts { tenant, .. }
             | Job::PackRefresh { tenant, .. } => *tenant,
         }
     }

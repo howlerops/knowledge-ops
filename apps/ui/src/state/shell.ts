@@ -1,7 +1,7 @@
-// Shell state: the sidebar, the screens a person cannot use, and the open conflicts that
-// the sidebar badge and the Ask callouts share.
+// Shell state: the sidebar, the screens a person cannot use, the open-conflict count the badge reads (spec 0202),
+// and the conflicts lists the Conflicts screen pages through.
 
-import { computed, safeArea, signal, windowSize } from "nsh";
+import { batch, computed, safeArea, signal, windowSize } from "nsh";
 import { LAYOUT } from "../ui/tokens";
 import { api, describeError } from "../api";
 import type { Conflict } from "../api";
@@ -56,33 +56,132 @@ export function markRestricted(screen: Screen): void {
   if (!restricted()[screen]) restricted.update((r) => ({ ...r, [screen]: true }));
 }
 
-/** Open conflicts (summary and statements), refreshed after sign-in and after resolving. */
+/** How many conflicts are open (spec 0201: `GET /v1/conflicts?count=1`). The tab bar and sidebar badge read this and never the list. */
+export const openCount = signal(0);
+/** Reads the count again. A failure leaves the badge as it was. */
+export async function refreshOpenCount(): Promise<void> {
+  try {
+    openCount.set(await api.conflictCount());
+  } catch (_) {
+    // The badge stays as it was; nothing else depends on it.
+  }
+}
+
+/**
+ * The open conflicts the Conflicts screen has loaded so far (summary and statements), one page after another, in the
+ * server's order. Empty until the screen (or a feature that needs the sides, `ensureConflicts`) loads them.
+ */
 export const openConflicts = signal<Conflict[]>([]);
-/** Conflicts that are no longer open (resolved, or closed because a side was withdrawn). */
+/** Conflicts that are no longer open (resolved, or closed because a side was withdrawn), loaded the same way. */
 export const closedConflicts = signal<Conflict[]>([]);
+/** The cursor of the next page of each list, or null when it is complete. */
+export const openCursor = signal<string | null>(null);
+export const closedCursor = signal<string | null>(null);
+/** A further page is being asked for. */
+export const conflictsMoreBusy = signal(false);
 export const conflictsStatus = signal<"idle" | "loading" | "ready" | "error">("idle");
 export const conflictsError = signal<string | null>(null);
+
+/** Bumped by every fresh load, so a page that was asked for before it is dropped when it arrives. */
+let conflictsRun = 0;
+
+const dedupe = (l: Conflict[]): Conflict[] => {
+  const seen = new Set<string>();
+  return l.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+};
+
+/** Loads a list from its first page on, and on until it is at least `atLeast` long or complete. */
+async function loadList(closed: boolean, atLeast: number): Promise<{ items: Conflict[]; cursor: string | null }> {
+  let page = await api.conflictsPage({ closed });
+  let items = page.conflicts;
+  while (page.next_cursor !== null && items.length < atLeast) {
+    page = await api.conflictsPage({ closed, cursor: page.next_cursor });
+    items = dedupe([...items, ...page.conflicts]);
+  }
+  return { items, cursor: page.next_cursor };
+}
+
+/**
+ * Loads the lists again from the first page (as many pages as were showing, so a refresh does not shorten the list)
+ * and reads the count. The Conflicts screen calls it when it opens; so does a resolve or an attached file.
+ */
 export async function refreshConflicts(): Promise<void> {
+  const mine = ++conflictsRun;
+  const keepOpen = openConflicts().length;
+  const keepClosed = closedConflicts().length;
   conflictsStatus.set("loading");
+  void refreshOpenCount();
   try {
-    openConflicts.set(await api.conflicts());
+    const open = await loadList(false, keepOpen);
     // The closed list is a courtesy: if it fails the open list still shows.
-    closedConflicts.set(await api.closedConflicts().catch(() => []));
-    conflictsError.set(null);
-    conflictsStatus.set("ready");
+    const closed = await loadList(true, keepClosed).catch(() => ({ items: [] as Conflict[], cursor: null }));
+    if (mine !== conflictsRun) return;
+    batch(() => {
+      openConflicts.set(open.items);
+      openCursor.set(open.cursor);
+      closedConflicts.set(closed.items);
+      closedCursor.set(closed.cursor);
+      conflictsError.set(null);
+      conflictsStatus.set("ready");
+    });
   } catch (e) {
+    if (mine !== conflictsRun) return;
     // The sidebar badge stays as it was; the Conflicts screen shows the error.
     conflictsError.set(describeError(e));
     conflictsStatus.set("error");
   }
 }
 
+/** Loads the next page of the open (or closed) list and puts it after what is there. */
+export async function loadMoreConflicts(closed: boolean): Promise<void> {
+  const cursor = (closed ? closedCursor : openCursor)();
+  if (cursor === null || conflictsMoreBusy()) return;
+  const mine = conflictsRun;
+  conflictsMoreBusy.set(true);
+  try {
+    const page = await api.conflictsPage({ closed, cursor });
+    if (mine !== conflictsRun) return;
+    batch(() => {
+      (closed ? closedConflicts : openConflicts).update((l) => dedupe([...l, ...page.conflicts]));
+      (closed ? closedCursor : openCursor).set(page.next_cursor);
+      conflictsError.set(null);
+    });
+  } catch (e) {
+    if (mine === conflictsRun) conflictsError.set(describeError(e));
+  } finally {
+    conflictsMoreBusy.set(false);
+  }
+}
+
+/** The page's end came into view: the next page of the list that ends the page (open first, closed below it). */
+export function loadMoreAtEnd(): void {
+  if (conflictsStatus() !== "ready") return;
+  if (openCursor() !== null) void loadMoreConflicts(false);
+  else if (closedCursor() !== null) void loadMoreConflicts(true);
+}
+
+/** For a screen that wants the sides of open conflicts (the answer's callout, a citation, a question's chip): loads them once. */
+export function ensureConflicts(): void {
+  if (conflictsStatus() === "idle") void refreshConflicts();
+}
+
+/** Something changed the conflicts (a source was erased): the count again, and the lists if they were ever loaded. */
+export function conflictsChanged(): void {
+  if (conflictsStatus() === "idle") void refreshOpenCount();
+  else void refreshConflicts();
+}
+
 export function resetShell(): void {
   collapsed.set(false);
   drawerOpen.set(false);
   restricted.set({});
+  conflictsRun += 1;
+  openCount.set(0);
   openConflicts.set([]);
   closedConflicts.set([]);
+  openCursor.set(null);
+  closedCursor.set(null);
+  conflictsMoreBusy.set(false);
   conflictsStatus.set("idle");
   conflictsError.set(null);
 }

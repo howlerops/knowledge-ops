@@ -21,7 +21,8 @@ import { resetInterviewList } from "./interviews";
 import { resetVault } from "./vault";
 import { refreshMemory, resetMemory } from "./memory";
 import { resetModelsState } from "./models";
-import { refreshConflicts, resetShell } from "./shell";
+import { resetRecheck } from "./recheck";
+import { refreshOpenCount, resetShell } from "./shell";
 import { refreshThreads, resetThreads } from "./thread";
 
 export const me = signal<Me | null>(null);
@@ -63,7 +64,7 @@ export function refusalOf(url: string | null): string | null {
 
 async function enter(): Promise<void> {
   me.set(await api.me());
-  void refreshConflicts();
+  void refreshOpenCount();
   void refreshThreads();
   void refreshMemory();
   // What the person customised (theme, settings, keys, layout). A failure keeps the shipped values.
@@ -150,6 +151,7 @@ function clear(): void {
   setToken(null);
   me.set(null);
   resetShell();
+  resetRecheck();
   resetThreads();
   resetMemory();
   resetModelsState();

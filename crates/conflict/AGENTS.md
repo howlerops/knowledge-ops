@@ -351,3 +351,25 @@ heads in one log read would save the log reads (about 3 ms each), not the rewrit
   detection. Conflicts and edges are read at the head the write is made on, not taken from the plan.
 - `detect` itself is unchanged in behaviour (it shares `check_claims` with `plan`).
 - Tests: `tests/detect_plan.rs`.
+
+## Re-check of saved statements (spec 0199)
+
+- `recheck` holds the pass state (`RecheckPass`, status `idle|running|done|stopped_at_cap|failed`, a cursor
+  of the last `Mark` (asserted-at, claim id) checked, `lower`, `hold`, `unchecked`, `full`, counters) as one internal graph node (`ConflictRecheckPass`, label
+  `internal`, fixed id per tenant). It is in `repin::UNREAD_TYPES`: a pass commit must not make a concurrent
+  ingest rerun.
+- `claims_in_scope(.., &Scope)` lists the active Fact claims asserted by the pass start and not before
+  `Scope::lower`, in `Mark` order; `next_batch` takes the ones after the cursor. The worker runs `detect` on
+  each batch. A pass is incremental: `RecheckPass::following(prev, full)` starts after what the last pass
+  covered (a prefix of the order), from its `hold` (first statement the model gave no usable reply for),
+  or from the start when `full`.
+- `ConflictEngine::for_pass(scope)`: a pair with a statement the pass checks later is left to that check
+  (`Scope::postpones`), so a pair is judged once. The save path has no scope and no filter.
+- `Detection.unchecked`: claims whose reply was unusable.
+- `Detection` gained `contradictions` (pairs recorded) and `opened` (conflicts created and not merged away).
+- `ConflictEngine::with_model` is the same engine with another chat model (the worker's counting wrapper).
+- No duplicates: `record_contradiction` returns early when a `contradicts` edge joins the pair in either
+  direction, whatever the conflict's state (open, resolved, dismissed). Nothing here is new for the pass.
+- A pair whose statements fall in different batches can be checked from both sides: up to about twice the
+  pair count in calls. Conflicts found in different batches are not merged (docs/evals/0199-recheck.md).
+- Tests: `tests/recheck.rs`, `tests/missed_contradictions.rs` (the eval).

@@ -409,8 +409,20 @@ shape of the real one (`evals/results/superseded/README.md`).
   - 0198 Markdown is rendered wherever stored text is shown; block editor (nsh RichEditor)
     for memories, corrections, feedback, a person's view of a file, ontology transcripts.
     File text, capture text and ontology descriptions are read-only: no route saves them.
+- 0199, 0201, 0202 (2026-12-11), verified together (repo check, 1,397 database tests with
+  the two `by_prop_cost` flakes passing alone, Omnigraph conformance, UI mock 184):
+  - 0199 admins can re-check saved statements for contradictions
+    (`POST`/`GET /v1/conflicts/recheck`): batches of 8 as queue jobs, a ceiling on model
+    calls (default 500), incremental after the first pass, `full` to repeat everything.
+    Offline eval: 9 of 9 found in 439 calls (`docs/evals/0199-recheck.md`). It runs on the
+    lane; an incremental pass does not see statements edited in place.
+  - 0201 `GET /v1/conflicts` costs 21 store round trips at any size (1,929 before at 50),
+    takes `limit`/`cursor`, and `?count=1` gives the open count. Conflicts with files
+    attached still cost about 43 round trips each.
+  - 0202 the Conflicts screen uses the count for the badge, pages the list, and has the
+    re-check action for admins.
 - Not done from the open list: extraction's model call off the lane, a second ingest lane,
-  re-checking saved statements (spec 0199 written), 500,000 records (spec 0200 written),
+  500,000 records (spec 0200 written),
   routes to save file text, capture text and ontology descriptions, a persisted file
   catalog, the Postgres-default readiness list. ADR 0019 was accepted by the owner on
   2026-12-10.

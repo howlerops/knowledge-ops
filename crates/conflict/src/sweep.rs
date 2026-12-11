@@ -174,6 +174,7 @@ pub(crate) async fn sweep(
         per_claim_reads,
         carry,
         max_checks,
+        postpone,
     } = setup;
     let store = graph.system_store(ctx)?;
     let tenant = ctx.tenant();
@@ -192,6 +193,7 @@ pub(crate) async fn sweep(
                 per_claim_reads,
                 carry,
                 max_checks,
+                postpone,
             },
             ctx,
             branch,

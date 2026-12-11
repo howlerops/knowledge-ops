@@ -101,16 +101,77 @@ pub async fn node_with_edges(view: &View, id: NodeId) -> Result<Option<Value>, A
 
 /// Open conflicts the caller may read, with the claims on each side they may read.
 pub async fn conflicts(_rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, ApiError> {
-    conflict_items(view, false).await
+    let found = conflict_candidates(view, false).await?;
+    conflict_items(view, found, false).await
 }
 
-/// Conflicts that are no longer open (resolved, or dismissed), as the caller may read them.
-/// A conflict closed because a side was withdrawn carries `closed_reason`; nobody is named.
-pub async fn closed_conflicts(_rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, ApiError> {
-    conflict_items(view, true).await
+/// The most conflicts one page of the list holds, and how many it holds without `limit`.
+pub const CONFLICTS_MAX_LIMIT: usize = 200;
+pub const CONFLICTS_DEFAULT_LIMIT: usize = 50;
+
+/// One page of the conflicts list: the items, and the cursor of the next page when there is
+/// one.
+pub struct ConflictsPage {
+    pub items: Vec<Value>,
+    pub next_cursor: Option<String>,
 }
 
-async fn conflict_items(view: &View, closed: bool) -> Result<Vec<Value>, ApiError> {
+/// A page of the open (or, with `closed`, the closed) conflicts the caller may read, in the
+/// order of the whole list (opened first, then id), starting after `cursor` (a value this
+/// function returned) and holding at most `limit`. The claims of the page are read together.
+pub async fn conflicts_page(
+    view: &View,
+    closed: bool,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<ConflictsPage, ApiError> {
+    let after = cursor.map(parse_cursor).transpose()?;
+    let mut found = conflict_candidates(view, closed).await?;
+    if let Some(after) = after {
+        found.retain(|(c, _)| (c.opened_at, c.id) > after);
+    }
+    let next_cursor = if found.len() > limit {
+        found.truncate(limit);
+        found.last().map(|(c, _)| cursor_of(c))
+    } else {
+        None
+    };
+    Ok(ConflictsPage {
+        items: conflict_items(view, found, closed).await?,
+        next_cursor,
+    })
+}
+
+/// How many open conflicts the caller may read: the length of the unpaged open list, from one
+/// read of the conflicts and none of their sides.
+pub async fn open_conflict_count(view: &View) -> Result<usize, ApiError> {
+    Ok(conflict_candidates(view, false).await?.len())
+}
+
+fn cursor_of(c: &Conflict) -> String {
+    format!(
+        "{}|{}",
+        c.opened_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        c.id
+    )
+}
+
+fn parse_cursor(
+    raw: &str,
+) -> Result<(chrono::DateTime<chrono::Utc>, ko_kernel::ConflictId), ApiError> {
+    let bad = || ApiError::bad_request("invalid cursor");
+    let (at, id) = raw.split_once('|').ok_or_else(bad)?;
+    let at = chrono::DateTime::parse_from_rfc3339(at).map_err(|_| bad())?;
+    let id = id.parse().map_err(|_| bad())?;
+    Ok((at.with_timezone(&chrono::Utc), id))
+}
+
+/// The conflicts of one status group the caller may read, sorted as the list is.
+async fn conflict_candidates(
+    view: &View,
+    closed: bool,
+) -> Result<Vec<(Conflict, Option<String>)>, ApiError> {
     let mut found = Vec::new();
     for n in view.nodes_of_type(&TypeName::new(Conflict::TYPE)).await? {
         let n = n.into_inner();
@@ -132,11 +193,38 @@ async fn conflict_items(view: &View, closed: bool) -> Result<Vec<Value>, ApiErro
         found.push((c.value, reason));
     }
     found.sort_by_key(|(c, _)| (c.opened_at, c.id));
+    Ok(found)
+}
+
+/// The JSON of `found`, reading the claims of all of them in one go (what `View::record` gives
+/// for each side, in the order of each conflict's sides; a side the caller may not read, or that
+/// is not a claim, is left out).
+async fn conflict_items(
+    view: &View,
+    found: Vec<(Conflict, Option<String>)>,
+    closed: bool,
+) -> Result<Vec<Value>, ApiError> {
+    let wanted: Vec<NodeId> = found
+        .iter()
+        .flat_map(|(c, _)| c.claims.iter().map(|id| NodeId::from(*id)))
+        .collect();
+    let read = view.nodes(&wanted).await?;
+    let mut by_id: std::collections::HashMap<NodeId, Record<Claim>> =
+        std::collections::HashMap::new();
+    for (id, node) in wanted.iter().zip(read) {
+        if let Some(n) = node
+            && n.ty.as_str() == Claim::TYPE
+            && !by_id.contains_key(id)
+        {
+            let record = Record::<Claim>::from_node(&n).map_err(ko_graph::GraphError::from)?;
+            by_id.insert(*id, record);
+        }
+    }
     let mut out = Vec::new();
     for (c, reason) in found {
         let mut claims = Vec::new();
         for id in &c.claims {
-            if let Some(claim) = view.record::<Claim>((*id).into()).await? {
+            if let Some(claim) = by_id.get(&NodeId::from(*id)) {
                 claims.push(json!({
                     "id": claim.value.id,
                     "statement": claim.value.statement,

@@ -21,6 +21,7 @@ mod mcp;
 mod model_settings;
 mod presets;
 mod quota;
+mod recheck;
 mod retry;
 mod routes;
 mod scim;
@@ -202,6 +203,7 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/me", get(me))
         .route("/v1/tenant", patch(tenant_name::rename))
         .merge(dev::routes())
+        .merge(recheck::routes())
         .merge(custom::routes())
         .route(
             "/v1/interviews",
