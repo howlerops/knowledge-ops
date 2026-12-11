@@ -54,11 +54,26 @@ if __name__ == "__main__":
     elif k == "reads":
         S = r.SETTLE_SHORT
         lv = [q.SNAP]
-        for wk in ("search", "open", "list_files", "files_search"):
+        for wk in ("search", "open", "list_files"):
             for c in (1, 8):
                 lv.append({"workload": wk, "clients": c, "secs": 20, "warm": 4})
-        lv += [S, q.SNAP]
+        # content search: KO_FS_N (5) searches one after the other by one client in a window of KO_FS_SECS (120) seconds (one takes seconds at size); requests still running at the end of the window are not counted
+        lv += [{"workload": "files_search_few", "clients": 1, "secs": int(os.environ.get("KO_FS_SECS", "120")), "warm": 0}, S, S, q.SNAP]
         p.write("plan_reads200.json", [seg(lv, already)])
+    elif k == "stage":  # one session for a whole stage: the read levels, then each rate (comma separated) as a save_and_ask level, then the content searches (last: a slow one runs on in the server after its window)
+        rates = [float(x) for x in sys.argv[3].split(",") if x]
+        secs = int(sys.argv[4]) if len(sys.argv) > 4 else 120
+        S = r.SETTLE_SHORT
+        lv = [q.SNAP]
+        for wk in ("search", "open", "list_files"):
+            for c in (1, 8):
+                lv.append({"workload": wk, "clients": c, "secs": 20, "warm": 4})
+        for rate in rates:
+            pre = int(rate * (secs + 15) / 8) + 4
+            lv += [S, q.SNAP, {"workload": "save_and_ask", "clients": 8 + int(os.environ.get("KO_LOAD_ASK_N", "2")), "secs": secs, "warm": 2,
+                               "drain": int(os.environ.get("KO_DRAIN_S", "900")), "pre": pre}, q.SNAP]
+        lv += [S, {"workload": "files_search_few", "clients": 1, "secs": int(os.environ.get("KO_FS_SECS", "120")), "warm": 0}, S, q.SNAP]
+        p.write("plan_stage200.json", [seg(lv, already)])
     elif k in ("rate", "rateonly"):
         rate = float(sys.argv[3])
         secs = int(sys.argv[4]) if len(sys.argv) > 4 else 120

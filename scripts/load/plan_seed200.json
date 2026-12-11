@@ -13,7 +13,7 @@
    "levels": [
     {
      "workload": "seed",
-     "to": 1500,
+     "to": 2000,
      "concurrency": 8,
      "mode": "chat",
      "every": 250,
@@ -22,7 +22,7 @@
     {
      "workload": "write_file",
      "clients": 8,
-     "secs": 60,
+     "secs": 5,
      "warm": 0,
      "drain": 3600
     },
@@ -37,7 +37,7 @@
    ],
    "env": {
     "KO_INDEX_DIR": "/var/tmp/ko-load200/index",
-    "RUST_LOG": "warn,ko_worker::worker=debug,ko_worker::text_search=debug",
+    "RUST_LOG": "warn,ko_worker::worker=debug,ko_worker::text_search=debug,ko_worker::lane=info",
     "KO_JOB_POLL_SECS": "1"
    },
    "seed_concurrency": 8,
