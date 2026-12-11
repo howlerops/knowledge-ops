@@ -228,11 +228,11 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0200 | Measure one tenant at 500,000 records | 110 | spike | claude-code-standard | landed | 5877658 |
 | 0201 | The conflicts list answers quickly | 110 | fix | claude-code-standard | landed | 880c484b5607 |
 | 0202 | Conflicts screen uses the count, pages, and can start a re-check | 110 | code | claude-code-standard | landed | 880c484b5607 |
-| 0203 | Phone layout: nothing leaves its box, share picker, step lines | 111 | fix | claude-code-standard | ready |  |
+| 0203 | Phone layout: nothing leaves its box, share picker, step lines | 111 | fix | claude-code-standard | landed | 370a23a |
 | 0204 | Answers have a voice: short, broken up, clear | 111 | code | claude-code-standard | landed | b0886fb |
 | 0205 | Vault documents written in the app: create, edit, versions | 111 | code | claude-code-standard | landed | 4c837b9 |
 | 0206 | Answers can carry typed blocks: table, chart, figures | 112 | code | claude-code-standard | landed | 24490ec |
-| 0207 | The app draws answer blocks and edits versioned Vault documents | 112 | code | claude-code-standard | blocked |  |
+| 0207 | The app draws answer blocks and edits versioned Vault documents | 112 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 
