@@ -509,8 +509,9 @@ test("doc_ask_for_a_change_offers_the_answer_as_the_next_version", async () => {
   await field(page, "What should change?").fill("add an owner column");
   await button("Send to the assistant").click();
   await until(() => !/\/vault\//.test(page.url()), "the Ask screen");
+  await until(async () => (await composer().inputValue()).startsWith("Change the document"), "the instruction in the composer");
   mock.releaseAsk();
-  await page.keyboard.press("Enter");
+  await composer().press("Enter");
   await shows(page, "can become the next version of the document");
   await button("Save as the next version").click();
   await until(() => saves().length === 1, "the save");
