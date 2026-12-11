@@ -72,7 +72,7 @@ impl UiFiles {
 }
 
 /// The paths that belong to the API and never fall through to the UI.
-fn is_api_path(path: &str) -> bool {
+pub(crate) fn is_api_path(path: &str) -> bool {
     path == "/healthz"
         || path.starts_with("/healthz/")
         || path == "/mcp"
@@ -292,6 +292,11 @@ pub(crate) async fn respond(
         Some(c) => mark_canary(response, &c),
         None => response,
     }
+}
+
+/// The UI's own files, with no canary: what [`crate::early`] serves before the server is ready.
+pub(crate) async fn serve_plain(files: &UiFiles, path: &str, headers: &HeaderMap) -> Response {
+    serve(&files.root, path, headers).await
 }
 
 /// A bundle's response is never cached and says which bundle it came from.

@@ -129,8 +129,9 @@ Ingress controller and a TLS certificate for the host; a StorageClass that suppo
     kubectl -n knowledge-ops create secret generic knowledge-ops-secrets \
       --from-literal=KO_DEV_TOKEN="$(openssl rand -hex 32)" \
       --from-literal=ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY"
-    # Also add OPENAI_API_KEY (provider openai), KO_OIDC_CLIENT_SECRET, KO_MASTER_KEY and
-    # KO_DATABASE_URL, only when the matching feature is enabled in values (section 6).
+    # Also add OPENAI_API_KEY (provider openai), KO_OIDC_CLIENT_SECRET, KO_MASTER_KEY,
+    # KO_DATABASE_URL, KO_MAIL_API_KEY and KO_BOOTSTRAP_ADMIN_EMAIL, only when the matching
+    # feature is enabled in values (section 6).
 
 Create the TLS Secret named by `ingress.tls.secretName` (or let cert-manager issue it).
 
@@ -290,7 +291,7 @@ and the server says nothing is configured (HTTP 501) rather than guessing.
 | `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET` | unset | `oidc.*`, Secret key `oidc.clientSecretKey` | OpenID Connect sign-in. All three, plus `KO_PUBLIC_URL`, turn it on. The client secret is a Secret value. An issuer whose certificate comes from a private CA is trusted by setting `SSL_CERT_FILE` to that CA's PEM file for the server (run that way against Dex); plain http is accepted only for a loopback issuer. After the provider rotates its signing key the server fetches the new one on demand, at most once every 30 seconds: a sign-in inside that window is refused with a readable message and works on retry. |
 | `KO_OIDC_NAME` | `Sign in` | `oidc.name` | Label of the sign-in button. |
 | `KO_OIDC_ALLOWED_DOMAINS` | unset | `oidc.allowedDomains` | Comma-separated email domains allowed to sign in. |
-| `KO_PUBLIC_URL` | unset | `oidc.publicUrl` | The site's public URL, for the redirect URI `/auth/callback` and the same-origin check. Must match `ingress.host`. |
+| `KO_PUBLIC_URL` | unset | `oidc.publicUrl` | The site's public URL, for the redirect URI `/auth/callback` and the same-origin check, and the origin of emailed sign-in links (spec 0208, below). Must match `ingress.host`. |
 | `KO_INSECURE_COOKIES` | unset | not set | `1` makes session cookies non-`Secure`, for plain-HTTP local development only. Never set it in production. |
 | `KO_MODEL_MAX_CONCURRENCY` | `8` | `server.modelMaxConcurrency` | The most model calls in flight at once per provider and model (1 to 32). The limit halves when the provider answers "rate limit reached" and recovers on success; lower it for a provider with a small request allowance. |
 | `KO_ERASURE_PURGE_DAYS` | `30` | none: the chart has no key for it yet (the compose file passes no value either, so the default applies) | Days within which the text of an erased item must be purged from stored history, **and within which every backup taken before the erasure must have expired** (1 to 365; anything else stops the server at start, naming the variable). An erasure whose purge has not run after this many days is reported "overdue". See "Erasure" below. |
@@ -387,6 +388,35 @@ in compose); the chart and the compose file never hold a value.
 | `KO_DEV_DISPATCH_TOKEN` | none | `secrets` key `dev.dispatchTokenKey` (Secret) | **Secret.** A token that can only dispatch that workflow. Required when `KO_DEV_REPO` is set (the chart then reads it from the Secret). |
 | `KO_DEV_CALLBACK_SECRET` | none | `secrets` key `dev.callbackSecretKey` (Secret) | **Secret.** Signs the CI callback that reports a change request's result. Needs `KO_DEV_REPO`. Empty key name: not set. |
 | `KO_UI_CANARY_DIR` | unset | `dev.canaryDir` | Directory with one built UI per sub-directory, which a person with dev access can switch their own session to (spec 0100). Must exist at start (a missing directory is a start-up error), and on the volume (`/data/...`) because the root filesystem is read-only. The chart does not create it or fill it. |
+
+### Added by spec 0208 (read by both servers)
+
+Sign-in by emailed link and the first admin member (spec 0208, ADR 0022). Both `ko-server` and
+`ko-server-omnigraph` build their sign-in with `SignIn::from_env` and serve through `serve_with`,
+so both read every row below the same way. All are optional, and unset changes nothing. Every row
+has a key in the Helm chart and an entry in `deploy/compose.yaml`; the two secret-like values are
+read from the Secret named in `secrets.name` (a key name in the chart, `deploy/.env` in compose)
+and never appear in a values file. `deploy/fly/fly.toml` sets the three plain ones in `[env]`
+(`docs/DEPLOY-FLY.md` for the two Fly secrets).
+
+| Variable | Default | Helm key | Meaning |
+|---|---|---|---|
+| `KO_MAIL_PROVIDER` | unset (emailed links off) | `mail.provider` | `resend` (case-insensitive) turns on sign-in by emailed link; any other value is a start-up error. When set, `KO_MAIL_API_KEY`, `KO_MAIL_FROM` and `KO_PUBLIC_URL` are each required, and a missing one stops the server at start with a message naming it. Unset: `POST /auth/magic/start` still answers 202 and sends nothing, `/auth/config` reports emailed links off, and an admin can still make a one-time link for a member (`POST /v1/members/{id}/signin-link`, 30 minutes) to hand over. The other variables of this table are not read for mail while it is unset. |
+| `KO_MAIL_API_KEY` | none | Secret key `mail.apiKeyKey` (read only when `mail.provider` is set) | **Secret.** The provider's API key, sent as a bearer token to Resend's API. Never logged, and the sender follows no redirect with it. |
+| `KO_MAIL_FROM` | none | `mail.from` | The sender, `Name <address>` or an address: not blank, at most 200 characters, no control characters (otherwise a start-up error). The address's domain must be verified with the provider; the server does not check that at start, and because mail is sent in the background a refused send is only logged (the start request has already answered 202). |
+| `KO_PUBLIC_URL` | unset | `oidc.publicUrl` (the chart also writes it with `oidc.enabled: false` when `mail.provider` is set, and refuses to render without it then) | Already used for OIDC and the same-origin check (spec 0048 table above). For this spec: the origin of the emailed link, `<origin>/auth/magic/verify?token=...`; only the origin is kept, so a path is dropped. Required with `KO_MAIL_PROVIDER`. A value that is not an http(s) URL with a host is a start-up error. Without it, an admin-made link is returned as a path instead of an absolute URL. |
+| `KO_BOOTSTRAP_ADMIN_EMAIL` | unset | Secret key `secrets.bootstrapAdminEmail` (empty, the default: not set) | **Secret-like** (a personal address): keep it in the Secret, never in a values file. Read at start by `serve_with` (`crates/api/src/serve.rs`), before the port is bound. If the workspace `KO_DEV_TENANT` (default `dev`) has no active admin member (a dev token's identity does not count), this address, trimmed and lower-cased, becomes one: an existing member with it is reactivated and made admin, otherwise a new member is created. If an active admin member exists, nothing changes, so it is safe to leave set. A value that is not an email address is a start-up error. Never logged. It does not sign anyone in: that person still needs an emailed link (`KO_MAIL_PROVIDER`), OIDC, or a one-time link made by an admin. |
+
+Notes:
+
+- **This does not change the start rule.** Both servers still refuse to start with neither
+  `KO_DEV_TOKEN` nor `KO_OIDC_ISSUER` set, even with `KO_MAIL_PROVIDER` on.
+- **Where the one-time links are kept.** With `KO_DATABASE_URL` they are in Postgres beside the
+  sessions, so a restart or a second process neither loses nor reuses them. Without it they are in
+  memory: a restart drops every pending link. An emailed link lasts 15 minutes, an admin-made one
+  30 minutes, and each works once.
+- **Egress.** The server must reach the mail provider's API over HTTPS. With the chart's
+  NetworkPolicy, add its address range to `networkPolicy.egress.cidrs`.
 
 ## 7. Not production-ready
 

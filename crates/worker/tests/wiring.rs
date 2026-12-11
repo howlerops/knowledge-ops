@@ -600,6 +600,33 @@ async fn enqueue_failure_is_an_error_not_a_success() {
 // ---- crash repair -----------------------------------------------------------------------
 
 #[tokio::test]
+async fn repair_in_the_background_does_not_hold_up_the_first_use_and_shutdown_waits_for_it() {
+    let e = env();
+    let t = e.tenant("acme-co").await;
+    let lost = t.source("Acme pays net 30.", None).await;
+    assert_eq!(e.queue.pending().await, 0);
+
+    // A new process that repairs in the background (ko-server): the first use returns, and
+    // the repair has queued the lost source once the runtime has stopped.
+    let restarted = e.runtime(Setup::default());
+    restarted.repair_in_background();
+    restarted.tenant(t.id()).await.unwrap();
+    restarted.shutdown().await;
+    let jobs = e.queue.unfinished().await;
+    let repaired: Vec<&Job> = jobs
+        .iter()
+        .map(|j| &j.job)
+        .filter(|j| matches!(j, Job::Ingest { sources, .. } if sources == &vec![lost]))
+        .collect();
+    assert_eq!(repaired.len(), 1);
+
+    // Once per process, as when it runs inline: later uses queue nothing more.
+    restarted.tenant(t.id()).await.unwrap();
+    restarted.shutdown().await;
+    assert_eq!(e.queue.pending().await, 1);
+}
+
+#[tokio::test]
 async fn repair_enqueues_ingest_for_an_uningested_source_once() {
     let e = env();
     let t = e.tenant("acme-co").await;

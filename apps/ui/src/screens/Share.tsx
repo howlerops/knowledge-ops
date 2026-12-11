@@ -97,7 +97,7 @@ function PanelContent() {
       </View>
       <If when={owner()}>
         <View class="gap-2">
-          <View class="h-9 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 focus-within:border-accent">
+          <View class="h-9 flex-row items-center gap-2 rounded-(--radius-control) border border-control bg-surface px-3 focus-within:border-accent">
             <Icon name="search" tone="text-2" />
             <Input
               ref={input}
@@ -149,7 +149,7 @@ export function ShareControl() {
       role="button"
       focusable
       accessibilityLabel={label()}
-      class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
+      class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-control bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name={owner() ? "share" : "users"} tone="text" />
       <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{label()}</Text>
@@ -178,7 +178,7 @@ export function ShareControl() {
         <BaseButton
           onPress={openShare}
           accessibilityLabel={label()}
-          class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 hover:bg-surface-2 ${FOCUS}`}
+          class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-control bg-surface px-3 hover:bg-surface-2 ${FOCUS}`}
         >
           <Icon name={owner() ? "share" : "users"} tone="text" />
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{label()}</Text>

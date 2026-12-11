@@ -523,6 +523,8 @@ pub async fn dev_bootstrap_shared(
 }
 
 async fn run() -> Result<(), String> {
+    ko_api::startup::mark("process started");
+    ko_worker::set_start_step_hook(ko_api::startup::mark);
     let bind = var("KO_BIND").unwrap_or_else(|| "127.0.0.1:8080".to_owned());
     let slug = var("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
@@ -534,6 +536,9 @@ async fn run() -> Result<(), String> {
                 .to_owned(),
         );
     }
+    let addr: SocketAddr = bind
+        .parse()
+        .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
     let store_kind = store_kind_from(&env_lookup)?;
     // A server that exits when idle must not forget anything it knows: with the graphs in memory
     // it would. With the Postgres store the graphs, the registry, the queue, the sessions and the
@@ -547,20 +552,27 @@ async fn run() -> Result<(), String> {
         );
     }
     let models = models_from_env().map_err(|e| e.message)?;
+    // Bind the port now, before the store and the tenant are ready, and serve the UI files from
+    // it: after an idle stop the browser downloads and compiles the app during the start
+    // instead of after it. Everything else waits for the full server (see `ko_api::early`).
+    ko_api::early::start(addr, ui_dir_from_env().as_deref())
+        .await
+        .map_err(|e| format!("cannot listen on {bind}: {e}"))?;
     let info = models.chat.info();
     let (provider, model) = (info.name, info.model);
     // Everything else the environment configures (database, vault, index, speech, quotas,
     // Slack) is read in one place, shared with `ko-server-omnigraph`. Tenants choose their own
     // provider in Settings; this environment's is their default.
-    let assembled = assemble(
-        &env_lookup,
-        backend_from(&env_lookup, store_kind).await?,
-        models,
-        dev_token.is_some(),
-    )
-    .await
-    .map_err(|e| e.0)?;
+    let backend = backend_from(&env_lookup, store_kind).await?;
+    ko_api::startup::mark("knowledge store ready");
+    let assembled = assemble(&env_lookup, backend, models, dev_token.is_some())
+        .await
+        .map_err(|e| e.0)?;
+    ko_api::startup::mark("control plane ready");
     let runtime = assembled.runtime.clone();
+    // A tenant's crash repair (sources a crash left un-ingested) runs beside the start and the
+    // first request instead of before them: on Fly it took about a second of every wake.
+    runtime.repair_in_background();
 
     // Without a dev token the tenant is still created; the unused token is random and never
     // registered with the server.
@@ -583,10 +595,8 @@ async fn run() -> Result<(), String> {
         }
     }
     .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
+    ko_api::startup::mark("tenant ready");
 
-    let addr: SocketAddr = bind
-        .parse()
-        .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
     tracing::info!(
         tenant = %slug,
         %provider,

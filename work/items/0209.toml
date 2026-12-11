@@ -1,0 +1,9 @@
+id = "0209"
+title = "Sign-in by link and a Members screen"
+spec = "docs/specs/0209-ui-signin-and-members.md"
+wave = "113"
+kind = "code"
+depends_on = ["0207", "0208"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

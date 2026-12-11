@@ -2,7 +2,7 @@ import { keymap, Scroll, Text, View, windowSize } from "nsh";
 import { Button as BaseButton, Menu, MenuItem, Sheet } from "nsh/base";
 import { FOCUS, IconButton } from "../ui/Button";
 import { Glass, material } from "../ui/Glass";
-import { solidMaterial } from "../ui/looks";
+import { goldAccent, solidMaterial } from "../ui/looks";
 import { Avatar } from "../ui/Avatar";
 import { Icon } from "../ui/Icon";
 import type { IconName } from "../ui/Icon";
@@ -29,11 +29,15 @@ function open(id: ScreenId): void {
   drawerOpen.set(false);
 }
 
+/** The pill of a count: amber in Glass and Classic, the filled gold of Iron Rain (spec 0210), whose warnings are orange-red. */
+const badgeFill = () => (goldAccent() ? "bg-accent-fill" : "bg-warn-soft");
+const badgeText = () => (goldAccent() ? "text-on-accent" : "text-warn");
+
 /** The count of open conflicts, as the small pill on a nav row or a tab. */
 function Count(props: { n: number }) {
   return (
-    <View class="h-5 min-w-5 items-center justify-center rounded-full bg-warn-soft px-1.5">
-      <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-warn" style={{ fontVariant: ["tabular-nums"] }}>
+    <View class={`h-5 min-w-5 items-center justify-center rounded-full ${badgeFill()} px-1.5`}>
+      <Text class={`text-(length:--fs-meta) leading-(--lh-meta) font-medium ${badgeText()}`} style={{ fontVariant: ["tabular-nums"] }}>
         {props.n > 99 ? "99+" : String(props.n)}
       </Text>
     </View>
@@ -227,7 +231,7 @@ export function SidebarBody(props: { me: Me; rail: boolean; width?: number }) {
           <BaseButton
             onPress={startNewQuestion}
             accessibilityLabel="New question"
-            class={`h-9 w-9 items-center justify-center self-center rounded-(--radius-pill) bg-accent hover:opacity-90 ${FOCUS}`}
+            class={`h-9 w-9 items-center justify-center self-center rounded-(--radius-pill) bg-accent-fill hover:opacity-90 ${FOCUS}`}
           >
             <Icon name="plus" tone="on-accent" size={20} />
           </BaseButton>
@@ -236,7 +240,7 @@ export function SidebarBody(props: { me: Me; rail: boolean; width?: number }) {
         <BaseButton
           onPress={startNewQuestion}
           accessibilityLabel="New question"
-          class={`h-(--control-h) flex-row items-center justify-center gap-2 rounded-(--radius-pill) bg-accent hover:opacity-90 ${FOCUS}`}
+          class={`h-(--control-h) flex-row items-center justify-center gap-2 rounded-(--radius-pill) bg-accent-fill hover:opacity-90 ${FOCUS}`}
         >
           <Icon name="plus" tone="on-accent" />
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-on-accent">New question</Text>
@@ -397,11 +401,11 @@ const MORE_IDS: ScreenId[] = ["questions", "ontology", "ledger", "memory"];
 function TabBadge(props: { n: number }) {
   return (
     <View
-      class="absolute items-center justify-center rounded-full bg-warn-soft"
+      class={`absolute items-center justify-center rounded-full ${badgeFill()}`}
       style={{ left: ICON, top: -6, height: 16, width: props.n > 99 ? 28 : props.n > 9 ? 22 : 16 }}
       accessibilityLabel={`${props.n} open`}
     >
-      <Text class="font-medium text-warn" style={{ fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"] }}>
+      <Text class={`font-medium ${badgeText()}`} style={{ fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"] }}>
         {props.n > 99 ? "99+" : String(props.n)}
       </Text>
     </View>

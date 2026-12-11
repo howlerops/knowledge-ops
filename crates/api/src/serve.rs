@@ -87,7 +87,10 @@ pub async fn serve_with(
     ui_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
     let settings = ServeSettings::from_env()?;
-    let shutdown = Shutdown::new();
+    bootstrap_first_admin(&state).await?;
+    crate::startup::mark("first admin checked");
+    // A port bound early (see `crate::early`) stops with the same switch the signals pull.
+    let shutdown = crate::early::shutdown_for(addr).unwrap_or_default();
     let signals = {
         let shutdown = shutdown.clone();
         tokio::spawn(async move { shutdown.trigger(wait_for_signal().await) })
@@ -95,6 +98,27 @@ pub async fn serve_with(
     let result = serve_with_settings(state, extras, addr, ui_dir, settings, shutdown).await;
     signals.abort();
     result.map(|_| ())
+}
+
+/// `KO_BOOTSTRAP_ADMIN_EMAIL` (spec 0208): when set, the workspace `KO_DEV_TENANT` (default `dev`)
+/// gets that address as an admin member if it has no active admin member. Read from the
+/// environment only; the address is never logged. An address that is not one stops the start.
+async fn bootstrap_first_admin(state: &ApiState) -> std::io::Result<()> {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let Some(email) = set("KO_BOOTSTRAP_ADMIN_EMAIL") else {
+        return Ok(());
+    };
+    let slug = set("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
+    match crate::members::bootstrap_admin(state, slug.trim(), &email).await {
+        Ok(outcome) => {
+            tracing::info!(?outcome, "KO_BOOTSTRAP_ADMIN_EMAIL checked");
+            Ok(())
+        }
+        Err(e) => Err(std::io::Error::other(format!(
+            "KO_BOOTSTRAP_ADMIN_EMAIL: {}",
+            e.message
+        ))),
+    }
 }
 
 /// How often a server process checks for erasures whose purge did not run (and queues it again).
@@ -214,11 +238,24 @@ pub async fn serve_with_settings(
         );
     }
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let bound = listener.local_addr()?;
-    tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
     // The peer address is what the sign-in rate limit keys on.
-    let outcome = serve_until(listener, app, shutdown.clone(), settings.grace).await;
+    let outcome = match crate::early::take(addr) {
+        // The port is already bound and serving the UI files: hand the full router over.
+        Some(early) => {
+            tracing::info!(addr = %early.addr(), ui = ui_dir.is_some(), "listening");
+            crate::startup::mark("listening");
+            crate::startup::write_report();
+            early.serve(app, shutdown.clone(), settings.grace).await
+        }
+        None => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            let bound = listener.local_addr()?;
+            tracing::info!(addr = %bound, ui = ui_dir.is_some(), "listening");
+            crate::startup::mark("listening");
+            crate::startup::write_report();
+            serve_until(listener, app, shutdown.clone(), settings.grace).await
+        }
+    };
     let stopped_at = shutdown.state().map(|(_, at)| at);
     let remaining =
         |grace: Duration| stopped_at.map_or(grace, |at| grace.saturating_sub(at.elapsed()));
@@ -1033,8 +1070,11 @@ async fn dev_bootstrap_with(
             }
         }
         Some(tenant) => {
+            crate::startup::mark("tenant: found in the registry");
             rename_to_configured(runtime, &tenant, configured_name).await;
+            crate::startup::mark("tenant: name checked");
             let rt = runtime.tenant(tenant.id).await?;
+            crate::startup::mark("tenant: runtime built");
             let ctx = rt.system_ctx();
             let view = match rt.graph.view(&ctx, &Ref::main()).await {
                 Ok(view) => view,
@@ -1050,6 +1090,7 @@ async fn dev_bootstrap_with(
                 }
                 Err(e) => return Err(e.into()),
             };
+            crate::startup::mark("tenant: graph view open");
             let found = view
                 .records::<Person>()
                 .await?
@@ -1061,6 +1102,7 @@ async fn dev_bootstrap_with(
                         .is_some_and(|e| e.eq_ignore_ascii_case(&cfg.admin_email))
                 })
                 .map(|r| r.value.id);
+            crate::startup::mark("tenant: people read");
             let person = match found {
                 Some(id) => id,
                 None => {
@@ -1080,6 +1122,7 @@ async fn dev_bootstrap_with(
     // Spec 0196: the dev admin cannot be locked out. The erase route refuses this identity; a
     // marker written some other way is lifted at start, so a restart always brings it back.
     let rt = runtime.tenant(identity.tenant).await?;
+    crate::startup::mark("tenant: runtime built again");
     rt.graph
         .restore_person(&rt.ctx(ko_kernel::Actor::System), identity.person, now)
         .await?;

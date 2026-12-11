@@ -403,7 +403,7 @@ async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
     }
     let final_text = match &outcome {
         Outcome::Answered(a) => {
-            let mut t = a.text.clone();
+            let mut t = ko_answer::without_blocks(&a.text);
             if !a.citations.is_empty() {
                 t.push_str("\n\nCitations:");
                 for c in &a.citations {

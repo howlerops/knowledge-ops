@@ -1,0 +1,6 @@
+id = "0212"
+commit = "c575d91"
+landed_at = "2026-12-11T19:18:46Z"
+agent = "worker-0212"
+tests_passed = 289
+notes = "Panel beside the chat, saved chips from the server, sources kept, real-server block tests. UI mock 255 and real 34 green on GitHub Actions. Chromium only."

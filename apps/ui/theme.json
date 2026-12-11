@@ -33,9 +33,11 @@
       "surface": "#FFFFFF",
       "surface-2": "#EDEDF2",
       "border": "#0000001A",
+      "control": "#7C7C85",
       "text": "#1C1C1E",
       "text-2": "#5A5A62",
       "accent": "#0062E0",
+      "accent-fill": "#0062E0",
       "accent-soft": "#DCEAFF",
       "on-accent": "#FFFFFF",
       "warn": "#9A5B00",
@@ -52,16 +54,24 @@
       "glass-hi": "#FFFFFFF2",
       "wash-1": "#6EA8FF66",
       "wash-2": "#C79BFF55",
-      "wash-3": "#FFB48A55"
+      "wash-3": "#FFB48A55",
+      "chart-1": "#0062E0",
+      "chart-2": "#B45309",
+      "chart-3": "#0F766E",
+      "chart-4": "#9333EA",
+      "chart-5": "#BE185D",
+      "chart-6": "#4D7C0F"
     },
     "dark": {
       "bg": "#08080C",
       "surface": "#1C1C1F",
       "surface-2": "#2A2A2E",
       "border": "#FFFFFF1F",
+      "control": "#7C7C86",
       "text": "#F2F2F7",
       "text-2": "#A6A6B0",
       "accent": "#5AA9FF",
+      "accent-fill": "#5AA9FF",
       "accent-soft": "#16315C",
       "on-accent": "#00122B",
       "warn": "#F0B35A",
@@ -78,7 +88,13 @@
       "glass-hi": "#FFFFFF38",
       "wash-1": "#1F5CFF66",
       "wash-2": "#8A4DFF55",
-      "wash-3": "#14A3A055"
+      "wash-3": "#14A3A055",
+      "chart-1": "#5AA9FF",
+      "chart-2": "#FBBF24",
+      "chart-3": "#2DD4BF",
+      "chart-4": "#C084FC",
+      "chart-5": "#F472B6",
+      "chart-6": "#A3E635"
     }
   }
 }

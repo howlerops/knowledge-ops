@@ -22,6 +22,55 @@ export interface AuthConfig {
   /** The button label's provider ("Google"); null without OpenID Connect. */
   provider_name: string | null;
   dev_tokens: boolean;
+  /** Sign-in by emailed link is on (spec 0208). The server leaves the key out when it is off. */
+  magic_link?: boolean;
+}
+
+/** One person of the workspace, as `GET /v1/members` lists them (spec 0208). Admins only. */
+export interface Member {
+  id: string;
+  name: string;
+  email: string | null;
+  admin: boolean;
+  active: boolean;
+  /** RFC 3339, or null when the person never signed in. */
+  last_sign_in: string | null;
+  invited_by: string | null;
+  /** Never signed in. */
+  pending: boolean;
+}
+
+export interface MemberList {
+  members: Member[];
+  /** An identity provider (SCIM) owns adding, renaming, activating and deactivating. */
+  scim_managed: boolean;
+  /** Sign-in by emailed link is on: an invitation can send one. */
+  magic_link: boolean;
+}
+
+export interface MemberAdded {
+  member: Member;
+  link_sent: boolean;
+}
+
+export interface MemberInput {
+  email: string;
+  name?: string;
+  admin?: boolean;
+  send_link?: boolean;
+}
+
+export interface MemberChange {
+  admin?: boolean;
+  active?: boolean;
+  name?: string;
+}
+
+/** `POST /v1/members/{id}/signin-link`: a one-time link to hand over. */
+export interface SigninLink {
+  url: string;
+  expires_at: string;
+  expires_in_seconds: number;
 }
 
 export interface ErrorBody {
@@ -558,8 +607,11 @@ export type Extraction =
 /** `personal`, `company`, `team:<id>`, `interview:<id>` or `thread:<id>`. */
 export type PlacementKind = "personal" | "team" | "company" | "interview" | "thread";
 
-/** One file as the list and the item page show it. */
-export interface VaultItem {
+/**
+ * One file as the list and the item page show it. Every row of `GET /v1/files` also carries the document fields (spec
+ * 0211: `kind`, `version`, `editable`, `origin`), as the item does.
+ */
+export interface VaultItem extends DocFields {
   id: string;
   name: string;
   mime: string;
@@ -634,8 +686,19 @@ export interface FileAttachedTo {
   label: string | null;
 }
 
+/** What kind of written document a Vault item is (spec 0205). `null` on an upload. */
+export type DocKind = "markdown" | "table" | "chart";
+
+/** The document fields of `GET /v1/files/{id}`, `/text` and of a save (spec 0205). `origin` is shown only to a reader who can read that thread. */
+export interface DocFields {
+  kind?: DocKind | null;
+  version?: number;
+  editable?: boolean;
+  origin?: { thread: string; message: string } | null;
+}
+
 /** `GET /v1/files/{id}`. */
-export interface FileDetail extends VaultItem {
+export interface FileDetail extends VaultItem, DocFields {
   visibility: { kind: PlacementKind; summary: string };
   perceptions: FilePerception[];
   attached_to: FileAttachedTo[];
@@ -646,10 +709,31 @@ export interface FileDetail extends VaultItem {
 }
 
 /** `GET /v1/files/{id}/text`: `text` is null when the file has none (see `extraction`). */
-export interface FileText {
+export interface FileText extends DocFields {
   id: string;
   extraction: Extraction;
   text: string | null;
+}
+
+/** `POST /v1/files/documents` (201) and `PUT /v1/files/{id}/text`, `POST .../restore` (200): the item with its document fields. */
+export interface DocItem extends VaultItem, DocFields {
+  work?: unknown;
+}
+
+/** One row of `GET /v1/files/{id}/versions`, newest first. `author` is null for a person who was erased. */
+export interface VersionRow {
+  n: number;
+  author: string | null;
+  author_name: string | null;
+  at: string;
+  note: string | null;
+  size: number;
+  current: boolean;
+}
+
+/** `GET /v1/files/{id}/versions/{n}`: a row with the version's exact text. */
+export interface VersionText extends VersionRow {
+  text: string;
 }
 
 /** `DELETE /v1/files/{id}`. */

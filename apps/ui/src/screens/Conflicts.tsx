@@ -115,14 +115,19 @@ function Statement(props: { conflict: Conflict; claim: ConflictClaim; picked: Ch
   const c = () => props.conflict;
   const k = () => props.claim;
   const selected = () => props.picked !== undefined && props.picked.winner === k().id;
+  // Side by side the two boxes are as tall as each other and the button sits at the foot of each; stacked each box is as
+  // tall as its own content (a grow factor in a column of no set height left the box short of its text, or a gap in it).
+  const wide = () => windowSize().width >= LAYOUT.stackBelow;
   return (
     <View
-      class={`flex-1 gap-3 rounded-(--radius-control) border p-4 ${selected() ? "border-accent bg-accent-soft" : "border-border bg-surface-2"}`}
+      class={`${wide() ? "flex-1" : "w-full"} min-w-0 gap-3 rounded-(--radius-control) border p-4 ${selected() ? "border-accent bg-accent-soft" : "border-border bg-surface-2"}`}
     >
       <Markdown text={k().statement} size="ui" />
       <Meter value={k().probability} />
       <SideEvidence conflict={c()} claim={k()} />
-      <View class="flex-1" />
+      <If when={wide()}>
+        <View class="flex-1" />
+      </If>
       <View class="flex-row">
         <Button
           label="This one is right"

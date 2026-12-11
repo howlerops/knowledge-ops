@@ -780,6 +780,7 @@ test("real_a_shared_file_can_be_found_and_cited_by_someone_else_but_a_private_on
   await cara.pg.getByRole("button", { name: "Sign in" }).click();
   await visible("This file was not found", cara.pg);
   await ben.pg.getByRole("button", { name: "Open acme-renewal-terms.txt" }).click();
+  await button("Share", ben.pg).click();
   await button("Share with everyone in the company", ben.pg).click();
   await visible("Sharing can only widen who sees it", ben.pg);
   await button("Confirm sharing with everyone in the company", ben.pg).click();
@@ -1002,5 +1003,261 @@ test("real_files_open_a_file_beside_the_list_with_the_filters_in_the_address_and
   await page.getByRole("tab", { name: "Names", exact: true }).waitFor({ state: "visible" });
   await button("Close file").click();
   await until(() => pathAndQuery() === "/vault?q=zz0195&in=name", "the list alone, scope kept");
+  assert.deepEqual(problems, [], "console or content-security problems");
+});
+
+// --- Documents and versions (spec 0207), on the real server ---------------------------------------
+test("real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_restored", async () => {
+  await signIn("cara-token");
+  await ask("When does Acme renew?");
+  await visible("Acme renews every January.");
+  await visible("Searched, read");
+  // Save the whole answer from its menu: the sheet suggests a name from the question.
+  await button("Answer menu").click();
+  await page.getByRole("menuitem", { name: "Save to the Vault", exact: true }).click();
+  await field(page, "Name").waitFor({ state: "visible" });
+  await field(page, "Name").fill("zz0207 renewal note");
+  await button("Save document").click();
+  const chip = page.getByRole("button", { name: /^Saved in the Vault: zz0207 renewal note/ }).first();
+  await chip.waitFor({ state: "visible" });
+  const listed = (await api("cara-token", "/v1/files?q=zz0207")).json.items[0];
+  assert.ok(listed, "the server lists the new document");
+  // (the list rows carry no document fields; the item and its text do)
+  const made = (await api("cara-token", `/v1/files/${listed.id}`)).json;
+  assert.equal(made.kind, "markdown");
+  assert.equal(made.version, 1);
+  assert.equal(made.editable, true);
+  const v1 = (await api("cara-token", `/v1/files/${made.id}/text`)).json;
+  assert.match(v1.text, /Acme renews every January/);
+  assert.ok(v1.origin && v1.origin.thread, "the origin is kept");
+  // Open it: the chip opens it beside the conversation (spec 0212); on the Vault page it says it came from a chat, and it can be edited.
+  await chip.click();
+  await until(() => page.url().includes(`?doc=${made.id}`), "the panel beside the chat");
+  await page.locator('[aria-label="Document panel"]').first().getByText("Version 1", { exact: false }).first().waitFor({ state: "visible" });
+  await button("Open in the Vault").click();
+  await until(() => page.url().includes(`/vault/${made.id}`), "the Vault page");
+  await visible("Version 1");
+  await visible("Made from a chat");
+  const editor = page.locator('textarea[aria-label="Document text"]').first();
+  await editor.waitFor({ state: "attached" });
+  // Edit and save, twice.
+  await editor.fill("Acme renews every January. First edit.");
+  await visible("Unsaved changes");
+  await field(page, "Note about this version (optional)").fill("first edit");
+  await button("Save version").click();
+  await visible("Version 2");
+  await editor.fill("Acme renews every January. First edit. Second edit.");
+  await button("Save version").click();
+  await visible("Version 3");
+  const rows = (await api("cara-token", `/v1/files/${made.id}/versions`)).json.versions;
+  assert.deepEqual(rows.map((r) => r.n), [3, 2, 1], "newest first");
+  assert.equal(rows[0].current, true);
+  assert.equal(rows[1].note, "first edit");
+  assert.match((await api("cara-token", `/v1/files/${made.id}/text`)).json.text, /Second edit/);
+  // A save on a stale base is a 409 with the current version.
+  const stale = await api("cara-token", `/v1/files/${made.id}/text`, { method: "PUT", body: JSON.stringify({ text: "stale", base_version: 1 }) });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.code, "version_conflict");
+  assert.equal(stale.json.details.current, 3);
+  // Restore version 1: a new version 4 with the first text; the history is kept.
+  await button("Show the versions").click();
+  await button("Restore version 1").click();
+  await visible("Version 1 was restored as version 4");
+  const after = (await api("cara-token", `/v1/files/${made.id}/versions`)).json.versions;
+  assert.deepEqual(after.map((r) => r.n), [4, 3, 2, 1]);
+  assert.equal((await api("cara-token", `/v1/files/${made.id}/text`)).json.text, v1.text);
+  await page.screenshot({ path: path.join(shotDir, "doc-real-server-restored.png") });
+  assert.deepEqual(problems, [], "console or content-security problems");
+});
+
+// Spec 0212, item 4: the scripted Northwind questions (spec 0211, `crates/api/examples/ko-server-scripted/blocks.rs`) give
+// real answers with blocks, cleaned by the real server's `sanitize_blocks`.
+const NW = {
+  table: "Compare the Northwind plans",
+  bar: "Chart Northwind bookings by quarter",
+  pie: "Show Northwind volume by region",
+  figures: "What are Northwind's headline numbers?",
+  steps: "How does the Northwind rollout go?",
+  invented: "Chart Northwind bookings with a forecast",
+  third: "Give me the whole Northwind picture",
+};
+const blocksOf = (type, pg = page) => pg.locator(`[aria-label^="${type}: "]`);
+const docPanel = (pg = page) => pg.locator('[aria-label="Document panel"]').first();
+/** Asks and waits until the answer is whole (its lead sentence shows and the composer is free again). */
+async function askNw(q, lead, pg = page) {
+  const leads = () => pg.getByText(lead, { exact: false }).count();
+  const before = await leads();
+  await ask(q, pg);
+  await until(async () => (await leads()) > before, `the answer to "${q}"`, pg);
+  await until(async () => (await button("Stop", pg).count()) === 0, `the answer to "${q}" to finish`, pg);
+  await pg.waitForTimeout(800);
+}
+async function saveBlockAs(title, name, pg = page) {
+  await button(`${title}: menu`, pg).last().click();
+  await pg.getByRole("menuitem", { name: "Save to the Vault", exact: true }).click();
+  await field(pg, "Name").waitFor({ state: "visible" });
+  await field(pg, "Name").fill(name);
+  await button("Save document", pg).click();
+  await pg.getByRole("button", { name: `Saved in the Vault: ${name}` }).first().waitFor({ state: "visible" });
+}
+
+test("real_northwind_each_block_type_is_drawn_from_a_real_answer", async () => {
+  await signIn("ben-token");
+  await askNw(NW.table, "Northwind has three plans");
+  assert.equal(await blocksOf("table").count(), 1, "a table");
+  for (const s of ["Plan", "Price per seat", "Basic", "Growth", "Scale", "$900", "$4,800"]) assert.ok((await body()).includes(s), `the table lacks ${s}`);
+  await askNw(NW.bar, "Northwind bookings were 120 in Q1");
+  assert.equal(await blocksOf("chart").count(), 1, "a bar chart");
+  await askNw(NW.pie, "Most Northwind volume, 45 percent");
+  assert.equal(await blocksOf("chart").count(), 2, "a pie chart");
+  assert.ok((await body()).includes("Americas"), "the pie's legend");
+  await askNw(NW.figures, "Northwind has 340 active customers");
+  assert.equal(await blocksOf("figures").count(), 1, "figures");
+  for (const s of ["Active customers", "340", "112%", "+4 points", "3%"]) assert.ok((await body()).includes(s), `the figures lack ${s}`);
+  await askNw(NW.steps, "The Northwind rollout takes four weeks");
+  assert.equal(await blocksOf("steps").count(), 1, "steps");
+  for (const s of ["Kickoff call", "Connect the data sources", "Training session", "Week 4"]) assert.ok((await body()).includes(s), `the steps lack ${s}`);
+  // A block with a number no statement has is removed by the server: only the lead sentence shows.
+  await askNw(NW.invented, "Northwind bookings were 120 in Q1");
+  await page.waitForTimeout(500);
+  assert.equal(await blocksOf("chart").count(), 2, "no chart for the answer with an invented number");
+  assert.ok(!(await body()).includes("999"), "the invented number is not shown");
+  // Three blocks: the third comes as Markdown (a list with its citation marks), never as raw JSON.
+  await askNw(NW.third, "Northwind is priced by plan");
+  assert.equal(await blocksOf("table").count(), 2, "the first block of the third answer is a table");
+  assert.equal(await blocksOf("figures").count(), 2, "the second is figures");
+  assert.equal(await blocksOf("steps").count(), 1, "the third is not a steps block");
+  const t = await body();
+  assert.ok(t.split("Kickoff call").length - 1 >= 2, "the third block's items show as Markdown");
+  for (const s of ["```", "ko:steps", '"type"']) assert.ok(!t.includes(s), `raw block text shows: ${s}`);
+  await page.screenshot({ path: path.join(shotDir, "real-northwind-blocks.png") });
+  assert.deepEqual(problems, [], "console or content-security problems");
+});
+
+test("real_northwind_save_a_chart_and_a_table_reload_open_in_the_panel_edit_and_sources_still_open_evidence", async () => {
+  await signIn("ben-token");
+  await askNw(NW.table, "Northwind has three plans");
+  await saveBlockAs("Northwind plans", "zz0212 plans");
+  await askNw(NW.bar, "Northwind bookings were 120 in Q1");
+  await saveBlockAs("Northwind bookings by quarter", "zz0212 bookings");
+  const where = threadPath();
+  const thread = where.split("/").pop();
+  // The server lists both as made from this conversation, each with the answer it came from.
+  const listed = (await api("ben-token", `/v1/files?origin_thread=${thread}`)).json.items;
+  const plans = listed.find((i) => i.name === "zz0212 plans"), bookings = listed.find((i) => i.name === "zz0212 bookings");
+  assert.ok(plans && bookings, `both are listed: ${JSON.stringify(listed.map((i) => i.name))}`);
+  assert.equal(plans.origin.thread, thread);
+  assert.ok(plans.origin.message && bookings.origin.message && plans.origin.message !== bookings.origin.message, "each from its own answer");
+  // What each kept of its sources.
+  const chart = JSON.parse((await api("ben-token", `/v1/files/${bookings.id}/text`)).json.text);
+  assert.equal(chart.series[0].cite.length, 4, "the chart keeps its cite array");
+  assert.equal(chart.sources.length, 4, "and a source for each cited number");
+  assert.ok(chart.sources.some((r) => r.label === "Northwind bookings in Q1 were 120." && r.claim), JSON.stringify(chart.sources));
+  const csv = (await api("ben-token", `/v1/files/${plans.id}/text`)).json.text.trim().split("\n");
+  assert.ok(csv[0].endsWith(",Sources"), csv[0]);
+  assert.ok(csv[1].startsWith("Basic") && csv[1].includes("Northwind Basic plan is priced at $900 a seat."), csv[1]);
+  // A new page load: the chips come back from the server.
+  await signIn("ben-token", where);
+  await page.getByRole("button", { name: "Saved in the Vault: zz0212 plans" }).first().waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Saved in the Vault: zz0212 bookings" }).first().waitFor({ state: "visible" });
+  assert.ok(requested(new RegExp(`GET /v1/files\\?.*origin_thread=${thread}`)).length > 0, `asked with origin_thread: ${seen.join(" ")}`);
+  // Open the chart in the panel; its source chips open the evidence it was made from.
+  await page.getByRole("button", { name: "Saved in the Vault: zz0212 bookings" }).first().click();
+  await until(() => page.url().includes(`?doc=${bookings.id}`), "the panel");
+  await docPanel().getByText("Version 1", { exact: false }).first().waitFor({ state: "visible" });
+  await page.getByRole("button", { name: /^Citation \d+: Northwind bookings in Q1 were 120\./ }).first().click();
+  await page.locator('[aria-label="Evidence"]').first().getByText("Northwind bookings in Q1 were 120.", { exact: false }).first().waitFor({ state: "visible" });
+  await button("Close evidence").click();
+  // Edit the title (the data stays from its sources) and save a version.
+  await field(docPanel(), "Title").fill("Northwind bookings, 2026");
+  await button("Save version").click();
+  await docPanel().getByText("Version 2", { exact: false }).first().waitFor({ state: "visible" });
+  const v2 = JSON.parse((await api("ben-token", `/v1/files/${bookings.id}/text`)).json.text);
+  assert.equal(v2.title, "Northwind bookings, 2026");
+  assert.equal(v2.series[0].cite.length, 4, "an untouched series keeps its sources");
+  assert.equal(v2.sources.length, 4);
+  await page.screenshot({ path: path.join(shotDir, "panel-real-server.png") });
+  // The table: an edited row is marked, the others keep theirs.
+  await page.getByRole("button", { name: "Saved in the Vault: zz0212 plans" }).first().click();
+  await until(() => page.url().includes(`?doc=${plans.id}`), "the table in the panel");
+  await field(docPanel(), "Row 1, Plan").fill("Basic Plus");
+  await button("Save version").click();
+  await docPanel().getByText("Version 2", { exact: false }).first().waitFor({ state: "visible" });
+  const rows = (await api("ben-token", `/v1/files/${plans.id}/text`)).json.text.trim().split("\n");
+  assert.ok(rows[1].startsWith("Basic Plus") && rows[1].endsWith(',"edited, not from a source"'), rows[1]);
+  assert.ok(rows[2].includes("Northwind Growth plan is priced at $2,100 a seat."), rows[2]);
+  // A later session, on the Vault page: the chart's sources still open the same evidence.
+  const { c, pg } = await newPage();
+  try {
+    await signIn("ben-token", `/vault/${bookings.id}`, pg);
+    await visible("Version 2", pg);
+    await pg.getByRole("button", { name: /^Citation \d+: Northwind bookings in Q4 were 210\./ }).first().click();
+    await pg.locator('[aria-label="Evidence"]').first().getByText("Northwind bookings in Q4 were 210.", { exact: false }).first().waitFor({ state: "visible" });
+  } finally {
+    await c.close();
+  }
+  assert.deepEqual(problems, [], "console or content-security problems");
+});
+
+// Spec 0209: members and sign-in by link against the real server. No mail provider is configured here, so
+// `magic_link` is off and the person is let in with the admin-made link.
+test("real_members_add_a_member_make_a_link_finish_it_in_a_fresh_browser_and_sign_out", async () => {
+  const cfg = await (await fetch(`${origin}/auth/config`)).json();
+  assert.ok(!("magic_link" in cfg), "this server has no mail provider");
+  await signIn("ada-token", "/settings/members");
+  await visible("People who can sign in to this workspace");
+  await button("Add member").click();
+  await field(page, "Email address").fill("nia.newcomer@example.com");
+  assert.equal(await page.getByRole("switch", { name: "Email them a sign-in link" }).count(), 0, "no mail: no link switch");
+  await field(page, "Name").fill("Nia Newcomer");
+  await button("Add this member").click();
+  await visible("Nia Newcomer was added");
+  await visible("nia.newcomer@example.com");
+  await visible("Pending");
+  // The admin makes a one-time link and hands it over.
+  await button("Copy a sign-in link for Nia Newcomer").click();
+  await visible("It works once");
+  const url = await field(page, "Sign-in link").inputValue();
+  assert.match(url, /\/auth\/magic\/verify\?token=[A-Za-z0-9_-]{43}$/);
+  await page.screenshot({ path: path.join(shotDir, "members-real-link.png") });
+  // A fresh browser (no cookie, no token) opens it: the landing page asks, and does not sign in by itself.
+  const { c, pg } = await newPage();
+  try {
+    await pg.goto(url);
+    await visible("Sign in to Knowledge Ops", pg);
+    await pg.waitForTimeout(800);
+    assert.equal(await button("Account menu for Nia", pg).count(), 0, "signed in before the button");
+    assert.equal(new URL(pg.url()).pathname, "/");
+    await button("Sign in", pg).click();
+    await button("Account menu for Nia Newcomer", pg).waitFor({ state: "visible" });
+    assert.equal(new URL(pg.url()).search, "", "the token is still in the address bar");
+    const stored = await pg.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+    assert.ok(!stored.includes(url.split("token=")[1]), "the token is in web storage");
+    await pg.screenshot({ path: path.join(shotDir, "members-real-signed-in.png") });
+    // A reload keeps the cookie session; the same link is now spent.
+    await pg.reload();
+    await button("Account menu for Nia Newcomer", pg).waitFor({ state: "visible" });
+    // Not an admin: no Members tab and no list.
+    await pg.goto(`${origin}/settings/members`);
+    await visible("This page isn't available", pg);
+    // Sign out: the cookie session ends on the server.
+    await pg.goto(`${origin}/`);
+    await pg.getByRole("button", { name: /^Account menu for/ }).click();
+    await pg.getByRole("menuitem", { name: "Sign out" }).click();
+    await field(pg, "Dev token").waitFor({ state: "visible" });
+    await pg.reload();
+    await field(pg, "Dev token").waitFor({ state: "visible" });
+    assert.equal(await pg.getByText("Account menu for").count(), 0);
+    // The spent link is refused in words.
+    await pg.goto(url);
+    await button("Sign in", pg).click();
+    await visible("This link has been used or has expired", pg);
+  } finally {
+    await c.close();
+  }
+  // Back as the admin: Nia has now signed in.
+  await signIn("ada-token", "/settings/members");
+  await visible("Nia Newcomer");
+  assert.equal(await page.getByText("Never signed in").count(), 0, "the member still shows as never signed in");
   assert.deepEqual(problems, [], "console or content-security problems");
 });

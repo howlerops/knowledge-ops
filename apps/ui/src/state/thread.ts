@@ -20,9 +20,10 @@ import type {
   ThreadSummary,
   UnansweredReason,
 } from "../api";
-import { go, replace } from "./router";
+import { go, location, replace } from "./router";
 import { focusRequest } from "./shell";
 import { memoryEnabled, refreshMemory } from "./memory";
+import type { EditKind } from "../blocks/doc";
 
 export interface Step {
   id: number;
@@ -90,6 +91,19 @@ export interface Turn {
   fileRefs: { marker: string | null; name: string | null }[];
 }
 
+/** A question that asks for a change to a Vault document (spec 0207): its answer offers "Save as the next version". */
+export interface ChangeFor {
+  id: string;
+  name: string;
+  edit: EditKind;
+  /** The document's version when the change was asked for: the next version is saved on top of it. */
+  version: number;
+  busy: boolean;
+  error: string | null;
+  /** The version the answer was saved as. */
+  saved: number | null;
+}
+
 export interface Thread {
   /** Null until the server has created it (the first question creates it). */
   id: string | null;
@@ -110,6 +124,11 @@ export const threadLoadError = signal<string | null>(null);
 export const draft = signal("");
 /** Set once a first question has been sent: the composer's hint is for the first time only. */
 export const hintSeen = signal(false);
+
+/** Set by "Ask for a change" on a document: the next question asked is about it. */
+export const pendingChange = signal<{ id: string; name: string; edit: EditKind; version: number } | null>(null);
+/** Which turns asked for a change to which document, by the turn's local id. */
+export const changeFor = signal<Record<number, ChangeFor>>({});
 
 /** The citation the evidence panel shows: the panel is open while this is not null. */
 export const evidence = signal<{ turn: number; index: number | null } | null>(null);
@@ -416,7 +435,9 @@ async function ensureThread(title: string): Promise<string> {
     current.update((c) => (c ? { ...c, id: made.id, title: made.title || title } : c));
     threads.update((l) => [{ ...made, title: made.title || title }, ...l.filter((x) => x.id !== made.id)]);
   });
-  replace({ screen: "ask", branch: null, thread: made.id });
+  // A document open in the panel beside the chat stays open (spec 0212).
+  const doc = location().screen === "ask" ? (location().doc ?? null) : null;
+  replace({ screen: "ask", branch: null, thread: made.id, doc });
   return made.id;
 }
 
@@ -553,6 +574,13 @@ export function ask(): void {
     hintSeen.set(true);
     evidence.set(null);
   });
+  const change = pendingChange();
+  if (change !== null) {
+    batch(() => {
+      changeFor.update((m) => ({ ...m, [turn.id]: { ...change, busy: false, error: null, saved: null } }));
+      pendingChange.set(null);
+    });
+  }
   void stream(turn.id, q, attach);
 }
 
@@ -605,6 +633,8 @@ export function resetThreads(): void {
     corrections.set({});
     pendingFiles.set([]);
     attachNote.set(null);
+    changeFor.set({});
+    pendingChange.set(null);
   });
 }
 
@@ -782,4 +812,44 @@ export function stepLabel(tool: string): string {
     default:
       return tool;
   }
+}
+
+/**
+ * The part of a step's detail worth a second line: what is specific to it. The server words a detail as a sentence of its
+ * own ("Loading the summary for Tallyworks", "Following related knowledge"); the title above it already says the same
+ * thing in fewer words, so the sentence is cut down to what it adds ("Tallyworks"), and a sentence that adds nothing
+ * ("Writing the answer" under "Writing the answer") is dropped. Null: nothing to show.
+ */
+export function stepDetail(tool: string, detail: string): string | null {
+  let d = detail.trim().replace(/\s+/g, " ");
+  if (d === "") return null;
+  const add = (prefix: RegExp) => {
+    d = d.replace(prefix, "").trim();
+  };
+  switch (tool) {
+    case "load_pack":
+      add(/^(loading|reading) the summary (for|of) /i);
+      break;
+    case "search":
+      add(/^searching( what's recorded)?( for)? /i);
+      break;
+    case "walk_graph":
+      add(/^following (related knowledge|connections)\.?$/i);
+      break;
+    case "check_conflicts":
+      add(/^checking for (open )?disagreements\.?$/i);
+      break;
+    case "compose":
+      add(/^writing the answer\.?$/i);
+      break;
+    default:
+      break;
+  }
+  if (d === "") return null;
+  // Whatever is left must not repeat the title.
+  const words = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").split(" ").filter(Boolean);
+  const title = new Set(words(stepLabel(tool)));
+  const rest = words(d);
+  if (rest.length > 0 && rest.every((w) => title.has(w))) return null;
+  return d.charAt(0).toUpperCase() + d.slice(1);
 }

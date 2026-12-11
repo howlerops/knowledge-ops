@@ -65,6 +65,17 @@ pub trait Directory: Send + Sync {
     /// The tenant whose registered domain the address belongs to (active tenants only).
     async fn tenant_for_email(&self, email: &str) -> Result<Option<TenantId>, DirectoryError>;
 
+    /// The person whose email this is, in whichever workspace has them, whatever the email's
+    /// domain (a member added by an administrator, spec 0208). A person who was deleted is not
+    /// found; a deactivated one is, with `active` false. The default finds nobody, so
+    /// directories that only know domains keep working.
+    async fn member_by_email(
+        &self,
+        _email: &str,
+    ) -> Result<Option<(TenantId, DirUser)>, DirectoryError> {
+        Ok(None)
+    }
+
     /// Whether an unknown person signing in is created: on until SCIM is configured for the
     /// tenant, off after.
     async fn auto_provision(&self, tenant: TenantId) -> Result<bool, DirectoryError>;

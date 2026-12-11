@@ -52,7 +52,7 @@ export function Composer(props: {
   return (
     <View
       class={`w-full flex-row items-end gap-1 rounded-(--radius-composer) border bg-surface p-1.5 shadow-float dark:shadow-float-dark ${
-        props.lock?.on ? "border-warn" : "border-text/15 focus-within:border-accent"
+        props.lock?.on ? "border-warn" : "border-control focus-within:border-accent"
       }`}
       style={{ maxWidth: LAYOUT.column }}
     >
@@ -98,7 +98,7 @@ export function Composer(props: {
           >
             <View
               class={`h-9 w-9 items-center justify-center rounded-full border ${TC()} ${
-                canSend() ? "border-accent bg-accent" : "border-text/20 bg-transparent"
+                canSend() ? "border-accent-fill bg-accent-fill" : "border-text/20 bg-transparent"
               }`}
             >
               <Icon name="send" tone={canSend() ? "on-accent" : "text-2"} />
@@ -111,7 +111,7 @@ export function Composer(props: {
           accessibilityLabel="Stop"
           class={`h-11 w-11 items-center justify-center rounded-full ${FOCUS}`}
         >
-          <View class="h-9 w-9 items-center justify-center rounded-full bg-accent">
+          <View class="h-9 w-9 items-center justify-center rounded-full bg-accent-fill">
             <Icon name="stop" tone="on-accent" size={20} />
           </View>
         </BaseButton>

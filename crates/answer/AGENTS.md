@@ -203,3 +203,45 @@ implements it.
 - Now: an unrelated open conflict with two sides the walk itself reached (`Walker::is_walked`, not a pack's citation) is attached like
   a related one; `open_conflicts_near` also takes `InReview`; the sides of attached conflicts rank first in the cut to `max_claims`
   (at most half the places). A conflict only a tenant-wide pack cites stays out (`live_run.rs`).
+
+## Voice (spec 0204)
+
+- `voice.rs`: `VOICE` is appended last to the composer's system prompt (after the context, older-summary and
+  files rules): answer first, under 120 words (150 for list/comparison/everything), bullets / `###` headings /
+  a small table for several subjects, bold only a bullet's lead name, no preamble or closing, at most two
+  citation numbers in a row. The output is Markdown (spec 0198 renders it); `renumber` and `strip_markers`
+  are line-safe, so structure survives.
+- `check_voice(text) -> VoiceReport` is the deterministic measure (words, longest paragraph, banned
+  preamble/closing, marks per sentence and in a row, stray bold, well-formed lists/headings/tables). Tests and the
+  eval use it; nothing calls it when answering.
+- Eval: `tests/voice_eval.rs` (`#[ignore]`, real model, counted calls; see its docs and
+  `docs/evals/0204-answer-voice.md`). The old prompt is `evals/0204-voice/old_system.txt`. Change `VOICE` and
+  the eval table needs a rerun; models do not hold the length cap for "everything" questions.
+
+
+## Blocks (spec 0206)
+
+- `blocks.rs`: an answer may carry typed blocks, `table`, `chart`, `figures`, `steps`, as fenced code blocks
+  inside `Answered.text` whose info string is `ko:<type>` and whose body is one JSON object (wire format in the
+  spec; types `Block`, `TableBlock`, ...; `parse_blocks(text) -> Vec<Segment>`, `validate`, `check_citations`,
+  `render_fallback`, `render_block`, `sanitize_blocks`). Data only: strings are one line, no HTML, no URLs or links,
+  no code fences; counts and lengths are limited (`MAX_*`). Unknown fields are dropped on re-serialisation.
+- The server enforces, the prompt only asks (`sanitize_blocks`, called in `engine.rs` after the citations are
+  built and before `renumber`, with the composer's own numbers): every `ko:` fence is parsed and validated; ids
+  `b1`, `b2` are assigned by the server whatever the model wrote; a block whose rows/series/figures cite nothing
+  (when sources exist), cite a number that is not a citation, or state a number the cited statements do not have
+  (figures are compared as numbers; `$4.1M` is also 4.1 and 4,100,000; never arithmetic) is REMOVED, not turned into
+  Markdown: the fallback would carry the same figures and marks. A block over a count or length limit (and
+  nothing else wrong) and every valid block beyond the second, or all of them with `AnswerConfig::blocks` off, become
+  their Markdown fallback (table or list with the `[n]` marks). Text without a `ko:` fence is returned unchanged.
+- `renumber.rs` treats a block as one unit: its `cite` lists are renumbered with the text (first appearance), its
+  id is kept, JSON in other code fences is not special. `compose::strip_markers` leaves a `ko:` fence alone.
+  An earlier answer sent as history to the router or composer has its blocks replaced by their fallback
+  (`blocks::for_context`).
+- `voice.rs`: `BLOCKS_VOICE` is appended after `VOICE` only when `AnswerConfig::blocks` is on (default); off, the
+  prompt does not mention blocks. `check_voice` reads a block as one unit (its JSON counts no words, no marks),
+  reports `blocks` and `block_first`, and an invalid block is `malformed`. `VoiceReport` has two new fields.
+- `numbers_in` is the number reader of the 0204 eval, moved here.
+- Eval: `tests/blocks_eval.rs` (`#[ignore]`, real model, counted calls), inputs `evals/0206-blocks/`, report
+  `docs/evals/0206-answer-blocks.md`. Change `BLOCKS_VOICE` and the eval needs a rerun. The 0204 eval's "new" variant
+  now includes the blocks rule (default config).

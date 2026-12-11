@@ -1,0 +1,203 @@
+{
+ "entities": [
+  {
+   "type": "Company",
+   "name": "Ledgerline",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Our standard payment term is net 30 from the invoice date",
+     "p": 0.95
+    },
+    {
+     "kind": "fact",
+     "statement": "Quarter-end discounts above 30% off list need approval from the VP of Sales and the CFO",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Discount requests are logged in the deal desk sheet before the quote is sent",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "A multi-entity customer is onboarded in this order: collect the entity list, create the parent account, add each entity, then run a test close",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "The test close for a new multi-entity customer takes five business days",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "We commit to 99.9% uptime for the closing module",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "We commit to 99.95% uptime for the closing module in the enterprise contract template",
+     "p": 0.8
+    }
+   ]
+  },
+  {
+   "type": "Competitor",
+   "name": "Northbeam",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Northbeam sells a cloud close module and a payable module in one login",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam prices a 25-user team at about $2,100 a month for the close module",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam prices a 25-user team at about $900 a month for the payable module",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam shows 35% off list at quarter end, with 30% to 35% common",
+     "p": 0.8
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam has no event history for approvals in the close module, so audit questions about pre-approval edits cannot be answered",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam integrates with NetSuite through a middleware partner, so customers pay twice and wait for fixes",
+     "p": 0.8
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam implementation takes 90 days or more for multi-entity companies",
+     "p": 0.85
+    },
+    {
+     "kind": "perception",
+     "statement": "Sales thinks Northbeam is strong in Canada through a local entity",
+     "p": 0.6
+    },
+    {
+     "kind": "perception",
+     "statement": "Sales thinks Northbeam's data residency story is better than ours",
+     "p": 0.55
+    }
+   ]
+  },
+  {
+   "type": "Competitor",
+   "name": "Quillstone",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Quillstone sells a close module and a reporting module",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone prices a 25-user team at about $1,600 a month for the close module",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone implementation takes 45 days for multi-entity companies",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone offers a 14-day free trial",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone has no NetSuite connector; customers use CSV import",
+     "p": 0.8
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone raised a $40 million Series C in March 2026",
+     "p": 0.85
+    },
+    {
+     "kind": "perception",
+     "statement": "The Toronto sales team feels Quillstone is weak in Canada",
+     "p": 0.5
+    },
+    {
+     "kind": "perception",
+     "statement": "Customers tell us Quillstone's reports look better than ours",
+     "p": 0.55
+    }
+   ]
+  },
+  {
+   "type": "Competitor",
+   "name": "Harbor Ledger",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Harbor Ledger sells a lightweight close module aimed at companies under 50 people",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Harbor Ledger prices a 25-user team at about $700 a month",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Harbor Ledger has no multi-entity support",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Harbor Ledger was founded in 2019 and has 60 employees",
+     "p": 0.8
+    }
+   ]
+  },
+  {
+   "type": "Competitor",
+   "name": "Brightfold",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Brightfold is a consolidation tool used by companies with more than five entities",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Brightfold prices by entity at $350 a month per entity",
+     "p": 0.8
+    },
+    {
+     "kind": "fact",
+     "statement": "Brightfold implementation takes 60 days",
+     "p": 0.8
+    },
+    {
+     "kind": "perception",
+     "statement": "The sales team's impression is that Brightfold is slow to answer support tickets, not measured",
+     "p": 0.5
+    }
+   ]
+  }
+ ],
+ "conflicts": [
+  {
+   "summary": "Two uptime figures are recorded for the closing module: 99.9% and 99.95%",
+   "claims": [
+    "Ledgerline:5",
+    "Ledgerline:6"
+   ]
+  }
+ ]
+}

@@ -5,6 +5,7 @@ import { Button as BaseButton, Sheet } from "nsh/base";
 import { go } from "../state/router";
 import { ensureConflicts, openConflicts } from "../state/shell";
 import { activeThread, closeEvidence, evidence, highlight, usedFiles } from "../state/thread";
+import { panelOpen } from "../state/docs";
 import type { Turn } from "../state/thread";
 import type { Citation } from "../api";
 import { askErase, eraseAsk, eraseOutcome, eraseSource, erasing, keepSource, shortId } from "../state/erase";
@@ -43,8 +44,8 @@ const turnOf = (): Turn | null => {
 /** The conflict a citation's claim is part of, if one is open. */
 const conflictOf = (c: Citation) => openConflicts().find((k) => k.claims.some((x) => x.id === c.claim)) ?? null;
 
-/** One underlying source, with the erase action: asked twice, because it cannot be undone. */
-function SourceRow(props: { id: string }) {
+/** One underlying source, with the erase action: asked twice, because it cannot be undone. Also used by a saved document's evidence (spec 0212). */
+export function SourceRow(props: { id: string }) {
   const outcome = () => eraseOutcome()[props.id];
   return (
     <View class="gap-2 rounded-(--radius-control) bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`Source ${shortId(props.id)}`}>
@@ -219,10 +220,13 @@ function PanelBody(props: { sheet: boolean }) {
   );
 }
 
-/** The evidence panel: docked at the right of a wide window, a full-height sheet below 1100. */
+/**
+ * The evidence panel: docked at the right of a wide window, a full-height sheet below 1100. While a document is open beside
+ * the chat (spec 0212) that place is the document's, so the evidence comes as a sheet over it.
+ */
 export function EvidencePanel() {
   const open = () => evidence() !== null && turnOf() !== null;
-  const wide = () => windowSize().width >= LAYOUT.sheetBelow;
+  const wide = () => windowSize().width >= LAYOUT.sheetBelow && !panelOpen();
   return (
     <>
       <If when={open() && wide()}>

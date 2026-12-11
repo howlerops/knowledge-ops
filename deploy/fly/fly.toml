@@ -58,6 +58,11 @@ kill_timeout = "30s"
   KO_MODEL_THINKING = "off"
   # The display name of the one tenant this deployment serves (the demo data of scripts/seed).
   KO_DEV_TENANT_NAME = "Acme Inc."
+  # Sign-in by emailed link (spec 0208). The Resend key is the secret KO_MAIL_API_KEY and the
+  # first admin's address is the secret KO_BOOTSTRAP_ADMIN_EMAIL (`fly secrets set`), never here.
+  KO_MAIL_PROVIDER = "resend"
+  KO_MAIL_FROM = "Knowledge Ops <signin@howlerops.com>"
+  KO_PUBLIC_URL = "https://knowledge-ops.fly.dev"
   RUST_LOG = "info"
 
   # ---- sign-in (optional; uncomment and fill with your own values, none of these is a secret

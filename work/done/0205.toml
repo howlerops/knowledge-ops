@@ -1,0 +1,6 @@
+id = "0205"
+commit = "4c837b9"
+landed_at = "2026-12-11T15:15:13Z"
+agent = "w0205"
+tests_passed = 29
+notes = "ADR 0021. Lead applied /var/tmp/0205.patch (admin.rs). Wave verification pending."

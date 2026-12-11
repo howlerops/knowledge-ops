@@ -1,0 +1,107 @@
+name: ui
+
+# The web UI's browser suites (apps/ui/tests/run.mjs with the mock API, run-real.mjs against
+# ko-server-scripted), with the app built by the pinned nsh release. Runs on a pull request that
+# touches apps/ui or the example server, and on a push that changes apps/ui/tests/ui-request (the
+# same pattern as deploy/fly/deploy-request: a way to run it from a branch). The screenshots the
+# suites rewrite in apps/ui/docs are uploaded as the artifact `ui-docs`.
+on:
+  pull_request:
+    paths:
+      - apps/ui/**
+      - crates/api/examples/**
+      - .github/workflows/ui.yml
+  push:
+    paths:
+      - apps/ui/tests/ui-request
+
+permissions:
+  # write only for the last step, which commits the rewritten screenshots back to the branch that
+  # asked for the run (a push of ui-request), never on a pull request.
+  contents: write
+
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # SHA-256 object ids: the same check-out as ci.yml.
+      - name: Check out
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install nsh, TypeScript and Playwright
+        env:
+          NSH_VERSION: v0.8.0
+        run: |
+          set -eu
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/node"
+          cd "$RUNNER_TEMP/node"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1 typescript@6
+          npx playwright install --with-deps chromium
+          echo "NODE_PATH=$RUNNER_TEMP/node/node_modules" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/node/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build the web UI
+        working-directory: apps/ui
+        run: |
+          set -eu
+          nsh --version
+          nsh package App.tsx --target web
+          test -f .nsh/out/KnowledgeOps/index.html
+      - name: Check types
+        working-directory: apps/ui
+        run: tsc -p .
+      - name: Build the example server
+        run: cargo build -p ko-api --example ko-server-scripted
+      - name: Mock suite
+        shell: bash
+        run: node apps/ui/tests/run.mjs 2>&1 | tee "$RUNNER_TEMP/mock.log"
+      - name: Real-server suite
+        if: always()
+        shell: bash
+        run: node apps/ui/tests/run-real.mjs 2>&1 | tee "$RUNNER_TEMP/real.log"
+      - name: Commit the screenshots to the branch
+        if: success() && github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -eu
+          # No [skip ci] in the message: a push made with this token starts no workflow anyway, and
+          # the marker would also skip CI on a pull request whose head is this commit.
+          git add apps/ui/docs
+          if git diff --cached --quiet; then echo "no screenshot changed"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "UI screenshots from the ui run on ${GITHUB_SHA:0:7}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" push origin "HEAD:refs/heads/$BRANCH"
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-docs
+          path: |
+            apps/ui/docs/*.png
+            ${{ runner.temp }}/mock.log
+            ${{ runner.temp }}/real.log
+          retention-days: 7

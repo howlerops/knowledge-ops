@@ -28,11 +28,32 @@
 //! On startup it prints `listening on http://127.0.0.1:PORT` to stdout once the tenant is
 //! seeded. Tokens (fixed): `ada-token` (admin), `ann-token` (lead, cleared for confidential
 //! knowledge), `ben-token` and `cara-token` (members).
+//!
+//! Answers with blocks (spec 0211): the tenant also knows sixteen statements about an invented
+//! company, Northwind (company knowledge, no conflicts, no file in the Vault), and these exact
+//! questions are answered by the scripted model with typed blocks. Ask them as any member
+//! (`ann-token`, `ben-token`...); the server's real `sanitize_blocks` runs on every answer, so
+//! what the app receives is what it kept (block ids `b1`, `b2` are the server's):
+//!
+//! | Question | What the answer holds |
+//! |---|---|
+//! | `Compare the Northwind plans` | a sentence and one `ko:table`: Basic $900, Growth $2,100, Scale $4,800 a seat |
+//! | `Chart Northwind bookings by quarter` | a sentence and one `ko:chart`, kind `bar`: Q1 120, Q2 180, Q3 150, Q4 210 |
+//! | `Show Northwind volume by region` | a sentence and one `ko:chart`, kind `pie`: Americas 45, Europe 35, Asia 20 (percent) |
+//! | `What are Northwind's headline numbers?` | a sentence and one `ko:figures`: 340 active customers, 112% net retention (+4 points), 3% annual churn |
+//! | `How does the Northwind rollout go?` | a sentence and one `ko:steps`: kickoff (week 1), connect the data sources (week 2), training session (week 4) |
+//! | `Chart Northwind bookings with a forecast` | the lead sentence only: its chart states 999, which its cited statements do not have, so the server removed the block |
+//! | `Give me the whole Northwind picture` | a sentence, a `ko:table` (b1), a `ko:figures` (b2) and, as the third block is over the limit of two, the steps as a Markdown list with their `[n]` marks |
+//!
+//! Every other question is answered as before, word for word.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+
+#[path = "ko-server-scripted/blocks.rs"]
+mod blocks;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -93,7 +114,7 @@ fn script(req: &ChatRequest) -> Option<Result<Value, String>> {
                 }
                 ONBOARDING => router_reply("", "statement", Some(ONBOARDING), &[]),
                 ERASABLE => router_reply("", "statement", Some(ERASABLE), &[]),
-                _ => return None,
+                other => return blocks::router(other).map(Ok),
             };
             Some(Ok(reply))
         }
@@ -109,6 +130,10 @@ fn script(req: &ChatRequest) -> Option<Result<Value, String>> {
         // prompt, which the organisation summary does for every question of a tenant that has
         // one open conflict. Only an answer that uses two or more statements can disagree.
         Purpose::Answer => {
+            // The questions with blocks (spec 0211).
+            if let Some(reply) = blocks::answer(&text) {
+                return Some(Ok(reply));
+            }
             // A question with an attached file (spec 0052): the answer is read from the file.
             if text.contains("[A1] file") {
                 return Some(Ok(json!({
@@ -316,6 +341,9 @@ async fn seed(w: &World) {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // What the questions with blocks are drawn from (spec 0211), saved last so that nothing
+    // above changes.
+    blocks::seed(w, &acme, ann_id).await;
 }
 
 #[tokio::main]

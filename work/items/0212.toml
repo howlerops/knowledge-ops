@@ -1,0 +1,9 @@
+id = "0212"
+title = "Document panel beside the chat, saved chips that last, sources kept, real blocks"
+spec = "docs/specs/0212-ui-document-panel-and-gaps.md"
+wave = "113"
+kind = "code"
+depends_on = ["0207", "0209", "0211"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

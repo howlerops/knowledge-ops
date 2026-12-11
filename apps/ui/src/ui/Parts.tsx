@@ -66,7 +66,7 @@ export function Callout(props: {
       <View class="pt-0.5">
         <Icon name={props.icon} tone={tone()} size={20} />
       </View>
-      <View class="flex-1 gap-1">
+      <View class="min-w-0 flex-1 gap-1">
         <Text class={`text-(length:--fs-ui) leading-(--lh-ui) font-semibold ${title()}`}>{props.title}</Text>
         {props.children}
       </View>

@@ -12,8 +12,12 @@ import type {
   AskEvent,
   Attachments,
   FileChip,
+  DocItem,
+  DocKind,
   FileDetail,
   FileErased,
+  VersionRow,
+  VersionText,
   FileText,
   Uploaded,
   VaultItem,
@@ -49,6 +53,12 @@ import type {
   ModelTestInput,
   ModelTestResult,
   AuthConfig,
+  Member,
+  MemberAdded,
+  MemberChange,
+  MemberInput,
+  MemberList,
+  SigninLink,
   Ontology,
   PersonHit,
   Proposal,
@@ -236,7 +246,19 @@ export const api = {
   logout: async (): Promise<void> => {
     await send("POST", "/auth/logout", {});
   },
+  /** Asks for a sign-in link by email (spec 0208). The server answers 202 the same way for any well-formed address. */
+  magicStart: async (email: string): Promise<void> => {
+    await send("POST", "/auth/magic/start", { email });
+  },
+  /** Spends a sign-in link: the server sets the session cookie. 410 `link_invalid`, 403 `deactivated` / `person_erased`. */
+  magicFinish: (token: string) => json<{ redirect: string }>("POST", "/auth/magic/finish", { token }),
   me: () => json<Me>("GET", "/v1/me"),
+
+  // --- Members (spec 0208; admins only) ---
+  members: () => json<MemberList>("GET", "/v1/members"),
+  addMember: (input: MemberInput) => json<MemberAdded>("POST", "/v1/members", input),
+  changeMember: (id: string, change: MemberChange) => json<Member>("PATCH", `/v1/members/${encodeURIComponent(id)}`, change),
+  memberSigninLink: (id: string) => json<SigninLink>("POST", `/v1/members/${encodeURIComponent(id)}/signin-link`, {}),
 
   /**
    * POST /v1/ask: a one-shot question with no thread. Calls `onEvent` for each event as it
@@ -371,6 +393,8 @@ export const api = {
     until?: string;
     status?: string;
     sort?: string;
+    /** Only the documents made from this thread (spec 0211), each with `origin: {thread, message}`. */
+    originThread?: string;
     cursor?: string | null;
     limit?: number;
   }): Promise<VaultPage> {
@@ -384,6 +408,7 @@ export const api = {
     if (q.until) p.set("until", q.until);
     if (q.status) p.set("status", q.status);
     if (q.sort) p.set("sort", q.sort);
+    if (q.originThread) p.set("origin_thread", q.originThread);
     if (q.cursor) p.set("cursor", q.cursor);
     if (q.limit) p.set("limit", String(q.limit));
     const qs = p.toString();
@@ -410,6 +435,27 @@ export const api = {
     if (!res.ok) throw await refused(res, "/v1/files");
     return (await res.json()) as Uploaded;
   },
+  /**
+   * A document written in the app or made from a chat (spec 0205): version 1 of a new item. `kind` says how `text` is read:
+   * Markdown, CSV for a table, or one JSON object for a chart. `origin` names the thread and message it was made from.
+   */
+  createDocument: (input: {
+    name: string;
+    kind: DocKind;
+    text: string;
+    placement?: string;
+    labels?: string[];
+    note?: string;
+    origin?: { thread: string; message: string };
+  }) => json<DocItem>("POST", "/v1/files/documents", input),
+  /** Saves `text` as the next version; `base_version` is the one the edit started from (409 `version_conflict` otherwise). */
+  saveFileText: (id: string, text: string, baseVersion: number, note?: string) =>
+    json<DocItem>("PUT", `/v1/files/${encodeURIComponent(id)}/text`, { text, base_version: baseVersion, ...(note ? { note } : {}) }),
+  fileVersions: async (id: string): Promise<VersionRow[]> =>
+    (await json<{ versions: VersionRow[] }>("GET", `/v1/files/${encodeURIComponent(id)}/versions`)).versions,
+  fileVersion: (id: string, n: number) => json<VersionText>("GET", `/v1/files/${encodeURIComponent(id)}/versions/${n}`),
+  restoreFileVersion: (id: string, n: number, baseVersion: number) =>
+    json<DocItem>("POST", `/v1/files/${encodeURIComponent(id)}/versions/${n}/restore`, { base_version: baseVersion }),
   /** The original bytes. The server sends them as an attachment, never as a page. */
   async downloadFile(id: string): Promise<Blob> {
     const res = await send("GET", `/v1/files/${encodeURIComponent(id)}/content`);

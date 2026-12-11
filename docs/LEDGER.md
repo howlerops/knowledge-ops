@@ -228,6 +228,16 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0200 | Measure one tenant at 500,000 records | 110 | spike | claude-code-standard | landed | 5877658 |
 | 0201 | The conflicts list answers quickly | 110 | fix | claude-code-standard | landed | 880c484b5607 |
 | 0202 | Conflicts screen uses the count, pages, and can start a re-check | 110 | code | claude-code-standard | landed | 880c484b5607 |
+| 0203 | Phone layout: nothing leaves its box, share picker, step lines | 111 | fix | claude-code-standard | landed | 370a23a |
+| 0204 | Answers have a voice: short, broken up, clear | 111 | code | claude-code-standard | landed | b0886fb |
+| 0205 | Vault documents written in the app: create, edit, versions | 111 | code | claude-code-standard | landed | 4c837b9 |
+| 0206 | Answers can carry typed blocks: table, chart, figures | 112 | code | claude-code-standard | landed | 24490ec |
+| 0207 | The app draws answer blocks and edits versioned Vault documents | 112 | code | claude-code-standard | landed | 3a4139b |
+| 0208 | Sign in by emailed link, invitations, and managing admins | 112 | code | claude-code-standard | landed | 56d8eef |
+| 0209 | Sign-in by link and a Members screen | 113 | code | claude-code-standard | landed | fc45d61 |
+| 0210 | The Iron Rain colours as the app's default theme | 113 | code | claude-code-standard | landed | c575d91 |
+| 0211 | Documents by the answer they came from, list fields, blocks in the scripted server | 113 | code | claude-code-standard | landed | 43475df |
+| 0212 | Document panel beside the chat, saved chips that last, sources kept, real blocks | 113 | code | claude-code-standard | landed | c575d91 |
 
 <!-- adlc:end -->
 
@@ -444,3 +454,7 @@ Append-only. Newest last.
   process that holds the graph plus a background drain, tenant models through an egress
   proxy by operator setting, and the bot's Slack replies deleted on erasure. WIP
   checkpoints carry `[skip ci]` so they do not cancel image builds.
+- 2026-12-11 — A new lead session took over. 0212 and 0210 implemented by workers and landed;
+  0203 to 0212 verified together (workspace 1,918; database 1,525 with the two known
+  `by_prop_plans` cost tests passing alone; Omnigraph conformance; UI mock 255, real 34 on the
+  new `ui` workflow). Mail sign-in variables documented in DEPLOY, DEPLOY-FLY, Helm and compose.

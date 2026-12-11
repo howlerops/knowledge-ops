@@ -19,18 +19,21 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ko_files::{
-    Attachments, Extraction, FileGroup, FilePos, FileQuery, FileSort, Files, Item, ItemFilter,
-    ItemId, Match, PerceptionScope, Placement, PlacementKind, ReadState, SearchIn, Target,
-    TypeTerm, Upload,
+    Attachments, DocError, DocKind, DocState, Extraction, FileGroup, FilePos, FileQuery, FileSort,
+    Files, FilesError, Item, ItemFilter, ItemId, Match, NewDocument, Origin, PerceptionScope,
+    Placement, PlacementKind, ReadState, Saved, SearchIn, Target, ThreadId, TurnId, TypeTerm,
+    Upload,
 };
 use ko_graph::{ROLE_ADMIN, View};
 use ko_kernel::{
-    Claim, ClaimId, ClaimStatus, ConflictId, DERIVED_FROM, Interview, InterviewId, Label, LabelSet,
-    NodeId, Person, PersonId, Team,
+    Cause, Claim, ClaimId, ClaimStatus, ConflictId, DERIVED_FROM, Interview, InterviewId, Label,
+    LabelSet, NodeId, Person, PersonId, Team,
 };
 use ko_policy::{Action, Resource};
 use ko_store::Ref;
+use ko_worker::Job;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::audit;
@@ -441,6 +444,10 @@ pub struct ListParams {
     /// What `q` looks at: `name`, `content` or `all` (the default).
     #[serde(default, rename = "in")]
     search_in: Option<String>,
+    /// Only documents made from this thread (the answer they were saved from). A thread the
+    /// caller cannot read gives an empty list, as for a thread nothing was made from.
+    #[serde(default)]
+    origin_thread: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -589,7 +596,7 @@ fn parse_cursor(raw: &str, sort: FileSort) -> ApiResult<FilePos> {
     Ok(pos)
 }
 
-/// `GET /v1/files?placement=&q=&in=&owner=&type=&since=&until=&status=&sort=&cursor=&limit=`:
+/// `GET /v1/files?placement=&q=&in=&owner=&type=&since=&until=&status=&sort=&origin_thread=&cursor=&limit=`:
 /// the items the caller can read that match every filter, in the chosen order (newest first by
 /// default), paged. `next_cursor` is present when more follow; `total` is how many match, before
 /// paging. Only items the caller can read are ever looked at, so neither the list nor `total`
@@ -600,6 +607,10 @@ fn parse_cursor(raw: &str, sort: FileSort) -> ApiResult<FilePos> {
 /// `match: {in: "name"|"content", snippet}` (`snippet` only for a content hit, cut from the text
 /// as it is now). The filters, the order, the cursor and `total` are answered by `ko-files`
 /// from its catalog: a page reads its own records, not every file's (spec 0194).
+///
+/// Every row carries `kind`, `version`, `editable` and `origin` (`{thread, message}` or `null`),
+/// as `GET /v1/files/{id}` does; `origin_thread=<thread id>` lists the documents made from that
+/// thread (spec 0211). The origin is given only for a thread the caller can read.
 pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<Json<Value>> {
     let files = auth.rt.files()?;
     let me = auth.identity.person;
@@ -635,6 +646,10 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         Some(s) => parse_sort(s)?,
         None => FileSort::Newest,
     };
+    query.origin_thread = match p.origin_thread.as_deref().filter(|s| !s.is_empty()) {
+        Some(t) => Some(parse_id::<ThreadId>(t)?),
+        None => None,
+    };
     query.limit = p.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
     query.after = match p.cursor.as_deref().filter(|c| !c.is_empty()) {
         Some(c) => Some(parse_cursor(c, query.sort)?),
@@ -655,6 +670,7 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         .iter()
         .map(|h| {
             let mut row = item_json(&h.item, me, &names);
+            add_doc_fields(&mut row, &h.doc);
             match &h.matched {
                 Some(Match::Name) => row["match"] = json!({ "in": "name" }),
                 Some(Match::Content { snippet }) => {
@@ -838,6 +854,7 @@ pub async fn get(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>>
     body["can_share"] = json!(manage && !matches!(item.placement, Placement::Company));
     body["can_relabel"] = json!(manage);
     body["can_erase"] = json!(can_erase(&auth, &view, &item).await);
+    add_doc_fields(&mut body, &files.doc_state(&ctx, id).await?);
     Ok(Json(body))
 }
 
@@ -848,9 +865,11 @@ pub async fn text(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>
     let ctx = auth.ctx();
     let item = files.get(&ctx, id).await?;
     let text = files.text(&ctx, id).await?;
-    Ok(Json(json!({
+    let mut body = json!({
         "id": id, "extraction": extraction_json(&item.extraction), "text": text,
-    })))
+    });
+    add_doc_fields(&mut body, &files.doc_state(&ctx, id).await?);
+    Ok(Json(body))
 }
 
 /// A file name that is safe inside a `Content-Disposition` header: ASCII, no quotes,
@@ -1150,6 +1169,417 @@ pub async fn erase(
         "purge": purge,
         "purge_days": auth.rt.erasure_purge_days(),
     })))
+}
+
+// ---------------------------------------------------------------- documents and versions
+
+/// What one JSON body of a document route may hold: the text (5 MB by default) with room for
+/// JSON escaping. Larger text is refused by the handler against `Limits::max_text_bytes`.
+const DOC_BODY_CAP: usize = 16 * 1024 * 1024;
+
+/// JSON body for the document routes, which carry whole documents (the usual `ApiJson` stops at
+/// 1 MiB). Read only after the caller is known: `Authed` comes first in each handler.
+pub struct DocJson<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for DocJson<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = axum::body::to_bytes(req.into_body(), DOC_BODY_CAP)
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                    "the request body is too large",
+                )
+            })?;
+        serde_json::from_slice(&bytes)
+            .map(DocJson)
+            .map_err(|e| ApiError::bad_request(format!("invalid JSON body: {e}")))
+    }
+}
+
+impl From<DocError> for ApiError {
+    fn from(e: DocError) -> Self {
+        use ko_graph::GraphError;
+        use ko_store::StoreError;
+        match e {
+            DocError::Files(FilesError::Graph(GraphError::Store(StoreError::HeadMoved {
+                ..
+            }))) => crate::retry::busy(),
+            DocError::Files(e) => ApiError::from(e),
+            DocError::Conflict { current } => version_conflict(current),
+            DocError::NotEditable => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_editable",
+                "only Markdown, plain text and CSV files can be edited here",
+            ),
+            DocError::NotReady => ApiError::conflict(
+                "not_ready",
+                "the file's text has not been read yet; try again in a moment",
+            ),
+            DocError::BadChart => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_chart",
+                "the text of a chart must be a JSON object",
+            ),
+            DocError::NoteTooLong => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "note_too_long",
+                "a note is at most 200 characters",
+            ),
+            DocError::NoSuchVersion => ApiError::not_found(),
+            DocError::VersionGone => ApiError::new(
+                StatusCode::GONE,
+                "version_gone",
+                "that version is no longer kept",
+            ),
+            DocError::BadOrigin => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unknown_origin",
+                "that conversation or message does not exist, or you may not read it",
+            ),
+        }
+    }
+}
+
+fn version_conflict(current: u32) -> ApiError {
+    ApiError::conflict(
+        "version_conflict",
+        "someone saved a newer version first; read it and save again",
+    )
+    .with_details(json!({ "current": current }))
+}
+
+/// The 409 for a stale `base_version`: the usual error body, and `current` beside `details`.
+fn conflict_response(current: u32) -> Response {
+    let e = version_conflict(current);
+    let mut body = e.body();
+    body["current"] = json!(current);
+    (StatusCode::CONFLICT, Json(body)).into_response()
+}
+
+fn add_doc_fields(body: &mut Value, s: &DocState) {
+    body["kind"] = json!(s.kind.map(|k| k.as_str()));
+    body["version"] = json!(s.version);
+    body["editable"] = json!(s.editable);
+    body["origin"] = match s.origin {
+        Some(o) => json!({ "thread": o.thread, "message": o.message }),
+        None => Value::Null,
+    };
+}
+
+/// The item as the caller sees it, with its document fields.
+async fn doc_item_body(auth: &Authed, files: &Files, item: &Item) -> ApiResult<Value> {
+    let ctx = auth.ctx();
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let names = names_of(&view, std::slice::from_ref(item)).await;
+    let mut body = item_json(item, auth.identity.person, &names);
+    add_doc_fields(&mut body, &files.doc_state(&ctx, item.id).await?);
+    Ok(body)
+}
+
+/// What a new version still needs after its commit: the settle of each erasure that retracted
+/// claims of the text it replaced, and the ingest of the new text (never for a personal or
+/// thread item: `saved.ingest`).
+async fn follow_up(state: &ApiState, auth: &Authed, saved: &Saved) -> ApiResult<()> {
+    let queue = state.runtime.queue();
+    let tenant = auth.rt.tenant.id;
+    let queued = |e| ApiError::from(ko_worker::RuntimeError::from(e));
+    for commit in &saved.erased.commits {
+        queue
+            .enqueue(Job::Settle {
+                tenant,
+                commit: commit.clone(),
+            })
+            .await
+            .map_err(queued)?;
+    }
+    if saved.ingest && !saved.new_sources.is_empty() {
+        queue
+            .enqueue(Job::Ingest {
+                tenant,
+                sources: saved.new_sources.clone(),
+                cause: Cause::Human,
+            })
+            .await
+            .map_err(queued)?;
+    }
+    Ok(())
+}
+
+fn parse_version(raw: &str) -> ApiResult<u32> {
+    raw.parse::<u32>().map_err(|_| ApiError::not_found())
+}
+
+#[derive(Deserialize)]
+pub struct OriginBody {
+    thread: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+pub struct NewDocumentBody {
+    name: String,
+    kind: String,
+    text: String,
+    #[serde(default)]
+    placement: Option<String>,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    origin: Option<OriginBody>,
+}
+
+/// `POST /v1/files/documents`: a document written in the app (or made from a chat) as version
+/// 1 of a new item. `kind` is `markdown`, `table` (CSV text) or `chart` (a JSON object); the
+/// placement (default `personal`), labels and rights are those of an upload. `origin` names the
+/// thread and message it was made from. 201 with the item and its document fields.
+pub async fn create_document(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    DocJson(body): DocJson<NewDocumentBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
+    let files = auth.rt.files()?;
+    let kind = DocKind::parse(&body.kind)
+        .ok_or_else(|| ApiError::bad_request("kind must be markdown, table or chart"))?;
+    if body.name.trim().is_empty() {
+        return Err(ApiError::bad_request("a document needs a name"));
+    }
+    if body.labels.len() > 32 {
+        return Err(ApiError::bad_request("too many labels"));
+    }
+    let placement = parse_placement(body.placement.as_deref().unwrap_or("personal"))?;
+    let labels = parse_labels(&body.labels)?;
+    let origin = match &body.origin {
+        Some(o) => Some(Origin {
+            thread: parse_id::<ThreadId>(&o.thread)?,
+            message: parse_id::<TurnId>(&o.message)?,
+        }),
+        None => None,
+    };
+    let stored = stored_bytes(&auth, files).await?;
+    quota::enforce_storage(&extras, stored, body.text.len() as u64)?;
+    let ctx = auth.ctx();
+    let size = body.text.len();
+    let saved = files
+        .create_document(
+            &ctx,
+            NewDocument {
+                name: body.name,
+                kind,
+                text: body.text,
+                placement,
+                labels,
+                note: body.note,
+                origin,
+                now: Utc::now(),
+            },
+        )
+        .await?;
+    follow_up(&state, &auth, &saved).await?;
+    audit::record(
+        &auth,
+        "create_document",
+        json!({
+            "item": saved.item.id, "kind": kind.as_str(), "size": size,
+            "placement": kind_str(&saved.item.placement), "from_chat": origin.is_some(),
+        }),
+    )
+    .await?;
+    settle(&state).await;
+    let work = work_state(&state, auth.identity.tenant).await;
+    let item = files.get(&ctx, saved.item.id).await?;
+    let mut out = doc_item_body(&auth, files, &item).await?;
+    out["version"] = json!(saved.version);
+    out["work"] = json!(work);
+    Ok((StatusCode::CREATED, Json(out)))
+}
+
+#[derive(Deserialize)]
+pub struct SaveBody {
+    text: String,
+    base_version: u32,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `PUT /v1/files/{id}/text`: saves `text` as the next version. `base_version` must be the
+/// current one, else 409 `version_conflict` with `current`. The owner or an admin who can read
+/// the file; an uploaded Markdown, plain text or CSV file becomes version 2 over its upload;
+/// anything else is 422. 200 with the item.
+pub async fn save_text(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+    DocJson(body): DocJson<SaveBody>,
+) -> ApiResult<Response> {
+    auth.refuse_if_erased().await?;
+    let id = parse_item(&id)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    // An item the caller cannot read is a 404 before anything else is said about it.
+    files.get(&ctx, id).await?;
+    let stored = stored_bytes(&auth, files).await?;
+    quota::enforce_storage(&extras, stored, body.text.len() as u64)?;
+    let size = body.text.len();
+    let saved = match files
+        .save_text(
+            &ctx,
+            id,
+            body.text,
+            body.base_version,
+            body.note,
+            Utc::now(),
+        )
+        .await
+    {
+        Ok(saved) => saved,
+        Err(DocError::Conflict { current }) => return Ok(conflict_response(current)),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(
+        Json(finish_save(&state, &auth, files, &saved, "save_document", size, None).await?)
+            .into_response(),
+    )
+}
+
+/// The follow-up, audit and answer of a save or a restore.
+async fn finish_save(
+    state: &ApiState,
+    auth: &Authed,
+    files: &Files,
+    saved: &Saved,
+    action: &'static str,
+    size: usize,
+    from: Option<u32>,
+) -> ApiResult<Value> {
+    follow_up(state, auth, saved).await?;
+    audit::record(
+        auth,
+        action,
+        json!({
+            "item": saved.item.id, "version": saved.version, "size": size, "from": from,
+            "retracted_claims": saved.erased.retracted_claims.len(),
+        }),
+    )
+    .await?;
+    settle(state).await;
+    let work = work_state(state, auth.identity.tenant).await;
+    let item = files.get(&auth.ctx(), saved.item.id).await?;
+    let mut out = doc_item_body(auth, files, &item).await?;
+    // The number this save made, whatever a later save has made of the item since it was read.
+    out["version"] = json!(saved.version);
+    out["work"] = json!(work);
+    Ok(out)
+}
+
+fn version_json(v: &ko_files::VersionInfo, name: Option<String>) -> Value {
+    json!({
+        "n": v.n, "author": v.author, "author_name": name, "at": v.at, "note": v.note,
+        "size": v.size, "current": v.current,
+    })
+}
+
+/// `GET /v1/files/{id}/versions`: `{ versions: [{ n, author, author_name, at, note, size,
+/// current }] }`, newest first. Reads the item once, never a version's text. A person who was
+/// erased shows as `author: null` with no note. A file never edited has one version, its upload.
+pub async fn versions(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let id = parse_item(&id)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let versions = files.versions(&ctx, id).await?;
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let mut names: BTreeMap<PersonId, Option<String>> = BTreeMap::new();
+    let mut rows = Vec::new();
+    for v in &versions {
+        let name = match v.author {
+            Some(a) => match names.get(&a) {
+                Some(n) => n.clone(),
+                None => {
+                    let n = person_name(&view, a).await;
+                    names.insert(a, n.clone());
+                    n
+                }
+            },
+            None => None,
+        };
+        rows.push(version_json(v, name));
+    }
+    Ok(Json(json!({ "versions": rows })))
+}
+
+/// `GET /v1/files/{id}/versions/{n}`: one version with its exact text. 404 for a number that
+/// was never made, 410 `version_gone` for one past the limit of 200 kept.
+pub async fn version(
+    auth: Authed,
+    Path((id, n)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_item(&id)?;
+    let n = parse_version(&n)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let got = files.version(&ctx, id, n).await?;
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let name = match got.info.author {
+        Some(a) => person_name(&view, a).await,
+        None => None,
+    };
+    let mut body = version_json(&got.info, name);
+    body["text"] = json!(got.text);
+    Ok(Json(body))
+}
+
+#[derive(Deserialize)]
+pub struct RestoreBody {
+    base_version: u32,
+}
+
+/// `POST /v1/files/{id}/versions/{n}/restore`: saves version `n`'s text as a new version
+/// (history is not rewritten). Same rights and 409 as a save. 200 with the item.
+pub async fn restore_version(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    Path((id, n)): Path<(String, String)>,
+    ApiJson(body): ApiJson<RestoreBody>,
+) -> ApiResult<Response> {
+    auth.refuse_if_erased().await?;
+    let id = parse_item(&id)?;
+    let n = parse_version(&n)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let item = files.get(&ctx, id).await?;
+    let stored = stored_bytes(&auth, files).await?;
+    quota::enforce_storage(&extras, stored, item.size)?;
+    let saved = match files
+        .restore_version(&ctx, id, n, body.base_version, Utc::now())
+        .await
+    {
+        Ok(saved) => saved,
+        Err(DocError::Conflict { current }) => return Ok(conflict_response(current)),
+        Err(e) => return Err(e.into()),
+    };
+    let size = saved.item.size as usize;
+    Ok(Json(
+        finish_save(
+            &state,
+            &auth,
+            files,
+            &saved,
+            "restore_version",
+            size,
+            Some(n),
+        )
+        .await?,
+    )
+    .into_response())
 }
 
 // ---------------------------------------------------------------- attachments

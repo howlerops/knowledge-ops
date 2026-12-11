@@ -2,6 +2,9 @@ import { Notified } from "../ui/Toast";
 import { BlockEditor } from "../ui/BlockEditor";
 import { Markdown } from "../ui/Markdown";
 import { DocumentText } from "../ui/DocumentText";
+import { DocView } from "./Doc";
+import { closeDoc, isDocument, loadDoc, openDoc, openNewDocument, whyNot } from "../state/docs";
+import { editKindOf } from "../blocks/doc";
 import { cleanup, computed, effect, keymap, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Sheet } from "nsh/base";
@@ -67,7 +70,9 @@ import {
   setTypes,
   setWhere,
   shareAsk,
+  audienceChips,
   shareChoices,
+  shareOptions,
   shareWith,
   snippetParts,
   text,
@@ -94,6 +99,7 @@ import {
   STATUS_CHOICES,
 } from "../state/vault";
 import type { Added, Reading, SearchIn, SortBy, TypeGroup, Where } from "../state/vault";
+import { AudiencePicker } from "../ui/AudiencePicker";
 import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
@@ -182,7 +188,7 @@ function UploadCard() {
       </If>
       <If when={compact()}>
         <View class="flex-row items-center gap-3">
-          <Button label="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
+          <Button label={windowSize().width < 360 ? "Upload" : "Upload files"} accessibilityLabel="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
           <Text class="min-w-0 flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
             {uploadOptions() ? "" : choiceLabel()}
           </Text>
@@ -487,6 +493,9 @@ function List() {
           </Empty>
         }>
           <UploadCard />
+          <View class="flex-row">
+            <Button label="New document" variant="secondary" small icon="plus" onPress={() => openNewDocument()} />
+          </View>
           <Filters />
           <ErrorLine message={listError()} />
           <If when={items() === null}>
@@ -554,20 +563,14 @@ function ShareBlock() {
   return (
     <If when={d().can_share && shareChoices(d()).length > 0}>
       <View class="gap-2">
-        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Share it with more people</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Each of={shareChoices(d())} key={(c) => c.id}>
-            {(c) => (
-              <Button
-                label={`Share with ${c().label}`}
-                variant="secondary"
-                small
-                disabled={busyAction() !== null}
-                onPress={() => shareAsk.set(c().id)}
-              />
-            )}
-          </Each>
-        </View>
+        <AudiencePicker
+          title="Share this file"
+          hint="Sharing only widens who can read it. It cannot be taken back, though you can erase the file."
+          options={shareOptions(d())}
+          audience={audienceChips(d())}
+          disabled={busyAction() !== null}
+          onPick={(id) => shareAsk.set(id)}
+        />
         <If when={shareAsk()}>
           {(to) => {
             const choice = () => shareChoices(d()).find((c) => c.id === to());
@@ -627,7 +630,26 @@ function LabelsBlock() {
 function TextBlock() {
   const d = () => detail()!;
   return (
+    <If
+      when={isDocument(d())}
+      else={<ReadText />}
+    >
+      <Section title={d().kind ? "Document" : "Text"}>
+        <If when={openDoc()} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Loading the document…</Text>}>
+          {(od) => <DocView d={od()} />}
+        </If>
+      </Section>
+    </If>
+  );
+}
+
+function ReadText() {
+  const d = () => detail()!;
+  return (
     <Section title="Text read from the file">
+      <If when={d().editable === false}>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel="Why this cannot be edited">{whyNot(d(), editKindOf(d()))}</Text>
+      </If>
       <If
         when={d().extraction.state === "done"}
         else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{readingLine(d().extraction).text}.</Text>}
@@ -739,12 +761,18 @@ function ItemDetail(props: { sheet: boolean }) {
           <Chip label={d().visibility.kind === "company" ? "Company" : d().visibility.kind === "personal" ? "Private" : d().visibility.kind} icon="users" />
         </View>
         <Notice />
+        {/* A document comes first: it is what the person opened the file for; the file's own details follow. */}
+        <If when={isDocument(d())}>
+          <TextBlock />
+        </If>
         <Section title="Who can see it">
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{d().visibility.summary}</Text>
           <ShareBlock />
         </Section>
         <LabelsBlock />
-        <TextBlock />
+        <If when={!isDocument(d())}>
+          <TextBlock />
+        </If>
         <ViewsBlock />
         <Section title="Where it is attached">
           <If when={d().attached_to.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Not attached to a conversation, an interview or a conflict you can see.</Text>}>
@@ -915,6 +943,16 @@ export function Vault() {
     untracked(() => {
       if (id === null) closeItem();
       else void loadDetail(id);
+    });
+  });
+  // A document (written in the app, or an editable text file) opens in the document view when its detail arrives; a
+  // quiet reload of the same file (after a save) leaves it as it is.
+  effect(() => {
+    const d = detail();
+    untracked(() => {
+      if (d === null || !isDocument(d)) {
+        if (openDoc() !== null) closeDoc();
+      } else if (openDoc()?.id !== d.id) void loadDoc(d);
     });
   });
   // The address can move while the list is up (a link, the back button, the sidebar): the filters follow

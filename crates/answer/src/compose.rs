@@ -8,14 +8,16 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::behind::Behind;
+use crate::blocks::{Raw, for_context, split_fences};
 use crate::types::{AnswerError, AskContext, AttachedText};
+use crate::voice::{BLOCKS_VOICE, VOICE};
 use crate::walk::Cand;
 
 const SYSTEM: &str = "You answer a person's question from numbered statements taken from the \
 company knowledge graph. Reply with JSON only. Cite every claim you use as [n] in `answer` and \
 list those numbers in `used`. Use only the numbered statements and the summaries given; add \
-nothing from your own knowledge. Where open disagreements are listed, present them as \
-disagreements and give both sides. A statement marked perception is someone's view, not a fact: \
+nothing from your own knowledge. Where open disagreements are listed, say they are \
+disagreements and give both sides in one short line. A statement marked perception is someone's view, not a fact: \
 say whose view it is rather than stating it as fact. Views are answers. When the relevant \
 statements are perceptions, answer with them: attribute each as someone's impression, say plainly \
 that it is an impression, and say whether anything measured is recorded (when none is, say it \
@@ -70,7 +72,21 @@ pub(crate) struct ComposeOut {
 
 /// A pack summary cites its own claims as `[1]`, `[2, 3]`; those numbers mean nothing here and
 /// collide with the numbered statements, so the markers are dropped (with the space before).
+/// A block (spec 0206) is one unit: its fence is left as written.
 pub(crate) fn strip_markers(text: &str) -> String {
+    if !text.contains("```") {
+        return strip_marks(text);
+    }
+    split_fences(text)
+        .into_iter()
+        .map(|piece| match piece {
+            Raw::Markdown(m) => strip_marks(&m),
+            Raw::Fence { raw, .. } => raw,
+        })
+        .collect()
+}
+
+fn strip_marks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -134,6 +150,7 @@ pub(crate) async fn compose(
     behind: &Behind,
     conflicts: &[Conflict],
     files: &[AttachedText],
+    blocks: bool,
 ) -> Result<Composed, AnswerError> {
     let numbered: Vec<ClaimId> = ranked.iter().map(|(id, _)| *id).collect();
     let number_of: BTreeMap<ClaimId, usize> = numbered
@@ -151,7 +168,11 @@ pub(crate) async fn compose(
     if !ctx.history.is_empty() {
         prompt.push_str("\nConversation so far (context only):\n");
         for t in &ctx.history {
-            prompt.push_str(&format!("User: {}\nAssistant: {}\n", t.question, t.answer));
+            prompt.push_str(&format!(
+                "User: {}\nAssistant: {}\n",
+                t.question,
+                for_context(&t.answer)
+            ));
         }
     }
     if !ctx.memories.is_empty() {
@@ -252,10 +273,14 @@ pub(crate) async fn compose(
     if sent_files > 0 {
         system.push_str(FILES_RULE);
     }
+    system.push_str(VOICE);
+    if blocks {
+        system.push_str(BLOCKS_VOICE);
+    }
     let request = ChatRequest::new(Purpose::Answer, prompt)
         .with_system(system)
         .with_schema(schema(sent_files > 0))
-        .with_max_tokens(2048);
+        .with_max_tokens(if blocks { 3072 } else { 2048 });
     let out: ComposeOut = chat.chat(request).await?.parse()?;
     Ok(Composed {
         out,
@@ -263,4 +288,26 @@ pub(crate) async fn compose(
         numbered,
         conflicts: sent_conflicts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_markers_go_without_breaking_markdown_lines() {
+        let summary = "Rivals:\n- Acme [1]\n- Beta [2, 3]\n\n| a | b |\n|---|---|\n| x [4] | y |";
+        assert_eq!(
+            strip_markers(summary),
+            "Rivals:\n- Acme\n- Beta\n\n| a | b |\n|---|---|\n| x | y |"
+        );
+    }
+
+    #[test]
+    fn the_voice_is_part_of_the_system_prompt_and_comes_last() {
+        assert!(SYSTEM.ends_with("in `confidence`."));
+        assert!(VOICE.starts_with(" Voice:"));
+        // The disagreement rule of the evidence prompt agrees with the voice's.
+        assert!(SYSTEM.contains("one short line"));
+    }
 }

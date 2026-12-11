@@ -50,6 +50,20 @@ pub trait ModelSource: Send + Sync {
     }
 }
 
+static START_STEP: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::new();
+
+/// Lets the server record how long the parts of a start take (`ko_api::startup::mark`). The
+/// hook is told the name of each step; it decides when the start is over and later steps count.
+pub fn set_start_step_hook(hook: fn(&'static str)) {
+    let _ = START_STEP.set(hook);
+}
+
+fn start_step(step: &'static str) {
+    if let Some(hook) = START_STEP.get() {
+        hook(step);
+    }
+}
+
 /// The same model set for every tenant (dev, tests).
 pub struct FixedModels(pub ModelSet);
 
@@ -437,6 +451,12 @@ pub struct Runtime {
     index: Option<IndexParts>,
     /// Tenants whose crash repair ran in this process.
     repaired_tenants: Arc<Mutex<BTreeSet<TenantId>>>,
+    /// Shared by every clone: when set, a tenant's first crash repair runs in a task of its
+    /// own instead of inside the first [`Runtime::tenant`] call (see
+    /// [`Runtime::repair_in_background`]).
+    background_repair: Arc<std::sync::atomic::AtomicBool>,
+    /// The crash repairs running in the background, which [`Runtime::shutdown`] waits for.
+    repairs: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// Sources repair has queued in this process (so a repair run twice queues them once).
     repaired_sources: Arc<Mutex<BTreeSet<SourceId>>>,
     /// Interview work in progress in this process (spec 0062).
@@ -492,6 +512,8 @@ impl Runtime {
                 .index
                 .map(|(index, embedder)| IndexParts { index, embedder }),
             repaired_tenants: Arc::default(),
+            background_repair: Arc::default(),
+            repairs: Arc::default(),
             repaired_sources: Arc::default(),
             interviews: InterviewBoard::default(),
             purge_days: ko_graph::DEFAULT_PURGE_DAYS,
@@ -524,9 +546,25 @@ impl Runtime {
     /// running catch-ups (spec 0146). A host calls it when it stops, after it stopped accepting
     /// requests, so no catch-up task outlives it. Nothing else here runs detached.
     pub async fn shutdown(&self) {
+        let repairs: Vec<_> =
+            std::mem::take(&mut *self.repairs.lock().unwrap_or_else(|e| e.into_inner()));
+        for repair in repairs {
+            let _ = repair.await;
+        }
         if let Some(text) = &self.text {
             text.settle().await;
         }
+    }
+
+    /// From now on, for this runtime and every clone of it, a tenant's first crash repair in
+    /// this process runs in a task of its own, so the first use of the tenant (a server's start,
+    /// or the request that woke it) does not wait for it. The repair only queues `Ingest` jobs
+    /// for sources a crash left behind, and a worker runs those later anyway. A host that stops
+    /// waits for it in [`Runtime::shutdown`]. Off by default: tests and tools see the repair done
+    /// when [`Runtime::tenant`] returns.
+    pub fn repair_in_background(&self) {
+        self.background_repair
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same runtime over another job queue (spec 0111: a test, or a host, that wraps or
@@ -789,19 +827,61 @@ impl Runtime {
     /// Builds the tenant's engines. Fails with `UnknownTenant` for a missing id and with the
     /// control error for a tenant that is not active.
     pub async fn tenant(&self, id: TenantId) -> Result<TenantRuntime, RuntimeError> {
+        let rt = self.build_tenant(id).await?;
+        // Crash repair, once per tenant after start. A failure is logged and tried again on
+        // the tenant's next use; it never keeps the tenant from working.
+        let first = self
+            .repaired_tenants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id);
+        if first
+            && self
+                .background_repair
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let runtime = self.clone();
+            let task = tokio::spawn(async move {
+                let repaired = match runtime.build_tenant(id).await {
+                    Ok(rt) => rt.repair().await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = repaired {
+                    runtime.repair_failed(id, &e);
+                }
+            });
+            let mut repairs = self.repairs.lock().unwrap_or_else(|e| e.into_inner());
+            repairs.retain(|t| !t.is_finished());
+            repairs.push(task);
+            start_step("tenant runtime: crash repair started in the background");
+        } else if first {
+            if let Err(e) = rt.repair().await {
+                self.repair_failed(id, &e);
+            }
+            start_step("tenant runtime: crash repair done");
+        }
+        Ok(rt)
+    }
+
+    /// A tenant's engines, without the crash repair of [`Runtime::tenant`].
+    async fn build_tenant(&self, id: TenantId) -> Result<TenantRuntime, RuntimeError> {
         let tenant = self
             .registry
             .get(id)
             .await?
             .ok_or(RuntimeError::UnknownTenant(id))?;
+        start_step("tenant runtime: registry read");
         // Also the active-status gate.
         tenant_ctx(&tenant, Actor::System)?;
         let models = self.models.models_for(&tenant).await?;
+        start_step("tenant runtime: models ready");
         models.validate(tenant.regulated)?;
         // A tenant's own provider settings mean its own credential, so its own rate limit; every
         // other tenant calls with the platform's credential and shares one limiter.
         let limit_scope = self.models.limit_scope(&tenant).await?;
+        start_step("tenant runtime: limit scope read");
         let connectors = self.connectors.connectors_for(&tenant).await?;
+        start_step("tenant runtime: connectors ready");
         let settings = SkillSettings {
             allowed_actions: self.allowed_actions.clone(),
             regulated: tenant.regulated,
@@ -829,21 +909,18 @@ impl Runtime {
                 pack_refresh_delay: self.pack_refresh_delay,
             },
         );
-        // Crash repair, once per tenant after start. A failure is logged and tried again on
-        // the tenant's next use; it never keeps the tenant from working.
-        let first = self
-            .repaired_tenants
+        start_step("tenant runtime: built");
+        Ok(rt)
+    }
+
+    /// A failed crash repair is logged and tried again on the tenant's next use; it never keeps
+    /// the tenant from working.
+    fn repair_failed(&self, id: TenantId, e: &RuntimeError) {
+        tracing::warn!(tenant = %id, error = %e, "crash repair failed");
+        self.repaired_tenants
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id);
-        if first && let Err(e) = rt.repair().await {
-            tracing::warn!(tenant = %id, error = %e, "crash repair failed");
-            self.repaired_tenants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-        }
-        Ok(rt)
+            .remove(&id);
     }
 
     /// The tenant-settable model providers, when the runtime was built over `TenantModels`.

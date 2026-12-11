@@ -53,8 +53,21 @@ regions, do not point two apps at one volume.
 | `KO_DATABASE_URL` (secret) | Required: the registry, the job queue and the sessions must outlive the process as the graphs do. The graphs use the same URL unless `KO_STORE_DATABASE_URL` is set. |
 | `KO_VAULT_DIR` and `KO_MASTER_KEY` (secret), both | `fly.toml` sets the directory on the volume. Without them the server still starts with a dev token, but stores sources unsealed and erasure is unavailable. Setting only one is a start error. |
 | `ANTHROPIC_API_KEY` (secret), or `KO_PROVIDER=openai` with `KO_MODEL` | The server will not start without a model provider key. |
-| `KO_DEV_TOKEN` (secret) **or** `KO_OIDC_ISSUER` | Neither set is a start error. |
+| `KO_DEV_TOKEN` (secret) **or** `KO_OIDC_ISSUER` | Neither set is a start error. Sign-in by emailed link does not count: it is still needed with `KO_MAIL_PROVIDER` on. |
+| `KO_MAIL_API_KEY` (secret) | `fly.toml` sets `KO_MAIL_PROVIDER=resend` (sign-in by emailed link, spec 0208), and with that the server will not start without the key. It also needs `KO_MAIL_FROM` and `KO_PUBLIC_URL`, which `fly.toml` sets in `[env]`: change both for your own app. Remove `KO_MAIL_PROVIDER` from `fly.toml` to run without emailed links. |
 | `KO_EXIT_WHEN_IDLE_SECONDS` | Accepted with `postgres` (refused with `memory`). `fly.toml` sets 300. |
+
+**Sign-in by emailed link** (`docs/DEPLOY.md` section 6, "Added by spec 0208"). Two Fly secrets
+go with it, set by name with `fly secrets set` and never written in `fly.toml`:
+`KO_MAIL_API_KEY` (the Resend key; required while `KO_MAIL_PROVIDER` is set) and
+`KO_BOOTSTRAP_ADMIN_EMAIL` (optional: the address made an admin member of the one workspace at
+start if it has none; a personal address, so a secret too). **The domain of the `KO_MAIL_FROM`
+address must be verified with the mail provider** (Resend's domain settings) before the first
+deploy: the server does not check it at start, the sign-in request still answers 202, and a send
+the provider refuses only shows as a warning in `fly logs`. `KO_PUBLIC_URL` must be
+`https://<app>.fly.dev` (or your own domain), the origin the emailed link points at. With
+`KO_DATABASE_URL` set, as here, pending links are kept in Postgres and survive the Machine
+stopping.
 
 `fly.toml` leaves `KO_WAKE_INTERVAL_SECONDS` unset: that setting promises an outside cron
 (`deploy/fly/wake.sh`) that nothing here schedules. Unset, a known future duty (an erasure's purge
@@ -89,10 +102,14 @@ and `<region>` throughout; the app name is global on Fly.
          KO_DATABASE_URL='<postgres url with user and password>' \
          KO_MASTER_KEY='<output of: openssl rand -base64 32>' \
          ANTHROPIC_API_KEY='<your provider key>' \
-         KO_DEV_TOKEN='<a long random bearer token for the admin>'
+         KO_DEV_TOKEN='<a long random bearer token for the admin>' \
+         KO_MAIL_API_KEY='<your Resend API key>' \
+         KO_BOOTSTRAP_ADMIN_EMAIL='<the first admin member's email address>'
 
    Required: `KO_DATABASE_URL`, `KO_MASTER_KEY`, `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY` plus
-   `KO_PROVIDER=openai` and `KO_MODEL` in `fly.toml`), and one of `KO_DEV_TOKEN` or sign-in.
+   `KO_PROVIDER=openai` and `KO_MODEL` in `fly.toml`), one of `KO_DEV_TOKEN` or sign-in, and
+   `KO_MAIL_API_KEY` while `fly.toml` sets `KO_MAIL_PROVIDER`. `KO_BOOTSTRAP_ADMIN_EMAIL` is
+   optional. Verify the `KO_MAIL_FROM` domain with the mail provider before deploying (above).
    Keep the master key somewhere safe: losing it makes the vault unreadable. Optional, by name:
    `KO_OIDC_CLIENT_SECRET` (with `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID` and `KO_PUBLIC_URL` as plain
    `[env]` entries in `fly.toml`; `KO_PUBLIC_URL` must be `https://<app>.fly.dev`),

@@ -1,0 +1,9 @@
+id = "0204"
+title = "Answers have a voice: short, broken up, clear"
+spec = "docs/specs/0204-answer-voice.md"
+wave = "111"
+kind = "code"
+depends_on = ["0198"]
+owns = ["crates/answer/**", "docs/evals/0204-answer-voice.md", "evals/0204-voice/**"]
+crates = ["ko-answer"]
+harness = "claude-code-standard"

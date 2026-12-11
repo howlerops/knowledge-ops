@@ -128,7 +128,7 @@ function Form() {
             disabled
             accessibilityLabel="Attach a screenshot (not available)"
             class="rounded-full opacity-60"
-            trackClass="h-6 w-10 justify-center rounded-full border border-border bg-surface-2 checked:bg-accent"
+            trackClass="h-6 w-10 justify-center rounded-full border border-border bg-surface-2 checked:bg-accent-fill"
             thumbClass="ml-0.5 h-5 w-5 rounded-full bg-text-2 checked:translate-x-4"
           />
           <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{NO_SCREENSHOT}</Text>

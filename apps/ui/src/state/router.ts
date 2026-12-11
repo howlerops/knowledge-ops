@@ -25,10 +25,15 @@ export interface Location {
   branch: string | null;
   /** The server thread open on the Ask screen: its address is `/t/<id>`. */
   thread?: string | null;
+  /**
+   * The document open in the panel beside the chat (spec 0212): `/t/<thread>?doc=<id>` (or `/ask?doc=<id>` before the
+   * thread exists). `/ask/<thread>?doc=<id>` is read as the same address.
+   */
+  doc?: string | null;
   /** The file open on the Vault screen: its address is `/vault/<id>`. */
   item?: string | null;
   /** Settings has two parts (spec 0101): the admin's model and organisation settings, and everyone's Customise. */
-  section?: "models" | "customise" | "mods" | null;
+  section?: "models" | "customise" | "mods" | "members" | null;
 }
 
 /**
@@ -43,14 +48,34 @@ export function setVaultQuery(fn: () => string): void {
 }
 
 export function pathFor(loc: Location): string {
-  if (loc.screen === "ask" && loc.thread) return `/t/${encodeURIComponent(loc.thread)}`;
+  if (loc.screen === "ask") {
+    const doc = loc.doc ? `?doc=${encodeURIComponent(loc.doc)}` : "";
+    if (loc.thread) return `/t/${encodeURIComponent(loc.thread)}${doc}`;
+    if (doc !== "") return `/ask${doc}`;
+  }
   if (loc.screen === "vault") {
     const qs = vaultQuery();
     return `/vault${loc.item ? `/${encodeURIComponent(loc.item)}` : ""}${qs === "" ? "" : `?${qs}`}`;
   }
-  if (loc.screen === "settings") return loc.section === "customise" ? "/settings/customise" : loc.section === "mods" && LOCAL_MODS_AVAILABLE ? "/settings/mods" : "/settings/models";
+  if (loc.screen === "settings") return loc.section === "customise" ? "/settings/customise" : loc.section === "members" ? "/settings/members" : loc.section === "mods" && LOCAL_MODS_AVAILABLE ? "/settings/mods" : "/settings/models";
   const base = `/${loc.screen}`;
   return loc.branch ? `${base}?branch=${encodeURIComponent(loc.branch)}` : base;
+}
+
+/** One value of a query (`doc=f-1`), decoded; null when it is missing, empty or not decodable. */
+function queryValue(query: string, key: string): string | null {
+  for (const pair of query.split("&")) {
+    const eq = pair.indexOf("=");
+    if (eq > 0 && pair.slice(0, eq) === key) {
+      try {
+        const v = decodeURIComponent(pair.slice(eq + 1)).trim();
+        return v === "" ? null : v;
+      } catch (_) {
+        return null;
+      }
+    }
+  }
+  return null;
 }
 
 /** Parses a full URL or a path. Unknown paths go to Ask. */
@@ -61,15 +86,17 @@ export function parseLocation(url: string | null): Location {
   if (q >= 0) rest = rest.slice(0, q);
   const parts = rest.replace(/^\/+/, "").split("/");
   const name = parts[0];
-  if (name === "t" && parts[1]) {
+  const doc = name === "t" || name === "ask" ? queryValue(query, "doc") : null;
+  if ((name === "t" || name === "ask") && parts[1]) {
     let id: string | null = null;
     try {
       id = decodeURIComponent(parts[1]);
     } catch (_) {
       id = null;
     }
-    if (id) return { screen: "ask", branch: null, thread: id };
+    if (id) return { screen: "ask", branch: null, thread: id, doc };
   }
+  if (name === "ask" && doc) return { screen: "ask", branch: null, thread: null, doc };
   if (name === "vault" && parts[1]) {
     let id: string | null = null;
     try {
@@ -91,7 +118,7 @@ export function parseLocation(url: string | null): Location {
       }
     }
   }
-  const section = screen === "settings" ? (parts[1] === "customise" ? "customise" : parts[1] === "mods" && LOCAL_MODS_AVAILABLE ? "mods" : "models") : null;
+  const section = screen === "settings" ? (parts[1] === "customise" ? "customise" : parts[1] === "members" ? "members" : parts[1] === "mods" && LOCAL_MODS_AVAILABLE ? "mods" : "models") : null;
   return { screen, branch, thread: null, item: null, section };
 }
 

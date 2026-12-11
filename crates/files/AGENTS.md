@@ -61,3 +61,29 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
   prove the files are rewritten clears and rebuilds the content index.
 - Tests: `tests/search.rs` (content, permissions, erasure, every filter against `list`, reads of a page of 50
   out of 5,000 with a counting store).
+
+## Documents and versions (spec 0205, ADR 0021, `docs.rs`, `tests/documents.rs`)
+
+- A document is a `FileItem` with `doc: Option<DocBody>` (kind, version, `dropped_through`, version rows,
+  origin, `retired`). Uploads of text types get the record on their first edit (extracted text sealed as v1).
+- Current text = the item's sources (ingest follows these). Each version's exact text is a vault secret
+  `ver:<item>:<rev>`; `text()`/`download()` return it when `doc` is set.
+- A save writes new sources and a new version row in one commit pinned at the head (`base_version` is
+  re-checked on a head race), then erases the superseded sources (`erase_source_for`, claims retracted).
+  The ids to erase are in `retired` in the same commit; `held_sources` keeps them out of ingest.
+- The create commit has empty `derived_from` on purpose: the graph deletes a node whose creating commit's
+  sources are all erased.
+- At most `max_versions` (default 200) rows are kept; the oldest secret is deleted and its row dropped,
+  `dropped_through` makes reading it `DocError::VersionGone`. `Files::erase` deletes every version secret.
+- `Files::erase_person_authorship` scrubs author and note under an `ErasureMark`; reads mask them at once.
+- Errors are `DocError` (wraps `FilesError`); `FilesError` is unchanged.
+
+## Documents by origin and list fields (spec 0211, `search.rs`, `tests/origin.rs`)
+
+- `FileQuery::origin_thread` keeps the items whose `doc.origin.thread` is that thread. The catalog `Entry` holds the
+  origin, so the filter reads no record. The caller's right to read the thread is checked once (`View::node`); if they
+  cannot, the page is empty with `total` 0 (same as for no documents).
+- `FileHit::doc` is a `DocState` (kind, version, editable, origin) for every hit, from the page's own records. The origin
+  is kept only when the caller can read its thread: the threads of the page's origins are read in the same `View::nodes`
+  call as the page (one call, one record per distinct thread, never one per row). `may_edit_by` and `kind_from` in
+  `docs.rs` are the one rule `doc_state` and the catalog share.

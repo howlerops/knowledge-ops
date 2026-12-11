@@ -1,9 +1,9 @@
-import { Clipboard, computed, createMotion, effect, keymap, resource, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, computed, createMotion, effect, keymap, resource, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, Tooltip } from "nsh/base";
 import { api } from "../api";
 import type { Citation, Conflict, UnansweredReason } from "../api";
-import { go } from "../state/router";
+import { go, location } from "../state/router";
 import { greetingName, me } from "../state/session";
 import { chromeBottom, chromeTop, ensureConflicts, keyboardHints, narrow, openConflicts, openCount, touchUi } from "../state/shell";
 import {
@@ -37,6 +37,7 @@ import {
   threadLoadError,
   toggleCaptureConfidential,
   toggleSteps,
+  stepDetail,
   usedFiles,
 } from "../state/thread";
 import type { Turn } from "../state/thread";
@@ -54,6 +55,12 @@ import { evidencePlaced, prefs } from "../state/custom";
 import { LAYOUT } from "../ui/tokens";
 import { MOTION } from "../ui/motion";
 import { Markdown } from "../ui/Markdown";
+import { answerAsMarkdown, parseBlocks } from "../blocks/model";
+import type { Block } from "../blocks/model";
+import { BlockMenu, BlockView, PendingBlock } from "../ui/Blocks";
+import { changeFor } from "../state/thread";
+import { loadPanelWidth, loadSavedDocs, nextVersionText, openInPanel, openSaveAnswer, openSaveBlock, saveAsNextVersion, savedFor, syncPanel } from "../state/docs";
+import { besideChat, ChatBesidePanel, DocSheet } from "./DocPanel";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
 import { ShareControl } from "./Share";
@@ -88,7 +95,7 @@ function CitationChip(props: { turn: number; index: number }) {
       onBlur={() => highlight.set(null)}
       onMouseEnter={() => highlight.set({ turn: props.turn, index: props.index })}
       onMouseLeave={() => highlight.set(null)}
-      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS} ${
+      class={`ml-1 mr-0.5 h-5 min-w-5 items-center justify-center rounded-full px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS} ${
         hot() ? "bg-accent/20" : "bg-accent-soft"
       }`}
     >
@@ -110,7 +117,7 @@ function FileMarker(props: { turn: number; marker: string }) {
         rememberOpener(props.turn, null);
         showEvidence(props.turn, null);
       }}
-      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS}`}
+      class={`ml-1 mr-0.5 h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS}`}
     >
       <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
         {props.marker}
@@ -119,7 +126,7 @@ function FileMarker(props: { turn: number; marker: string }) {
   );
 }
 
-/** The answer, as Markdown; `[n]` markers become citation chips, `[A1]` markers file chips. */
+/** Text of the answer between its blocks, as Markdown; `[n]` markers become citation chips, `[A1]` markers file chips. */
 function Prose(props: { turn: number; text: string }) {
   return (
     <Markdown
@@ -129,6 +136,100 @@ function Prose(props: { turn: number; text: string }) {
         return n ? <CitationChip turn={props.turn} index={Number(marker)} /> : <FileMarker turn={props.turn} marker={marker} />;
       }}
     />
+  );
+}
+
+/**
+ * "Saved in the Vault: name" under an answer, for each document made from it (spec 0212). The list comes from the server
+ * (`GET /v1/files?origin_thread=`), so the chips are there after a reload and on another device; a document that was erased,
+ * or that this person cannot read, is not listed and shows no chip. Pressing one opens the document beside the conversation.
+ */
+function SavedChips(props: { turn: Turn }) {
+  const docs = () => savedFor(props.turn.serverId);
+  return (
+    <If when={docs().length > 0}>
+      <View class="flex-row flex-wrap gap-2" role="group" accessibilityLabel="Saved from this answer">
+        <Each of={docs()} key={(d) => d.id}>
+          {(m) => (
+            <BaseButton
+              onPress={() => openInPanel(m().id)}
+              accessibilityLabel={`Saved in the Vault: ${m().name}`}
+              class={`h-7 max-w-full flex-row items-center gap-1 self-start rounded-full bg-accent-soft px-3 hover:bg-accent/20 ${FOCUS}`}
+            >
+              <Icon name="folder" tone="accent" />
+              <Text class="min-w-0 shrink text-(length:--fs-meta) leading-(--lh-meta) text-accent" style={{ numberOfLines: 1 }}>{`Saved in the Vault: ${m().name}`}</Text>
+            </BaseButton>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
+/**
+ * The answer: Markdown and blocks in the order they were written (spec 0207). A block is drawn by the app, with the same
+ * citation chips as the text; a fence that is not a valid block shows nothing; one still being written shows a placeholder.
+ */
+function AnswerBody(props: { turn: number; text: string; canSave: boolean }) {
+  const segments = () => parseBlocks(props.text);
+  const host = () => ({
+    cite: (n: number) => <CitationChip turn={props.turn} index={n} />,
+    onSave: props.canSave ? (b: Block) => openSaveBlock(props.turn, b) : undefined,
+  });
+  return (
+    <View class="min-w-0 gap-4">
+      <Each of={segments()}>
+        {(seg) => {
+          const s = seg();
+          if (s.kind === "markdown") return s.text.trim() === "" ? <View /> : <Prose turn={props.turn} text={s.text} />;
+          if (s.kind === "block") return <BlockView block={s.block} host={host()} />;
+          if (s.kind === "pending") return <PendingBlock type={s.type} />;
+          return <View />;
+        }}
+      </Each>
+    </View>
+  );
+}
+
+/** After "Ask for a change": the answer offers to become the document's next version. */
+function ChangeOffer(props: { turn: Turn }) {
+  const ch = () => changeFor()[props.turn.id];
+  const offer = () => {
+    const c = ch();
+    const a = props.turn.answer;
+    return c && a ? nextVersionText(c.edit, a.text, a.citations) : null;
+  };
+  return (
+    <If when={ch()}>
+      {(c) => (
+        <View class="gap-2 rounded-(--radius-card) border border-border bg-surface p-4" role="group" accessibilityLabel={`Change to ${c().name}`}>
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{`A change to "${c().name}"`}</Text>
+          <If
+            when={offer()}
+            else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{`This answer has no ${c().edit === "table" ? "table" : c().edit === "chart" ? "chart" : "text"} to save as a version.`}</Text>}
+          >
+            {(o) => (
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${o().what} can become the next version of the document.`}</Text>
+            )}
+          </If>
+          <If when={c().saved === null} else={
+            <BaseButton
+              onPress={() => openInPanel(c().id)}
+              accessibilityLabel={`Open ${c().name}`}
+              class={`h-8 flex-row items-center gap-1 self-start rounded-full bg-accent-soft px-3 ${FOCUS}`}
+            >
+              <Icon name="check" tone="accent" />
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-accent">{`Saved as version ${c().saved ?? ""}: open it`}</Text>
+            </BaseButton>
+          }>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button label="Save as the next version" small disabled={offer() === null} busy={c().busy} onPress={() => void saveAsNextVersion(props.turn.id)} />
+            </View>
+          </If>
+          <ErrorLine message={c().error} />
+        </View>
+      )}
+    </If>
   );
 }
 
@@ -155,12 +256,12 @@ function Steps(props: { turn: Turn }) {
           return (
             <View class="flex-row items-start gap-2" style={row.style}>
               <StepMark active={t().status === "working" && i() === t().steps.length - 1} />
-              <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">
-                {stepLabel(s().tool)}
-                <If when={s().detail}>
-                  <Text class="text-text-2">{`  ${s().detail}`}</Text>
+              <View class="min-w-0 flex-1">
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{stepLabel(s().tool)}</Text>
+                <If when={stepDetail(s().tool, s().detail)}>
+                  {(d) => <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{d()}</Text>}
                 </If>
-              </Text>
+              </View>
             </View>
           );
         }}
@@ -248,7 +349,7 @@ function Callouts(props: { turn: Turn }) {
           <BaseButton
             onPress={() => go({ screen: "conflicts", branch: null })}
             accessibilityLabel="See the disagreement"
-            class={`mt-1 flex-row items-center gap-1 self-start rounded-(--radius-control) ${FOCUS}`}
+            class={`mt-1 flex-row items-center gap-1.5 self-start rounded-(--radius-control) ${FOCUS}`}
           >
             <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-accent">See the disagreement</Text>
             <Icon name="chevron-right" tone="accent" />
@@ -380,7 +481,7 @@ function TurnFiles(props: { turn: Turn }) {
     <If when={props.turn.files.length > 0 || props.turn.filesHidden > 0}>
       <View class="flex-row flex-wrap items-center gap-2" role="group" accessibilityLabel="Attached files">
         <Each of={props.turn.files} key={(f) => f.id}>
-          {(f) => <FileChipView file={f()} />}
+          {(f) => <FileChipView file={f()} onOpen={() => openInPanel(f().id)} />}
         </Each>
         <If when={props.turn.filesHidden > 0}>
           <View class="h-8 flex-row items-center gap-2 rounded-full border border-dashed border-border px-3">
@@ -507,13 +608,21 @@ function Footer(props: { turn: Turn }) {
               label="Copy answer"
               tone={copied() ? "ok" : "text-2"}
               onPress={() => {
-                void Clipboard.writeText(a().text);
+                void Clipboard.writeText(a().text.includes("ko:") ? answerAsMarkdown(a().text) : a().text);
                 copied.set(true);
                 setTimeout(() => copied.set(false), 1500);
               }}
             />
             <If when={canAsk()}>
               <IconButton icon="retry" label="Ask again" onPress={() => reask(t().id)} disabled={running()} />
+            </If>
+            <If when={true}>
+              <BlockMenu
+                label="Answer menu"
+                copyLabel="Copy answer"
+                onCopy={() => void Clipboard.writeText(a().text.includes("ko:") ? answerAsMarkdown(a().text) : a().text)}
+                onSave={() => openSaveAnswer(t().id)}
+              />
             </If>
           </View>
           <If when={narrowFooter() ? a().model : null}>
@@ -674,7 +783,9 @@ function TurnView(props: { turn: Turn; first: boolean }) {
             answered.play({ duration: MOTION.row, keyframes: { opacity: [0, 1] } });
             return (
               <View class="gap-6" style={answered.style}>
-                <Prose turn={t().id} text={a().text} />
+                <AnswerBody turn={t().id} text={a().text} canSave />
+                <SavedChips turn={t()} />
+                <ChangeOffer turn={t()} />
                 <Callouts turn={t()} />
                 <Sources turn={t()} />
                 <FilesRead turn={t()} />
@@ -797,7 +908,7 @@ function Suggestions() {
                 ask();
               }}
               accessibilityLabel={s()}
-              class={`min-w-0 flex-row items-center gap-3 border border-border bg-surface px-4 py-2 ${TC()} hover:bg-surface-2 ${FOCUS} ${
+              class={`min-w-0 flex-row items-center gap-3 border border-control bg-surface px-4 py-2 ${TC()} hover:bg-surface-2 ${FOCUS} ${
                 touchUi() ? "w-full rounded-(--radius-card)" : "max-w-full rounded-full"
               }`}
               style={{ minHeight: touchUi() ? 44 : 36 }}
@@ -925,61 +1036,93 @@ function composerHint(): string {
   return jump ? `${send} · ${chordLabel(jump)} to jump here` : send;
 }
 
-export function Ask() {
+/** The conversation: the thread, its header and the composer. */
+function Conversation() {
   const empty = () => activeThread() === null;
   return (
-    <View class="flex-1 flex-row">
-      <View class="flex-1">
-        <If when={threadLoad() === "idle"} else={<LoadState />}>
-          <ThreadHeader />
-          <If when={!empty()}>
-            <ThreadView />
-          </If>
-          {/* One composer instance: it sits in the middle of the empty state, then docks. */}
-          <View
-            class={
-              empty()
-                ? "flex-1 items-center justify-center gap-6 px-4 pb-12"
-                : "absolute inset-x-0 bottom-0 items-center px-4 pb-4 pt-8"
-            }
-            style={empty() ? (narrow() ? { paddingTop: chromeTop(), paddingBottom: chromeBottom() } : undefined) : { pointerEvents: "box-none" }}
-          >
-            <If when={!empty()}>
-              <BottomFade below={chromeBottom()} />
-            </If>
-            <If when={empty()}>
-              <Greeting />
-            </If>
-            <JumpPill />
-            <If when={canAsk()} else={<ReadOnlyNote />}>
-              <If when={pendingFiles().length > 0}>
-                <View class="w-full flex-row flex-wrap gap-2" style={{ maxWidth: LAYOUT.column }} role="group" accessibilityLabel="Files for this question">
-                  <Each of={pendingFiles()} key={(f) => f.id}>
-                    {(f) => <FileChipView file={f()} onRemove={() => removePending(f().id)} />}
-                  </Each>
-                </View>
-              </If>
-              <Composer
-                value={draft()}
-                onChange={(v) => draft.set(v)}
-                onSend={ask}
-                onStop={stop}
-                running={running()}
-                placeholder="Ask anything about the company…"
-                accessibilityLabel="Question"
-                autoFocus
-              />
-              <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
-              <If when={!hintSeen() && keyboardHints()}>
-                <Text class="max-w-full text-center text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
-              </If>
-            </If>
-            <If when={empty()}>
-              <Suggestions />
-            </If>
-          </View>
+    <View class="flex-1">
+      <If when={threadLoad() === "idle"} else={<LoadState />}>
+        <ThreadHeader />
+        <If when={!empty()}>
+          <ThreadView />
         </If>
-      </View>
+        {/* One composer instance: it sits in the middle of the empty state, then docks. */}
+        <View
+          class={
+            empty()
+              ? "flex-1 items-center justify-center gap-6 px-4 pb-12"
+              : "absolute inset-x-0 bottom-0 items-center px-4 pb-4 pt-8"
+          }
+          style={empty() ? (narrow() ? { paddingTop: chromeTop(), paddingBottom: chromeBottom() } : undefined) : { pointerEvents: "box-none" }}
+        >
+          <If when={!empty()}>
+            <BottomFade below={chromeBottom()} />
+          </If>
+          <If when={empty()}>
+            <Greeting />
+          </If>
+          <JumpPill />
+          <If when={canAsk()} else={<ReadOnlyNote />}>
+            <If when={pendingFiles().length > 0}>
+              <View class="w-full flex-row flex-wrap gap-2" style={{ maxWidth: LAYOUT.column }} role="group" accessibilityLabel="Files for this question">
+                <Each of={pendingFiles()} key={(f) => f.id}>
+                  {(f) => <FileChipView file={f()} onRemove={() => removePending(f().id)} />}
+                </Each>
+              </View>
+            </If>
+            <Composer
+              value={draft()}
+              onChange={(v) => draft.set(v)}
+              onSend={ask}
+              onStop={stop}
+              running={running()}
+              placeholder="Ask anything about the company…"
+              accessibilityLabel="Question"
+              autoFocus
+            />
+            <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
+            <If when={!hintSeen() && keyboardHints()}>
+              <Text class="max-w-full text-center text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
+            </If>
+          </If>
+          <If when={empty()}>
+            <Suggestions />
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/**
+ * The Ask screen. A document opened from the conversation (spec 0212) sits at its right on a desktop or a tablet in
+ * landscape, a handle between them, or is a sheet over it on a phone; the address (`?doc=`) says which, so a reload, a link
+ * and the back button bring it back.
+ */
+export function Ask() {
+  // The document the address names: loaded into the panel, or the panel closed. Leaving the Ask screen changes nothing here
+  // (the Vault page may be opening the same document on the same state).
+  effect(() => {
+    const l = location();
+    if (l.screen !== "ask") return;
+    const doc = l.doc ?? null;
+    untracked(() => syncPanel(doc));
+  });
+  // The documents saved from this thread's answers, for the "Saved in the Vault" chips.
+  effect(() => {
+    const th = activeId();
+    untracked(() => void loadSavedDocs(th));
+  });
+  // The panel's width is kept for this viewer.
+  effect(() => {
+    const person = me()?.person ?? null;
+    untracked(() => void loadPanelWidth(person));
+  });
+  return (
+    <View class="flex-1 flex-row">
+      <If when={besideChat()} else={<><Conversation /><DocSheet /></>}>
+        <ChatBesidePanel chat={<Conversation />} />
+      </If>
       <If when={!evidencePlaced()}>
         <EvidencePanel />
       </If>

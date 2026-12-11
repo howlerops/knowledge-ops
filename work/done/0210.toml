@@ -1,0 +1,6 @@
+id = "0210"
+commit = "c575d91"
+landed_at = "2026-12-11T19:18:47Z"
+agent = "worker-0210"
+tests_passed = 289
+notes = "Iron Rain default look, contrast test, chart palette. Fonts unchanged (not available to bundle). Chromium only."

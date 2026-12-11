@@ -438,6 +438,44 @@ shape of the real one (`evals/results/superseded/README.md`).
   catalog, the Postgres-default readiness list. ADR 0019 was accepted by the owner on
   2026-12-10.
 - Known flake: `ko-store-pg` `by_prop_cost` buffer count (785 against 782), passes alone.
+- 0203 to 0212 and 0210 (2026-12-11), verified together by a new lead session: repo check
+  (`check.sh` steps, workspace tests 1,918 with no database), database tests on 13 crates
+  (1,525 pass; the two `ko-store-pg` `by_prop_plans` cost tests fail under load when
+  autovacuum has analysed `node_versions`, and pass alone), Omnigraph conformance, UI mock 255
+  and real 34 on GitHub Actions (workflow `ui`, see below). Chromium only: nothing here was
+  seen on an iPhone.
+  - 0203 text measured as the DOM draws it (`host.js`), overflow check on every screen.
+  - 0204 the answer's voice in the compose prompt, `check_voice`.
+  - 0205 documents in the Vault with numbered versions, compare and restore (ADR 0021). A
+    crash mid-save and metering of document saves are not handled.
+  - 0206 and 0207 answer blocks (`ko:` fences, `sanitize_blocks`) drawn natively; save a
+    block to the Vault; `ko_answer::without_blocks` keeps Slack and MCP plain. Blocks are on
+    by default: do not deploy this server with an older UI.
+  - 0208 and 0209 sign-in by emailed link (Resend), `/?magic=` landing, Settings, Members for
+    admins (ADR 0022). `KO_BOOTSTRAP_ADMIN_EMAIL` makes the first admin. Not tested against
+    Resend from the build. `/auth/config` has no workspace name, `GET /v1/members` does not
+    mark SCIM or break-glass admins (two refusals show only after the server's 409), the
+    phone row menu sits partly over the tab bar.
+  - 0211 `GET /v1/files?origin_thread=`, `kind`/`version`/`editable`/`origin` on file rows,
+    seven scripted Northwind block questions in `ko-server-scripted`. The erasure test
+    (`postgres_store.rs:782`) did not fail in this verification either; cause of the earlier
+    failure unknown.
+  - 0212 a document opened from a chat opens in a panel beside it (from 1,000 points wide;
+    a sheet on a phone), `/t/<thread>?doc=<id>`, the divider width kept per person, ask for a
+    change in the same thread with a compare before saving; saved chips come from the server;
+    a saved chart keeps `cite` and `sources`, a table a Sources column (labels only), Markdown
+    a Sources list; edits are marked "edited, not from a source". The lead removed a doubled
+    chart legend in the document view.
+  - 0210 Iron Rain is the default look (Glass and Classic selectable), with a contrast test.
+    Light gold text is `#70570F`, darker than the spec's `#9A7A18` (3.9:1). Warnings are
+    orange-red. Fonts unchanged: DM Sans, Instrument Serif and Fira Code were not available
+    to bundle (`apps/ui/README.md` has the steps). `node apps/ui/tests/mods/run.mjs` fails one
+    test (`token_classes_are_the_themes_tokens`) before and after: the mods class list lacks
+    the glass, wash, chart and `accent-fill` tokens.
+- The browser suites now run on GitHub Actions (`.github/workflows/ui.yml`): a push that
+  changes `apps/ui/tests/ui-request`, or a pull request touching `apps/ui`. A green run from a
+  push commits the rewritten screenshots back to the branch. The lead's build machine could
+  not download Chromium or the nsh release (nsh was built from source, tag `v0.8.0`).
 
 ## Suggested order
 

@@ -16,7 +16,7 @@ pub use queue::{Enqueued, Job, JobQueue, MAX_ATTEMPTS, MemoryQueue, QueueError, 
 pub use runtime::{
     ChatRetry, ConnectorSource, DEFAULT_MODEL_PHASE_IN_FLIGHT, FixedConnectors, FixedModels,
     IndexHandles, JobRetry, KeptSets, ModelSource, NewTenant, NoConnectors, Runtime, RuntimeParts,
-    SyncSummary,
+    SyncSummary, set_start_step_hook,
 };
 pub use secrets::VaultSecrets;
 pub use tenant::{

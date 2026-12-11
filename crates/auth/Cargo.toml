@@ -31,6 +31,9 @@ base64 = "0.22"
 url = "2"
 subtle = "2"
 getrandom = "0.4"
+# One-time sign-in links live in Postgres beside the sessions (ADR 0022). Same version and features
+# as ko-control-pg.
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "chrono", "uuid"] }
 axum = { version = "0.8", optional = true }
 tokio = { workspace = true, features = ["net"], optional = true }
 

@@ -1,0 +1,147 @@
+[
+ {
+  "id": "t1",
+  "shape": "table",
+  "question": "Compare Northbeam, Quillstone and Ledgerly on close module price, implementation time and user limit.",
+  "expect_block": "table",
+  "expect": [
+   "2100",
+   "1600",
+   "1200",
+   "90",
+   "45",
+   "30"
+  ]
+ },
+ {
+  "id": "t2",
+  "shape": "table",
+  "question": "Put our three rivals side by side: price of the close module and days to implement.",
+  "expect_block": "table",
+  "expect": [
+   "2100",
+   "1600",
+   "1200"
+  ]
+ },
+ {
+  "id": "c1",
+  "shape": "chart",
+  "question": "How did our revenue change quarter by quarter in 2025?",
+  "expect_block": "chart",
+  "expect": [
+   "4.1",
+   "4.6",
+   "5.2",
+   "5.9"
+  ]
+ },
+ {
+  "id": "c2",
+  "shape": "chart",
+  "question": "Rank our 2025 revenue by region.",
+  "expect_block": "chart",
+  "expect": [
+   "9.8",
+   "6.1",
+   "2.4",
+   "1.9",
+   "0.9"
+  ]
+ },
+ {
+  "id": "c3",
+  "shape": "chart",
+  "question": "What share of 2025 revenue comes from each customer segment?",
+  "expect_block": "chart",
+  "expect": [
+   "55",
+   "30",
+   "15"
+  ]
+ },
+ {
+  "id": "f1",
+  "shape": "figures",
+  "question": "Give me our headline numbers: payment term, uptime commitment and support first response time.",
+  "expect_block": "figures",
+  "expect": [
+   "30",
+   "99.9",
+   "4"
+  ]
+ },
+ {
+  "id": "f2",
+  "shape": "figures",
+  "question": "Just the numbers: our uptime commitment and our payment term.",
+  "expect_block": "figures",
+  "expect": [
+   "99.9",
+   "30"
+  ]
+ },
+ {
+  "id": "s1",
+  "shape": "steps",
+  "question": "How do we onboard a new vendor?",
+  "expect_block": "steps",
+  "expect": []
+ },
+ {
+  "id": "s2",
+  "shape": "steps",
+  "question": "Walk me through vendor onboarding step by step.",
+  "expect_block": "steps",
+  "expect": []
+ },
+ {
+  "id": "n1",
+  "shape": "single_fact",
+  "question": "What is our standard payment term?",
+  "expect_block": "none",
+  "expect": [
+   "30"
+  ]
+ },
+ {
+  "id": "n2",
+  "shape": "single_fact",
+  "question": "How much does Quillstone charge for the close module?",
+  "expect_block": "none",
+  "expect": [
+   "1600"
+  ]
+ },
+ {
+  "id": "n3",
+  "shape": "list",
+  "question": "Who are our competitors?",
+  "expect_block": "none",
+  "expect": []
+ },
+ {
+  "id": "n4",
+  "shape": "small_comparison",
+  "question": "Is Northbeam or Quillstone cheaper for the close module?",
+  "expect_block": "none",
+  "expect": [
+   "2100",
+   "1600"
+  ]
+ },
+ {
+  "id": "n5",
+  "shape": "view",
+  "question": "Why do customers like Ledgerly?",
+  "expect_block": "none",
+  "expect": []
+ },
+ {
+  "id": "n6",
+  "shape": "unrecorded",
+  "question": "What is our refund policy for annual plans?",
+  "expect_block": "none",
+  "expect": []
+ }
+]
