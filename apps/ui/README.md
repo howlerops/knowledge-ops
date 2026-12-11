@@ -50,6 +50,13 @@ toolchain is too heavy for the default check. To look at the app by hand:
 `node apps/ui/tests/mock-api.mjs "apps/ui/.nsh/out/KnowledgeOps"`, tokens `ann-token`
 (member) and `lea-token` (admin).
 
+## Run both suites on GitHub
+
+Where Chromium or the nsh release cannot be downloaded, the workflow `.github/workflows/ui.yml`
+runs both suites on GitHub: on a pull request that touches `apps/ui`, or on a push that changes
+`apps/ui/tests/ui-request` (write any new line in it). After a green run from such a push it
+commits the rewritten screenshots in `docs/` back to the branch. Pull before your next push.
+
 ## Test against the real server (one command)
 
     node apps/ui/tests/run-real.mjs
