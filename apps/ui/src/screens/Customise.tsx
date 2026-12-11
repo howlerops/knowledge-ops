@@ -189,7 +189,7 @@ function SwitchControl(props: { checked: boolean; onChange: (on: boolean) => voi
       onChange={({ checked }) => props.onChange(checked)}
       accessibilityLabel={props.label}
       class={`rounded-full ${FOCUS} ${props.disabled ? "opacity-60" : ""}`}
-      trackClass={`h-6 w-10 justify-center rounded-full border border-border bg-surface-2 ${TC()} checked:border-accent-fill checked:bg-accent-fill`}
+      trackClass={`h-6 w-10 justify-center rounded-full border border-control bg-surface-2 ${TC()} checked:border-accent-fill checked:bg-accent-fill`}
       thumbClass={`ml-0.5 h-5 w-5 rounded-full bg-text-2 ${TT()} checked:translate-x-4 checked:bg-on-accent`}
     />
   );

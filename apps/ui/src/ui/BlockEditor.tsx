@@ -220,7 +220,7 @@ export function BlockEditor(props: {
   );
 
   return (
-    <View class="min-w-0 overflow-hidden rounded-(--radius-control) border border-border bg-surface focus-within:border-accent">
+    <View class="min-w-0 overflow-hidden rounded-(--radius-control) border border-control bg-surface focus-within:border-accent">
       <RichEditor
         editor={editor}
         accessibilityLabel={props.label}

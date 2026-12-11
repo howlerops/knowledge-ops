@@ -11,7 +11,7 @@ export type ButtonVariant = "primary" | "secondary" | "ghost";
 const VARIANT: Record<ButtonVariant, { box: string; text: string; tone: Tone }> = {
   primary: { box: "bg-accent-fill hover:opacity-90 active:opacity-80", text: "text-on-accent", tone: "on-accent" },
   secondary: {
-    box: "border border-border bg-surface hover:bg-surface-2 active:bg-surface-2",
+    box: "border border-control bg-surface hover:bg-surface-2 active:bg-surface-2",
     text: "text-text",
     tone: "text",
   },
@@ -117,7 +117,7 @@ export function LockToggle(props: {
       onChange={({ pressed }) => props.onChange(pressed)}
       accessibilityLabel={props.accessibilityLabel}
       class={`h-(--control-h-sm) flex-row items-center gap-2 rounded-full border px-3 ${TC()} hover:bg-surface-2 ${FOCUS} ${
-        props.on ? "border-warn/50 bg-warn-soft" : "border-border"
+        props.on ? "border-warn bg-warn-soft" : "border-control"
       }`}
     >
       <Icon name="lock" tone={props.on ? "warn" : "text-2"} />

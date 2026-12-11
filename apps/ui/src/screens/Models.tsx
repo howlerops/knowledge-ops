@@ -186,7 +186,7 @@ function Form(props: { preset: ModelPreset }) {
           onChange={({ checked }) => agreement.set(checked)}
           accessibilityLabel="My organisation has an agreement with this provider"
           class={`flex-row items-start gap-3 rounded-(--radius-control) ${FOCUS}`}
-          indicatorClass={`mt-0.5 h-5 w-5 items-center justify-center rounded border border-border bg-surface ${TC()} checked:border-accent-fill checked:bg-accent-fill`}
+          indicatorClass={`mt-0.5 h-5 w-5 items-center justify-center rounded border border-control bg-surface ${TC()} checked:border-accent-fill checked:bg-accent-fill`}
           indicator={
             <If when={agreement()}>
               <Icon name="check" tone="on-accent" />
@@ -318,7 +318,7 @@ function PresetCard(props: { preset: ModelPreset }) {
         class={`flex-row items-start gap-3 p-4 ${open() ? "" : "hover:bg-surface-2"} ${FOCUS}`}
       >
         <View
-          class={`mt-0.5 h-5 w-5 items-center justify-center rounded-full border ${open() ? "border-accent" : "border-border"}`}
+          class={`mt-0.5 h-5 w-5 items-center justify-center rounded-full border ${open() ? "border-accent" : "border-control"}`}
         >
           <If when={open()}>
             <View class="h-2.5 w-2.5 rounded-full bg-accent" />

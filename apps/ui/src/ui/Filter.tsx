@@ -67,7 +67,7 @@ export function FilterPill(props: {
       focusable
       accessibilityLabel={label()}
       class={`h-(--control-h) flex-none flex-row items-center gap-1 rounded-full border pl-3 pr-2 ${TC()} ${FOCUS} ${
-        props.active ? "border-accent bg-accent-soft" : open() ? "border-border bg-surface-2" : "border-border bg-surface hover:bg-surface-2"
+        props.active ? "border-accent bg-accent-soft" : open() ? "border-control bg-surface-2" : "border-control bg-surface hover:bg-surface-2"
       }`}
     >
       <Text class={`text-(length:--fs-ui) leading-(--lh-ui) ${props.active ? "font-medium text-accent" : "text-text-2"}`} style={{ numberOfLines: 1 }}>
@@ -160,7 +160,7 @@ export function SearchBox(props: {
         onChange={({ value }) => props.onChange(value)}
         onCompositionChange={ime.onCompositionChange}
         onSubmit={submit}
-        class="h-(--control-h) rounded-(--radius-control) border border-border bg-surface pl-9 pr-10 text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+        class="h-(--control-h) rounded-(--radius-control) border border-control bg-surface pl-9 pr-10 text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
       />
       <View class="absolute left-3 top-0 h-(--control-h) justify-center" style={{ pointerEvents: "none" }}>
         <Icon name="search" tone="text-2" />

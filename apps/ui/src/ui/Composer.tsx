@@ -52,7 +52,7 @@ export function Composer(props: {
   return (
     <View
       class={`w-full flex-row items-end gap-1 rounded-(--radius-composer) border bg-surface p-1.5 shadow-float dark:shadow-float-dark ${
-        props.lock?.on ? "border-warn" : "border-text/15 focus-within:border-accent"
+        props.lock?.on ? "border-warn" : "border-control focus-within:border-accent"
       }`}
       style={{ maxWidth: LAYOUT.column }}
     >

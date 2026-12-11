@@ -182,11 +182,39 @@ test("iron_rain_gold_text_passes_at_any_size_and_text_on_the_gold_fill_passes", 
     // The light mode's gold text is the dark gold of the page or darker.
     if (mode === "light") assert.ok(lum(hex(t.accent)) <= lum(hex("#9A7A18")), `light gold text ${t.accent} is lighter than #9A7A18`);
   }
-  // The filled gold is the page's gold in both modes.
-  assert.equal(tokens("light")["accent-fill"].toUpperCase(), "#C49B21");
+  // The filled gold is the page's gold in dark and a deeper gold in light (its edge shows on the paper, below).
+  assert.equal(tokens("light")["accent-fill"].toUpperCase(), "#9C7A14");
   assert.equal(tokens("dark")["accent-fill"].toUpperCase(), "#C49B21");
   assert.equal(tokens("dark").accent.toUpperCase(), "#C49B21");
   assert.deepEqual(bad, [], `too low: ${bad.join("; ")}`);
+});
+
+test("control_edges_and_the_primary_fill_are_3_to_1_on_every_fill_they_sit_on", () => {
+  // WCAG 1.4.11: what shows that something can be pressed or typed in (the edge of a secondary button, a field,
+  // the Share button, a filter, a row to pick) is at least 3:1 against what is next to it. Iron Rain is checked on
+  // every fill and backdrop above; the shipped Glass tokens on their background, card and hover colour.
+  const bad = [];
+  for (const mode of MODES) {
+    const t = tokens(mode);
+    for (const [where, back] of Object.entries(backdrops(t))) {
+      for (const [what, on] of Object.entries(fills(t, back))) {
+        const r = ratio(hex(t.control), on);
+        if (where === "plain") report.push(`${mode} control edge ${t.control} on ${what}: ${r.toFixed(2)}`);
+        if (r < 3) bad.push(`${mode} ${where} control edge on ${what}: ${r.toFixed(2)}`);
+      }
+      for (const [what, on] of [["background", back], ["card", over(hex(t.surface), back)]]) {
+        const r = ratio(hex(t["accent-fill"]), on);
+        report.push(`${mode} ${where} primary fill ${t["accent-fill"]} on ${what}: ${r.toFixed(2)}`);
+        if (r < 3) bad.push(`${mode} ${where} primary fill on ${what}: ${r.toFixed(2)}`);
+      }
+    }
+    const g = shipped[mode];
+    for (const what of ["bg", "surface", "surface-2"]) {
+      const r = ratio(hex(g.control), hex(g[what]));
+      if (r < 3) bad.push(`glass ${mode} control edge on ${what}: ${r.toFixed(2)}`);
+    }
+  }
+  assert.deepEqual(bad, [], bad.join("; "));
 });
 
 test("iron_rain_warnings_and_errors_read_and_are_told_apart_from_the_gold", () => {

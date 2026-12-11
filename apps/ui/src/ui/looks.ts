@@ -99,14 +99,14 @@ export const CLASSIC = {
     "radius-pill": "8px",
   },
   light: {
-    bg: "#FAFAFB", surface: "#FFFFFF", "surface-2": "#F2F3F5", border: "#E3E5E9", text: "#16181D", "text-2": "#5F6672",
+    bg: "#FAFAFB", surface: "#FFFFFF", "surface-2": "#F2F3F5", border: "#E3E5E9", control: "#7E848E", text: "#16181D", "text-2": "#5F6672",
     accent: "#3B4CCA", "accent-fill": "#3B4CCA", "accent-soft": "#ECEEFB", "on-accent": "#FFFFFF", warn: "#9A5B00", "warn-soft": "#FFF4DE",
     danger: "#B3261E", "danger-soft": "#FDECEA", ok: "#1E7A4C", background: "#FAFAFB", foreground: "#16181D",
     glass: "#FFFFFF", "glass-strong": "#FFFFFF", "glass-solid": "#FFFFFF", "glass-border": "#E3E5E9", "glass-hi": "#FFFFFF00",
     "wash-1": "#00000000", "wash-2": "#00000000", "wash-3": "#00000000",
   },
   dark: {
-    bg: "#101114", surface: "#17191D", "surface-2": "#1F2227", border: "#2C3037", text: "#E8EAEE", "text-2": "#9AA1AD",
+    bg: "#101114", surface: "#17191D", "surface-2": "#1F2227", border: "#2C3037", control: "#6C7380", text: "#E8EAEE", "text-2": "#9AA1AD",
     accent: "#8E9BFF", "accent-fill": "#8E9BFF", "accent-soft": "#1E2240", "on-accent": "#0E1020", warn: "#E3AE55", "warn-soft": "#2B2314",
     danger: "#F2857D", "danger-soft": "#2E1917", ok: "#6CC495", background: "#101114", foreground: "#E8EAEE",
     glass: "#17191D", "glass-strong": "#17191D", "glass-solid": "#17191D", "glass-border": "#2C3037", "glass-hi": "#FFFFFF00",

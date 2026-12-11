@@ -908,7 +908,7 @@ function Suggestions() {
                 ask();
               }}
               accessibilityLabel={s()}
-              class={`min-w-0 flex-row items-center gap-3 border border-border bg-surface px-4 py-2 ${TC()} hover:bg-surface-2 ${FOCUS} ${
+              class={`min-w-0 flex-row items-center gap-3 border border-control bg-surface px-4 py-2 ${TC()} hover:bg-surface-2 ${FOCUS} ${
                 touchUi() ? "w-full rounded-(--radius-card)" : "max-w-full rounded-full"
               }`}
               style={{ minHeight: touchUi() ? 44 : 36 }}

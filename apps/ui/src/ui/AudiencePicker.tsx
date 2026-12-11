@@ -28,21 +28,29 @@ const sentence = (label: string) => label.charAt(0).toUpperCase() + label.slice(
 
 function Row(props: { option: AudienceOption; verb: string; onPick: (id: string) => void }) {
   const o = () => props.option;
+  // A row that can be picked looks like a button (an edge at 3:1, a "Share" label in the accent at its end), so it
+  // reads as something to tap on a phone and not as a line of text; one that already has it is plain, with a check.
   return (
     <BaseButton
       onPress={() => props.onPick(o().id)}
       disabled={o().on}
       accessibilityLabel={o().on ? `${o().label}, ${o().onHint ?? "has it"}` : `${props.verb} ${o().label}`}
-      class={`min-h-11 flex-row items-center gap-3 rounded-(--radius-control) px-3 py-2 ${TC()} hover:bg-surface-2 active:bg-surface-2 ${FOCUS}`}
+      class={`min-h-11 flex-row items-center gap-3 rounded-(--radius-control) px-3 py-2 ${TC()} ${FOCUS} ${
+        o().on ? "" : "border border-control bg-surface hover:bg-surface-2 active:bg-surface-2"
+      }`}
     >
       <View class="w-5 items-center">
-        <If when={o().on}>
-          <Icon name="check" tone="accent" />
-        </If>
+        <Icon name={o().on ? "check" : "users"} tone={o().on ? "accent" : "text-2"} />
       </View>
       <Text class={`min-w-0 flex-1 text-(length:--fs-ui) leading-(--lh-ui) ${o().on ? "font-medium text-text" : "text-text"}`}>{sentence(o().label)}</Text>
       <If when={o().on}>
         <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{o().onHint ?? "Has it"}</Text>
+      </If>
+      <If when={!o().on}>
+        <View class="flex-row items-center gap-1">
+          <Icon name="plus" tone="accent" />
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-accent">Share</Text>
+        </View>
       </If>
     </BaseButton>
   );
@@ -78,7 +86,7 @@ function Panel(props: {
           <IconButton icon="close" label="Close" onPress={props.onClose} />
         </If>
       </View>
-      <View class="h-9 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 focus-within:border-accent">
+      <View class="h-11 flex-row items-center gap-2 rounded-(--radius-control) border border-control bg-surface px-3 focus-within:border-accent">
         <Icon name="search" tone="text-2" />
         <Input
           accessibilityLabel={props.searchLabel}
@@ -91,7 +99,7 @@ function Panel(props: {
       </View>
       <View style={{ maxHeight: props.sheet ? 320 : 280 }}>
         <Scroll>
-          <View role="list" class="gap-0.5">
+          <View role="list" class="gap-2">
             <Each of={shown()} key={(o) => o.id}>
               {(o) => <Row option={o()} verb={props.verb} onPick={props.onPick} />}
             </Each>
@@ -162,7 +170,7 @@ export function AudiencePicker(props: {
       role="button"
       focusable
       accessibilityLabel={label()}
-      class={`h-(--control-h) flex-none flex-row items-center gap-2 rounded-(--radius-pill) border border-border bg-surface px-4 ${TC()} hover:bg-surface-2 ${FOCUS} ${props.disabled ? "opacity-50" : ""}`}
+      class={`h-(--control-h) flex-none flex-row items-center gap-2 rounded-(--radius-pill) border border-control bg-surface px-4 ${TC()} hover:bg-surface-2 ${FOCUS} ${props.disabled ? "opacity-50" : ""}`}
       onPress={narrow() ? () => !props.disabled && open.set(true) : undefined}
     >
       <Icon name="share" tone="text" />

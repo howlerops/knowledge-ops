@@ -10,11 +10,15 @@
 //     colour that fills chips and secondary panels here.
 //   - Gold. One `accent` cannot be both the button's fill under `#130E00` text and text on the warm paper of
 //     the light mode (no gold is 4.5:1 against both). So `accent-fill` is the filled gold (primary button,
-//     send, switches) in both modes, with `on-accent` `#130E00` on it, and `accent` is the gold of text, links,
+//     send, switches) with `on-accent` `#130E00` on it: the page's gold `#C49B21` in dark, and in light a deeper
+//     `#9C7A14` (4.8:1 under that text), so the button's own edge is also 3:1 on the paper and the cards, and `accent` is the gold of text, links,
 //     icons, the active tab, focus rings and progress: the page's gold in dark (7.6:1 on the background, so any
 //     size and weight), and in light a deeper dark gold than `#9A7A18` (3.9:1), `#70570F`, so it passes, also on a selected row's 15% gold.
 //   - The tints of the accent are flat colours (the page's 12% and 10% gold over the card), not translucent,
 //     because chips sit on cards, menus and glass alike.
+//   - `control` is the edge of what can be pressed or typed in (secondary buttons, fields, the Share button,
+//     filters): at least 3:1 on the background, the cards, the secondary fill and the gold tint, in both modes
+//     (WCAG 1.4.11). `border` stays the faint line between parts of a page, which is decoration.
 //   - Warnings are a warm orange-red and errors a crimson, both well apart from the gold in hue.
 //   - Cards (`surface`) are the card colour, opaque: the same token fills menus and popovers, where a
 //     translucent fill would show text under text. The translucent material is the glass of bars, the sidebar,
@@ -42,11 +46,12 @@ export const IRON_RAIN_LIGHT = {
   surface: "#F1EDE6",
   "surface-2": "#E8E4DC",
   border: "#DDD9D0",
+  control: "#7D766C",
   text: "#0E0D0B",
   foreground: "#0E0D0B",
   "text-2": "#6B635B",
   accent: "#70570F",
-  "accent-fill": "#C49B21",
+  "accent-fill": "#9C7A14",
   "accent-soft": "#ECE5D2",
   "on-accent": "#130E00",
   warn: "#A63A10",
@@ -76,6 +81,7 @@ export const IRON_RAIN_DARK = {
   surface: "#111013",
   "surface-2": "#181620",
   border: "#1E1C22",
+  control: "#757068",
   text: "#F0ECE2",
   foreground: "#F0ECE2",
   "text-2": "#9A9088",
