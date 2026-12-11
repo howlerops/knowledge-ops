@@ -741,3 +741,95 @@ async fn real_model_negatives() {
         );
     }
 }
+
+/// Which of the fixture's contradictions have a conflict that holds both sides.
+async fn found_now(f: &Fixture) -> Vec<(&'static str, bool)> {
+    let conflicts = f.w.conflicts().await;
+    f.cases
+        .iter()
+        .map(|(id, e, n)| {
+            let found = conflicts
+                .iter()
+                .any(|c| c.value.claims.contains(e) && c.value.claims.contains(n));
+            (*id, found)
+        })
+        .collect()
+}
+
+/// One pass: the claims in pass order, in batches, each through `detect` (what the worker's batch
+/// job runs). Returns the contradictions recorded and the batches run.
+async fn pass(f: &Fixture) -> (usize, usize) {
+    use ko_conflict::recheck::{DEFAULT_BATCH, claims_in_scope, next_batch};
+    let scope = claims_in_scope(&f.w.graph, &f.w.sys(), &main(), ts())
+        .await
+        .unwrap();
+    let (mut cursor, mut recorded, mut batches) = (None, 0, 0);
+    loop {
+        let batch = next_batch(&scope, cursor, DEFAULT_BATCH);
+        let Some(last) = batch.last().copied() else {
+            return (recorded, batches);
+        };
+        let found =
+            f.w.engine
+                .detect(&f.w.sys(), &main(), &batch, ts())
+                .await
+                .unwrap();
+        recorded += found.contradictions.len();
+        batches += 1;
+        cursor = Some(last);
+    }
+}
+
+/// Spec 0199 (`docs/evals/0199-recheck.md`): the same fixture with detection off at save time (the
+/// statements are stored and nothing is ever compared), then a re-check pass over what is stored.
+/// Same scripted careful reader as above (the 0188 judge); the numbers are printed for the eval.
+#[tokio::test]
+async fn a_recheck_pass_finds_what_was_never_checked_at_save_time() {
+    let f = fixture(world_with(reader(), DetectConfig::default()).await).await;
+    let claims = ko_conflict::recheck::claims_in_scope(&f.w.graph, &f.w.sys(), &main(), ts())
+        .await
+        .unwrap()
+        .len();
+    let before = found_now(&f).await;
+    println!("before the pass: {}", table(&before));
+    assert!(before.iter().all(|(_, found)| !*found));
+    assert_eq!(f.w.model.requests().len(), 0);
+
+    let (recorded, batches) = pass(&f).await;
+    let calls = f.w.model.requests().len();
+    let after = found_now(&f).await;
+    let conflicts = f.w.conflicts().await.len();
+    println!("after the pass:  {}", table(&after));
+    println!(
+        "claims {claims}, batches {batches}, model calls {calls}, contradictions recorded {recorded}, conflicts {conflicts}"
+    );
+    assert!(after.iter().all(|(_, found)| *found), "{}", table(&after));
+    for c in f.w.conflicts().await {
+        let named: Vec<_> = f
+            .cases
+            .iter()
+            .filter(|(_, e, n)| c.value.claims.contains(e) && c.value.claims.contains(n))
+            .map(|(id, _, _)| *id)
+            .collect();
+        println!(
+            "conflict claims {} cases {named:?} summary {}",
+            c.value.claims.len(),
+            c.value.summary
+        );
+    }
+    // The save path ends with 7 conflicts for the 7 matters. The pass compares claims in id order
+    // and in batches, so one pair of restatements of C05 ("90 days" in a faq against "30 days" in
+    // a summary) opens its own conflict before C05 joins C04's, and the two are not merged:
+    // 8 conflicts, one of them a second conflict for a matter that is already covered.
+    assert_eq!(
+        conflicts, 8,
+        "7 matters, and one separate conflict between two restatements"
+    );
+
+    // Again: every pair is known, so nothing is recorded or opened a second time.
+    let (again, _) = pass(&f).await;
+    let calls_again = f.w.model.requests().len() - calls;
+    println!("second pass: {calls_again} model calls, {again} recorded");
+    assert_eq!(again, 0);
+    assert_eq!(f.w.conflicts().await.len(), conflicts);
+}

@@ -86,6 +86,9 @@ pub const MAX_REPINS: usize = 32;
 /// either (`ko-index` `NOT_KNOWLEDGE`); entities are listed only for types the ontology defines
 /// (guarded below) and `Topic`/`Person`.
 pub const UNREAD_TYPES: &[&str] = &[
+    // The record of the tenant's re-check pass (spec 0199, `crate::recheck::PASS_TYPE`): written
+    // by its own job after each batch; no ingest, detection or belief read lists or reaches it.
+    crate::recheck::PASS_TYPE,
     "CaptureProposal",
     "Thread",
     "Turn",

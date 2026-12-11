@@ -17,6 +17,7 @@ use crate::queue::{Job, JobQueue, MAX_ATTEMPTS, QueuedJob};
 use crate::runtime::{Runtime, SyncSummary, record};
 use crate::tenant::TenantRuntime;
 
+mod recheck;
 mod staged;
 
 /// How many recent commits are inspected for graph events after a job.
@@ -770,6 +771,12 @@ impl Worker {
                         rt.record_interview_work_dead(*interview, *person, now)
                             .await;
                     }
+                    // A pass whose batch failed for good says so, instead of staying running.
+                    if let Job::RecheckConflicts { pass, .. } = job
+                        && let Ok(rt) = self.runtime.tenant(tenant).await
+                    {
+                        rt.fail_recheck(*pass, now).await;
+                    }
                 } else {
                     // The job stays leased while it waits, so no drain takes it early.
                     self.runtime.job_retry().wait(failures).await;
@@ -1029,6 +1036,7 @@ impl Worker {
                 rt.index_since(&before).await;
                 trigger_since(&rt, &sys, &before).await?;
             }
+            Job::RecheckConflicts { pass, .. } => recheck::run_batch(&rt, &sys, pass, now).await?,
             Job::Remember { turn, .. } => match rt.chat.remember(&sys, turn, now).await {
                 Ok(_) => {}
                 // The thread was deleted before the job ran: nothing to remember.
@@ -1114,6 +1122,10 @@ impl Worker {
                 // again; a failure here must not stop the rest of the tick.
                 if let Err(e) = rt.purge_tick(now).await {
                     tracing::warn!(%tenant, error = %e, "purge retry check failed");
+                }
+                // A conflict re-check pass whose job was lost with a process gets one again.
+                if let Err(e) = rt.resume_orphaned_recheck().await {
+                    tracing::warn!(%tenant, error = %e, "re-check resume check failed");
                 }
                 refresh_popular(&rt, &sys, now).await?;
             }

@@ -405,6 +405,16 @@ pub struct ConflictParams {
     /// `closed` lists the conflicts that are no longer open instead of the open ones.
     #[serde(default)]
     include: Option<String>,
+    /// Most conflicts in the page: 1 to 200, 50 when absent.
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Where the page starts: the `next_cursor` of the page before.
+    #[serde(default)]
+    cursor: Option<String>,
+    /// `1` answers `{ "open": n }`, the number of open conflicts the caller may read, instead
+    /// of the list.
+    #[serde(default)]
+    count: Option<String>,
 }
 
 pub async fn list_conflicts(
@@ -412,27 +422,49 @@ pub async fn list_conflicts(
     ApiQuery(p): ApiQuery<ConflictParams>,
 ) -> ApiResult<Json<Value>> {
     let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
-    let mut items = if p.include.as_deref() == Some("closed") {
-        views::closed_conflicts(&auth.rt, &view).await?
-    } else {
-        views::conflicts(&auth.rt, &view).await?
+    let count = match p.count.as_deref() {
+        None | Some("0" | "false" | "") => false,
+        Some("1" | "true") => true,
+        Some(_) => return Err(ApiError::bad_request("invalid query string")),
     };
-    // Files attached as evidence, as the caller may read them.
-    for item in &mut items {
-        let conflict: Option<ConflictId> = item["id"].as_str().and_then(|s| s.parse().ok());
-        let sides: Vec<ClaimId> = item["claims"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|c| c["id"].as_str().and_then(|s| s.parse().ok()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(conflict) = conflict {
-            item["evidence"] = crate::files::conflict_evidence_json(&auth, conflict, &sides).await;
-        }
+    if count {
+        return Ok(Json(
+            json!({ "open": views::open_conflict_count(&view).await? }),
+        ));
     }
-    Ok(Json(json!({ "conflicts": items })))
+    let closed = p.include.as_deref() == Some("closed");
+    let limit = match p.limit {
+        None => views::CONFLICTS_DEFAULT_LIMIT,
+        Some(0) => return Err(ApiError::bad_request("limit must be at least 1")),
+        Some(n) => n.min(views::CONFLICTS_MAX_LIMIT),
+    };
+    let page = views::conflicts_page(&view, closed, p.cursor.as_deref(), limit).await?;
+    let mut items = page.items;
+    // Files attached as evidence, as the caller may read them.
+    let asked: Vec<(ConflictId, Vec<ClaimId>)> = items
+        .iter()
+        .filter_map(|item| {
+            let conflict: ConflictId = item["id"].as_str().and_then(|s| s.parse().ok())?;
+            let sides: Vec<ClaimId> = item["claims"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|c| c["id"].as_str().and_then(|s| s.parse().ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some((conflict, sides))
+        })
+        .collect();
+    let evidence = crate::files::conflicts_evidence_json(&auth, &asked).await;
+    for (item, evidence) in items.iter_mut().zip(evidence) {
+        item["evidence"] = evidence;
+    }
+    let mut body = json!({ "conflicts": items });
+    if let Some(next) = page.next_cursor {
+        body["next_cursor"] = json!(next);
+    }
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]

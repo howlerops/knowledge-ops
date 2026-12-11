@@ -7,6 +7,7 @@ mod carry;
 mod detect;
 mod erase;
 mod error;
+pub mod recheck;
 pub mod repin;
 mod resolve;
 mod sweep;
@@ -71,6 +72,11 @@ pub struct Detection {
     pub questions: Vec<QuestionId>,
     /// `(supporter, supported)` edges added.
     pub supports: Vec<(ClaimId, ClaimId)>,
+    /// `(new claim, other claim)`: the contradictions recorded by this call (spec 0199). A pair
+    /// that already had a `contradicts` edge, in any state of its conflict, is not listed.
+    pub contradictions: Vec<(ClaimId, ClaimId)>,
+    /// The conflicts this call opened, as opposed to extended or merged into another.
+    pub opened: Vec<ConflictId>,
     pub commit: Option<Commit>,
 }
 
@@ -190,6 +196,26 @@ impl ConflictEngine {
     pub fn with_check_concurrency(mut self, max: usize) -> Self {
         self.check_concurrency = max.max(1);
         self
+    }
+
+    /// The same engine asking `model` instead (spec 0199: the re-check pass counts its calls and
+    /// stops at a ceiling by wrapping the tenant's model). Everything else is shared: the graph,
+    /// the index, the kept sets and the settings. The bookkeeping of unusable replies
+    /// (`sweep`) starts empty.
+    #[must_use]
+    pub fn with_model(&self, model: Arc<dyn ChatModel>) -> Self {
+        Self {
+            graph: self.graph.clone(),
+            model,
+            config: self.config.clone(),
+            index: self.index.clone(),
+            retries: sweep::Retries::default(),
+            per_claim_reads: self.per_claim_reads,
+            carry: self.carry.clone(),
+            shared: self.shared.clone(),
+            per_subject_reads: self.per_subject_reads,
+            check_concurrency: self.check_concurrency,
+        }
     }
 
     /// Also draws candidates from the claims nearest in meaning to each new claim. Use the

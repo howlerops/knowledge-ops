@@ -239,6 +239,8 @@ pub(crate) struct Run<'a> {
     /// confirmed to be about one matter: the cross-subject gate of `record_contradiction` lets
     /// them through. Ordered ids.
     pub(crate) vouched: BTreeSet<(NodeId, NodeId)>,
+    /// Conflicts this run opened (not extended): reported as `Detection::opened` unless merged away.
+    created: BTreeSet<ConflictId>,
     pub(crate) out: Detection,
 }
 
@@ -698,6 +700,7 @@ impl Run<'_> {
         }
         self.contradicts.insert(ordered(nn, en));
         self.changes.put_edge(Edge::new(CONTRADICTS, nn, en));
+        self.out.contradictions.push((n, e));
 
         let (Some(nrec), Some(erec)) = (self.claims.get(&n).cloned(), self.claims.get(&e).cloned())
         else {
@@ -761,6 +764,7 @@ impl Run<'_> {
             },
         );
         self.mark(cid);
+        self.created.insert(cid);
 
         let question = Question {
             id: QuestionId::new(),
@@ -1399,10 +1403,13 @@ impl<'a> Run<'a> {
             contradicts: BTreeSet::new(),
             supports: BTreeSet::new(),
             vouched: BTreeSet::new(),
+            created: BTreeSet::new(),
             out: Detection {
                 conflicts: Vec::new(),
                 questions: Vec::new(),
                 supports: Vec::new(),
+                contradictions: Vec::new(),
+                opened: Vec::new(),
                 commit: None,
             },
         })
@@ -1417,6 +1424,10 @@ impl<'a> Run<'a> {
         job: &str,
         message: String,
     ) -> Result<Detection, ConflictError> {
+        self.out.opened = std::mem::take(&mut self.created)
+            .into_iter()
+            .filter(|c| !self.merged_away.contains(c))
+            .collect();
         for cid in std::mem::take(&mut self.touched) {
             if let Some(rec) = self.conflicts.get(&cid) {
                 self.changes.put_record(rec)?;
@@ -1780,12 +1791,7 @@ pub(crate) async fn apply(
         return Ok(Applied::Done(Box::new(detection)));
     }
     if plan.findings.is_empty() {
-        return Ok(Applied::Done(Box::new(Detection {
-            conflicts: Vec::new(),
-            questions: Vec::new(),
-            supports: Vec::new(),
-            commit: None,
-        })));
+        return Ok(Applied::Done(Box::default()));
     }
     let store = graph.system_store(ctx)?;
     let message = format!("detect conflicts for {} new claim(s)", plan.order.len());

@@ -672,3 +672,20 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - Tests: `tests/model_phase.rs` (a gated model: the lane takes the next save while checks wait, one group's
   checks at a time, an erase during the model phase, a dropped drain, another tenant),
   `crates/conflict/tests/detect_plan.rs`, `crates/control-pg/tests/lane_jobs_in_flight.rs`.
+
+## Re-check pass (spec 0199)
+
+- `Job::RecheckConflicts{tenant, pass}`: one batch (`DEFAULT_BATCH` = 8 claims, at most the calls left) per
+  job. `worker/recheck.rs::run_batch` reads the pass node, takes the batch after the cursor, drops erased
+  claims, runs `detect` through `CountingChat`, settles what was found (beliefs, stale packs), writes the
+  cursor and counters (compare-and-set against the state it read) and enqueues the next batch at the back
+  of the queue, so saves queued earlier run first (at most one batch ahead of a live save).
+- Ceiling: `CountingChat` counts detection requests and refuses the one past `max_model_calls`
+  (`NotPermitted`); the pass then ends `stopped_at_cap` without advancing the cursor. Settle's own calls are
+  metered but not counted. `DEFAULT_RECHECK_MODEL_CALLS` = 500 (the API lowers it to the tenant's token
+  quota left / 1,500 when one is set).
+- Restart: the cursor is in the graph. `start_recheck` on a running pass with no job returns `Resumed`;
+  `Job::Tick` calls `resume_orphaned_recheck`; a dead-lettered batch ends the pass as `failed`.
+- `RecheckStart::AlreadyRunning` is an `Ok` variant (the API makes it a 409), not an error.
+- The settle sweep is not run by the pass (one uncapped call per claim per open conflict; redundant).
+- Tests: `tests/recheck.rs`.

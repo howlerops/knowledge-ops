@@ -1294,6 +1294,76 @@ pub(crate) async fn conflict_evidence_json(
     out
 }
 
+/// The evidence of each of `conflicts` (a conflict and the claims on its sides), in order: what
+/// [`conflict_evidence_json`] gives for each, without a read per conflict for the many that have
+/// no file at all.
+///
+/// One store read (`Store::edges_to_ever`, a system read that covers every commit) names the
+/// conflicts any file was ever attached to. A conflict it does not name has nothing attached
+/// now, and gets the empty evidence of its sides without being read; the others (few, the files
+/// attached as evidence) are read as before, several at a time. A store that cannot answer the
+/// one read gets every conflict read as before.
+pub(crate) async fn conflicts_evidence_json(
+    auth: &Authed,
+    conflicts: &[(ConflictId, Vec<ClaimId>)],
+) -> Vec<Value> {
+    if auth.rt.files().is_err() {
+        return conflicts
+            .iter()
+            .map(|_| json!({ "items": [], "hidden": 0, "sides": {} }))
+            .collect();
+    }
+    let ctx = auth.ctx().with_actor(ko_kernel::Actor::System);
+    let ever: Option<std::collections::BTreeSet<NodeId>> = match auth.rt.graph.system_store(&ctx) {
+        Ok(store) => {
+            let ids: Vec<NodeId> = conflicts.iter().map(|(c, _)| (*c).into()).collect();
+            store
+                .edges_to_ever(&ctx, &ids, ATTACHED_TO_EDGE)
+                .await
+                .ok()
+                .map(|edges| edges.into_iter().map(|e| e.to).collect())
+        }
+        Err(_) => None,
+    };
+    let mut out: Vec<Value> = conflicts
+        .iter()
+        .map(|(_, sides)| no_evidence_json(sides))
+        .collect();
+    let named: Vec<usize> = (0..conflicts.len())
+        .filter(|i| {
+            ever.as_ref()
+                .is_none_or(|n| n.contains(&NodeId::from(conflicts[*i].0)))
+        })
+        .collect();
+    for chunk in named.chunks(EVIDENCE_READS_AT_ONCE) {
+        let reads = chunk
+            .iter()
+            .map(|i| conflict_evidence_json(auth, conflicts[*i].0, &conflicts[*i].1));
+        for (i, evidence) in chunk.iter().zip(futures::future::join_all(reads).await) {
+            out[*i] = evidence;
+        }
+    }
+    out
+}
+
+/// The edge `ko-files` draws from a file to what it is attached to (`ko-files` keeps it
+/// private; the evidence tests fail if the two differ).
+const ATTACHED_TO_EDGE: &str = "attached_to";
+const EVIDENCE_READS_AT_ONCE: usize = 8;
+
+/// The evidence of a conflict nothing is attached to, as [`conflict_evidence_json`] shows it.
+fn no_evidence_json(sides: &[ClaimId]) -> Value {
+    let empty = attachments_json(&Attachments::default());
+    let mut out = empty.clone();
+    out["sides"] = Value::Object(
+        sides
+            .iter()
+            .map(|side| (side.to_string(), empty.clone()))
+            .collect(),
+    );
+    out
+}
+
 /// The files attached to a turn and to its thread, for a thread read. Empty when the server
 /// has no vault.
 pub(crate) async fn turn_attachments(auth: &Authed, turn: ko_chat::TurnId) -> Option<Attachments> {
