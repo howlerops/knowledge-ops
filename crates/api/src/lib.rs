@@ -268,7 +268,19 @@ fn api_routes() -> Router<ApiState> {
                 .get(files::list),
         )
         .route("/v1/files/{id}", get(files::get).delete(files::erase))
-        .route("/v1/files/{id}/text", get(files::text))
+        // Documents written in the app and their versions (spec 0205). The static
+        // `documents` segment wins over `{id}`.
+        .route("/v1/files/documents", post(files::create_document))
+        .route(
+            "/v1/files/{id}/text",
+            get(files::text).put(files::save_text),
+        )
+        .route("/v1/files/{id}/versions", get(files::versions))
+        .route("/v1/files/{id}/versions/{n}", get(files::version))
+        .route(
+            "/v1/files/{id}/versions/{n}/restore",
+            post(files::restore_version),
+        )
         .route("/v1/files/{id}/content", get(files::content))
         .route("/v1/files/{id}/download-link", post(files::download_link))
         .route("/v1/files/{id}/perceptions", post(files::perceive))

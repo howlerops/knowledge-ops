@@ -211,7 +211,17 @@ pub async fn erase_person(
     let custom = crate::custom::erase_person(&auth.rt, &ctx, person)
         .await
         .map_err(ApiError::from)?;
+    // Their authorship of document versions (spec 0205): the author and note of each version
+    // they wrote are blanked in one marked commit, so the purge reaches older stored versions.
+    let authorship = match auth.rt.files() {
+        Ok(files) => files
+            .erase_person_authorship(&auth.rt.system_ctx(), person, now)
+            .await
+            .map_err(ApiError::from)?,
+        Err(_) => None,
+    };
     let mut commits = erasure.commits.clone();
+    commits.extend(authorship.iter().cloned());
     commits.extend(custom.commit.iter().cloned());
     commits.extend(slack.commit.iter().cloned());
     commits.extend(chat.commits.iter().cloned());
@@ -220,6 +230,7 @@ pub async fn erase_person(
     commits.extend(notes.commit.iter().cloned());
     commits.extend(interviews.commit.iter().cloned());
     if custom.commit.is_some()
+        || authorship.is_some()
         || slack.commit.is_some()
         || !chat.commits.is_empty()
         || records.commit.is_some()

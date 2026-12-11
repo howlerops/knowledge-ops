@@ -827,3 +827,18 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   golden texts in it were recorded from the one-read-per-side list. `the_whole_cost_is_constant` is
   `#[ignore]`d until `ko-graph`'s `View::nodes` checks claims for an erasure together (each claim read costs
   two store calls otherwise); run it with `--ignored`.
+
+## Vault documents and versions (spec 0205, ADR 0021, `files.rs`, `tests/files_documents.rs`)
+
+- `POST /v1/files/documents` {name, kind: markdown|table|chart, text, placement/labels as upload, origin?
+  {thread, message}} -> 201 item. `PUT /v1/files/{id}/text` {text, base_version, note?} -> item + `work`.
+  Bodies up to 16 MiB (`DocJson`; other routes keep 1 MiB).
+- `GET /v1/files/{id}/versions` -> rows `{n, author, author_name, at, note, size, current}` newest first, from one
+  node read (no version text). `GET .../versions/{n}` adds `text`. `POST .../versions/{n}/restore` makes a new version.
+- `GET /v1/files/{id}` and `/text` gain `kind`, `version`, `editable`, `origin` (origin only if the viewer can read the thread).
+- Errors: 409 `version_conflict` (`current` at top level and in `details`), 409 `not_ready`, 422 `not_editable`
+  (binary uploads), `invalid_chart`, `note_too_long`, `unknown_origin`, 404 unknown version, 410 `version_gone`.
+- Rights: owner or admin (no team-edit right exists); `LabelNotHeld` applies. Saves audit `create_document`,
+  `save_document`, `restore_version`; a save enqueues `Job::Settle` per erased commit and `Job::Ingest` for the new text
+  (not for personal or thread items).
+- `/var/tmp/0205.patch` (not applied) hooks person erasure in `admin.rs`; its test is `#[ignore]`d.

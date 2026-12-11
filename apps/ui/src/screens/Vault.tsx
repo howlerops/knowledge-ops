@@ -185,7 +185,7 @@ function UploadCard() {
       </If>
       <If when={compact()}>
         <View class="flex-row items-center gap-3">
-          <Button label="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
+          <Button label={windowSize().width < 360 ? "Upload" : "Upload files"} accessibilityLabel="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
           <Text class="min-w-0 flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
             {uploadOptions() ? "" : choiceLabel()}
           </Text>

@@ -18,6 +18,7 @@ use ko_policy::{Authorized, Principal};
 use ko_store::Ref;
 
 use crate::behind::behind;
+use crate::blocks::sanitize_blocks;
 use crate::compose::compose;
 use crate::follow_up;
 use crate::renumber::renumber;
@@ -675,6 +676,7 @@ impl AnswerEngine {
             &behind,
             &conflicts,
             files,
+            self.config.blocks,
         )
         .await?;
         let mut files_used: Vec<String> = Vec::new();
@@ -721,7 +723,18 @@ impl AnswerEngine {
             });
         }
         // The reader sees citation numbers 1..n in the order they appear in the text.
-        let (answer_text, citations) = renumber(&composed.out.answer, citations);
+        // Blocks (spec 0206) are checked here, against the numbers the composer used and the
+        // statements they name: what is not valid becomes Markdown or goes. The model's text is
+        // never trusted to have followed the voice.
+        let statements: BTreeMap<usize, String> = citations
+            .iter()
+            .map(|c| (c.index, c.statement.clone()))
+            .collect();
+        let clean = sanitize_blocks(&composed.out.answer, &statements, self.config.blocks);
+        for note in &clean.notes {
+            tracing::debug!(kind = %note.kind, valid = note.valid_as_written, outcome = ?note.outcome, "answer block");
+        }
+        let (answer_text, citations) = renumber(&clean.text, citations);
         let views_only = !citations.is_empty()
             && citations
                 .iter()

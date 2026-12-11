@@ -4,6 +4,8 @@
 //! The check is not run when answering. Tests and the eval (`docs/evals/0204-answer-voice.md`)
 //! use it to measure what a model actually wrote.
 
+use crate::blocks::{Segment, parse_blocks};
+
 /// The voice rules, appended to the composer's system prompt. The output is Markdown.
 pub const VOICE: &str = " Voice: `answer` is Markdown, read on a phone, so keep it short and broken up. Put the \
 answer to the question first, in one or two sentences. Then give only what supports it, and \
@@ -29,6 +31,39 @@ or split it), and no statement without one when a numbered statement supports it
 was asked is not recorded, say so in one short line. A disagreement is shown to the person \
 by the app next to your answer: mention it in one short line (the two figures), do not \
 retell it.";
+
+/// Added after [`VOICE`] when the surface can draw blocks (`AnswerConfig::blocks`, spec 0206).
+/// With blocks off the prompt does not mention them.
+pub const BLOCKS_VOICE: &str = r#" Blocks: the app can draw a table, a chart, headline figures or steps from a fenced block.
+Use one only when it clearly fits, otherwise write plain Markdown. Use `ko:table` for a comparison of two or more
+things on the same attributes with three or more rows or columns; `ko:chart` for a series over time, a ranking of
+four or more numbers, or shares of a whole (percentages of a total are a pie chart, even with three slices, never a table or a list); `ko:figures` when one to four headline numbers are asked for as such;
+`ko:steps` for a procedure of three or more steps. A small comparison stays a Markdown table, and everything else
+is plain text. At most two blocks in an answer. One sentence of answer always comes first, then the block; a block
+replaces the list or table it would repeat, so never write both. A block is a fence on its own lines: the opening
+line is ```ko:table (or ko:chart, ko:figures, ko:steps), the next line is one JSON object, the last line is ```.
+Copy every figure in a block unchanged from the numbered statements it cites: never add, average, round or
+convert; when a figure is not stated, use null or leave the row out. Each row, series, figure and step has `cite`,
+the numbers of the statements it rests on (a list of numbers, not [n] marks), and never put [n] marks inside block
+text. Text in a block is short plain text: no HTML, no links, no Markdown. Leave `id` out. Formats, with example
+numbers:
+table (kind is text, number, money, percent or date; at most 8 columns, 50 rows):
+```ko:table
+{"v":1,"type":"table","title":"Monthly price","columns":[{"key":"name","label":"Rival","kind":"text"},{"key":"price","label":"Price","kind":"money","unit":"USD"}],"rows":[{"cells":{"name":"Acme","price":900},"cite":[1]},{"cells":{"name":"Beta","price":700},"cite":[2]}]}
+```
+chart (kind is bar, line, area or pie; line for time, bar for a ranking, pie for shares with one series; at most 6
+series and 60 x values; one value per x value, null for a gap):
+```ko:chart
+{"v":1,"type":"chart","kind":"line","title":"Revenue","x":{"label":"Quarter","values":["Q1","Q2","Q3"]},"series":[{"name":"Revenue","unit":"USD","values":[1.2,3.4,2.8],"cite":[1,2]}]}
+```
+figures (1 to 4 items; `value` is text, `unit` and `change` are optional):
+```ko:figures
+{"v":1,"type":"figures","items":[{"label":"Payment terms","value":"Net 30","cite":[3]},{"label":"Rebate","value":"3","unit":"%","change":"up from 2%","cite":[4]}]}
+```
+steps (2 to 12 items, `detail` optional):
+```ko:steps
+{"v":1,"type":"steps","items":[{"title":"Send the form","detail":"Within 30 days","cite":[2]},{"title":"Wait for approval","cite":[2]},{"title":"Start the trial","cite":[5]}]}
+```"#;
 
 /// Openings that waste the first line of an answer, lowercase.
 const BANNED_OPENINGS: &[&str] = &[
@@ -90,8 +125,13 @@ pub struct VoiceReport {
     pub bullets: usize,
     pub headings: usize,
     pub tables: usize,
-    /// Why the Markdown is not well formed. Empty when it is.
+    /// Why the Markdown is not well formed (an invalid `ko:` block counts). Empty when it is.
     pub malformed: Vec<String>,
+    /// `ko:` blocks (spec 0206) in the text, valid or not. A block is one unit: its JSON does
+    /// not count toward `words` or the paragraph measures, and its marks are not read.
+    pub blocks: usize,
+    /// `true` when the first thing in the text is a block, with no sentence before it.
+    pub block_first: bool,
 }
 
 impl VoiceReport {
@@ -107,8 +147,27 @@ impl VoiceReport {
 
 /// Measures `text`, a composed answer, against the voice.
 pub fn check_voice(text: &str) -> VoiceReport {
-    let lines: Vec<&str> = text.lines().collect();
     let mut malformed = Vec::new();
+    // A block is one unit: it is checked as a block and leaves the prose measures alone.
+    let mut prose = String::new();
+    let mut blocks = 0;
+    let mut block_first = false;
+    for segment in parse_blocks(text) {
+        match segment {
+            Segment::Markdown(m) => prose.push_str(&m),
+            Segment::Block(_) => {
+                block_first |= blocks == 0 && count_words(&prose) == 0;
+                blocks += 1;
+            }
+            Segment::Rejected { error, .. } => {
+                block_first |= blocks == 0 && count_words(&prose) == 0;
+                blocks += 1;
+                malformed.push(format!("a block is not valid: {error}"));
+            }
+        }
+    }
+    let text = prose.as_str();
+    let lines: Vec<&str> = text.lines().collect();
     let mut bullets = 0;
     let mut headings = 0;
     let mut tables = 0;
@@ -237,6 +296,8 @@ pub fn check_voice(text: &str) -> VoiceReport {
         headings,
         tables,
         malformed,
+        blocks,
+        block_first,
     }
 }
 

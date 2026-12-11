@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use ko_answer::{VOICE, check_voice};
+use ko_answer::{BLOCKS_VOICE, VOICE, check_voice};
 use ko_kernel::*;
 use ko_models::Purpose;
 use serde_json::json;
@@ -33,8 +33,10 @@ async fn the_composer_is_told_the_voice_and_markdown_comes_back_intact_and_renum
     let a = answered(out.unwrap());
 
     let system = t.requests_for(Purpose::Answer)[0].system.clone().unwrap();
+    // Spec 0206: with blocks on (the default) the voice is followed by the blocks rule, which is
+    // then the last thing the composer reads; the 0204 voice text itself is unchanged.
     assert!(
-        system.ends_with(VOICE),
+        system.ends_with(BLOCKS_VOICE) && system.contains(VOICE),
         "the voice is the last thing the composer reads"
     );
     assert!(system.contains("Put the answer to the question first"));
@@ -81,5 +83,5 @@ async fn the_voice_comes_after_the_context_rule() {
     out.unwrap();
     let system = t.requests_for(Purpose::Answer)[0].system.clone().unwrap();
     assert!(system.contains("context only"));
-    assert!(system.ends_with(VOICE));
+    assert!(system.ends_with(BLOCKS_VOICE) && system.contains(VOICE));
 }

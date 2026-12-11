@@ -60,8 +60,8 @@ has no way to retract a claim while keeping its source readable.
   a long document costs as many erase commits as it has chunks. Every save re-ingests the whole
   text (the model reads it all again), as a replaced upload would.
 - A chart is ingested as its JSON text like any document; it adds little. A crash between a save's
-  commit and the end of its erases leaves old sources live until the next save, erase or repair
-  pass reads `retired`; no sweep exists yet.
+  commit and the end of its erases leaves old sources live until the next save or the item's erase
+  reads `retired`; `held_sources` keeps them from being ingested meanwhile. No background sweep exists yet.
 - Edited uploads lose nothing but are served as text afterwards (`content` returns the current text).
 
 ## Alternatives considered

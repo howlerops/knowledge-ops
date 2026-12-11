@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::behind::Behind;
 use crate::types::{AnswerError, AskContext, AttachedText};
-use crate::voice::VOICE;
+use crate::blocks::{Raw, for_context, split_fences};
+use crate::voice::{BLOCKS_VOICE, VOICE};
 use crate::walk::Cand;
 
 const SYSTEM: &str = "You answer a person's question from numbered statements taken from the \
@@ -71,7 +72,21 @@ pub(crate) struct ComposeOut {
 
 /// A pack summary cites its own claims as `[1]`, `[2, 3]`; those numbers mean nothing here and
 /// collide with the numbered statements, so the markers are dropped (with the space before).
+/// A block (spec 0206) is one unit: its fence is left as written.
 pub(crate) fn strip_markers(text: &str) -> String {
+    if !text.contains("```") {
+        return strip_marks(text);
+    }
+    split_fences(text)
+        .into_iter()
+        .map(|piece| match piece {
+            Raw::Markdown(m) => strip_marks(&m),
+            Raw::Fence { raw, .. } => raw,
+        })
+        .collect()
+}
+
+fn strip_marks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -135,6 +150,7 @@ pub(crate) async fn compose(
     behind: &Behind,
     conflicts: &[Conflict],
     files: &[AttachedText],
+    blocks: bool,
 ) -> Result<Composed, AnswerError> {
     let numbered: Vec<ClaimId> = ranked.iter().map(|(id, _)| *id).collect();
     let number_of: BTreeMap<ClaimId, usize> = numbered
@@ -152,7 +168,11 @@ pub(crate) async fn compose(
     if !ctx.history.is_empty() {
         prompt.push_str("\nConversation so far (context only):\n");
         for t in &ctx.history {
-            prompt.push_str(&format!("User: {}\nAssistant: {}\n", t.question, t.answer));
+            prompt.push_str(&format!(
+                "User: {}\nAssistant: {}\n",
+                t.question,
+                for_context(&t.answer)
+            ));
         }
     }
     if !ctx.memories.is_empty() {
@@ -254,10 +274,13 @@ pub(crate) async fn compose(
         system.push_str(FILES_RULE);
     }
     system.push_str(VOICE);
+    if blocks {
+        system.push_str(BLOCKS_VOICE);
+    }
     let request = ChatRequest::new(Purpose::Answer, prompt)
         .with_system(system)
         .with_schema(schema(sent_files > 0))
-        .with_max_tokens(2048);
+        .with_max_tokens(if blocks { 3072 } else { 2048 });
     let out: ComposeOut = chat.chat(request).await?.parse()?;
     Ok(Composed {
         out,

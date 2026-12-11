@@ -64,65 +64,7 @@ impl ChatModel for Wrapped {
     }
 }
 
-/// Numbers in `text` as digit strings without `$`, `%` and thousands commas; citation marks and
-/// list numbers (`1. `) are not numbers.
-fn numbers(text: &str) -> Vec<String> {
-    let mut plain = String::new();
-    for line in text.lines() {
-        let t = line.trim_start();
-        let digits = t.chars().take_while(char::is_ascii_digit).count();
-        let line = if digits > 0
-            && t[digits..].starts_with(['.', ')'])
-            && t[digits + 1..].starts_with(' ')
-        {
-            &t[digits + 1..]
-        } else {
-            line
-        };
-        plain.push_str(line);
-        plain.push('\n');
-    }
-    let mut out = Vec::new();
-    let mut rest = plain.as_str();
-    let mut stripped = String::new();
-    while let Some(open) = rest.find('[') {
-        stripped.push_str(&rest[..open]);
-        let after = &rest[open..];
-        match after.find(']') {
-            Some(close)
-                if after[1..close]
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || c == ',' || c == ' ' || c == 'A') =>
-            {
-                stripped.push(' ');
-                rest = &after[close + 1..];
-            }
-            _ => {
-                stripped.push('[');
-                rest = &after[1..];
-            }
-        }
-    }
-    stripped.push_str(rest);
-    let mut cur = String::new();
-    let chars: Vec<char> = stripped.chars().collect();
-    for (i, c) in chars.iter().enumerate() {
-        let continues = (*c == ',' || *c == '.')
-            && !cur.is_empty()
-            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
-        if c.is_ascii_digit() || continues {
-            if *c != ',' {
-                cur.push(*c);
-            }
-        } else if !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
+use ko_answer::numbers_in as numbers;
 
 /// The figures the question itself carries, and those of the cited statements, are allowed.
 fn numbers_right(

@@ -139,7 +139,11 @@ impl Files {
 
     // ---- reading -----------------------------------------------------------------------
 
-    pub(crate) async fn read(&self, ctx: &TenantCtx, id: ItemId) -> Result<(Stored, View), FilesError> {
+    pub(crate) async fn read(
+        &self,
+        ctx: &TenantCtx,
+        id: ItemId,
+    ) -> Result<(Stored, View), FilesError> {
         let view = self.graph.view(ctx, &Ref::main()).await?;
         let stored = self.stored_in(&view, id).await?;
         Ok((stored, view))
@@ -1227,7 +1231,11 @@ impl Files {
         Ok(Changed { item, commit })
     }
 
-    pub(crate) async fn get_system(&self, ctx: &TenantCtx, item: ItemId) -> Result<Item, FilesError> {
+    pub(crate) async fn get_system(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+    ) -> Result<Item, FilesError> {
         let system = sys(ctx);
         let view = self.graph.view(&system, &Ref::main()).await?;
         Ok(self.stored_in(&view, item).await?.item)

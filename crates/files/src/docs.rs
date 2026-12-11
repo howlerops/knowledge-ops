@@ -22,9 +22,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::FilesError;
-use crate::files::{
-    Files, Plan, chunk, clean_name, is_admin, person_of, retry, sys, uri_of,
-};
+use crate::files::{Files, Plan, chunk, clean_name, is_admin, person_of, retry, sys, uri_of};
 use crate::item::{ATTACHED_TO, ITEM_TYPE, Stored};
 use crate::types::{Erased, Extraction, Item, ItemId, Placement, ThreadId, TurnId};
 
@@ -257,9 +255,13 @@ where
     let mut attempt = 0;
     loop {
         match f().await {
-            Err(DocError::Files(FilesError::Graph(GraphError::Store(
-                StoreError::HeadMoved { .. },
-            )))) if attempt < 4 => attempt += 1,
+            Err(DocError::Files(FilesError::Graph(GraphError::Store(StoreError::HeadMoved {
+                ..
+            }))))
+                if attempt < 4 =>
+            {
+                attempt += 1
+            }
             other => return other,
         }
     }
@@ -388,7 +390,8 @@ impl Files {
     pub async fn doc_state(&self, ctx: &TenantCtx, id: ItemId) -> Result<DocState, FilesError> {
         let (stored, view) = self.read(ctx, id).await?;
         let kind = Self::kind_of(&stored);
-        let ready = stored.doc.is_some() || matches!(stored.item.extraction, Extraction::Done { .. });
+        let ready =
+            stored.doc.is_some() || matches!(stored.item.extraction, Extraction::Done { .. });
         let editable = kind.is_some() && ready && Self::may_edit(&view, &stored);
         let origin = match stored.doc.as_ref().and_then(|d| d.origin) {
             Some(o) if view.node(o.thread.into()).await?.is_some() => Some(o),
@@ -423,13 +426,14 @@ impl Files {
         n: u32,
     ) -> Result<VersionText, DocError> {
         let (stored, _) = self.read(ctx, id).await?;
-        let mut info = Self::rows(&stored)
-            .into_iter()
-            .find(|r| r.n == n)
-            .ok_or_else(|| match &stored.doc {
-                Some(d) if n >= 1 && n <= d.dropped_through => DocError::VersionGone,
-                _ => DocError::NoSuchVersion,
-            })?;
+        let mut info =
+            Self::rows(&stored)
+                .into_iter()
+                .find(|r| r.n == n)
+                .ok_or(match &stored.doc {
+                    Some(d) if (1..=d.dropped_through).contains(&n) => DocError::VersionGone,
+                    _ => DocError::NoSuchVersion,
+                })?;
         let text = self.version_text(ctx, &stored, n).await?;
         let mut one = [info.clone()];
         self.mask(ctx, &mut one).await?;
@@ -595,7 +599,8 @@ impl Files {
             origin: new.origin,
             retired: Vec::new(),
         };
-        let written = retry(|| self.write_document(ctx, person, &item, &doc, &sources, &plan)).await;
+        let written =
+            retry(|| self.write_document(ctx, person, &item, &doc, &sources, &plan)).await;
         match written {
             Ok(commit) => Ok(Saved {
                 version: 1,
@@ -634,10 +639,9 @@ impl Files {
             .await?;
         let mut scopes = plan.ids.clone();
         if let Some(team) = plan.ensure_team {
-            scopes.insert(tx.ensure_scope(
-                ko_kernel::ScopeKind::Team(team),
-                &format!("team:{team}"),
-            )?);
+            scopes.insert(
+                tx.ensure_scope(ko_kernel::ScopeKind::Team(team), &format!("team:{team}"))?,
+            );
         }
         tx.put(Record {
             value: Document {
@@ -675,9 +679,16 @@ impl Files {
             }
             _ => {}
         }
-        let derived = sources.iter().map(|s| s.id).collect();
+        // Not `derived_from` the sources: the graph deletes a non-kernel node whose creating
+        // commit derives only from sources that are all erased, and the item outlives its
+        // first version (an upload's commit has none either).
         Ok(tx
-            .commit_at(Cause::Human, "create document", derived, item.uploaded_at)
+            .commit_at(
+                Cause::Human,
+                "create document",
+                Vec::new(),
+                item.uploaded_at,
+            )
             .await?
             .id)
     }
@@ -774,11 +785,17 @@ impl Files {
             author: person,
             now,
         };
-        let outcome = retry_doc(|| self.write_version(ctx, id, kind, base_version, &w, &rev, first.as_deref())).await;
+        let outcome = retry_doc(|| {
+            self.write_version(ctx, id, kind, base_version, &w, &rev, first.as_deref())
+        })
+        .await;
         let (item, version, commit, new_sources, retired, dropped) = match outcome {
             Ok(done) => done,
             Err(e) => {
-                if let Err(cleanup) = self.drop_versions(tenant, id, made.iter().map(String::as_str)).await {
+                if let Err(cleanup) = self
+                    .drop_versions(tenant, id, made.iter().map(String::as_str))
+                    .await
+                {
                     tracing::warn!(error = %cleanup, "could not remove the text of a refused save");
                 }
                 return Err(e);
@@ -815,7 +832,17 @@ impl Files {
         w: &Write,
         rev: &str,
         first: Option<&str>,
-    ) -> Result<(Item, u32, CommitId, Vec<SourceId>, Vec<SourceId>, Vec<String>), DocError> {
+    ) -> Result<
+        (
+            Item,
+            u32,
+            CommitId,
+            Vec<SourceId>,
+            Vec<SourceId>,
+            Vec<String>,
+        ),
+        DocError,
+    > {
         let system = sys(ctx);
         let head = self.head(&system).await?;
         let view = self.graph.view(&system, &Ref::Commit(head.clone())).await?;
@@ -1037,9 +1064,14 @@ impl Files {
             }
             tx.put_node(ErasureMark::text(person, blanked, now.timestamp_millis()).to_node()?)?;
             Ok(Some(
-                tx.commit_at(Cause::Human, "erase authorship of document versions", Vec::new(), now)
-                    .await?
-                    .id,
+                tx.commit_at(
+                    Cause::Human,
+                    "erase authorship of document versions",
+                    Vec::new(),
+                    now,
+                )
+                .await?
+                .id,
             ))
         })
         .await

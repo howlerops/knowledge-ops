@@ -38,13 +38,19 @@ export async function overflowing(page) {
       if (r.width === 0 || r.height === 0) continue;
       // The nearest box with its own edge, and whether something between clips or scrolls sideways.
       let card = null, clipped = false;
+      // A row that scrolls sideways on purpose (a row of filter pills) is its own edge, wherever its pills sit.
+      for (let n = run.parentElement; n && n !== document.body; n = n.parentElement) {
+        if (clipsX(getComputedStyle(n)) && n.scrollWidth > n.clientWidth + 1) { clipped = true; break; }
+      }
+      if (clipped) continue;
       for (let n = run.parentElement; n && n !== document.body; n = n.parentElement) {
         const s = getComputedStyle(n);
         if (n.classList.contains("nsh-root") || n.id === "app") break;
         if (clipsX(s)) {
-          // A box that clips its own text (a one-line label with an ellipsis) or scrolls is its own edge.
+          // A box that clips its own text (a one-line label with an ellipsis), or a row that scrolls sideways on purpose
+          // (a row of filter pills), is its own edge.
           const b = n.getBoundingClientRect();
-          if (b.width > 0 && b.width < viewport) { clipped = true; break; }
+          if ((b.width > 0 && b.width < viewport) || n.scrollWidth > n.clientWidth + 1) { clipped = true; break; }
         }
         if (hasOwnBox(s)) {
           const b = n.getBoundingClientRect();

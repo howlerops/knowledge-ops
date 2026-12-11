@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::blocks::{Raw, load, render_block, split_fences};
 use crate::types::Citation;
 
 /// Rewrites the `[n]` markers in `text` and the citations' `index` so that the numbers the
@@ -9,79 +10,134 @@ use crate::types::Citation;
 /// composer used (their position in the candidate list). A marker that names no citation is
 /// dropped. Citations the text never mentions follow the mentioned ones, in their given order.
 pub(crate) fn renumber(text: &str, citations: Vec<Citation>) -> (String, Vec<Citation>) {
-    let known: BTreeMap<usize, usize> = citations
-        .iter()
-        .enumerate()
-        .map(|(pos, c)| (c.index, pos))
-        .collect();
-    let mut display: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut next = 1usize;
+    let mut n = Numberer {
+        known: citations
+            .iter()
+            .enumerate()
+            .map(|(pos, c)| (c.index, pos))
+            .collect(),
+        display: BTreeMap::new(),
+        next: 1,
+    };
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find(']') else {
-            out.push_str(&rest[open..]);
-            rest = "";
-            break;
-        };
-        let inner = &after[..close];
-        match parse_group(inner) {
-            Some(nums) => {
-                let mut shown = Vec::new();
-                for n in nums {
-                    if !known.contains_key(&n) {
-                        continue;
-                    }
-                    let d = *display.entry(n).or_insert_with(|| {
-                        let d = next;
-                        next += 1;
-                        d
-                    });
-                    if !shown.contains(&d) {
-                        shown.push(d);
+    for piece in split_fences(text) {
+        match piece {
+            Raw::Markdown(s) => out.push_str(&n.text(&s)),
+            // A block is one unit: its `cite` lists are renumbered with the text around it and
+            // its text is left alone. A fence that is not a valid block (the server removes
+            // those first) is treated as text.
+            Raw::Fence {
+                kind,
+                body,
+                closed,
+                raw,
+            } => match load(&kind, &body, closed) {
+                Ok(mut block) => {
+                    block.for_each_cite(&mut |c| *c = n.cites(c));
+                    out.push_str(&render_block(&block));
+                    if raw.ends_with('\n') {
+                        out.push('\n');
                     }
                 }
-                if shown.is_empty() {
-                    // A marker for nothing the reader can see: drop it and the space before it.
-                    if out.ends_with(' ') {
-                        out.pop();
-                    }
-                } else {
-                    let joined: Vec<String> = shown.iter().map(usize::to_string).collect();
-                    out.push('[');
-                    out.push_str(&joined.join(", "));
-                    out.push(']');
-                }
-            }
-            None => {
-                out.push('[');
-                out.push_str(inner);
-                out.push(']');
-            }
+                Err(_) => out.push_str(&n.text(&raw)),
+            },
         }
-        rest = &after[close + 1..];
     }
-    out.push_str(rest);
 
     // Citations never mentioned in the text come last.
     for c in &citations {
-        display.entry(c.index).or_insert_with(|| {
-            let d = next;
-            next += 1;
+        n.display.entry(c.index).or_insert_with(|| {
+            let d = n.next;
+            n.next += 1;
             d
         });
     }
     let mut renumbered: Vec<Citation> = citations
         .into_iter()
         .map(|mut c| {
-            c.index = display.get(&c.index).copied().unwrap_or(c.index);
+            c.index = n.display.get(&c.index).copied().unwrap_or(c.index);
             c
         })
         .collect();
     renumbered.sort_by_key(|c| c.index);
     (out, renumbered)
+}
+
+/// The display numbers handed out so far.
+struct Numberer {
+    /// Composer number to position in the citation list.
+    known: BTreeMap<usize, usize>,
+    display: BTreeMap<usize, usize>,
+    next: usize,
+}
+
+impl Numberer {
+    fn show(&mut self, n: usize) -> Option<usize> {
+        if !self.known.contains_key(&n) {
+            return None;
+        }
+        let next = &mut self.next;
+        Some(*self.display.entry(n).or_insert_with(|| {
+            let d = *next;
+            *next += 1;
+            d
+        }))
+    }
+
+    /// A `cite` list: known numbers only, shown, once each, ascending.
+    fn cites(&mut self, cite: &[usize]) -> Vec<usize> {
+        let mut shown: Vec<usize> = cite.iter().filter_map(|n| self.show(*n)).collect();
+        shown.sort_unstable();
+        shown.dedup();
+        shown
+    }
+
+    /// Markdown: the `[n]` markers.
+    fn text(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find('[') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            let Some(close) = after.find(']') else {
+                out.push_str(&rest[open..]);
+                rest = "";
+                break;
+            };
+            let inner = &after[..close];
+            match parse_group(inner) {
+                Some(nums) => {
+                    let mut shown = Vec::new();
+                    for n in nums {
+                        if let Some(d) = self.show(n)
+                            && !shown.contains(&d)
+                        {
+                            shown.push(d);
+                        }
+                    }
+                    if shown.is_empty() {
+                        // A marker for nothing the reader can see: drop it and the space before it.
+                        if out.ends_with(' ') {
+                            out.pop();
+                        }
+                    } else {
+                        let joined: Vec<String> = shown.iter().map(usize::to_string).collect();
+                        out.push('[');
+                        out.push_str(&joined.join(", "));
+                        out.push(']');
+                    }
+                }
+                None => {
+                    out.push('[');
+                    out.push_str(inner);
+                    out.push(']');
+                }
+            }
+            rest = &after[close + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
 }
 
 /// `1`, `1, 4` or `1,4`: digits separated by commas. Anything else is not a marker.
@@ -186,5 +242,21 @@ mod tests {
     fn adjacent_markers_and_links_are_handled() {
         let (out, _) = renumber("A [4][2] and [see](http://x) [2].", vec![cit(2), cit(4)]);
         assert_eq!(out, "A [1][2] and [see](http://x) [2].");
+    }
+
+    #[test]
+    fn a_blocks_cite_numbers_follow_the_text_and_its_id_stays() {
+        let block = "```ko:figures\n{\"v\":1,\"type\":\"figures\",\"id\":\"b7\",\"items\":[\
+            {\"label\":\"A\",\"value\":\"1\",\"cite\":[9,4]},{\"label\":\"B\",\"value\":\"2\",\"cite\":[4,2,12]}]}\n```\n";
+        let text = format!("Lead [4].\n\n{block}\nAfter [2].\n");
+        let (out, cits) = renumber(&text, vec![cit(2), cit(4), cit(9)]);
+        // 4 -> 1 (text), 9 -> 2 (block, first time), 2 -> 3 (block, first time); 12 is unknown.
+        assert!(out.starts_with("Lead [1].\n\n```ko:figures\n"), "{out}");
+        assert!(out.contains("\"id\":\"b7\""), "{out}");
+        assert!(out.contains("\"cite\":[1,2]"), "{out}");
+        assert!(out.contains("\"cite\":[1,3]"), "{out}");
+        assert!(out.ends_with("```\n\nAfter [3].\n"), "{out}");
+        assert_eq!(indexes(&cits), vec![1, 2, 3]);
+        assert_eq!(cits[1].statement, "claim 9");
     }
 }

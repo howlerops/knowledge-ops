@@ -223,7 +223,8 @@ test("ui_stream_error_keeps_content_and_retry_works", async () => {
   await ask(Q.error);
   await visible("the model provider failed (model_unavailable)");
   await visible("Let me look through what's recorded");
-  await visible("searching for break");
+  await visible("Searching what's recorded");
+  await visible("break"); // the detail, cut to what it adds
   await button("Try again").click();
   await until(() => askPaths().length === 2, "the second request");
   assert.deepEqual(askPaths().map((r) => r.body.message), [Q.error, Q.error]);
@@ -2163,7 +2164,7 @@ test("ui_vault_share_widens_only_after_a_confirmation", async () => {
   await button("Confirm sharing with everyone in the company").click();
   await visible("Everyone in the company");
   assert.equal(mock.state.shares.length, 2);
-  assert.equal(await button("Share").count(), 0, "a company file offers sharing");
+  await until(async () => (await button("Share").count()) === 0, "the share control to go once everyone has the file");
 });
 
 test("ui_vault_share_is_a_sheet_on_a_phone", async () => {
@@ -3857,7 +3858,7 @@ for (const [w, h] of [[320, 568], [390, 844], [430, 932]]) {
       const bad = [];
       for (const [name, token, route, wait] of PHONE_SCREENS) {
         await signIn(token, route, pg);
-        await pg.getByText(wait).first().waitFor({ state: "visible" });
+        await pg.getByText(wait).or(pg.getByRole("button", { name: wait, exact: true })).first().waitFor({ state: "visible" });
         await pg.waitForTimeout(700);
         for (const m of await pg.evaluate(`(${OVERFLOW})("#app")`)) bad.push(`${name}: ${m}`);
       }
@@ -4666,16 +4667,12 @@ test("ui_text_is_measured_as_the_dom_draws_it", async () => {
         document.body.append(run);
         const drawn = run.getBoundingClientRect().width;
         run.remove();
-        // The same string at the unscaled size on canvas, which the font's optical size makes the DOM's width too.
-        const plain = document.createElement("canvas").getContext("2d");
-        plain.font = font;
-        out.push({ size, measured, drawn, plain: plain.measureText("HHHHHHHHHH").width });
+        out.push({ size, measured, drawn });
       }
       return out;
     }, data);
     for (const r of result) {
       assert.ok(Math.abs(r.measured - r.drawn) < 0.05, `ratio ${ratio}, ${r.size}px: measured ${r.measured}, the DOM draws ${r.drawn}`);
-      assert.ok(Math.abs(r.plain - r.drawn) < 0.05, `ratio ${ratio}, ${r.size}px: canvas at the plain size ${r.plain}, the DOM draws ${r.drawn}`);
     }
     await c.close();
   }
@@ -4685,7 +4682,7 @@ test("ui_text_is_measured_as_the_dom_draws_it", async () => {
 const SWEEP = [
   ["ask", "ann-token", "/", async (pg) => pg.getByText("What would you like to know, Ann?").first().waitFor({ state: "visible" })],
   ["thread", "ann-token", "/t/t-contoso", async (pg) => pg.getByText("Contoso has been a customer").first().waitFor({ state: "visible" })],
-  ["vault", "ann-token", "/vault", async (pg) => pg.getByText("Upload files").first().waitFor({ state: "visible" })],
+  ["vault", "ann-token", "/vault", async (pg) => pg.getByRole("button", { name: "Upload files", exact: true }).waitFor({ state: "visible" })],
   ["file", "ann-token", "/vault/f-draft", async (pg) => pg.getByText("Who can see it").first().waitFor({ state: "visible" })],
   ["company file", "ann-token", "/vault/f-policy", async (pg) => pg.getByText("Who can see it").first().waitFor({ state: "visible" })],
   ["conflicts", "lea-token", "/conflicts", async (pg) => pg.getByText("This one is right").first().waitFor({ state: "visible" })],

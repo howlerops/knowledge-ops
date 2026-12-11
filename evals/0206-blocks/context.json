@@ -1,0 +1,189 @@
+{
+ "entities": [
+  {
+   "type": "Company",
+   "name": "Ledgerline",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Ledgerline revenue in Q1 2025 was $4.1M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline revenue in Q2 2025 was $4.6M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline revenue in Q3 2025 was $5.2M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline revenue in Q4 2025 was $5.9M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline 2025 revenue from North America was $9.8M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline 2025 revenue from Europe was $6.1M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline 2025 revenue from the UK was $2.4M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline 2025 revenue from APAC was $1.9M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerline 2025 revenue from LATAM was $0.9M",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Enterprise customers are 55% of Ledgerline 2025 revenue",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Mid-market customers are 30% of Ledgerline 2025 revenue",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Small business customers are 15% of Ledgerline 2025 revenue",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Our standard payment term is net 30 from the invoice date",
+     "p": 0.95
+    },
+    {
+     "kind": "fact",
+     "statement": "We commit to 99.9% uptime for the closing module",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Customer support first response target is 4 hours",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Vendor onboarding, first step: collect the vendor's W-9 and bank details",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Vendor onboarding, second step: verify the bank account with a micro-deposit",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Vendor onboarding, third step: add the vendor to the payable module and set its payment term",
+     "p": 0.9
+    },
+    {
+     "kind": "fact",
+     "statement": "Vendor onboarding, fourth step: the first payment goes out in the next weekly batch",
+     "p": 0.9
+    }
+   ]
+  },
+  {
+   "type": "Competitor",
+   "name": "Northbeam",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Northbeam prices a 25-user team at about $2,100 a month for the close module",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam implementation takes 90 days for multi-entity companies",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam limits a plan to 250 users",
+     "p": 0.8
+    },
+    {
+     "kind": "fact",
+     "statement": "Northbeam has no event history for approvals in the close module",
+     "p": 0.85
+    },
+    {
+     "kind": "perception",
+     "statement": "Sales thinks Northbeam is strong in Canada through a local entity",
+     "p": 0.6
+    }
+   ]
+  },
+  {
+   "type": "Competitor",
+   "name": "Quillstone",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Quillstone prices a 25-user team at about $1,600 a month for the close module",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone implementation takes 45 days for multi-entity companies",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone limits a plan to 100 users",
+     "p": 0.8
+    },
+    {
+     "kind": "fact",
+     "statement": "Quillstone reporting is built on a data warehouse export",
+     "p": 0.8
+    }
+   ]
+  },
+  {
+   "type": "Competitor",
+   "name": "Ledgerly",
+   "claims": [
+    {
+     "kind": "fact",
+     "statement": "Ledgerly prices a 25-user team at about $1,200 a month for the close module",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerly implementation takes 30 days for multi-entity companies",
+     "p": 0.85
+    },
+    {
+     "kind": "fact",
+     "statement": "Ledgerly limits a plan to 50 users",
+     "p": 0.8
+    },
+    {
+     "kind": "perception",
+     "statement": "Customers tell sales that Ledgerly is the easiest to start with",
+     "p": 0.6
+    }
+   ]
+  }
+ ],
+ "conflicts": []
+}
