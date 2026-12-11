@@ -2130,30 +2130,57 @@ test("ui_vault_item_page_shows_text_views_knowledge_and_adds_a_view", async () =
   assert.equal(fetched.auth, "", "the browser sent a token");
   assert.ok(!fetched.path.includes("ann-token"), "the token is in the address");
   assert.equal(await button("Erase Returns policy.docx").count(), 0);
-  assert.equal(await button("Share with everyone in the company").count(), 0, "a company file offers sharing");
+  assert.equal(await button("Share").count(), 0, "a company file offers sharing");
 });
 
 test("ui_vault_share_widens_only_after_a_confirmation", async () => {
   await openVault();
   await button("Open Draft pricing.csv").click();
   await visible("Only you");
+  // One "Share" control (a popover on a wide window) over a searchable list of audiences, no column of buttons.
+  assert.equal(await button("Share with the Sales team").count(), 0, "the list is open before Share is pressed");
+  await button("Share", page).click();
+  await field(page, "Search teams").waitFor({ state: "visible" });
+  await field(page, "Search teams").fill("compa");
+  assert.equal(await button("Share with the Sales team").count(), 0, "the search left the Sales team in the list");
   await button("Share with everyone in the company").click();
   await visible("Sharing can only widen who sees it");
   assert.equal(mock.state.shares, undefined, "it shared before the confirmation");
   await button("Keep it as it is").click();
   assert.ok(!(await body()).includes("Sharing can only widen who sees it"));
   assert.equal(mock.state.shares, undefined);
+  await button("Share", page).click();
   await button("Share with the Sales team").click();
   await button("Confirm sharing with the Sales team").click();
   await visible("Shared with the Sales team");
   assert.deepEqual(mock.state.shares, [{ id: "f-draft", to: "team:team-sales" }]);
   await visible("People in the Sales team, and admins");
-  // The team is done; the company is still on offer, the team is not.
+  // The team is done: its row has a check and takes no press; the company is still on offer.
+  await button("Share", page).click();
   assert.equal(await button("Share with the Sales team").count(), 0);
+  await page.locator('[aria-label="the Sales team, Can see it"]').waitFor({ state: "visible" });
   await button("Share with everyone in the company").click();
   await button("Confirm sharing with everyone in the company").click();
   await visible("Everyone in the company");
   assert.equal(mock.state.shares.length, 2);
+  assert.equal(await button("Share").count(), 0, "a company file offers sharing");
+});
+
+test("ui_vault_share_is_a_sheet_on_a_phone", async () => {
+  const phone = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const pg = await phone.newPage();
+  pg.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/vault/f-draft", pg);
+  await pg.getByText("Who can see it").first().waitFor({ state: "visible" });
+  await button("Share", pg).click();
+  await field(pg, "Search teams").waitFor({ state: "visible" });
+  const box = await pg.getByRole("group", { name: "Share this file" }).boundingBox();
+  // A sheet from the bottom: as wide as the screen and standing on its lower half.
+  assert.ok(box.width >= 380, `not a sheet: ${JSON.stringify(box)}`);
+  assert.ok(box.y > 852 * 0.4, `not at the bottom: ${JSON.stringify(box)}`);
+  await button("Close", pg).last().click();
+  await field(pg, "Search teams").waitFor({ state: "hidden" });
+  await phone.close();
 });
 
 test("ui_vault_erase_asks_twice_and_says_what_happened", async () => {
@@ -3147,6 +3174,7 @@ test("ui_customise_share_with_a_team_and_a_member_turns_it_on_and_off", async ()
   await openCustomise();
   await tab("Theme").click();
   await button("Edit Rose").click();
+  await button("Share", page).click();
   await button("Share with Sales").click();
   const shares = customLog("POST", /^\/v1\/custom\/items\/[^/]+\/share$/);
   await until(() => shares.length === 1 || customLog("POST", /\/share$/).length === 1, "the share");
@@ -3535,6 +3563,7 @@ test("ui_glass_screenshots", async () => {
         else await pg.waitForTimeout(1200);
         await pg.waitForTimeout(700);
         await pg.screenshot({ path: path.join(shotDir, `glass-${name}-${scheme}-${device}.png`) });
+        await assertNoOverflow(pg, `${name}, ${scheme}, ${device}`);
       }
       await ctx.close();
     }

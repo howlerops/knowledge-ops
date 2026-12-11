@@ -6,6 +6,7 @@
 //! sources (sealing, erasure, citations, ingest, conflicts, beliefs, packs) works on uploads.
 
 mod detect;
+mod docs;
 mod error;
 mod files;
 mod item;
@@ -13,6 +14,10 @@ mod parse;
 mod search;
 mod types;
 
+pub use docs::{
+    DEFAULT_MAX_VERSIONS, DocError, DocKind, DocState, MAX_NOTE_CHARS, NewDocument, Origin, Saved,
+    VersionInfo, VersionText,
+};
 pub use error::FilesError;
 pub use files::{Changed, Files};
 pub use search::{

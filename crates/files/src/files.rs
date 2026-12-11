@@ -46,23 +46,23 @@ fn blob_name(id: ItemId) -> String {
     format!("filedata:{id}")
 }
 
-fn uri_of(id: ItemId) -> String {
+pub(crate) fn uri_of(id: ItemId) -> String {
     format!("upload:{id}")
 }
 
-fn sys(ctx: &TenantCtx) -> TenantCtx {
+pub(crate) fn sys(ctx: &TenantCtx) -> TenantCtx {
     ctx.with_actor(Actor::System)
 }
 
-fn person_of(ctx: &TenantCtx) -> Result<PersonId, FilesError> {
+pub(crate) fn person_of(ctx: &TenantCtx) -> Result<PersonId, FilesError> {
     ctx.principal_person().ok_or(FilesError::NotAPerson)
 }
 
-fn is_admin(principal: &Principal) -> bool {
+pub(crate) fn is_admin(principal: &Principal) -> bool {
     principal.system || principal.roles.contains(ROLE_ADMIN)
 }
 
-async fn retry<T, F, Fut>(mut f: F) -> Result<T, FilesError>
+pub(crate) async fn retry<T, F, Fut>(mut f: F) -> Result<T, FilesError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, FilesError>>,
@@ -81,23 +81,25 @@ where
 }
 
 /// Where a placement puts an item.
-struct Plan {
+pub(crate) struct Plan {
     /// Scopes that exist now.
-    ids: BTreeSet<ScopeId>,
+    pub(crate) ids: BTreeSet<ScopeId>,
     /// A team scope to create with the item's commit if it does not exist yet.
-    ensure_team: Option<ko_kernel::TeamId>,
+    pub(crate) ensure_team: Option<ko_kernel::TeamId>,
     /// Every scope kind, for the write check.
-    kinds: Vec<ScopeKind>,
+    pub(crate) kinds: Vec<ScopeKind>,
 }
 
 /// The upload vault over one tenant's graph.
 #[derive(Clone)]
 pub struct Files {
     pub(crate) graph: Graph,
-    vault: Arc<Vault>,
+    pub(crate) vault: Arc<Vault>,
     stt: Option<Arc<dyn SpeechToText>>,
     regulated: bool,
-    limits: Limits,
+    pub(crate) limits: Limits,
+    /// Most versions of a document kept readable (ADR 0021).
+    pub(crate) max_versions: usize,
     /// Derived listing and content-search state (spec 0194), shared by clones.
     pub(crate) catalog: Arc<crate::search::Catalog>,
 }
@@ -111,6 +113,7 @@ impl Files {
             stt: None,
             regulated: false,
             limits: Limits::default(),
+            max_versions: crate::docs::DEFAULT_MAX_VERSIONS,
             catalog: Arc::new(crate::search::Catalog::new()),
         }
     }
@@ -136,13 +139,13 @@ impl Files {
 
     // ---- reading -----------------------------------------------------------------------
 
-    async fn read(&self, ctx: &TenantCtx, id: ItemId) -> Result<(Stored, View), FilesError> {
+    pub(crate) async fn read(&self, ctx: &TenantCtx, id: ItemId) -> Result<(Stored, View), FilesError> {
         let view = self.graph.view(ctx, &Ref::main()).await?;
         let stored = self.stored_in(&view, id).await?;
         Ok((stored, view))
     }
 
-    async fn stored_in(&self, view: &View, id: ItemId) -> Result<Stored, FilesError> {
+    pub(crate) async fn stored_in(&self, view: &View, id: ItemId) -> Result<Stored, FilesError> {
         let node = view
             .node(id.into())
             .await?
@@ -198,6 +201,14 @@ impl Files {
     /// The original bytes. The access check is made again here, on every call.
     pub async fn download(&self, ctx: &TenantCtx, id: ItemId) -> Result<Vec<u8>, FilesError> {
         let (stored, _) = self.read(ctx, id).await?;
+        if stored.doc.is_some() {
+            // A document written or edited in the app is its current text (ADR 0021).
+            return self
+                .current_doc_text(ctx.tenant(), &stored)
+                .await?
+                .map(String::into_bytes)
+                .ok_or(FilesError::ContentGone);
+        }
         self.load_bytes(ctx.tenant(), stored.item.id)
             .await?
             .ok_or(FilesError::ContentGone)
@@ -209,6 +220,11 @@ impl Files {
     /// item may read the text drawn from it.
     pub async fn text(&self, ctx: &TenantCtx, id: ItemId) -> Result<Option<String>, FilesError> {
         let (stored, _) = self.read(ctx, id).await?;
+        if stored.doc.is_some() {
+            // The exact text of the current version: chunks are trimmed and re-joined, which
+            // would corrupt a table or a chart (ADR 0021).
+            return self.current_doc_text(ctx.tenant(), &stored).await;
+        }
         let system = sys(ctx);
         let mut parts = Vec::new();
         for source in &stored.item.sources {
@@ -233,10 +249,15 @@ impl Files {
         }
         let mut held = BTreeSet::new();
         for node in view.nodes_of_type(&TypeName::new(ITEM_TYPE)).await? {
-            if let Some(stored) = Stored::from_node(&node)?
-                && !stored.item.placement.is_ingested()
-            {
+            let Some(stored) = Stored::from_node(&node)? else {
+                continue;
+            };
+            if !stored.item.placement.is_ingested() {
                 held.extend(stored.item.sources.iter().copied());
+            }
+            // Text of a superseded version waiting to be erased is never ingested.
+            if let Some(doc) = &stored.doc {
+                held.extend(doc.retired.iter().copied());
             }
         }
         Ok(held)
@@ -300,7 +321,7 @@ impl Files {
 
     // ---- placement ---------------------------------------------------------------------
 
-    async fn plan(
+    pub(crate) async fn plan(
         &self,
         view: &View,
         person: PersonId,
@@ -374,7 +395,7 @@ impl Files {
     /// person who added the label, so a file with a label they lack would vanish from their
     /// own list and they could not even erase it. Refusing the label keeps that from
     /// happening; someone who is cleared (a lead, an admin) can add it.
-    fn require_labels_held(
+    pub(crate) fn require_labels_held(
         &self,
         principal: &Principal,
         labels: &LabelSet,
@@ -390,7 +411,7 @@ impl Files {
 
     /// The write check for a document in `plan`'s scopes, ignoring labels: a label only
     /// restricts, so it never needs clearance to add.
-    fn check_write(&self, principal: &Principal, plan: &Plan) -> Result<(), FilesError> {
+    pub(crate) fn check_write(&self, principal: &Principal, plan: &Plan) -> Result<(), FilesError> {
         let mut resource = Resource::of_type(Document::TYPE);
         for kind in &plan.kinds {
             resource = resource.with_scope(kind.clone());
@@ -517,6 +538,7 @@ impl Files {
             hash: Some(hash.to_owned()),
             attempts: 0,
             scopes,
+            doc: None,
         };
         tx.put_node(stored.to_node()?)?;
         match item.placement {
@@ -553,7 +575,7 @@ impl Files {
         Ok(None)
     }
 
-    async fn head(&self, system: &TenantCtx) -> Result<CommitId, FilesError> {
+    pub(crate) async fn head(&self, system: &TenantCtx) -> Result<CommitId, FilesError> {
         let store = self.graph.system_store(system)?;
         Ok(store.resolve(system, &Ref::main()).await?)
     }
@@ -1205,7 +1227,7 @@ impl Files {
         Ok(Changed { item, commit })
     }
 
-    async fn get_system(&self, ctx: &TenantCtx, item: ItemId) -> Result<Item, FilesError> {
+    pub(crate) async fn get_system(&self, ctx: &TenantCtx, item: ItemId) -> Result<Item, FilesError> {
         let system = sys(ctx);
         let view = self.graph.view(&system, &Ref::main()).await?;
         Ok(self.stored_in(&view, item).await?.item)
@@ -1382,6 +1404,13 @@ impl Files {
             }
         }
         doomed.extend(stored.item.sources.iter().copied());
+        // Every version of a document: the secrets with their exact text, and the sources of
+        // versions that were superseded but not yet erased (ADR 0021).
+        if let Some(doc) = &stored.doc {
+            doomed.extend(doc.retired.iter().copied());
+            self.drop_versions(tenant, item, doc.versions.iter().map(|v| v.rev.as_str()))
+                .await?;
+        }
         for source in doomed {
             let e = self
                 .graph
@@ -1466,7 +1495,7 @@ enum Outcome {
 
 /// Whether a person may see an item: a team's item is for the team and admins (and the
 /// uploader); the rest is decided by scopes and labels in the view.
-fn visible(principal: &Principal, stored: &Stored) -> bool {
+pub(crate) fn visible(principal: &Principal, stored: &Stored) -> bool {
     match stored.item.placement {
         Placement::Team(team) => {
             principal.system
@@ -1487,7 +1516,7 @@ fn prop_has_person(node: &Node, key: &str, person: PersonId) -> bool {
 }
 
 /// A file name for display: no path, no control characters, at most 200 characters.
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let cleaned: String = base.chars().filter(|c| !c.is_control()).take(200).collect();
     let cleaned = cleaned.trim().to_owned();

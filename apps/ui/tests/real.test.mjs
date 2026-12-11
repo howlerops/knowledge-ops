@@ -780,6 +780,7 @@ test("real_a_shared_file_can_be_found_and_cited_by_someone_else_but_a_private_on
   await cara.pg.getByRole("button", { name: "Sign in" }).click();
   await visible("This file was not found", cara.pg);
   await ben.pg.getByRole("button", { name: "Open acme-renewal-terms.txt" }).click();
+  await button("Share", ben.pg).click();
   await button("Share with everyone in the company", ben.pg).click();
   await visible("Sharing can only widen who sees it", ben.pg);
   await button("Confirm sharing with everyone in the company", ben.pg).click();

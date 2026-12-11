@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use ko_kernel::{DocumentId, Node, PersonId, Props, ScopeId, SourceId, TypeName};
 use serde::{Deserialize, Serialize};
 
+use crate::docs::DocBody;
 use crate::error::FilesError;
 use crate::types::{Extraction, Item, ItemId, Placement};
 
@@ -37,6 +38,9 @@ struct Body {
     /// Failed transcription attempts so far.
     #[serde(default)]
     attempts: u32,
+    /// Versions of a document written or edited in the app (spec 0205, ADR 0021).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doc: Option<DocBody>,
 }
 
 /// An item as stored: the public view plus what only this crate needs.
@@ -46,6 +50,7 @@ pub(crate) struct Stored {
     pub hash: Option<String>,
     pub attempts: u32,
     pub scopes: BTreeSet<ScopeId>,
+    pub doc: Option<DocBody>,
 }
 
 impl Stored {
@@ -63,6 +68,7 @@ impl Stored {
             uploaded_at: i.uploaded_at,
             hash: self.hash.clone(),
             attempts: self.attempts,
+            doc: self.doc.clone(),
         };
         let serde_json::Value::Object(map) =
             serde_json::to_value(body).map_err(|e| FilesError::Corrupt(e.to_string()))?
@@ -108,6 +114,7 @@ impl Stored {
             hash: body.hash,
             attempts: body.attempts,
             scopes: node.scopes.clone(),
+            doc: body.doc,
         }))
     }
 }

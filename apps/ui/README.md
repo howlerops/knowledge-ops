@@ -355,3 +355,26 @@ clock. Screenshots: `docs/vault-filters-*.png`.
   the end is worded (finished, stopped at the limit with the statements not reached, failed). 409 `recheck_running` shows the
   running pass. Members see nothing and never read the route. Mock: `mock.recheckSet(patch)`, `setOpenConflicts(n)`,
   `setClosedConflicts(n)`. Screenshots: `docs/conflicts-recheck-<state>-<desktop|phone>.png`.
+
+## Phone layout: text measured as drawn, the share list, step lines (spec 0203)
+
+- **Why text was drawn wider than its box on an iPhone.** nsh 0.8.0 lays text out from canvas measurements and draws it in DOM
+  runs. `measureWidth` (`crates/nsh-platform-web/web/nsh.js`) sets the measuring context's font to the run's size TIMES
+  `devicePixelRatio` and divides the width by the ratio (a fix for hinted fonts). The DOM draws the run at the plain size. For a
+  font whose widths are not proportional to its size, the two disagree: the system font of an iPhone (`-apple-system`, SF) changes
+  optical size and tracking with the size, so 16 px text (ratio 3) is measured as 48 px text, the larger and tighter cut. Runs are
+  placed and wrapped at that narrower width and drawn wider: past the edge of the card, over the chip or icon after them.
+  `host.js` (`measureTextInTheDom`) answers the engine's measuring context with the DOM's own width for the same string. Proven in
+  Chromium with a variable font that has an `opsz` axis (`ui_text_is_measured_as_the_dom_draws_it`) and, for every screen, with a
+  forced narrow measure (`tests/forced.mjs`). Not provable without an iPhone: that SF is the font that differs by size in iOS
+  Safari's canvas, which is inferred from the symptoms in `docs/feedback/2026-12-11-phone/` (a few percent, every run, on a ratio-3
+  screen only).
+- **Overflow check.** `tests/overflow.mjs` fails when a visible text run passes the right edge of the box it was laid out in, of
+  its card, or of the viewport. It runs on every screen of the glass screenshot test and, at 320, 375, 393 and 430 wide under the
+  forced narrow measure, on every screen and flow in `ui_no_text_leaves_its_box_on_any_screen_at_any_phone_width`.
+- **Share** (`ui/AudiencePicker.tsx`): one "Share" button, a popover on a wide window and a bottom sheet on a phone, over a
+  searchable list with a check on the audiences that already have the file; the current audience is chips beside the button. Used
+  for a file's teams and for sharing a custom item with a team. Sharing a file can only widen it (the API has no call to narrow
+  it), so a checked row takes no press and a new audience is still confirmed before the call.
+- **Steps** (`stepDetail` in `state/thread.ts`): a title line and, only when the server's detail adds something, the specific part
+  in a quieter colour on its own line ("Reading the summary" / "Tallyworks").
