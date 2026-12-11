@@ -11,6 +11,7 @@ mod renumber;
 mod router;
 mod sink;
 mod types;
+mod voice;
 mod walk;
 
 pub use engine::{AnswerEngine, public_principal};
@@ -20,3 +21,4 @@ pub use types::{
     AnswerBasis, AnswerConfig, AnswerError, Answered, AskContext, Asked, AttachedText, Citation,
     Intent, ModelUsed, NotedKind, Outcome, PriorTurn, Step, ToolName, UnansweredReason,
 };
+pub use voice::{VOICE, VoiceReport, check_voice};

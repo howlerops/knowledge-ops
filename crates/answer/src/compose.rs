@@ -9,13 +9,14 @@ use serde_json::json;
 
 use crate::behind::Behind;
 use crate::types::{AnswerError, AskContext, AttachedText};
+use crate::voice::VOICE;
 use crate::walk::Cand;
 
 const SYSTEM: &str = "You answer a person's question from numbered statements taken from the \
 company knowledge graph. Reply with JSON only. Cite every claim you use as [n] in `answer` and \
 list those numbers in `used`. Use only the numbered statements and the summaries given; add \
-nothing from your own knowledge. Where open disagreements are listed, present them as \
-disagreements and give both sides. A statement marked perception is someone's view, not a fact: \
+nothing from your own knowledge. Where open disagreements are listed, say they are \
+disagreements and give both sides in one short line. A statement marked perception is someone's view, not a fact: \
 say whose view it is rather than stating it as fact. Views are answers. When the relevant \
 statements are perceptions, answer with them: attribute each as someone's impression, say plainly \
 that it is an impression, and say whether anything measured is recorded (when none is, say it \
@@ -252,6 +253,7 @@ pub(crate) async fn compose(
     if sent_files > 0 {
         system.push_str(FILES_RULE);
     }
+    system.push_str(VOICE);
     let request = ChatRequest::new(Purpose::Answer, prompt)
         .with_system(system)
         .with_schema(schema(sent_files > 0))

@@ -1,0 +1,118 @@
+[
+ {
+  "id": "q01",
+  "shape": "single_fact",
+  "question": "What is our standard payment term?",
+  "expect": [
+   "30"
+  ]
+ },
+ {
+  "id": "q02",
+  "shape": "single_fact",
+  "question": "How much does Northbeam charge a 25-user team for the payable module?",
+  "expect": [
+   "900"
+  ]
+ },
+ {
+  "id": "q03",
+  "shape": "single_fact",
+  "question": "How long does Quillstone take to implement for multi-entity companies?",
+  "expect": [
+   "45"
+  ]
+ },
+ {
+  "id": "q04",
+  "shape": "list",
+  "question": "Who are our competitors?",
+  "expect": []
+ },
+ {
+  "id": "q05",
+  "shape": "list",
+  "question": "What are Northbeam's weaknesses?",
+  "expect": [
+   "90"
+  ]
+ },
+ {
+  "id": "q06",
+  "shape": "comparison",
+  "question": "Compare Northbeam and Quillstone on price and implementation time.",
+  "expect": [
+   "2,100",
+   "1,600",
+   "90",
+   "45"
+  ]
+ },
+ {
+  "id": "q07",
+  "shape": "comparison",
+  "question": "Which competitor is cheapest for a 25-user team?",
+  "expect": [
+   "700"
+  ]
+ },
+ {
+  "id": "q08",
+  "shape": "how_to",
+  "question": "How do I onboard a new multi-entity customer?",
+  "expect": [
+   "five"
+  ]
+ },
+ {
+  "id": "q09",
+  "shape": "how_to",
+  "question": "What do I need to do to give a 32% quarter-end discount?",
+  "expect": [
+   "30"
+  ]
+ },
+ {
+  "id": "q10",
+  "shape": "everything",
+  "question": "What do we know about our competitors?",
+  "expect": []
+ },
+ {
+  "id": "q11",
+  "shape": "everything",
+  "question": "Tell me everything about Northbeam.",
+  "expect": [
+   "2,100",
+   "900",
+   "90"
+  ]
+ },
+ {
+  "id": "q12",
+  "shape": "opinion",
+  "question": "How strong is Quillstone in Canada?",
+  "expect": []
+ },
+ {
+  "id": "q13",
+  "shape": "disagreement",
+  "question": "What uptime do we commit to for the closing module?",
+  "expect": [
+   "99.9",
+   "99.95"
+  ]
+ },
+ {
+  "id": "q14",
+  "shape": "unknown",
+  "question": "What does Harbor Ledger charge for payroll?",
+  "expect": []
+ },
+ {
+  "id": "q15",
+  "shape": "unknown",
+  "question": "Does Brightfold have a NetSuite integration?",
+  "expect": []
+ }
+]

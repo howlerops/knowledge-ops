@@ -7,6 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startMock, Q } from "./mock-api.mjs";
+import { assertNoOverflow, overflowing } from "./overflow.mjs";
+import { forceNarrowMeasure } from "./forced.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require("playwright");
@@ -4598,4 +4600,140 @@ test("ui_recheck_on_a_phone_screenshots", async () => {
   } finally {
     await c.close();
   }
+});
+
+
+// ---------------------------------------------------------------------------------------
+// Text stays in its box on a phone (spec 0203).
+
+// Item 1, the cause: nsh measures text on canvas at the font size times the pixel ratio and draws it in the DOM at the plain
+// size (nsh.js `measureWidth`). A font whose widths depend on its size (an optical-size axis: SF on an iPhone, the system
+// font of iOS) is then measured at the wrong size. This registers a real variable font with an `opsz` axis (Adwaita Sans,
+// OFL, subset to "H": tests/fonts) as the app's first named family and asks the page's own measuring path what it measures.
+// The widths it must give are what a DOM run of the same font draws.
+test("ui_text_is_measured_as_the_dom_draws_it", async () => {
+  const data = fs.readFileSync(path.join(here, "fonts", "AdwaitaSans-Var-Subset.ttf")).toString("base64");
+  for (const ratio of [2, 3]) {
+    const c = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: ratio, isMobile: true, hasTouch: true });
+    const pg = await c.newPage();
+    pg.setDefaultTimeout(LONG);
+    await pg.goto(mock.url + "/"); // the page host (host.js) runs before the app starts
+    await field(pg, "Dev token").waitFor({ state: "visible" });
+    const result = await pg.evaluate(async (data) => {
+      const face = new FontFace("Ad", `url(data:font/ttf;base64,${data})`, { weight: "100 900" });
+      await face.load();
+      document.fonts.add(face);
+      const ratio = devicePixelRatio;
+      const out = [];
+      for (const size of [13, 15, 16, 20]) {
+        const font = `400 ${size}px Ad, sans-serif`;
+        // What nsh.js `measureWidth` does: the context's font at size * ratio, the width divided by the ratio.
+        const cx = document.createElement("canvas").getContext("2d");
+        cx.font = font.replace(/(\d*\.?\d+)px/, (_, s) => `${s * ratio}px`);
+        const measured = cx.measureText("HHHHHHHHHH").width / ratio;
+        const run = document.createElement("span");
+        run.style.cssText = `position:absolute;white-space:pre;font:${font}`;
+        run.textContent = "HHHHHHHHHH";
+        document.body.append(run);
+        const drawn = run.getBoundingClientRect().width;
+        run.remove();
+        // The same string at the unscaled size on canvas, which the font's optical size makes the DOM's width too.
+        const plain = document.createElement("canvas").getContext("2d");
+        plain.font = font;
+        out.push({ size, measured, drawn, plain: plain.measureText("HHHHHHHHHH").width });
+      }
+      return out;
+    }, data);
+    for (const r of result) {
+      assert.ok(Math.abs(r.measured - r.drawn) < 0.05, `ratio ${ratio}, ${r.size}px: measured ${r.measured}, the DOM draws ${r.drawn}`);
+      assert.ok(Math.abs(r.plain - r.drawn) < 0.05, `ratio ${ratio}, ${r.size}px: canvas at the plain size ${r.plain}, the DOM draws ${r.drawn}`);
+    }
+    await c.close();
+  }
+});
+
+/** Every screen a phone shows, signed in as who sees it, and what waits for it. Each ends with the box it should sit in. */
+const SWEEP = [
+  ["ask", "ann-token", "/", async (pg) => pg.getByText("What would you like to know, Ann?").first().waitFor({ state: "visible" })],
+  ["thread", "ann-token", "/t/t-contoso", async (pg) => pg.getByText("Contoso has been a customer").first().waitFor({ state: "visible" })],
+  ["vault", "ann-token", "/vault", async (pg) => pg.getByText("Upload files").first().waitFor({ state: "visible" })],
+  ["file", "ann-token", "/vault/f-draft", async (pg) => pg.getByText("Who can see it").first().waitFor({ state: "visible" })],
+  ["company file", "ann-token", "/vault/f-policy", async (pg) => pg.getByText("Who can see it").first().waitFor({ state: "visible" })],
+  ["conflicts", "lea-token", "/conflicts", async (pg) => pg.getByText("This one is right").first().waitFor({ state: "visible" })],
+  ["interviews", "ann-token", "/interview", null],
+  ["questions", "ann-token", "/questions", async (pg) => pg.getByText("Open questions").first().waitFor({ state: "visible" })],
+  ["ontology", "lea-token", "/ontology", async (pg) => pg.getByText("Customer").first().waitFor({ state: "visible" })],
+  ["ledger", "lea-token", "/ledger", async (pg) => pg.getByText("Changes, last 14 days").first().waitFor({ state: "visible" })],
+  ["memory", "ann-token", "/memory", null],
+  ["customise", "ann-token", "/settings/customise", async (pg) => pg.getByText("In effect now").first().waitFor({ state: "visible" })],
+  ["models", "lea-token", "/settings/models", async (pg) => pg.getByText("Current model").first().waitFor({ state: "visible" })],
+];
+
+/** The answer to a question with a disagreement and citations, the steps while it works, and the file's share control. */
+async function sweepFlows(pg, check) {
+  await signIn("ann-token", "/", pg);
+  await composer(pg).fill(Q.default);
+  await pg.keyboard.press("Enter");
+  await pg.getByText("Let me look through").first().waitFor({ state: "visible" });
+  mock.releaseTools();
+  await pg.getByText("Checking for disagreements").first().waitFor({ state: "visible" });
+  await check("steps while it works");
+  mock.releaseAsk();
+  await pg.getByText("Searched, read").first().waitFor({ state: "visible" });
+  await check("answer");
+  await pg.getByRole("button", { name: "Show steps", exact: true }).click();
+  await check("steps shown");
+  await composer(pg).fill(Q.payment);
+  await pg.keyboard.press("Enter");
+  await pg.getByText("People disagree about this").first().waitFor({ state: "visible" });
+  await pg.waitForTimeout(600);
+  await check("answer with a disagreement");
+  await signIn("ann-token", "/vault/f-draft", pg);
+  await pg.getByText("Who can see it").first().waitFor({ state: "visible" });
+  await pg.getByRole("button", { name: "Share", exact: true }).click();
+  await pg.getByRole("searchbox", { name: "Search teams" }).or(pg.locator('input[aria-label="Search teams"]')).first().waitFor({ state: "visible" });
+  await check("share list open");
+}
+
+test("ui_no_text_leaves_its_box_on_any_screen_at_any_phone_width", async () => {
+  const bad = [];
+  for (const width of [320, 375, 393, 430]) {
+    // The condition of item 1 forced: canvas text measured narrower than the DOM draws it, at a pixel ratio of 3.
+    const c = await browser.newContext({ viewport: { width, height: 852 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+    await forceNarrowMeasure(c);
+    const pg = await c.newPage();
+    pg.setDefaultTimeout(LONG);
+    const check = async (name) => {
+      await pg.waitForTimeout(500);
+      for (const f of await overflowing(pg)) bad.push(`${width} wide, ${name}: "${f.text}" passes ${f.passes}`);
+    };
+    mock.reset();
+    for (const [name, token, route, ready] of SWEEP) {
+      await signIn(token, route, pg);
+      if (ready) await ready(pg);
+      else await pg.waitForTimeout(1200);
+      await check(name);
+    }
+    mock.reset();
+    mock.releaseTools();
+    await sweepFlows(pg, check);
+    await c.close();
+  }
+  assert.deepEqual(bad, [], `text leaves its box:\n${bad.slice(0, 40).join("\n")}`);
+});
+
+// The check itself fails on text that does leave its box: the same screens without the page host's fix (the engine's own
+// canvas answer, narrower than the DOM draws) must show overflow, or the check above proves nothing.
+test("ui_the_overflow_check_sees_text_measured_too_narrow", async () => {
+  const c = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  await forceNarrowMeasure(c);
+  // The page host replaced by one that does nothing: what a page without the fix measures.
+  await c.route("**/host.*.js", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "export async function createHost(){return{call(){},post(){}}}" }));
+  const pg = await c.newPage();
+  pg.setDefaultTimeout(LONG);
+  await signIn("ann-token", "/t/t-contoso", pg);
+  await pg.getByText("Contoso has been a customer").first().waitFor({ state: "visible" });
+  await pg.waitForTimeout(600);
+  await assert.rejects(assertNoOverflow(pg, "without the host fix"), /leave their box/);
+  await c.close();
 });

@@ -1,0 +1,9 @@
+id = "0205"
+title = "Vault documents written in the app: create, edit, versions"
+spec = "docs/specs/0205-vault-documents-versions.md"
+wave = "111"
+kind = "code"
+depends_on = ["0194", "0196"]
+owns = ["crates/files/**", "crates/api/src/files.rs", "crates/api/src/lib.rs", "crates/api/tests/files_documents.rs", "crates/api/AGENTS.md", "docs/adr/0021-vault-documents-and-versions.md"]
+crates = ["ko-files", "ko-api"]
+harness = "claude-code-standard"
