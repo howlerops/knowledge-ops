@@ -834,6 +834,50 @@ impl Graph {
         Ok(node)
     }
 
+    /// [`Graph::redact_erased`] for many nodes read at `at`, in order, with the same answer for
+    /// each. A claim that is not erased in the version read is compared with its version at the
+    /// head of `main`: one read of the head for all of them, and none when `at` is the head
+    /// (the version read is then the head's).
+    pub(crate) async fn redact_erased_many(
+        &self,
+        ctx: &TenantCtx,
+        at: &CommitId,
+        nodes: Vec<Node>,
+    ) -> Result<Vec<Node>, GraphError> {
+        let mut nodes = nodes;
+        let mut check: Vec<usize> = Vec::new();
+        for (i, node) in nodes.iter_mut().enumerate() {
+            if node.ty.as_str() != Claim::TYPE {
+                continue;
+            }
+            if is_erased_claim(node) {
+                redact_claim_node(node, None);
+            } else {
+                check.push(i);
+            }
+        }
+        if check.is_empty() {
+            return Ok(nodes);
+        }
+        let head = self.store.resolve(ctx, &Ref::main()).await?;
+        if &head == at {
+            return Ok(nodes);
+        }
+        let ids: Vec<NodeId> = check.iter().map(|i| nodes[*i].id).collect();
+        let now = self
+            .store
+            .get_nodes(ctx, &Ref::Commit(head), &ids)
+            .await?;
+        for (i, now) in check.into_iter().zip(now) {
+            if let Some(now) = now
+                && is_erased_claim(&now)
+            {
+                redact_claim_node(&mut nodes[i], now.props.get(ERASED_AT).cloned());
+            }
+        }
+        Ok(nodes)
+    }
+
     /// The ledger diff between two refs (system ctx), with every claim that is erased at head
     /// shown in its erased form on both sides: no statement or object value of an erased claim
     /// is returned.

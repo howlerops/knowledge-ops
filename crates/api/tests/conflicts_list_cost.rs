@@ -670,9 +670,32 @@ async fn memory_the_reads_of_the_list_are_constant() {
 }
 
 #[tokio::test]
-#[ignore = "needs the ko-graph change of spec 0201 (patch 0201.patch): until then each claim costs two calls"]
 async fn memory_the_whole_cost_is_constant() {
     the_whole_cost_is_constant(|| Arc::new(MemoryStore::new()), "memory").await;
+}
+
+/// A conflict with files costs its own reads (the files and who may read them), and only
+/// that: what files add to the list does not depend on how many conflicts have none.
+#[tokio::test]
+async fn files_cost_only_the_conflicts_that_have_them() {
+    let mut extra = Vec::new();
+    for n in [10usize, 30] {
+        let mut totals = Vec::new();
+        for evidence in [&[][..], &[0, 4][..]] {
+            let (w, store, f, _, _) = setup(Arc::new(MemoryStore::new()), n, evidence).await;
+            let cost = calls(&w, &store, &f.admin_token, "/v1/conflicts").await;
+            totals.push(cost.total);
+        }
+        eprintln!(
+            "COST files n={n}: without {}, with files on 2: {}",
+            totals[0], totals[1]
+        );
+        extra.push(totals[1] - totals[0]);
+    }
+    assert_eq!(
+        extra[0], extra[1],
+        "the cost of two conflicts' files: {extra:?}"
+    );
 }
 
 // ---------------------------------------------------------------- paging and the count
@@ -847,7 +870,6 @@ mod pg {
     }
 
     #[tokio::test]
-    #[ignore = "needs the ko-graph change of spec 0201 (patch 0201.patch): until then each claim costs two calls"]
     async fn postgres_the_whole_cost_is_constant() {
         with_pg("postgres_whole", |factory| async move {
             the_whole_cost_is_constant(move || factory(), "postgres").await;
