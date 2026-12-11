@@ -988,6 +988,29 @@ export function shareChoices(d: FileDetail): { id: string; label: string }[] {
   return out;
 }
 
+/**
+ * Every audience the share list offers, whether the file has it or not (the list shows a check on those it has): each team
+ * the person is in, then everyone. A file in a team is visible to that team; a company file to all of them.
+ */
+export function shareOptions(d: FileDetail): { id: string; label: string; on: boolean; onHint: string }[] {
+  const out: { id: string; label: string; on: boolean; onHint: string }[] = [];
+  for (const t of me()?.teams ?? []) {
+    const on = d.placement === `team:${t.id}` || d.placement_kind === "company";
+    out.push({ id: `team:${t.id}`, label: `the ${t.name} team`, on, onHint: "Can see it" });
+  }
+  out.push({ id: "company", label: "everyone in the company", on: d.placement_kind === "company", onHint: "Can see it" });
+  return out;
+}
+
+/** Who can read the file now, as chips beside the share control: "Only you", a team, or everyone. */
+export function audienceChips(d: FileDetail): string[] {
+  if (d.placement_kind === "company") return ["Everyone in the company"];
+  const team = (me()?.teams ?? []).find((t) => d.placement === `team:${t.id}`);
+  if (team) return [`The ${team.name} team`];
+  if (d.placement_kind === "personal") return ["Only you"];
+  return [];
+}
+
 export function resetVault(): void {
   stopTyping();
   addressRead = false;

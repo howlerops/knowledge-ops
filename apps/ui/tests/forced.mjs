@@ -13,7 +13,7 @@ export const FORCED_NARROW_MEASURE = `(() => {
     const m = measure.call(this, text);
     const px = parseFloat((/([0-9.]+)px/.exec(this.font) || [])[1]);
     if (px >= 20 && this.canvas && !this.canvas.isConnected) {
-      Object.defineProperty(m, "width", { value: m.width * 0.955 });
+      Object.defineProperty(m, "width", { value: m.width * 0.955, configurable: true });
     }
     return m;
   };

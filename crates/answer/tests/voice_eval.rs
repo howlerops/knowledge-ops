@@ -9,7 +9,8 @@
 //! `KO_PROVIDER=openai`). The key is a placeholder: the session's proxy adds the credential.
 //! Every question is asked twice over the fixed context in `evals/0204-voice/`: once with the
 //! system prompt the composer had before the spec (`old_system.txt`) and once with today's.
-//! Calls are counted and refused past `KO_EVAL_VOICE_CAP` (default 150).
+//! `KO_EVAL_VOICE_ONLY` (question ids), `KO_EVAL_VOICE_VARIANTS` (`old`, `new`) and
+//! `KO_EVAL_VOICE_REPS` narrow or repeat a run. Calls are counted and refused past `KO_EVAL_VOICE_CAP` (default 150).
 
 #![allow(clippy::unwrap_used)]
 
@@ -181,7 +182,11 @@ async fn voice_old_prompt_against_new() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let mut results = Vec::new();
+    let variants = std::env::var("KO_EVAL_VOICE_VARIANTS").unwrap_or_else(|_| "old,new".into());
     for (variant, old) in [("old", Some(old_system.clone())), ("new", None)] {
+        if !variants.split(',').any(|v| v == variant) {
+            continue;
+        }
         // A placeholder key: the session's proxy adds the credential.
         let inner = OpenAiCompatChat::new(base.clone(), Some("placeholder".into()), model.clone())
             .thinking(thinking);

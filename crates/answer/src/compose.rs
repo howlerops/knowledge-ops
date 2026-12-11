@@ -266,3 +266,25 @@ pub(crate) async fn compose(
         conflicts: sent_conflicts,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_markers_go_without_breaking_markdown_lines() {
+        let summary = "Rivals:\n- Acme [1]\n- Beta [2, 3]\n\n| a | b |\n|---|---|\n| x [4] | y |";
+        assert_eq!(
+            strip_markers(summary),
+            "Rivals:\n- Acme\n- Beta\n\n| a | b |\n|---|---|\n| x | y |"
+        );
+    }
+
+    #[test]
+    fn the_voice_is_part_of_the_system_prompt_and_comes_last() {
+        assert!(SYSTEM.ends_with("in `confidence`."));
+        assert!(VOICE.starts_with(" Voice:"));
+        // The disagreement rule of the evidence prompt agrees with the voice's.
+        assert!(SYSTEM.contains("one short line"));
+    }
+}

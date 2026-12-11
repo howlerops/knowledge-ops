@@ -203,3 +203,18 @@ implements it.
 - Now: an unrelated open conflict with two sides the walk itself reached (`Walker::is_walked`, not a pack's citation) is attached like
   a related one; `open_conflicts_near` also takes `InReview`; the sides of attached conflicts rank first in the cut to `max_claims`
   (at most half the places). A conflict only a tenant-wide pack cites stays out (`live_run.rs`).
+
+## Voice (spec 0204)
+
+- `voice.rs`: `VOICE` is appended last to the composer's system prompt (after the context, older-summary and
+  files rules): answer first, under 120 words (150 for list/comparison/everything), bullets / `###` headings /
+  a small table for several subjects, bold only a bullet's lead name, no preamble or closing, at most two
+  citation numbers in a row. The output is Markdown (spec 0198 renders it); `renumber` and `strip_markers`
+  are line-safe, so structure survives.
+- `check_voice(text) -> VoiceReport` is the deterministic measure (words, longest paragraph, banned
+  preamble/closing, marks per sentence and in a row, stray bold, well-formed lists/headings/tables). Tests and the
+  eval use it; nothing calls it when answering.
+- Eval: `tests/voice_eval.rs` (`#[ignore]`, real model, counted calls; see its docs and
+  `docs/evals/0204-answer-voice.md`). The old prompt is `evals/0204-voice/old_system.txt`. Change `VOICE` and
+  the eval table needs a rerun; models do not hold the length cap for "everything" questions.
+

@@ -1,11 +1,14 @@
 // A check that no visible text leaves its box (spec 0203, item 7).
 //
 // nsh draws each run of text as an absolutely placed `.nsh-run` element at the width the engine measured, so a run
-// whose DOM width is larger than the measured one (the bug of item 1) shows as a box that passes its card's right edge.
-// `overflowing(page)` returns every visible text run whose box passes the right edge of
+// whose DOM width is larger than the measured one (the bug of item 1) shows as a run that passes the right edge of the
+// box the engine laid the text out in. nsh gives every element an absolute frame (`left`, `top`, `width`, `height`), so
+// padding is not in the computed style; the text's own box is its run's parent. `overflowing(page)` returns every visible
+// text run whose box passes the right edge of
 //   - the viewport, or
-//   - the content box of the nearest ancestor that is a card (a box with a border or a background of its own: a card,
-//     a pill, a chip, a callout, a bubble, an input), which is where the text was laid out to fit.
+//   - the text's own box (what the engine measured it to fit), or
+//   - the nearest ancestor that is a card (a box with a border or a background of its own: a card, a pill, a chip, a
+//     callout, a bubble, an input), whose border box is the edge a person sees.
 // Runs inside something that scrolls sideways on purpose, or that is clipped or hidden, are left out. It reads boxes
 // only; it changes nothing on the page.
 const TOLERANCE = 0.75; // px: sub-pixel rounding of a box is not overflow
@@ -52,9 +55,10 @@ export async function overflowing(page) {
       if (clipped) continue;
       const names = [];
       if (r.right > viewport + tolerance) names.push(`the viewport (${(r.right - viewport).toFixed(1)}px)`);
-      if (card) {
-        const inner = card.b.right - parseFloat(card.s.borderRightWidth) - parseFloat(card.s.paddingRight);
-        if (r.right > inner + tolerance) names.push(`its box (${(r.right - inner).toFixed(1)}px past ${card.el.getAttribute("aria-label") || card.el.className.toString().slice(0, 40)})`);
+      const own = run.parentElement.getBoundingClientRect();
+      if (own.width > 0 && r.right > own.right + tolerance) names.push(`the box it was laid out in (${(r.right - own.right).toFixed(1)}px)`);
+      if (card && r.right > card.b.right + tolerance) {
+        names.push(`its card (${(r.right - card.b.right).toFixed(1)}px past ${card.el.getAttribute("aria-label") || card.el.className.toString().slice(0, 40)})`);
       }
       if (names.length) out.push({ text: text.length > 50 ? text.slice(0, 50) + "…" : text, passes: names.join(" and "), right: Math.round(r.right * 10) / 10 });
     }

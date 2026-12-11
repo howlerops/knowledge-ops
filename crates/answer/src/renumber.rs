@@ -166,4 +166,25 @@ mod tests {
         let (text, _) = renumber("odd [1", vec![cit(1)]);
         assert_eq!(text, "odd [1");
     }
+
+    #[test]
+    fn markdown_structure_survives_renumbering() {
+        let cs = vec![cit(3), cit(5), cit(9)];
+        let text = "Two rivals.\n\n### Acme\n- **Acme**: $900 [5]\n- Slow [9, 3]\n\n\
+                    | Rival | Price |\n|---|---|\n| Acme | $900 [5] |\n| Beta | gone [12] |\n";
+        let (out, cits) = renumber(text, cs);
+        assert_eq!(
+            out,
+            "Two rivals.\n\n### Acme\n- **Acme**: $900 [1]\n- Slow [2, 3]\n\n\
+             | Rival | Price |\n|---|---|\n| Acme | $900 [1] |\n| Beta | gone |\n"
+        );
+        assert_eq!(indexes(&cits), vec![1, 2, 3]);
+        assert_eq!(cits[1].statement, "claim 9");
+    }
+
+    #[test]
+    fn adjacent_markers_and_links_are_handled() {
+        let (out, _) = renumber("A [4][2] and [see](http://x) [2].", vec![cit(2), cit(4)]);
+        assert_eq!(out, "A [1][2] and [see](http://x) [2].");
+    }
 }

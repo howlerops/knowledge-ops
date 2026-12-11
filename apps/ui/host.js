@@ -122,7 +122,15 @@ function measureTextInTheDom() {
       if (el.style.font === "") return metrics;
       el.textContent = text;
       const width = el.getBoundingClientRect().width * ratio;
-      Object.defineProperty(metrics, "width", { value: width });
+      try {
+        Object.defineProperty(metrics, "width", { value: width });
+      } catch {
+        // `width` is not ours to redefine (another script defined it first): the same numbers in a plain object.
+        const copy = {};
+        for (const key in metrics) copy[key] = metrics[key];
+        copy.width = width;
+        return copy;
+      }
     } catch {
       /* the canvas's own answer stands */
     }

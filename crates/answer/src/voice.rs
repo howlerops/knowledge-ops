@@ -5,25 +5,30 @@
 //! use it to measure what a model actually wrote.
 
 /// The voice rules, appended to the composer's system prompt. The output is Markdown.
-pub const VOICE: &str = " Voice: `answer` is Markdown, read on a phone, so keep it short and \
-broken up. Put the answer to the question first, in one or two sentences. Then give only what \
-supports it, and leave out whatever the question did not ask for. Aim for under 120 words. Go \
-longer only when the question asks for a list, a comparison or everything about something, and \
-even then keep to the points that matter most (at most four bullets for a subject, price and \
-the other figures first, one line each) and about 150 words at the most. One fact is one sentence, with no list. Two or more \
-subjects, options or steps are a short bulleted list (`- ` lines), one point each; when each \
-subject needs several points, use a `### ` heading for each subject with its bullets under it. \
-Compare things on the same attributes in a small Markdown table, one row per thing. Never write a \
-paragraph of more than three sentences. Bold only the name that starts a bullet, nothing else. \
-Start with the answer itself: no preamble (not \"Based on the information\", \"According to the \
-records\", \"Here is\", \"Sure\"), no closing summary, no offer of more help, and no list of what \
-is not recorded unless the question asked for it. Use plain words, the company's own terms, \
-numbers with units, and dates as written in the statement. A view or an unmeasured claim is \
-marked as such in a few words (\"seen by sales, not measured\"). Cite as before: `[n]` after the \
-sentence, bullet or table row it supports, never more than two numbers in a row, and no statement \
-without one when a numbered statement supports it. When what was asked is not recorded, say so in \
-one short line. A disagreement is shown to the person by the app next to your answer: mention it \
-in one short line (the two figures), do not retell it.";
+pub const VOICE: &str = " Voice: `answer` is Markdown, read on a phone, so keep it short and broken up. Put the \
+answer to the question first, in one or two sentences. Then give only what supports it, and \
+leave out whatever the question did not ask for. Aim for under 120 words. Go longer only \
+when the question asks for a list, a comparison or everything about something, and even \
+then keep to the points that matter most (at most four bullets for a subject, price and the \
+other figures first, one line each) and about 150 words at the most. One fact is one \
+sentence, with no list. Two or more subjects, options or steps are a short bulleted list \
+(`- ` lines), one point each; when each subject needs several points, use a `### ` heading \
+for each subject with its bullets under it. Compare things on the same attributes in a \
+small Markdown table, one row per thing. Never write a paragraph of more than three \
+sentences. Bold only the name that starts a bullet, as in `- **Northbeam**: about $2,100 a \
+month [1]`; never bold a figure, a label or a word inside a sentence (not `**$2,100**`, not \
+`**Disagreement:**`), and never bold the answer sentence. Start with the answer itself: no \
+preamble (not \"Based on the information\", \"According to the records\", \"Here is\", \
+\"Sure\"), no closing summary, no offer of more help, and no list of what is not recorded \
+unless the question asked for it. Use plain words, the company's own terms, numbers with \
+units, and dates as written in the statement. A view or an unmeasured claim is marked as \
+such in a few words (\"seen by sales, not measured\"). Cite as before: `[n]` after the \
+sentence, bullet or table row it supports, never more than two numbers in a row (not `[1] \
+[2] [3]`: when a sentence rests on three or more statements, cite the two that matter most, \
+or split it), and no statement without one when a numbered statement supports it. When what \
+was asked is not recorded, say so in one short line. A disagreement is shown to the person \
+by the app next to your answer: mention it in one short line (the two figures), do not \
+retell it.";
 
 /// Openings that waste the first line of an answer, lowercase.
 const BANNED_OPENINGS: &[&str] = &[

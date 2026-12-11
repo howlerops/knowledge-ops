@@ -37,6 +37,7 @@ import {
   threadLoadError,
   toggleCaptureConfidential,
   toggleSteps,
+  stepDetail,
   usedFiles,
 } from "../state/thread";
 import type { Turn } from "../state/thread";
@@ -88,7 +89,7 @@ function CitationChip(props: { turn: number; index: number }) {
       onBlur={() => highlight.set(null)}
       onMouseEnter={() => highlight.set({ turn: props.turn, index: props.index })}
       onMouseLeave={() => highlight.set(null)}
-      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS} ${
+      class={`ml-1 mr-0.5 h-5 min-w-5 items-center justify-center rounded-full px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS} ${
         hot() ? "bg-accent/20" : "bg-accent-soft"
       }`}
     >
@@ -110,7 +111,7 @@ function FileMarker(props: { turn: number; marker: string }) {
         rememberOpener(props.turn, null);
         showEvidence(props.turn, null);
       }}
-      class={`mx-0.5 h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS}`}
+      class={`ml-1 mr-0.5 h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 px-1.5 ${TC()} hover:bg-accent/20 ${FOCUS}`}
     >
       <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2" style={{ fontVariant: ["tabular-nums"] }}>
         {props.marker}
@@ -155,12 +156,12 @@ function Steps(props: { turn: Turn }) {
           return (
             <View class="flex-row items-start gap-2" style={row.style}>
               <StepMark active={t().status === "working" && i() === t().steps.length - 1} />
-              <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">
-                {stepLabel(s().tool)}
-                <If when={s().detail}>
-                  <Text class="text-text-2">{`  ${s().detail}`}</Text>
+              <View class="min-w-0 flex-1">
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{stepLabel(s().tool)}</Text>
+                <If when={stepDetail(s().tool, s().detail)}>
+                  {(d) => <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{d()}</Text>}
                 </If>
-              </Text>
+              </View>
             </View>
           );
         }}
@@ -248,7 +249,7 @@ function Callouts(props: { turn: Turn }) {
           <BaseButton
             onPress={() => go({ screen: "conflicts", branch: null })}
             accessibilityLabel="See the disagreement"
-            class={`mt-1 flex-row items-center gap-1 self-start rounded-(--radius-control) ${FOCUS}`}
+            class={`mt-1 flex-row items-center gap-1.5 self-start rounded-(--radius-control) ${FOCUS}`}
           >
             <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-accent">See the disagreement</Text>
             <Icon name="chevron-right" tone="accent" />

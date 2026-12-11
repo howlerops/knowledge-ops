@@ -44,6 +44,7 @@ import {
   EXAMPLE_LAYOUT,
 } from "../state/customise";
 import { me, can } from "../state/session";
+import { AudiencePicker } from "../ui/AudiencePicker";
 import { Button, FOCUS, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
@@ -665,11 +666,11 @@ function ShareRow(props: { id: string }) {
         The team gets a copy of this saved version. Each member sees who wrote it and chooses whether to turn it on. Save first to share your latest edits.
       </Text>
       <If when={teams().length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">You are not in a team yet.</Text>}>
-        <View class="flex-row flex-wrap gap-2">
-          <Each of={teams()} key={(t) => t.id}>
-            {(t) => <Button label={`Share with ${t().name}`} variant="secondary" small onPress={() => void share(props.id, t().id)} />}
-          </Each>
-        </View>
+        <AudiencePicker
+          title="Share with a team"
+          options={teams().map((t) => ({ id: t.id, label: t.name, on: false }))}
+          onPick={(team) => void share(props.id, team)}
+        />
       </If>
     </View>
   );

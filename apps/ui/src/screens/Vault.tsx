@@ -67,7 +67,9 @@ import {
   setTypes,
   setWhere,
   shareAsk,
+  audienceChips,
   shareChoices,
+  shareOptions,
   shareWith,
   snippetParts,
   text,
@@ -94,6 +96,7 @@ import {
   STATUS_CHOICES,
 } from "../state/vault";
 import type { Added, Reading, SearchIn, SortBy, TypeGroup, Where } from "../state/vault";
+import { AudiencePicker } from "../ui/AudiencePicker";
 import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
@@ -554,20 +557,14 @@ function ShareBlock() {
   return (
     <If when={d().can_share && shareChoices(d()).length > 0}>
       <View class="gap-2">
-        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Share it with more people</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Each of={shareChoices(d())} key={(c) => c.id}>
-            {(c) => (
-              <Button
-                label={`Share with ${c().label}`}
-                variant="secondary"
-                small
-                disabled={busyAction() !== null}
-                onPress={() => shareAsk.set(c().id)}
-              />
-            )}
-          </Each>
-        </View>
+        <AudiencePicker
+          title="Share this file"
+          hint="Sharing only widens who can read it. It cannot be taken back, though you can erase the file."
+          options={shareOptions(d())}
+          audience={audienceChips(d())}
+          disabled={busyAction() !== null}
+          onPick={(id) => shareAsk.set(id)}
+        />
         <If when={shareAsk()}>
           {(to) => {
             const choice = () => shareChoices(d()).find((c) => c.id === to());

@@ -783,3 +783,43 @@ export function stepLabel(tool: string): string {
       return tool;
   }
 }
+
+/**
+ * The part of a step's detail worth a second line: what is specific to it. The server words a detail as a sentence of its
+ * own ("Loading the summary for Tallyworks", "Following related knowledge"); the title above it already says the same
+ * thing in fewer words, so the sentence is cut down to what it adds ("Tallyworks"), and a sentence that adds nothing
+ * ("Writing the answer" under "Writing the answer") is dropped. Null: nothing to show.
+ */
+export function stepDetail(tool: string, detail: string): string | null {
+  let d = detail.trim().replace(/\s+/g, " ");
+  if (d === "") return null;
+  const add = (prefix: RegExp) => {
+    d = d.replace(prefix, "").trim();
+  };
+  switch (tool) {
+    case "load_pack":
+      add(/^(loading|reading) the summary (for|of) /i);
+      break;
+    case "search":
+      add(/^searching( what's recorded)?( for)? /i);
+      break;
+    case "walk_graph":
+      add(/^following (related knowledge|connections)\.?$/i);
+      break;
+    case "check_conflicts":
+      add(/^checking for (open )?disagreements\.?$/i);
+      break;
+    case "compose":
+      add(/^writing the answer\.?$/i);
+      break;
+    default:
+      break;
+  }
+  if (d === "") return null;
+  // Whatever is left must not repeat the title.
+  const words = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").split(" ").filter(Boolean);
+  const title = new Set(words(stepLabel(tool)));
+  const rest = words(d);
+  if (rest.length > 0 && rest.every((w) => title.has(w))) return null;
+  return d.charAt(0).toUpperCase() + d.slice(1);
+}
