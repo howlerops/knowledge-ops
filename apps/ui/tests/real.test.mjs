@@ -1005,3 +1005,61 @@ test("real_files_open_a_file_beside_the_list_with_the_filters_in_the_address_and
   await until(() => pathAndQuery() === "/vault?q=zz0195&in=name", "the list alone, scope kept");
   assert.deepEqual(problems, [], "console or content-security problems");
 });
+
+// --- Documents and versions (spec 0207), on the real server ---------------------------------------
+test("real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_restored", async () => {
+  await signIn("cara-token");
+  await ask("When does Acme renew?");
+  await visible("Acme renews every January.");
+  await visible("Searched, read");
+  // Save the whole answer from its menu: the sheet suggests a name from the question.
+  await button("Answer menu").click();
+  await page.getByRole("menuitem", { name: "Save to the Vault", exact: true }).click();
+  await field(page, "Name").waitFor({ state: "visible" });
+  await field(page, "Name").fill("zz0207 renewal note");
+  await button("Save document").click();
+  const chip = page.getByRole("button", { name: /^Saved in the Vault: zz0207 renewal note/ }).first();
+  await chip.waitFor({ state: "visible" });
+  const made = (await api("cara-token", "/v1/files?q=zz0207")).json.items[0];
+  assert.ok(made, "the server lists the new document");
+  assert.equal(made.kind, "markdown");
+  assert.equal(made.version, 1);
+  assert.equal(made.editable, true);
+  const v1 = (await api("cara-token", `/v1/files/${made.id}/text`)).json;
+  assert.match(v1.text, /Acme renews every January/);
+  assert.ok(v1.origin && v1.origin.thread, "the origin is kept");
+  // Open it: it came from a chat, and it can be edited.
+  await chip.click();
+  await visible("Version 1");
+  await visible("Made from a chat");
+  const editor = page.locator('textarea[aria-label="Document text"]').first();
+  await editor.waitFor({ state: "attached" });
+  // Edit and save, twice.
+  await editor.fill("Acme renews every January. First edit.");
+  await visible("Unsaved changes");
+  await field(page, "Note about this version (optional)").fill("first edit");
+  await button("Save version").click();
+  await visible("Version 2");
+  await editor.fill("Acme renews every January. First edit. Second edit.");
+  await button("Save version").click();
+  await visible("Version 3");
+  const rows = (await api("cara-token", `/v1/files/${made.id}/versions`)).json.versions;
+  assert.deepEqual(rows.map((r) => r.n), [3, 2, 1], "newest first");
+  assert.equal(rows[0].current, true);
+  assert.equal(rows[1].note, "first edit");
+  assert.match((await api("cara-token", `/v1/files/${made.id}/text`)).json.text, /Second edit/);
+  // A save on a stale base is a 409 with the current version.
+  const stale = await api("cara-token", `/v1/files/${made.id}/text`, { method: "PUT", body: JSON.stringify({ text: "stale", base_version: 1 }) });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.code, "version_conflict");
+  assert.equal(stale.json.details.current, 3);
+  // Restore version 1: a new version 4 with the first text; the history is kept.
+  await button("Show the versions").click();
+  await button("Restore version 1").click();
+  await visible("Version 1 was restored as version 4");
+  const after = (await api("cara-token", `/v1/files/${made.id}/versions`)).json.versions;
+  assert.deepEqual(after.map((r) => r.n), [4, 3, 2, 1]);
+  assert.equal((await api("cara-token", `/v1/files/${made.id}/text`)).json.text, v1.text);
+  await page.screenshot({ path: path.join(shotDir, "doc-real-server-restored.png") });
+  assert.deepEqual(problems, [], "console or content-security problems");
+});
