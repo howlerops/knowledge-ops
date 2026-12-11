@@ -1020,8 +1020,10 @@ test("real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_resto
   await button("Save document").click();
   const chip = page.getByRole("button", { name: /^Saved in the Vault: zz0207 renewal note/ }).first();
   await chip.waitFor({ state: "visible" });
-  const made = (await api("cara-token", "/v1/files?q=zz0207")).json.items[0];
-  assert.ok(made, "the server lists the new document");
+  const listed = (await api("cara-token", "/v1/files?q=zz0207")).json.items[0];
+  assert.ok(listed, "the server lists the new document");
+  // (the list rows carry no document fields; the item and its text do)
+  const made = (await api("cara-token", `/v1/files/${listed.id}`)).json;
   assert.equal(made.kind, "markdown");
   assert.equal(made.version, 1);
   assert.equal(made.editable, true);
