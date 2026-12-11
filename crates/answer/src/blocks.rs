@@ -317,7 +317,14 @@ impl Block {
         }
     }
 
-    fn common_mut(&mut self) -> (&mut u64, &mut String, &mut Option<String>, &mut Option<String>) {
+    fn common_mut(
+        &mut self,
+    ) -> (
+        &mut u64,
+        &mut String,
+        &mut Option<String>,
+        &mut Option<String>,
+    ) {
         match self {
             Block::Table(b) => (&mut b.v, &mut b.id, &mut b.title, &mut b.note),
             Block::Chart(b) => (&mut b.v, &mut b.id, &mut b.title, &mut b.note),
@@ -458,7 +465,9 @@ impl Checker {
             return Err(BlockError::Shape(format!("{what} is empty")));
         }
         if self.limits && s.chars().count() > max {
-            return Err(BlockError::Limit(format!("{what} is over {max} characters")));
+            return Err(BlockError::Limit(format!(
+                "{what} is over {max} characters"
+            )));
         }
         Ok(())
     }
@@ -472,7 +481,9 @@ impl Checker {
 
     fn count(&self, what: &str, n: usize, min: usize, max: usize) -> Result<(), BlockError> {
         if n < min {
-            return Err(BlockError::Shape(format!("{what}: {n}, at least {min} needed")));
+            return Err(BlockError::Shape(format!(
+                "{what}: {n}, at least {min} needed"
+            )));
         }
         if self.limits && n > max {
             return Err(BlockError::Limit(format!("{what}: {n}, at most {max}")));
@@ -482,10 +493,14 @@ impl Checker {
 
     fn cite(&self, what: &str, cite: &[usize]) -> Result<(), BlockError> {
         if self.limits && cite.len() > MAX_CITE {
-            return Err(BlockError::Limit(format!("{what}: more than {MAX_CITE} cite numbers")));
+            return Err(BlockError::Limit(format!(
+                "{what}: more than {MAX_CITE} cite numbers"
+            )));
         }
         if cite.contains(&0) {
-            return Err(BlockError::Shape(format!("{what}: cite numbers start at 1")));
+            return Err(BlockError::Shape(format!(
+                "{what}: cite numbers start at 1"
+            )));
         }
         Ok(())
     }
@@ -510,7 +525,9 @@ impl Checker {
                 for r in &b.rows {
                     for (k, v) in &r.cells {
                         if !keys.contains(k.as_str()) {
-                            return Err(BlockError::Shape(format!("a cell for unknown column `{k}`")));
+                            return Err(BlockError::Shape(format!(
+                                "a cell for unknown column `{k}`"
+                            )));
                         }
                         if let Some(CellValue::Text(s)) = v {
                             self.text("a cell", s, MAX_CELL, false)?;
@@ -578,7 +595,10 @@ impl Checker {
         if v != BLOCK_VERSION {
             return Err(BlockError::Version(v));
         }
-        if id.len() > 16 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        if id.len() > 16
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
             return Err(BlockError::Shape("the id".into()));
         }
@@ -1092,7 +1112,11 @@ fn header_cell(label: &str, unit: Option<&str>) -> String {
 }
 
 fn md_table(header: &[String], rows: &[Vec<String>]) -> String {
-    let mut out = format!("| {} |\n|{}\n", header.join(" | "), "---|".repeat(header.len()));
+    let mut out = format!(
+        "| {} |\n|{}\n",
+        header.join(" | "),
+        "---|".repeat(header.len())
+    );
     for r in rows {
         out.push_str(&format!("| {} |\n", r.join(" | ")));
     }
@@ -1146,23 +1170,22 @@ pub fn render_fallback(block: &Block) -> String {
                     marks(&s.cite)
                 )
             }));
-            let rows: Vec<Vec<String>> = b
-                .x
-                .values
-                .iter()
-                .enumerate()
-                .map(|(i, x)| {
-                    let mut row = vec![cell_text(x)];
-                    row.extend(b.series.iter().map(|s| {
-                        s.values
-                            .get(i)
-                            .copied()
-                            .flatten()
-                            .map_or_else(|| "-".to_owned(), fmt_num)
-                    }));
-                    row
-                })
-                .collect();
+            let rows: Vec<Vec<String>> =
+                b.x.values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| {
+                        let mut row = vec![cell_text(x)];
+                        row.extend(b.series.iter().map(|s| {
+                            s.values
+                                .get(i)
+                                .copied()
+                                .flatten()
+                                .map_or_else(|| "-".to_owned(), fmt_num)
+                        }));
+                        row
+                    })
+                    .collect();
             md_table(&header, &rows)
         }
         Block::Figures(b) => b
@@ -1271,11 +1294,7 @@ fn join_parts(parts: Vec<String>, trailing_newline: bool) -> String {
 ///   fallback would carry the same figures and marks, so it is never made for those.
 ///
 /// Text without a `ko:` fence is returned unchanged.
-pub fn sanitize_blocks(
-    text: &str,
-    statements: &BTreeMap<usize, String>,
-    allow: bool,
-) -> Sanitized {
+pub fn sanitize_blocks(text: &str, statements: &BTreeMap<usize, String>, allow: bool) -> Sanitized {
     let raws = split_fences(text);
     if !raws.iter().any(|r| matches!(r, Raw::Fence { .. })) {
         return Sanitized {
@@ -1396,7 +1415,10 @@ mod tests {
             numbers_in("About $2,100 a month [1, 2]. 35% off [3]."),
             ["2100", "35"]
         );
-        assert_eq!(numbers_in("1. Do this\n2. Then 99.95% uptime [4]"), ["99.95"]);
+        assert_eq!(
+            numbers_in("1. Do this\n2. Then 99.95% uptime [4]"),
+            ["99.95"]
+        );
     }
 
     #[test]
@@ -1421,7 +1443,10 @@ mod tests {
         let text = format!("A.\n\n{}\n\n{}\n", fence("table", a), fence("table", b));
         let s = sanitize_blocks(&text, &statements(), true);
         // The first one was not valid with that id, but it only fails a shape rule: removed.
-        assert!(matches!(s.notes[0].outcome, BlockOutcome::Removed(_)), "{s:?}");
+        assert!(
+            matches!(s.notes[0].outcome, BlockOutcome::Removed(_)),
+            "{s:?}"
+        );
         assert_eq!(s.notes[1].outcome, BlockOutcome::Kept { id: "b1".into() });
     }
 
@@ -1467,7 +1492,10 @@ mod tests {
         let Segment::Block(f) = &parse_blocks(&fence("figures", figures))[0] else {
             panic!()
         };
-        assert_eq!(render_fallback(f), "- **Payment terms**: Net 30 (3% rebate) [7]");
+        assert_eq!(
+            render_fallback(f),
+            "- **Payment terms**: Net 30 (3% rebate) [7]"
+        );
         let steps = json!({"v":1,"type":"steps","items":[
             {"title":"Send the form","detail":"Within 30 days","cite":[7]},{"title":"Wait"}]});
         let Segment::Block(s) = &parse_blocks(&fence("steps", steps))[0] else {
@@ -1486,8 +1514,15 @@ mod tests {
             .collect();
         let body = json!({"v":1,"type":"table","columns":columns,
             "rows":[{"cells":{"c0":"a","c8":"z"},"cite":[]}]});
-        let s = sanitize_blocks(&format!("A.\n\n{}", fence("table", body)), &statements(), true);
-        assert!(matches!(s.notes[0].outcome, BlockOutcome::Fallback(_)), "{s:?}");
+        let s = sanitize_blocks(
+            &format!("A.\n\n{}", fence("table", body)),
+            &statements(),
+            true,
+        );
+        assert!(
+            matches!(s.notes[0].outcome, BlockOutcome::Fallback(_)),
+            "{s:?}"
+        );
         assert!(!s.notes[0].valid_as_written);
         assert!(s.text.contains("| C0 |"), "{}", s.text);
         assert!(!s.text.contains("ko:"));
@@ -1568,7 +1603,12 @@ mod tests {
             ("number as cell object", r#"{"v":1,"type":"table","columns":[{"key":"a","label":"A","kind":"text"}],"rows":[{"cells":{"a":{"x":1}},"cite":[]}]}"#.into()),
             ("negative cite", r#"{"v":1,"type":"steps","items":[{"title":"a","cite":[-1]},{"title":"b"}]}"#.into()),
         ];
-        bodies.push(("unknown column", table_with_cell("a").to_string().replace("\"name\":\"a\"", "\"zzz\":\"a\"")));
+        bodies.push((
+            "unknown column",
+            table_with_cell("a")
+                .to_string()
+                .replace("\"name\":\"a\"", "\"zzz\":\"a\""),
+        ));
         for (name, body) in bodies {
             let text = format!("A.\n\n```ko:table\n{body}\n```\n");
             let s = sanitize_blocks(&text, &st, true);
@@ -1648,7 +1688,10 @@ mod tests {
         let mut b = table_body();
         b["rows"][0]["cells"]["name"] = json!("Acme [2]");
         let s = sanitize_blocks(&fence("table", b), &statements(), true);
-        assert!(matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }), "{s:?}");
+        assert!(
+            matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }),
+            "{s:?}"
+        );
         assert!(s.text.contains("\"Acme\""), "{}", s.text);
     }
 
@@ -1657,10 +1700,17 @@ mod tests {
         let body = json!({"v":1,"type":"chart","kind":"line","x":{"values":[2024, 2025]},
             "series":[{"name":"Price","values":[900,700],"cite":[2,5]}]});
         let s = sanitize_blocks(&fence("chart", body), &statements(), true);
-        assert!(s.text.contains("\"values\":[\"2024\",\"2025\"]"), "{}", s.text);
+        assert!(
+            s.text.contains("\"values\":[\"2024\",\"2025\"]"),
+            "{}",
+            s.text
+        );
         let body = json!({"v":1,"type":"figures","items":[{"label":"Term","value":30,"cite":[7]}]});
         let s = sanitize_blocks(&fence("figures", body), &statements(), true);
-        assert!(matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }), "{s:?}");
+        assert!(
+            matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }),
+            "{s:?}"
+        );
     }
 
     #[test]
@@ -1670,7 +1720,10 @@ mod tests {
             {"key":"what","label":"What","kind":"text"}],
           "rows":[{"cells":{"when":"2025-03-01","what":"Renewal"},"cite":[7]}]});
         let s = sanitize_blocks(&fence("table", body), &statements(), true);
-        assert!(matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }), "{s:?}");
+        assert!(
+            matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }),
+            "{s:?}"
+        );
         let s = sanitize_blocks(&fence("table", table_body()), &BTreeMap::new(), true);
         assert!(
             matches!(s.notes[0].outcome, BlockOutcome::Removed(_)),
@@ -1680,7 +1733,10 @@ mod tests {
         b["rows"][0]["cite"] = json!([]);
         b["rows"][1]["cite"] = json!([]);
         let s = sanitize_blocks(&fence("table", b), &BTreeMap::new(), true);
-        assert!(matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }), "{s:?}");
+        assert!(
+            matches!(s.notes[0].outcome, BlockOutcome::Kept { .. }),
+            "{s:?}"
+        );
     }
 
     #[test]
@@ -1694,18 +1750,31 @@ mod tests {
                 "series":[{"name":"Revenue","values":values,"cite":[1,2]}]})
         };
         let ok = sanitize_blocks(&fence("chart", chart(json!([4100000, 4600000]))), &st, true);
-        assert!(matches!(ok.notes[0].outcome, BlockOutcome::Kept { .. }), "{ok:?}");
+        assert!(
+            matches!(ok.notes[0].outcome, BlockOutcome::Kept { .. }),
+            "{ok:?}"
+        );
         let ok = sanitize_blocks(&fence("chart", chart(json!([4.1, 4.6]))), &st, true);
-        assert!(matches!(ok.notes[0].outcome, BlockOutcome::Kept { .. }), "{ok:?}");
+        assert!(
+            matches!(ok.notes[0].outcome, BlockOutcome::Kept { .. }),
+            "{ok:?}"
+        );
         // The sum of the two is not stated anywhere.
         let bad = sanitize_blocks(&fence("chart", chart(json!([4.1, 8.7]))), &st, true);
-        assert!(matches!(bad.notes[0].outcome, BlockOutcome::Removed(_)), "{bad:?}");
+        assert!(
+            matches!(bad.notes[0].outcome, BlockOutcome::Removed(_)),
+            "{bad:?}"
+        );
     }
 
     #[test]
     fn whole_numbers_are_written_as_whole_numbers() {
         let s = sanitize_blocks(&fence("table", table_body()), &statements(), true);
-        assert!(s.text.contains("\"price\":900}") && !s.text.contains("900.0"), "{}", s.text);
+        assert!(
+            s.text.contains("\"price\":900}") && !s.text.contains("900.0"),
+            "{}",
+            s.text
+        );
         let chart = json!({"v":1,"type":"chart","kind":"bar","x":{"values":["A","B"]},
             "series":[{"name":"P","values":[900,null],"cite":[2]}]});
         let s = sanitize_blocks(&fence("chart", chart), &statements(), true);
@@ -1716,7 +1785,10 @@ mod tests {
     fn for_context_turns_blocks_into_markdown() {
         let text = format!("Two rivals.\n\n{}\n", fence("table", table_body()));
         let out = for_context(&text);
-        assert!(out.contains("| Acme | $900 [2] |") && !out.contains("ko:"), "{out}");
+        assert!(
+            out.contains("| Acme | $900 [2] |") && !out.contains("ko:"),
+            "{out}"
+        );
         assert_eq!(for_context("plain"), "plain");
     }
 }

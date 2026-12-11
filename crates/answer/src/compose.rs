@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::behind::Behind;
-use crate::types::{AnswerError, AskContext, AttachedText};
 use crate::blocks::{Raw, for_context, split_fences};
+use crate::types::{AnswerError, AskContext, AttachedText};
 use crate::voice::{BLOCKS_VOICE, VOICE};
 use crate::walk::Cand;
 

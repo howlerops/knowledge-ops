@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use ko_answer::{
-    AnswerConfig, AnswerEngine, AskContext, BLOCKS_VOICE, Block, CollectSteps, PriorTurn,
-    Segment, VOICE, check_voice, parse_blocks,
+    AnswerConfig, AnswerEngine, AskContext, BLOCKS_VOICE, Block, CollectSteps, PriorTurn, Segment,
+    VOICE, check_voice, parse_blocks,
 };
 use ko_models::{ModelError, ModelSet, Purpose};
 use serde_json::{Value, json};
@@ -23,9 +23,7 @@ fn num(prompt: &str, needle: &str) -> usize {
 }
 
 /// A tenant with three claims; the model's reply is `reply(prompt)`.
-async fn tenant(
-    reply: impl Fn(&str) -> Value + Send + Sync + 'static,
-) -> (T, ko_kernel::PersonId) {
+async fn tenant(reply: impl Fn(&str) -> Value + Send + Sync + 'static) -> (T, ko_kernel::PersonId) {
     let t = T::with_handler(move |req| match req.purpose {
         Purpose::Router => json_reply(router_reply("Got it.", &["Acme", "Beta"])),
         Purpose::Answer => json_reply(reply(&req.messages[0].content)),
@@ -129,11 +127,18 @@ async fn one_example_of_each_block_type_goes_through() {
         .collect();
     // Two blocks at most: the third (steps) is its Markdown fallback.
     assert_eq!(
-        blocks.iter().map(|b| (b.type_name(), b.id())).collect::<Vec<_>>(),
+        blocks
+            .iter()
+            .map(|b| (b.type_name(), b.id()))
+            .collect::<Vec<_>>(),
         [("chart", "b1"), ("figures", "b2")]
     );
     assert!(a.text.contains("1. **Sign up**"), "{}", a.text);
-    assert!(a.text.contains("2. **Wait 45 days**: Implementation [3]"), "{}", a.text);
+    assert!(
+        a.text.contains("2. **Wait 45 days**: Implementation [3]"),
+        "{}",
+        a.text
+    );
 }
 
 #[tokio::test]
@@ -167,13 +172,28 @@ async fn an_invalid_block_is_replaced_or_removed_never_passed_on() {
                 b["items"][0]["cite"] = json!([num(p, "Acme costs")]);
             }
             let kind = b["type"].as_str().unwrap().to_owned();
-            composed(format!("Acme costs $900 [{}].\n\n{}\n", num(p, "Acme costs"), fence(&kind, b)), p)
+            composed(
+                format!(
+                    "Acme costs $900 [{}].\n\n{}\n",
+                    num(p, "Acme costs"),
+                    fence(&kind, b)
+                ),
+                p,
+            )
         })
         .await;
         let (out, _) = t.ask(&t.ctx(grace), "How much is Acme?").await;
         let a = answered(out.unwrap());
-        assert!(!a.text.contains("ko:") && !a.text.contains("<script"), "{name}: {}", a.text);
-        assert_eq!(a.text.contains('|') || a.text.contains("- **"), expect_fallback, "{name}");
+        assert!(
+            !a.text.contains("ko:") && !a.text.contains("<script"),
+            "{name}: {}",
+            a.text
+        );
+        assert_eq!(
+            a.text.contains('|') || a.text.contains("- **"),
+            expect_fallback,
+            "{name}"
+        );
         assert_eq!(a.text.trim(), "Acme costs $900 [1].", "{name}");
     }
 }
@@ -193,7 +213,12 @@ async fn a_block_over_a_limit_comes_back_as_markdown() {
     let a = answered(out.unwrap());
     assert!(!a.text.contains("ko:"), "{}", a.text);
     assert!(a.text.contains("| C0 | C1 |"), "{}", a.text);
-    assert!(a.text.contains("| Acme | - | - | - | - | - | - | - | Beta |"), "{}", a.text);
+    assert!(
+        a.text
+            .contains("| Acme | - | - | - | - | - | - | - | Beta |"),
+        "{}",
+        a.text
+    );
 }
 
 #[tokio::test]
@@ -219,7 +244,10 @@ async fn the_prompt_teaches_blocks_when_on_and_says_nothing_when_off() {
         "```ko:steps",
         "unchanged from the numbered statements",
     ] {
-        assert!(BLOCKS_VOICE.contains(rule), "the blocks rule lacks {rule:?}");
+        assert!(
+            BLOCKS_VOICE.contains(rule),
+            "the blocks rule lacks {rule:?}"
+        );
     }
     // Each example in the prompt is itself a valid block.
     let segs = parse_blocks(BLOCKS_VOICE);
@@ -249,12 +277,20 @@ async fn the_prompt_teaches_blocks_when_on_and_says_nothing_when_off() {
         },
     );
     let out = engine
-        .ask(&t.ctx(grace), "Compare Acme and Beta", &CollectSteps::new(), ts())
+        .ask(
+            &t.ctx(grace),
+            "Compare Acme and Beta",
+            &CollectSteps::new(),
+            ts(),
+        )
         .await
         .unwrap();
     let a = answered(out);
     let system = t.requests_for(Purpose::Answer)[0].system.clone().unwrap();
-    assert!(system.ends_with(VOICE), "blocks off: the 0204 voice is last");
+    assert!(
+        system.ends_with(VOICE),
+        "blocks off: the 0204 voice is last"
+    );
     assert!(!system.contains("ko:") && !system.contains("Blocks:"));
     assert!(!a.text.contains("ko:"), "{}", a.text);
     assert!(a.text.contains("| Beta | $700 [1] |"), "{}", a.text);
@@ -281,7 +317,10 @@ async fn an_earlier_answer_with_a_block_reaches_the_models_as_markdown() {
         }],
         ..AskContext::empty(true)
     };
-    t.ask_with(&t.ctx(grace), "And Acme alone?", &ctx).await.0.unwrap();
+    t.ask_with(&t.ctx(grace), "And Acme alone?", &ctx)
+        .await
+        .0
+        .unwrap();
     // The system prompts teach the format; what the person's earlier turn carried is what counts.
     let sent: String = t
         .chat
@@ -290,7 +329,10 @@ async fn an_earlier_answer_with_a_block_reaches_the_models_as_markdown() {
         .flat_map(|r| r.messages.iter().map(|m| m.content.clone()))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(sent.contains("| Rival |"), "an earlier table is sent as Markdown");
+    assert!(
+        sent.contains("| Rival |"),
+        "an earlier table is sent as Markdown"
+    );
     assert!(!sent.contains("ko:table") && !sent.contains("\"columns\""));
 }
 
@@ -302,7 +344,10 @@ async fn the_check_reads_a_block_as_one_unit() {
     let with = format!("{prose}\n\n{}\n", fence("figures", body));
     let r = check_voice(&with);
     let plain = check_voice(prose);
-    assert_eq!((r.words, r.longest_paragraph), (plain.words, plain.longest_paragraph));
+    assert_eq!(
+        (r.words, r.longest_paragraph),
+        (plain.words, plain.longest_paragraph)
+    );
     assert_eq!(r.max_marks_in_a_row, plain.max_marks_in_a_row);
     assert_eq!(r.blocks, 1);
     // A broken block is reported, and one that comes first is noticed.

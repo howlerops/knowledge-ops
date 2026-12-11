@@ -319,7 +319,10 @@ async fn blocks_against_a_real_model() {
                 "words": r.words, "repeats_block": repeats, "block_first": r.block_first, "well_formed": r.well_formed(),
                 "malformed": r.malformed, "numbers_right": right, "number_problems": bad,
             }));
-            println!("{id} rep {rep}: {kind}, blocks {returned:?}, written {}", written.len());
+            println!(
+                "{id} rep {rep}: {kind}, blocks {returned:?}, written {}",
+                written.len()
+            );
         }
     }
     let used = calls.load(Ordering::SeqCst);
