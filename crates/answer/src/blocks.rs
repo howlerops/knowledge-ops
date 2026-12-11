@@ -964,7 +964,7 @@ pub(crate) fn split_fences(text: &str) -> Vec<Raw> {
 pub(crate) struct Loaded {
     pub error: BlockError,
     /// The block when the body was understood but failed validation.
-    pub block: Option<Block>,
+    pub block: Option<Box<Block>>,
 }
 
 /// Parses and validates one fence. Marks like `[1]` inside text are dropped first (the `cite`
@@ -1008,7 +1008,7 @@ pub(crate) fn load(kind: &str, body: &str, closed: bool) -> Result<Block, Loaded
         Ok(()) => Ok(block),
         Err(error) => Err(Loaded {
             error,
-            block: Some(block),
+            block: Some(Box::new(block)),
         }),
     }
 }
@@ -1044,7 +1044,7 @@ pub fn parse_blocks(text: &str) -> Vec<Segment> {
                 Err(l) => Segment::Rejected {
                     raw,
                     error: l.error,
-                    block: l.block,
+                    block: l.block.map(|b| *b),
                 },
             },
         })

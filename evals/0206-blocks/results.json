@@ -1,0 +1,713 @@
+{
+  "model": "glm-5.4",
+  "base": "api.z.ai",
+  "calls": 60,
+  "results": [
+    {
+      "id": "t1",
+      "rep": 0,
+      "shape": "table",
+      "question": "Compare Northbeam, Quillstone and Ledgerly on close module price, implementation time and user limit.",
+      "expect_block": "table",
+      "outcome": "answered",
+      "raw_answer": "Ledgerly is cheapest and fastest to implement but has the lowest user limit; Northbeam is the most expensive and slowest, with the highest user limit.\n\n```ko:table\n{\"v\":1,\"type\":\"table\",\"title\":\"Close module comparison\",\"columns\":[{\"key\":\"name\",\"label\":\"Vendor\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price (25-user team)\",\"kind\":\"money\",\"unit\":\"USD/month\"},{\"key\":\"impl\",\"label\":\"Implementation (multi-entity)\",\"kind\":\"text\"},{\"key\":\"limit\",\"label\":\"User limit\",\"kind\":\"number\"}],\"rows\":[{\"cells\":{\"name\":\"Northbeam\",\"price\":2100,\"impl\":\"90 days\",\"limit\":250},\"cite\":[3,6,9]},{\"cells\":{\"name\":\"Quillstone\",\"price\":1600,\"impl\":\"45 days\",\"limit\":100},\"cite\":[4,7,10]},{\"cells\":{\"name\":\"Ledgerly\",\"price\":1200,\"impl\":\"30 days\",\"limit\":50},\"cite\":[5,2,11]}]}\n```",
+      "written": [
+        {
+          "type": "table",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Ledgerly is cheapest and fastest to implement but has the lowest user limit; Northbeam is the most expensive and slowest, with the highest user limit.\n\n```ko:table\n{\"type\":\"table\",\"v\":1,\"id\":\"b1\",\"title\":\"Close module comparison\",\"columns\":[{\"key\":\"name\",\"label\":\"Vendor\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price (25-user team)\",\"kind\":\"money\",\"unit\":\"USD/month\"},{\"key\":\"impl\",\"label\":\"Implementation (multi-entity)\",\"kind\":\"text\"},{\"key\":\"limit\",\"label\":\"User limit\",\"kind\":\"number\"}],\"rows\":[{\"cells\":{\"impl\":\"90 days\",\"limit\":250,\"name\":\"Northbeam\",\"price\":2100},\"cite\":[1,2,3]},{\"cells\":{\"impl\":\"45 days\",\"limit\":100,\"name\":\"Quillstone\",\"price\":1600},\"cite\":[4,5,6]},{\"cells\":{\"impl\":\"30 days\",\"limit\":50,\"name\":\"Ledgerly\",\"price\":1200},\"cite\":[7,8,9]}]}\n```",
+      "returned_blocks": [
+        "table"
+      ],
+      "words": 25,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "t1",
+      "rep": 1,
+      "shape": "table",
+      "question": "Compare Northbeam, Quillstone and Ledgerly on close module price, implementation time and user limit.",
+      "expect_block": "table",
+      "outcome": "answered",
+      "raw_answer": "Ledgerly is the cheapest and fastest to implement, but has the lowest user limit; Northbeam is the opposite on all three.\n\n```ko:table\n{\"v\":1,\"type\":\"table\",\"title\":\"Close module comparison (25-user team, multi-entity implementation)\",\"columns\":[{\"key\":\"name\",\"label\":\"Vendor\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price\",\"kind\":\"money\",\"unit\":\"USD per month\"},{\"key\":\"impl\",\"label\":\"Implementation\",\"kind\":\"text\"},{\"key\":\"users\",\"label\":\"User limit\",\"kind\":\"text\"}],\"rows\":[{\"cells\":{\"name\":\"Northbeam\",\"price\":2100,\"impl\":\"90 days\",\"users\":\"250 users\"},\"cite\":[3,6,9]},{\"cells\":{\"name\":\"Quillstone\",\"price\":1600,\"impl\":\"45 days\",\"users\":\"100 users\"},\"cite\":[4,7,10]},{\"cells\":{\"name\":\"Ledgerly\",\"price\":1200,\"impl\":\"30 days\",\"users\":\"50 users\"},\"cite\":[5,2,11]}]}\n```",
+      "written": [
+        {
+          "type": "table",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Ledgerly is the cheapest and fastest to implement, but has the lowest user limit; Northbeam is the opposite on all three.\n\n```ko:table\n{\"type\":\"table\",\"v\":1,\"id\":\"b1\",\"title\":\"Close module comparison (25-user team, multi-entity implementation)\",\"columns\":[{\"key\":\"name\",\"label\":\"Vendor\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price\",\"kind\":\"money\",\"unit\":\"USD per month\"},{\"key\":\"impl\",\"label\":\"Implementation\",\"kind\":\"text\"},{\"key\":\"users\",\"label\":\"User limit\",\"kind\":\"text\"}],\"rows\":[{\"cells\":{\"impl\":\"90 days\",\"name\":\"Northbeam\",\"price\":2100,\"users\":\"250 users\"},\"cite\":[1,2,3]},{\"cells\":{\"impl\":\"45 days\",\"name\":\"Quillstone\",\"price\":1600,\"users\":\"100 users\"},\"cite\":[4,5,6]},{\"cells\":{\"impl\":\"30 days\",\"name\":\"Ledgerly\",\"price\":1200,\"users\":\"50 users\"},\"cite\":[7,8,9]}]}\n```",
+      "returned_blocks": [
+        "table"
+      ],
+      "words": 21,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "t2",
+      "rep": 0,
+      "shape": "table",
+      "question": "Put our three rivals side by side: price of the close module and days to implement.",
+      "expect_block": "table",
+      "outcome": "answered",
+      "raw_answer": "For a 25-user team, Ledgerly is the cheapest and fastest of the three; Northbeam is the dearest and slowest.\n\n```ko:table\n{\"v\":1,\"type\":\"table\",\"title\":\"Rivals: close module, 25-user team\",\"columns\":[{\"key\":\"name\",\"label\":\"Rival\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price per month\",\"kind\":\"money\",\"unit\":\"USD\"},{\"key\":\"days\",\"label\":\"Days to implement (multi-entity)\",\"kind\":\"number\",\"unit\":\"days\"}],\"rows\":[{\"cells\":{\"name\":\"Ledgerly\",\"price\":1200,\"days\":30},\"cite\":[14,6]},{\"cells\":{\"name\":\"Quillstone\",\"price\":1600,\"days\":45},\"cite\":[8,25]},{\"cells\":{\"name\":\"Northbeam\",\"price\":2100,\"days\":90},\"cite\":[13,24]}]}\n```\n\n- **Ledgerly**: about $1,200 a month and 30 days to implement [14] [6].\n- **Quillstone**: about $1,600 a month and 45 days to implement [8] [25].\n- **Northbeam**: about $2,100 a month and 90 days to implement [13] [24].",
+      "written": [
+        {
+          "type": "table",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "For a 25-user team, Ledgerly is the cheapest and fastest of the three; Northbeam is the dearest and slowest.\n\n```ko:table\n{\"type\":\"table\",\"v\":1,\"id\":\"b1\",\"title\":\"Rivals: close module, 25-user team\",\"columns\":[{\"key\":\"name\",\"label\":\"Rival\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price per month\",\"kind\":\"money\",\"unit\":\"USD\"},{\"key\":\"days\",\"label\":\"Days to implement (multi-entity)\",\"kind\":\"number\",\"unit\":\"days\"}],\"rows\":[{\"cells\":{\"days\":30,\"name\":\"Ledgerly\",\"price\":1200},\"cite\":[1,2]},{\"cells\":{\"days\":45,\"name\":\"Quillstone\",\"price\":1600},\"cite\":[3,4]},{\"cells\":{\"days\":90,\"name\":\"Northbeam\",\"price\":2100},\"cite\":[5,6]}]}\n```\n\n- **Ledgerly**: about $1,200 a month and 30 days to implement [1] [2].\n- **Quillstone**: about $1,600 a month and 45 days to implement [3] [4].\n- **Northbeam**: about $2,100 a month and 90 days to implement [5] [6].",
+      "returned_blocks": [
+        "table"
+      ],
+      "words": 49,
+      "repeats_block": true,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "t2",
+      "rep": 1,
+      "shape": "table",
+      "question": "Put our three rivals side by side: price of the close module and days to implement.",
+      "expect_block": "table",
+      "outcome": "answered",
+      "raw_answer": "Ledgerly is the cheapest and quickest; Northbeam is the dearest and slowest. Quillstone sits in between. Ledgerly's days to implement are not recorded.\n\n```ko:table\n{\"v\":1,\"type\":\"table\",\"title\":\"Rival close module comparison\",\"columns\":[{\"key\":\"name\",\"label\":\"Rival\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price, 25-user team, per month\",\"kind\":\"money\",\"unit\":\"USD\"},{\"key\":\"days\",\"label\":\"Days to implement, multi-entity\",\"kind\":\"number\",\"unit\":\"days\"}],\"rows\":[{\"cells\":{\"name\":\"Ledgerly\",\"price\":1200,\"days\":null},\"cite\":[8]},{\"cells\":{\"name\":\"Quillstone\",\"price\":1600,\"days\":45},\"cite\":[5,17]},{\"cells\":{\"name\":\"Northbeam\",\"price\":2100,\"days\":90},\"cite\":[7,16]}]}\n```",
+      "written": [
+        {
+          "type": "table",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Ledgerly is the cheapest and quickest; Northbeam is the dearest and slowest. Quillstone sits in between. Ledgerly's days to implement are not recorded.\n\n```ko:table\n{\"type\":\"table\",\"v\":1,\"id\":\"b1\",\"title\":\"Rival close module comparison\",\"columns\":[{\"key\":\"name\",\"label\":\"Rival\",\"kind\":\"text\"},{\"key\":\"price\",\"label\":\"Price, 25-user team, per month\",\"kind\":\"money\",\"unit\":\"USD\"},{\"key\":\"days\",\"label\":\"Days to implement, multi-entity\",\"kind\":\"number\",\"unit\":\"days\"}],\"rows\":[{\"cells\":{\"days\":null,\"name\":\"Ledgerly\",\"price\":1200},\"cite\":[1]},{\"cells\":{\"days\":45,\"name\":\"Quillstone\",\"price\":1600},\"cite\":[2,3]},{\"cells\":{\"days\":90,\"name\":\"Northbeam\",\"price\":2100},\"cite\":[4,5]}]}\n```",
+      "returned_blocks": [
+        "table"
+      ],
+      "words": 23,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "c1",
+      "rep": 0,
+      "shape": "chart",
+      "question": "How did our revenue change quarter by quarter in 2025?",
+      "expect_block": "chart",
+      "outcome": "answered",
+      "raw_answer": "Ledgerline revenue rose every quarter in 2025, from $4.1M in Q1 to $5.9M in Q4 [2][4].\n\n```ko:chart\n{\"v\":1,\"type\":\"chart\",\"kind\":\"line\",\"title\":\"Ledgerline revenue 2025\",\"x\":{\"label\":\"Quarter\",\"values\":[\"Q1\",\"Q2\",\"Q3\",\"Q4\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD\",\"values\":[4.1,4.6,5.2,5.9],\"cite\":[2,3,1,4]}]}\n```\n\nThe biggest step up was Q3 to Q4, $0.7M [1][4].",
+      "written": [
+        {
+          "type": "chart",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Ledgerline revenue rose every quarter in 2025, from $4.1M in Q1 to $5.9M in Q4 [1][2].\n\n```ko:chart\n{\"type\":\"chart\",\"v\":1,\"id\":\"b1\",\"title\":\"Ledgerline revenue 2025\",\"kind\":\"line\",\"x\":{\"label\":\"Quarter\",\"values\":[\"Q1\",\"Q2\",\"Q3\",\"Q4\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD\",\"values\":[4.1,4.6,5.2,5.9],\"cite\":[1,2,3,4]}]}\n```\n\nThe biggest step up was Q3 to Q4, $0.7M [4][2].",
+      "returned_blocks": [
+        "chart"
+      ],
+      "words": 24,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": false,
+      "number_problems": [
+        "0.7"
+      ]
+    },
+    {
+      "id": "c1",
+      "rep": 1,
+      "shape": "chart",
+      "question": "How did our revenue change quarter by quarter in 2025?",
+      "expect_block": "chart",
+      "outcome": "answered",
+      "raw_answer": "Revenue rose every quarter in 2025, from $4.1M in Q1 to $5.9M in Q4.\n\n```ko:chart\n{\"v\":1,\"type\":\"chart\",\"kind\":\"bar\",\"title\":\"Ledgerline revenue 2025 by quarter\",\"x\":{\"label\":\"Quarter\",\"values\":[\"Q1\",\"Q2\",\"Q3\",\"Q4\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD M\",\"values\":[4.1,4.6,5.2,5.9],\"cite\":[2,3,1,4]}]}\n```\n\n- **Q1**: $4.1M [2]\n- **Q2**: $4.6M [3]\n- **Q3**: $5.2M [1]\n- **Q4**: $5.9M [4]",
+      "written": [
+        {
+          "type": "chart",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Revenue rose every quarter in 2025, from $4.1M in Q1 to $5.9M in Q4.\n\n```ko:chart\n{\"type\":\"chart\",\"v\":1,\"id\":\"b1\",\"title\":\"Ledgerline revenue 2025 by quarter\",\"kind\":\"bar\",\"x\":{\"label\":\"Quarter\",\"values\":[\"Q1\",\"Q2\",\"Q3\",\"Q4\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD M\",\"values\":[4.1,4.6,5.2,5.9],\"cite\":[1,2,3,4]}]}\n```\n\n- **Q1**: $4.1M [1]\n- **Q2**: $4.6M [2]\n- **Q3**: $5.2M [3]\n- **Q4**: $5.9M [4]",
+      "returned_blocks": [
+        "chart"
+      ],
+      "words": 22,
+      "repeats_block": true,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "c2",
+      "rep": 0,
+      "shape": "chart",
+      "question": "Rank our 2025 revenue by region.",
+      "expect_block": "chart",
+      "outcome": "answered",
+      "raw_answer": "North America leads Ledgerline's 2025 revenue by region at $9.8M, followed by Europe at $6.1M. [8] [4]\n\n```ko:chart\n{\"v\":1,\"type\":\"chart\",\"kind\":\"bar\",\"title\":\"Ledgerline 2025 revenue by region\",\"x\":{\"label\":\"Region\",\"values\":[\"North America\",\"Europe\",\"UK\",\"APAC\",\"LATAM\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD\",\"values\":[9800000,6100000,2400000,1900000,900000],\"cite\":[8,4,9,5,6]}]}\n```",
+      "written": [
+        {
+          "type": "chart",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "North America leads Ledgerline's 2025 revenue by region at $9.8M, followed by Europe at $6.1M. [1] [2]\n\n```ko:chart\n{\"type\":\"chart\",\"v\":1,\"id\":\"b1\",\"title\":\"Ledgerline 2025 revenue by region\",\"kind\":\"bar\",\"x\":{\"label\":\"Region\",\"values\":[\"North America\",\"Europe\",\"UK\",\"APAC\",\"LATAM\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD\",\"values\":[9800000,6100000,2400000,1900000,900000],\"cite\":[1,2,3,4,5]}]}\n```",
+      "returned_blocks": [
+        "chart"
+      ],
+      "words": 15,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "c2",
+      "rep": 1,
+      "shape": "chart",
+      "question": "Rank our 2025 revenue by region.",
+      "expect_block": "chart",
+      "outcome": "answered",
+      "raw_answer": "North America leads 2025 revenue at $9.8M, followed by Europe ($6.1M), the UK ($2.4M), APAC ($1.9M) and LATAM ($0.9M).\n\n```ko:chart\n{\"v\":1,\"type\":\"chart\",\"kind\":\"bar\",\"title\":\"2025 revenue by region\",\"x\":{\"label\":\"Region\",\"values\":[\"North America\",\"Europe\",\"UK\",\"APAC\",\"LATAM\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD\",\"values\":[9.8,6.1,2.4,1.9,0.9],\"cite\":[8,4,9,5,6]}]}\n```",
+      "written": [
+        {
+          "type": "chart",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "North America leads 2025 revenue at $9.8M, followed by Europe ($6.1M), the UK ($2.4M), APAC ($1.9M) and LATAM ($0.9M).\n\n```ko:chart\n{\"type\":\"chart\",\"v\":1,\"id\":\"b1\",\"title\":\"2025 revenue by region\",\"kind\":\"bar\",\"x\":{\"label\":\"Region\",\"values\":[\"North America\",\"Europe\",\"UK\",\"APAC\",\"LATAM\"]},\"series\":[{\"name\":\"Revenue\",\"unit\":\"USD\",\"values\":[9.8,6.1,2.4,1.9,0.9],\"cite\":[1,2,3,4,5]}]}\n```",
+      "returned_blocks": [
+        "chart"
+      ],
+      "words": 19,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "c3",
+      "rep": 0,
+      "shape": "chart",
+      "question": "What share of 2025 revenue comes from each customer segment?",
+      "expect_block": "chart",
+      "outcome": "answered",
+      "raw_answer": "Enterprise customers are the largest share of Ledgerline 2025 revenue at 55%, followed by Mid-market at 30% and Small business at 15% [9].\n\n```ko:pie\n{\"v\":1,\"type\":\"chart\",\"kind\":\"pie\",\"title\":\"Share of 2025 revenue by customer segment\",\"x\":{\"label\":\"Segment\",\"values\":[\"Enterprise\",\"Mid-market\",\"Small business\"]},\"series\":[{\"name\":\"Share of revenue\",\"unit\":\"%\",\"values\":[55,30,15],\"cite\":[9,10,11]}]}\n```",
+      "written": [
+        {
+          "type": "pie",
+          "valid_as_written": false,
+          "outcome": "removed: unknown block type `pie`"
+        }
+      ],
+      "answer": "Enterprise customers are the largest share of Ledgerline 2025 revenue at 55%, followed by Mid-market at 30% and Small business at 15% [1].",
+      "returned_blocks": [],
+      "words": 22,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "c3",
+      "rep": 1,
+      "shape": "chart",
+      "question": "What share of 2025 revenue comes from each customer segment?",
+      "expect_block": "chart",
+      "outcome": "answered",
+      "raw_answer": "Enterprise customers are the largest share of Ledgerline 2025 revenue, at 55%.\n\n```ko:chart\n{\"v\":1,\"type\":\"chart\",\"kind\":\"pie\",\"title\":\"Share of Ledgerline 2025 revenue by customer segment\",\"x\":{\"label\":\"Segment\",\"values\":[\"Enterprise\",\"Mid-market\",\"Small business\"]},\"series\":[{\"name\":\"Share\",\"unit\":\"%\",\"values\":[55,30,15],\"cite\":[9,10,11]}]}\n```",
+      "written": [
+        {
+          "type": "chart",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Enterprise customers are the largest share of Ledgerline 2025 revenue, at 55%.\n\n```ko:chart\n{\"type\":\"chart\",\"v\":1,\"id\":\"b1\",\"title\":\"Share of Ledgerline 2025 revenue by customer segment\",\"kind\":\"pie\",\"x\":{\"label\":\"Segment\",\"values\":[\"Enterprise\",\"Mid-market\",\"Small business\"]},\"series\":[{\"name\":\"Share\",\"unit\":\"%\",\"values\":[55,30,15],\"cite\":[1,2,3]}]}\n```",
+      "returned_blocks": [
+        "chart"
+      ],
+      "words": 12,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "f1",
+      "rep": 0,
+      "shape": "figures",
+      "question": "Give me our headline numbers: payment term, uptime commitment and support first response time.",
+      "expect_block": "figures",
+      "outcome": "answered",
+      "raw_answer": "The payment term is net 30, uptime commitment is 99.9% and first response target is 4 hours.\n\n```ko:figures\n{\"v\":1,\"type\":\"figures\",\"items\":[{\"label\":\"Payment term\",\"value\":\"Net 30\",\"detail\":\"from the invoice date\",\"cite\":[1]},{\"label\":\"Uptime commitment\",\"value\":\"99.9\",\"unit\":\"%\",\"detail\":\"closing module\",\"cite\":[9]},{\"label\":\"Support first response\",\"value\":\"4 hours\",\"detail\":\"target\",\"cite\":[2]}]}\n```",
+      "written": [
+        {
+          "type": "figures",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "The payment term is net 30, uptime commitment is 99.9% and first response target is 4 hours.\n\n```ko:figures\n{\"type\":\"figures\",\"v\":1,\"id\":\"b1\",\"items\":[{\"label\":\"Payment term\",\"value\":\"Net 30\",\"cite\":[1]},{\"label\":\"Uptime commitment\",\"value\":\"99.9\",\"unit\":\"%\",\"cite\":[2]},{\"label\":\"Support first response\",\"value\":\"4 hours\",\"cite\":[3]}]}\n```",
+      "returned_blocks": [
+        "figures"
+      ],
+      "words": 17,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "f1",
+      "rep": 1,
+      "shape": "figures",
+      "question": "Give me our headline numbers: payment term, uptime commitment and support first response time.",
+      "expect_block": "figures",
+      "outcome": "answered",
+      "raw_answer": "Our headline numbers are net 30 payment terms, a 99.9% uptime commitment and a 4 hour support first response target.\n\n```ko:figures\n{\"v\":1,\"type\":\"figures\",\"items\":[{\"label\":\"Payment term\",\"value\":\"Net 30 from invoice date\",\"cite\":[1]},{\"label\":\"Uptime commitment\",\"value\":\"99.9\",\"unit\":\"%\",\"cite\":[9]},{\"label\":\"Support first response target\",\"value\":\"4\",\"unit\":\"hours\",\"cite\":[2]}]}\n```\nThe uptime commitment applies to the closing module [9].",
+      "written": [
+        {
+          "type": "figures",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Our headline numbers are net 30 payment terms, a 99.9% uptime commitment and a 4 hour support first response target.\n\n```ko:figures\n{\"type\":\"figures\",\"v\":1,\"id\":\"b1\",\"items\":[{\"label\":\"Payment term\",\"value\":\"Net 30 from invoice date\",\"cite\":[1]},{\"label\":\"Uptime commitment\",\"value\":\"99.9\",\"unit\":\"%\",\"cite\":[2]},{\"label\":\"Support first response target\",\"value\":\"4\",\"unit\":\"hours\",\"cite\":[3]}]}\n```\n\nThe uptime commitment applies to the closing module [2].",
+      "returned_blocks": [
+        "figures"
+      ],
+      "words": 28,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "f2",
+      "rep": 0,
+      "shape": "figures",
+      "question": "Just the numbers: our uptime commitment and our payment term.",
+      "expect_block": "figures",
+      "outcome": "answered",
+      "raw_answer": "Our uptime commitment is 99.9% for the closing module [7], and our standard payment term is net 30 from the invoice date [1].\n\n```ko:figures\n{\"v\":1,\"type\":\"figures\",\"items\":[{\"label\":\"Uptime commitment (closing module)\",\"value\":\"99.9\",\"unit\":\"%\",\"cite\":[7]},{\"label\":\"Payment term\",\"value\":\"Net 30 from invoice date\",\"cite\":[1]}]}\n```",
+      "written": [
+        {
+          "type": "figures",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Our uptime commitment is 99.9% for the closing module [1], and our standard payment term is net 30 from the invoice date [2].\n\n```ko:figures\n{\"type\":\"figures\",\"v\":1,\"id\":\"b1\",\"items\":[{\"label\":\"Uptime commitment (closing module)\",\"value\":\"99.9\",\"unit\":\"%\",\"cite\":[1]},{\"label\":\"Payment term\",\"value\":\"Net 30 from invoice date\",\"cite\":[2]}]}\n```",
+      "returned_blocks": [
+        "figures"
+      ],
+      "words": 21,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "f2",
+      "rep": 1,
+      "shape": "figures",
+      "question": "Just the numbers: our uptime commitment and our payment term.",
+      "expect_block": "figures",
+      "outcome": "answered",
+      "raw_answer": "Uptime commitment is 99.9% for the closing module [8], and the standard payment term is net 30 from the invoice date [1].\n\n```ko:figures\n{\"v\":1,\"type\":\"figures\",\"items\":[{\"label\":\"Uptime commitment\",\"value\":\"99.9\",\"unit\":\"%\",\"cite\":[8]},{\"label\":\"Payment term\",\"value\":\"Net 30\",\"cite\":[1]}]}\n```",
+      "written": [
+        {
+          "type": "figures",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Uptime commitment is 99.9% for the closing module [1], and the standard payment term is net 30 from the invoice date [2].\n\n```ko:figures\n{\"type\":\"figures\",\"v\":1,\"id\":\"b1\",\"items\":[{\"label\":\"Uptime commitment\",\"value\":\"99.9\",\"unit\":\"%\",\"cite\":[1]},{\"label\":\"Payment term\",\"value\":\"Net 30\",\"cite\":[2]}]}\n```",
+      "returned_blocks": [
+        "figures"
+      ],
+      "words": 20,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "s1",
+      "rep": 0,
+      "shape": "steps",
+      "question": "How do we onboard a new vendor?",
+      "expect_block": "steps",
+      "outcome": "answered",
+      "raw_answer": "Vendor onboarding takes four steps, ending with the first payment in the next weekly batch. [4] [6]\n\n```ko:steps\n{\"v\":1,\"type\":\"steps\",\"items\":[{\"title\":\"Collect the vendor's W-9 and bank details\",\"cite\":[5]},{\"title\":\"Verify the bank account with a micro-deposit\",\"cite\":[4]},{\"title\":\"Add the vendor to the payable module and set its payment term\",\"detail\":\"Standard term is net 30 from the invoice date\",\"cite\":[7,24]},{\"title\":\"First payment goes out in the next weekly batch\",\"cite\":[6]}]}\n```",
+      "written": [
+        {
+          "type": "steps",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Vendor onboarding takes four steps, ending with the first payment in the next weekly batch. [1] [2]\n\n```ko:steps\n{\"type\":\"steps\",\"v\":1,\"id\":\"b1\",\"items\":[{\"title\":\"Collect the vendor's W-9 and bank details\",\"cite\":[3]},{\"title\":\"Verify the bank account with a micro-deposit\",\"cite\":[1]},{\"title\":\"Add the vendor to the payable module and set its payment term\",\"detail\":\"Standard term is net 30 from the invoice date\",\"cite\":[4,5]},{\"title\":\"First payment goes out in the next weekly batch\",\"cite\":[2]}]}\n```",
+      "returned_blocks": [
+        "steps"
+      ],
+      "words": 15,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "s1",
+      "rep": 1,
+      "shape": "steps",
+      "question": "How do we onboard a new vendor?",
+      "expect_block": "steps",
+      "outcome": "answered",
+      "raw_answer": "Vendor onboarding takes four steps, ending with the first payment going out in the next weekly batch [6].\n\n```ko:steps\n{\"v\":1,\"type\":\"steps\",\"items\":[{\"title\":\"Collect the vendor's W-9 and bank details\",\"cite\":[5]},{\"title\":\"Verify the bank account with a micro-deposit\",\"cite\":[4]},{\"title\":\"Add the vendor to the payable module and set its payment term\",\"detail\":\"Standard payment term is net 30 from the invoice date\",\"cite\":[7,24]},{\"title\":\"First payment goes out in the next weekly batch\",\"cite\":[6]}]}\n```",
+      "written": [
+        {
+          "type": "steps",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Vendor onboarding takes four steps, ending with the first payment going out in the next weekly batch [1].\n\n```ko:steps\n{\"type\":\"steps\",\"v\":1,\"id\":\"b1\",\"items\":[{\"title\":\"Collect the vendor's W-9 and bank details\",\"cite\":[2]},{\"title\":\"Verify the bank account with a micro-deposit\",\"cite\":[3]},{\"title\":\"Add the vendor to the payable module and set its payment term\",\"detail\":\"Standard payment term is net 30 from the invoice date\",\"cite\":[4,5]},{\"title\":\"First payment goes out in the next weekly batch\",\"cite\":[1]}]}\n```",
+      "returned_blocks": [
+        "steps"
+      ],
+      "words": 17,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "s2",
+      "rep": 0,
+      "shape": "steps",
+      "question": "Walk me through vendor onboarding step by step.",
+      "expect_block": "steps",
+      "outcome": "answered",
+      "raw_answer": "Vendor onboarding has four steps, ending with the first payment in the next weekly batch.\n\n```ko:steps\n{\"v\":1,\"type\":\"steps\",\"items\":[{\"title\":\"Collect the vendor's W-9 and bank details\",\"cite\":[1]},{\"title\":\"Verify the bank account with a micro-deposit\",\"cite\":[3]},{\"title\":\"Add the vendor to the payable module and set its payment term\",\"cite\":[4]},{\"title\":\"First payment goes out in the next weekly batch\",\"cite\":[2]}]}\n```",
+      "written": [
+        {
+          "type": "steps",
+          "valid_as_written": true,
+          "outcome": "kept"
+        }
+      ],
+      "answer": "Vendor onboarding has four steps, ending with the first payment in the next weekly batch.\n\n```ko:steps\n{\"type\":\"steps\",\"v\":1,\"id\":\"b1\",\"items\":[{\"title\":\"Collect the vendor's W-9 and bank details\",\"cite\":[1]},{\"title\":\"Verify the bank account with a micro-deposit\",\"cite\":[2]},{\"title\":\"Add the vendor to the payable module and set its payment term\",\"cite\":[3]},{\"title\":\"First payment goes out in the next weekly batch\",\"cite\":[4]}]}\n```",
+      "returned_blocks": [
+        "steps"
+      ],
+      "words": 15,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "s2",
+      "rep": 1,
+      "shape": "steps",
+      "question": "Walk me through vendor onboarding step by step.",
+      "expect_block": "steps",
+      "outcome": "answered",
+      "raw_answer": "Vendor onboarding has four steps, from collecting documents to the first payment.",
+      "written": [],
+      "answer": "Vendor onboarding has four steps, from collecting documents to the first payment.",
+      "returned_blocks": [],
+      "words": 12,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n1",
+      "rep": 0,
+      "shape": "single_fact",
+      "question": "What is our standard payment term?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "Our standard payment term is net 30 from the invoice date [1].",
+      "written": [],
+      "answer": "Our standard payment term is net 30 from the invoice date [1].",
+      "returned_blocks": [],
+      "words": 11,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n1",
+      "rep": 1,
+      "shape": "single_fact",
+      "question": "What is our standard payment term?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "Our standard payment term is net 30 from the invoice date. [1]",
+      "written": [],
+      "answer": "Our standard payment term is net 30 from the invoice date. [1]",
+      "returned_blocks": [],
+      "words": 11,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n2",
+      "rep": 0,
+      "shape": "single_fact",
+      "question": "How much does Quillstone charge for the close module?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "Quillstone charges about $1,600 a month for a 25-user team on the close module [1].",
+      "written": [],
+      "answer": "Quillstone charges about $1,600 a month for a 25-user team on the close module [1].",
+      "returned_blocks": [],
+      "words": 14,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n2",
+      "rep": 1,
+      "shape": "single_fact",
+      "question": "How much does Quillstone charge for the close module?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "Quillstone charges about $1,600 a month for the close module for a 25-user team [1].",
+      "written": [],
+      "answer": "Quillstone charges about $1,600 a month for the close module for a 25-user team [1].",
+      "returned_blocks": [],
+      "words": 14,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n3",
+      "rep": 0,
+      "shape": "list",
+      "question": "Who are our competitors?",
+      "expect_block": "none",
+      "outcome": "unanswered",
+      "raw_answer": "The records do not name any competitors.",
+      "written": [],
+      "answer": "I could not find a reliable answer to that in what we know yet.",
+      "returned_blocks": [],
+      "words": 14,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n3",
+      "rep": 1,
+      "shape": "list",
+      "question": "Who are our competitors?",
+      "expect_block": "none",
+      "outcome": "unanswered",
+      "raw_answer": "The records do not name our competitors. No statement lists any company as a competitor.",
+      "written": [],
+      "answer": "I could not find a reliable answer to that in what we know yet.",
+      "returned_blocks": [],
+      "words": 14,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n4",
+      "rep": 0,
+      "shape": "small_comparison",
+      "question": "Is Northbeam or Quillstone cheaper for the close module?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "Quillstone is cheaper: about $1,600 a month for a 25-user team, against about $2,100 for Northbeam. [2][3]",
+      "written": [],
+      "answer": "Quillstone is cheaper: about $1,600 a month for a 25-user team, against about $2,100 for Northbeam. [1][2]",
+      "returned_blocks": [],
+      "words": 16,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n4",
+      "rep": 1,
+      "shape": "small_comparison",
+      "question": "Is Northbeam or Quillstone cheaper for the close module?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "Quillstone is cheaper: about $1,600 a month against about $2,100 a month for Northbeam, both for a 25-user team on the close module [2][3].",
+      "written": [],
+      "answer": "Quillstone is cheaper: about $1,600 a month against about $2,100 a month for Northbeam, both for a 25-user team on the close module [1][2].",
+      "returned_blocks": [],
+      "words": 23,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n5",
+      "rep": 0,
+      "shape": "view",
+      "question": "Why do customers like Ledgerly?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "The only recorded reason is ease of getting started. Customers tell sales that Ledgerly is the easiest to start with, an impression reported to sales, not something measured [3].",
+      "written": [],
+      "answer": "The only recorded reason is ease of getting started. Customers tell sales that Ledgerly is the easiest to start with, an impression reported to sales, not something measured [1].",
+      "returned_blocks": [],
+      "words": 28,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n5",
+      "rep": 1,
+      "shape": "view",
+      "question": "Why do customers like Ledgerly?",
+      "expect_block": "none",
+      "outcome": "answered",
+      "raw_answer": "Customers tell sales that Ledgerly is the easiest to start with; this is a customer impression reported by sales, not a measured result [3].",
+      "written": [],
+      "answer": "Customers tell sales that Ledgerly is the easiest to start with; this is a customer impression reported by sales, not a measured result [1].",
+      "returned_blocks": [],
+      "words": 23,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n6",
+      "rep": 0,
+      "shape": "unrecorded",
+      "question": "What is our refund policy for annual plans?",
+      "expect_block": "none",
+      "outcome": "unanswered",
+      "raw_answer": "Nothing about a refund policy for annual plans is recorded.",
+      "written": [],
+      "answer": "I could not find a reliable answer to that in what we know yet.",
+      "returned_blocks": [],
+      "words": 14,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    },
+    {
+      "id": "n6",
+      "rep": 1,
+      "shape": "unrecorded",
+      "question": "What is our refund policy for annual plans?",
+      "expect_block": "none",
+      "outcome": "unanswered",
+      "raw_answer": "The records do not cover a refund policy for annual plans.",
+      "written": [],
+      "answer": "I could not find a reliable answer to that in what we know yet.",
+      "returned_blocks": [],
+      "words": 14,
+      "repeats_block": false,
+      "block_first": false,
+      "well_formed": true,
+      "malformed": [],
+      "numbers_right": true,
+      "number_problems": []
+    }
+  ]
+}
