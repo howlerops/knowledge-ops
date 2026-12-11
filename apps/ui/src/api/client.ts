@@ -393,6 +393,8 @@ export const api = {
     until?: string;
     status?: string;
     sort?: string;
+    /** Only the documents made from this thread (spec 0211), each with `origin: {thread, message}`. */
+    originThread?: string;
     cursor?: string | null;
     limit?: number;
   }): Promise<VaultPage> {
@@ -406,6 +408,7 @@ export const api = {
     if (q.until) p.set("until", q.until);
     if (q.status) p.set("status", q.status);
     if (q.sort) p.set("sort", q.sort);
+    if (q.originThread) p.set("origin_thread", q.originThread);
     if (q.cursor) p.set("cursor", q.cursor);
     if (q.limit) p.set("limit", String(q.limit));
     const qs = p.toString();

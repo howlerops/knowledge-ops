@@ -4,6 +4,8 @@
 import { parseCsv } from "../ui/prose";
 import { checkBlock, toCsv } from "./model";
 import type { ChartBlock, ChartKind, ColumnKind } from "./model";
+import { readRefs } from "./sources";
+import type { SourceRef } from "./sources";
 
 export type EditKind = "markdown" | "table" | "chart" | "plain";
 
@@ -101,10 +103,22 @@ export interface ChartDoc {
   kind: ChartKind;
   title: string;
   xLabel: string;
-  /** One name and unit per series. */
-  series: { name: string; unit: string }[];
+  /**
+   * One name and unit per series; `cite` the answer's citation numbers the series rests on (spec 0212), and `edited` once
+   * its data was changed by hand (it then rests on no source).
+   */
+  series: ChartDocSeries[];
   /** `rows[i] = [x, v1, v2, …]`, every value as the person typed it. */
   rows: string[][];
+  /** What each cited number pointed to when the chart was saved from an answer (empty for a chart made by hand). */
+  refs: SourceRef[];
+}
+
+export interface ChartDocSeries {
+  name: string;
+  unit: string;
+  cite?: number[];
+  edited?: boolean;
 }
 
 export function chartDocFromText(text: string): ChartDoc | null {
@@ -116,14 +130,58 @@ export function chartDocFromText(text: string): ChartDoc | null {
   }
   const b = checkBlock("chart", value);
   if (b === null || b.type !== "chart") return null;
+  const raw = value as { sources?: unknown; series?: { edited?: unknown }[] };
+  const refs = readRefs(raw.sources);
   return {
     id: b.id || "b1",
     kind: b.kind,
     title: b.title ?? "",
     xLabel: b.x.label ?? "",
-    series: b.series.map((s) => ({ name: s.name, unit: s.unit ?? "" })),
+    series: b.series.map((s, k) => ({
+      name: s.name,
+      unit: s.unit ?? "",
+      ...(s.cite.length > 0 ? { cite: s.cite } : {}),
+      ...(raw.series?.[k]?.edited === true ? { edited: true } : {}),
+    })),
     rows: b.x.values.map((x, i) => [x, ...b.series.map((s) => (s.values[i] === null || s.values[i] === undefined ? "" : String(s.values[i])))]),
+    refs,
   };
+}
+
+/**
+ * After an edit of a chart that came from an answer: a series whose values or unit changed, or every series when the
+ * categories (the x values, their number) changed, rests on no source any more: its citations go and it is marked edited.
+ * A series is followed by its name; a new one is edited from the start. A chart without sources is returned as it is.
+ */
+export function markChartEdits(before: ChartDoc, after: ChartDoc): ChartDoc {
+  if (before.refs.length === 0 && !before.series.some((s) => (s.cite?.length ?? 0) > 0)) return after;
+  const xs = (c: ChartDoc) => c.rows.map((r) => (r[0] ?? "").trim()).join("\u0000");
+  const allEdited = xs(before) !== xs(after);
+  const used = new Set<number>();
+  const series = after.series.map((s, k) => {
+    if (s.edited) return s;
+    let j = before.series.findIndex((p, i) => !used.has(i) && p.name === s.name);
+    if (j < 0 && before.series.length === after.series.length && !used.has(k)) j = k;
+    if (j < 0) return { name: s.name, unit: s.unit, edited: true };
+    used.add(j);
+    const was = before.series[j];
+    const col = (c: ChartDoc, i: number) => c.rows.map((r) => (r[i + 1] ?? "").trim()).join("\u0000");
+    const changed = allEdited || col(before, j) !== col(after, k) || was.unit.trim() !== s.unit.trim();
+    if (!changed) return { ...s, ...(was.cite ? { cite: was.cite } : {}), ...(was.edited ? { edited: true } : {}) };
+    return { name: s.name, unit: s.unit, edited: true };
+  });
+  return { ...after, series };
+}
+
+/** The text of a chart document: its block, and when it came from an answer, the cites of untouched series and the sources list. */
+export function chartDocText(c: ChartDoc, b: ChartBlock): string {
+  if (c.refs.length === 0 && !c.series.some((s) => s.edited)) return chartText(b);
+  const body = {
+    ...b,
+    series: b.series.map((s, k) => (c.series[k]?.edited ? { ...s, cite: [], edited: true } : s)),
+    ...(c.refs.length > 0 ? { sources: c.refs } : {}),
+  };
+  return JSON.stringify(body);
 }
 
 /** The chart block the editor's state makes, or the sentence that says what is wrong with it. */
@@ -139,7 +197,8 @@ export function chartBlockOf(c: ChartDoc): { block: ChartBlock } | { error: stri
       else if (Number.isFinite(Number(raw))) values.push(Number(raw));
       else return { error: `"${r[k + 1]}" under ${c.series[k].name || `series ${k + 1}`} is not a number.` };
     }
-    series.push({ name: c.series[k].name, ...(c.series[k].unit.trim() ? { unit: c.series[k].unit.trim() } : {}), values, cite: [] as number[] });
+    const cite = c.series[k].edited ? [] : (c.series[k].cite ?? []);
+    series.push({ name: c.series[k].name, ...(c.series[k].unit.trim() ? { unit: c.series[k].unit.trim() } : {}), values, cite });
   }
   const block = {
     v: 1,

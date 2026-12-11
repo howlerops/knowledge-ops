@@ -607,8 +607,11 @@ export type Extraction =
 /** `personal`, `company`, `team:<id>`, `interview:<id>` or `thread:<id>`. */
 export type PlacementKind = "personal" | "team" | "company" | "interview" | "thread";
 
-/** One file as the list and the item page show it. */
-export interface VaultItem {
+/**
+ * One file as the list and the item page show it. Every row of `GET /v1/files` also carries the document fields (spec
+ * 0211: `kind`, `version`, `editable`, `origin`), as the item does.
+ */
+export interface VaultItem extends DocFields {
   id: string;
   name: string;
   mime: string;

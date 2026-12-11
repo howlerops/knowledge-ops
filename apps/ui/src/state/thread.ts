@@ -20,7 +20,7 @@ import type {
   ThreadSummary,
   UnansweredReason,
 } from "../api";
-import { go, replace } from "./router";
+import { go, location, replace } from "./router";
 import { focusRequest } from "./shell";
 import { memoryEnabled, refreshMemory } from "./memory";
 import type { EditKind } from "../blocks/doc";
@@ -435,7 +435,9 @@ async function ensureThread(title: string): Promise<string> {
     current.update((c) => (c ? { ...c, id: made.id, title: made.title || title } : c));
     threads.update((l) => [{ ...made, title: made.title || title }, ...l.filter((x) => x.id !== made.id)]);
   });
-  replace({ screen: "ask", branch: null, thread: made.id });
+  // A document open in the panel beside the chat stays open (spec 0212).
+  const doc = location().screen === "ask" ? (location().doc ?? null) : null;
+  replace({ screen: "ask", branch: null, thread: made.id, doc });
   return made.id;
 }
 

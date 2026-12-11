@@ -6,18 +6,33 @@
 // reading, comparing and restoring one. The server decides every right (who may edit, what is kept); this module asks and
 // says what the server answered.
 
-import { batch, signal, Storage } from "nsh";
+import { batch, computed, signal, Storage } from "nsh";
 import { api, ApiError, describeError } from "../api";
-import type { DocKind, FileDetail, VersionRow, VersionText } from "../api";
-import { answerAsMarkdown, blockJson, blockMarkdown, blocksOf, tableToCsv } from "../blocks/model";
+import type { Citation, DocKind, FileDetail, VersionRow, VersionText } from "../api";
+import { answerAsMarkdown, blocksOf, tableToCsv } from "../blocks/model";
 import type { Block, ChartBlock, TableBlock } from "../blocks/model";
 import { chartText, editKindOf, emptyText } from "../blocks/doc";
 import type { EditKind } from "../blocks/doc";
+import { blockMarkdownWithSources, chartWithSources, markdownWithSources, tableWithSources } from "../blocks/sources";
+import type { SourceRef } from "../blocks/sources";
 import { toast } from "../ui/Toast";
 import { chipOf, detail, items, loadDetail, loadList, openFile, placements } from "./vault";
-import { go } from "./router";
-import { addPending, changeFor, current, draft as composerDraft, newThread, pendingChange, turnById } from "./thread";
-import type { ChangeFor } from "./thread";
+import { go, location } from "./router";
+import { focusRequest } from "./shell";
+import {
+  addPending,
+  ask,
+  canAsk,
+  changeFor,
+  current,
+  draft as composerDraft,
+  newThread,
+  pendingChange,
+  pendingFiles,
+  running,
+  turnById,
+} from "./thread";
+import type { ChangeFor, Turn } from "./thread";
 
 // --- Names ---------------------------------------------------------------------------------------------
 
@@ -55,10 +70,61 @@ export interface SaveDraft {
 }
 
 export const saveDraft = signal<SaveDraft | null>(null);
-/** The documents made from answers in this session: a chip links to each. Keyed by `madeKey`. */
-export const madeDocs = signal<Record<string, { id: string; name: string; version?: number }>>({});
 
-export const madeKey = (turn: number, block: string | null): string => `${turn}:${block ?? "answer"}`;
+// --- Saved chips (spec 0212, item 2) ----------------------------------------------------------------------
+//
+// "Saved in the Vault: name" on an answer comes from the server, never from this session's memory: on opening a thread,
+// `GET /v1/files?origin_thread=<id>` lists the documents made from it that this person may read, each with the message it
+// came from. After a reload, on another device, or once a document is erased (it is no longer listed), the chips are what
+// the server says.
+
+/** A document made from an answer of the open thread. */
+export interface SavedDoc {
+  id: string;
+  name: string;
+  /** The server's id of the answer (turn) it was made from. */
+  message: string;
+  kind: DocKind | null;
+}
+
+export const savedDocs = signal<{ thread: string | null; items: SavedDoc[] }>({ thread: null, items: [] });
+let savedRun = 0;
+/** At most this many pages of 200 are read for one thread (a thread with more documents shows the first ones). */
+const SAVED_PAGES = 5;
+
+/** Reads the documents made from a thread (null: none open). A failure keeps what was shown. */
+export async function loadSavedDocs(thread: string | null): Promise<void> {
+  const mine = ++savedRun;
+  if (thread === null) {
+    savedDocs.set({ thread: null, items: [] });
+    return;
+  }
+  if (savedDocs().thread !== thread) savedDocs.set({ thread, items: [] });
+  try {
+    const out: SavedDoc[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < SAVED_PAGES; page++) {
+      const p = await api.files({ originThread: thread, sort: "oldest", limit: 200, cursor });
+      for (const it of p.items) {
+        const o = it.origin;
+        // The server names the origin only for a thread this person can read; a row of another thread is not this one's.
+        if (o && o.thread === thread && !out.some((x) => x.id === it.id)) out.push({ id: it.id, name: it.name, message: o.message, kind: it.kind ?? null });
+      }
+      if (!p.next_cursor) break;
+      cursor = p.next_cursor;
+    }
+    if (mine !== savedRun) return;
+    savedDocs.set({ thread, items: out });
+  } catch (_) {
+    // No vault, or the list could not be read: the chips are left as they were.
+  }
+}
+
+/** The documents made from one answer, by the server's id of the turn. */
+export function savedFor(message: string | null): SavedDoc[] {
+  if (message === null) return [];
+  return savedDocs().items.filter((d) => d.message === message);
+}
 
 function originOf(turn: number): { thread: string; message: string } | null {
   const t = turnById(turn);
@@ -74,7 +140,7 @@ export function openSaveAnswer(turn: number): void {
     turn,
     blockId: null,
     kind: "markdown",
-    text: answerAsMarkdown(t.answer.text),
+    text: markdownWithSources(answerAsMarkdown(t.answer.text), t.answer.citations),
     name: suggestName(t.question),
     placement: "personal",
     note: "",
@@ -85,26 +151,28 @@ export function openSaveAnswer(turn: number): void {
   });
 }
 
-/** A block as a document: a table as CSV, a chart as its JSON, figures and steps as Markdown. */
-export function blockDocument(b: Block): { kind: DocKind; text: string; what: string } {
+/**
+ * A block as a document: a table as CSV, a chart as its JSON, figures and steps as Markdown. With the answer's citations
+ * (spec 0212) a chart keeps its `cite` arrays and a `sources` list, a table a trailing "Sources" column and Markdown a
+ * "Sources" list: what each number pointed to, so the document still says where its numbers came from.
+ */
+export function blockDocument(b: Block, citations: Citation[] = []): { kind: DocKind; text: string; what: string } {
   switch (b.type) {
     case "table":
-      return { kind: "table", text: tableToCsv(b as TableBlock), what: "This table, as a table document (CSV)" };
-    case "chart": {
-      const c = b as ChartBlock;
-      return { kind: "chart", text: blockJson({ ...c, id: c.id || "b1", series: c.series.map((s) => ({ ...s, cite: [] })) }), what: "This chart, as a chart document" };
-    }
+      return { kind: "table", text: tableWithSources(b as TableBlock, citations), what: "This table, as a table document (CSV)" };
+    case "chart":
+      return { kind: "chart", text: chartWithSources(b as ChartBlock, citations), what: "This chart, as a chart document" };
     case "figures":
-      return { kind: "markdown", text: blockMarkdown(b), what: "These figures, as a Markdown document" };
+      return { kind: "markdown", text: blockMarkdownWithSources(b, citations), what: "These figures, as a Markdown document" };
     case "steps":
-      return { kind: "markdown", text: blockMarkdown(b), what: "These steps, as a Markdown document" };
+      return { kind: "markdown", text: blockMarkdownWithSources(b, citations), what: "These steps, as a Markdown document" };
   }
 }
 
 export function openSaveBlock(turn: number, b: Block): void {
   const t = turnById(turn);
   if (!t) return;
-  const doc = blockDocument(b);
+  const doc = blockDocument(b, t.answer?.citations ?? []);
   saveDraft.set({
     source: "block",
     turn,
@@ -174,10 +242,15 @@ export async function confirmSave(): Promise<void> {
       ...(d.origin ? { origin: d.origin } : {}),
     });
     batch(() => {
-      if (d.turn !== null) madeDocs.update((m) => ({ ...m, [madeKey(d.turn as number, d.blockId)]: { id: made.id, name: made.name, version: made.version } }));
+      // The server's own row, until the list is read again: the same thing the next read of the list says.
+      const o = made.origin ?? d.origin;
+      if (o && savedDocs().thread === o.thread && !savedDocs().items.some((x) => x.id === made.id)) {
+        savedDocs.update((s) => ({ ...s, items: [...s.items, { id: made.id, name: made.name, message: o.message, kind: made.kind ?? d.kind }] }));
+      }
       saveDraft.set(null);
     });
     toast({ title: "Saved to the Vault", description: made.name, kind: "success" });
+    if (d.origin) void loadSavedDocs(d.origin.thread);
     if (items() !== null) void loadList();
     if (d.source === "new") openFile(made.id);
   } catch (e) {
@@ -232,6 +305,8 @@ export interface OpenDoc {
 }
 
 export const openDoc = signal<OpenDoc | null>(null);
+/** The item of the open document (its name, rights, the chip that attaches it to a question). */
+export const docDetail = signal<FileDetail | null>(null);
 
 /** Whether this item is shown as a document: written in the app, or an uploaded text file the server says may be edited. */
 export function isDocument(d: FileDetail): boolean {
@@ -312,6 +387,7 @@ export async function loadDoc(d: FileDetail): Promise<void> {
     if (mine !== loadRun) return;
     const restored = kept !== null && kept.version === version && !sameText(edit, kept.text, base);
     if (kept !== null && !restored) forgetDraft(d.id);
+    docDetail.set(d);
     openDoc.set({
       id: d.id,
       name: d.name,
@@ -344,7 +420,10 @@ export async function loadDoc(d: FileDetail): Promise<void> {
 
 export function closeDoc(): void {
   loadRun++;
-  openDoc.set(null);
+  batch(() => {
+    openDoc.set(null);
+    docDetail.set(null);
+  });
 }
 
 function patchDoc(p: Partial<OpenDoc>): void {
@@ -410,8 +489,19 @@ async function savedAs(id: string, version: number, text: string, note: string):
   patchDoc({ version, base: text, draft: text, note: "", saving: false, error: null, conflict: null, viewing: null, notice: note });
   const d = openDoc();
   if (d?.versions) void loadVersions(true);
-  void loadDetail(id, true);
+  void refreshDetail(id);
   if (items() !== null) void loadList();
+}
+
+/** The item changed (a new version): the Vault's page reads it again, the panel's copy too. */
+async function refreshDetail(id: string): Promise<void> {
+  if (detail()?.id === id) await loadDetail(id, true);
+  try {
+    const d = await api.file(id);
+    if (docDetail()?.id === id) docDetail.set(d);
+  } catch (_) {
+    // the copy kept is good enough for a name and a chip
+  }
 }
 
 /** "Save version": the text as the next version, from the version the edit started at. */
@@ -466,7 +556,7 @@ export async function saveMineOnTop(): Promise<void> {
 /** 409: "Discard mine": reads the document again and drops the draft. */
 export async function discardMine(): Promise<void> {
   const d = openDoc();
-  const det = detail();
+  const det = docDetail();
   if (d === null) return;
   forgetDraft(d.id);
   if (det !== null && det.id === d.id) await loadDoc(det);
@@ -538,7 +628,7 @@ export async function restore(n: number): Promise<void> {
       notice: `Version ${n} was restored as version ${newest}.`,
     });
     void loadVersions(true);
-    void loadDetail(d.id, true);
+    void refreshDetail(d.id);
     if (items() !== null) void loadList();
     toast({ title: `Version ${n} restored`, kind: "success" });
   } catch (e) {
@@ -556,7 +646,7 @@ export async function restore(n: number): Promise<void> {
 /** Starts a new conversation with this document attached. `instruction` is the change asked for ("" to only ask about it). */
 export function askAboutDocument(instruction: string): void {
   const d = openDoc();
-  const det = detail();
+  const det = docDetail();
   if (d === null || det === null || det.id !== d.id) return;
   newThread();
   addPending(chipOf(det));
@@ -564,14 +654,60 @@ export function askAboutDocument(instruction: string): void {
     composerDraft.set(`Tell me about "${d.name}": `);
     pendingChange.set(null);
   } else {
-    composerDraft.set(`Change the document "${d.name}" as follows, and give me the whole new ${d.edit === "markdown" || d.edit === "plain" ? "text" : d.edit === "table" ? "table as a table block" : "chart as a chart block"}: ${instruction.trim()}`);
+    composerDraft.set(changeQuestion(d, instruction));
     pendingChange.set({ id: d.id, name: d.name, edit: d.edit, version: d.version });
   }
   go({ screen: "ask", branch: null, thread: null });
 }
 
-/** What an answer to "ask for a change" offers as the next version's text, or null when it holds none. */
-export function nextVersionText(edit: EditKind, answer: string): { text: string; what: string } | null {
+/** The question "Ask for a change" sends: the instruction, and what form the whole new document should come back in. */
+function changeQuestion(d: OpenDoc, instruction: string): string {
+  return `Change the document "${d.name}" as follows, and give me the whole new ${d.edit === "markdown" || d.edit === "plain" ? "text" : d.edit === "table" ? "table as a table block" : "chart as a chart block"}: ${instruction.trim()}`;
+}
+
+/**
+ * In the panel beside the chat (spec 0212): "Ask about this" attaches the document to the question being written in this
+ * thread, and leaves the words to the person.
+ */
+export function askAboutHere(): void {
+  const d = openDoc();
+  const det = docDetail();
+  if (d === null || det === null || det.id !== d.id || !canAsk()) return;
+  if (!pendingFiles().some((f) => f.id === det.id)) addPending(chipOf(det));
+  if (composerDraft().trim() === "") composerDraft.set(`Tell me about "${d.name}": `);
+  focusRequest.update((n) => n + 1);
+}
+
+/**
+ * In the panel beside the chat (spec 0212): "Ask for a change" sends the turn at once in the same thread, with the document
+ * attached. Whatever the person was writing in the composer is kept for after. When the answer arrives the panel offers
+ * it as the next version, shown as a compare first. False when it cannot be sent now (an answer is still being written,
+ * or the person may only read this thread).
+ */
+export function askChangeHere(instruction: string): boolean {
+  const d = openDoc();
+  const det = docDetail();
+  if (d === null || det === null || det.id !== d.id || instruction.trim() === "" || running() || !canAsk()) return false;
+  const keepText = composerDraft();
+  const keepFiles = pendingFiles().filter((f) => f.id !== det.id);
+  batch(() => {
+    pendingFiles.set([chipOf(det)]);
+    composerDraft.set(changeQuestion(d, instruction));
+    pendingChange.set({ id: d.id, name: d.name, edit: d.edit, version: d.version });
+  });
+  ask();
+  batch(() => {
+    composerDraft.set(keepText);
+    pendingFiles.set(keepFiles);
+  });
+  return true;
+}
+
+/**
+ * What an answer to "ask for a change" offers as the next version's text, or null when it holds none. With the answer's
+ * citations a table or chart keeps its sources (spec 0212).
+ */
+export function nextVersionText(edit: EditKind, answer: string, citations: Citation[] = []): { text: string; what: string } | null {
   if (edit === "markdown" || edit === "plain") {
     const t = answerAsMarkdown(answer).replace(/\s*\[A?\d+\]/g, "").trim();
     return t === "" ? null : { text: `${t}\n`, what: "This answer's text" };
@@ -579,8 +715,29 @@ export function nextVersionText(edit: EditKind, answer: string): { text: string;
   const want = edit === "table" ? "table" : "chart";
   const b = blocksOf(answer).find((x) => x.type === want);
   if (!b) return null;
-  if (b.type === "table") return { text: tableToCsv(b), what: "The table in this answer" };
-  if (b.type === "chart") return { text: chartText({ ...b, series: b.series.map((s) => ({ ...s, cite: [] })) }), what: "The chart in this answer" };
+  if (b.type === "table") return { text: citations.length > 0 ? tableWithSources(b, citations) : tableToCsv(b), what: "The table in this answer" };
+  if (b.type === "chart") {
+    return { text: citations.length > 0 ? chartWithSources(b, citations) : chartText({ ...b, series: b.series.map((s) => ({ ...s, cite: [] })) }), what: "The chart in this answer" };
+  }
+  return null;
+}
+
+/** The change the assistant proposed for a document in the open thread: the newest turn that asked for one. */
+export interface Proposal {
+  turn: Turn;
+  change: ChangeFor;
+  offer: { text: string; what: string } | null;
+}
+
+export function proposalFor(docId: string): Proposal | null {
+  const turns = current()?.turns ?? [];
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i];
+    const ch = changeFor()[t.id];
+    if (!ch || ch.id !== docId) continue;
+    const offer = t.answer ? nextVersionText(ch.edit, t.answer.text, t.answer.citations) : null;
+    return { turn: t, change: ch, offer };
+  }
   return null;
 }
 
@@ -589,13 +746,20 @@ export async function saveAsNextVersion(turn: number): Promise<void> {
   const t = turnById(turn);
   const ch = changeFor()[turn];
   if (!t?.answer || !ch || ch.busy) return;
-  const offer = nextVersionText(ch.edit, t.answer.text);
+  const offer = nextVersionText(ch.edit, t.answer.text, t.answer.citations);
   if (offer === null) return;
   setChange(turn, { busy: true, error: null });
   try {
     const out = await api.saveFileText(ch.id, offer.text, ch.version, `From a chat: ${suggestName(t.question)}`.slice(0, 200));
-    setChange(turn, { busy: false, saved: out.version ?? ch.version + 1 });
+    const saved = out.version ?? ch.version + 1;
+    setChange(turn, { busy: false, saved });
     toast({ title: "Saved as the next version", description: ch.name, kind: "success" });
+    // The document is open beside the chat: it shows the new version (unless the person has changes of their own there).
+    const od = openDoc();
+    if (od !== null && od.id === ch.id) {
+      if (unsaved(od)) patchDoc({ notice: `Version ${saved} was saved from the chat. Your unsaved changes are still on version ${od.version}.` });
+      else await savedAs(od.id, saved, offer.text, `Saved as version ${saved}, from the chat.`);
+    }
   } catch (e) {
     const cur = currentOf(e);
     setChange(turn, {
@@ -612,12 +776,150 @@ function setChange(turn: number, p: Partial<ChangeFor>): void {
 /** For tests and sign-out: forget everything kept here. */
 export function resetDocs(): void {
   loadRun++;
+  panelRun++;
+  savedRun++;
   batch(() => {
     saveDraft.set(null);
-    madeDocs.set({});
+    savedDocs.set({ thread: null, items: [] });
     openDoc.set(null);
+    docDetail.set(null);
+    panel.set(null);
+    docEvidence.set(null);
     changeFor.set({});
     pendingChange.set(null);
   });
   drafts.clear();
+}
+
+// --- The panel beside the chat (spec 0212, item 1) ----------------------------------------------------------------
+//
+// A document opened from a chat (a "Saved in the Vault" chip, a document attached to a question, "Open it" after a change
+// was saved) opens beside the conversation, as its own address: `/t/<thread>?doc=<id>`. The address is the truth: opening
+// and closing push a history entry, and `syncPanel` (run by the Ask screen whenever the address changes) loads what it
+// names, so a reload and the back and forward buttons bring the panel back as it was. The panel shows the same document
+// view as the Vault page (`DocView`), on the same `openDoc`.
+
+export type PanelStatus = "loading" | "ready" | "missing" | "error" | "notdoc";
+export const panel = signal<{ id: string; status: PanelStatus; error: string | null } | null>(null);
+let panelRun = 0;
+
+/** Whether the address names a document for the panel (the Ask screen is open with `?doc=`). */
+export const panelOpen = computed(() => location().screen === "ask" && !!location().doc);
+
+/** Opens a document beside the open conversation. */
+export function openInPanel(id: string): void {
+  const l = location();
+  const thread = l.screen === "ask" ? (l.thread ?? current()?.id ?? null) : (current()?.id ?? null);
+  if (l.screen === "ask" && l.doc === id) return;
+  go({ screen: "ask", branch: null, thread, doc: id });
+}
+
+/** Closes the panel: the conversation alone, a history entry of its own. */
+export function closeDocPanel(): void {
+  const l = location();
+  if (l.screen !== "ask" || !l.doc) return;
+  go({ screen: "ask", branch: null, thread: l.thread ?? null, doc: null });
+}
+
+/** The address changed: load the document it names, or close the panel. */
+export function syncPanel(id: string | null): void {
+  const p = panel();
+  if (id === null) {
+    if (p !== null) {
+      panelRun++;
+      panel.set(null);
+      docEvidence.set(null);
+      if (openDoc()?.id === p.id) closeDoc();
+    }
+    return;
+  }
+  if (p !== null && p.id === id) {
+    if (p.status === "loading" || p.status === "missing" || p.status === "notdoc") return;
+    if (p.status === "ready" && openDoc()?.id === id) return;
+  }
+  void loadPanel(id);
+}
+
+async function loadPanel(id: string): Promise<void> {
+  const mine = ++panelRun;
+  batch(() => {
+    panel.set({ id, status: "loading", error: null });
+    docEvidence.set(null);
+  });
+  try {
+    const d = await api.file(id);
+    if (mine !== panelRun) return;
+    if (!isDocument(d) || editKindOf(d) === null) {
+      batch(() => {
+        if (openDoc() !== null) closeDoc();
+        docDetail.set(d);
+        panel.set({ id, status: "notdoc", error: null });
+      });
+      return;
+    }
+    await loadDoc(d);
+    if (mine !== panelRun) return;
+    panel.set(openDoc()?.id === id ? { id, status: "ready", error: null } : { id, status: "error", error: "The document could not be opened." });
+  } catch (e) {
+    if (mine !== panelRun) return;
+    const missing = e instanceof ApiError && (e.status === 404 || e.status === 400);
+    panel.set({ id, status: missing ? "missing" : "error", error: describeError(e) });
+  }
+}
+
+/** Tries the open document again after an error. */
+export function retryPanel(): void {
+  const p = panel();
+  if (p !== null) void loadPanel(p.id);
+}
+
+/** The panel's width, as the person last dragged it; null until they have (the screen then picks one). Kept per viewer. */
+export const panelWidth = signal<number | null>(null);
+let widthOwner: string | null = null;
+let widthTimer: ReturnType<typeof setTimeout> | null = null;
+const WIDTH_KEY = (person: string) => `ko.doc-panel-width.${person}`;
+
+/** Reads the width this person last left the panel at (once per person; storage may be missing). */
+export async function loadPanelWidth(person: string | null): Promise<void> {
+  if (person === null || person === widthOwner) return;
+  widthOwner = person;
+  panelWidth.set(null);
+  try {
+    const raw = await Storage.getItem(WIDTH_KEY(person));
+    const n = raw ? Number(raw) : NaN;
+    if (widthOwner === person && Number.isFinite(n) && n > 0) panelWidth.set(Math.round(n));
+  } catch (_) {
+    // no storage: the screen's own width
+  }
+}
+
+/** The person dragged the divider: the width is kept for this viewer (written a moment after the drag ends). */
+export function rememberPanelWidth(width: number): void {
+  const w = Math.round(width);
+  if (!Number.isFinite(w) || w <= 0 || w === panelWidth()) return;
+  panelWidth.set(w);
+  const person = widthOwner;
+  if (person === null) return;
+  if (widthTimer !== null) clearTimeout(widthTimer);
+  widthTimer = setTimeout(() => {
+    widthTimer = null;
+    try {
+      void Storage.setItem(WIDTH_KEY(person), String(w)).catch(() => undefined);
+    } catch (_) {
+      // no storage: the width lasts as long as the page
+    }
+  }, 150);
+}
+
+// --- Evidence of a saved document (spec 0212, item 3) ---------------------------------------------------------------
+
+/** The evidence a saved chart's chip opens: what the citation pointed to when the chart was saved. */
+export const docEvidence = signal<{ ref: SourceRef; refs: SourceRef[] } | null>(null);
+
+export function showDocEvidence(ref: SourceRef, refs: SourceRef[]): void {
+  docEvidence.set({ ref, refs });
+}
+
+export function closeDocEvidence(): void {
+  docEvidence.set(null);
 }

@@ -199,6 +199,7 @@ function initialState() {
     // Spec 0052: the upload vault. `files` are items with their bytes; `noVault` answers 501.
     files: seedFiles(),
     filesAsked: [],
+    originAsked: [],
     holdFiles: null,
     heldFiles: Promise.resolve(),
     fileSeq: 100,
@@ -991,7 +992,9 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       ...docFields(f),
     });
     // Spec 0205: a document (or an editable upload) carries its kind, version, whether this person may edit it, and where it came from.
-    const docFields = (f) => (f.doc ? { kind: f.doc.kind, version: f.doc.versions.at(-1).n, editable: f.doc.editable !== false && (f.uploader === who.person || who.roles.includes("admin")), origin: f.doc.origin ?? null } : {});
+    const docFields = (f) => (f.doc ? { kind: f.doc.kind, version: f.doc.versions.at(-1).n, editable: f.doc.editable !== false && (f.uploader === who.person || who.roles.includes("admin")), origin: originFor(f) } : {});
+    // The origin is given only for a conversation this person can read (spec 0211).
+    const originFor = (f) => { const o = f.doc?.origin; if (!o) return null; const th = state.threads.find((t) => t.id === o.thread); return th && hasPerson(th, who.person) ? o : null; };
     const conflict409 = (cur) => json(res, 409, { error: "someone saved a newer version first; read it and save again", code: "version_conflict", details: { current: cur }, current: cur });
     const versionRow = (f, v) => ({ n: v.n, author: v.author, author_name: nameOf(v.author), at: v.at, note: v.note ?? null, size: Buffer.byteLength(v.text), current: v.n === f.doc.versions.at(-1).n });
     const pushVersion = (f, text, note, author) => {
@@ -1021,6 +1024,8 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const since = when("since"), until = when("until");
       if (since === false) return bad("since must be a time such as 2026-12-01T00:00:00Z");
       if (until === false) return bad("until must be a time such as 2026-12-01T00:00:00Z");
+      const originThread = sp.get("origin_thread") || null;
+      if (originThread) state.originAsked.push(originThread);
       const status = sp.get("status") || null;
       if (status && !["ready", "reading", "failed"].includes(status)) return bad("status must be ready, reading or failed");
       const sort = sp.get("sort") || "newest";
@@ -1039,7 +1044,9 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         .filter((f) => terms.length === 0 || terms.some((t) => (t.includes("/") ? f.mime.startsWith(t) : fileGroup(f.mime, f.name) === t)))
         .filter((f) => since === null || Date.parse(f.uploaded_at) >= since)
         .filter((f) => until === null || Date.parse(f.uploaded_at) < until)
-        .filter((f) => !status || f.extraction.state === reading[status]);
+        .filter((f) => !status || f.extraction.state === reading[status])
+        // Spec 0211: `origin_thread=<id>` lists the documents made from that conversation (none for one this person cannot read).
+        .filter((f) => !originThread || (f.doc?.origin?.thread === originThread && originFor(f) !== null));
       const byTime = (a, b) => a.uploaded_at.localeCompare(b.uploaded_at) || a.id.localeCompare(b.id);
       const order = { newest: (a, b) => byTime(b, a), oldest: byTime,
         name: (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id),

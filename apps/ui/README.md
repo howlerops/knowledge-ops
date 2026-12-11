@@ -257,7 +257,8 @@ When the API changes, update `src/api/types.ts` and `src/api/client.ts` (routes 
 
 ## Addresses
 
-`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/settings/models` (admins; account menu > Settings, spec 0038), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
+`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/t/<thread id>?doc=<file id>` (the thread with a document
+open beside it, spec 0212; `/ask/<thread id>?doc=` and `/ask?doc=` are read too), `/settings/models` (admins; account menu > Settings, spec 0038), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
 Navigation uses browser history. A reload loses the token, so it shows sign-in first, then
 opens the address that was loaded.
 
@@ -393,7 +394,7 @@ clock. Screenshots: `docs/vault-filters-*.png`.
   as their fallback Markdown); a block's menu saves a table as CSV, a chart as its block JSON, figures and steps as Markdown. The
   sheet has a name (suggested from the question), where it goes (personal or a team, `AudiencePicker`) and a note; it posts
   `origin: {thread, message}`. A chip then links to the document. "New document" in the Vault makes an empty Markdown, table or
-  chart. The chips live in memory for the session: the server has no route that lists documents by origin.
+  chart. Since spec 0212 the chips come from the server (`GET /v1/files?origin_thread=`), see below.
 - **Document view** (`screens/Doc.tsx`, `ui/GridEditor.tsx`). Shown in the Vault where the text of a file was: beside the list on a
   wide window, in the file's sheet on a phone. Markdown uses `BlockEditor`; a table uses the grid editor (cells, rows, columns,
   paste from a spreadsheet, a type per column that sets alignment and marks cells that do not fit; the type is a view over the CSV,
@@ -407,6 +408,40 @@ clock. Screenshots: `docs/vault-filters-*.png`.
 - **Tests.** `tests/docs.test.mjs` (mock, run by `tests/run.mjs` after `ui.test.mjs`), including the overflow check at 320, 375,
   393 and 430 wide on every new surface; `real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_restored` in
   `tests/real.test.mjs`. Screenshots: `docs/block-*.png`, `save-sheet.png`, `doc-*.png`.
+
+## The document panel beside the chat, saved chips that last, sources kept (spec 0212)
+
+- **Panel** (`screens/DocPanel.tsx`, the panel half of `state/docs.ts`). A document opened from a conversation (a "Saved in the
+  Vault" chip, a file attached to a question, "Saved as version n: open it") opens at the right of the conversation from 1000
+  points wide, as Claude shows artifacts: name, kind and version, the same `DocView` as the Vault page (editor or drawing, Save
+  version, Versions, compare, restore), "Open in the Vault" and Close (Escape). The conversation keeps its own scroll and composer.
+  The divider (`ResizablePanelGroup`, "Resize the conversation and the document") is dragged between 340 and the room less 360 for
+  the conversation; the width is kept per viewer in local storage (`ko.doc-panel-width.<person>`). Narrower (a phone, a tablet
+  upright) the document is a sheet over the chat, 90% high, closed by a swipe or Close. The address is the thread's with
+  `?doc=<id>`, so a reload, a link and back/forward open and close it; a document that was erased or cannot be read says "This
+  document was not found", and a file that is not a document points to the Vault. While the panel is open, the evidence panel
+  opens as a sheet.
+- **Ask for a change in the panel** asks in the same conversation (the document attached, the person's own draft and attached
+  files left as they were). When the answer comes, the panel shows "The change you asked for" as a compare with the current
+  version and "Save as the next version" (`base_version` sent); the chat's own offer stays under the answer. "Ask about this"
+  attaches the document to the composer of this conversation.
+- **Saved chips that last.** Opening a thread reads `GET /v1/files?origin_thread=<id>` (pages of 200, at most 5) and shows
+  "Saved in the Vault: name" under each answer whose server message id matches the row's `origin.message`, after a reload and on
+  another device. The server only lists documents this person can read, so an erased or unreadable one shows no chip. The server
+  records the answer, not the block, so the chips sit under the answer.
+- **Sources kept** (`blocks/sources.ts`). A chart saved from an answer keeps its series' `cite` arrays and adds `sources`: for
+  each cited number its claim id, source ids and label (the statement as the answer showed it, kind and probability). The
+  document view draws a chip per cited number under the chart, which opens that evidence in a sheet, in any later session. A
+  table gets a trailing "Sources" column with the labels of each row's citations; a Markdown save (the whole answer, figures,
+  steps) gets a "Sources" list at the end with the labels its `[n]` marks refer to. Editing keeps the sources of untouched rows
+  and series and marks edited ones "edited, not from a source" (a chart series: `edited: true`, `cite: []`). A table cell can
+  hold only text, so a table's sources are labels (no claim ids) and open nothing.
+- **Tests.** In `tests/docs.test.mjs` (mock; the mock answers `origin_thread`): `panel_*` (chip after a reload, attached file,
+  erased or unreadable document, divider and kept width, ask for a change in the same thread, chart and table sources, the
+  phone sheet, the 0203 overflow check at 1024, 1280 and 1440 with the panel at its narrowest and widest). In
+  `tests/real.test.mjs`: `real_northwind_*` against the scripted Northwind questions of spec 0211 (every block type, the
+  invented-number answer shows only its lead sentence, the third block as Markdown; a real chart and table saved, the chips after
+  a reload, opened in the panel, edited, a version saved, the sources still opening the evidence). Screenshots: `docs/panel-*.png`.
 
 ## Sign-in by link and Members (spec 0209, server spec 0208)
 
