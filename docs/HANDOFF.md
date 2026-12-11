@@ -421,8 +421,19 @@ shape of the real one (`evals/results/superseded/README.md`).
     attached still cost about 43 round trips each.
   - 0202 the Conflicts screen uses the count for the badge, pages the list, and has the
     re-check action for admins.
+- 0200 (2026-12-11), measurement only, one run a row, stub model, stages grown by bulk copy
+  of a 2,326-record template (`docs/spikes/0200-measure-at-500k.md`):
+  - ADR 0016's save target is not met at any size. Saves stored within 60 s held only up to
+    1.84 acked saves a second at 30,000 records and 1.40 at 100,000; not at 250,000 or
+    500,000. Pack refresh takes 66 to 70% of lane time at 500,000.
+  - Search and open p95 stay under 300 ms with no saves up to 250,000; beside saves at
+    500,000 search p95 was 474 ms. No clean search measure at 500,000.
+  - Start-up takes 40 minutes at 500,000, the text index rebuild 16 minutes, server memory
+    10.4 GB, Files list 2.6 s, Files content search 100 s.
+  - The erase at 500,000 did not return in 9.5 minutes and left no commit; not repeated.
+  - Next, by effect: pack refresh incremental or off the lane; persisted text index and
+    repair progress; index-backed Files list and content search.
 - Not done from the open list: extraction's model call off the lane, a second ingest lane,
-  500,000 records (spec 0200 written),
   routes to save file text, capture text and ontology descriptions, a persisted file
   catalog, the Postgres-default readiness list. ADR 0019 was accepted by the owner on
   2026-12-10.

@@ -225,7 +225,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0197 | Phone polish from the owner's screenshot of Ask | 109 | fix | claude-code-standard | landed | b231fd11e184 |
 | 0198 | Markdown shown properly; block editing where text is edited | 109 | code | claude-code-standard | landed | b231fd11e184 |
 | 0199 | Re-check already-saved statements for contradictions | 110 | code | claude-code-standard | landed | 880c484b5607 |
-| 0200 | Measure one tenant at 500,000 records | 110 | spike | claude-code-standard | ready |  |
+| 0200 | Measure one tenant at 500,000 records | 110 | spike | claude-code-standard | landed | 5877658 |
 | 0201 | The conflicts list answers quickly | 110 | fix | claude-code-standard | landed | 880c484b5607 |
 | 0202 | Conflicts screen uses the count, pages, and can start a re-check | 110 | code | claude-code-standard | landed | 880c484b5607 |
 
