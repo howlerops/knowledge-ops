@@ -1,0 +1,9 @@
+id = "0210"
+title = "The Iron Rain colours as the app's default theme"
+spec = "docs/specs/0210-iron-rain-colours.md"
+wave = "113"
+kind = "code"
+depends_on = ["0209"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"
