@@ -570,6 +570,9 @@ async fn run() -> Result<(), String> {
         .map_err(|e| e.0)?;
     ko_api::startup::mark("control plane ready");
     let runtime = assembled.runtime.clone();
+    // A tenant's crash repair (sources a crash left un-ingested) runs beside the start and the
+    // first request instead of before them: on Fly it took about a second of every wake.
+    runtime.repair_in_background();
 
     // Without a dev token the tenant is still created; the unused token is random and never
     // registered with the server.
