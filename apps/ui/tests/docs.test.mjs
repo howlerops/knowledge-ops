@@ -669,7 +669,8 @@ test("panel_ask_for_a_change_stays_in_the_thread_and_saves_the_next_version_afte
   await button("Send to the assistant").click();
   await until(() => requests("POST", /\/ask$/).length === asked + 1, "the change to be asked");
   assert.equal(mock.state.threads.length, threads, "no new conversation");
-  assert.equal(mock.state.threads.at(-1).turns.length, 2, "the change is a turn of the same conversation");
+  // The mock stores the turn once the answer has streamed, so wait for it rather than read it at once.
+  await until(() => mock.state.threads.at(-1).turns.length === 2, "the change to be a turn of the same conversation");
   assert.ok((mock.state.threads.at(-1).files ?? []).includes(id), "the document is attached to the change");
   assert.equal(await composer().inputValue(), "", "the person's own draft is left as it was");
   assert.ok(page.url().endsWith(`${where}?doc=${id}`), `the panel stays open: ${page.url()}`);
