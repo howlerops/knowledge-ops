@@ -77,3 +77,13 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
   `dropped_through` makes reading it `DocError::VersionGone`. `Files::erase` deletes every version secret.
 - `Files::erase_person_authorship` scrubs author and note under an `ErasureMark`; reads mask them at once.
 - Errors are `DocError` (wraps `FilesError`); `FilesError` is unchanged.
+
+## Documents by origin and list fields (spec 0211, `search.rs`, `tests/origin.rs`)
+
+- `FileQuery::origin_thread` keeps the items whose `doc.origin.thread` is that thread. The catalog `Entry` holds the
+  origin, so the filter reads no record. The caller's right to read the thread is checked once (`View::node`); if they
+  cannot, the page is empty with `total` 0 (same as for no documents).
+- `FileHit::doc` is a `DocState` (kind, version, editable, origin) for every hit, from the page's own records. The origin
+  is kept only when the caller can read its thread: the threads of the page's origins are read in the same `View::nodes`
+  call as the page (one call, one record per distinct thread, never one per row). `may_edit_by` and `kind_from` in
+  `docs.rs` are the one rule `doc_state` and the catalog share.

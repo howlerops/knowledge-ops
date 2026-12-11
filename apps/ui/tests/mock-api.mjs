@@ -5,6 +5,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { customState, devState, handleCustom, seedItem } from "./mock-custom.mjs";
+import { handleMagic, handleMembers, memberState } from "./mock-members.mjs";
 
 const TOKENS = {
   "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }] },
@@ -227,7 +228,12 @@ function initialState() {
     // Sign-in (spec 0040). `oidc` turns on the provider button; `refuse` is the reason the next
     // provider sign-in is refused with (null: it succeeds as `person`); `session` is the cookie
     // session, if any.
-    auth: { oidc: false, name: "Fake ID", devTokens: true, refuse: null, person: "ann-token", session: false, popups: 0 },
+    // Spec 0208: `magic` turns on sign-in by emailed link (the config says so only then); `links` are the one-time
+    // links by token; `people` are signed-in people who have no dev token; `startLimit` / `finishLimit` are the
+    // seconds a 429 asks to wait (null: no limit); `publicUrl` is what the server prefixes a link with.
+    auth: { oidc: false, name: "Fake ID", devTokens: true, refuse: null, person: "ann-token", session: false, popups: 0,
+      magic: false, links: new Map(), people: {}, starts: [], finishes: 0, startLimit: null, finishLimit: null, publicUrl: null, lastLink: null },
+    members: memberState(),
     ...chatState(),
     // Specs 0098, 0097 and 0100: customisation items, change requests and the canary.
     custom: customState(),
@@ -683,7 +689,11 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     const body = req.method === "GET" ? undefined : await readBody(req);
     state.log.push({ method: req.method, path: url.pathname + url.search, body, auth: "", header: req.headers["x-requested-with"] ?? null });
     if (url.pathname === "/auth/config" && req.method === "GET")
-      return json(res, 200, { oidc: a.oidc, provider_name: a.oidc ? a.name : null, dev_tokens: a.devTokens });
+      return json(res, 200, { oidc: a.oidc, provider_name: a.oidc ? a.name : null, dev_tokens: a.devTokens, ...(a.magic ? { magic_link: true } : {}) });
+    if (url.pathname.startsWith("/auth/magic/")) {
+      const done = handleMagic({ req, url, body, state, res, json, err, tokens: TOKENS, setCookie: (c) => res.setHeader("set-cookie", c) });
+      if (done !== false) return;
+    }
     if (url.pathname === "/auth/login" && req.method === "GET") {
       const to = url.searchParams.get("return_to") ?? "/";
       if (!/^\/(?![/\\])[^\s\\]*$/.test(to)) return err(res, 400, "bad_request", "return_to must be a path on this site");
@@ -767,7 +777,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     // A request with a cookie session needs the CSRF header when it changes state, as on the server.
     if (!auth && cookie && req.method !== "GET" && req.headers["x-requested-with"] !== "ko")
       return err(res, 403, "csrf", "cross-site request refused");
-    const who = TOKENS[auth] ?? (cookie ? TOKENS[state.auth.person] : undefined);
+    const who = TOKENS[auth] ?? (cookie ? (TOKENS[state.auth.person] ?? state.auth.people[state.auth.person]) : undefined);
     if (!who) return err(res, 401, "unauthorized", "missing or invalid bearer token");
     // An erased account (spec 0195): every request, any route, answers 403 `person_erased`, as the server does.
     if (state.personErased) return err(res, 403, "person_erased", "this account was erased");
@@ -809,6 +819,9 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         { id: "n2", type: "Topic", props: { name: "Renewals" }, labels: [], score: 0.5 },
       ];
       return json(res, 200, { nodes: all.filter((n) => JSON.stringify(n.props).toLowerCase().includes(q)) });
+    }
+    if (p === "/v1/members" || p.startsWith("/v1/members/")) {
+      if (handleMembers({ p, m, body, who, state, res, json, err }) !== false) return;
     }
     if (p.startsWith("/v1/custom/") || p.startsWith("/v1/dev/")) {
       const done = handleCustom({

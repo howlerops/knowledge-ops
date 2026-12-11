@@ -444,6 +444,10 @@ pub struct ListParams {
     /// What `q` looks at: `name`, `content` or `all` (the default).
     #[serde(default, rename = "in")]
     search_in: Option<String>,
+    /// Only documents made from this thread (the answer they were saved from). A thread the
+    /// caller cannot read gives an empty list, as for a thread nothing was made from.
+    #[serde(default)]
+    origin_thread: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -592,7 +596,7 @@ fn parse_cursor(raw: &str, sort: FileSort) -> ApiResult<FilePos> {
     Ok(pos)
 }
 
-/// `GET /v1/files?placement=&q=&in=&owner=&type=&since=&until=&status=&sort=&cursor=&limit=`:
+/// `GET /v1/files?placement=&q=&in=&owner=&type=&since=&until=&status=&sort=&origin_thread=&cursor=&limit=`:
 /// the items the caller can read that match every filter, in the chosen order (newest first by
 /// default), paged. `next_cursor` is present when more follow; `total` is how many match, before
 /// paging. Only items the caller can read are ever looked at, so neither the list nor `total`
@@ -603,6 +607,10 @@ fn parse_cursor(raw: &str, sort: FileSort) -> ApiResult<FilePos> {
 /// `match: {in: "name"|"content", snippet}` (`snippet` only for a content hit, cut from the text
 /// as it is now). The filters, the order, the cursor and `total` are answered by `ko-files`
 /// from its catalog: a page reads its own records, not every file's (spec 0194).
+///
+/// Every row carries `kind`, `version`, `editable` and `origin` (`{thread, message}` or `null`),
+/// as `GET /v1/files/{id}` does; `origin_thread=<thread id>` lists the documents made from that
+/// thread (spec 0211). The origin is given only for a thread the caller can read.
 pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<Json<Value>> {
     let files = auth.rt.files()?;
     let me = auth.identity.person;
@@ -638,6 +646,10 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         Some(s) => parse_sort(s)?,
         None => FileSort::Newest,
     };
+    query.origin_thread = match p.origin_thread.as_deref().filter(|s| !s.is_empty()) {
+        Some(t) => Some(parse_id::<ThreadId>(t)?),
+        None => None,
+    };
     query.limit = p.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
     query.after = match p.cursor.as_deref().filter(|c| !c.is_empty()) {
         Some(c) => Some(parse_cursor(c, query.sort)?),
@@ -658,6 +670,7 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         .iter()
         .map(|h| {
             let mut row = item_json(&h.item, me, &names);
+            add_doc_fields(&mut row, &h.doc);
             match &h.matched {
                 Some(Match::Name) => row["match"] = json!({ "in": "name" }),
                 Some(Match::Content { snippet }) => {
@@ -1383,6 +1396,7 @@ pub async fn create_document(
     let work = work_state(&state, auth.identity.tenant).await;
     let item = files.get(&ctx, saved.item.id).await?;
     let mut out = doc_item_body(&auth, files, &item).await?;
+    out["version"] = json!(saved.version);
     out["work"] = json!(work);
     Ok((StatusCode::CREATED, Json(out)))
 }
@@ -1460,6 +1474,8 @@ async fn finish_save(
     let work = work_state(state, auth.identity.tenant).await;
     let item = files.get(&auth.ctx(), saved.item.id).await?;
     let mut out = doc_item_body(auth, files, &item).await?;
+    // The number this save made, whatever a later save has made of the item since it was read.
+    out["version"] = json!(saved.version);
     out["work"] = json!(work);
     Ok(out)
 }

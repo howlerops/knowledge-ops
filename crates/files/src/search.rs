@@ -47,10 +47,11 @@ use ko_kernel::{
 use ko_policy::{Action, Principal};
 use ko_store::{Ref, Store, StoreError};
 
+use crate::docs::{DocState, Origin, kind_from, may_edit_by};
 use crate::error::FilesError;
 use crate::files::Files;
 use crate::item::{ITEM_TYPE, Stored};
-use crate::types::{Extraction, Item, ItemId, Placement, PlacementKind};
+use crate::types::{Extraction, Item, ItemId, Placement, PlacementKind, ThreadId};
 
 /// Ids read from the store in one call while the catalog catches up.
 const READ_CHUNK: usize = 2_000;
@@ -247,6 +248,9 @@ pub struct FileQuery {
     /// Search text: a part of a name, or the words to find in the content. Blank is no search.
     pub text: Option<String>,
     pub search_in: SearchIn,
+    /// Only documents made from this thread (their `origin`). A caller who cannot read the
+    /// thread gets an empty page, the same as for a thread nothing was made from (ADR 0021).
+    pub origin_thread: Option<ThreadId>,
 }
 
 impl Default for FileQuery {
@@ -264,6 +268,7 @@ impl Default for FileQuery {
             limit: 50,
             text: None,
             search_in: SearchIn::All,
+            origin_thread: None,
         }
     }
 }
@@ -283,6 +288,10 @@ pub struct FileHit {
     pub item: Item,
     /// `None` when the query had no text.
     pub matched: Option<Match>,
+    /// Kind, version, whether the caller may save and where it came from: what
+    /// `Files::doc_state` says, answered from the catalog and the page's own records (the
+    /// origin only when the caller can read that thread; one batched read for the page).
+    pub doc: DocState,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -309,6 +318,9 @@ struct Entry {
     sources: Vec<SourceId>,
     labels: LabelSet,
     scopes: BTreeSet<ScopeId>,
+    /// The thread and message a document was made from (for the `origin_thread` filter and to
+    /// know which threads a page must check).
+    origin: Option<Origin>,
 }
 
 impl Entry {
@@ -326,6 +338,7 @@ impl Entry {
             sources: i.sources.clone(),
             labels: i.labels.clone(),
             scopes: s.scopes.clone(),
+            origin: s.doc.as_ref().and_then(|d| d.origin),
         }
     }
 
@@ -457,8 +470,9 @@ impl Files {
         let by_content = needle.is_some() && q.search_in != SearchIn::Name;
 
         let cell = self.catalog.cell(tenant);
+        let mut readable_threads: HashSet<NodeId> = HashSet::new();
         // The rows that match, in order, and the view that decided who may read them.
-        let (rows, total, view) = {
+        let (rows, total, view, threads) = {
             let mut st = cell.lock().await;
             if by_content {
                 st.content.wanted = true;
@@ -468,6 +482,19 @@ impl Files {
                 self.sync_content(&system, &mut st).await?;
             }
             let view = self.graph.view(ctx, &Ref::main()).await?;
+            // A thread the caller cannot read has no documents for them: one read, and the
+            // answer is the empty page whatever was made from it.
+            if let Some(thread) = q.origin_thread {
+                let nid: NodeId = thread.into();
+                if view.node(nid).await?.is_none() {
+                    return Ok(FilePage {
+                        hits: Vec::new(),
+                        total: 0,
+                        more: false,
+                    });
+                }
+                readable_threads.insert(nid);
+            }
             let content_hits: Option<HashSet<NodeId>> = match (&needle, by_content) {
                 (Some(text), true) => {
                     let found = self
@@ -520,13 +547,33 @@ impl Files {
                 .take(limit)
                 .map(|(_, id, content_only)| (id, content_only))
                 .collect();
-            ((page, more), total, view)
+            // The threads the page's documents came from, each once, that are not yet known
+            // to be readable: read together with the page's records.
+            let mut threads: Vec<NodeId> = Vec::new();
+            for (id, _) in &page {
+                if let Some(o) = st.items.get(id).and_then(|e| e.origin) {
+                    let t: NodeId = o.thread.into();
+                    if !readable_threads.contains(&t) && !threads.contains(&t) {
+                        threads.push(t);
+                    }
+                }
+            }
+            ((page, more), total, view, threads)
         };
         let (page, more) = rows;
 
-        // The records of the page, in one call, through the caller's view.
-        let ids: Vec<NodeId> = page.iter().map(|(id, _)| NodeId::from(*id)).collect();
-        let nodes = view.nodes(&ids).await?;
+        // The records of the page, and the threads of their origins, in one call, through the
+        // caller's view.
+        let mut ids: Vec<NodeId> = page.iter().map(|(id, _)| NodeId::from(*id)).collect();
+        let n = ids.len();
+        ids.extend(threads.iter().copied());
+        let mut nodes = view.nodes(&ids).await?;
+        let thread_nodes = nodes.split_off(n);
+        for (t, node) in threads.iter().zip(thread_nodes) {
+            if node.is_some() {
+                readable_threads.insert(*t);
+            }
+        }
         let words = needle.as_deref().map(words_of).unwrap_or_default();
         let mut hits = Vec::with_capacity(page.len());
         for ((id, content_only), node) in page.iter().zip(nodes) {
@@ -548,12 +595,49 @@ impl Files {
             } else {
                 Some(Match::Name)
             };
+            let doc = self
+                .hit_state(&view, &stored, &mut readable_threads)
+                .await?;
             hits.push(FileHit {
                 item: stored.item,
                 matched,
+                doc,
             });
         }
         Ok(FilePage { hits, total, more })
+    }
+
+    /// The document fields of a record the caller can read. The origin is kept only when its
+    /// thread is readable by the caller: known from the batch read of the page, else one read.
+    async fn hit_state(
+        &self,
+        view: &View,
+        stored: &Stored,
+        readable: &mut HashSet<NodeId>,
+    ) -> Result<DocState, FilesError> {
+        let kind = kind_from(stored.doc.as_ref(), &stored.item.mime);
+        let ready =
+            stored.doc.is_some() || matches!(stored.item.extraction, Extraction::Done { .. });
+        let origin = match stored.doc.as_ref().and_then(|d| d.origin) {
+            Some(o) => {
+                let t: NodeId = o.thread.into();
+                if readable.contains(&t) || view.node(t).await?.is_some() {
+                    readable.insert(t);
+                    Some(o)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        Ok(DocState {
+            kind,
+            version: stored.doc.as_ref().map_or(1, |d| d.version),
+            editable: kind.is_some()
+                && ready
+                && may_edit_by(view.principal(), stored.item.uploader),
+            origin,
+        })
     }
 
     /// The number of items whose words the content index holds (zero before the first content
@@ -576,6 +660,8 @@ impl Files {
             && q.since.is_none_or(|t| e.micros >= t.timestamp_micros())
             && q.until.is_none_or(|t| e.micros < t.timestamp_micros())
             && q.status.is_none_or(|s| e.state == Some(s))
+            && q.origin_thread
+                .is_none_or(|t| e.origin.is_some_and(|o| o.thread == t))
     }
 
     /// Brings the catalog to the head of `main`: reads only the nodes that changed since its

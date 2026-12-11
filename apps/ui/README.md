@@ -407,3 +407,18 @@ clock. Screenshots: `docs/vault-filters-*.png`.
 - **Tests.** `tests/docs.test.mjs` (mock, run by `tests/run.mjs` after `ui.test.mjs`), including the overflow check at 320, 375,
   393 and 430 wide on every new surface; `real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_restored` in
   `tests/real.test.mjs`. Screenshots: `docs/block-*.png`, `save-sheet.png`, `doc-*.png`.
+
+## Sign-in by link and Members (spec 0209, server spec 0208)
+
+- **Sign-in card** (`screens/SignIn.tsx`, `state/session.ts`): with `magic_link: true` in `/auth/config` (the key is absent when
+  off) the email box and "Email me a sign-in link" are the main action; "Check your email" is the same for any address and
+  "Send again" waits 30 s; the dev token folds under "Sign in with a token". 400 and 429 (`retry_after_seconds`) are said in words.
+- **Link landing**: `/?magic=<token>` shows "Sign in to Knowledge Ops" and one "Sign in" button (never automatic), then
+  `POST /auth/magic/finish`. The token lives in one module variable: never in web storage, never logged, and removed from the
+  address bar when the link is used or refused. 410 `link_invalid` and `/?signin_error=link_invalid` show "This link has been used or
+  has expired". The card says "Knowledge Ops", not the workspace: the server cannot say which workspace a link is for before sign-in.
+- **Settings > Members** (`screens/Members.tsx`, `state/members.ts`; admins only): list, search, add, make/remove admin,
+  deactivate/reactivate, rename, "Copy a sign-in link" (shown once). The last active admin's "Remove admin" and "Deactivate" are
+  disabled with the reason; changing your own row asks first; SCIM-owned actions are disabled with the reason.
+- **Tests**: `tests/members.test.mjs` (mock; `tests/mock-members.mjs` holds the server's shapes), and the last test of
+  `tests/real.test.mjs` (add a member, make a link, finish it in a fresh browser, sign out). Screenshots: `docs/members-*.png`.

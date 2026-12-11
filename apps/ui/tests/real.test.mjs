@@ -1065,3 +1065,66 @@ test("real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_resto
   await page.screenshot({ path: path.join(shotDir, "doc-real-server-restored.png") });
   assert.deepEqual(problems, [], "console or content-security problems");
 });
+
+// Spec 0209: members and sign-in by link against the real server. No mail provider is configured here, so
+// `magic_link` is off and the person is let in with the admin-made link.
+test("real_members_add_a_member_make_a_link_finish_it_in_a_fresh_browser_and_sign_out", async () => {
+  const cfg = await (await fetch(`${origin}/auth/config`)).json();
+  assert.ok(!("magic_link" in cfg), "this server has no mail provider");
+  await signIn("ada-token", "/settings/members");
+  await visible("People who can sign in to this workspace");
+  await button("Add member").click();
+  await field(page, "Email address").fill("nia.newcomer@example.com");
+  assert.equal(await page.getByRole("switch", { name: "Email them a sign-in link" }).count(), 0, "no mail: no link switch");
+  await field(page, "Name").fill("Nia Newcomer");
+  await button("Add this member").click();
+  await visible("Nia Newcomer was added");
+  await visible("nia.newcomer@example.com");
+  await visible("Pending");
+  // The admin makes a one-time link and hands it over.
+  await button("Copy a sign-in link for Nia Newcomer").click();
+  await visible("It works once");
+  const url = await field(page, "Sign-in link").inputValue();
+  assert.match(url, /\/auth\/magic\/verify\?token=[A-Za-z0-9_-]{43}$/);
+  await page.screenshot({ path: path.join(shotDir, "members-real-link.png") });
+  // A fresh browser (no cookie, no token) opens it: the landing page asks, and does not sign in by itself.
+  const { c, pg } = await newPage();
+  try {
+    await pg.goto(url);
+    await visible("Sign in to Knowledge Ops", pg);
+    await pg.waitForTimeout(800);
+    assert.equal(await button("Account menu for Nia", pg).count(), 0, "signed in before the button");
+    assert.equal(new URL(pg.url()).pathname, "/");
+    await button("Sign in", pg).click();
+    await button("Account menu for Nia Newcomer", pg).waitFor({ state: "visible" });
+    assert.equal(new URL(pg.url()).search, "", "the token is still in the address bar");
+    const stored = await pg.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+    assert.ok(!stored.includes(url.split("token=")[1]), "the token is in web storage");
+    await pg.screenshot({ path: path.join(shotDir, "members-real-signed-in.png") });
+    // A reload keeps the cookie session; the same link is now spent.
+    await pg.reload();
+    await button("Account menu for Nia Newcomer", pg).waitFor({ state: "visible" });
+    // Not an admin: no Members tab and no list.
+    await pg.goto(`${origin}/settings/members`);
+    await visible("This page isn't available", pg);
+    // Sign out: the cookie session ends on the server.
+    await pg.goto(`${origin}/`);
+    await pg.getByRole("button", { name: /^Account menu for/ }).click();
+    await pg.getByRole("menuitem", { name: "Sign out" }).click();
+    await field(pg, "Dev token").waitFor({ state: "visible" });
+    await pg.reload();
+    await field(pg, "Dev token").waitFor({ state: "visible" });
+    assert.equal(await pg.getByText("Account menu for").count(), 0);
+    // The spent link is refused in words.
+    await pg.goto(url);
+    await button("Sign in", pg).click();
+    await visible("This link has been used or has expired", pg);
+  } finally {
+    await c.close();
+  }
+  // Back as the admin: Nia has now signed in.
+  await signIn("ada-token", "/settings/members");
+  await visible("Nia Newcomer");
+  assert.equal(await page.getByText("Never signed in").count(), 0, "the member still shows as never signed in");
+  assert.deepEqual(problems, [], "console or content-security problems");
+});

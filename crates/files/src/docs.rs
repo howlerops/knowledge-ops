@@ -80,6 +80,20 @@ impl DocKind {
     }
 }
 
+/// Whether a principal may save a new version of an item uploaded by `uploader`: the uploader, or
+/// an admin who can read it (the rule of ADR 0021; the catalog uses the same function).
+pub(crate) fn may_edit_by(principal: &ko_policy::Principal, uploader: PersonId) -> bool {
+    principal.person == Some(uploader) || is_admin(principal)
+}
+
+/// The kind an item is edited as, from its record or (an upload of a text type) its media type.
+pub(crate) fn kind_from(doc: Option<&DocBody>, mime: &str) -> Option<DocKind> {
+    match doc {
+        Some(doc) => Some(doc.kind),
+        None => DocKind::of_upload(mime),
+    }
+}
+
 /// Where a document made from a chat came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
@@ -324,14 +338,11 @@ impl Files {
     /// The kind a file is edited as: its record, or for an upload of a text type the kind of its
     /// type. `None` for what cannot be edited.
     fn kind_of(stored: &Stored) -> Option<DocKind> {
-        match &stored.doc {
-            Some(doc) => Some(doc.kind),
-            None => DocKind::of_upload(&stored.item.mime),
-        }
+        kind_from(stored.doc.as_ref(), &stored.item.mime)
     }
 
     fn may_edit(view: &View, stored: &Stored) -> bool {
-        view.principal().person == Some(stored.item.uploader) || is_admin(view.principal())
+        may_edit_by(view.principal(), stored.item.uploader)
     }
 
     /// The version rows of an item, as the caller may see them: newest first. A file never

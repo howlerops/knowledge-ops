@@ -842,6 +842,21 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   `save_document`, `restore_version`; a save enqueues `Job::Settle` per erased commit and `Job::Ingest` for the new text
   (not for personal or thread items).
 - `/var/tmp/0205.patch` (not applied) hooks person erasure in `admin.rs`; its test is `#[ignore]`d.
+- Documents by origin and list fields (spec 0211, `tests/files_origin.rs`): `GET /v1/files?origin_thread=<thread id>`
+  lists the items made from that thread, with every other filter, the order and the cursor working as before (an empty
+  value is no filter, a malformed id is 400). A caller who cannot read the thread gets `{items: [], total: 0}`, the same
+  body as for a thread nothing was made from. Every row of `GET /v1/files` now carries `kind`, `version`, `editable`
+  and `origin` (`{thread, message}` or `null`, only for a thread the caller reads), the same values as
+  `GET /v1/files/{id}`; they come from `ko-files` (`FileHit::doc`), not from a read per row.
+- `version` of a create, a save and a restore is the number that call made (`Saved::version`), not a re-read of the item
+  (a second save landing between the two would otherwise be reported as this one). Every route answers it; a 409 carries
+  `current`.
+- The scripted server (`examples/ko-server-scripted.rs`, `examples/ko-server-scripted/blocks.rs`): seven trigger
+  questions about an invented company, Northwind, are answered with blocks over statements it saves; the header of the
+  example lists them. The statements avoid the first three letters of any word of the other scripted questions (the
+  default model keeps a statement that shares them: "month", "payment", "Starter" once did), and
+  `tests/files_origin.rs` asks every old question with and without them. Add a scripted question with words of its own and
+  extend that list.
 
 ## Sign-in by link, members and admins (spec 0208, ADR 0022)
 
