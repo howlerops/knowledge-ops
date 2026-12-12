@@ -143,6 +143,17 @@ async function headerBoxes(names) {
   for (const [name, loc] of names) out[name] = await loc.boundingBox();
   return out;
 }
+/** Waits until the sheet has finished moving in: the same boxes twice, 150 ms apart. */
+async function settledBoxes(names, pg = page) {
+  let last = await headerBoxes(names);
+  for (let i = 0; i < 40; i++) {
+    await pg.waitForTimeout(150);
+    const now = await headerBoxes(names);
+    if (JSON.stringify(now) === JSON.stringify(last)) return now;
+    last = now;
+  }
+  assert.fail("the sheet never stopped moving");
+}
 
 test("vault_sheet_phone_header_actions_and_tabs_are_on_the_first_screen_44pt_and_stay_while_the_body_scrolls", async () => {
   const id = await longDoc();
@@ -160,7 +171,7 @@ test("vault_sheet_phone_header_actions_and_tabs_are_on_the_first_screen_44pt_and
     ["Versions", tab("Versions")],
     ["Access", tab("Access")],
   ];
-  const before = await headerBoxes(parts);
+  const before = await settledBoxes(parts);
   for (const [name, b] of Object.entries(before)) {
     assert.ok(b, `${name} is not drawn`);
     assert.ok(b.y >= 0 && b.y + b.height <= vh, `${name} is off the first screen: ${JSON.stringify(b)}`);
