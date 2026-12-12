@@ -105,13 +105,9 @@ citations to the moment, and the video plays in the Vault. Other readings, and w
 
 ## Not done yet
 
-- **The server images have no `ffmpeg`.** Until `deploy/docker/Dockerfile.server*` installs it (about 80 MB more
-  image), a video is stored and plays, and its reading ends `Failed` ("ffmpeg is not available").
-- **The Vault sheet does not show the player yet:** `filePreview` in `Vault.tsx` returns null. The one line is
-  `d.mime.startsWith("video/") ? <VideoPlayer item={d} /> : null`.
-- **The Vault's upload sends one request,** so a video over 25 MB is refused there; it should call
-  `uploadInParts` (`state/video.ts`) for files over the per-file limit. That helper sends with the cookie session;
-  a development token session needs `client.ts` to pass its own sender.
+- Done since the first build (2026-12-12): the server images install `ffmpeg`; the Vault sheet shows the player
+  (`filePreview` in `Vault.tsx`); the Vault sends a video over 25 MB in parts (`uploadInParts` with `api.send`, which
+  carries a development token too), up to 500 MB.
 - **A development token session cannot seek far:** `<video>` cannot send a bearer token, so it plays from a
   one-time download link, and a later range request with that link is refused. The cookie session (how people sign
   in) is unaffected.

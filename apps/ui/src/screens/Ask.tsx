@@ -1076,7 +1076,7 @@ function Conversation() {
               onSend={ask}
               onStop={stop}
               running={running()}
-              placeholder="Ask anything about the company…"
+              placeholder={narrow() ? "Ask a question…" : "Ask anything about the company…"}
               accessibilityLabel="Question"
               autoFocus
             />
