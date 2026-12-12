@@ -258,7 +258,11 @@ impl SpeechToText for OpenAiCompatStt {
             .map(normalise_language)
             .or_else(|| language_hint.filter(|l| !l.is_empty()).map(str::to_owned))
             .unwrap_or_else(|| "und".to_owned());
-        Ok(Transcript { text, language })
+        Ok(Transcript {
+            text,
+            language,
+            segments: Vec::new(),
+        })
     }
 }
 
@@ -408,6 +412,7 @@ impl MockStt {
         lock(&self.state).queue.push_back(Ok(Transcript {
             text: text.into(),
             language: language.into(),
+            segments: Vec::new(),
         }));
         self
     }

@@ -198,6 +198,17 @@ pub trait Embedder: Send + Sync {
 pub struct Transcript {
     pub text: String,
     pub language: String,
+    /// Timed pieces of `text`, in order, when the provider gives them (whisper.cpp and
+    /// `verbose_json` do); empty otherwise. Spec 0213/0214: video answers cite a time.
+    pub segments: Vec<TranscriptSegment>,
+}
+
+/// One timed piece of a transcript: milliseconds from the start of the audio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
 }
 
 #[async_trait]

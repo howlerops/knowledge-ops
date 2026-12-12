@@ -183,5 +183,6 @@ fn empty_transcript() -> Transcript {
     Transcript {
         text: String::new(),
         language: "und".to_owned(),
+        segments: Vec::new(),
     }
 }

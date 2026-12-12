@@ -259,6 +259,7 @@ impl SpeechToText for UncoveredStt {
         Ok(Transcript {
             text: "should never be produced".into(),
             language: "en".into(),
+            segments: Vec::new(),
         })
     }
 }

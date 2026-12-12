@@ -30,5 +30,5 @@ pub use speech::{
 };
 pub use types::{
     ChatMessage, ChatModel, ChatRequest, ChatResponse, ChatRole, Embedder, ProviderInfo, Purpose,
-    SpeechToText, TextToSpeech, Transcript, Usage,
+    SpeechToText, TextToSpeech, Transcript, TranscriptSegment, Usage,
 };
