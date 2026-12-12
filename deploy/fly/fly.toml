@@ -63,7 +63,10 @@ kill_timeout = "30s"
   KO_MAIL_PROVIDER = "resend"
   KO_MAIL_FROM = "Knowledge Ops <signin@howlerops.com>"
   KO_PUBLIC_URL = "https://knowledge-ops.fly.dev"
-  RUST_LOG = "info"
+  # Speech-to-text inside the server (spec 0213): whisper.cpp with the model the image bundles
+  # (deploy/fly/Dockerfile.server). No key and no outside service; loaded after the port is open.
+  KO_STT_LOCAL_MODEL = "/opt/ko/models/ggml-base.en-q5_1.bin"
+  RUST_LOG = "info,whisper_rs=warn"
 
   # ---- sign-in (optional; uncomment and fill with your own values, none of these is a secret
   # except KO_OIDC_CLIENT_SECRET, which is set with `fly secrets set`) ----

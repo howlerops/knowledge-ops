@@ -120,6 +120,10 @@ pub struct SignIn {
     dev_tokens: bool,
     secure_cookies: bool,
     public_origin: Option<String>,
+    /// Where the app is served from when that is not the server itself (`KO_APP_URL`, docs/DEPLOY-EDGE.md:
+    /// the static front end on a Cloudflare Worker). Cookie requests may come from it too, and
+    /// links in mail point at it.
+    app_origin: Option<String>,
     login_key: String,
     pending: Mutex<HashMap<String, Pending>>,
     limiter: RateLimiter,
@@ -157,6 +161,7 @@ impl SignIn {
             dev_tokens: false,
             secure_cookies: true,
             public_origin: None,
+            app_origin: None,
             login_key,
             pending: Mutex::default(),
             limiter: RateLimiter::default(),
@@ -195,6 +200,9 @@ impl SignIn {
         let mut s = Self::new(runtime, secrets)?.with_dev_tokens(dev_tokens);
         if let Some(url) = get("KO_PUBLIC_URL") {
             s = s.with_public_url(&url)?;
+        }
+        if let Some(url) = get("KO_APP_URL") {
+            s = s.with_app_url(&url)?;
         }
         if get("KO_INSECURE_COOKIES").as_deref() == Some("1") {
             s = s.insecure_cookies();
@@ -249,6 +257,24 @@ impl SignIn {
             .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
             .ok_or_else(|| ApiError::bad_request("KO_PUBLIC_URL is not a valid http(s) URL"))?;
         self.public_origin = Some(parsed.origin().ascii_serialization());
+        Ok(self)
+    }
+
+    /// Where the app's pages are served from when that is not this server (`https://app.example.com`,
+    /// a static front end that passes `/v1` and `/auth` through to here). Cookie requests from it
+    /// pass the cross-site check, and links in mail open it. Only `https` (or `http` for a
+    /// loopback address) is taken.
+    pub fn with_app_url(mut self, url: &str) -> Result<Self, ApiError> {
+        let parsed = url::Url::parse(url)
+            .ok()
+            .filter(|u| {
+                u.host().is_some()
+                    && (u.scheme() == "https"
+                        || (u.scheme() == "http"
+                            && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+            })
+            .ok_or_else(|| ApiError::bad_request("KO_APP_URL is not a valid https URL"))?;
+        self.app_origin = Some(parsed.origin().ascii_serialization());
         Ok(self)
     }
 
@@ -331,6 +357,11 @@ impl SignIn {
     /// The server's own origin, when configured (`KO_PUBLIC_URL`).
     pub(crate) fn public_origin(&self) -> Option<&str> {
         self.public_origin.as_deref()
+    }
+
+    /// The origin links in mail open: the app's (`KO_APP_URL`) when set, else the server's own.
+    pub(crate) fn link_origin(&self) -> Option<&str> {
+        self.app_origin.as_deref().or(self.public_origin.as_deref())
     }
 
     /// Whether sign-in by emailed link is on: a mail provider is configured.
@@ -422,6 +453,13 @@ impl SignIn {
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(refuse)?;
+        if self
+            .app_origin
+            .as_deref()
+            .is_some_and(|app| origin.eq_ignore_ascii_case(app))
+        {
+            return Ok(());
+        }
         let same = match &self.public_origin {
             Some(public) => origin.eq_ignore_ascii_case(public),
             None => {

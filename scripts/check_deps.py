@@ -9,7 +9,7 @@ import pathlib, re, sys
 LAYERS = [
     {"kernel"},
     {"store", "policy", "models", "vault"},
-    {"graph", "ontology", "control", "auth", "index", "store-pg"},
+    {"graph", "ontology", "control", "auth", "index", "store-pg", "stt-local"},
     {"belief", "conflict", "packs", "control-pg"},
     {"interview", "answer", "files"},
     {"skills", "connectors", "chat", "voice"},

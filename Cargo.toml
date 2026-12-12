@@ -27,6 +27,7 @@ ko-vault = { path = "crates/vault" }
 ko-auth = { path = "crates/auth" }
 ko-index = { path = "crates/index" }
 ko-voice = { path = "crates/voice" }
+ko-stt-local = { path = "crates/stt-local" }
 ko-slack = { path = "crates/slack" }
 ko-files = { path = "crates/files" }
 ko-control-pg = { path = "crates/control-pg" }

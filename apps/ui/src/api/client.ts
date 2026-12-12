@@ -374,6 +374,14 @@ export const api = {
     const res = await sendRaw("POST", `/v1/interviews/${encodeURIComponent(id)}/voice${q}`, audio, mime);
     return (await res.json()) as VoiceTurn;
   },
+  /**
+   * Spoken words as text (spec 0213): the recording is the request body (at most 25 MB). Nothing is stored;
+   * the text goes into a box for the person to read and send.
+   */
+  async transcribe(audio: Blob, mime: string): Promise<{ text: string; language: string }> {
+    const res = await sendRaw("POST", "/v1/speech/transcribe", audio, mime);
+    return (await res.json()) as { text: string; language: string };
+  },
 
   // The upload vault (spec 0052)
   /**
@@ -435,6 +443,14 @@ export const api = {
     if (!res.ok) throw await refused(res, "/v1/files");
     return (await res.json()) as Uploaded;
   },
+  /** One plain request with this session's credentials (bearer token or cookie): for an upload in parts (spec 0214). */
+  send: (method: string, path: string, body?: Blob | string, contentType?: string): Promise<Response> =>
+    fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: { ...headers(false), ...(contentType ? { "Content-Type": contentType } : {}) },
+      body,
+    }),
   /**
    * A document written in the app or made from a chat (spec 0205): version 1 of a new item. `kind` says how `text` is read:
    * Markdown, CSV for a table, or one JSON object for a chart. `origin` names the thread and message it was made from.

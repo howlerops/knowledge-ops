@@ -198,6 +198,12 @@ fn secure(mut response: Response) -> Response {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(UI_CSP),
     );
+    // Spec 0213: the page may ask for the microphone (speaking into the composer); nothing
+    // framed or embedded may.
+    h.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("microphone=(self)"),
+    );
     response
 }
 
@@ -611,6 +617,11 @@ mod tests {
             assert_eq!(header_of(&h, "x-content-type-options"), "nosniff", "{path}");
             assert_eq!(header_of(&h, "referrer-policy"), "no-referrer", "{path}");
             assert_eq!(header_of(&h, "x-frame-options"), "DENY", "{path}");
+            assert_eq!(
+                header_of(&h, "permissions-policy"),
+                "microphone=(self)",
+                "{path}"
+            );
             let csp = header_of(&h, "content-security-policy");
             assert_eq!(csp, UI_CSP, "{path}");
             assert!(csp.contains("connect-src 'self'"));

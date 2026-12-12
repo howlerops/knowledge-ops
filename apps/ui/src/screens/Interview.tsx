@@ -645,6 +645,7 @@ function Conversation() {
               placeholder="Write your reply…"
               accessibilityLabel="Your reply"
               disabled={busy()}
+              voice
               lock={{ on: confidential(), onToggle: (on) => confidential.set(on) }}
             />
             <If when={confidential()}>

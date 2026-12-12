@@ -32,7 +32,9 @@
 //!   `KO_UI_CANARY_DIR` the canary UI bundles (spec 0100).
 //! - `KO_MAIL_PROVIDER` (`resend`), `KO_MAIL_API_KEY`, `KO_MAIL_FROM` (the sender) and `KO_PUBLIC_URL`
 //!   (the origin of the link): turn on sign-in by emailed link (spec 0208; read by
-//!   `SignIn::from_env`). `KO_BOOTSTRAP_ADMIN_EMAIL`: the first admin member (read by `serve_with`).
+//!   `SignIn::from_env`). `KO_APP_URL` (an https URL): where the app is served from when that is
+//!   not this server (the static front end in docs/DEPLOY-EDGE.md); its cookie requests pass the cross-site
+//!   check and mailed links open it. `KO_BOOTSTRAP_ADMIN_EMAIL`: the first admin member (read by `serve_with`).
 //!   With `KO_DATABASE_URL` the one-time links are kept in Postgres beside the sessions.
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
 //! - `KO_TENANT_MODEL_EGRESS` (`direct`, the default, or `proxy`): how a tenant's own model URL
@@ -475,12 +477,21 @@ fn key_of(get: &dyn Fn(&str) -> Option<String>, prefix: &str) -> Option<String> 
 
 /// Adds speech providers from `KO_STT_*` and `KO_TTS_*` to `models`. A provider needs both its
 /// base URL and its model; with neither it is off; with one only, that is an error.
+/// `KO_STT_LOCAL_MODEL` (a whisper.cpp model file, spec 0213) takes precedence over the `KO_STT_*`
+/// pair when this server can use it (see `crate::speech::local_stt`).
 pub fn with_speech(
     get: &dyn Fn(&str) -> Option<String>,
     mut models: ModelSet,
 ) -> Result<ModelSet, ConfigError> {
     let get = lookup(get);
+    let local = get("KO_STT_LOCAL_MODEL").and_then(|p| crate::speech::local_stt(&p));
     for (prefix, label) in [("KO_STT", "speech-to-text"), ("KO_TTS", "text-to-speech")] {
+        if prefix == "KO_STT"
+            && let Some(local) = &local
+        {
+            models.stt = Some(local.clone());
+            continue;
+        }
         let base = get(&format!("{prefix}_BASE_URL"));
         let model = get(&format!("{prefix}_MODEL"));
         let (base, model) = match (base, model) {

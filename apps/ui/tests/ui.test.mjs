@@ -2104,7 +2104,9 @@ test("ui_vault_a_label_you_are_not_cleared_for_is_refused_with_a_reason", async 
   await pickInto("Upload files", [doc("mine.txt", "my own notes")]);
   await visible("Added and read.");
   await button("Open mine.txt").click();
-  await button("Change labels").click();
+  // Labels are under "..." in the file's header; the item opens the Access tab with the field.
+  await button("More actions").click();
+  await menuItem("Change labels").click();
   await field(page, "Labels, separated by commas").fill("confidential");
   await button("Save labels").click();
   await visible("You cannot relabel this file. You are not cleared for that label");
@@ -2147,6 +2149,9 @@ test("ui_vault_item_page_shows_text_views_knowledge_and_adds_a_view", async () =
   assert.equal(fetched.auth, "", "the browser sent a token");
   assert.ok(!fetched.path.includes("ann-token"), "the token is in the address");
   assert.equal(await button("Erase Returns policy.docx").count(), 0);
+  // Erase sits under "..." now: a member has no "..." (no labels, no erase) on a file that is not theirs.
+  assert.equal(await button("More actions").count(), 0, "a member is offered erase or labels on a file that is not theirs");
+  assert.equal(await menuItem("Erase Returns policy.docx").count(), 0);
   assert.equal(await button("Share").count(), 0, "a company file offers sharing");
 });
 
@@ -2203,12 +2208,15 @@ test("ui_vault_share_is_a_sheet_on_a_phone", async () => {
 test("ui_vault_erase_asks_twice_and_says_what_happened", async () => {
   await openVault();
   await button("Open Draft pricing.csv").click();
-  await button("Erase Draft pricing.csv").click();
+  // Erase is under "..." in the file's header.
+  await button("More actions").click();
+  await menuItem("Erase Draft pricing.csv").click();
   await visible("This cannot be undone");
   assert.equal(filesLog("DELETE", "/v1/files/f-draft").length, 0, "it erased before the second press");
   await button("Keep it").click();
   assert.equal(filesLog("DELETE", "/v1/files/f-draft").length, 0);
-  await button("Erase Draft pricing.csv").click();
+  await button("More actions").click();
+  await menuItem("Erase Draft pricing.csv").click();
   await button("Confirm erase of Draft pricing.csv").click();
   await visible("File erased");
   await visible("Erased for good");

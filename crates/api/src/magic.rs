@@ -74,11 +74,11 @@ pub(crate) fn plausible_email(email: &str) -> bool {
             .is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.contains('@'))
 }
 
-/// The link for `token`: absolute when the public URL is configured, a path otherwise.
+/// The link for `token`: absolute when the app's or the public URL is configured, a path otherwise.
 pub(crate) fn link_for(si: &SignIn, token: &MagicToken) -> String {
     format!(
         "{}/auth/magic/verify?token={}",
-        si.public_origin().unwrap_or_default(),
+        si.link_origin().unwrap_or_default(),
         token.expose()
     )
 }

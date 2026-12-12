@@ -69,11 +69,13 @@ pub enum FileGroup {
     Spreadsheets,
     Images,
     Audio,
+    /// Videos (spec 0214).
+    Video,
     Other,
 }
 
 impl FileGroup {
-    /// `pdf`, `documents`, `spreadsheets`, `images`, `audio` or `other`.
+    /// `pdf`, `documents`, `spreadsheets`, `images`, `audio`, `video` or `other`.
     pub fn parse(word: &str) -> Option<FileGroup> {
         Some(match word {
             "pdf" => FileGroup::Pdf,
@@ -81,6 +83,7 @@ impl FileGroup {
             "spreadsheets" => FileGroup::Spreadsheets,
             "images" => FileGroup::Images,
             "audio" => FileGroup::Audio,
+            "video" => FileGroup::Video,
             "other" => FileGroup::Other,
             _ => return None,
         })
@@ -104,6 +107,9 @@ pub fn file_group(mime: &str, name: &str) -> FileGroup {
     }
     if m.starts_with("audio/") {
         return FileGroup::Audio;
+    }
+    if m.starts_with("video/") {
+        return FileGroup::Video;
     }
     if m.contains("spreadsheetml")
         || m == "application/vnd.ms-excel"
@@ -132,6 +138,7 @@ pub fn file_group(mime: &str, name: &str) -> FileGroup {
             "xls" | "xlsx" | "ods" | "csv" | "tsv" => FileGroup::Spreadsheets,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" => FileGroup::Images,
             "mp3" | "wav" | "ogg" | "flac" | "m4a" => FileGroup::Audio,
+            "mp4" | "mov" | "webm" | "mkv" | "m4v" => FileGroup::Video,
             _ => FileGroup::Other,
         };
     }
@@ -587,7 +594,11 @@ impl Files {
             let matched = if needle.is_none() {
                 None
             } else if *content_only {
-                match self.snippet(&system, &stored.item.sources, &words).await? {
+                let timed = stored.media.is_some();
+                match self
+                    .snippet(&system, &stored.item.sources, &words, timed)
+                    .await?
+                {
                     Some(snippet) => Some(Match::Content { snippet }),
                     // The words are not in the text any more: not a hit.
                     None => continue,
@@ -803,6 +814,7 @@ impl Files {
         system: &TenantCtx,
         sources: &[SourceId],
         words: &BTreeSet<String>,
+        timed: bool,
     ) -> Result<Option<String>, FilesError> {
         for source in sources {
             let Some(rec) = self
@@ -813,7 +825,7 @@ impl Files {
                 continue;
             };
             if let SourceContent::Inline { text, .. } = &rec.value.content
-                && let Some(s) = snippet_of(text, words)
+                && let Some(s) = snippet_of(text, words, timed)
             {
                 return Ok(Some(s));
             }
@@ -894,7 +906,10 @@ fn words_of(text: &str) -> BTreeSet<String> {
 
 /// A piece of `text` of at most `SNIPPET_CHARS` characters around the first word of `words`,
 /// white space collapsed, with an ellipsis where it was cut. `None` when no word is in it.
-fn snippet_of(text: &str, words: &BTreeSet<String>) -> Option<String> {
+/// A short piece of `text` around the first word of the query. For a video (`timed`), the
+/// snippet starts with the time of the paragraph the word is in, `[12:40] …`, so a hit can be
+/// cited and opened at that moment (spec 0214).
+fn snippet_of(text: &str, words: &BTreeSet<String>, timed: bool) -> Option<String> {
     if words.is_empty() {
         return None;
     }
@@ -923,6 +938,12 @@ fn snippet_of(text: &str, words: &BTreeSet<String>) -> Option<String> {
     let piece: String = chars[from..to].iter().collect();
     let piece = piece.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
+    if timed
+        && let Some(time) = crate::media::marker_before(text, at)
+        && !piece.starts_with(&format!("[{time}]"))
+    {
+        out.push_str(&format!("[{time}] "));
+    }
     if from > 0 {
         out.push('…');
     }
@@ -948,20 +969,36 @@ mod tests {
             "x ".repeat(100),
             "y ".repeat(100)
         );
-        let s = snippet_of(&text, &words("Budget")).unwrap_or_default();
+        let s = snippet_of(&text, &words("Budget"), false).unwrap_or_default();
         assert!(s.contains("budget approved"));
         assert!(s.starts_with('…') && s.ends_with('…'));
         assert!(s.chars().count() <= SNIPPET_CHARS + 2);
-        assert_eq!(snippet_of(&text, &words("nothing")), None);
-        assert_eq!(snippet_of("", &words("a")), None);
+        assert_eq!(snippet_of(&text, &words("nothing"), false), None);
+        assert_eq!(snippet_of("", &words("a"), false), None);
         // A word only counts whole: "bud" is not "budget".
-        assert_eq!(snippet_of("the budget", &words("bud")), None);
+        assert_eq!(snippet_of("the budget", &words("bud"), false), None);
     }
 
     #[test]
     fn a_short_text_is_shown_whole_with_white_space_collapsed() {
-        let s = snippet_of("Net\n\n  60 days", &words("days")).unwrap_or_default();
+        let s = snippet_of("Net\n\n  60 days", &words("days"), false).unwrap_or_default();
         assert_eq!(s, "Net 60 days");
+    }
+
+    #[test]
+    fn a_video_snippet_starts_with_the_time_of_its_paragraph() {
+        let text = format!(
+            "[0:00] {}\n\n[12:40] the budget was approved\n\n[13:10] bye",
+            "x ".repeat(100)
+        );
+        let s = snippet_of(&text, &words("budget"), true).unwrap_or_default();
+        assert!(s.starts_with("[12:40] "), "{s}");
+        assert!(s.contains("budget was approved"));
+        let plain = snippet_of(&text, &words("budget"), false).unwrap_or_default();
+        assert!(!plain.starts_with("[12:40] "), "{plain}");
+        // A snippet that already begins at the marker does not repeat it.
+        let short = snippet_of("[0:05] budget", &words("budget"), true).unwrap_or_default();
+        assert_eq!(short, "[0:05] budget");
     }
 
     #[test]
@@ -976,6 +1013,8 @@ mod tests {
         );
         assert_eq!(g("image/webp", "a"), FileGroup::Images);
         assert_eq!(g("audio/mp4", "a"), FileGroup::Audio);
+        assert_eq!(g("video/webm", "a"), FileGroup::Video);
+        assert_eq!(g("application/octet-stream", "talk.MOV"), FileGroup::Video);
         assert_eq!(g("application/json", "a.json"), FileGroup::Other);
         assert_eq!(g("application/zip", "a.docx"), FileGroup::Other);
         assert_eq!(

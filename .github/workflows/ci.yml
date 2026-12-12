@@ -25,4 +25,18 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Spec 0214: the video tests make their fixtures with ffmpeg and read them with it (without
+      # it they print SKIPPED and pass, which CI must not settle for).
+      - name: Install ffmpeg
+        run: command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
       - run: ./scripts/check.sh
+      # Spec 0213: speech-to-text inside the server (whisper.cpp, built with cmake and bindgen) is
+      # behind a cargo feature that the workspace check above does not turn on; the images do.
+      - name: Speech inside the server (whisper.cpp)
+        run: |
+          set -eu
+          command -v cmake || (sudo apt-get update -q && sudo apt-get install -y -q cmake)
+          cargo clippy -p ko-stt-local --features whisper --all-targets -- -D warnings
+          cargo clippy -p ko-api --features local-stt --all-targets -- -D warnings
+          cargo test -p ko-stt-local --features whisper
+          cargo test -p ko-api --features local-stt --test speech

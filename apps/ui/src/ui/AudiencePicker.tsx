@@ -1,7 +1,7 @@
 import { safeArea, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input, Popover, Sheet } from "nsh/base";
 import { composition } from "../state/composing";
-import { narrow } from "../state/shell";
+import { narrow, touchMin } from "../state/shell";
 import { FOCUS, IconButton } from "./Button";
 import { Icon } from "./Icon";
 import { Chip } from "./Parts";
@@ -171,6 +171,7 @@ export function AudiencePicker(props: {
       focusable
       accessibilityLabel={label()}
       class={`h-(--control-h) flex-none flex-row items-center gap-2 rounded-(--radius-pill) border border-control bg-surface px-4 ${TC()} hover:bg-surface-2 ${FOCUS} ${props.disabled ? "opacity-50" : ""}`}
+      style={{ minHeight: touchMin() }}
       onPress={narrow() ? () => !props.disabled && open.set(true) : undefined}
     >
       <Icon name="share" tone="text" />

@@ -195,7 +195,7 @@ function initialState() {
       { id: "iv-sched", topic: "Returns policy", mode: "text", status: "scheduled", language: "en", created_at: "2026-12-01T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: true, replies: 0, last_interviewer: null },
       { id: "iv-done", topic: "Old pricing", mode: "text", status: "completed", language: "en", created_at: "2026-11-20T09:00:00Z", interviewee: "person-ann", interviewee_name: "Ann", own: true, resumable: false, replies: 4, last_interviewer: "Thanks." },
     ],
-    voice: { available: true, withAudio: true, uploads: [] },
+    voice: { available: true, withAudio: true, uploads: [], speech: [], spoken: "the invoices go out on the first", speechDelay: 0 },
     // Spec 0052: the upload vault. `files` are items with their bytes; `noVault` answers 501.
     files: seedFiles(),
     filesAsked: [],
@@ -571,6 +571,20 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
   };
   const err = (res, status, code, message, details) =>
     json(res, status, details ? { error: message, code, details } : { error: message, code });
+  // Spec 0214: a file's bytes, or one range of them (206), as the server answers `/content`, so a video can seek.
+  // The `Range` header of every request is kept in `state.ranges`. A video is sent as its own type, anything else as before.
+  const sendBytes = (req, res, f, head) => {
+    const bytes = f.bytes, len = bytes.length;
+    (state.ranges ??= []).push(req.headers.range ?? null);
+    const base = { ...head, "accept-ranges": "bytes", ...(String(f.mime).startsWith("video/") ? { "content-type": f.mime } : {}) };
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+    if (!m || (m[1] === "" && m[2] === "")) { res.writeHead(200, { ...base, "content-length": len }); return res.end(bytes); }
+    const start = m[1] === "" ? Math.max(0, len - Number(m[2])) : Number(m[1]);
+    const end = m[1] === "" || m[2] === "" ? len - 1 : Math.min(Number(m[2]), len - 1);
+    if (start >= len || end < start) { res.writeHead(416, { ...base, "content-range": `bytes */${len}` }); return res.end(); }
+    res.writeHead(206, { ...base, "content-range": `bytes ${start}-${end}/${len}`, "content-length": end - start + 1 });
+    return res.end(bytes.subarray(start, end + 1));
+  };
 
   // The body as JSON; `req.rawBytes` is how many bytes arrived (a recording is not JSON).
   const readBody = (req) => new Promise((resolve) => {
@@ -1164,8 +1178,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         return json(res, 200, { url: `/v1/files/${f.id}/content?ticket=${ticket}`, expires_in_seconds: 60 });
       }
       if (sub === "content" && m === "GET") {
-        res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${f.name}"`, "x-content-type-options": "nosniff" });
-        return res.end(f.bytes);
+        return sendBytes(req, res, f, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${f.name}"`, "x-content-type-options": "nosniff" });
       }
       if (sub === "perceptions" && m === "POST") {
         if (!body.text || !String(body.text).trim()) return err(res, 400, "bad_request", "your view must not be empty");
@@ -1276,6 +1289,19 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         ...out, conversation: out.transcript, transcript: heard, interviewer: settled ? out.interviewer : null,
         audio: spoken ? tinyWavBase64() : null, audio_mime: spoken ? "audio/wav" : null,
       });
+    }
+    if (p === "/v1/speech/transcribe" && m === "POST") {
+      // Spec 0213: speech into the composer. Nothing is stored; the upload is kept for the tests.
+      const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+      state.voice.speech.push({ type, bytes: req.rawBytes, body: req.rawBuffer });
+      if (!type.startsWith("audio/")) return err(res, 415, "unsupported_audio", "this audio type is not supported");
+      if (!state.voice.available) return err(res, 501, "voice_unavailable", "voice isn't set up for this workspace yet");
+      if (!req.rawBytes) return err(res, 422, "nothing_heard", "nothing was heard in the recording");
+      if (state.voice.speechDelay) await new Promise((done) => setTimeout(done, state.voice.speechDelay));
+      // `speechError`: [status, code, message], answered once (the provider is down, then back).
+      const failure = state.voice.speechError;
+      if (failure) { state.voice.speechError = null; return err(res, ...failure); }
+      return json(res, 200, { text: state.voice.spoken, language: "en" });
     }
     if ((r = p.match(/^\/v1\/sources\/([^/]+)$/)) && m === "DELETE") {
       // A member may erase what they wrote ("s1"); an admin any source.

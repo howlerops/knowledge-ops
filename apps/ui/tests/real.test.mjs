@@ -800,7 +800,8 @@ test("real_erase_a_file_removes_it_from_the_list_after_two_presses", async () =>
   await pickInto("Upload files", [termsFile("scratch-notes.txt")]);
   await visible("Added and read.");
   await page.getByRole("button", { name: "Open scratch-notes.txt" }).click();
-  await button("Erase scratch-notes.txt").click();
+  await button("More actions").click();
+  await page.getByRole("menuitem", { name: "Erase scratch-notes.txt", exact: true }).click();
   await visible("This cannot be undone");
   assert.equal(requested(/^DELETE \/v1\/files\//).length, 0, "erased before the confirmation");
   await button("Confirm erase of scratch-notes.txt").click();

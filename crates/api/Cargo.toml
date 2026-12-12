@@ -13,6 +13,12 @@ workspace = true
 name = "ko-server"
 path = "src/main.rs"
 
+[features]
+# Speech-to-text inside the server (spec 0213): whisper.cpp through ko-stt-local, used when
+# KO_STT_LOCAL_MODEL is set. Off by default so ordinary builds do not compile whisper.cpp; the
+# server images and one CI job build with it.
+local-stt = ["dep:ko-stt-local", "ko-stt-local/whisper"]
+
 [dependencies]
 ko-kernel = { workspace = true }
 ko-store = { workspace = true }
@@ -36,6 +42,7 @@ ko-voice = { workspace = true }
 ko-slack = { workspace = true }
 ko-control-pg = { workspace = true }
 ko-store-pg = { workspace = true }
+ko-stt-local = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

@@ -33,6 +33,7 @@ mod shared_queue;
 mod signin;
 mod skills;
 mod slack;
+mod speech;
 pub mod startup;
 mod tenant_name;
 mod ui;
@@ -216,6 +217,7 @@ fn api_routes() -> Router<ApiState> {
             post(create_interview).get(interviews::list),
         )
         .route("/v1/interviews/{id}/voice", post(interviews::voice))
+        .route("/v1/speech/transcribe", post(speech::transcribe))
         .route(
             "/v1/interviews/{id}/attachments",
             post(files::attach_interview).get(files::interview_attachments),
@@ -292,6 +294,8 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/files/{id}/perceptions", post(files::perceive))
         .route("/v1/files/{id}/share", post(files::share))
         .route("/v1/files/{id}/labels", put(files::put_labels))
+        // Video (spec 0214): uploads in parts, media settings, transcript and key frames.
+        .merge(files::video_routes())
         .route("/v1/search", get(search))
         .route("/v1/nodes/{id}", get(get_node))
         .route("/v1/ontology", get(get_ontology))

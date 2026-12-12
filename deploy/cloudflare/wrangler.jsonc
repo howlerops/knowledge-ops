@@ -1,0 +1,51 @@
+// The edge for the web UI: a Cloudflare Worker with static assets on its default
+// https://<name>.<account subdomain>.workers.dev address (docs/DEPLOY-EDGE.md).
+// Run `npm run build` (scripts/prepare.mjs) before `wrangler dev` or `wrangler deploy`: it fills
+// dist/ from the built UI and writes dist/_headers and build/headers.js.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "knowledge-ops",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  // The default *.workers.dev address, no custom domain and no route.
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // Deliberately NOT "single-page-application". With run_worker_first as a list, Cloudflare's
+    // asset server answers every miss with index.html itself and never runs the Worker
+    // (workers-shared asset-worker `canFetch`: `has_static_routing` keeps the SPA fallback), so a
+    // missing file would get the app's HTML with 200, and a person switched to a canary bundle
+    // (the ko_canary cookie) would get the normal app on a deep link and miss the canary's own
+    // files. With "none" a miss runs the Worker, which does the same fallback itself
+    // (src/index.js): a deep link gets index.html, a missing file a 404, a canary request the origin.
+    "not_found_handling": "none",
+    // These run the Worker before any asset is looked up. The server paths are the server's
+    // (crates/api/src/ui.rs is_api_path, and Slack's); `/` and `/index.html` are the app's shell,
+    // which the Worker serves itself so that a ko_canary request can go to the origin.
+    "run_worker_first": [
+      "/",
+      "/index.html",
+      "/healthz",
+      "/healthz/*",
+      "/mcp",
+      "/mcp/*",
+      "/v1",
+      "/v1/*",
+      "/auth",
+      "/auth/*",
+      "/scim",
+      "/scim/*",
+      "/slack",
+      "/slack/*"
+    ]
+  },
+  "vars": {
+    // The Fly app. Every server path is passed through to it.
+    "ORIGIN": "https://knowledge-ops.fly.dev"
+  },
+  "observability": {
+    "enabled": false
+  }
+}

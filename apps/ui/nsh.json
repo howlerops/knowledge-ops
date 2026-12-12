@@ -7,6 +7,32 @@
     "base": "/",
     "host": "./host.js"
   },
+  "capabilities": {
+    "windows": true,
+    "network": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "webview": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "statusBar": true,
+    "clipboard": true,
+    "picker": true,
+    "share": true,
+    "speech": true,
+    "notifications": true,
+    "audio": true,
+    "application": true,
+    "homeDir": true,
+    "openUrl": true,
+    "host": [
+      "record.*"
+    ]
+  },
   "theme": "theme.json",
   "tailwind": {
     "fontSize": {

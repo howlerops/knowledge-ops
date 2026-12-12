@@ -1,0 +1,34 @@
+[package]
+name = "ko-stt-local"
+description = "Speech-to-text inside the server: whisper.cpp (through whisper-rs) on a bundled ggml model."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# whisper.cpp is compiled only with this feature (ko-api's `local-stt` turns it on), so default
+# workspace builds do not build the C++ library. Without it the crate holds the audio decoding only.
+whisper = ["dep:whisper-rs"]
+
+[dependencies]
+ko-models = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["process", "io-util", "rt"] }
+whisper-rs = { version = "0.16.0", optional = true, features = ["tracing_backend"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[[example]]
+name = "bench"
+required-features = ["whisper"]
+
+[[example]]
+name = "bench_parts"
+required-features = ["whisper"]

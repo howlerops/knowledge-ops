@@ -41,6 +41,12 @@ struct Body {
     /// Versions of a document written or edited in the app (spec 0205, ADR 0021).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     doc: Option<DocBody>,
+    /// The bytes are sealed chunks on the media volume, not one vault secret (spec 0214).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chunked: bool,
+    /// What reading a video found: its length and key frames (spec 0214).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media: Option<MediaMeta>,
 }
 
 /// An item as stored: the public view plus what only this crate needs.
@@ -51,6 +57,22 @@ pub(crate) struct Stored {
     pub attempts: u32,
     pub scopes: BTreeSet<ScopeId>,
     pub doc: Option<DocBody>,
+    pub chunked: bool,
+    pub media: Option<MediaMeta>,
+}
+
+/// What reading a video found. Times only: what was said and shown is in the item's sources
+/// and its sealed frames, which erasure removes; a tombstone keeps none of this.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct MediaMeta {
+    pub duration_ms: u64,
+    pub has_audio: bool,
+    /// When each key frame was taken, in order (frame `n` is `frames[n]`).
+    #[serde(default)]
+    pub frames: Vec<u64>,
+    /// The frames were described (the workspace had "describe what's on screen" on).
+    #[serde(default)]
+    pub described: bool,
 }
 
 impl Stored {
@@ -69,6 +91,8 @@ impl Stored {
             hash: self.hash.clone(),
             attempts: self.attempts,
             doc: self.doc.clone(),
+            chunked: self.chunked,
+            media: self.media.clone(),
         };
         let serde_json::Value::Object(map) =
             serde_json::to_value(body).map_err(|e| FilesError::Corrupt(e.to_string()))?
@@ -115,6 +139,8 @@ impl Stored {
             attempts: body.attempts,
             scopes: node.scopes.clone(),
             doc: body.doc,
+            chunked: body.chunked,
+            media: body.media,
         }))
     }
 }

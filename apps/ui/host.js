@@ -16,7 +16,15 @@
 //
 // The edge colours are read from the app's own drawing (the root's background and the wash's three pools,
 // which are plain elements), so a person's own colours and the look (Classic has no wash) are followed
-// without a second copy of the numbers. The app asks for no capability, so no channel from it is needed.
+// without a second copy of the numbers.
+//
+//  5. The microphone (spec 0213, docs/spikes/0213-host-recorder.md). nsh 0.8 has no audio capture in TSX, so the
+//     app calls this host through `nsh/host` (`host.call("record.start" | "record.status" | "record.stop" |
+//     "record.cancel")`, granted by `capabilities.host` in nsh.json). The page records with `getUserMedia` and
+//     `MediaRecorder`, and on stop converts the recording to 16 kHz mono 16-bit WAV here (decoded by an
+//     `OfflineAudioContext` at 16 kHz), so the server reads it without ffmpeg. The bytes go back to the app as
+//     base64 (a host call answers JSON only), and the app uploads them. At most 120 s or 24 MB; the microphone
+//     is released at once on stop, cancel or the limit.
 
 const TOP = 0;
 const BOTTOM = 1;
@@ -139,6 +147,205 @@ function measureTextInTheDom() {
   proto.__koDomMeasure = true;
 }
 
+// ------------------------------------------------------------------------------------------ the recorder (5.)
+
+/** The longest recording, and the most bytes one may take, whichever comes first (spec 0213 rule 2). */
+const RECORD_MAX_MS = 120000;
+const RECORD_MAX_BYTES = 24 * 1024 * 1024;
+/** What the server's whisper.cpp reads directly. */
+const WAV_RATE = 16000;
+/** The container types tried, in order: Chrome and Firefox take the first, Safari the second. */
+const RECORD_TYPES = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg"];
+
+/** An error the app reads by its message: `denied`, `no_microphone`, `unavailable`, `busy`, `not_recording`. */
+const recordError = (code) => new Error(code);
+
+/** Mono 16-bit PCM samples (`Float32Array` in [-1, 1]) as a WAV file. */
+function wavFile(samples, rate) {
+  const out = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const ascii = (at, s) => {
+    for (let i = 0; i < s.length; i++) out.setUint8(at + i, s.charCodeAt(i));
+  };
+  ascii(0, "RIFF");
+  out.setUint32(4, 36 + samples.length * 2, true);
+  ascii(8, "WAVE");
+  ascii(12, "fmt ");
+  out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); // PCM
+  out.setUint16(22, 1, true); // mono
+  out.setUint32(24, rate, true);
+  out.setUint32(28, rate * 2, true);
+  out.setUint16(32, 2, true);
+  out.setUint16(34, 16, true);
+  ascii(36, "data");
+  out.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.max(-1, Math.min(1, samples[i]));
+    out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return new Uint8Array(out.buffer);
+}
+
+/** A recording (any type the browser decodes) as 16 kHz mono WAV, or null when the browser cannot decode it. */
+async function toWav(blob) {
+  const Offline = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+  if (!Offline) return null;
+  const data = await blob.arrayBuffer();
+  // `decodeAudioData` resamples to the context's rate.
+  const ctx = new Offline(1, 1, WAV_RATE);
+  const audio = await new Promise((resolve, reject) => {
+    const p = ctx.decodeAudioData(data, resolve, reject);
+    if (p && typeof p.then === "function") p.then(resolve, reject);
+  });
+  const n = audio.length;
+  const mono = new Float32Array(n);
+  for (let c = 0; c < audio.numberOfChannels; c++) {
+    const ch = audio.getChannelData(c);
+    for (let i = 0; i < n; i++) mono[i] += ch[i] / audio.numberOfChannels;
+  }
+  if (audio.sampleRate === WAV_RATE) return wavFile(mono, WAV_RATE);
+  // A browser that kept the file's own rate: linear interpolation to 16 kHz.
+  const ratio = audio.sampleRate / WAV_RATE;
+  const resampled = new Float32Array(Math.floor(n / ratio));
+  for (let i = 0; i < resampled.length; i++) {
+    const pos = i * ratio;
+    const j = Math.floor(pos);
+    const a = mono[j] ?? 0;
+    const b = mono[j + 1] ?? a;
+    resampled[i] = a + (b - a) * (pos - j);
+  }
+  return wavFile(resampled, WAV_RATE);
+}
+
+function base64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+/** The recorder behind `record.*`: one recording at a time. */
+function createRecorder() {
+  let session = null;
+
+  const release = (s) => {
+    for (const t of s.stream.getTracks()) t.stop();
+    if (s.ctx) s.ctx.close?.().catch?.(() => {});
+    s.ctx = null;
+    s.analyser = null;
+  };
+
+  /** Ends the recording (the microphone is released at once); its bytes come with `s.done`. */
+  const finish = (s, reason) => {
+    if (s.ended !== null) return;
+    s.ended = performance.now();
+    s.reason = reason;
+    clearTimeout(s.timer);
+    try {
+      if (s.media.state !== "inactive") s.media.stop();
+    } catch {
+      /* already stopped */
+    }
+    release(s);
+  };
+
+  /** The loudness now, 0 to 1, or null where the page cannot measure it (an audio context the browser kept suspended). */
+  const level = (s) => {
+    if (!s.analyser || s.ctx?.state !== "running") return null;
+    s.analyser.getFloatTimeDomainData(s.buf);
+    let sum = 0;
+    for (let i = 0; i < s.buf.length; i++) sum += s.buf[i] * s.buf[i];
+    const rms = Math.sqrt(sum / s.buf.length);
+    return Math.min(1, rms * 5);
+  };
+
+  async function start(args) {
+    if (session) throw recordError("busy");
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw recordError("unavailable");
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      const name = e?.name ?? "";
+      throw recordError(name === "NotAllowedError" || name === "SecurityError" ? "denied" : name === "NotFoundError" ? "no_microphone" : "unavailable");
+    }
+    if (session) {
+      for (const t of stream.getTracks()) t.stop();
+      throw recordError("busy");
+    }
+    const type = RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported?.(t)) ?? "";
+    let media;
+    try {
+      media = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    } catch {
+      for (const t of stream.getTracks()) t.stop();
+      throw recordError("unavailable");
+    }
+    const maxMs = Math.min(RECORD_MAX_MS, Math.max(1000, Number(args?.maxMs) || RECORD_MAX_MS));
+    const s = { stream, media, chunks: [], bytes: 0, started: performance.now(), ended: null, reason: null, ctx: null, analyser: null, buf: null, timer: 0 };
+    s.done = new Promise((resolve) => {
+      media.onstop = () => resolve(new Blob(s.chunks, { type: media.mimeType || type || "audio/webm" }));
+    });
+    media.ondataavailable = (e) => {
+      if (!e.data?.size) return;
+      s.chunks.push(e.data);
+      s.bytes += e.data.size;
+      if (s.bytes >= RECORD_MAX_BYTES) finish(s, "size");
+    };
+    media.start(1000);
+    try {
+      const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+      s.ctx = new Ctx();
+      s.analyser = s.ctx.createAnalyser();
+      s.analyser.fftSize = 1024;
+      s.buf = new Float32Array(s.analyser.fftSize);
+      s.ctx.createMediaStreamSource(stream).connect(s.analyser);
+      s.ctx.resume?.().catch?.(() => {});
+    } catch {
+      // No meter: the recording does not need it.
+      s.analyser = null;
+    }
+    s.timer = setTimeout(() => finish(s, "time"), maxMs);
+    session = s;
+    return { recording: true, mime: media.mimeType || type, maxMs };
+  }
+
+  function status() {
+    const s = session;
+    if (!s) return { recording: false, elapsedMs: 0, level: null, reason: null };
+    const now = s.ended ?? performance.now();
+    return { recording: s.ended === null, elapsedMs: Math.round(now - s.started), level: s.ended === null ? level(s) : null, reason: s.reason };
+  }
+
+  async function stop() {
+    const s = session;
+    if (!s) throw recordError("not_recording");
+    finish(s, s.reason ?? "stop");
+    const blob = await s.done;
+    session = null;
+    const durationMs = Math.round(s.ended - s.started);
+    let wav = null;
+    try {
+      wav = await toWav(blob);
+    } catch {
+      wav = null; // sent as recorded: the server decodes it with ffmpeg
+    }
+    const bytes = wav ?? new Uint8Array(await blob.arrayBuffer());
+    const mime = wav ? "audio/wav" : (blob.type || "audio/webm").split(";")[0];
+    return { mime, audio: base64(bytes), bytes: bytes.length, durationMs, reason: s.reason };
+  }
+
+  function cancel() {
+    const s = session;
+    if (s) {
+      finish(s, "cancel");
+      session = null;
+    }
+    return { cancelled: Boolean(s) };
+  }
+
+  return { start, status, stop, cancel };
+}
+
 export async function createHost() {
   const html = document.documentElement;
   measureTextInTheDom();
@@ -209,10 +416,27 @@ export async function createHost() {
     setTimeout(look, 700);
   });
 
+  const recorder = createRecorder();
+  // A page that goes away mid-recording leaves no microphone on.
+  addEventListener("pagehide", () => recorder.cancel());
+
   return {
-    call() {
-      throw new Error("this page host has no functions");
+    call(name, args) {
+      switch (name) {
+        case "record.start":
+          return recorder.start(args);
+        case "record.status":
+          return recorder.status();
+        case "record.stop":
+          return recorder.stop();
+        case "record.cancel":
+          return recorder.cancel();
+        default:
+          throw new Error(`this page host has no function ${name}`);
+      }
     },
-    post() {},
+    post(name) {
+      if (name === "record.cancel") recorder.cancel();
+    },
   };
 }

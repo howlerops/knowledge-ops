@@ -679,6 +679,8 @@ impl Files {
             attempts: 0,
             scopes,
             doc: Some(doc.clone()),
+            chunked: false,
+            media: None,
         };
         tx.put_node(stored.to_node()?)?;
         match item.placement {

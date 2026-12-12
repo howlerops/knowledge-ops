@@ -1,0 +1,132 @@
+name: deploy-edge
+
+# Deploys the web UI to the Cloudflare edge (deploy/cloudflare, docs/DEPLOY-EDGE.md) when asked,
+# and only then: a commit that changes deploy/cloudflare/deploy-request (the same pattern as
+# deploy/fly/deploy-request), or a manual dispatch. No other push, no schedule.
+#
+# Needs two repository secrets: CLOUDFLARE_API_TOKEN (an API token that may edit Workers scripts
+# on the one account) and CLOUDFLARE_ACCOUNT_ID. Wrangler reads both from the environment. The
+# Worker gets the default https://knowledge-ops.<account subdomain>.workers.dev address; no
+# custom domain, no route, no DNS change.
+#
+# NOTHING IN THIS WORKFLOW HAD BEEN RUN WHEN IT WAS WRITTEN (2026-12-12). The Worker and the
+# assets were tested locally with the same pinned wrangler (`wrangler dev --local` and
+# `wrangler deploy --dry-run`, apps/ui/tests/edge.test.mjs); the upload itself never was.
+
+on:
+  push:
+    paths:
+      - deploy/cloudflare/deploy-request
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-edge
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Only whether the secrets exist; the values are never copied into a step's text.
+      HAVE_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+      HAVE_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    steps:
+      - name: Check the secrets
+        run: |
+          set -eu
+          if [ "$HAVE_TOKEN" != "true" ] || [ "$HAVE_ACCOUNT" != "true" ]; then
+            echo "::error::The repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set (Settings, Secrets and variables, Actions). See docs/DEPLOY-EDGE.md."
+            exit 1
+          fi
+
+      # SHA-256 object ids: the same check-out as ci.yml and deploy-fly.yml.
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The same pinned nsh release and the same build as ui.yml and deploy-fly.yml.
+      - name: Build the web UI
+        env:
+          NSH_VERSION: v0.8.0
+        run: |
+          set -eu
+          curl -fsSL https://nsh.dev/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          nsh --version
+          cd apps/ui
+          nsh package App.tsx --target web
+          test -f .nsh/out/KnowledgeOps/index.html
+
+      # wrangler at the exact version of deploy/cloudflare/package.json, from its lockfile.
+      - name: Install wrangler
+        working-directory: deploy/cloudflare
+        run: |
+          set -eu
+          npm ci --no-audit --no-fund
+          npx wrangler --version
+
+      # dist/ (the UI without its .br/.gz siblings), dist/_headers and build/headers.js, from the
+      # build above and crates/api/src/ui.rs; then a dry run that bundles without uploading.
+      - name: Prepare and check
+        working-directory: deploy/cloudflare
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -eu
+          node scripts/prepare.mjs
+          npx wrangler deploy --dry-run --outdir build/dry-run
+
+      - name: Deploy
+        working-directory: deploy/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -eu
+          npx wrangler deploy 2>&1 | tee "$RUNNER_TEMP/deploy.log"
+          # The address wrangler printed, for the next step and the run summary.
+          url="$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/deploy.log" | head -n1 || true)"
+          if [ -z "$url" ]; then
+            echo "::warning::wrangler printed no workers.dev address; is the account's workers.dev subdomain set up?"
+            exit 0
+          fi
+          echo "EDGE_URL=$url" >> "$GITHUB_ENV"
+          echo "Edge deployed: $url" >> "$GITHUB_STEP_SUMMARY"
+
+      # The shell must come from the edge with the UI's headers. /healthz goes through to Fly and
+      # may start a stopped Machine: it is tried for a while, and a failure there is only a warning.
+      - name: Check the edge
+        if: env.EDGE_URL != ''
+        run: |
+          set -eu
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 20 -D "$RUNNER_TEMP/h" -o "$RUNNER_TEMP/index.html" "$EDGE_URL/"; then break; fi
+            echo "attempt $i: the edge is not answering yet"; sleep 5
+          done
+          grep -q '<title>KnowledgeOps</title>' "$RUNNER_TEMP/index.html"
+          grep -qi '^content-security-policy:' "$RUNNER_TEMP/h"
+          grep -qi '^cache-control: no-cache' "$RUNNER_TEMP/h"
+          echo "the shell is served from the edge"
+          for i in $(seq 1 18); do
+            if curl -fsS --max-time 30 -o /dev/null "$EDGE_URL/healthz"; then echo "the origin answers through the edge"; exit 0; fi
+            echo "attempt $i: /healthz not answering through the edge yet"; sleep 10
+          done
+          echo "::warning::$EDGE_URL/healthz did not answer within about five minutes. Check the Fly app (fly status -a knowledge-ops)."

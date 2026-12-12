@@ -26,11 +26,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::detect::{Detected, Kind, detect};
+use crate::chunks::ChunkStore;
+use crate::detect::{Detected, Kind, detect, media_kind};
 use crate::error::FilesError;
-use crate::item::{ATTACHED_TO, EVIDENCE_FOR, ITEM_TYPE, Stored, tombstone};
+use crate::item::{ATTACHED_TO, EVIDENCE_FOR, ITEM_TYPE, MediaMeta, Stored, tombstone};
+use crate::media::MediaConfig;
 use crate::parse::{self, Parsed, guarded};
 use crate::types::*;
+use crate::video::FrameDescriber;
 
 const DEDUPE_SECRET: &str = "files:dedupe-key";
 /// Failed transcription attempts after which the item is marked failed.
@@ -38,7 +41,7 @@ const MAX_TRANSCRIBE_ATTEMPTS: u32 = 3;
 /// Writes are retried this many times when another commit lands first.
 const RETRIES: usize = 4;
 
-fn data_key(id: ItemId) -> String {
+pub(crate) fn data_key(id: ItemId) -> String {
     format!("file:{id}")
 }
 
@@ -95,8 +98,14 @@ pub(crate) struct Plan {
 pub struct Files {
     pub(crate) graph: Graph,
     pub(crate) vault: Arc<Vault>,
-    stt: Option<Arc<dyn SpeechToText>>,
-    regulated: bool,
+    pub(crate) stt: Option<Arc<dyn SpeechToText>>,
+    pub(crate) regulated: bool,
+    /// Where videos live and how `ffmpeg` runs (spec 0214).
+    pub(crate) media: MediaConfig,
+    /// Sealed video chunks and key frames on the media volume.
+    pub(crate) chunks: ChunkStore,
+    /// Describes key frames, when a workspace turns that on.
+    pub(crate) describer: Option<Arc<dyn FrameDescriber>>,
     pub(crate) limits: Limits,
     /// Most versions of a document kept readable (ADR 0021).
     pub(crate) max_versions: usize,
@@ -105,13 +114,18 @@ pub struct Files {
 }
 
 impl Files {
-    /// `vault` must be the vault `graph` seals its sources in.
+    /// `vault` must be the vault `graph` seals its sources in. Videos go under the media
+    /// directory the environment names ([`MediaConfig::from_env`]); see [`Files::with_media`].
     pub fn new(graph: Graph, vault: Arc<Vault>) -> Self {
+        let media = MediaConfig::default();
         Self {
             graph,
             vault,
             stt: None,
             regulated: false,
+            chunks: ChunkStore::new(media.blobs()),
+            media,
+            describer: None,
             limits: Limits::default(),
             max_versions: crate::docs::DEFAULT_MAX_VERSIONS,
             catalog: Arc::new(crate::search::Catalog::new()),
@@ -213,6 +227,13 @@ impl Files {
                 .map(String::into_bytes)
                 .ok_or(FilesError::ContentGone);
         }
+        if stored.chunked {
+            // A video, whole: prefer `reader`, which reads only the range asked for.
+            return self
+                .load_chunked(ctx.tenant(), stored.item.id, stored.item.size)
+                .await?
+                .ok_or(FilesError::ContentGone);
+        }
         self.load_bytes(ctx.tenant(), stored.item.id)
             .await?
             .ok_or(FilesError::ContentGone)
@@ -282,7 +303,7 @@ impl Files {
         Ok(())
     }
 
-    async fn load_bytes(
+    pub(crate) async fn load_bytes(
         &self,
         tenant: TenantId,
         id: ItemId,
@@ -303,12 +324,21 @@ impl Files {
     ) -> Result<(), FilesError> {
         self.vault.shred_at(tenant, &data_key(id), now).await?;
         self.vault.delete_secret(tenant, &blob_name(id)).await?;
+        // A video's chunks and key frames (unreadable already: their key is gone).
+        self.chunks.remove(tenant, id).await?;
         Ok(())
     }
 
     /// Keyed hash of the bytes under a key only this tenant has (kept in the vault), so equal
     /// files can be found without the hash saying anything to another tenant.
     async fn content_hash(&self, tenant: TenantId, bytes: &[u8]) -> Result<String, FilesError> {
+        let mut mac = self.dedupe_mac(tenant).await?;
+        mac.update(bytes);
+        Ok(hex::encode(mac.finalize().into_bytes()))
+    }
+
+    /// The keyed hash [`Files::content_hash`] uses, to feed in pieces (a video's chunks).
+    pub(crate) async fn dedupe_mac(&self, tenant: TenantId) -> Result<Hmac<Sha256>, FilesError> {
         let key = match self.vault.get_secret(tenant, DEDUPE_SECRET).await? {
             Some(key) => key,
             None => {
@@ -317,10 +347,8 @@ impl Files {
                 key
             }
         };
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes())
-            .map_err(|_| FilesError::Corrupt("hash key".to_owned()))?;
-        mac.update(bytes);
-        Ok(hex::encode(mac.finalize().into_bytes()))
+        <Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes())
+            .map_err(|_| FilesError::Corrupt("hash key".to_owned()))
     }
 
     // ---- placement ---------------------------------------------------------------------
@@ -437,10 +465,21 @@ impl Files {
         if up.bytes.is_empty() {
             return Err(FilesError::Empty);
         }
-        if up.bytes.len() > self.limits.max_bytes {
+        // A video may be larger than other files (the workspace's video cap); which it is is
+        // known from its first bytes.
+        let video = media_kind(
+            up.declared_mime.as_deref(),
+            &up.bytes[..up.bytes.len().min(64)],
+        )
+        .filter(|d| d.kind == Kind::Video);
+        let limit = match &video {
+            Some(_) => usize::try_from(self.video_cap(ctx).await?).unwrap_or(usize::MAX),
+            None => self.limits.max_bytes,
+        };
+        if up.bytes.len() > limit {
             return Err(FilesError::TooLarge {
                 size: up.bytes.len(),
-                limit: self.limits.max_bytes,
+                limit,
             });
         }
         let view = self.graph.view(ctx, &Ref::main()).await?;
@@ -461,7 +500,9 @@ impl Files {
         }
 
         let (name, declared, bytes) = (up.name.clone(), up.declared_mime.clone(), up.bytes);
-        let (detected, bytes) = {
+        let (detected, bytes) = if let Some(found) = video {
+            (found, bytes)
+        } else {
             let for_detect = bytes.clone();
             let found = guarded(self.limits.parse_timeout, move || {
                 detect(&name, declared.as_deref(), &for_detect)
@@ -490,8 +531,15 @@ impl Files {
             sources: Vec::new(),
             uploaded_at: up.now,
         };
-        self.store_bytes(tenant, id, &bytes).await?;
-        let written = retry(|| self.write_upload(ctx, person, &item, &hash, &plan, up.now)).await;
+        let chunked = detected.kind == Kind::Video;
+        if chunked {
+            self.store_video(tenant, id, &bytes).await?;
+        } else {
+            self.store_bytes(tenant, id, &bytes).await?;
+        }
+        drop(bytes);
+        let written =
+            retry(|| self.write_upload(ctx, person, &item, &hash, &plan, up.now, chunked)).await;
         match written {
             Ok(item) => Ok(Uploaded {
                 item,
@@ -507,7 +555,8 @@ impl Files {
         }
     }
 
-    async fn write_upload(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn write_upload(
         &self,
         ctx: &TenantCtx,
         person: PersonId,
@@ -515,6 +564,7 @@ impl Files {
         hash: &str,
         plan: &Plan,
         now: DateTime<Utc>,
+        chunked: bool,
     ) -> Result<Item, FilesError> {
         let system = sys(ctx);
         let head = self.head(&system).await?;
@@ -543,6 +593,8 @@ impl Files {
             attempts: 0,
             scopes,
             doc: None,
+            chunked,
+            media: None,
         };
         tx.put_node(stored.to_node()?)?;
         match item.placement {
@@ -559,7 +611,7 @@ impl Files {
         Ok(stored.item)
     }
 
-    async fn find_duplicate(
+    pub(crate) async fn find_duplicate(
         &self,
         view: &View,
         hash: &str,
@@ -603,23 +655,47 @@ impl Files {
             });
         }
         let tenant = ctx.tenant();
-        let Some(bytes) = self.load_bytes(tenant, item).await? else {
-            return Err(FilesError::ContentGone);
+        let (outcome, media) = if stored.item.mime.starts_with("video/") {
+            // Read from the stored chunks through a file on disk, never whole in memory.
+            self.read_video(ctx, &stored).await?
+        } else {
+            let Some(bytes) = self.load_bytes(tenant, item).await? else {
+                return Err(FilesError::ContentGone);
+            };
+            (self.read_text(&stored, bytes).await, None)
         };
-        let outcome = self.read_text(&stored, bytes).await;
+        let media = media.as_ref();
         match outcome {
             Outcome::Retry => {
                 let attempts = stored.attempts + 1;
                 if attempts >= MAX_TRANSCRIBE_ATTEMPTS {
                     let failed = Outcome::Failed("the transcription failed".to_owned());
-                    return retry(|| self.record(ctx, item, &failed)).await;
+                    return retry(|| self.record(ctx, item, &failed, media)).await;
                 }
                 let bump = Outcome::Attempt(attempts);
-                retry(|| self.record(ctx, item, &bump)).await?;
+                retry(|| self.record(ctx, item, &bump, None)).await?;
                 Err(FilesError::Transcription)
             }
-            outcome => retry(|| self.record(ctx, item, &outcome)).await,
+            outcome => retry(|| self.record(ctx, item, &outcome, media)).await,
         }
+    }
+
+    /// Why audio is not sent to speech-to-text here, if it is not.
+    pub(crate) fn stt_refusal(&self) -> Option<String> {
+        let Some(stt) = &self.stt else {
+            return Some(
+                "the sound is not transcribed: no speech-to-text provider is set up for your company"
+                    .to_owned(),
+            );
+        };
+        let info = stt.info();
+        if self.regulated && !(info.self_hosted || info.covered_by_agreement) {
+            return Some(
+                "the sound is not transcribed: the speech-to-text provider is not covered by your company's agreement"
+                    .to_owned(),
+            );
+        }
+        None
     }
 
     /// Detects, parses (or transcribes) and chunks.
@@ -699,6 +775,7 @@ impl Files {
         ctx: &TenantCtx,
         id: ItemId,
         outcome: &Outcome,
+        media: Option<&MediaMeta>,
     ) -> Result<Extracted, FilesError> {
         let system = sys(ctx);
         let head = self.head(&system).await?;
@@ -715,6 +792,9 @@ impl Files {
             .tx_at(&system, &BranchName::main(), &head)
             .await?;
         let mut derived = Vec::new();
+        if let Some(meta) = media {
+            stored.media = Some(meta.clone());
+        }
         match outcome {
             Outcome::Attempt(n) => stored.attempts = *n,
             Outcome::Retry => {}
@@ -1488,7 +1568,7 @@ pub struct Changed {
     pub commit: Option<CommitId>,
 }
 
-enum Outcome {
+pub(crate) enum Outcome {
     Text {
         text: String,
         language: String,

@@ -91,6 +91,9 @@ pub struct WorldOptions {
     /// No text index: search goes to the store. For a test that waits by yielding alone
     /// (`until_unfinished_is_empty`), which cannot wait for the index's blocking thread.
     pub without_text_index: bool,
+    /// With `speech`: the fake speech server stands for a vendor's service (not self-hosted), so
+    /// a regulated tenant may not use it (spec 0213).
+    pub speech_vendor: bool,
 }
 
 trait TextIndexExt {
@@ -373,6 +376,7 @@ impl World {
             vault_given,
             text_index,
             without_text_index,
+            speech_vendor,
         } = options;
         let script: Script = Arc::default();
         let queue_script = script.clone();
@@ -444,7 +448,8 @@ impl World {
         let mut default_models = ModelSet::offline(chat.clone());
         if let Some(base) = &speech {
             default_models.stt = Some(Arc::new(
-                ko_models::OpenAiCompatStt::new(base.clone(), None, "whisper-1").self_hosted(true),
+                ko_models::OpenAiCompatStt::new(base.clone(), None, "whisper-1")
+                    .self_hosted(!speech_vendor),
             ));
             default_models.tts = Some(Arc::new(
                 ko_models::OpenAiCompatTts::new(base.clone(), None, "tts-1").self_hosted(true),

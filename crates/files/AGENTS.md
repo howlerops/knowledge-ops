@@ -87,3 +87,24 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
   is kept only when the caller can read its thread: the threads of the page's origins are read in the same `View::nodes`
   call as the page (one call, one record per distinct thread, never one per row). `may_edit_by` and `kind_from` in
   `docs.rs` are the one rule `doc_state` and the catalog share.
+
+## Video (spec 0214, `media.rs`, `chunks.rs`, `video.rs`, `uploads.rs`, `tests/video.rs`)
+
+- A video's bytes are sealed under the item's own key (`file:<id>`) in 4 MiB chunks on the media volume
+  (`<KO_VAULT_DIR>/media/blobs/<tenant>/<item>/c-%08d`, key frames `f-%04d`), not as vault secrets. Each chunk's
+  envelope names its place, so chunks cannot be swapped. `item.chunked` says the bytes live there; `download`,
+  `reader` (byte ranges, chunk by chunk) and erase all go through `ChunkStore`.
+- Erasing shreds the key first (every chunk and frame is unreadable at once), then removes the item's chunk dir.
+- `ffmpeg` runs only as a child process (`kill_on_drop`, a deadline on every step) on a plaintext copy in a job dir
+  under `<media>/tmp/job-<pid>-<uuid>`, removed on drop; leftovers older than 6 h are swept. One video job per
+  process (`lane()`); `begin_media_job` / `media_jobs_running` feed the idle exit in ko-api.
+- Audio goes to `SpeechToText` in WAV parts of `MediaConfig::part` (10 min) so memory stays bounded; segments are
+  moved onto the video's clock and grouped by `timed_paragraphs`. The text carries `[m:ss]` markers (second
+  precision); `parse_marker` reads them back for search snippets and `match.at_ms`. Do not change
+  `Transcript.segments`.
+- Frames are always taken (scene change, at most one per `frame_gap`, at most `max_frames`) and never described
+  unless the workspace's `describe_frames` is on (admins only) and a `FrameDescriber` is set.
+- Uploads in parts (`uploads.rs`) write parts straight as chunks; `UploadError` is separate because `FilesError`
+  is matched exhaustively in ko-api. A begin that declares a video is held to `video_cap`, anything else to the
+  per-file limit; `complete_upload` checks plan, labels, cap and quota again.
+- Tests make their fixtures with `ffmpeg` and print SKIPPED without it; CI installs it.

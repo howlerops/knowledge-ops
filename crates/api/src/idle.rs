@@ -503,7 +503,9 @@ impl Duty for Gate {
     }
 }
 
-/// Work counted by [`background_work`].
+/// Work counted by [`background_work`], and videos being read (spec 0214): a video job runs
+/// for minutes, holding a job directory and a lease the queue may not show as busy throughout,
+/// so the process stays up until every one has finished.
 pub struct BackgroundDuty;
 
 #[async_trait]
@@ -511,6 +513,8 @@ impl Duty for BackgroundDuty {
     async fn status(&self, _now: DateTime<Utc>) -> WorkStatus {
         if BACKGROUND.load(Ordering::SeqCst) > 0 {
             WorkStatus::Busy("background_work_running")
+        } else if ko_files::media_jobs_running() > 0 {
+            WorkStatus::Busy("video_job_running")
         } else {
             WorkStatus::Idle
         }

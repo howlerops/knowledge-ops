@@ -59,6 +59,8 @@ jobs:
           npm init -y >/dev/null
           npm install --no-audit --no-fund playwright@1 typescript@6
           npx playwright install --with-deps chromium
+          # The video player's tests (spec 0214) make a short WebM with ffmpeg.
+          sudo apt-get install -y --no-install-recommends ffmpeg >/dev/null
           echo "NODE_PATH=$RUNNER_TEMP/node/node_modules" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/node/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Build the web UI
@@ -75,6 +77,8 @@ jobs:
         run: cargo build -p ko-api --example ko-server-scripted
       - name: Mock suite
         shell: bash
+        env:
+          VIDEO_SHOTS: ${{ runner.temp }}/video-shots
         run: node apps/ui/tests/run.mjs 2>&1 | tee "$RUNNER_TEMP/mock.log"
       - name: Real-server suite
         if: always()

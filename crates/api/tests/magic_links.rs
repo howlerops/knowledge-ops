@@ -138,6 +138,7 @@ struct Options {
     registry: Option<Arc<dyn TenantRegistry>>,
     vault: bool,
     clock: Option<ManualClock>,
+    app_url: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -150,6 +151,7 @@ impl Default for Options {
             registry: None,
             vault: false,
             clock: None,
+            app_url: None,
         }
     }
 }
@@ -202,6 +204,9 @@ async fn process(o: Options, create_tenant: bool) -> Proc {
     si = si.with_magic_tokens(o.magic.unwrap_or_else(|| Arc::new(links.clone())));
     if let Some(m) = o.mailer {
         si = si.with_mailer(m);
+    }
+    if let Some(app) = o.app_url {
+        si = si.with_app_url(app).unwrap();
     }
     let auth = si.wrap(Some(Arc::new(tokens)));
     let state = ApiState {
@@ -737,6 +742,68 @@ async fn finish_needs_the_csrf_headers_and_a_refusal_spends_nothing() {
     // Nothing was spent by the refusals.
     assert_eq!(p.links.len(), 1);
     assert_eq!(p.finish(&token).await.status, StatusCode::OK);
+}
+
+/// docs/DEPLOY-EDGE.md: with the app served from another origin (a Cloudflare Worker that passes `/auth` and
+/// `/v1` through), the mailed link opens the app there, and a cookie request from that origin
+/// passes the cross-site check. Any other origin is still refused.
+#[tokio::test]
+async fn an_app_origin_gets_the_links_and_passes_the_csrf_check() {
+    const APP: &str = "https://ko-app.example.workers.dev";
+    let mailer = RecordingMailer::new();
+    let mut p = process(
+        Options {
+            mailer: Some(Arc::new(mailer.clone())),
+            app_url: Some("https://ko-app.example.workers.dev/some/path"),
+            ..Options::default()
+        },
+        true,
+    )
+    .await;
+    p.mailer = mailer;
+    p.invite("lea@example.com", false).await;
+    p.start("lea@example.com").await;
+    p.flush().await;
+    let mail = &p.mailer.sent()[0];
+    assert!(
+        mail.text
+            .contains(&format!("{APP}/auth/magic/verify?token=")),
+        "{}",
+        mail.text
+    );
+    let token = token_in(&mail.text);
+    let req = |origin: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/auth/magic/finish")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-requested-with", "ko")
+            .header(header::ORIGIN, origin)
+            .header(header::HOST, "ko.example")
+            .body(Body::from(json!({ "token": token }).to_string()))
+            .unwrap()
+    };
+    let refused = p.send(req("https://evil.workers.dev")).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.code(), "csrf");
+    let ok = p.send(req(APP)).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert!(ok.cookie().is_some());
+}
+
+#[test]
+fn an_app_url_must_be_https() {
+    let si = || SignIn::new(World::new().rt.clone(), Arc::new(MemorySecrets::new())).unwrap();
+    assert!(
+        si().with_app_url("http://ko-app.example.workers.dev")
+            .is_err()
+    );
+    assert!(si().with_app_url("not a url").is_err());
+    assert!(si().with_app_url("http://localhost:8787").is_ok());
+    assert!(
+        si().with_app_url("https://ko-app.example.workers.dev")
+            .is_ok()
+    );
 }
 
 #[tokio::test]
