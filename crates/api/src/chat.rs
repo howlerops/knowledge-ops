@@ -277,6 +277,15 @@ async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
         });
     }
 
+    // What the cited sources of each answer quote, as this reader may read them (spec 0214).
+    if let Ok(files) = auth.rt.files() {
+        let mut visible: Vec<&mut Value> = turns
+            .iter_mut()
+            .filter(|t| t.get("hidden").is_none())
+            .collect();
+        crate::quotes::quote_turns(files, &ctx, &mut visible).await;
+    }
+
     let mut out = thread_summary(t, view.role);
     out["people"] = json!(people);
     out["turns"] = json!(turns);
@@ -435,7 +444,7 @@ pub async fn ask_thread(
             .is_some_and(|a| !a.items.is_empty());
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
-        let sink = ChannelSink(tx.clone());
+        let sink = ChannelSink::new(tx.clone()).quoting_for(&auth);
         let asked = if with_files {
             auth.rt
                 .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, now())
@@ -456,7 +465,10 @@ pub async fn ask_thread(
                     )
                     .await;
                 }
-                let turn = turn_json(&asked.turn, asked.capture.as_ref(), None);
+                let mut turn = turn_json(&asked.turn, asked.capture.as_ref(), None);
+                if let Ok(files) = auth.rt.files() {
+                    crate::quotes::quote_turns(files, &ctx, &mut [&mut turn]).await;
+                }
                 let _ = tx.send(Ok(event("turn", &turn))).await;
                 if let Some(capture) = &asked.capture {
                     let _ = tx.send(Ok(event("capture", &capture_json(capture)))).await;

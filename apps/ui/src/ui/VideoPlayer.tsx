@@ -1,10 +1,11 @@
-import { resource, Scroll, signal, Text, Video, View } from "nsh";
+import { effect, resource, Scroll, signal, Text, untracked, Video, View } from "nsh";
 import type { VideoRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { describeError } from "../api";
 import { activeIndex, formatTime, loadTranscript, spokenTime, timedParagraphs, videoSource } from "../state/video";
 import type { TimedParagraph } from "../state/video";
 import { touchMin } from "../state/shell";
+import { location, replace } from "../state/router";
 import { FOCUS } from "./Button";
 import { TC } from "./motion";
 import { ErrorLine } from "./Text";
@@ -65,6 +66,27 @@ export function VideoPlayer(props: { item: VideoItem; maxTranscriptHeight?: numb
     player?.seek(ms / 1000);
   };
 
+  // A start time in the address (`/vault/<id>?t=<seconds>`, from "Play from 12:40" under a cited source): taken once,
+  // applied when the video's length is known (a seek before that is lost), then taken out of the address, so a reload
+  // or another tab of the sheet does not jump back there.
+  let startAt: number | null = null;
+  const applyStart = () => {
+    if (startAt === null || duration() === null || !player) return;
+    const ms = startAt;
+    startAt = null;
+    seek(ms);
+    const loc = untracked(location);
+    if (loc.screen === "vault" && loc.item === props.item.id && loc.at != null) replace({ ...loc, at: null });
+  };
+  effect(() => {
+    const loc = location();
+    if (loc.screen !== "vault" || loc.item !== props.item.id || loc.at == null) return;
+    untracked(() => {
+      startAt = loc.at! * 1000;
+      applyStart();
+    });
+  });
+
   return (
     <View class="gap-3" testID="video-player">
       <View
@@ -82,7 +104,10 @@ export function VideoPlayer(props: { item: VideoItem; maxTranscriptHeight?: numb
               ref={(r: VideoRef) => {
                 player = r;
               }}
-              onLoad={(e) => duration.set(Math.round(e.duration * 1000))}
+              onLoad={(e) => {
+                duration.set(Math.round(e.duration * 1000));
+                applyStart();
+              }}
               onProgress={(e) => position.set(Math.round(e.currentTime * 1000))}
               onError={() => playError.set("This video can't be played here. Download it to watch it.")}
             />

@@ -82,6 +82,15 @@ citations to the moment, and the video plays in the Vault. Other readings, and w
    as for other files (0053, 0193).
 8. **ffmpeg.** `KO_FFMPEG` names the program (default `ffmpeg` on `PATH`). CI installs it; the server images do not
    have it yet (see below).
+9. **Play from a cited moment.** Each citation an answer sends a reader carries `quotes` (omitted when empty): for each
+   of its sources cut from a file's text that this reader may read, `{ source, file, mime, text }`, the vault item,
+   its type and the first 200 characters of the source's text (for a video, `[12:40] ...` first). It is added as the
+   answer is sent (`crates/api/src/quotes.rs`: the live `answer` event of `POST /v1/ask` and
+   `POST /v1/threads/{id}/ask`, the `turn` event, and every answer of `GET /v1/threads/{id}`), never stored, so each
+   reader of a shared thread gets only their own. `Files::quotes` reads each source as the reader and the file with
+   the check of `GET /v1/files/{id}`: a source or file they may not read, an erased one, a source not from a file's
+   text (a perception about a file, an interview, a connector) gets nothing, and no file id or text leaves. One graph
+   view per answer or thread read, at most 32 sources an answer.
 
 ## Acceptance tests
 
@@ -94,6 +103,12 @@ citations to the moment, and the video plays in the Vault. Other readings, and w
 - `idle_exit_waits_for_a_video_job`.
 - `ui: the player seeks from the transcript` (`apps/ui/tests/video.test.mjs`, Playwright, phone and desktop, light
   and dark, against the player's own page until the Vault sheet shows it).
+- `a_cited_video_source_says_its_file_type_and_time_to_readers_of_the_file` and
+  `quotes_follow_who_may_read_the_file_and_go_when_it_is_erased` (`crates/api/tests/video_citations.rs`: `/v1/ask`,
+  a thread's live answer, its stored turn and the thread read; a viewer outside the file's team gets no quote; a
+  statement from no file gets none; none once the file is erased).
+- `ui: play from a cited moment` (`apps/ui/tests/video.test.mjs`: a cited video source, phone and desktop; a `?t=`
+  address; the time parser).
 - Also: `the_video_cap_is_a_workspace_setting`, unit tests of ranges, markers, paragraphs and chunk envelopes.
 
 ## Cost and what needs Jacob's OK
@@ -119,7 +134,11 @@ citations to the moment, and the video plays in the Vault. Other readings, and w
 - Seconds of speech are not metered (`Metric::TranscriptionSeconds` exists; nothing records it, for audio either).
 - Open uploads in parts are not counted against the storage quota until they are completed; the quota is checked
   when one starts and when it completes.
-- An answer cites the source text, which carries the time; the answer UI does not yet open the player at it.
+- Done (2026-12-12): **play from a cited moment.** The server fills `quotes` on the citations it sends a reader
+  (decision 9); the evidence panel shows "Play from 12:40" under a cited source whose text starts with a time and
+  whose file is a video, and opens `/vault/<id>?t=<seconds>`; the player takes the time once, seeks there when the
+  video's length is known, and takes it out of the address (so a reload or another tab does not jump again). The
+  player seeks but does not start playing by itself.
 
 
 ## Out of scope

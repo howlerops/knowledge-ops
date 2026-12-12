@@ -1,4 +1,4 @@
-import { createMotion, effect, keymap, Scroll, Text, View, windowSize } from "nsh";
+import { createMotion, effect, keymap, resource, Scroll, Text, View, windowSize } from "nsh";
 import { Markdown } from "../ui/Markdown";
 import type { ViewRef } from "nsh";
 import { Button as BaseButton, Sheet } from "nsh/base";
@@ -7,7 +7,9 @@ import { ensureConflicts, openConflicts } from "../state/shell";
 import { activeThread, closeEvidence, evidence, highlight, usedFiles } from "../state/thread";
 import { panelOpen } from "../state/docs";
 import type { Turn } from "../state/thread";
-import type { Citation } from "../api";
+import { api } from "../api";
+import type { Citation, CitedQuote } from "../api";
+import { citedMoment, formatTime } from "../state/video";
 import { askErase, eraseAsk, eraseOutcome, eraseSource, erasing, keepSource, shortId } from "../state/erase";
 import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Meter } from "../ui/Parts";
@@ -44,8 +46,44 @@ const turnOf = (): Turn | null => {
 /** The conflict a citation's claim is part of, if one is open. */
 const conflictOf = (c: Citation) => openConflicts().find((k) => k.claims.some((x) => x.id === c.claim)) ?? null;
 
+/**
+ * "Play from 12:40" under a source quoted from a video (spec 0214): opens the video in the Vault at that moment. Shown
+ * only when the source names its file, its text starts with a time and the file is a video; when the server did not
+ * say the file's type, the file is looked up first.
+ */
+function PlayFrom(props: { quote: CitedQuote }) {
+  const moment = () => citedMoment(props.quote);
+  const checked = resource(
+    () => (moment()?.checkFile ? moment()!.file : null),
+    (id) => api.file(id),
+  );
+  const shown = () => {
+    const m = moment();
+    if (m === null) return null;
+    if (!m.checkFile) return m;
+    const f = checked();
+    return f && f.id === m.file && f.mime.toLowerCase().startsWith("video/") ? m : null;
+  };
+  return (
+    <If when={shown()}>
+      {(m) => (
+        <TextButton
+          label={`Play from ${formatTime(m().ms)}`}
+          tone="accent"
+          meta
+          onPress={() => {
+            const at = Math.floor(m().ms / 1000);
+            closePanel();
+            go({ screen: "vault", branch: null, item: m().file, at });
+          }}
+        />
+      )}
+    </If>
+  );
+}
+
 /** One underlying source, with the erase action: asked twice, because it cannot be undone. Also used by a saved document's evidence (spec 0212). */
-export function SourceRow(props: { id: string }) {
+export function SourceRow(props: { id: string; quote?: CitedQuote }) {
   const outcome = () => eraseOutcome()[props.id];
   return (
     <View class="gap-2 rounded-(--radius-control) bg-surface-2 px-3 py-2" role="group" accessibilityLabel={`Source ${shortId(props.id)}`}>
@@ -63,6 +101,9 @@ export function SourceRow(props: { id: string }) {
           />
         </If>
       </View>
+      <If when={props.quote && eraseAsk() !== props.id && outcome()?.ok !== true}>
+        <PlayFrom quote={props.quote!} />
+      </If>
       <If when={eraseAsk() === props.id}>
         <View class="gap-2" role="group" accessibilityLabel="Confirm erase">
           <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text">
@@ -127,7 +168,7 @@ function Block(props: { turn: number; citation: Citation }) {
       </Text>
       <View class="gap-2">
         <Each of={c().sources} key={(id) => id}>
-          {(id) => <SourceRow id={id()} />}
+          {(id) => <SourceRow id={id()} quote={c().quotes?.find((q) => q.source === id())} />}
         </Each>
       </View>
       <If when={conflictOf(c())}>

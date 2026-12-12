@@ -86,6 +86,24 @@ export interface Citation {
   probability: number;
   kind: string;
   sources: string[];
+  /**
+   * What each cited source quotes, when the server says (spec 0214): the file it was cut from, that file's type and
+   * the start of its text. A source of a video starts with the time it was said (`[12:40] ...`). Absent, or shorter
+   * than `sources`, when the server sends less; the evidence then shows the source without it.
+   */
+  quotes?: CitedQuote[];
+}
+
+/** One cited source as the answer quotes it (`Citation.quotes`). */
+export interface CitedQuote {
+  /** The source's id, as in `Citation.sources`. */
+  source: string;
+  /** The vault item the source was cut from; null when it came from somewhere else or the reader may not see it. */
+  file?: string | null;
+  /** That item's type (`video/webm`); null or absent when not known. */
+  mime?: string | null;
+  /** The start of the source's text. */
+  text?: string | null;
 }
 
 export interface Answered {

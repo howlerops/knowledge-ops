@@ -336,7 +336,26 @@ pub struct AskBody {
     question: String,
 }
 
-pub(crate) struct ChannelSink(pub(crate) mpsc::Sender<Result<Event, Infallible>>);
+/// Sends each step of an answer to the client as an SSE event. With a reader set
+/// ([`ChannelSink::quoting_for`]), an answer's citations carry what their sources quote for that
+/// reader (spec 0214).
+pub(crate) struct ChannelSink {
+    tx: mpsc::Sender<Result<Event, Infallible>>,
+    reader: Option<(ko_files::Files, ko_kernel::TenantCtx)>,
+}
+
+impl ChannelSink {
+    pub(crate) fn new(tx: mpsc::Sender<Result<Event, Infallible>>) -> Self {
+        Self { tx, reader: None }
+    }
+
+    /// Quotes cited sources as `auth`'s caller may read them; nothing when the server has no
+    /// vault.
+    pub(crate) fn quoting_for(mut self, auth: &Authed) -> Self {
+        self.reader = auth.rt.files().ok().map(|f| (f.clone(), auth.ctx()));
+        self
+    }
+}
 
 pub(crate) fn event<T: serde::Serialize>(name: &str, payload: &T) -> Event {
     let e = Event::default().event(name);
@@ -373,8 +392,16 @@ fn step_event(step: &Step) -> Event {
 #[async_trait]
 impl StepSink for ChannelSink {
     async fn emit(&self, step: Step) {
+        let event = match (&step, &self.reader) {
+            (Step::Answer(_), Some((files, ctx))) => {
+                let (name, mut data) = step_parts(&step);
+                crate::quotes::quote_answer(files, ctx, &mut data).await;
+                event(name, &data)
+            }
+            _ => step_event(&step),
+        };
         // A closed receiver means the client left; the engine finishes regardless.
-        let _ = self.0.send(Ok(step_event(&step))).await;
+        let _ = self.tx.send(Ok(event)).await;
     }
 }
 
@@ -389,7 +416,7 @@ pub async fn ask(
     let (tx, rx) = mpsc::channel(64);
     let ctx = auth.ctx();
     tokio::spawn(async move {
-        let sink = ChannelSink(tx.clone());
+        let sink = ChannelSink::new(tx.clone()).quoting_for(&auth);
         if let Err(e) = auth.rt.ask(&ctx, &body.question, &sink, now()).await {
             let api: ApiError = e.into();
             let _ = tx.send(Ok(event("error", &api.body()))).await;

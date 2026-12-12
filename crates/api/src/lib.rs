@@ -24,6 +24,7 @@ mod members;
 mod model_settings;
 mod presets;
 mod quota;
+mod quotes;
 mod recheck;
 mod retry;
 mod routes;

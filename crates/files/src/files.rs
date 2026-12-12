@@ -239,6 +239,76 @@ impl Files {
             .ok_or(FilesError::ContentGone)
     }
 
+    /// The start of each of `sources` that was cut from the text of a file the caller may read,
+    /// with that file and its type (spec 0214: an answer's evidence offers to play a video
+    /// from the time its cited source starts at). A source the caller may not read, an erased
+    /// one, one that is not part of a file's text (a perception about a file is not) and one
+    /// of a file the caller may not read get nothing, and nothing about them is returned: the
+    /// source is read as the caller, and the file gets the check of [`Files::get`], once per
+    /// file. At most `chars` characters of each text, in the order of `sources`, each source
+    /// once. One view serves them all; the caller bounds how many sources it asks about.
+    pub async fn quotes(
+        &self,
+        ctx: &TenantCtx,
+        sources: &[SourceId],
+        chars: usize,
+    ) -> Result<Vec<SourceQuote>, FilesError> {
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let view = self.graph.view(ctx, &Ref::main()).await?;
+        // Each file once: `None` when the caller may not read it.
+        let mut items: std::collections::BTreeMap<ItemId, Option<Item>> = Default::default();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for source in sources {
+            if !seen.insert(*source) {
+                continue;
+            }
+            // Read as the caller: a source they may not read is `None`, never an error.
+            let Some(rec) = view.record::<Source>((*source).into()).await? else {
+                continue;
+            };
+            let src = &rec.value;
+            if src.kind != SourceKind::Upload {
+                continue;
+            }
+            let SourceContent::Inline { text, .. } = &src.content else {
+                continue;
+            };
+            let Some(uri) = src.uri.as_deref() else {
+                continue;
+            };
+            let Some(id) = uri
+                .strip_prefix("upload:")
+                .and_then(|raw| raw.parse::<ItemId>().ok())
+                .filter(|id| uri_of(*id) == uri)
+            else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = items.entry(id) {
+                slot.insert(match self.stored_in(&view, id).await {
+                    Ok(stored) => Some(stored.item),
+                    Err(FilesError::UnknownItem(_)) => None,
+                    Err(e) => return Err(e),
+                });
+            }
+            let Some(Some(item)) = items.get(&id) else {
+                continue;
+            };
+            if !item.sources.contains(source) {
+                continue;
+            }
+            out.push(SourceQuote {
+                source: *source,
+                item: id,
+                mime: item.mime.clone(),
+                text: text.trim_start().chars().take(chars).collect(),
+            });
+        }
+        Ok(out)
+    }
+
     /// The extracted text of an item the caller may read, parts joined by blank lines. `None`
     /// when it has none (not extracted yet, no text, failed or erased). The access check is
     /// made here; the sources are then opened as the system, because anyone who may read the

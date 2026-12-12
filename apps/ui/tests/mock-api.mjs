@@ -1536,6 +1536,16 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       state.files.push(file);
       return file.id;
     },
+    /**
+     * Spec 0214: a conversation the tests add directly, of answered turns (`[{ question, answer }]`, `answer` in the
+     * shape of the `answer` event), owned by `owner` (Ann by default).
+     */
+    addThread: (t) => {
+      const owner = t.owner ?? "person-ann";
+      const turns = t.turns.map((x, i) => storedTurn(i, owner, x.question, { ack: null, tools: [], terminal: { event: "answer", data: x.answer } }, 5));
+      state.threads.push({ id: t.id, title: t.title, owner, members: {}, updated: iso(5), turns });
+      return t.id;
+    },
     /** Spec 0207: a document the tests add directly. `versions` is a list of texts (the last is current). */
     addDoc: (d) => {
       const versions = (d.versions ?? [d.text ?? ""]).map((text, i) => ({ n: i + 1, author: d.author ?? d.uploader ?? "person-ann", at: new Date(Date.UTC(2026, 11, 3, 10, i)).toISOString(), note: d.notes?.[i] ?? null, text }));

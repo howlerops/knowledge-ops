@@ -1,4 +1,7 @@
 import { api, hasToken } from "../api";
+import { parseMarker } from "./videoTime";
+
+export { citedMoment, formatTime, parseMarker, spokenTime } from "./videoTime";
 
 // Video in the vault (spec 0214). The server reads a video's sound into text with the time it was said at the start
 // of each paragraph, `[12:40] We agreed the budget...`; the player shows those paragraphs and a tap on one seeks there.
@@ -10,49 +13,6 @@ export interface TimedParagraph {
   startMs: number;
   endMs: number;
   text: string;
-}
-
-const MARKER = /^\[(\d{1,3}):(\d{2})(?::(\d{2}))?\]\s*/;
-
-/** The time at the start of `text` (`[m:ss]` or `[h:mm:ss]`) and the rest; `null` when it has none. */
-export function parseMarker(text: string): { ms: number; rest: string } | null {
-  const m = MARKER.exec(text);
-  if (m === null) return null;
-  const a = Number(m[1]);
-  const b = Number(m[2]);
-  let seconds: number;
-  if (m[3] === undefined) {
-    if (b > 59) return null;
-    seconds = a * 60 + b;
-  } else {
-    const c = Number(m[3]);
-    if (b > 59 || c > 59) return null;
-    seconds = a * 3600 + b * 60 + c;
-  }
-  return { ms: seconds * 1000, rest: text.slice(m[0].length) };
-}
-
-/** `12:40`, or `1:02:03` from an hour on: how the server writes a time. */
-export function formatTime(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const ss = String(s).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
-}
-
-/** A time said aloud by a screen reader: "12 minutes 40 seconds". */
-export function spokenTime(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const parts: string[] = [];
-  if (h > 0) parts.push(`${h} hour${h === 1 ? "" : "s"}`);
-  if (m > 0) parts.push(`${m} minute${m === 1 ? "" : "s"}`);
-  if (s > 0 || parts.length === 0) parts.push(`${s} second${s === 1 ? "" : "s"}`);
-  return parts.join(" ");
 }
 
 /**

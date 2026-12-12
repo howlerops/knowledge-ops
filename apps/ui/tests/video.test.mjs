@@ -86,6 +86,8 @@ const skip = !ffmpeg ? "SKIPPED: ffmpeg is not installed" : !nshBin ? "SKIPPED: 
 
 const require = createRequire(import.meta.url);
 let mock, browser, work, webm;
+/** The built app's own mock (the tests of a cited moment, below). */
+let appMock;
 
 /** Builds the player's page into a directory of its own (the app's build output is left alone). */
 function buildHarness() {
@@ -136,6 +138,7 @@ const devices = () => require("playwright").devices;
 after(async () => {
   await browser?.close();
   await mock?.close();
+  await appMock?.close();
   if (work) fs.rmSync(work, { recursive: true, force: true });
 });
 
@@ -238,5 +241,150 @@ test("video_player_screenshots_phone_and_desktop_light_and_dark", { skip }, asyn
         await ctx.close();
       }
     }
+  }
+});
+
+// --- A cited moment of a video opens the player there (spec 0214) --------------------------------------------------
+
+test("the_time_at_the_start_of_a_source_is_read_as_m_ss_or_h_mm_ss", async () => {
+  const { parseMarker, citedMoment } = await import(path.join(ui, "src", "state", "videoTime.ts"));
+  assert.equal(parseMarker("[12:40] We agreed the budget.")?.ms, 760_000);
+  assert.equal(parseMarker("[12:40] We agreed the budget.")?.rest, "We agreed the budget.");
+  assert.equal(parseMarker("[0:08] Support")?.ms, 8_000);
+  assert.equal(parseMarker("[1:02:03] Later on")?.ms, 3_723_000);
+  assert.equal(parseMarker("[10:00:00] Very late")?.ms, 36_000_000);
+  // Not a time at the start: nothing.
+  for (const bad of ["", "12:40 no brackets", "[12:60] sixty seconds", "[1:60:00] sixty minutes", "[1:2] one digit",
+    "[a:bc] letters", "Said at [12:40] in the middle", "[12:40", "[-1:00] negative", "[1:00:00:00] too many"]) {
+    assert.equal(parseMarker(bad), null, `"${bad}" has no time`);
+  }
+  // A cited source: the file and the moment, only for a video, and only when the text starts with a time.
+  assert.deepEqual(citedMoment({ file: "f-1", mime: "video/webm", text: "[1:02:03] x" }), { file: "f-1", ms: 3_723_000, checkFile: false });
+  assert.deepEqual(citedMoment({ file: "f-1", mime: null, text: "[0:04] x" }), { file: "f-1", ms: 4_000, checkFile: true });
+  assert.equal(citedMoment({ file: "f-1", mime: "application/pdf", text: "[0:04] x" }), null);
+  assert.equal(citedMoment({ file: "f-1", mime: "video/mp4", text: "No time here" }), null);
+  assert.equal(citedMoment({ file: null, mime: "video/mp4", text: "[0:04] x" }), null);
+  assert.equal(citedMoment({ mime: "video/mp4" }), null);
+});
+
+const appDir = process.env.UI_OUT_DIR ?? path.join(ui, ".nsh", "out", "KnowledgeOps");
+
+/** The built app (not the harness) against a mock of its own, with the video and an answer that cites it. */
+async function readyApp() {
+  await ready();
+  assert.ok(fs.existsSync(appDir), `the app is built at ${appDir}`);
+  appMock ??= await startMock({ staticDir: appDir });
+  appMock.reset();
+  // Signed in with the cookie session, as people are (the app looks for it when the server offers single sign-on).
+  appMock.state.auth.oidc = true;
+  appMock.state.auth.session = true;
+  appMock.state.auth.person = "ann-token";
+  appMock.addFile({ id: "f-video", name: "Weekly standup.webm", mime: "video/webm", text: TRANSCRIPT, placement: "company" });
+  const f = appMock.state.files.find((x) => x.id === "f-video");
+  f.bytes = webm;
+  f.size = webm.length;
+  appMock.addFile({ id: "f-notes", name: "Release notes.md", text: "[0:03] Not a video, though it starts with a time.", placement: "company" });
+  appMock.addThread({
+    id: "t-video",
+    title: "Help article timing",
+    turns: [{
+      question: "When does support need the help article?",
+      answer: {
+        text: "Support needs the new help article before the pricing page ships [1], and the page ships on Thursday [2].",
+        citations: [
+          { index: 1, claim: "claim-v1", statement: "Support needs the new help article before the pricing page ships.", probability: 0.9, kind: "fact",
+            sources: ["s-v1", "s-notes"],
+            quotes: [
+              { source: "s-v1", file: "f-video", mime: "video/webm", text: "[0:08] Support needs the new help article before then." },
+              { source: "s-notes", file: "f-notes", mime: "text/markdown", text: "[0:03] Not a video, though it starts with a time." },
+            ] },
+          // The server did not say the file's type: the app looks the file up before it offers to play it.
+          { index: 2, claim: "claim-v2", statement: "The pricing page ships on Thursday.", probability: 0.85, kind: "fact",
+            sources: ["s-v2"], quotes: [{ source: "s-v2", file: "f-video", text: "[0:04] The pricing page ships on Thursday." }] },
+        ],
+        confidence: 0.88, open_conflicts: [], packs_used: [],
+      },
+    }],
+  });
+}
+
+async function openApp(kind, url) {
+  const ctx = await browser.newContext(
+    kind === "phone" ? { ...devices()["iPhone 13"] } : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 },
+  );
+  await ctx.addCookies([{ name: "ko_session", value: "mock-session", url: appMock.url }]);
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(LONG);
+  await page.goto(appMock.url + url);
+  return { ctx, page };
+}
+
+/** Waits until the video's current time is within 1.5 s of `seconds`; fails with the time it had. */
+async function playerAt(page, seconds) {
+  try {
+    await page.waitForFunction((s) => {
+      const v = document.querySelector("video");
+      return v !== null && v.readyState >= 1 && Math.abs(v.currentTime - s) <= 1.5;
+    }, seconds, { timeout: LONG });
+  } catch (e) {
+    assert.fail(`the player is at ${await currentTime(page)} s, not ${seconds} s`);
+  }
+}
+
+const exactly = (page, name) => page.getByRole("button", { name, exact: true });
+
+for (const kind of ["desktop", "phone"]) {
+  test(`a_cited_video_source_plays_from_its_moment_${kind}`, { skip }, async () => {
+    await readyApp();
+    const { ctx, page } = await openApp(kind, "/t/t-video");
+    try {
+      await exactly(page, "Citation 1").click();
+      const panel = page.getByRole("region", { name: "Evidence" });
+      await panel.waitFor({ state: "visible" });
+      const play8 = exactly(panel, "Play from 0:08");
+      await play8.waitFor({ state: "visible" });
+      // A source of a file that is not a video gets no button, even when its text starts with a time.
+      assert.equal(await panel.getByRole("button", { name: "Play from 0:03" }).count(), 0);
+      // The source whose type the server did not say: offered once the file is known to be a video.
+      await exactly(panel, "Play from 0:04").waitFor({ state: "visible" });
+      if (kind === "phone") {
+        const h = (await play8.boundingBox()).height;
+        assert.ok(h >= 44, `the button is ${h} points tall`);
+      }
+
+      await play8.click();
+      await page.waitForURL((u) => u.pathname === "/vault/f-video");
+      await panel.waitFor({ state: "hidden" });
+      await playerAt(page, 8);
+      // Taken once: the time is out of the address, so a reload starts from the beginning.
+      await page.waitForURL((u) => !u.searchParams.has("t"));
+      await page.reload();
+      await page.waitForFunction(() => (document.querySelector("video")?.readyState ?? 0) >= 1);
+      await page.waitForTimeout(300);
+      assert.ok((await currentTime(page)) < 1, `after a reload the player is at ${await currentTime(page)} s`);
+
+      // The second citation's source, from the conversation again.
+      await page.goto(appMock.url + "/t/t-video");
+      await exactly(page, "Citation 2").click();
+      await exactly(page.getByRole("region", { name: "Evidence" }), "Play from 0:04").click();
+      await page.waitForURL((u) => u.pathname === "/vault/f-video");
+      await playerAt(page, 4);
+    } finally {
+      await ctx.close();
+    }
+  });
+}
+
+test("a_vault_address_with_a_time_opens_the_video_there", { skip }, async () => {
+  await readyApp();
+  const { ctx, page } = await openApp("desktop", "/vault/f-video?t=4");
+  try {
+    await playerAt(page, 4);
+    await page.waitForURL((u) => u.pathname === "/vault/f-video" && !u.searchParams.has("t"));
+    // A paragraph tapped afterwards still moves the video (the start time does not come back).
+    await row(page, "8 seconds").click();
+    await playerAt(page, 8);
+  } finally {
+    await ctx.close();
   }
 });

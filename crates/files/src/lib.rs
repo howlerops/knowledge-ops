@@ -37,7 +37,8 @@ pub use search::{
 };
 pub use types::{
     Attachments, Erased, Extracted, Extraction, Item, ItemFilter, ItemId, Limits, Perception,
-    PerceptionScope, Placement, PlacementKind, Target, ThreadId, TurnId, Upload, Uploaded,
+    PerceptionScope, Placement, PlacementKind, SourceQuote, Target, ThreadId, TurnId, Upload,
+    Uploaded,
 };
 pub use uploads::{NewUpload, PART_BYTES, SESSION_TTL, UploadError, UploadId, UploadState};
 pub use video::{ContentReader, FrameDescriber, FrameInfo, MediaInfo, MediaLimits};
