@@ -3,3 +3,4 @@ deploy requested 2026-12-12 (voice with whisper.cpp, video in the Vault, Vault i
 deploy requested 2026-12-12 ("Play from" a cited video moment in answers; CI green on c0b4ed8)
 deploy requested 2026-12-13 (KO_APP_URL for the workers.dev front end; dev access for the operator via a Fly secret)
 deploy requested 2026-12-13 (an open sheet's colour carries on under Safari's bars on a phone)
+deploy requested 2026-12-13 (every screen fades into Safari's toolbar and status bar strips on a phone)
