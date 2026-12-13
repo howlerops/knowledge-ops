@@ -3875,6 +3875,74 @@ for (const scheme of ["light", "dark"]) {
   });
 }
 
+// An open sheet reaches the screen's edges on a phone: the strips beyond the app's box (Safari's toolbar at the bottom, the
+// status bar at the top) carry on in the sheet's colour, not the page's (the owner's iPhone screenshot of the dev panel,
+// 2026-12-13). The strip is made by shortening the app's box by 70, as in the test above.
+const SHEET_SHOTS = process.env.SHEET_SHOTS;
+for (const scheme of ["light", "dark"]) {
+  test(`ui_phone_open_sheet_reaches_under_safaris_bars_${scheme}`, async () => {
+    const h = 664;
+    const strip = async (pg) => {
+      const [left, right, inside] = await pixelsOf(await pg.screenshot(), [[8, h - 8], [382, h - 8], [8, h - 70 - 2]]);
+      return { left, right, inside };
+    };
+    const shot = async (pg, name) => {
+      if (SHEET_SHOTS) await pg.screenshot({ path: `${SHEET_SHOTS}/${name}-${scheme}.png` });
+    };
+    // The dev panel: a side sheet the full width of a phone.
+    {
+      const { c, pg } = await phone(390, h, scheme);
+      try {
+        await signIn("dan-token", "/ask", pg);
+        await button("Dev panel", pg).waitFor({ state: "visible" });
+        await pg.waitForTimeout(1200);
+        await pg.evaluate(() => { document.getElementById("app").style.height = "calc(100dvh - 70px)"; });
+        await pg.waitForTimeout(600);
+        const closed = await strip(pg);
+        await button("Dev panel", pg).click();
+        const panel = pg.getByRole("region", { name: "Dev panel" });
+        await panel.waitFor({ state: "visible" });
+        await until(async () => (await panel.boundingBox()).x < 0.5, "the panel to finish sliding in");
+        await pg.waitForTimeout(900);
+        await shot(pg, "dev-panel");
+        const open = await strip(pg);
+        const surface = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);
+        assert.ok(maxDiff(open.left, open.inside) <= 6, `under the toolbar ${open.left} is not the panel's ${open.inside} (${surface})`);
+        assert.ok(maxDiff(open.right, open.inside) <= 6, `under the toolbar (right) ${open.right} is not the panel's ${open.inside}`);
+        // The browser's bar colour (Safari's status bar) is the panel's too.
+        const theme = await pg.evaluate(() => document.querySelector('meta[name="theme-color"]')?.content);
+        const rgb = theme.match(/\d+/g).map(Number);
+        assert.ok(maxDiff(rgb, open.inside) <= 6, `the browser's bar colour ${theme} is not the panel's ${open.inside}`);
+        // Closed again, the strips go back to the page's colour.
+        await pg.keyboard.press("Escape");
+        await until(async () => (await panel.count()) === 0 || !(await panel.isVisible()), "the panel to close");
+        await pg.waitForTimeout(1200);
+        const again = await strip(pg);
+        assert.ok(maxDiff(again.left, closed.left) <= 6, `after closing, ${again.left} is not the page's ${closed.left}`);
+      } finally {
+        await c.close();
+      }
+    }
+    // A Vault file: a bottom sheet that reaches the bottom edge (the top keeps the dimmed page above the sheet).
+    {
+      const { c, pg } = await phone(390, h, scheme);
+      try {
+        await signIn("ann-token", "/vault/f-draft", pg);
+        await button("Close file", pg).waitFor({ state: "visible" });
+        await pg.waitForTimeout(1500);
+        await pg.evaluate(() => { document.getElementById("app").style.height = "calc(100dvh - 70px)"; });
+        await pg.waitForTimeout(900);
+        await shot(pg, "vault-file");
+        const open = await strip(pg);
+        assert.ok(maxDiff(open.left, open.inside) <= 8, `under the toolbar ${open.left} is not the sheet's ${open.inside}`);
+        assert.ok(maxDiff(open.right, open.inside) <= 8, `under the toolbar (right) ${open.right} is not the sheet's ${open.inside}`);
+      } finally {
+        await c.close();
+      }
+    }
+  });
+}
+
 test("ui_phone_viewport_meta_covers_the_screen", async () => {
   const { c, pg } = await phone(390, 844);
   try {

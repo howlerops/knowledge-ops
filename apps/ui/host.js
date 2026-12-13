@@ -18,6 +18,11 @@
 // which are plain elements), so a person's own colours and the look (Classic has no wash) are followed
 // without a second copy of the numbers.
 //
+// An open sheet or dialog that reaches the app's top or bottom edge counts too (the dev panel, the Vault's
+// item sheet, the document panel): its background is laid over the wash where it touches the edge, so the
+// strips beyond the app (under Safari's toolbar and status bar) carry on in the sheet's colour instead of
+// stopping in a line at its edge (the owner's iPhone screenshot of "Request a change", 2026-12-13).
+//
 //  5. The microphone (spec 0213, docs/spikes/0213-host-recorder.md). nsh 0.8 has no audio capture in TSX, so the
 //     app calls this host through `nsh/host` (`host.call("record.start" | "record.status" | "record.stop" |
 //     "record.cancel")`, granted by `capabilities.host` in nsh.json). The page records with `getUserMedia` and
@@ -75,9 +80,34 @@ function edge(found, which) {
       const k = Math.max(0, 1 - d / radius);
       if (k > 0) c = over(c, color, k);
     }
-    out.push(c);
+    // An open sheet at this point of the edge, one pixel inside it.
+    const px = box.left + Math.min(Math.max(x, 1), box.width - 1);
+    const py = which === TOP ? box.top + 1 : box.top + box.height - 1;
+    out.push(modalOver(c, px, py));
   }
   return out;
+}
+
+/**
+ * `under` with whatever open sheet or dialog (`.nsh-modal`) covers the point (x, y) laid over it: from the bottom up (a
+ * dimming backdrop, a translucent material), up to and including the first opaque layer, which is the sheet's own surface.
+ * What sits on that surface (a card, a field near the edge) is the sheet's content, not its colour, and is left out. The
+ * app's own views are already in `under`.
+ */
+function modalOver(under, x, y) {
+  if (typeof document.elementsFromPoint !== "function") return under;
+  const layers = [];
+  for (const el of document.elementsFromPoint(x, y)) {
+    if (!el.closest?.(".nsh-modal")) break;
+    const bg = parse(getComputedStyle(el).backgroundColor);
+    if (bg && bg[3] > 0) layers.push(bg);
+  }
+  let c = under;
+  for (let i = layers.length - 1; i >= 0; i--) {
+    c = over(c, layers[i], 1);
+    if (layers[i][3] >= 1) break;
+  }
+  return c;
 }
 
 /** The average of a row of colours. */
@@ -405,6 +435,17 @@ export async function createHost() {
     }
     paint();
   };
+  // A sheet opening or closing: paint now and again as it slides (nsh's modal motion is about a third of a second).
+  const modalNode = (n) => n.nodeType === 1 && n.classList.contains("nsh-modal");
+  const settle = () => {
+    soon();
+    for (const ms of [200, 450, 800]) setTimeout(soon, ms);
+  };
+  if (app) {
+    new MutationObserver((records) => {
+      if (records.some((r) => [...r.addedNodes, ...r.removedNodes].some(modalNode))) settle();
+    }).observe(app, { childList: true, subtree: true });
+  }
   const timer = setInterval(look, 250);
   setTimeout(() => clearInterval(timer), 120000);
   setInterval(look, 4000); // a change of the person's own colours, or a look, that no event announces
