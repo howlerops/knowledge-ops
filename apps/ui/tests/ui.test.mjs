@@ -3943,6 +3943,90 @@ for (const scheme of ["light", "dark"]) {
   });
 }
 
+// Every screen, sheet, dialog and state on a phone meets the strip beyond the app's box without a line, at the bottom
+// (what Safari draws under its floating toolbar) and the top (under the status bar): the owner's iPhone screenshots,
+// 2026-12-13, and his "check ALL places". The strips are made by moving the app's box 50 down and making it 120 shorter,
+// so 50 of page shows above it and 70 below. A screen's edge rows must match the strips at every point across. A sheet's
+// own content may scroll to its edge (as content scrolls under Safari's toolbar on any page), so for a sheet the points
+// are its side margins, where only its surface (or the dimmed page beside it) is drawn.
+const EDGE_SHOTS = process.env.EDGE_SHOTS;
+const EDGE_STATES = [
+  // [name, token (null: signed out), path, what to do once there, "screen" | "sheet"]
+  ["sign-in", null, "/", null, "screen"],
+  ["ask", "ann-token", "/", null, "screen"],
+  ["ask-answer", "ann-token", "/", async (pg) => { mock.releaseAsk(); await ask(Q.default, pg); await pg.getByText("Northwind has 42 active customers").first().waitFor({ state: "visible" }); }, "screen"],
+  ["ask-save-offer", "ann-token", "/", async (pg) => { mock.releaseAsk(); await ask(Q.statement, pg); await pg.getByText("Save this to company knowledge?").first().waitFor({ state: "visible" }); }, "screen"],
+  ["ask-typing", "ann-token", "/", async (pg) => { await composer(pg).fill("Where is the returns policy?"); }, "screen"],
+  ["conversation", "ann-token", "/t/t-contoso", async (pg) => { await pg.getByText("Shared with 2 people").first().waitFor({ state: "visible" }); }, "screen"],
+  ["vault", "ann-token", "/vault", null, "screen"],
+  ["vault-empty-search", "ann-token", "/vault?q=zzzz-nothing", null, "screen"],
+  ["conflicts", "ann-token", "/conflicts", null, "screen"],
+  ["interviews", "ann-token", "/interview", null, "screen"],
+  ["questions", "ann-token", "/questions", null, "screen"],
+  ["ontology", "ann-token", "/ontology", null, "screen"],
+  ["ledger", "ann-token", "/ledger", null, "screen"],
+  ["memory", "ann-token", "/memory", null, "screen"],
+  ["settings-models", "ann-token", "/settings/models", null, "screen"],
+  ["settings-customise", "ann-token", "/settings/customise", null, "screen"],
+  ["settings-members", "ann-token", "/settings/members", null, "screen"],
+  ["more-sheet", "ann-token", "/", async (pg) => { await button("More", pg).click(); }, "sheet"],
+  ["vault-file-sheet", "ann-token", "/vault/f-draft", async (pg) => { await button("Close file", pg).waitFor({ state: "visible" }); }, "sheet"],
+  ["document-panel", "ann-token", "/ask?doc=f-policy", null, "sheet"],
+  ["share-sheet", "ann-token", "/t/t-contoso", async (pg) => { await button("Share", pg).click(); await pg.getByText("Share this conversation").first().waitFor({ state: "visible" }); }, "sheet"],
+  ["evidence", "ann-token", "/", async (pg) => { mock.releaseAsk(); await ask(Q.default, pg); await button("Citation 3", pg).click(); await pg.getByRole("region", { name: "Evidence" }).waitFor({ state: "visible" }); }, "sheet"],
+  ["palette", "ann-token", "/", async (pg) => { await pg.keyboard.press("Control+k"); await pg.getByPlaceholder("Search screens, files and conversations, or ask").waitFor({ state: "visible" }); }, "sheet"],
+  ["dev-panel", "dan-token", "/ask", async (pg) => { await button("Dev panel", pg).click(); await pg.getByRole("region", { name: "Dev panel" }).waitFor({ state: "visible" }); }, "sheet"],
+];
+for (const scheme of ["light", "dark"]) {
+  test(`ui_phone_every_screen_and_sheet_meets_safaris_strips_without_a_line_${scheme}`, async () => {
+    const W = 390, H = 664, TOP = 50, BOTTOM = 70;
+    const across = Array.from({ length: 20 }, (_, i) => 5 + i * 20);
+    const margins = [2, 6, 10, 380, 384, 388];
+    const bad = [];
+    for (const [name, token, at, then, kind] of EDGE_STATES) {
+      const xs = kind === "screen" ? across : margins;
+      const { c, pg } = await phone(W, H, scheme);
+      try {
+        if (token) await signIn(token, at, pg);
+        else {
+          await pg.goto(mock.url + at);
+          await field(pg, "Dev token").waitFor({ state: "visible" });
+        }
+        if (then) await then(pg);
+        await pg.waitForTimeout(1500);
+        await pg.evaluate(([t, b]) => {
+          const app = document.getElementById("app");
+          app.style.top = `${t}px`;
+          app.style.height = `calc(100dvh - ${t + b}px)`;
+        }, [TOP, BOTTOM]);
+        await pg.waitForTimeout(1000);
+        if (EDGE_SHOTS) await pg.screenshot({ path: `${EDGE_SHOTS}/${name}-${scheme}.png` });
+        const png = await pg.screenshot();
+        // (a glass sheet's backdrop blur darkens its very last row in Chromium, where it reads past the app's box: a
+        // sheet is read 3 rows in)
+        const inside = kind === "screen" ? 1 : 3;
+        const rows = await pixelsOf(png, [
+          ...xs.map((x) => [x, H - BOTTOM - inside]), ...xs.map((x) => [x, H - BOTTOM + 2]),
+          ...xs.map((x) => [x, TOP + inside - 1]), ...xs.map((x) => [x, TOP - 3]),
+        ]);
+        const n = xs.length;
+        for (const [edge, strip, where] of [[rows.slice(0, n), rows.slice(n, 2 * n), "bottom"], [rows.slice(2 * n, 3 * n), rows.slice(3 * n), "top"]]) {
+          const diffs = edge.map((e, i) => maxDiff(e, strip[i]));
+          const off = diffs.filter((d) => d > 3).length;
+          if (off > 0) {
+            bad.push(`${name} ${where}: ${off} of ${n} points differ by up to ${Math.max(...diffs)} (app ${edge.map(String).join(" ")} / strip ${strip.map(String).join(" ")})`);
+          }
+        }
+      } catch (e) {
+        bad.push(`${name}: could not reach it: ${String(e.message ?? e).split("\n")[0]}`);
+      } finally {
+        await c.close();
+      }
+    }
+    assert.deepEqual(bad, []);
+  });
+}
+
 test("ui_phone_viewport_meta_covers_the_screen", async () => {
   const { c, pg } = await phone(390, 844);
   try {

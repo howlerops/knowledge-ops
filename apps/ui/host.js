@@ -6,17 +6,16 @@
 //  1. The app's box is `100dvh` tall, so it follows Safari's toolbar as it shows and hides, and takes the
 //     full-height box (`bottom: auto`), not one measured once.
 //  2. Whatever the app's box does not cover (the strip under Safari's floating toolbar, which Safari draws
-//     the page's own background in) is the colour of the wash at the app's edge, not white or black: the
-//     `html` background is the wash's colours along its bottom edge (and along its top edge, for the stretch under the status bar).
-//  3. `theme-color` (the status bar area in Safari before iOS 26 and in Chrome) is the wash's top-edge colour.
+//     the page's own background in) is the app's page colour, not white or black, and the app fades into that
+//     colour at its top and bottom edges on a phone (App.tsx `EdgeFades`), so the two meet without a line.
+//  3. `theme-color` (the status bar area in Safari before iOS 26 and in Chrome) is the top edge's colour.
 //  4. Text is measured as the DOM draws it (spec 0203, `measureTextInTheDom` below). nsh lays text out from canvas
 //     measurements and draws it in DOM runs; on a screen with a pixel ratio above 1 it measures at the font size
 //     times the ratio, and a font whose widths depend on its size (SF, the system font of an iPhone, switches
 //     optical size and tracking with the size) is measured at the wrong one. Runs then pass the ends of their boxes.
 //
-// The edge colours are read from the app's own drawing (the root's background and the wash's three pools,
-// which are plain elements), so a person's own colours and the look (Classic has no wash) are followed
-// without a second copy of the numbers.
+// The edge colour is read from the app's own drawing (the root's background), so a person's own colours and
+// the look are followed without a second copy of the numbers.
 //
 // An open sheet or dialog that reaches the app's top or bottom edge counts too (the dev panel, the Vault's
 // item sheet, the document panel): its background is laid over the wash where it touches the edge, so the
@@ -66,20 +65,12 @@ function find() {
 /** The colours of the app along its top or bottom edge: `SAMPLES` of them, left to right. */
 function edge(found, which) {
   const box = found.canvas.getBoundingClientRect();
-  const y = which === TOP ? 0 : box.height;
   const out = [];
   for (let s = 0; s < SAMPLES; s++) {
     const x = (box.width * s) / (SAMPLES - 1);
-    let c = found.base.slice();
-    for (const pool of found.pools) {
-      const color = parse(getComputedStyle(pool).backgroundColor);
-      if (!color || color[3] === 0) continue;
-      const r = pool.getBoundingClientRect();
-      const radius = Math.min(r.width, r.height) / 2;
-      const d = Math.hypot(box.left + x - (r.left + r.width / 2), box.top + y - (r.top + r.height / 2));
-      const k = Math.max(0, 1 - d / radius);
-      if (k > 0) c = over(c, color, k);
-    }
+    // The page colour alone: on a phone the app fades into it at both edges (App.tsx `EdgeFades`), so a wash pool
+    // near an edge ends before the edge and the strip beyond carries on in the colour the fade ends in.
+    const c = found.base.slice();
     // An open sheet at this point of the edge, one pixel inside it.
     const px = box.left + Math.min(Math.max(x, 1), box.width - 1);
     const py = which === TOP ? box.top + 1 : box.top + box.height - 1;

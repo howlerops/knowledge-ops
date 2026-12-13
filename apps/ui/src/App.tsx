@@ -1,4 +1,4 @@
-import { computed, effect, keymap, UrlScheme, untracked, View, windowSize } from "nsh";
+import { computed, effect, keymap, platform, UrlScheme, untracked, View, windowSize } from "nsh";
 import { LAYOUT } from "./ui/tokens";
 import { Wash } from "./ui/Glass";
 import { Toaster } from "./ui/Toast";
@@ -233,6 +233,31 @@ function Shell(props: { me: Me }) {
   );
 }
 
+/**
+ * On a phone's browser the page goes on past the app's box: Safari draws the page's own colour under its floating toolbar
+ * and its status bar (host.js paints that colour). Whatever the app draws at its very edge (the tab bar's shadow, content
+ * blurred under the bar, a list that scrolls under the header, a wash pool) would end there in a line. So the app's last
+ * few points fade into the plain page colour at both edges, on every screen, and meet that strip without a seam (the
+ * owner's iPhone screenshots, 2026-12-13). Sheets and dialogs are drawn above this, and host.js follows their colour.
+ */
+export const EDGE_FADE = 12;
+function EdgeFades() {
+  return (
+    <If when={platform.os === "web" && narrow()}>
+      <View
+        class="absolute inset-x-0 top-0 bg-bg"
+        style={{ height: EDGE_FADE, pointerEvents: "none", maskImage: "linear-gradient(to top, #0000, #000)" }}
+        accessibilityElementsHidden
+      />
+      <View
+        class="absolute inset-x-0 bottom-0 bg-bg"
+        style={{ height: EDGE_FADE, pointerEvents: "none", maskImage: "linear-gradient(to bottom, #0000, #000)" }}
+        accessibilityElementsHidden
+      />
+    </If>
+  );
+}
+
 export function App() {
   installTheme();
   return (
@@ -241,6 +266,7 @@ export function App() {
       <If when={me()} else={<SignIn />}>
         {(m) => <Shell me={m()} />}
       </If>
+      <EdgeFades />
     </View>
   );
 }
