@@ -63,6 +63,8 @@ kill_timeout = "30s"
   KO_MAIL_PROVIDER = "resend"
   KO_MAIL_FROM = "Knowledge Ops <signin@howlerops.com>"
   KO_PUBLIC_URL = "https://knowledge-ops.fly.dev"
+  # The Cloudflare front end (docs/DEPLOY-EDGE.md): sign-in links open it and its origin passes the CSRF check.
+  KO_APP_URL = "https://knowledge-ops.jacobbeck-dev.workers.dev"
   # Speech-to-text inside the server (spec 0213): whisper.cpp with the model the image bundles
   # (deploy/fly/Dockerfile.server). No key and no outside service; loaded after the port is open.
   KO_STT_LOCAL_MODEL = "/opt/ko/models/ggml-base.en-q5_1.bin"

@@ -1,3 +1,4 @@
 deploy requested 2026-12-11 23:52Z: crash repair beside the start (ci, ui and the server image green on 66e35b4)
 deploy requested 2026-12-12 (voice with whisper.cpp, video in the Vault, Vault item page; CI green on baf833c)
 deploy requested 2026-12-12 ("Play from" a cited video moment in answers; CI green on c0b4ed8)
+deploy requested 2026-12-13 (KO_APP_URL for the workers.dev front end; dev access for the operator via a Fly secret)
