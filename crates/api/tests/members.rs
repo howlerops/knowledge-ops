@@ -1093,3 +1093,102 @@ async fn a_break_glass_member_is_listed_but_not_counted_and_not_changeable() {
         StatusCode::OK
     );
 }
+
+// ------------------------------------------------------------------ naming oneself
+
+#[tokio::test]
+async fn a_name_made_from_the_address_is_flagged_and_the_person_can_name_themselves() {
+    let r = rig().await;
+    // Added with no name: the start of the address becomes the name, and /v1/me says so.
+    let lea = r.invite("lea.ng@example.com", false).await;
+    let cookie = r.session_of(lea).await;
+    let me = r.call(&cookie, "GET", "/v1/me", None).await.json();
+    assert_eq!(me["display_name"], "lea.ng");
+    assert_eq!(me["name_from_email"], true);
+
+    // Bad names are refused and change nothing.
+    for bad in [
+        json!({ "display_name": "  " }),
+        json!({ "display_name": "x".repeat(201) }),
+        json!({}),
+    ] {
+        let res = r.call(&cookie, "PATCH", "/v1/me", Some(bad.clone())).await;
+        assert!(res.status.is_client_error(), "{bad}: {}", res.status);
+    }
+
+    // Any member, not only an admin, names themselves; the flag goes.
+    let res = r
+        .call(
+            &cookie,
+            "PATCH",
+            "/v1/me",
+            Some(json!({ "display_name": "  Lea Ng " })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["display_name"], "Lea Ng");
+    let me = r.call(&cookie, "GET", "/v1/me", None).await.json();
+    assert_eq!(me["display_name"], "Lea Ng");
+    assert_eq!(me["name_from_email"], false);
+    // The admins' list shows it too, and the ledger records who, with no address.
+    let row = r
+        .members(&r.op)
+        .await
+        .into_iter()
+        .find(|m| m["id"] == json!(lea))
+        .unwrap();
+    assert_eq!(row["name"], "Lea Ng");
+    let ledger = r
+        .call(&r.op, "GET", "/v1/audit?limit=1000", None)
+        .await
+        .text();
+    assert!(ledger.contains("audit: member_named_self"));
+    assert!(!ledger.contains("lea.ng@example.com"));
+
+    // A person given a real name is not flagged.
+    let named = r
+        .call(
+            &r.op,
+            "POST",
+            "/v1/members",
+            Some(json!({ "email": "ben@example.com", "name": "Ben Okafor" })),
+        )
+        .await
+        .json()["member"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ben = r.session_of(named).await;
+    assert_eq!(
+        r.call(&ben, "GET", "/v1/me", None).await.json()["name_from_email"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn naming_oneself_needs_a_signed_in_person_and_is_refused_under_scim() {
+    let r = rig().await;
+    let none = r
+        .call(
+            &Cred::None,
+            "PATCH",
+            "/v1/me",
+            Some(json!({ "display_name": "X" })),
+        )
+        .await;
+    assert_eq!(none.status, StatusCode::UNAUTHORIZED);
+    let lea = r.invite("lea@example.com", false).await;
+    let cookie = r.session_of(lea).await;
+    r.call(&r.op, "PUT", "/v1/settings/scim/token", None).await;
+    let res = r
+        .call(
+            &cookie,
+            "PATCH",
+            "/v1/me",
+            Some(json!({ "display_name": "Lea" })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text());
+    assert!(res.text().contains("scim_managed"));
+}

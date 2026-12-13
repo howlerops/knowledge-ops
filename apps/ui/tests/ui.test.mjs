@@ -1304,6 +1304,67 @@ test("ui_sign_out_ends_the_session_on_the_server", async () => {
   assert.equal(await page.getByText("What would you like to know").count(), 0);
 });
 
+// A name made from the start of the address ("jacobbeck.dev", the owner's screenshot of 2026-12-13) is not a name:
+// the greeting leaves it out, and the person is asked once what to call them.
+test("ui_a_name_made_from_the_address_is_left_out_of_the_greeting_and_the_person_is_asked_once", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const pg = await ctx.newPage();
+  pg.setDefaultTimeout(LONG);
+  try {
+    await signIn("jo-token", "/", pg);
+    await pg.getByText("What would you like to know?", { exact: true }).waitFor({ state: "visible" });
+    const prompt = pg.getByRole("group", { name: "Your name" });
+    await prompt.getByText("What should we call you?").waitFor({ state: "visible" });
+    // "Not now": gone, and still gone after a reload on this device.
+    await button("Not now", pg).click();
+    await prompt.waitFor({ state: "hidden" });
+    await pg.reload();
+    await field(pg, "Dev token").fill("jo-token");
+    await pg.getByRole("button", { name: "Sign in" }).click();
+    await pg.getByText("What would you like to know?", { exact: true }).waitFor({ state: "visible" });
+    await pg.waitForTimeout(800);
+    assert.equal(await prompt.count(), 0, "asked again after Not now");
+  } finally {
+    await ctx.close();
+  }
+  // Another device: asked again; an empty name cannot be saved; a typed one names the person everywhere.
+  const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const pg2 = await ctx2.newPage();
+  pg2.setDefaultTimeout(LONG);
+  try {
+    await signIn("jo-token", "/", pg2);
+    const prompt = pg2.getByRole("group", { name: "Your name" });
+    await prompt.waitFor({ state: "visible" });
+    assert.equal(await button("Save name", pg2).isDisabled(), true, "an empty name can be saved");
+    await field(pg2, "Your name").fill("  Jo Park ");
+    await button("Save name", pg2).click();
+    await pg2.getByText("What would you like to know, Jo?").waitFor({ state: "visible" });
+    await prompt.waitFor({ state: "hidden" });
+    const sent = requests("PATCH", "/v1/me");
+    assert.equal(sent.at(-1).body.display_name, "Jo Park");
+    await pg2.reload();
+    await field(pg2, "Dev token").fill("jo-token");
+    await pg2.getByRole("button", { name: "Sign in" }).click();
+    await pg2.getByText("What would you like to know, Jo?").waitFor({ state: "visible" });
+    assert.equal(await prompt.count(), 0);
+  } finally {
+    await ctx2.close();
+    delete mock.state.ownNames["person-jo"];
+  }
+  // A person with a real name is never asked.
+  const ctx3 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const pg3 = await ctx3.newPage();
+  pg3.setDefaultTimeout(LONG);
+  try {
+    await signIn("ann-token", "/", pg3);
+    await pg3.getByText("What would you like to know, Ann?").waitFor({ state: "visible" });
+    await pg3.waitForTimeout(800);
+    assert.equal(await pg3.getByRole("group", { name: "Your name" }).count(), 0);
+  } finally {
+    await ctx3.close();
+  }
+});
+
 test("ui_session_that_ends_returns_to_sign_in_and_says_so", async () => {
   await signedOut({ oidc: true, devTokens: false });
   await providerSignIn();

@@ -12,6 +12,8 @@ const TOKENS = {
   "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"], can: ["merge", "resolve_conflict", "manage_skill", "admin"], teams: [] },
   // Dev access (spec 0097): an operator-listed person. `dev` is the mock's own flag, never sent.
   "dan-token": { person: "person-dan", display_name: "Dan", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }], dev: true },
+  // Signed in by an emailed link with no name given: the name is the start of the address (spec 0208).
+  "jo-token": { person: "person-jo", display_name: "jo.park", name_from_email: true, roles: ["member"], can: [], teams: [] },
 };
 // Sensitivity labels each person is cleared for (the server decides this from roles).
 const CLEARED = { "person-ann": [], "person-lea": ["confidential"] };
@@ -220,7 +222,7 @@ function initialState() {
       { commit: "e2", kind: "file", sources: ["src-file"], subject: "11112222-aaaa-bbbb-cccc-ddddeeee0001", purge: { state: "pending", erased_at: "2026-11-30T09:00:00Z", purged_at: null, due_at: "2026-12-30T09:00:00Z", reason: "this storage cannot remove it from history yet" } },
       { commit: "e1", kind: "source", sources: ["src-old"], subject: null, purge: { state: "done", erased_at: "2026-11-02T09:00:00Z", purged_at: "2026-11-02T10:00:00Z", due_at: "2026-12-02T09:00:00Z" } },
     ],
-    tenantName: "Northwind", tenantBodies: [],
+    tenantName: "Northwind", tenantBodies: [], ownNames: {},
     roles: [{ name: "admin", clearances: ["confidential"] }, { name: "lead", clearances: ["confidential"] }, { name: "member", clearances: [] }],
     clearanceBodies: [],
     auditPageSize: 1000,
@@ -809,7 +811,16 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
 
     if (p === "/v1/me" && m === "GET") {
       const { dev, ...rest } = who;
-      return json(res, 200, { ...rest, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: state.tenantName } });
+      const named = state.ownNames[who.person];
+      const name = named === undefined ? {} : { display_name: named, name_from_email: false };
+      return json(res, 200, { ...rest, ...name, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: state.tenantName } });
+    }
+    // A person names themselves (PATCH /v1/me): 400 for an empty name, as the server.
+    if (p === "/v1/me" && m === "PATCH") {
+      const name = typeof body.display_name === "string" ? body.display_name.trim() : "";
+      if (name === "" || [...name].length > 200) return err(res, 400, "bad_request", "name must be 1 to 200 characters without control characters");
+      state.ownNames[who.person] = name;
+      return json(res, 200, { display_name: name });
     }
     // Rename the workspace (spec 0185: admin only; a bad name is a 422 with the usual error body).
     if (p === "/v1/tenant" && m === "PATCH") {

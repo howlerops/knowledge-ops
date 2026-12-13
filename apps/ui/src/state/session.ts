@@ -7,7 +7,7 @@
 //    A reload, or a second tab, restores the session from the cookie.
 //  - The dev token (only where the server enables it): a bearer token held in memory.
 
-import { UrlScheme, batch, openUrl, signal } from "nsh";
+import { Storage, UrlScheme, batch, openUrl, signal } from "nsh";
 import { api, ApiError, describeError, setPersonErasedHandler, setSessionEndedHandler, setToken } from "../api";
 import type { AuthConfig, Me } from "../api";
 import { resetAdminState } from "./admin";
@@ -248,6 +248,7 @@ export function refusalOf(url: string | null): string | null {
 
 async function enter(): Promise<void> {
   me.set(await api.me());
+  void loadNameAsked();
   void refreshOpenCount();
   void refreshThreads();
   void refreshMemory();
@@ -334,6 +335,7 @@ export async function signInWithProvider(): Promise<void> {
 function clear(): void {
   setToken(null);
   me.set(null);
+  nameAsked.set(true);
   stopClock();
   batch(() => {
     emailPhase.set("form");
@@ -437,7 +439,9 @@ const NOT_A_NAME = new Set(["admin", "administrator", "root", "owner", "user", "
  */
 export function greetingName(m: Me): string {
   const full = (m.display_name ?? "").trim();
-  if (full === "" || full === m.person || /[@\d_]/.test(full) || /-token$/i.test(full)) return "";
+  if (full === "" || full === m.person || m.name_from_email || /[@\d_]/.test(full) || /-token$/i.test(full)) return "";
+  // One word with a dot in it is the start of an address ("jacobbeck.dev"), not a name.
+  if (!/\s/.test(full) && full.includes(".")) return "";
   const first = full.split(/\s+/)[0] ?? "";
   if (first.length < 2 || NOT_A_NAME.has(first.toLowerCase()) || m.roles.some((r) => r.toLowerCase() === first.toLowerCase())) return "";
   return first;
@@ -452,4 +456,39 @@ export function forbids(action: string): boolean {
 /** Whether the person holds an action ("merge", "resolve_conflict", "manage_skill", "admin"). */
 export function can(action: string): boolean {
   return me()?.can.includes(action) === true;
+}
+
+// ------------------------------------------------------------ what to call the person
+
+/** Whether this person already answered (or set aside) "What should we call you?" on this device. */
+export const nameAsked = signal(true);
+const NAME_ASKED = (person: string) => `ko.name-asked.${person}`;
+
+async function loadNameAsked(): Promise<void> {
+  const m = me();
+  if (!m) return;
+  if (!m.name_from_email) {
+    nameAsked.set(true);
+    return;
+  }
+  const seen = await Storage.getItem(NAME_ASKED(m.person)).catch(() => null);
+  if (me()?.person === m.person) nameAsked.set(seen === "1");
+}
+
+/** Asked once, on the first visit after signing in, while the name is still the start of the address. */
+export const askForName = (): boolean => me()?.name_from_email === true && !nameAsked();
+
+/** "Not now": not asked again on this device (the name can still be changed by an admin in Members). */
+export function setNameAside(): void {
+  const m = me();
+  nameAsked.set(true);
+  if (m) void Storage.setItem(NAME_ASKED(m.person), "1").catch(() => undefined);
+}
+
+/** Saves the name the person typed. Throws the server's refusal for the form to show. */
+export async function saveOwnName(name: string): Promise<void> {
+  const r = await api.renameSelf(name.trim());
+  const m = me();
+  if (m) me.set({ ...m, display_name: r.display_name, name_from_email: false });
+  setNameAside();
 }

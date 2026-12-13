@@ -172,6 +172,42 @@ fn clean_name(raw: &str) -> ApiResult<String> {
     Ok(name.to_owned())
 }
 
+#[derive(Deserialize)]
+pub struct OwnName {
+    display_name: String,
+}
+
+/// `PATCH /v1/me {display_name}` -> `{display_name}`. Anyone signed in names themselves: the name a
+/// sign-in made from the start of the address (spec 0208) is replaced by what the person types when
+/// the UI first asks. 400 for an empty or over-long name; 409 `scim_managed` when the identity
+/// provider owns names; 404 `not_configured` without sign-in.
+pub async fn rename_self(
+    State(state): State<ApiState>,
+    auth: Authed,
+    ApiJson(body): ApiJson<OwnName>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&body.display_name)?;
+    let si = sign_in(&state)?;
+    let dir = si.directory();
+    let tenant = auth.identity.tenant;
+    if dir.scim_managed(tenant).await.map_err(directory_error)? {
+        return Err(scim_managed());
+    }
+    let person = auth.identity.person;
+    dir.update_user(
+        tenant,
+        person,
+        UserUpdate {
+            display_name: Some(name.clone()),
+            ..UserUpdate::default()
+        },
+    )
+    .await
+    .map_err(directory_error)?;
+    audit::record(&auth, "member_named_self", json!({ "person": person })).await?;
+    Ok(Json(json!({ "display_name": name })))
+}
+
 /// `POST /v1/members {email, name?, admin?, send_link?}` -> 201 `{member, link_sent}`. Admin.
 ///
 /// 409 `scim_managed` (the identity provider adds people), `already_member` (a live person has

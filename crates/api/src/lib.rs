@@ -208,7 +208,7 @@ fn api_routes() -> Router<ApiState> {
     use routes::*;
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/v1/me", get(me))
+        .route("/v1/me", get(me).patch(members::rename_self))
         .route("/v1/tenant", patch(tenant_name::rename))
         .merge(dev::routes())
         .merge(recheck::routes())

@@ -1,10 +1,10 @@
 import { Clipboard, computed, createMotion, effect, keymap, resource, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, Tooltip } from "nsh/base";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { Citation, Conflict, UnansweredReason } from "../api";
 import { go, location } from "../state/router";
-import { greetingName, me } from "../state/session";
+import { askForName, greetingName, me, saveOwnName, setNameAside } from "../state/session";
 import { chromeBottom, chromeTop, ensureConflicts, keyboardHints, narrow, openConflicts, openCount, touchUi } from "../state/shell";
 import {
   activeId,
@@ -870,6 +870,44 @@ function Greeting() {
 }
 
 /**
+ * "What should we call you?", once, under the greeting, while the name is still the start of the person's address
+ * (a sign-in by emailed link with no name given). Saving names them everywhere; "Not now" sets it aside on this device.
+ */
+function NamePrompt() {
+  const name = signal("");
+  const busy = signal(false);
+  const error = signal<string | null>(null);
+  const save = async () => {
+    if (name().trim() === "" || busy()) return;
+    busy.set(true);
+    error.set(null);
+    try {
+      await saveOwnName(name());
+    } catch (e) {
+      error.set(e instanceof ApiError && e.code === "scim_managed" ? "Your company's sign-in sets your name, so it can't be changed here." : "That name wasn't saved. Try again.");
+    } finally {
+      busy.set(false);
+    }
+  };
+  return (
+    <View
+      class="w-full gap-3 rounded-(--radius-card) border border-border bg-surface p-4"
+      style={{ maxWidth: LAYOUT.column }}
+      role="group"
+      accessibilityLabel="Your name"
+    >
+      <Text class="text-(length:--fs-compose) leading-(--lh-compose) font-medium text-text">What should we call you?</Text>
+      <Field label="Your name" hideLabel value={name()} onChange={(v) => name.set(v)} onSubmit={() => void save()} placeholder="Your name" />
+      <ErrorLine message={error()} />
+      <View class="flex-row items-center justify-end gap-2">
+        <TextButton label="Not now" tone="quiet" onPress={setNameAside} />
+        <Button label="Save name" small busy={busy()} disabled={name().trim() === ""} onPress={() => void save()} />
+      </View>
+    </View>
+  );
+}
+
+/**
  * How many suggestions fit under the composer. On a short phone (320 by 568) the whole empty state is taller than the
  * screen and centring it pushed the greeting up under the top-bar icons, so what does not fit is left out: the
  * greeting, the composer and the attach row are fixed, each suggestion takes about 76 points.
@@ -1060,6 +1098,9 @@ function Conversation() {
           </If>
           <If when={empty()}>
             <Greeting />
+          </If>
+          <If when={empty() && askForName()}>
+            <NamePrompt />
           </If>
           <JumpPill />
           <If when={canAsk()} else={<ReadOnlyNote />}>

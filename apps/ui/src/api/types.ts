@@ -4,6 +4,9 @@
 export interface Me {
   person: string;
   display_name: string | null;
+  /** The name was made from the start of the address at sign-in, not given by anyone: the greeting leaves it out and
+   * the person is asked what to call them. Absent on an older server. */
+  name_from_email?: boolean;
   roles: string[];
   tenant: { slug: string; name: string };
   /** Actions the person holds: "merge", "resolve_conflict", "manage_skill", "admin" (spec 0033). */

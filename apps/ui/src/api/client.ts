@@ -253,6 +253,8 @@ export const api = {
   /** Spends a sign-in link: the server sets the session cookie. 410 `link_invalid`, 403 `deactivated` / `person_erased`. */
   magicFinish: (token: string) => json<{ redirect: string }>("POST", "/auth/magic/finish", { token }),
   me: () => json<Me>("GET", "/v1/me"),
+  /** The person names themselves. 409 `scim_managed` when the identity provider owns names. */
+  renameSelf: (displayName: string) => json<{ display_name: string }>("PATCH", "/v1/me", { display_name: displayName }),
 
   // --- Members (spec 0208; admins only) ---
   members: () => json<MemberList>("GET", "/v1/members"),

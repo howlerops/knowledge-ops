@@ -137,10 +137,19 @@ pub async fn me(
     let ctx = auth.ctx();
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     let principal = view.principal();
-    let name = view
-        .record::<Person>(auth.identity.person.into())
-        .await?
-        .map(|p| p.value.display_name.clone());
+    let person = view.record::<Person>(auth.identity.person.into()).await?;
+    let name = person.as_ref().map(|p| p.value.display_name.clone());
+    // The name was made from the start of the address at sign-in, not given by anyone (spec 0208): the UI then
+    // leaves it out of the greeting and asks the person what to call them.
+    let name_from_email = person.as_ref().is_some_and(|p| {
+        p.value
+            .email
+            .as_deref()
+            .and_then(|e| e.split('@').next())
+            .is_some_and(|local| {
+                !local.is_empty() && local.eq_ignore_ascii_case(p.value.display_name.trim())
+            })
+    });
     // What the person may do, so the UI does not have to guess from role names.
     let authz = auth.rt.graph.authorizer();
     let can: Vec<&str> = [
@@ -168,6 +177,7 @@ pub async fn me(
     Ok(Json(json!({
         "person": auth.identity.person,
         "display_name": name,
+        "name_from_email": name_from_email,
         "teams": teams,
         "roles": principal.roles,
         "can": can,
