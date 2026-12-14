@@ -2016,6 +2016,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "fs4",
  "futures",
  "hmac 0.12.1",
  "http-body-util",
@@ -2057,6 +2058,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]

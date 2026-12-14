@@ -10,7 +10,7 @@ import { TC } from "../ui/motion";
 import { LAYOUT } from "../ui/tokens";
 import { crumbs, screenLabel } from "../state/crumbs";
 import { startNewQuestion } from "../state/commands";
-import { hasDevAccess, openPanel } from "../state/dev";
+import { devUnread, hasDevAccess, openPanel } from "../state/dev";
 import { openPalette } from "../state/palette";
 import { go, location, SCREENS } from "../state/router";
 import { can, forbids, signOut } from "../state/session";
@@ -162,6 +162,9 @@ function Account(props: { me: Me; rail: boolean }) {
   );
 }
 
+/** The dev buttons' name: with what is new since the person last looked (spec 0222 rule 21). */
+const devLabel = () => (devUnread() > 0 ? `Dev panel, ${devUnread()} new` : "Dev panel");
+
 /** The dev button: a row in the sidebar (an icon in the rail), only for people with dev access. */
 function DevButton(props: { rail: boolean }) {
   return (
@@ -170,14 +173,19 @@ function DevButton(props: { rail: boolean }) {
         drawerOpen.set(false);
         openPanel();
       }}
-      accessibilityLabel="Dev panel"
-      class={`h-(--control-h) flex-row items-center rounded-(--radius-pill) ${TC()} hover:bg-text/10 ${FOCUS} ${
+      accessibilityLabel={devLabel()}
+      class={`relative h-(--control-h) flex-row items-center rounded-(--radius-pill) ${TC()} hover:bg-text/10 ${FOCUS} ${
         props.rail ? "w-9 justify-center self-center" : "gap-3 px-3"
       }`}
     >
       <Icon name="spark" tone="text-2" size={20} />
       <If when={!props.rail}>
         <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">Dev panel</Text>
+      </If>
+      <If when={devUnread() > 0}>
+        <View class={props.rail ? "absolute -right-1 -top-1" : ""}>
+          <Count n={devUnread()} />
+        </View>
       </If>
     </BaseButton>
   );
@@ -357,7 +365,14 @@ function NavBar() {
           {title()}
         </Text>
         <If when={hasDevAccess()}>
-          <IconButton icon="spark" label="Dev panel" onPress={openPanel} />
+          <View class="relative">
+            <IconButton icon="spark" label={devLabel()} onPress={openPanel} />
+            <If when={devUnread() > 0}>
+              <View class="absolute -right-1 -top-1" style={{ pointerEvents: "none" }}>
+                <Count n={devUnread()} />
+              </View>
+            </If>
+          </View>
         </If>
         <IconButton icon="plus" label="New question" onPress={startNewQuestion} />
       </View>
@@ -489,7 +504,7 @@ export function TabBar() {
   );
 }
 
-function SheetRow(props: { icon: IconName; label: string; onPress: () => void; description?: string; locked?: boolean; text?: string }) {
+function SheetRow(props: { icon: IconName; label: string; onPress: () => void; description?: string; locked?: boolean; text?: string; count?: number }) {
   return (
     <BaseButton
       onPress={props.onPress}
@@ -501,6 +516,9 @@ function SheetRow(props: { icon: IconName; label: string; onPress: () => void; d
       <Text class="flex-1 text-(length:--fs-compose) leading-(--lh-compose) text-text" style={{ numberOfLines: 1 }}>{props.text ?? props.label}</Text>
       <If when={props.locked}>
         <Icon name="lock" tone="text-2" />
+      </If>
+      <If when={(props.count ?? 0) > 0}>
+        <Count n={props.count ?? 0} />
       </If>
       <Icon name="chevron-right" tone="text-2" size={18} />
     </BaseButton>
@@ -551,7 +569,7 @@ export function MoreSheet(props: { me: Me }) {
               <SheetRow icon="gear" label="Settings" onPress={go2(() => go({ screen: "settings", branch: null, section: "models" }))} />
             </If>
             <If when={hasDevAccess()}>
-              <SheetRow icon="spark" label="Dev panel" onPress={go2(openPanel)} />
+              <SheetRow icon="spark" label={devLabel()} text="Dev panel" count={devUnread()} onPress={go2(openPanel)} />
             </If>
             <Text class="px-3 pb-1 pt-3 text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Recent</Text>
             <Each of={threads().slice(0, 6)} key={(t) => t.id}>

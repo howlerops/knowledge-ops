@@ -63,6 +63,10 @@ tokio-stream = "0.1"
 futures = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tower = { version = "0.5", features = ["util"] }
+# Dev request previews (spec 0222): the UI bundle CI uploads is a zip, unpacked with limits; the
+# free space of its volume is read like ko-files does. Same versions as ko-files.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+fs4 = "0.13.1"
 
 [dev-dependencies]
 # The fake OpenID Connect provider, for the sign-in tests and the scripted server.

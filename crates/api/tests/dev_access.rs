@@ -1,7 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Dev access and change requests (spec 0097): the operator's flag, the request routes, the
-//! dispatch to CI against a local stub, the limits, and the audit entries.
+//! Dev access and change requests (spec 0097, as changed by 0220): the operator's flag, the
+//! request routes, the dispatch to CI against a local stub, the limits, and the audit entries.
+//!
+//! Since 0220 filing only saves a request with a plan (the shaping assistant is off here, so the
+//! plan is the person's own words); nothing is dispatched until the person approves the plan.
 //!
 //! The test world's people have no emails, so this file adds its own people (with emails) to the
 //! world's tenants and mounts its own router over the same runtime, with the dev settings it
@@ -22,8 +25,9 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use common::{Fixture, Resp, World};
 use http_body_util::BodyExt;
 use ko_api::{
-    ApiExtras, ApiState, ChangeDispatcher, DevAccess, DevSettings, DispatchError, DispatchRequest,
-    GithubWorkflowDispatcher, Identity, NoDispatcher, dev_from, router_with,
+    ApiExtras, ApiState, ChangeDispatcher, DISPATCH_FAILED, DevAccess, DevLane, DevSettings,
+    DispatchAction, DispatchError, DispatchRequest, GithubWorkflowDispatcher, Identity,
+    NoDispatcher, dev_from, router_with,
 };
 use ko_auth::{ManualClock, Secret};
 use ko_kernel::{Person, PersonId};
@@ -178,6 +182,21 @@ impl Env {
             json!({ "title": title, "description": description }),
         )
         .await
+    }
+    /// Approves the plan of a filed request as it is (R7).
+    async fn approve(&self, token: &str, id: &str) -> Resp {
+        self.post(&format!("/v1/dev/requests/{id}/approve"), token, json!({}))
+            .await
+    }
+    /// Files a request and approves its plan: the answer of the approval.
+    async fn file_and_approve(&self, token: &str, title: &str, description: &str) -> Resp {
+        let r = self.file(token, title, description).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+        assert_eq!(r.json()["dispatch"], json!("not_yet"));
+        let id = r.json()["id"].as_str().unwrap().to_owned();
+        let a = self.approve(token, &id).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+        a
     }
     /// The messages of the ledger entries this feature wrote, oldest first.
     async fn ledger(&self, f: &Fixture) -> Vec<(String, Value)> {
@@ -355,7 +374,14 @@ async fn file_list_get_cancel_and_nobody_else_can_see_them() {
         first_id.starts_with("cr_") && first_id.len() == 3 + 22,
         "{first_id}"
     );
-    assert_eq!(first.json()["status"], json!("dispatched"));
+    // Filing saves the request with a plan in the person's own words; nothing is sent yet.
+    assert_eq!(first.json()["status"], json!("planned"));
+    assert_eq!(first.json()["dispatch"], json!("not_yet"));
+    assert!(rec.seen.lock().unwrap().is_empty());
+    let approved = e.approve(&dev, &first_id).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.text());
+    assert_eq!(approved.json()["status"], json!("dispatched"));
+    assert_eq!(approved.json()["dispatch"], json!("dispatched"));
     e.clock.advance(Duration::minutes(1));
     let second = e.file(&dev, "Second", "Another change").await;
     let second_id = second.json()["id"].as_str().unwrap().to_owned();
@@ -363,6 +389,7 @@ async fn file_list_get_cancel_and_nobody_else_can_see_them() {
 
     // What the dispatcher received: exactly the declared fields.
     let seen = rec.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "the second is not approved yet");
     assert_eq!(
         seen[0],
         DispatchRequest {
@@ -371,9 +398,16 @@ async fn file_list_get_cancel_and_nobody_else_can_see_them() {
             description: "The inbox panel is cramped.".to_owned(),
             route: Some("/inbox?x=1".to_owned()),
             requested_by: dev_id,
+            action: DispatchAction::Build,
+            lane: DevLane::Ui,
+            iteration: 1,
+            plan: "Summary: Make the panel wider\nWill change:\n- The inbox panel is cramped.\n\
+                   Will not change:\nScreens: /inbox?x=1\n"
+                .to_owned(),
+            follow_up: String::new(),
+            pointed: String::new(),
         }
     );
-    assert_eq!(seen[1].route, None);
 
     // Newest first, with the optional fields present and empty; no screenshot bytes.
     let list = e.get("/v1/dev/requests", &dev).await.json();
@@ -392,13 +426,15 @@ async fn file_list_get_cancel_and_nobody_else_can_see_them() {
         "the screenshot is not returned"
     );
 
-    // Another dev person (same tenant) sees none of it.
+    // Another person listed in the server settings (same tenant) is an engineer since 0220:
+    // their own list is empty, they may read the request (not theirs), and nothing more.
     assert_eq!(
         e.get("/v1/dev/requests", &other).await.json()["requests"],
         json!([])
     );
     let r = e.get(&format!("/v1/dev/requests/{first_id}"), &other).await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["mine"], json!(false));
     let r = e
         .post(
             &format!("/v1/dev/requests/{first_id}/cancel"),
@@ -445,10 +481,10 @@ async fn without_ci_a_request_stays_queued_and_says_so() {
     let e = env("acme:dev@op.example", Arc::new(NoDispatcher));
     let f = e.w.tenant("acme").await;
     let (_, dev) = person(&e.w, &f, "Dev", "dev@op.example", &["member"]).await;
-    let r = e.file(&dev, "T", "D").await;
-    assert_eq!(r.status, StatusCode::CREATED);
+    let r = e.file_and_approve(&dev, "T", "D").await;
     assert_eq!(r.json()["status"], json!("queued"));
     assert_eq!(r.json()["dispatch"], json!("not_configured"));
+    assert_eq!(r.json()["message"], json!(ko_api::NOT_CONFIGURED_MESSAGE));
     let id = r.json()["id"].as_str().unwrap().to_owned();
     assert_eq!(
         e.get(&format!("/v1/dev/requests/{id}"), &dev).await.json()["status"],
@@ -460,7 +496,7 @@ async fn without_ci_a_request_stays_queued_and_says_so() {
         .await;
     assert_eq!(c.json()["status"], json!("cancelled"));
     let kinds: Vec<String> = e.ledger(&f).await.into_iter().map(|(k, _)| k).collect();
-    assert_eq!(kinds, ["filed", "cancelled"]);
+    assert_eq!(kinds, ["filed", "approved", "cancelled"]);
 }
 
 #[tokio::test]
@@ -470,11 +506,11 @@ async fn a_failed_dispatch_is_failed_with_a_safe_reason() {
     let e = env("acme:dev@op.example", rec.clone());
     let f = e.w.tenant("acme").await;
     let (_, dev) = person(&e.w, &f, "Dev", "dev@op.example", &["member"]).await;
-    let r = e.file(&dev, "T", "D").await;
-    assert_eq!(r.status, StatusCode::CREATED);
+    let r = e.file_and_approve(&dev, "T", "D").await;
     assert_eq!(r.json()["status"], json!("failed"));
     assert_eq!(r.json()["dispatch"], json!("failed"));
-    let reason = "the CI service refused the dispatch (HTTP 403)";
+    // One plain sentence for the person (C3); the HTTP status is on the ledger only.
+    let reason = DISPATCH_FAILED;
     assert_eq!(r.json()["reason"], json!(reason));
     let id = r.json()["id"].as_str().unwrap().to_owned();
     let got = e.get(&format!("/v1/dev/requests/{id}"), &dev).await.json();
@@ -488,7 +524,7 @@ async fn a_failed_dispatch_is_failed_with_a_safe_reason() {
         .await;
     assert_eq!(c.status, StatusCode::CONFLICT);
     let kinds: Vec<String> = e.ledger(&f).await.into_iter().map(|(k, _)| k).collect();
-    assert_eq!(kinds, ["filed", "failed"]);
+    assert_eq!(kinds, ["filed", "approved", "failed"]);
 }
 
 // ---------------------------------------------------------------- the GitHub dispatcher
@@ -583,8 +619,11 @@ async fn the_github_dispatcher_sends_the_declared_request_and_the_text_arrives_b
         )
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
-    assert_eq!(r.json()["status"], json!("dispatched"));
     let id = r.json()["id"].as_str().unwrap().to_owned();
+    assert!(stub.hits.lock().unwrap().is_empty(), "filing sends nothing");
+    let plan = r.json()["request"]["shape"]["plan"].clone();
+    let r = e.approve(&dev, &id).await;
+    assert_eq!(r.json()["status"], json!("dispatched"), "{}", r.text());
 
     let hits = stub.hits.lock().unwrap().clone();
     assert_eq!(hits.len(), 1);
@@ -606,16 +645,31 @@ async fn the_github_dispatcher_sends_the_declared_request_and_the_text_arrives_b
                 "title": title,
                 "description": description,
                 "route": route,
+                "action": "build",
+                "lane": "ui",
+                "iteration": "1",
+                "plan": sent["inputs"]["plan"],
+                "follow_up": "",
+                "pointed": "",
             }
         })
     );
-    // Without a route the input is the empty string (workflow inputs are strings).
-    let r = e.file(&dev, "T", "D").await;
-    assert_eq!(r.status, StatusCode::CREATED);
+    // The plan sent is the approved plan, its hostile lines byte for byte.
+    let plan_text = sent["inputs"]["plan"].as_str().unwrap();
+    assert!(plan_text.starts_with("Summary: "), "{plan_text}");
+    for line in plan["will_change"].as_array().unwrap() {
+        assert!(plan_text.contains(line.as_str().unwrap()), "{plan_text}");
+    }
+    // Without a route the input is the empty string (workflow inputs are strings). The first
+    // build is finished first: one runs at a time by default.
+    e.post(&format!("/v1/dev/requests/{id}/cancel"), &dev, json!({}))
+        .await;
+    let r = e.file_and_approve(&dev, "T", "D").await;
+    assert_eq!(r.json()["status"], json!("dispatched"), "{}", r.text());
     let hits = stub.hits.lock().unwrap().clone();
     let sent: Value = serde_json::from_slice(&hits[1].body).unwrap();
     assert_eq!(sent["inputs"]["route"], json!(""));
-    assert_eq!(sent["inputs"].as_object().unwrap().len(), 4);
+    assert_eq!(sent["inputs"].as_object().unwrap().len(), 10);
 }
 
 #[tokio::test]
@@ -624,13 +678,9 @@ async fn a_failed_github_dispatch_shows_neither_the_token_nor_the_response_body(
     let e = env("acme:dev@op.example", github(&stub.base));
     let f = e.w.tenant("acme").await;
     let (_, dev) = person(&e.w, &f, "Dev", "dev@op.example", &["member"]).await;
-    let r = e.file(&dev, "T", "D").await;
-    assert_eq!(r.status, StatusCode::CREATED);
+    let r = e.file_and_approve(&dev, "T", "D").await;
     assert_eq!(r.json()["status"], json!("failed"));
-    assert_eq!(
-        r.json()["reason"],
-        json!("the CI service refused the dispatch (HTTP 500)")
-    );
+    assert_eq!(r.json()["reason"], json!(DISPATCH_FAILED));
     let id = r.json()["id"].as_str().unwrap().to_owned();
     let all = [
         r.text(),
@@ -648,12 +698,9 @@ async fn a_failed_github_dispatch_shows_neither_the_token_nor_the_response_body(
     let e = env("acme:dev@op.example", github(&closed));
     let f = e.w.tenant("acme").await;
     let (_, dev) = person(&e.w, &f, "Dev", "dev@op.example", &["member"]).await;
-    let r = e.file(&dev, "T", "D").await;
+    let r = e.file_and_approve(&dev, "T", "D").await;
     assert_eq!(r.json()["status"], json!("failed"));
-    assert_eq!(
-        r.json()["reason"],
-        json!("the CI service could not be reached")
-    );
+    assert_eq!(r.json()["reason"], json!(DISPATCH_FAILED));
 }
 
 #[tokio::test]
@@ -703,7 +750,7 @@ async fn the_token_is_in_no_log_no_debug_print_no_error_and_not_the_ledger() {
         ));
         let f = e.w.tenant("acme").await;
         let (_, dev) = person(&e.w, &f, "Dev", "dev@op.example", &["member"]).await;
-        let r = e.file(&dev, "T", "D").await;
+        let r = e.file_and_approve(&dev, "T", "D").await;
         seen.push(r.text());
         let id = r.json()["id"].as_str().unwrap().to_owned();
         seen.push(e.get(&format!("/v1/dev/requests/{id}"), &dev).await.text());
@@ -840,8 +887,16 @@ async fn size_limits_are_413_and_422() {
     let (_, plain) = person(&e.w, &f, "Plain", "plain@acme.example", &["member"]).await;
     let r = e.post_raw("/v1/dev/requests", &plain, huge).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    // Refused requests were never dispatched: 2 + 1 + 1 filed, nothing else.
-    assert_eq!(rec.seen.lock().unwrap().len(), 4);
+    // Refused requests were never stored: 2 + 1 + 1 filed, nothing else, and none of them is
+    // dispatched before its plan is approved.
+    assert_eq!(
+        e.get("/v1/dev/requests", &dev).await.json()["requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(rec.seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -867,10 +922,9 @@ async fn twenty_requests_an_hour_per_person_then_429() {
     assert_eq!(r.json()["code"], json!("rate_limited"));
     // The first request was 200 s ago: it ages out 3400 s from now.
     assert_eq!(r.json()["details"]["retry_after_seconds"], json!(3400));
-    assert_eq!(
-        rec.seen.lock().unwrap().len(),
-        20,
-        "the 21st was not dispatched"
+    assert!(
+        rec.seen.lock().unwrap().is_empty(),
+        "filing dispatches nothing"
     );
     assert_eq!(
         e.get("/v1/dev/requests", &dev).await.json()["requests"]
@@ -996,8 +1050,10 @@ async fn each_state_change_writes_one_ledger_entry_without_the_text() {
     let (dev_id, dev) = person(&e.w, &f, "Dev", "dev@op.example", &["member"]).await;
     let secret_text = "UNIQUE-DESCRIPTION-TEXT-7731";
 
-    // Filed and dispatched, then cancelled.
-    let a = e.file(&dev, "UNIQUE-TITLE-TEXT-5512", secret_text).await;
+    // Filed, approved and dispatched, then cancelled.
+    let a = e
+        .file_and_approve(&dev, "UNIQUE-TITLE-TEXT-5512", secret_text)
+        .await;
     let a_id = a.json()["id"].as_str().unwrap().to_owned();
     assert_eq!(
         e.ledger(&f)
@@ -1005,13 +1061,13 @@ async fn each_state_change_writes_one_ledger_entry_without_the_text() {
             .iter()
             .map(|(k, _)| k.as_str())
             .collect::<Vec<_>>(),
-        ["filed", "dispatched"]
+        ["filed", "approved", "dispatched"]
     );
     e.post(&format!("/v1/dev/requests/{a_id}/cancel"), &dev, json!({}))
         .await;
-    // Filed and failed.
+    // Filed, approved and failed.
     *rec.fail.lock().unwrap() = Some(DispatchError::Unreachable);
-    let b = e.file(&dev, "t", secret_text).await;
+    let b = e.file_and_approve(&dev, "t", secret_text).await;
     let b_id = b.json()["id"].as_str().unwrap().to_owned();
     // Refusals write nothing: unknown, someone else's, too long, already cancelled.
     e.post("/v1/dev/requests/cr_nope/cancel", &dev, json!({}))
@@ -1024,11 +1080,25 @@ async fn each_state_change_writes_one_ledger_entry_without_the_text() {
     let kinds: Vec<&str> = ledger.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         kinds,
-        ["filed", "dispatched", "cancelled", "filed", "failed"]
+        [
+            "filed",
+            "approved",
+            "dispatched",
+            "cancelled",
+            "filed",
+            "approved",
+            "failed"
+        ]
     );
-    // Each entry is attributed to the person.
-    for (_, actor) in &ledger {
-        assert!(actor.to_string().contains(&dev_id.to_string()), "{actor}");
+    // What the person did is attributed to them; starting a build (and its failing) is the
+    // server's own doing since 0220, so those entries are the system's.
+    for (kind, actor) in &ledger {
+        let theirs = actor.to_string().contains(&dev_id.to_string());
+        assert_eq!(
+            theirs,
+            !matches!(kind.as_str(), "dispatched" | "failed"),
+            "{kind}: {actor}"
+        );
     }
     // The ids are in the ledger, the text is not.
     assert!(e.w.history_contains(&f, &a_id).await);

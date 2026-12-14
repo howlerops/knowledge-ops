@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Write result.json and a job summary, in the shape a later server callback will send.
+"""Write result.json and a job summary: the body scripts/dev/callback.py sends (0220 C10).
 
 usage: write_result.py OUT_DIR
 
 Environment (all from job results and outputs, never from request text, except
-KO_REQUEST_ID which is validated here):
-  KO_REQUEST_ID, KO_AGENT_RESULT, KO_CHECK_JOB_RESULT, KO_PR_JOB_RESULT,
+KO_REQUEST_ID and KO_REQUEST_ITERATION which are validated here):
+  KO_REQUEST_ID, KO_REQUEST_ITERATION, KO_AGENT_RESULT, KO_CHECK_JOB_RESULT, KO_PR_JOB_RESULT,
   KO_AGENT_REASON, KO_CHECK_REASON, KO_PR_REASON, KO_CHECK_OUTCOME,
-  KO_BRANCH, KO_PR_URL, GITHUB_STEP_SUMMARY (optional)
+  KO_BRANCH, KO_PR_URL, KO_CI, GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID,
+  GITHUB_STEP_SUMMARY (optional)
 
-Prints `outcome=opened` or `outcome=failed` to standard output; exit status 0 either way.
+The outcome is `opened` when the pull request job succeeded, `refused` for the reasons that
+mean the agent's work was not used (no_changes, patch_refused, outside_lane), else `failed`.
+Prints `outcome=<outcome>` to standard output; exit status 0 either way.
 """
 import json
 import os
@@ -19,7 +22,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from common import REASONS, valid_request_id
+from common import (PLAIN_URL, REASONS, REFUSED_REASONS, run_url, valid_iteration,
+                    valid_request_id)
 
 
 def build(env):
@@ -31,8 +35,13 @@ def build(env):
     if not re.fullmatch(r"dev/cr_[A-Za-z0-9_-]{22}", branch):
         branch = None
     url = env.get("KO_PR_URL", "")
-    if not re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+", url):
+    if not PLAIN_URL.fullmatch(url):
         url = None
+    iteration = env.get("KO_REQUEST_ITERATION", "")
+    iteration = int(iteration) if valid_iteration(iteration) else 1
+    ci = env.get("KO_CI", "")
+    if ci not in ("will_run", "needs_a_push"):
+        ci = None
     check = env.get("KO_CHECK_OUTCOME", "")
     if check not in ("passed", "failed"):
         check = "not_run"
@@ -56,14 +65,23 @@ def build(env):
                 break
         if reason is None:
             reason = "invalid_request" if request_id is None else "agent_failed"
+    if opened:
+        outcome = "opened"
+    elif reason in REFUSED_REASONS:
+        outcome = "refused"
+    else:
+        outcome = "failed"
     return {
         "request_id": request_id,
-        "outcome": "opened" if opened else "failed",
+        "outcome": outcome,
+        "iteration": iteration,
         "branch": branch if opened else None,
         "pull_request_url": url if opened else None,
         "check": check if opened else "not_run",
         "reason": reason,
         "canary_id": None,
+        "run_url": run_url(env),
+        "ci": ci if opened else None,
     }
 
 
@@ -77,6 +95,9 @@ def summary(result):
         lines.append(f"- Draft pull request: {result['pull_request_url']}")
     if result["outcome"] == "opened":
         lines.append(f"- Check: {result['check']}")
+        if result["ci"] == "needs_a_push":
+            lines.append("- CI did not start on the pull request: push any commit to the branch, "
+                         "or add the GitHub App described in docs/DEV-REQUESTS.md.")
     else:
         lines.append(f"- Reason: `{result['reason']}`")
     return "\n".join(lines) + "\n"

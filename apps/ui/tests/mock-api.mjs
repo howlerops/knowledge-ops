@@ -6,12 +6,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { customState, devState, handleCustom, seedItem } from "./mock-custom.mjs";
 import { handleMagic, handleMembers, memberState } from "./mock-members.mjs";
+import { devMe } from "./mock-dev.mjs";
 
 const TOKENS = {
   "ann-token": { person: "person-ann", display_name: "Ann", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }] },
   "lea-token": { person: "person-lea", display_name: "Lea", roles: ["admin"], can: ["merge", "resolve_conflict", "manage_skill", "admin"], teams: [] },
   // Dev access (spec 0097): an operator-listed person. `dev` is the mock's own flag, never sent.
   "dan-token": { person: "person-dan", display_name: "Dan", roles: ["member"], can: [], teams: [{ id: "team-sales", name: "Sales" }], dev: true },
+  // Specs 0220 to 0223: a shaper and an operator without a role (their roles are in mock-dev.mjs's state).
+  "sam-token": { person: "person-sam", display_name: "Sam", roles: ["member"], can: [], teams: [] },
+  "otto-token": { person: "person-otto", display_name: "Otto", roles: ["member"], can: [], teams: [] },
   // Signed in by an emailed link with no name given: the name is the start of the address (spec 0208).
   "jo-token": { person: "person-jo", display_name: "jo.park", name_from_email: true, roles: ["member"], can: [], teams: [] },
 };
@@ -813,7 +817,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const { dev, ...rest } = who;
       const named = state.ownNames[who.person];
       const name = named === undefined ? {} : { display_name: named, name_from_email: false };
-      return json(res, 200, { ...rest, ...name, dev_access: dev === true, canary: dev === true ? state.dev.canary : null, tenant: { slug: "northwind", name: state.tenantName } });
+      return json(res, 200, { ...rest, ...name, ...devMe(state, who), tenant: { slug: "northwind", name: state.tenantName } });
     }
     // A person names themselves (PATCH /v1/me): 400 for an empty name, as the server.
     if (p === "/v1/me" && m === "PATCH") {
@@ -873,7 +877,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     }
     if (p.startsWith("/v1/custom/") || p.startsWith("/v1/dev/")) {
       const done = handleCustom({
-        p, m, url, body, who, headers: req.headers, state,
+        p, m, url, body, who, headers: req.headers, state, res,
         json: (status, b) => { json(res, status, b); return true; },
         err: (status, code, message, details) => { err(res, status, code, message, details); return true; },
       });

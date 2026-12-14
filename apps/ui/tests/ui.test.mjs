@@ -3346,6 +3346,8 @@ test("ui_dev_filing_a_request_sends_exactly_the_declared_fields_and_says_no_scre
   await signIn("dan-token", "/vault");
   await visible("Upload files");
   await openDev();
+  // Spec 0221: a starting point comes first; its kind goes with the request.
+  await button("Change words").click();
   await visible("No screenshot is attached");
   assert.equal(await page.getByRole("switch", { name: "Attach a screenshot (not available)" }).isDisabled(), true);
   await visible("This page: /vault");
@@ -3357,10 +3359,13 @@ test("ui_dev_filing_a_request_sends_exactly_the_declared_fields_and_says_no_scre
   await button("Send request").click();
   await until(() => devLog("POST", "/v1/dev/requests").length === 1, "the request");
   const sent = devLog("POST", "/v1/dev/requests")[0].body;
-  assert.deepEqual(sent, { title: "Bigger buttons", description: "The buttons on Vault are too small.", route: "/vault" });
+  assert.deepEqual(sent, { title: "Bigger buttons", description: "The buttons on Vault are too small.", route: "/vault", kind: "words" });
   assert.ok(!("screenshot_png_base64" in sent));
-  await visible("This server has no CI to hand it to yet");
-  await page.getByRole("group", { name: "Request: Bigger buttons" }).waitFor({ state: "visible" });
+  // Spec 0220: filing only saves it; Build it hands it on, and a server with nothing to build on says so.
+  const filed = page.getByRole("group", { name: "Request: Bigger buttons" });
+  await filed.waitFor({ state: "visible" });
+  await filed.getByRole("button", { name: "Build it: Bigger buttons" }).click();
+  await visible("Building is not set up on this server yet");
 });
 
 test("ui_dev_my_requests_show_status_and_the_pull_request_and_a_live_one_can_be_cancelled", async () => {
@@ -3369,10 +3374,10 @@ test("ui_dev_my_requests_show_status_and_the_pull_request_and_a_live_one_can_be_
   await openDev();
   const done = page.getByRole("group", { name: "Request: Wider sidebar" });
   await done.waitFor({ state: "visible" });
-  assert.match(await done.innerText(), /Pull request open/);
-  assert.equal(await done.getByRole("button", { name: "Open the pull request for Wider sidebar" }).count(), 1);
+  assert.match(await done.innerText(), /Ready to try/);
+  assert.equal(await done.getByRole("button", { name: "Open Wider sidebar on GitHub" }).count(), 1);
   const live = page.getByRole("group", { name: "Request: Dark by default" });
-  assert.match(await live.innerText(), /Waiting to start/);
+  assert.match(await live.innerText(), /Starting soon/);
   await live.getByRole("button", { name: "Cancel request: Dark by default" }).click();
   await until(() => devLog("POST", "/v1/dev/requests/req-2/cancel").length === 1, "the cancel");
   await until(async () => /Cancelled/.test(await live.innerText()), "the status");
@@ -3384,7 +3389,7 @@ test("ui_dev_try_this_build_switches_to_the_canary_shows_the_banner_and_goes_bac
   await signIn("dan-token");
   assert.equal(await page.getByRole("group", { name: "Test build in use" }).count(), 0);
   await openDev();
-  await page.getByRole("button", { name: "Try this build: Wider sidebar" }).click();
+  await page.getByRole("button", { name: "Try it: Wider sidebar" }).click();
   await until(() => devLog("POST", "/v1/dev/canary").length === 1, "the switch");
   assert.deepEqual(devLog("POST", "/v1/dev/canary")[0].body, { canary_id: "can-1" });
   // The page reloaded: sign in again and the banner is the way back.
@@ -3407,6 +3412,7 @@ test("ui_dev_a_rate_limit_and_a_failed_hand_over_are_said_plainly", async () => 
   mock.state.dev.rateLimited = true;
   await signIn("dan-token");
   await openDev();
+  await button("New idea").click();
   await field(page, "Title").fill("A");
   await field(page, "What should change").fill("B");
   await button("Send request").click();
@@ -3414,8 +3420,11 @@ test("ui_dev_a_rate_limit_and_a_failed_hand_over_are_said_plainly", async () => 
   mock.state.dev.rateLimited = false;
   mock.state.dev.dispatch = "failed";
   await button("Send request").click();
-  await visible("handing it to CI failed");
   assert.equal(devLog("POST", "/v1/dev/requests").length, 2);
+  // Spec 0220: the hand over happens at Build it, and its failure is said plainly.
+  const filed = page.getByRole("group", { name: "Request: A" });
+  await filed.getByRole("button", { name: "Build it: A" }).click();
+  await visible("the build could not be started");
 });
 
 // ---- Phone width and the keyboard (spec 0101 part d)

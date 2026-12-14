@@ -125,11 +125,13 @@ pub async fn healthz() -> Json<Value> {
 // ---------------------------------------------------------------- me
 
 pub async fn me(
+    axum::extract::State(state): axum::extract::State<ApiState>,
     auth: Authed,
     axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
     headers: axum::http::HeaderMap,
 ) -> ApiResult<Json<Value>> {
-    let dev_access = crate::dev::has_access(&extras.dev, &auth).await?;
+    // Dev role, operator flag and unread count (specs 0220 to 0223).
+    let (dev_access, dev) = crate::dev::me_fields(&state, &extras.dev, &auth).await?;
     // The canary the UI is being served from for this person right now, if any (spec 0100).
     let canary = crate::dev::active_for(&extras.dev, &auth, &headers, dev_access)
         .await
@@ -182,6 +184,9 @@ pub async fn me(
         "roles": principal.roles,
         "can": can,
         "dev_access": dev_access,
+        "dev_role": dev["dev_role"],
+        "dev_operator": dev["dev_operator"],
+        "dev_unread": dev["dev_unread"],
         "canary": canary,
         "local_mods": local_mods.as_str(),
         "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },

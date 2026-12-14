@@ -68,6 +68,17 @@ pub use dev::{
     MemoryRequests, NoDispatcher, RateWindow, Reported, RequestStatus, RequestsError, ResultReport,
     Screenshot,
 };
+// Specs 0220 to 0223 (additive).
+pub use dev::{
+    Budget as DevBudget, CiStart as DevCiStart, Confidence as DevConfidence, DISPATCH_FAILED,
+    DevLimits, DevRole, DispatchAction, Effects as DevEffects, Event as DevEvent,
+    EventKind as DevEventKind, FreeSpace as DevFreeSpace, Kind as DevKind, Lane as DevLane,
+    MAX_FOLLOW_UP_CHARS, NOT_CONFIGURED_MESSAGE, Notification as DevNotification,
+    NotificationKind as DevNotificationKind, Notify as DevNotify, PgChangeRequests,
+    Plan as DevPlan, Pointed as DevPointed, Question as DevQuestion, READY_FAILED, SCREEN_MAP,
+    Shape as DevShape, ShapeState as DevShapeState, Theme as DevTheme, Viewport as DevViewport,
+    erase_requester, shape_system_prompt,
+};
 pub use download::{MemoryTickets, PgTicketStore, TicketStore};
 pub use error::ApiError;
 pub use idle::{

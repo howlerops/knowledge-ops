@@ -46,7 +46,7 @@ pub const COOKIE_MAX_AGE_SECONDS: u32 = 8 * 60 * 60;
 
 /// The canary directory is not usable. Names the variable, never the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("KO_UI_CANARY_DIR must be an existing directory")]
+#[error("KO_UI_CANARY_DIR must be a directory, or a new one in an existing directory")]
 pub struct CanaryDirError;
 
 /// A directory of canary bundles, checked once at start.
@@ -56,12 +56,35 @@ pub struct CanaryDir {
 }
 
 impl CanaryDir {
+    /// Opens the directory, creating it (mode 0700) when it is missing and its parent exists
+    /// (spec 0222).
     pub fn open(dir: &Path) -> Result<Self, CanaryDirError> {
+        if std::fs::symlink_metadata(dir).is_err() {
+            let parent_ok = dir
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .is_some_and(Path::is_dir);
+            if !parent_ok {
+                return Err(CanaryDirError);
+            }
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(dir).map_err(|_| CanaryDirError)?;
+        }
         let root = std::fs::canonicalize(dir).map_err(|_| CanaryDirError)?;
         if !root.is_dir() {
             return Err(CanaryDirError);
         }
         Ok(Self { root })
+    }
+
+    /// The directory's real path.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The real path of bundle `id`, if there is one: `id` has the canary shape, names a
@@ -173,7 +196,7 @@ pub(super) struct Select {
 /// `ko_canary` cookie is set (HttpOnly, SameSite=Lax, 8 hours, Secure over https) and the ledger
 /// gets `dev_canary.selected` with the request and canary ids.
 pub(super) async fn select(
-    DevAuthed(auth): DevAuthed,
+    DevAuthed(auth, _): DevAuthed,
     Extension(extras): Extension<Arc<ApiExtras>>,
     headers: HeaderMap,
     uri: Uri,
@@ -222,7 +245,7 @@ pub(super) async fn select(
 /// `DELETE /v1/dev/canary`: back to the normal UI. Dev access only (a person who lost it is on
 /// the normal UI already, and their cookie is ignored until it expires).
 pub(super) async fn clear(
-    DevAuthed(_auth): DevAuthed,
+    DevAuthed(_auth, _): DevAuthed,
     headers: HeaderMap,
     uri: Uri,
 ) -> ApiResult<Response> {

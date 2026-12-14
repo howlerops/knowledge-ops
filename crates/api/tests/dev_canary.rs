@@ -3,6 +3,11 @@
 //! Spec 0100: what CI reports for a change request (the signed callback) and the canary UI
 //! bundles a person with dev access can switch their own session to.
 //!
+//! Since 0220 a request is built only once its plan is approved, so `Env::file` files and
+//! approves; up to five builds run at once here so that several requests can wait for results.
+//! Since 0222 a result may name only a bundle that is stored, so results with a canary make it
+//! on disk first.
+//!
 //! The test world's people have no emails, so this file adds its own (with emails) and mounts its
 //! own router, with a normal UI directory and a canary directory on disk, over the world's
 //! runtime. Nothing here edits `tests/common`. The signature is computed here with the `hmac`
@@ -22,8 +27,9 @@ use common::{Fixture, Resp, World};
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use ko_api::{
-    ApiExtras, ApiState, CallbackConfig, CanaryDir, ChangeDispatcher, DevAccess, DevSettings,
-    DispatchError, DispatchRequest, Identity, MemoryRequests, dev_from, router_with_ui_and,
+    ApiExtras, ApiState, CallbackConfig, CanaryDir, ChangeDispatcher, DevAccess, DevLimits,
+    DevSettings, DispatchError, DispatchRequest, Identity, MemoryRequests, dev_from,
+    router_with_ui_and,
 };
 use ko_auth::{ManualClock, Secret};
 use ko_kernel::{Person, PersonId};
@@ -114,6 +120,12 @@ fn settings(env_parts: &EnvParts, access: &str, callback: bool) -> DevSettings {
         .with_requests(env_parts.requests.clone())
         .with_clock(Arc::new(env_parts.clock.clone()))
         .with_dispatcher(Arc::new(Recorder::default()))
+        .with_limits(DevLimits {
+            max_running: 5,
+            runs_per_person: 1000,
+            runs_per_month: 10_000,
+            ..DevLimits::default()
+        })
         .with_canary_dir(CanaryDir::open(env_parts.canaries).unwrap());
     if callback {
         s = s.with_callback(CallbackConfig::new(Secret::new(SECRET), REPO).unwrap());
@@ -294,7 +306,8 @@ impl Env {
         .await
     }
 
-    /// A change request filed by `token`'s person; returns its id.
+    /// A change request filed by `token`'s person, its plan approved and its build started;
+    /// returns its id.
     async fn file(&self, token: &str) -> String {
         let r = self
             .post(
@@ -304,7 +317,13 @@ impl Env {
             )
             .await;
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
-        r.json()["id"].as_str().unwrap().to_owned()
+        let id = r.json()["id"].as_str().unwrap().to_owned();
+        let a = self
+            .post(&format!("/v1/dev/requests/{id}/approve"), token, json!({}))
+            .await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+        assert_eq!(a.json()["status"], json!("dispatched"), "{}", a.text());
+        id
     }
 
     /// Sends `body` to the callback with the given header (or none).
@@ -353,6 +372,24 @@ impl Env {
         out
     }
 
+    /// Files a request as `token` and records it opened with `canary` as its canary straight in
+    /// the store, whatever is on disk: a bundle that went bad after it was stored. (A result
+    /// naming a bundle that is not stored is refused since 0222.)
+    async fn owns_unchecked(&self, token: &str, canary: &str) -> String {
+        use ko_api::{ChangeRequests, DevEffects, RequestStatus};
+        let id = self.file(token).await;
+        let mut set = |r: &mut ko_api::ChangeRequest| {
+            r.status = RequestStatus::Opened;
+            r.canary_id = Some(canary.to_owned());
+            Ok(Some(DevEffects::default()))
+        };
+        self.requests
+            .update(&id, None, start_time(), &mut set)
+            .await
+            .unwrap();
+        id
+    }
+
     /// Files a request as `token` and has CI report it opened with `canary` as its canary; makes
     /// the bundle on disk.
     async fn with_canary(&self, token: &str, canary: &str) -> String {
@@ -398,6 +435,11 @@ async fn a_good_signature_moves_the_request_and_fills_its_fields_and_the_ledger_
     let id = e.file(&e.dev.1).await;
     assert_eq!(e.request(&e.dev.1, &id).await["status"], "dispatched");
 
+    // A canary id that names no stored bundle is refused (0222), and changes nothing.
+    let r = e.result(&id, &opened(&id, Some("canarya1b2c3"))).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text());
+    assert_eq!(e.request(&e.dev.1, &id).await["status"], "dispatched");
+    bundle(e.canaries.path(), "canarya1b2c3");
     let r = e.result(&id, &opened(&id, Some("canarya1b2c3"))).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     assert_eq!(
@@ -416,9 +458,14 @@ async fn a_good_signature_moves_the_request_and_fills_its_fields_and_the_ledger_
     let kinds: Vec<&str> = ledger.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         kinds,
-        ["request.filed", "request.dispatched", "request.opened"]
+        [
+            "request.filed",
+            "request.approved",
+            "request.dispatched",
+            "request.opened"
+        ]
     );
-    assert_eq!(ledger[2].1, json!("system"));
+    assert_eq!(ledger[3].1, json!("system"));
     assert!(e.w.history_contains(&e.f, &id).await);
 }
 
@@ -446,7 +493,10 @@ async fn every_outcome_of_write_result_maps_to_its_state() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let v = e.request(&e.dev.1, &c).await;
     assert_eq!(v["status"], "failed");
-    assert_eq!(v["reason"], "the agent did not finish");
+    assert_eq!(
+        v["reason"],
+        "The assistant stopped before it finished. Try asking again, with more detail."
+    );
     assert_eq!(v["branch"], Value::Null);
     assert_eq!(v["pull_request_url"], Value::Null);
 
@@ -456,7 +506,7 @@ async fn every_outcome_of_write_result_maps_to_its_state() {
     assert_eq!(e.result(&d, &body).await.json()["status"], "refused");
     assert_eq!(
         e.request(&e.dev.1, &d).await["reason"],
-        "the agent made no changes"
+        "Nothing was changed. The request may need more detail."
     );
 
     let kinds: Vec<String> = e.ledger().await.into_iter().map(|(k, _)| k).collect();
@@ -711,6 +761,8 @@ async fn a_replay_changes_nothing_and_a_different_result_is_a_conflict() {
     assert_eq!(e.request(&e.dev.1, &id).await, before);
 
     // A canary id may be added later by an otherwise identical report, once.
+    bundle(e.canaries.path(), "canarya1b2c3");
+    bundle(e.canaries.path(), "canaryzzzzzz");
     let r = e.result(&id, &opened(&id, Some("canarya1b2c3"))).await;
     assert_eq!(r.json()["changed"], true, "{}", r.text());
     assert_eq!(e.request(&e.dev.1, &id).await["canary_id"], "canarya1b2c3");
@@ -737,6 +789,7 @@ async fn a_cancelled_request_stays_cancelled_and_a_canary_id_has_one_owner() {
     assert_eq!(e.request(&e.dev.1, &id).await["status"], "cancelled");
 
     // Two requests cannot hold the same canary id, whoever filed them.
+    bundle(e.canaries.path(), "canarya1b2c3");
     let first = e.file(&e.dev.1).await;
     assert_eq!(
         e.result(&first, &opened(&first, Some("canarya1b2c3")))
@@ -1247,10 +1300,12 @@ async fn another_dev_person_cannot_select_or_use_a_canary_that_is_not_theirs() {
 #[tokio::test]
 async fn a_canary_must_exist_on_disk_as_a_real_bundle_with_an_index() {
     let e = env().await;
-    // Owned, but the bundle is not on disk (not uploaded yet).
+    // Owned, but the bundle is not on disk: a result cannot name it, and a record of it whose
+    // files are gone is no bundle either.
     let id = e.file(&e.dev.1).await;
     let r = e.result(&id, &opened(&id, Some("notonyetdisk1"))).await;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    e.owns_unchecked(&e.dev.1, "notonyetdisk1").await;
     let r = e
         .post(
             "/v1/dev/canary",
@@ -1270,8 +1325,7 @@ async fn a_canary_must_exist_on_disk_as_a_real_bundle_with_an_index() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     // A plain file named like a bundle is not one.
-    let id2 = e.file(&e.dev.1).await;
-    e.result(&id2, &opened(&id2, Some("filenotdir01"))).await;
+    e.owns_unchecked(&e.dev.1, "filenotdir01").await;
     std::fs::write(e.canaries.path().join("filenotdir01"), "x").unwrap();
     let r = e
         .post(
@@ -1416,9 +1470,11 @@ async fn a_symlinked_bundle_and_a_symlink_out_of_a_bundle_are_refused() {
     )
     .unwrap();
     for id in [linked, linked_in] {
+        // A result cannot name it; a record of it is still refused when used.
         let req = e.file(&e.dev.1).await;
         let r = e.result(&req, &opened(&req, Some(id))).await;
-        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text());
+        e.owns_unchecked(&e.dev.1, id).await;
         let r = e
             .post("/v1/dev/canary", &e.dev.1, json!({ "canary_id": id }))
             .await;
@@ -1482,8 +1538,7 @@ async fn a_symlinked_bundle_and_a_symlink_out_of_a_bundle_are_refused() {
 
     // A bundle whose index.html is a link out of it is not a bundle.
     let bad = "badindexbundl";
-    let req = e.file(&e.dev.1).await;
-    e.result(&req, &opened(&req, Some(bad))).await;
+    e.owns_unchecked(&e.dev.1, bad).await;
     std::fs::create_dir_all(e.canaries.path().join(bad)).unwrap();
     symlink(
         outside.path().join("index.html"),

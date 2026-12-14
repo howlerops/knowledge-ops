@@ -32,9 +32,17 @@ import type {
   CustomItem,
   CustomItemRow,
   CustomKind,
+  DevAccessChange,
+  DevAccessEntry,
+  DevAccessInput,
+  DevAccessList,
   DevFiled,
+  DevLane,
+  DevNotification,
+  DevPlanInput,
   DevRequest,
   DevRequestInput,
+  DevRequestList,
   Effective,
   ErrorBody,
   Erased,
@@ -76,6 +84,17 @@ import type {
   NodeView,
   SearchNode,
 } from "./types";
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/** Bytes as base64 (no `btoa`: not every runtime the app runs in has it). */
+function base64(b: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < b.length; i += 3) {
+    const n = (b[i] << 16) | ((b[i + 1] ?? 0) << 8) | (b[i + 2] ?? 0);
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < b.length ? B64[(n >> 6) & 63] : "=") + (i + 2 < b.length ? B64[n & 63] : "=");
+  }
+  return out;
+}
 
 /** A failed API call: HTTP status (0 for a network failure), stable code, safe message. */
 /** How many conflicts one request asks for (the server's default and a fine page). */
@@ -774,6 +793,35 @@ export const api = {
   /** Back to the normal build. */
   async clearCanary(): Promise<void> {
     await send("DELETE", "/v1/dev/canary");
+  },
+  // Specs 0220 to 0223 (the shared contract's routes R2 to R20)
+  devRequestList: (scope: "mine" | "all") => json<DevRequestList>("GET", `/v1/dev/requests?scope=${scope}`),
+  devRequest: (id: string) => json<DevRequest>("GET", `/v1/dev/requests/${encodeURIComponent(id)}`),
+  editDevRequest: (id: string, body: { title?: string; description?: string }) =>
+    json<DevRequest>("PATCH", `/v1/dev/requests/${encodeURIComponent(id)}`, body),
+  shapeDevRequest: (id: string) => json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/shape`, {}),
+  answerDevRequest: (id: string, answers: { id: string; answer: string }[]) =>
+    json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/answers`, { answers }),
+  approveDevRequest: (id: string, plan?: DevPlanInput) =>
+    json<DevFiled>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/approve`, plan ? { plan } : {}),
+  setDevLane: (id: string, lane: DevLane) => json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/lane`, { lane }),
+  reviseDevRequest: (id: string, message: string) =>
+    json<DevFiled>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/revise`, { message }),
+  looksGood: (id: string) => json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/looks-good`, {}),
+  /** A before or after picture of a request (R12), as a `data:` URL an `Image` shows: the bytes need the session. */
+  async devScreenshot(id: string, which: "before" | "after"): Promise<string> {
+    const res = await send("GET", `/v1/dev/requests/${encodeURIComponent(id)}/screenshots/${which}`);
+    return `data:image/png;base64,${base64(new Uint8Array(await res.arrayBuffer()))}`;
+  },
+  devNotifications: () => json<{ unread: number; items: DevNotification[] }>("GET", "/v1/dev/notifications"),
+  readDevNotifications: (body: { ids: string[] } | { all: true }) => json<{ unread: number }>("POST", "/v1/dev/notifications/read", body),
+  devAccess: () => json<DevAccessList>("GET", "/v1/dev/access"),
+  addDevAccess: (input: DevAccessInput) => json<DevAccessEntry>("POST", "/v1/dev/access", input),
+  changeDevAccess: (id: string, body: { role?: string; monthly_runs?: number | null }) =>
+    json<DevAccessEntry>("PATCH", `/v1/dev/access/${encodeURIComponent(id)}`, body),
+  removeDevAccess: (id: string) => json<{ removed: true }>("DELETE", `/v1/dev/access/${encodeURIComponent(id)}`),
+  async devAccessAudit(limit = 50): Promise<DevAccessChange[]> {
+    return (await json<{ changes: DevAccessChange[] }>("GET", `/v1/dev/access/audit?limit=${limit}`)).changes;
   },
 
   async ledger(limit: number): Promise<LedgerCommit[]> {

@@ -14,6 +14,9 @@ use url::{Host, Url};
 
 /// What a dispatcher is given: the request and who filed it, as an id. Never an email and
 /// never tenant data. The screenshot is not here (workflow inputs are small; CI fetches it).
+///
+/// These become the workflow's ten inputs (C10). Title, description, route, plan, follow-up and
+/// pointed were typed by a person (the plan possibly by an assistant): all hostile text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchRequest {
     pub request_id: String,
@@ -21,6 +24,39 @@ pub struct DispatchRequest {
     pub description: String,
     pub route: Option<String>,
     pub requested_by: PersonId,
+    /// `build`, `revise` or `ready` (spec 0220, 0222).
+    pub action: DispatchAction,
+    /// `ui` or `wide`.
+    pub lane: super::store::Lane,
+    /// 1 to 99.
+    pub iteration: u32,
+    /// The approved plan as plain text (at most 6000 characters), empty when none.
+    pub plan: String,
+    /// The person's "Ask for a change" message (at most 4000), empty when none.
+    pub follow_up: String,
+    /// One line on what the person pointed at (at most 1000), empty when none.
+    pub pointed: String,
+}
+
+/// What the workflow is asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchAction {
+    /// The first build of a request, or a build again when it has no branch.
+    Build,
+    /// A follow-up on the request's branch.
+    Revise,
+    /// Take the draft pull request out of draft (not a build).
+    Ready,
+}
+
+impl DispatchAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Revise => "revise",
+            Self::Ready => "ready",
+        }
+    }
 }
 
 /// Why a dispatch did not happen. Every variant prints fixed text (and at most an HTTP status
@@ -186,6 +222,12 @@ impl ChangeDispatcher for GithubWorkflowDispatcher {
                 "description": request.description,
                 // Workflow inputs are strings: no route is the empty string.
                 "route": request.route.as_deref().unwrap_or(""),
+                "action": request.action.as_str(),
+                "lane": request.lane.as_str(),
+                "iteration": request.iteration.to_string(),
+                "plan": request.plan,
+                "follow_up": request.follow_up,
+                "pointed": request.pointed,
             },
         });
         let sent = self

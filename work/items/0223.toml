@@ -1,0 +1,9 @@
+id = "0223"
+title = "Who may use the dev panel, edited in the app by the operator"
+spec = "docs/specs/0223-dev-access-in-the-app.md"
+wave = "116"
+kind = "code"
+depends_on = ["0220"]
+owns = ["crates/api/src/dev.rs", "crates/api/src/dev/**", "crates/api/src/config.rs", "crates/api/src/routes.rs", "crates/api/src/lib.rs", "crates/api/src/serve.rs", "crates/api/src/signin.rs", "crates/api/Cargo.toml", "crates/api/tests/dev_*.rs", "crates/api/AGENTS.md", "crates/control-pg/src/dev.rs", "crates/control-pg/src/lib.rs", "crates/control-pg/src/migrate.rs", "crates/control-pg/migrations/**", "crates/control-pg/tests/dev_*.rs", "crates/control-pg/AGENTS.md", ".github/workflows/dev-request.yml", ".github/workflows/dev-request-closed.yml", "scripts/dev/**", "docs/DEV-REQUESTS.md", "apps/ui/src/screens/DevPanel.tsx", "apps/ui/src/screens/Dev*.tsx", "apps/ui/src/state/dev.ts", "apps/ui/src/api/types.ts", "apps/ui/src/api/client.ts", "apps/ui/src/shell/Chrome.tsx", "apps/ui/tests/dev.test.mjs", "apps/ui/tests/mock-dev.mjs", "apps/ui/tests/mock-custom.mjs", "apps/ui/tests/mock-api.mjs", "apps/ui/tests/run.mjs", "apps/ui/tests/ui.test.mjs"]
+crates = ["ko-api", "ko-control-pg"]
+harness = "claude-code-standard"

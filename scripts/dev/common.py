@@ -14,16 +14,34 @@ MAX_TITLE = 120
 MAX_DESCRIPTION = 8000
 MAX_ROUTE = 512
 
+# The codes of docs/specs/0220 C3 the workflow can send. The server turns each into a sentence.
 REASONS = (
     "invalid_request",
     "not_configured",
     "agent_failed",
     "no_changes",
     "patch_refused",
+    "outside_lane",
     "patch_does_not_apply",
     "push_failed",
     "pull_request_failed",
+    "branch_changed",
+    "ready_failed",
 )
+# Codes that mean the agent's work was looked at and not used: the result's outcome is `refused`.
+REFUSED_REASONS = ("no_changes", "patch_refused", "outside_lane")
+
+# Dispatch inputs of docs/specs/0220 C10 (the server sends them; all strings).
+ACTIONS = ("build", "revise", "ready")
+LANES = ("ui", "wide")
+ITERATION = re.compile(r"[1-9][0-9]?")  # 1 to 99
+MAX_PLAN = 6000
+MAX_FOLLOW_UP = 4000
+MAX_POINTED = 1000
+
+# A pull request or run link may only be a plain https address.
+PLAIN_URL = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+")
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class Refused(Exception):
@@ -36,6 +54,25 @@ class Refused(Exception):
 
 def valid_request_id(value):
     return isinstance(value, str) and REQUEST_ID.fullmatch(value) is not None
+
+
+def valid_iteration(value):
+    return isinstance(value, str) and ITERATION.fullmatch(value) is not None
+
+
+def branch_of(request_id):
+    """The request's branch, `dev/<id>`, or None for an id that is not valid."""
+    return f"dev/{request_id}" if valid_request_id(request_id) else None
+
+
+def run_url(env):
+    """This run's page, built from the runner's own variables, or None when they are not plain."""
+    server = env.get("GITHUB_SERVER_URL", "")
+    repo = env.get("GITHUB_REPOSITORY", "")
+    run_id = env.get("GITHUB_RUN_ID", "")
+    if server != "https://github.com" or not REPOSITORY.fullmatch(repo) or not re.fullmatch(r"[0-9]{1,20}", run_id):
+        return None
+    return f"{server}/{repo}/actions/runs/{run_id}"
 
 
 def _drop_controls(text, keep_newline):

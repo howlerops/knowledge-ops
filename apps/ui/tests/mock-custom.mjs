@@ -1,5 +1,6 @@
 // The customisation and dev-access routes of the mock API (specs 0098, 0097 and 0100), kept to the
 // shapes and refusals of crates/api (custom.rs, custom/schema.rs, dev.rs). Change both together.
+import { devState, handleDev } from "./mock-dev.mjs";
 import crypto from "node:crypto";
 
 export const TEAMS = { "team-sales": "Sales", "team-ops": "Operations" };
@@ -174,13 +175,11 @@ function effective(state, who) {
   return { ...out, order: ["org_mandatory", "personal", "team", "org", "default"], skipped };
 }
 
-/** The dev routes and canary: a 404 for everyone without the flag, as the server answers. */
-export function devState() {
-  return { requests: [], seq: 0, dispatch: "not_configured", failReason: "the dispatcher answered HTTP 502", canary: null, canaryBundles: [], rateLimited: false };
-}
+/** The dev routes (specs 0097, 0100, 0220 to 0223) live in mock-dev.mjs. */
+export { devState };
 
 /** Handles /v1/custom/* and /v1/dev/*. Returns true when it answered. */
-export function handleCustom({ p, m, url, body, who, headers, state, json, err }) {
+export function handleCustom({ p, m, url, body, who, headers, state, json, err, res }) {
   const respondInvalid = (e) => err(422, "invalid_item", "the item is not valid", { path: e.path, reason: e.reason });
   const wrap = (fn) => { try { return fn(); } catch (e) { if (e instanceof Invalid) return respondInvalid(e); throw e; } };
   const find = (id) => { const it = state.custom.items.find((x) => x.id === id); return it && sees(state, who, it) ? it : null; };
@@ -275,46 +274,7 @@ export function handleCustom({ p, m, url, body, who, headers, state, json, err }
     json(200, { id: it.id, enabled: on }); return true;
   }
 
-  // ---- dev access: the same 404 as an unknown path for anyone without the flag
-  if (p.startsWith("/v1/dev/")) {
-    if (!who.dev) return err(404, "not_found", "not found");
-    const dev = state.dev;
-    const view1 = (x) => ({ id: x.id, status: x.status, title: x.title, description: x.description, route: x.route ?? null, has_screenshot: x.has_screenshot, reason: x.reason ?? null, branch: x.branch ?? null, pull_request_url: x.pull_request_url ?? null, canary_id: x.canary_id ?? null, created_at: x.created_at, updated_at: x.updated_at });
-    if (p === "/v1/dev/requests" && m === "POST") {
-      const allowed = ["title", "description", "route", "screenshot_png_base64"];
-      if (!isObj(body) || Object.keys(body).some((k) => !allowed.includes(k))) return err(400, "bad_request", "the body is not a valid change request");
-      if (typeof body.title !== "string" || body.title.trim() === "" || body.title.length > 120) return err(422, "invalid_request", "the title must be 1 to 120 characters");
-      if (typeof body.description !== "string" || body.description.trim() === "" || body.description.length > 8000) return err(422, "invalid_request", "the description must be 1 to 8000 characters");
-      if (dev.rateLimited) return err(429, "rate_limited", "too many change requests; try again later", { retry_after_seconds: 1800 });
-      const id = `cr_mock${String(++dev.seq).padStart(4, "0")}`;
-      const at = new Date(Date.UTC(2026, 11, 5, 10, 0, dev.seq)).toISOString();
-      const status = dev.dispatch === "dispatched" ? "dispatched" : dev.dispatch === "failed" ? "failed" : "queued";
-      dev.requests.unshift({ id, person: who.person, status, title: body.title, description: body.description, route: body.route ?? null, has_screenshot: !!body.screenshot_png_base64, reason: dev.dispatch === "failed" ? dev.failReason : null, created_at: at, updated_at: at });
-      const out = { id, status, dispatch: dev.dispatch };
-      if (dev.dispatch === "failed") out.reason = dev.failReason;
-      if (dev.dispatch === "not_configured") out.message = "dispatch is not configured; the request stays queued";
-      json(201, out); return true;
-    }
-    if (p === "/v1/dev/requests" && m === "GET") { json(200, { requests: dev.requests.filter((x) => x.person === who.person).map(view1) }); return true; }
-    if ((r = p.match(/^\/v1\/dev\/requests\/([^/]+)\/cancel$/)) && m === "POST") {
-      const x = dev.requests.find((y) => y.id === r[1] && y.person === who.person);
-      if (!x) return err(404, "not_found", "not found");
-      if (!["queued", "dispatched"].includes(x.status)) return err(409, "not_cancellable", "the change request can no longer be cancelled");
-      x.status = "cancelled"; json(200, view1(x)); return true;
-    }
-    if ((r = p.match(/^\/v1\/dev\/requests\/([^/]+)$/)) && m === "GET") {
-      const x = dev.requests.find((y) => y.id === r[1] && y.person === who.person);
-      if (!x) return err(404, "not_found", "not found");
-      json(200, view1(x)); return true;
-    }
-    if (p === "/v1/dev/canary" && m === "POST") {
-      const own = dev.requests.find((y) => y.person === who.person && y.canary_id === body?.canary_id);
-      if (!own || !dev.canaryBundles.includes(body.canary_id)) return err(404, "not_found", "not found");
-      dev.canary = body.canary_id; dev.canarySwitches = (dev.canarySwitches ?? 0) + 1;
-      json(200, { canary_id: dev.canary }); return true;
-    }
-    if (p === "/v1/dev/canary" && m === "DELETE") { dev.canary = null; json(200, { canary_id: null }); return true; }
-    return err(404, "not_found", "not found");
-  }
+  // ---- dev access: mock-dev.mjs answers (a 404 for anyone without access, as the server)
+  if (p.startsWith("/v1/dev/")) return handleDev({ p, m, url, body, who, state, json, err, res });
   return false;
 }
