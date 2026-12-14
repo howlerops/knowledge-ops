@@ -257,6 +257,7 @@ the value key in `values.yaml`.
 | `KO_DEV_TENANT_NAME` | both | the slug, capitalised | no | not set | Display name of the bootstrap tenant (`serve.rs`). |
 | `KO_DEV_ADMIN_EMAIL` | both | `admin@dev.example` | no | `server.devAdminEmail` | Email of the bootstrap admin. |
 | `KO_DEV_TOKEN` | both | none | one of this or `KO_OIDC_ISSUER` | `secrets.devToken` (Secret) | Bearer token of the bootstrap admin. Dev tokens exist only while it is set. The server refuses to start with neither this nor `KO_OIDC_ISSUER`. Treat it as a password, and leave it unset in production once sign-in works. |
+| `KO_DEV_TOKEN_SIGNIN` | both | `off` when mail or OIDC sign-in is set up, else `on` | no | not set | Spec 0217: whether `/auth/config` offers the dev token box on the sign-in screen. `on` or `off`. Wrong dev token guesses are rate limited per client either way. See docs/DEPLOY-SIGNIN-LIMITS.md. |
 | `KO_PROVIDER` | both | `anthropic` | no | `server.provider` | `anthropic` or `openai`, case-insensitive. Sets the environment default model provider. |
 | `ANTHROPIC_API_KEY` | both | none | **yes** with `anthropic` | `secrets.anthropicApiKey` (Secret) | Anthropic API key. |
 | `KO_MODEL` | both | `claude-fable-5-2` (anthropic) | **yes** with `openai` | `server.model` | Model name. |
