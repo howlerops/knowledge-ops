@@ -308,6 +308,8 @@ and the server says nothing is configured (HTTP 501) rather than guessing.
 | `KO_TTS_API_KEY` or `KO_TTS_KEY_NAME`, `KO_TTS_SELF_HOSTED` | unset | Secret key `speech.tts.apiKeyKey`, `speech.tts.selfHosted` | As for embeddings. |
 | `KO_QUOTA_QUESTIONS_PER_DAY` | unlimited | `quotas.questionsPerDay` | Questions each workspace may ask per UTC day. Over the limit: HTTP 429 `quota_exceeded`, no model is called. The call that crosses the limit completes; the next is refused. |
 | `KO_QUOTA_TOKENS_PER_DAY` | unlimited | `quotas.tokensPerDay` | Model tokens (input plus output) each workspace may use per UTC day; same behaviour. |
+| `KO_QUOTA_STORAGE_BYTES` | unlimited | not in the chart yet | Bytes of stored files each workspace may keep, counting unfinished part-uploads (spec 0216). Over the limit: HTTP 429 `quota_exceeded` with a plain message. The Fly app sets about 2 GB on its 3 GB volume. |
+| `KO_MIN_FREE_MB` | `300` | not in the chart yet | Free space the data directory must keep (spec 0216). An upload or part that would go below it is refused with HTTP 507 `insufficient_storage`. |
 | `KO_SLACK_SIGNING_SECRET` | unset | `slack.enabled`, Secret key `slack.signingSecretKey` | Mounts the Slack routes (`/slack/*`). A Secret value. Needs `KO_SLACK_BOT_TOKEN`. |
 | `KO_SLACK_BOT_TOKEN` | unset | Secret key `slack.botTokenKey` | The bot token used to post replies. A Secret value. |
 | `KO_SLACK_API_BASE` | `https://slack.com/api/` | `slack.apiBase` | Slack's API address, for a test double. |
