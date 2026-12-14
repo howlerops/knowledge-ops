@@ -1,0 +1,6 @@
+id = "0222"
+commit = "1d357c0"
+landed_at = "2026-12-14T16:10:47Z"
+agent = "worker-0222"
+tests_passed = 65
+notes = "dev-request workflow rewritten: agent, check, PR, report, preview and delivery jobs with callbacks; follow-ups on the same request. Waits on Jacob's dispatch token and agent key."

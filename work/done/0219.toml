@@ -1,0 +1,6 @@
+id = "0219"
+commit = "5003e5f"
+landed_at = "2026-12-14T15:13:51Z"
+agent = "worker-0219"
+tests_passed = 18
+notes = "Plain network errors, timeouts, stream recovery, held question across sign-out, per-person drafts, 16px inputs, 44pt targets, Save above the keyboard. Not checked on a real iPhone."

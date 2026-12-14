@@ -1,0 +1,6 @@
+id = "0218"
+commit = "5003e5f"
+landed_at = "2026-12-14T15:13:51Z"
+agent = "worker-0218"
+tests_passed = 134
+notes = "Answers, packs, chat history and skills drop sources the asker can no longer read; data framing in prompts; ledger messages use person ids. Conflicts view and MCP conflict tools can still quote a relabelled side."

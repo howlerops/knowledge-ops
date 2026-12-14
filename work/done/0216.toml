@@ -1,0 +1,6 @@
+id = "0216"
+commit = "5003e5f"
+landed_at = "2026-12-14T15:13:51Z"
+agent = "worker-0216"
+tests_passed = 97
+notes = "Free-space floor, storage quota in fly.toml, video temp copy, per-part progress, stuck-Pending sweep, file ingest beside the lane, whisper time limits; 507 and 413 answers. Claim extraction still runs on the lane, in batches of 4."

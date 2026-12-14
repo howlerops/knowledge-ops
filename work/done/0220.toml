@@ -1,0 +1,6 @@
+id = "0220"
+commit = "1d357c0"
+landed_at = "2026-12-14T16:10:47Z"
+agent = "worker-0220"
+tests_passed = 32
+notes = "Change requests saved with history, plan approval before build, caps and stale-run sweep, erasure blanks requester. Shaping off by default, so no model calls until KO_DEV_SHAPING is on."
