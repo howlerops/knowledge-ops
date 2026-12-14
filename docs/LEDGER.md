@@ -243,6 +243,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0217 | Sign-in limits per person, daily link caps, per-person MCP tokens, no permanent admin token | 115 | code | claude-code-standard | ready |  |
 | 0218 | Answers respect lost access; an erased person's name leaves the ledger | 115 | code | claude-code-standard | ready |  |
 | 0219 | The phone app survives ordinary network and session hiccups | 115 | code | claude-code-standard | ready |  |
+| 0220 | Dev requests work end to end: stored in Postgres, callbacks, CI, caps, UI lane, plain words | 116 | code | claude-code-standard | ready |  |
+| 0221 | The shape step: templates, point at it, questions and an approved plan | 116 | code | claude-code-standard | blocked |  |
+| 0222 | Try it, before and after pictures, ask for a change, hand to an engineer, notifications | 116 | code | claude-code-standard | blocked |  |
+| 0223 | Who may use the dev panel, edited in the app by the operator | 116 | code | claude-code-standard | blocked |  |
 
 <!-- adlc:end -->
 

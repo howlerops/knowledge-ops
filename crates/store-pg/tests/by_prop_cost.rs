@@ -623,12 +623,17 @@ async fn a_narrow_value_stays_on_the_narrow_statement_and_an_expired_mark_is_a_t
 // ---- the index: migration from 0157 and statistics -----------------------------------------
 
 async fn typed_indexes(pool: &PgPool) -> Vec<(String, bool)> {
+    // Only this test's own schema is read before pg_get_indexdef runs: other tests drop their
+    // schemas at the same time, and pg_get_indexdef on a dropped index fails (seen in CI).
     sqlx::query_as(
-        "SELECT c.relname::text, x.indisvalid FROM pg_index x JOIN pg_class c ON c.oid = x.indexrelid \
-           JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND (pg_get_indexdef(x.indexrelid) LIKE '%node_text_key(%' \
-             OR pg_get_indexdef(x.indexrelid) LIKE '%jsonb_set(%')",
+        "WITH mine AS MATERIALIZED ( \
+           SELECT c.relname::text AS relname, x.indisvalid, x.indexrelid FROM pg_index x \
+             JOIN pg_class c ON c.oid = x.indexrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+           WHERE n.nspname = current_schema()) \
+         SELECT relname, indisvalid FROM mine \
+         WHERE pg_get_indexdef(indexrelid) LIKE '%node_text_key(%' \
+            OR pg_get_indexdef(indexrelid) LIKE '%jsonb_set(%'",
     )
     .fetch_all(pool)
     .await
