@@ -176,6 +176,16 @@ pub async fn erase_person(
     // them. Other processes' sessions are refused by the check in `Authed` on their next
     // request, so nothing waits on this call.
     let revoked = state.auth.revoke(&target).await?;
+    // Spec 0220: their name and address on in-app developer change requests are blanked.
+    crate::dev::erase_requester(&extras.dev, auth.identity.tenant, person)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "dev_requests_unavailable",
+                "their developer requests could not be cleared; run the erasure again",
+            )
+        })?;
     // What the person typed themselves (spec 0069): their Slack conversation turns and their
     // chat turns, titles, thread summaries and memories. Each is blanked in a commit with an
     // erasure mark; the purge then rewrites the older versions.
