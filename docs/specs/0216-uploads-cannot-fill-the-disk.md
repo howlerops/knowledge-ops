@@ -196,6 +196,6 @@ the test now says so.
 
 - A bigger volume or `auto_extend_size_threshold` (costs money; the owner decides).
 - Splitting `ko_interview::Extractor` into plan and write (ADR 0020's deferred step, `crates/interview`):
-  claim extraction of one batch still makes its model calls with the lane held; batches bound it.
+  done by spec 0225 (`docs/specs/0225-extraction-off-the-lane.md`): extraction's model calls are made beside the lane.
 - Releasing a Postgres lease on SIGTERM without counting an attempt (`crates/control-pg`).
 - A re-read route, upload progress and errors in the UI, per-item ingest state (gap 10, audit 04 #4, #6).

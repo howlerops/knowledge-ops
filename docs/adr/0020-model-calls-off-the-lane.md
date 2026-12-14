@@ -116,3 +116,16 @@ Still on the lane, with the model call inside it:
   checks now may end a model round after the next group's claims were extracted.
 - Lane holds are logged (`ko_worker::lane`, one line each: tenant, what held it, milliseconds), and
   one line per group says how long its model phase took off the lane.
+
+## Addendum 2026-12-14: extraction beside the lane (spec 0225)
+
+The deferred step is done. `ko_interview::Extractor` is split into a plan (`plan_window`: the
+window's request at the head as it is, its model calls, no lane, no write) and a write
+(`write_window_plan`, on the lane: the read-set rule of this ADR applied to the window's sources,
+the claims its request listed and the ontology, then the same commit `extract` makes, or `Stale`).
+A stale window is planned again at most `ko_interview::MAX_REPLANS` (2) times, then extracted on
+the lane as before. An `Ingest` group now holds the lane only to start and for each window's
+write; it takes its place in the order of conflict checks at its last window's write, so groups
+still end in the order their extractions were committed. `with_model_phase_in_flight` also bounds
+the groups of a tenant that are extracting; `0` or `1` keeps everything on the lane.
+`Job::Detect` and the interview's own completion still extract on the lane.

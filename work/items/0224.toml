@@ -1,0 +1,9 @@
+id = "0224"
+title = "Conflicts list, count and MCP tool leave out a conflict with a side the caller can't read; ui.yml runs on deploy requests so a deploy from main can pass the gate"
+spec = "docs/specs/0224-conflicts-hide-unreadable-sides-and-ui-on-main.md"
+wave = "117"
+kind = "code"
+depends_on = ["0218", "0215"]
+owns = ["crates/api/src/views.rs", "crates/api/tests/conflicts_list_cost.rs", ".github/workflows/ui.yml", ".github/workflows/deploy-fly.yml", ".github/workflows/deploy-edge.yml", "docs/DEPLOY-FLY.md", "docs/specs/0224-conflicts-hide-unreadable-sides-and-ui-on-main.md", "work/items/0224.toml"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

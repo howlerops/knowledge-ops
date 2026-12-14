@@ -1,37 +1,46 @@
-//! Conflict detection beside the lane (spec 0192, ADR 0020).
+//! Extraction and conflict detection beside the lane (specs 0192, 0225, ADR 0020).
 //!
 //! An `Ingest` group used to hold the tenant's lane from its first read to its last commit,
-//! which is mostly waiting for the model: one extraction request, then the conflict checks (the
-//! largest part, 2 to 3 rounds of calls), then beliefs and the marker. Now the group holds the
-//! lane for its extraction (stage one), lets go, makes its conflict checks without it (the model
-//! phase), and takes the lane again for the short commit phase: the findings, the sweep, beliefs,
-//! the marker. The next group's extraction runs while this group's checks wait for the model.
+//! which is mostly waiting for the model: the extraction requests (one per window of text), then
+//! the conflict checks (2 to 3 rounds of calls), then beliefs and the marker. Now the group holds
+//! the lane only to start (the head, the pack refresh schedule) and lets go. It extracts window by
+//! window: each window's model request is made without the lane (`Extractor::plan_window`) and
+//! only its write takes the lane, briefly, after a look at what the request was built from
+//! (`Extractor::write_window_plan`; a stale plan is made again). Then it makes its conflict checks
+//! without the lane (the model phase), and takes the lane again for the short commit phase: the
+//! findings, the sweep, beliefs, the marker. Saves and erasures of the tenant run between two
+//! windows of a long upload, and the next group extracts while this group's checks wait.
 //!
-//! Groups of a tenant end in the order their extractions were committed (`Flight::turn`), so one
-//! group's checks never run before the previous group's claims are written, indexed and scored,
-//! and its findings never meet a conflict the previous group has not recorded yet.
+//! Groups of a tenant end in the order their extractions were committed (`Flight::turn`; a group
+//! takes its place while it holds the lane for its last window's write), so one group's checks
+//! never run before the claims of a group committed earlier are written, indexed and scored, and
+//! its findings never meet a conflict that group has not recorded yet.
 
 use std::time::Instant;
 
 use super::*;
 use crate::runtime::{Flight, LaneHold};
 use ko_conflict::{Applied, Detection};
+use ko_interview::WindowWrite;
 
 /// How many times a group's checks are made again because a claim they name changed while they
 /// ran (retracted, superseded, erased), before the group runs them on the lane, as before.
 const MAX_REPLANS: u32 = 2;
 
-/// What stage one of an ingest group leaves for stage two.
+/// What an ingest group starts with, read on the lane (spec 0225).
+pub(super) struct Start {
+    tenant: TenantId,
+    sources: Vec<ko_kernel::SourceId>,
+    cause: Cause,
+    /// The head before the group's first write.
+    before: ko_kernel::CommitId,
+}
+
+/// What the extraction of an ingest group leaves for its conflict checks.
 pub(super) struct Extraction {
     tenant: TenantId,
     sources: Vec<ko_kernel::SourceId>,
     extracted: ko_interview::Extracted,
-}
-
-pub(super) enum StageOne {
-    /// Nothing left to do: every source was erased before it was read.
-    Skipped,
-    Extracted(Box<Extraction>),
 }
 
 impl Worker {
@@ -48,45 +57,15 @@ impl Worker {
         }
     }
 
-    /// Stage one, on the lane: reads the sources, extracts and commits. Run again at once when
-    /// another writer moved the head, as `run_in_lane` runs a job (the same bound).
-    async fn stage_one(
+    /// The start of a group, on the lane: the head before its first write and, when packs are
+    /// refreshed later, their refresh scheduled from it (spec 0164), before anything is written.
+    async fn start_group(
         &self,
         tenant: TenantId,
         sources: &[ko_kernel::SourceId],
         cause: Cause,
         now: DateTime<Utc>,
-    ) -> Result<StageOne, RuntimeError> {
-        let limit = self.runtime.job_retry().head_moved_retries;
-        let mut lost = 0u32;
-        loop {
-            let attempt = self.scoped(self.extract_stage(tenant, sources, cause.clone(), now));
-            match ko_models::background(self.runtime.with_kept_scope(attempt)).await {
-                Err(e) if e.is_head_moved() && lost < limit => {
-                    lost += 1;
-                    tracing::debug!(%tenant, lost, "head moved: extracting again");
-                    tokio::task::yield_now().await;
-                }
-                Err(e) if e.is_head_moved() => {
-                    tracing::warn!(
-                        %tenant,
-                        lost,
-                        "head moved again and again: counting it as a failure"
-                    );
-                    return Err(e);
-                }
-                other => return other,
-            }
-        }
-    }
-
-    async fn extract_stage(
-        &self,
-        tenant: TenantId,
-        sources: &[ko_kernel::SourceId],
-        cause: Cause,
-        now: DateTime<Utc>,
-    ) -> Result<StageOne, RuntimeError> {
+    ) -> Result<Start, RuntimeError> {
         let rt = self.runtime.tenant(tenant).await?;
         let sys = rt.system_ctx();
         let before = head(&rt, &sys).await?;
@@ -94,52 +73,188 @@ impl Worker {
             // Before the first write (spec 0164): see `run_ingest`.
             rt.schedule_pack_refresh(&before, now).await?;
         }
-        let extractor = ko_interview::Extractor::new(rt.graph.clone(), rt.models.chat.clone());
-        let main = BranchName::main();
-        // Erased sources are not read, as in `run_ingest` (spec 0187).
-        let mut live: Vec<ko_kernel::SourceId> = sources.to_vec();
-        let mut rounds = 0usize;
-        let extracted = loop {
-            let erased = rt.graph.erased_sources(&sys, &live).await?;
-            live.retain(|s| !erased.contains(s));
-            if live.is_empty() {
-                tracing::info!(%tenant, "ingest skipped: every source is erased");
-                rt.index_since(&before).await;
-                return Ok(StageOne::Skipped);
-            }
-            match extractor
-                .extract(&sys, &main, &live, cause.clone(), now)
-                .await
-            {
-                Err(ko_interview::IngestError::Graph(e))
-                    if e.is_source_erased() && rounds < sources.len() =>
-                {
-                    rounds += 1;
-                    let gone = rt.graph.erased_sources(&sys, &live).await?;
-                    if gone.is_empty() {
-                        break Err(ko_interview::IngestError::Graph(e));
-                    }
-                }
-                other => break other,
-            }
-        };
-        match extracted {
-            Ok(extracted) => Ok(StageOne::Extracted(Box::new(Extraction {
-                tenant,
-                sources: sources.to_vec(),
+        Ok(Start {
+            tenant,
+            sources: sources.to_vec(),
+            cause,
+            before,
+        })
+    }
+
+    /// The group's extraction, beside the lane (spec 0225). `None` when every source was erased
+    /// before it was read. What was committed before a failure is indexed, as before.
+    async fn extract_beside(
+        &self,
+        start: &Start,
+        flight: &mut Flight,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Extraction>, RuntimeError> {
+        let rt = self.runtime.tenant(start.tenant).await?;
+        let sys = rt.system_ctx();
+        match self.extract_windows(&rt, &sys, start, flight, now).await {
+            Ok(Some(extracted)) => Ok(Some(Extraction {
+                tenant: start.tenant,
+                sources: start.sources.clone(),
                 extracted,
-            }))),
+            })),
+            Ok(None) => {
+                tracing::info!(tenant = %start.tenant, "ingest skipped: every source is erased");
+                self.scoped(rt.index_since(&start.before)).await;
+                Ok(None)
+            }
             Err(e) => {
                 // Commits made before the failure are indexed too; a retry resumes after them.
-                rt.index_since(&before).await;
-                Err(e.into())
+                self.scoped(rt.index_since(&start.before)).await;
+                Err(e)
             }
         }
     }
 
-    /// An `Ingest` group (one job or several coalesced), run in two stages. `lane` is held; it is
-    /// let go as soon as stage one has committed, and stage two is handed back to the drain to
-    /// run beside the next lane job (`Lane::Detached`), or awaited by `run_once`.
+    /// Window by window: the model request without the lane, the write with it. A window whose
+    /// plan went stale `ko_interview::MAX_REPLANS` times is extracted on the lane, as before (a
+    /// lost head race there is run again at once, as `run_in_lane` runs a job). The flight takes
+    /// its place while the lane is held for the last write.
+    async fn extract_windows(
+        &self,
+        rt: &TenantRuntime,
+        sys: &TenantCtx,
+        start: &Start,
+        flight: &mut Flight,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ko_interview::Extracted>, RuntimeError> {
+        let began = Instant::now();
+        let tenant = start.tenant;
+        let lanes = self.runtime.lanes();
+        let extractor = ko_interview::Extractor::new(rt.graph.clone(), rt.models.chat.clone());
+        let main = BranchName::main();
+        // Erased sources are not read, as in `run_ingest` (spec 0187).
+        let erased = self
+            .scoped(rt.graph.erased_sources(sys, &start.sources))
+            .await?;
+        let live: Vec<ko_kernel::SourceId> = start
+            .sources
+            .iter()
+            .filter(|s| !erased.contains(s))
+            .copied()
+            .collect();
+        if live.is_empty() {
+            return Ok(None);
+        }
+        let mut run = self
+            .scoped(extractor.begin(sys, &main, &live, start.cause.clone(), now))
+            .await?;
+        let retries = self.runtime.job_retry().head_moved_retries;
+        let mut off_lane = std::time::Duration::ZERO;
+        let mut lane_ms = 0.0f64;
+        let (mut windows, mut replans, mut on_lane) = (0usize, 0u32, 0usize);
+        let mut lost_races = 0u32;
+        while !run.is_done() {
+            if run.replans() >= ko_interview::MAX_REPLANS {
+                // As before the spec: the request and the write on the lane.
+                let lane = lanes.hold(tenant, "ingest extract on lane").await;
+                let mut lost = 0u32;
+                let mut erasures = 0usize;
+                loop {
+                    match self
+                        .scoped(extractor.extract_next_window(sys, &mut run))
+                        .await
+                    {
+                        Ok(()) => break,
+                        Err(ko_interview::IngestError::Graph(e))
+                            if e.is_source_erased() && erasures < start.sources.len() =>
+                        {
+                            // Erased between the read and the commit: dropped from the run.
+                            erasures += 1;
+                            if !self
+                                .scoped(extractor.refresh_sources(sys, &mut run))
+                                .await?
+                            {
+                                return Err(ko_interview::IngestError::Graph(e).into());
+                            }
+                            if run.replans() < ko_interview::MAX_REPLANS {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let e = RuntimeError::from(e);
+                            if e.is_head_moved() && lost < retries {
+                                lost += 1;
+                                tokio::task::yield_now().await;
+                            } else {
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+                on_lane += 1;
+                if run.is_done() {
+                    flight.take_off();
+                }
+                lane_ms += lane.held_ms();
+                drop(lane);
+                continue;
+            }
+            let started = Instant::now();
+            let Some(plan) = self.scoped(extractor.plan_window(sys, &mut run)).await? else {
+                break;
+            };
+            off_lane += started.elapsed();
+            let lane = lanes.hold(tenant, "ingest extract write").await;
+            let written = self
+                .scoped(extractor.write_window_plan(sys, &mut run, plan))
+                .await;
+            if written.is_ok() && run.is_done() {
+                flight.take_off();
+            }
+            lane_ms += lane.held_ms();
+            drop(lane);
+            match written.map_err(RuntimeError::from) {
+                Ok(WindowWrite::Written) => windows += 1,
+                Ok(WindowWrite::Stale) => {
+                    replans += 1;
+                    tracing::debug!(%tenant, replans, "what a window was planned on changed: planning it again");
+                }
+                // The window is back in the run: planned and written again, as the lane ran the
+                // whole extraction again (the same bound).
+                Err(e) if e.is_head_moved() && lost_races < retries => {
+                    lost_races += 1;
+                    tracing::debug!(%tenant, lost = lost_races, "head moved: extracting the window again");
+                    tokio::task::yield_now().await;
+                }
+                Err(e) => {
+                    if e.is_head_moved() {
+                        tracing::warn!(
+                            %tenant,
+                            lost = lost_races,
+                            "head moved again and again: counting it as a failure"
+                        );
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        // Nothing left to write (the last window was cut and could not be split): no commit to
+        // keep in order with.
+        flight.take_off();
+        tracing::info!(
+            target: "ko_worker::lane",
+            %tenant,
+            sources = live.len(),
+            windows,
+            on_lane,
+            replans,
+            off_lane_ms = off_lane.as_secs_f64() * 1_000.0,
+            extract_lane_ms = lane_ms,
+            wall_ms = began.elapsed().as_secs_f64() * 1_000.0,
+            "ingest group extraction"
+        );
+        Ok(Some(run.finish()))
+    }
+
+    /// An `Ingest` group (one job or several coalesced), run in stages. `lane` is held; it is let
+    /// go as soon as the group has started, and the rest (extraction, checks, commit phase) is
+    /// handed back to the drain to run beside the next lane job (`Lane::Detached`), or awaited by
+    /// `run_once`.
     pub(super) async fn run_staged<'a>(
         &'a self,
         held: Group,
@@ -156,24 +271,20 @@ impl Worker {
             // The caller checks the kind; run anything else the ordinary way.
             return self.run_unstaged(held, lane, now).await;
         };
-        lane._lane.what = "ingest extract";
-        let mut held = held;
-        match self.stage_one(tenant, sources, cause.clone(), now).await {
-            Ok(StageOne::Skipped) => {
+        lane._lane.what = "ingest start";
+        match self
+            .scoped(self.start_group(tenant, sources, cause.clone(), now))
+            .await
+        {
+            Ok(start) => {
+                // Counted while the lane is held, so the drain takes no more groups than allowed.
+                let flight = self.runtime.lanes().board(tenant);
                 drop(lane);
-                for job in held.iter_mut() {
-                    self.conclude(job, Ok(()), now).await;
-                }
-                Lane::Ran
-            }
-            Ok(StageOne::Extracted(extraction)) => {
-                // Taken while the lane is held: the order of flights is the order of commits.
-                let flight = self.runtime.lanes().take_off(tenant);
-                drop(lane);
-                Lane::Detached(Box::pin(self.finish_group(held, *extraction, flight, now)))
+                Lane::Detached(Box::pin(self.finish_group(held, start, flight, now)))
             }
             Err(e) => {
-                self.after_failure(held, Some(lane), tenant, e, now).await;
+                self.after_failure(held, Some(lane), false, tenant, e, now)
+                    .await;
                 Lane::Ran
             }
         }
@@ -201,28 +312,33 @@ impl Worker {
                     self.conclude(job, Ok(()), now).await;
                 }
             }
-            Err(e) => self.after_failure(held, Some(lane), tenant, e, now).await,
+            Err(e) => {
+                self.after_failure(held, Some(lane), false, tenant, e, now)
+                    .await
+            }
         }
         Lane::Ran
     }
 
     /// A group (or a job) whose staged run failed with `e`.
     ///
-    /// One job: a lost head race that the stages could not absorb runs the job again, the whole
-    /// of it, on the lane at once (as `run_in_lane` does); any other failure goes through the
-    /// queue's rule. Several jobs: nothing is failed on the group's account; each is run alone,
+    /// One job: a lost head race of the checks' commit phase (`rerun_lost_race`) runs the job
+    /// again, the whole of it, on the lane at once (as `run_in_lane` does); any other failure goes
+    /// through the queue's rule. Several jobs: nothing is failed on the group's account; each is run alone,
     /// on the lane, in queue order (the rule of spec 0110).
     async fn after_failure(
         &self,
         mut held: Group,
         lane: Option<Entered>,
+        rerun_lost_race: bool,
         tenant: TenantId,
         e: RuntimeError,
         now: DateTime<Utc>,
     ) {
-        // A failure of stage one already used the stated bound of reruns; only a lost race of
-        // stage two (the lane was let go) is run again whole.
-        let from_stage_two = lane.is_none();
+        // A failure at the group's start or in its extraction already used the stated bound of
+        // reruns (or is the queue's to retry); only a lost race of the checks' commit phase (the
+        // lane was let go) is run again whole.
+        let from_stage_two = rerun_lost_race;
         let lane = match lane {
             Some(lane) => lane,
             None => Entered {
@@ -259,17 +375,28 @@ impl Worker {
         }
     }
 
-    /// Stage two of a group: its checks, off the lane, then its commit phase; then the queue is
-    /// told. Ends the flight, so the next group's turn comes.
+    /// The rest of a group: its extraction and its checks, off the lane, then its commit phase;
+    /// then the queue is told. Ends the flight, so the next group's turn comes.
     async fn finish_group(
         &self,
         mut held: Group,
-        extraction: Extraction,
+        start: Start,
         mut flight: Flight,
         now: DateTime<Utc>,
     ) {
-        let tenant = extraction.tenant;
-        let work = self.finish_ingest(&extraction, &mut flight, now);
+        let tenant = start.tenant;
+        // A failed extraction already ran its lost head races again (the stated bound, as the
+        // lane did); a lost race of the checks' commit phase is run again whole.
+        let work = async {
+            let extraction = match self.extract_beside(&start, &mut flight, now).await {
+                Ok(Some(extraction)) => extraction,
+                Ok(None) => return Ok(()),
+                Err(e) => return Err((e, false)),
+            };
+            self.finish_ingest(&extraction, &mut flight, now)
+                .await
+                .map_err(|e| (e, true))
+        };
         let outcome = ko_models::background(self.runtime.with_kept_scope(work)).await;
         match outcome {
             Ok(()) => {
@@ -278,8 +405,8 @@ impl Worker {
                     self.conclude(job, Ok(()), now).await;
                 }
             }
-            Err(e) => {
-                self.after_failure(held, None, tenant, e, now).await;
+            Err((e, rerun)) => {
+                self.after_failure(held, None, rerun, tenant, e, now).await;
                 flight.end();
             }
         }

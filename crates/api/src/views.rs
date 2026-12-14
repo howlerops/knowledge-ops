@@ -101,8 +101,8 @@ pub async fn node_with_edges(view: &View, id: NodeId) -> Result<Option<Value>, A
 
 /// Open conflicts the caller may read, with the claims on each side they may read.
 pub async fn conflicts(_rt: &TenantRuntime, view: &View) -> Result<Vec<Value>, ApiError> {
-    let found = conflict_candidates(view, false).await?;
-    conflict_items(view, found, false).await
+    let (found, sides) = conflict_candidates(view, false).await?;
+    conflict_items(found, &sides, false)
 }
 
 /// The most conflicts one page of the list holds, and how many it holds without `limit`.
@@ -126,7 +126,7 @@ pub async fn conflicts_page(
     limit: usize,
 ) -> Result<ConflictsPage, ApiError> {
     let after = cursor.map(parse_cursor).transpose()?;
-    let mut found = conflict_candidates(view, closed).await?;
+    let (mut found, sides) = conflict_candidates(view, closed).await?;
     if let Some(after) = after {
         found.retain(|(c, _)| (c.opened_at, c.id) > after);
     }
@@ -137,15 +137,15 @@ pub async fn conflicts_page(
         None
     };
     Ok(ConflictsPage {
-        items: conflict_items(view, found, closed).await?,
+        items: conflict_items(found, &sides, closed)?,
         next_cursor,
     })
 }
 
 /// How many open conflicts the caller may read: the length of the unpaged open list, from one
-/// read of the conflicts and none of their sides.
+/// read of the conflicts and one of all their sides.
 pub async fn open_conflict_count(view: &View) -> Result<usize, ApiError> {
-    Ok(conflict_candidates(view, false).await?.len())
+    Ok(conflict_candidates(view, false).await?.0.len())
 }
 
 fn cursor_of(c: &Conflict) -> String {
@@ -167,11 +167,15 @@ fn parse_cursor(
     Ok((at.with_timezone(&chrono::Utc), id))
 }
 
-/// The conflicts of one status group the caller may read, sorted as the list is.
+/// The claims a list of conflicts shows, by id: every side the caller may read that is a claim.
+type Sides = std::collections::HashMap<NodeId, Record<Claim>>;
+
+/// The conflicts of one status group the caller may read, sorted as the list is, and the claims
+/// on their sides (one read of all of them).
 async fn conflict_candidates(
     view: &View,
     closed: bool,
-) -> Result<Vec<(Conflict, Option<String>)>, ApiError> {
+) -> Result<(Vec<(Conflict, Option<String>)>, Sides), ApiError> {
     let mut found = Vec::new();
     for n in view.nodes_of_type(&TypeName::new(Conflict::TYPE)).await? {
         let n = n.into_inner();
@@ -192,34 +196,40 @@ async fn conflict_candidates(
         }
         found.push((c.value, reason));
     }
-    found.sort_by_key(|(c, _)| (c.opened_at, c.id));
-    Ok(found)
-}
-
-/// The JSON of `found`, reading the claims of all of them in one go (what `View::record` gives
-/// for each side, in the order of each conflict's sides; a side the caller may not read, or that
-/// is not a claim, is left out).
-async fn conflict_items(
-    view: &View,
-    found: Vec<(Conflict, Option<String>)>,
-    closed: bool,
-) -> Result<Vec<Value>, ApiError> {
-    let wanted: Vec<NodeId> = found
+    // A conflict's summary quotes every side, so a caller who may not read one of them (a file
+    // restricted, or a claim relabelled, after the conflict was found) does not see the conflict
+    // at all, as an answer leaves it out (spec 0224). One read covers every side of every one.
+    let sides: Vec<NodeId> = found
         .iter()
         .flat_map(|(c, _)| c.claims.iter().map(|id| NodeId::from(*id)))
         .collect();
-    let read = view.nodes(&wanted).await?;
-    let mut by_id: std::collections::HashMap<NodeId, Record<Claim>> =
-        std::collections::HashMap::new();
-    for (id, node) in wanted.iter().zip(read) {
-        if let Some(n) = node
-            && n.ty.as_str() == Claim::TYPE
-            && !by_id.contains_key(id)
-        {
+    let read = view.nodes(&sides).await?;
+    let mut readable: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+    let mut by_id: Sides = std::collections::HashMap::new();
+    for (id, node) in sides.iter().zip(read) {
+        let Some(n) = node else { continue };
+        readable.insert(*id);
+        if n.ty.as_str() == Claim::TYPE && !by_id.contains_key(id) {
             let record = Record::<Claim>::from_node(&n).map_err(ko_graph::GraphError::from)?;
             by_id.insert(*id, record);
         }
     }
+    found.retain(|(c, _)| {
+        c.claims
+            .iter()
+            .all(|id| readable.contains(&NodeId::from(*id)))
+    });
+    found.sort_by_key(|(c, _)| (c.opened_at, c.id));
+    Ok((found, by_id))
+}
+
+/// The JSON of `found`, with the claims `conflict_candidates` read for all of them (in the
+/// order of each conflict's sides; a side that is not a claim is left out).
+fn conflict_items(
+    found: Vec<(Conflict, Option<String>)>,
+    by_id: &Sides,
+    closed: bool,
+) -> Result<Vec<Value>, ApiError> {
     let mut out = Vec::new();
     for (c, reason) in found {
         let mut claims = Vec::new();

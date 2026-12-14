@@ -190,9 +190,12 @@ request (today PR #6). A cancelled run counts as a failure: a newer push to the 
 request cancels `ui` (its concurrency group), so push the deploy request last, or run the
 deploy again from Actions once the newer commit is green.
 
-**From `main`:** `ui.yml` does not run on pushes to `main` today, so a deploy from `main` waits
-15 minutes and fails with "No ui.yml run". `ui.yml` needs a push trigger for `main` before deploys
-from `main` can pass. (Not changed by spec 0215; `ui.yml` belongs to another spec.)
+**From `main`:** since spec 0224, `ui.yml` also runs on any push that changes
+`deploy/fly/deploy-request` or `deploy/cloudflare/deploy-request`, on `main` as on a branch, so the
+deploy commit itself has a `ui` run for the gate to wait for (and `ci.yml` runs on every push to
+`main`). On the branch with an open pull request the deploy commit gets two `ui` runs, the push
+and the pull request; both must pass. That run never commits screenshots back: only a push of
+`apps/ui/tests/ui-request` does.
 
 What `ci` runs since spec 0215: the whole check with the Postgres tests against a real Postgres 16
 (they used to skip), the local-mods suites and the edge Worker suite (job `edge-and-mods`).

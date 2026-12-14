@@ -3,7 +3,8 @@ name: ui
 # The web UI's browser suites (apps/ui/tests/run.mjs with the mock API, run-real.mjs against
 # ko-server-scripted), with the app built by the pinned nsh release. Runs on a pull request that
 # touches apps/ui or the example server, and on a push that changes apps/ui/tests/ui-request (the
-# same pattern as deploy/fly/deploy-request: a way to run it from a branch). The screenshots the
+# same pattern as deploy/fly/deploy-request: a way to run it from a branch), and on a push that
+# changes either deploy request, so a deploy from main has a ui run to wait for. The screenshots the
 # suites rewrite in apps/ui/docs are uploaded as the artifact `ui-docs`.
 on:
   pull_request:
@@ -14,6 +15,11 @@ on:
   push:
     paths:
       - apps/ui/tests/ui-request
+      # Spec 0224: a deploy request runs the suites on its own commit too, so the deploy gate
+      # (spec 0215) finds a ui run on that commit wherever it is pushed, main included, where no
+      # pull request runs them.
+      - deploy/fly/deploy-request
+      - deploy/cloudflare/deploy-request
 
 permissions:
   # write only for the last step, which commits the rewritten screenshots back to the branch that
@@ -85,7 +91,12 @@ jobs:
         shell: bash
         run: node apps/ui/tests/run-real.mjs 2>&1 | tee "$RUNNER_TEMP/real.log"
       - name: Commit the screenshots to the branch
-        if: success() && github.event_name == 'push'
+        # Only for a push that asked for screenshots (it changed ui-request), never a deploy
+        # request: that would write to main, or race the deploy on a branch.
+        if: >-
+          success() && github.event_name == 'push' && (
+            contains(join(github.event.commits.*.modified, ' '), 'apps/ui/tests/ui-request') ||
+            contains(join(github.event.commits.*.added, ' '), 'apps/ui/tests/ui-request'))
         env:
           TOKEN: ${{ github.token }}
           BRANCH: ${{ github.ref_name }}

@@ -57,7 +57,8 @@ jobs:
   # Spec 0215. Reads workflow runs only (actions: read, no contents, no secrets). Fails unless the
   # run's branch is allowed and, for a build, the ci and ui runs on this very commit concluded
   # success. ci runs on the pull request's head commit (pull_request) and on pushes to main; ui
-  # on pull requests that touch the UI and on its own request file; so the runs are looked up by
+  # on pull requests that touch the UI, its own request file and the deploy requests (spec 0224,
+  # so main has one too); so the runs are looked up by
   # head_sha across events, and the newest run of each event must be green.
   gate:
     runs-on: ubuntu-latest

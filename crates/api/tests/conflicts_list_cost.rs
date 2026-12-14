@@ -10,7 +10,9 @@
 //!   output byte for byte before it was removed; ids and times are replaced by their order of
 //!   appearance).
 //! * Whole cost: see `the_whole_cost_is_constant` (needs the `ko-graph` change of the spec).
-//! * Access is unchanged: a restricted member sees the conflicts, sides and files they saw.
+//! * Access is unchanged: a restricted member sees the conflicts, sides and files they saw,
+//!   except (spec 0224) a conflict with a side they may not read, which they no longer see at
+//!   all, because its summary quotes that side. `GOLDEN_MEMBER` was re-recorded for that.
 //!
 //! The Postgres part needs `KO_TEST_DATABASE_URL` (skipped, saying so, without it).
 
@@ -619,7 +621,12 @@ async fn the_reads_of_the_list_are_constant(inner: impl Fn() -> Arc<dyn Store>, 
             }
         }
         assert_eq!(row.count.of("nodes_by_type"), 1);
-        assert_eq!(row.count.of("get_nodes"), 0, "the count reads no side");
+        // Spec 0224: the count leaves out what the list leaves out, so it reads every side, once.
+        assert_eq!(
+            row.count.of("get_nodes"),
+            1,
+            "the count reads the sides once"
+        );
         assert!(
             row.count.total <= COUNT_BOUND,
             "{label}: {}",
@@ -742,7 +749,9 @@ async fn paging_and_the_count() {
 
     // The member sees fewer, and pages over what they see.
     let mine = w.get("/v1/conflicts", &bea).await.json();
-    assert_eq!(ids(&mine).len(), 10, "not the admin's private one");
+    // Spec 0224: nor position 1, whose summary quotes a claim the member may not read.
+    assert_eq!(ids(&mine).len(), 9, "not the admin's private one");
+    assert!(!ids(&mine).contains(&made.ids[1].to_string()));
     let page = w.get("/v1/conflicts?limit=4", &bea).await.json();
     assert_eq!(page["conflicts"].as_array().unwrap().len(), 4);
     assert!(page["next_cursor"].is_string());
@@ -754,7 +763,7 @@ async fn paging_and_the_count() {
     );
     assert_eq!(
         w.get("/v1/conflicts?count=1", &bea).await.json(),
-        json!({ "open": 10 })
+        json!({ "open": 9 })
     );
 
     // The limit is capped and checked.
@@ -1181,44 +1190,18 @@ const GOLDEN_MEMBER: &str = r##"
       "id": "#6",
       "status": "open",
       "closed_reason": null,
-      "summary": "Customer 1: net 30 against net 45.",
-      "owner": null,
+      "summary": "Customer 4: net 30 against net 45.",
+      "owner": "#1",
       "opened_at": "#7",
       "claims": [
         {
           "id": "#8",
-          "statement": "Customer 1 pays net 30 days.",
-          "kind": "fact",
-          "probability": 0.6224593312018546
-        }
-      ],
-      "evidence": {
-        "items": [],
-        "hidden": 0,
-        "sides": {
-          "#8": {
-            "items": [],
-            "hidden": 0
-          }
-        }
-      }
-    },
-    {
-      "id": "#9",
-      "status": "open",
-      "closed_reason": null,
-      "summary": "Customer 4: net 30 against net 45.",
-      "owner": "#1",
-      "opened_at": "#10",
-      "claims": [
-        {
-          "id": "#11",
           "statement": "Customer 4 pays net 30 days.",
           "kind": "fact",
           "probability": 0.6224593312018546
         },
         {
-          "id": "#12",
+          "id": "#9",
           "statement": "Customer 4 pays net 45 days.",
           "kind": "fact",
           "probability": 0.8175744761936437
@@ -1227,7 +1210,7 @@ const GOLDEN_MEMBER: &str = r##"
       "evidence": {
         "items": [
           {
-            "id": "#13",
+            "id": "#10",
             "name": "contract-1.txt",
             "mime": "text/plain",
             "size": 33,
@@ -1240,14 +1223,14 @@ const GOLDEN_MEMBER: &str = r##"
         ],
         "hidden": 1,
         "sides": {
-          "#11": {
+          "#8": {
             "items": [],
             "hidden": 0
           },
-          "#12": {
+          "#9": {
             "items": [
               {
-                "id": "#13",
+                "id": "#10",
                 "name": "contract-1.txt",
                 "mime": "text/plain",
                 "size": 33,

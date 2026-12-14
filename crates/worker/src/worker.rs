@@ -446,12 +446,17 @@ impl Worker {
         let served = self.runtime.served_tenants().await;
         let staging = self.stages_ingest();
         let in_flight = self.runtime.model_phase_in_flight();
-        // A tenant whose lane is free but whose ingest groups are all in their second stage waits
-        // for one to end (spec 0192): a group is as big as the queue is when it is taken.
+        // A tenant whose lane is free but whose ingest groups are all extracting, or all in their
+        // second stage, waits for one to move on (specs 0192, 0225): a group is as big as the queue
+        // is when it is taken.
         let idle: Vec<TenantId> = served
             .iter()
             .copied()
-            .filter(|t| lanes.is_free(*t) && (!staging || lanes.in_flight(*t) < in_flight))
+            .filter(|t| {
+                lanes.is_free(*t)
+                    && (!staging
+                        || (lanes.in_flight(*t) < in_flight && lanes.extracting(*t) < in_flight))
+            })
             .collect();
         if idle.is_empty() && !served.is_empty() {
             // Every served tenant has a job running: that drain takes the next one.

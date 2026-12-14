@@ -13,7 +13,7 @@ use ko_belief::{BeliefConfig, BeliefEngine, BeliefError};
 use ko_conflict::{ConflictEngine, ConflictError, DetectConfig};
 use ko_graph::{Graph, GraphError, LABEL_CONFIDENTIAL};
 use ko_kernel::{
-    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, ConflictId,
+    BranchName, Cause, Claim, ClaimId, ClaimKind, ClaimObject, ClaimStatus, CommitId, ConflictId,
     DERIVED_FROM, KernelError, KernelType, Label, LabelSet, LogOdds, Node, NodeId, PackId, Person,
     Props, Question, QuestionId, QuestionStatus, Record, SPAWNED_BY, SUPERSEDES, Scope, ScopeId,
     ScopeKind, Source, SourceContent, SourceId, TenantCtx, TypeName,
@@ -298,6 +298,7 @@ fn name_of<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
 }
 
 /// A source resolved from the graph with its access metadata.
+#[derive(Debug, Clone, PartialEq)]
 struct LoadedSource {
     record: Record<Source>,
     author_name: Option<String>,
@@ -396,6 +397,7 @@ fn derives_from(name: &str, ty: &str, base: &str, base_ty: &str) -> bool {
 }
 
 /// An entity named in an earlier window, listed to later ones.
+#[derive(Debug, Clone)]
 struct KnownEntity {
     ty: String,
     name: String,
@@ -404,6 +406,7 @@ struct KnownEntity {
 }
 
 /// An existing claim shown to the model so that a correction can point at it.
+#[derive(Debug, Clone)]
 struct ListedClaim {
     id: ClaimId,
     subject: NodeId,
@@ -427,6 +430,234 @@ struct KnownClaim {
     subject: NodeId,
     predicate: String,
     object: ClaimObject,
+}
+
+// ---- extraction in steps (spec 0225) -----------------------------------------------------
+
+/// How many times a window whose plan went stale is planned again beside the lane before the
+/// caller extracts it on the lane, as before (spec 0225, ADR 0020).
+pub const MAX_REPLANS: u32 = 2;
+
+/// Segments sent in one request.
+#[derive(Debug, Clone)]
+struct Window {
+    segments: Vec<Segment>,
+    /// How often this window was halved (`MAX_SPLIT_DEPTH`).
+    depth: usize,
+    /// How often a plan of this window went stale.
+    replans: u32,
+}
+
+impl Window {
+    fn new(segments: Vec<Segment>, depth: usize) -> Self {
+        Self {
+            segments,
+            depth,
+            replans: 0,
+        }
+    }
+}
+
+/// An extraction made in steps (spec 0225, ADR 0020): what [`Extractor::extract`] keeps between
+/// its windows. Made by [`Extractor::begin`]; each window is then either planned beside the lane
+/// ([`Extractor::plan_window`]) and written on it ([`Extractor::write_window_plan`]), or extracted
+/// on the lane in one call ([`Extractor::extract_next_window`]).
+pub struct ExtractRun {
+    branch: BranchName,
+    cause: Cause,
+    now: DateTime<Utc>,
+    /// The sources as the run read them (updated when a write finds one relabelled).
+    loaded: Vec<LoadedSource>,
+    ontology: Ontology,
+    queue: VecDeque<Window>,
+    /// Once a reply was cut: requests longer than this are split before they are sent.
+    cap: Option<usize>,
+    known_entities: Vec<KnownEntity>,
+    out: Extracted,
+}
+
+impl std::fmt::Debug for ExtractRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // No source text.
+        f.debug_struct("ExtractRun")
+            .field("sources", &self.loaded.len())
+            .field("windows_left", &self.queue.len())
+            .field("claims", &self.out.claims.len())
+            .finish()
+    }
+}
+
+impl ExtractRun {
+    /// No window is left.
+    pub fn is_done(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Windows left (a truncated reply may add some).
+    pub fn windows_left(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// How often a plan of the next window went stale.
+    pub fn replans(&self) -> u32 {
+        self.queue.front().map_or(0, |w| w.replans)
+    }
+
+    /// What the run wrote so far.
+    pub fn extracted(&self) -> &Extracted {
+        &self.out
+    }
+
+    /// What the run wrote.
+    pub fn finish(self) -> Extracted {
+        self.out
+    }
+
+    /// Once a request of N characters has had its reply cut, a later request longer than
+    /// three quarters of N is split before it is sent: a cut reply costs a whole request (a
+    /// reasoning model spends the budget thinking), and the next one would likely be cut as
+    /// well. Returns whether `window` was split (its halves are at the front).
+    fn split_to_cap(&mut self, window: &Window) -> bool {
+        if let Some(limit) = self.cap
+            && window.depth < MAX_SPLIT_DEPTH
+            && batch_chars(&window.segments) > limit
+            && let Ok((first, second)) = split_batch(window.segments.clone())
+        {
+            self.queue.push_front(Window::new(second, window.depth + 1));
+            self.queue.push_front(Window::new(first, window.depth + 1));
+            return true;
+        }
+        false
+    }
+
+    /// A window whose reply was cut: halved and both halves sent again, or reported in
+    /// `skipped` when it cannot be split further.
+    fn split_truncated(&mut self, window: Window) {
+        let size = batch_chars(&window.segments);
+        self.cap = Some(self.cap.map_or(size * 3 / 4, |c| c.min(size * 3 / 4)));
+        let split = if window.depth < MAX_SPLIT_DEPTH {
+            split_batch(window.segments)
+        } else {
+            Err(window.segments)
+        };
+        match split {
+            Ok((first, second)) => {
+                self.queue.push_front(Window::new(second, window.depth + 1));
+                self.queue.push_front(Window::new(first, window.depth + 1));
+            }
+            Err(whole) => {
+                for seg in whole {
+                    self.out.skipped.push(format!(
+                        "source {}: a passage of {} characters is too long to extract \
+                         even as a single sentence; skipped",
+                        seg.source + 1,
+                        seg.text.chars().count()
+                    ));
+                }
+            }
+        }
+    }
+
+    /// A window whose plan went stale goes back to the front, with one more replan.
+    fn requeue_stale(&mut self, mut window: Window) {
+        window.replans += 1;
+        self.queue.push_front(window);
+    }
+
+    /// Takes in sources found changed (`read_sources`): an erased one loses every segment it
+    /// still had, in `window` and in the queue; a relabelled one is kept with its new record; one
+    /// whose text changed loses its segments and is cut again from the new text, at the back.
+    /// Returns what is left of `window` (`None`: nothing).
+    fn apply_fresh_sources(
+        &mut self,
+        fresh: Vec<(usize, Option<LoadedSource>)>,
+        mut window: Window,
+    ) -> Option<Window> {
+        let mut dropped: BTreeSet<usize> = BTreeSet::new();
+        let mut recut: Vec<usize> = Vec::new();
+        for (i, now) in fresh {
+            match now {
+                None => {
+                    dropped.insert(i);
+                }
+                Some(new) => {
+                    let Some(old) = self.loaded.get_mut(i) else {
+                        continue;
+                    };
+                    let text_of = |s: &LoadedSource| match &s.record.value.content {
+                        SourceContent::Inline { text, language } => {
+                            Some((text.clone(), language.clone()))
+                        }
+                        _ => None,
+                    };
+                    if text_of(old) != text_of(&new) {
+                        dropped.insert(i);
+                        recut.push(i);
+                    }
+                    *old = new;
+                }
+            }
+        }
+        if !dropped.is_empty() {
+            window.segments.retain(|s| !dropped.contains(&s.source));
+            self.queue.retain_mut(|w| {
+                w.segments.retain(|s| !dropped.contains(&s.source));
+                !w.segments.is_empty()
+            });
+        }
+        for i in recut {
+            if let Some(source) = self.loaded.get(i) {
+                let segments = source_segments(i, source);
+                self.queue
+                    .extend(batches(segments).into_iter().map(|b| Window::new(b, 0)));
+            }
+        }
+        (!window.segments.is_empty()).then_some(window)
+    }
+}
+
+/// One window's model reply, planned beside the lane by [`Extractor::plan_window`], and what its
+/// request was built from. Written by [`Extractor::write_window_plan`].
+pub struct WindowPlan {
+    window: Window,
+    head: CommitId,
+    listed: Vec<ListedClaim>,
+    reply: Reply,
+}
+
+impl std::fmt::Debug for WindowPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowPlan")
+            .field("head", &self.head)
+            .field("segments", &self.window.segments.len())
+            .field("listed", &self.listed.len())
+            .finish()
+    }
+}
+
+impl WindowPlan {
+    /// The head the request was built at.
+    pub fn head(&self) -> &CommitId {
+        &self.head
+    }
+}
+
+/// What [`Extractor::write_window_plan`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowWrite {
+    /// Committed (or nothing to commit), as `extract` would have.
+    Written,
+    /// Something the plan read changed: nothing written, the window is planned again.
+    Stale,
+}
+
+/// One look of `write_one`.
+enum Checked {
+    Written(Box<Extracted>, Vec<KnownEntity>),
+    /// A listed claim or the ontology changed.
+    Changed,
+    /// These sources changed (see `read_sources`).
+    Sources(Vec<(usize, Option<LoadedSource>)>),
 }
 
 // ---- extractor ---------------------------------------------------------------------------
@@ -461,94 +692,346 @@ impl Extractor {
         cause: Cause,
         now: DateTime<Utc>,
     ) -> Result<Extracted, IngestError> {
+        let mut run = self.begin(ctx, branch, sources, cause, now).await?;
+        while !run.is_done() {
+            self.extract_next_window(ctx, &mut run).await?;
+        }
+        Ok(run.finish())
+    }
+
+    /// The start of an extraction made in steps (spec 0225): reads the sources and the ontology
+    /// at the head of `branch` and cuts the text into windows, as [`Extractor::extract`] does.
+    /// No model call, no write. `ctx` must be a system ctx; `cause` is recorded on the commits.
+    pub async fn begin(
+        &self,
+        ctx: &TenantCtx,
+        branch: &BranchName,
+        sources: &[SourceId],
+        cause: Cause,
+        now: DateTime<Utc>,
+    ) -> Result<ExtractRun, IngestError> {
         let store = self.graph.system_store(ctx)?;
         let store = &*store;
         let head = store.resolve(ctx, &Ref::Branch(branch.clone())).await?;
         let at = Ref::Commit(head);
         let loaded = load_sources(&self.graph, store, ctx, &at, sources).await?;
-        let mut queue: VecDeque<(Vec<Segment>, usize)> = batches(window_segments(&loaded))
+        let queue: VecDeque<Window> = batches(window_segments(&loaded))
             .into_iter()
-            .map(|b| (b, 0))
+            .map(|segments| Window::new(segments, 0))
             .collect();
-        if queue.is_empty() {
-            return Ok(Extracted::default());
-        }
-        let ontology = ko_ontology::load(store, ctx, &at).await?;
+        // As before: no ontology is read for a run with nothing to send.
+        let ontology = if queue.is_empty() {
+            Ontology::default()
+        } else {
+            ko_ontology::load(store, ctx, &at).await?
+        };
+        Ok(ExtractRun {
+            branch: branch.clone(),
+            cause,
+            now,
+            loaded,
+            ontology,
+            queue,
+            cap: None,
+            known_entities: Vec::new(),
+            out: Extracted::default(),
+        })
+    }
 
-        let mut out = Extracted::default();
-        let mut known_entities: Vec<KnownEntity> = Vec::new();
-        // Once a request of N characters has had its reply cut, a later request longer than
-        // three quarters of N is split before it is sent: a cut reply costs a whole request
-        // (a reasoning model spends the budget thinking), and the next one would likely be
-        // cut as well.
-        let mut cap: Option<usize> = None;
-        while let Some((batch, depth)) = queue.pop_front() {
-            if let Some(limit) = cap
-                && depth < MAX_SPLIT_DEPTH
-                && batch_chars(&batch) > limit
-                && let Ok((first, second)) = split_batch(batch.clone())
-            {
-                queue.push_front((second, depth + 1));
-                queue.push_front((first, depth + 1));
+    /// The next window of `run` as [`Extractor::extract`] does it: the request at the head of
+    /// the branch and the commit pinned to it, in one call (the caller holds the tenant's lane).
+    /// A truncated reply splits the window into the run (no commit); any other error puts the
+    /// window back at the front of the run and is returned.
+    pub async fn extract_next_window(
+        &self,
+        ctx: &TenantCtx,
+        run: &mut ExtractRun,
+    ) -> Result<(), IngestError> {
+        let Some(window) = run.queue.pop_front() else {
+            return Ok(());
+        };
+        if run.split_to_cap(&window) {
+            return Ok(());
+        }
+        let part = self
+            .extract_batch(
+                ctx,
+                &run.branch,
+                &run.ontology,
+                &run.loaded,
+                &window.segments,
+                &mut run.known_entities,
+                run.cause.clone(),
+                run.now,
+            )
+            .await;
+        match part {
+            Ok(part) => {
+                absorb(&mut run.out, part);
+                Ok(())
+            }
+            Err(IngestError::Model(ModelError::Truncated { .. })) => {
+                run.split_truncated(window);
+                Ok(())
+            }
+            Err(e) => {
+                run.queue.push_front(window);
+                Err(e)
+            }
+        }
+    }
+
+    /// The model phase of the next window of `run` (spec 0225, ADR 0020): reads the head of the
+    /// branch, builds the window's request exactly as [`Extractor::extract`] would there and makes
+    /// its model calls (the request, the halves of a truncated reply, the rewording of statements
+    /// left untranslated). Writes nothing and holds nothing, so a caller may run it without the
+    /// tenant's lane and write the plan later with [`Extractor::write_window_plan`]. `None` when no
+    /// window is left. An error puts the window back at the front of the run.
+    pub async fn plan_window(
+        &self,
+        ctx: &TenantCtx,
+        run: &mut ExtractRun,
+    ) -> Result<Option<WindowPlan>, IngestError> {
+        loop {
+            let Some(window) = run.queue.pop_front() else {
+                return Ok(None);
+            };
+            if run.split_to_cap(&window) {
                 continue;
             }
-            let part = match self
-                .extract_batch(
-                    ctx,
-                    branch,
-                    &ontology,
-                    &loaded,
-                    &batch,
-                    &mut known_entities,
-                    cause.clone(),
-                    now,
-                )
-                .await
-            {
-                Ok(part) => part,
-                Err(IngestError::Model(ModelError::Truncated { .. })) => {
-                    let size = batch_chars(&batch);
-                    cap = Some(cap.map_or(size * 3 / 4, |c| c.min(size * 3 / 4)));
-                    let split = if depth < MAX_SPLIT_DEPTH {
-                        split_batch(batch)
-                    } else {
-                        Err(batch)
-                    };
-                    match split {
-                        Ok((first, second)) => {
-                            queue.push_front((second, depth + 1));
-                            queue.push_front((first, depth + 1));
-                        }
-                        Err(whole) => {
-                            for seg in whole {
-                                out.skipped.push(format!(
-                                    "source {}: a passage of {} characters is too long to extract \
-                                     even as a single sentence; skipped",
-                                    seg.source + 1,
-                                    seg.text.chars().count()
-                                ));
-                            }
-                        }
-                    }
-                    continue;
+            match self.plan_one(ctx, run, &window).await {
+                Ok(Some((head, listed, reply))) => {
+                    return Ok(Some(WindowPlan {
+                        window,
+                        head,
+                        listed,
+                        reply,
+                    }));
                 }
-                Err(e) => return Err(e),
-            };
-            out.entities_created.extend(part.entities_created);
-            for c in part.claims {
-                if !out.claims.contains(&c) {
-                    out.claims.push(c);
+                Ok(None) => run.split_truncated(window),
+                Err(e) => {
+                    run.queue.push_front(window);
+                    return Err(e);
                 }
-            }
-            out.questions.extend(part.questions);
-            out.superseded.extend(part.superseded);
-            out.skipped.extend(part.skipped);
-            if let Some(commit) = part.commit {
-                out.commit = Some(commit.clone());
-                out.commits.push(commit);
             }
         }
-        Ok(out)
+    }
+
+    /// One window's request and reply at the head as it is now; `None` for a truncated reply.
+    async fn plan_one(
+        &self,
+        ctx: &TenantCtx,
+        run: &ExtractRun,
+        window: &Window,
+    ) -> Result<Option<(CommitId, Vec<ListedClaim>, Reply)>, IngestError> {
+        let store = self.graph.system_store(ctx)?;
+        let store = &*store;
+        let head = store.resolve(ctx, &Ref::Branch(run.branch.clone())).await?;
+        let at = Ref::Commit(head.clone());
+        let listed = listed_claims(store, ctx, &at, &run.known_entities).await?;
+        let request = build_request(
+            &run.ontology,
+            &run.loaded,
+            &window.segments,
+            &run.known_entities,
+            &listed,
+        );
+        let reply: Result<Reply, ModelError> = match self.model.chat(request).await {
+            Ok(response) => response.parse(),
+            Err(e) => Err(e),
+        };
+        let mut reply = match reply {
+            Ok(reply) => reply,
+            Err(ModelError::Truncated { .. }) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        self.reword_untranslated(
+            &mut reply,
+            &run.loaded,
+            &window_sources_of(&window.segments),
+        )
+        .await;
+        Ok(Some((head, listed, reply)))
+    }
+
+    /// The write of a plan from [`Extractor::plan_window`], on the tenant's lane (spec 0225).
+    ///
+    /// At the head of the branch as it is now it reads what the plan depends on: every source of
+    /// the window (the record with its labels and scopes, and its author's name), the claims
+    /// listed about the entities of the earlier windows (the same claims, in the same order, with
+    /// the same text) and the ontology, so the request built there would be the one the model
+    /// answered. When all are as the plan read them, the reply is written as [`Extractor::extract`] writes it,
+    /// in one commit pinned to that head (a head moved meanwhile is checked again on the new one,
+    /// at most `ko_conflict::repin::MAX_REPINS` times). Otherwise nothing is written, the window
+    /// goes back to the front of the run with one more replan, and `Stale` is returned. A source
+    /// that was erased is dropped from the run (no segment of it is ever sent or written again);
+    /// one relabelled is kept with its new record; one whose text changed is cut again.
+    pub async fn write_window_plan(
+        &self,
+        ctx: &TenantCtx,
+        run: &mut ExtractRun,
+        plan: WindowPlan,
+    ) -> Result<WindowWrite, IngestError> {
+        let WindowPlan {
+            window,
+            listed,
+            reply,
+            ..
+        } = plan;
+        let store = self.graph.system_store(ctx)?;
+        let store = &*store;
+        let branch = Ref::Branch(run.branch.clone());
+        let mut repins = 0usize;
+        loop {
+            let head = match store.resolve(ctx, &branch).await {
+                Ok(head) => head,
+                Err(e) => {
+                    run.queue.push_front(window);
+                    return Err(e.into());
+                }
+            };
+            match self
+                .write_one(ctx, run, &head, &window, &listed, &reply)
+                .await
+            {
+                Ok(Checked::Written(part, resolved)) => {
+                    learn(&mut run.known_entities, resolved);
+                    absorb(&mut run.out, *part);
+                    return Ok(WindowWrite::Written);
+                }
+                Ok(Checked::Changed) => {
+                    run.requeue_stale(window);
+                    return Ok(WindowWrite::Stale);
+                }
+                Ok(Checked::Sources(fresh)) => {
+                    let window = run.apply_fresh_sources(fresh, window);
+                    if let Some(window) = window {
+                        run.requeue_stale(window);
+                    }
+                    return Ok(WindowWrite::Stale);
+                }
+                Err(e) if is_head_moved(&e) || is_source_erased(&e) => {
+                    // The head did not move, though the commit says it did: the store and the
+                    // caller disagree about the head, so there is nothing to check again on (as
+                    // `ko_conflict::repin::only_adds_unread`). The error stands.
+                    let moved = store.resolve(ctx, &branch).await.ok();
+                    if is_head_moved(&e) && moved.as_ref() == Some(&head) {
+                        run.queue.push_front(window);
+                        return Err(e);
+                    }
+                    if repins >= ko_conflict::repin::MAX_REPINS {
+                        run.requeue_stale(window);
+                        return Ok(WindowWrite::Stale);
+                    }
+                    // Checked again on the new head: an erasure that landed is seen there.
+                    repins += 1;
+                }
+                Err(e) => {
+                    run.queue.push_front(window);
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    /// One look at the head and, when nothing the plan read changed, one commit on it.
+    async fn write_one(
+        &self,
+        ctx: &TenantCtx,
+        run: &ExtractRun,
+        head: &CommitId,
+        window: &Window,
+        listed: &[ListedClaim],
+        reply: &Reply,
+    ) -> Result<Checked, IngestError> {
+        let store = self.graph.system_store(ctx)?;
+        let store = &*store;
+        let at = Ref::Commit(head.clone());
+        let window_sources = window_sources_of(&window.segments);
+        let fresh = self
+            .read_sources(store, ctx, &at, run, &window_sources)
+            .await?;
+        if !fresh.is_empty() {
+            return Ok(Checked::Sources(fresh));
+        }
+        if !listed_unchanged(store, ctx, &at, &run.known_entities, listed).await? {
+            return Ok(Checked::Changed);
+        }
+        if ko_ontology::load(store, ctx, &at).await? != run.ontology {
+            return Ok(Checked::Changed);
+        }
+        let tx = self.graph.tx_at(ctx, &run.branch, head).await?;
+        // On the heap: the window's write is a very large future.
+        let (part, resolved) = Box::pin(self.write_window(
+            ctx,
+            &run.ontology,
+            &run.loaded,
+            &window.segments,
+            &window_sources,
+            listed,
+            reply.clone(),
+            tx,
+            head,
+            run.cause.clone(),
+            run.now,
+        ))
+        .await?;
+        Ok(Checked::Written(Box::new(part), resolved))
+    }
+
+    /// The sources among `indexes` (into the run's sources) that are not as the run read them
+    /// at `at`: `(index, None)` for one erased (tombstone or key shredded) or gone, `(index,
+    /// Some(new))` for one changed. Empty when every one is unchanged.
+    async fn read_sources(
+        &self,
+        store: &dyn Store,
+        ctx: &TenantCtx,
+        at: &Ref,
+        run: &ExtractRun,
+        indexes: &BTreeSet<usize>,
+    ) -> Result<Vec<(usize, Option<LoadedSource>)>, IngestError> {
+        let mut changed = Vec::new();
+        for i in indexes {
+            let Some(old) = run.loaded.get(*i) else {
+                continue;
+            };
+            let now = load_source(&self.graph, store, ctx, at, old.id()).await?;
+            match now {
+                Some(new) if new == *old => {}
+                other => changed.push((*i, other)),
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Reads again, at the head of the branch, every source the run still has segments of, and
+    /// drops or updates the ones that changed as [`Extractor::write_window_plan`] does. For a
+    /// caller whose on-lane write was refused because a source was erased (spec 0187). Returns
+    /// whether anything changed.
+    pub async fn refresh_sources(
+        &self,
+        ctx: &TenantCtx,
+        run: &mut ExtractRun,
+    ) -> Result<bool, IngestError> {
+        let store = self.graph.system_store(ctx)?;
+        let store = &*store;
+        let head = store.resolve(ctx, &Ref::Branch(run.branch.clone())).await?;
+        let at = Ref::Commit(head);
+        let wanted: BTreeSet<usize> = run
+            .queue
+            .iter()
+            .flat_map(|w| w.segments.iter().map(|s| s.source))
+            .collect();
+        let fresh = self.read_sources(store, ctx, &at, run, &wanted).await?;
+        if fresh.is_empty() {
+            return Ok(false);
+        }
+        if let Some(front) = run.queue.pop_front()
+            && let Some(front) = run.apply_fresh_sources(fresh, front)
+        {
+            run.queue.push_front(front);
+        }
+        Ok(true)
     }
 
     /// A statement that still has a word of its (non-English) source is sent back once to be
@@ -710,19 +1193,7 @@ impl Extractor {
             .await;
             match written {
                 Ok((out, resolved)) => {
-                    for e in resolved {
-                        match known_entities
-                            .iter_mut()
-                            .find(|k| k.ty == e.ty && norm(&k.name) == norm(&e.name))
-                        {
-                            Some(k) => {
-                                if k.id.is_none() {
-                                    k.id = e.id;
-                                }
-                            }
-                            None => known_entities.push(e),
-                        }
-                    }
+                    learn(known_entities, resolved);
                     return Ok(out);
                 }
                 Err(e) if is_head_moved(&e) && repins < ko_conflict::repin::MAX_REPINS => {
@@ -1605,6 +2076,63 @@ impl Extractor {
     }
 }
 
+/// Whether the graph refused a commit because a source it derives from is erased (spec 0187).
+fn is_source_erased(e: &IngestError) -> bool {
+    matches!(e, IngestError::Graph(g) if g.is_source_erased())
+}
+
+/// Adds what one window wrote to what the run wrote.
+fn absorb(out: &mut Extracted, part: Extracted) {
+    out.entities_created.extend(part.entities_created);
+    for c in part.claims {
+        if !out.claims.contains(&c) {
+            out.claims.push(c);
+        }
+    }
+    out.questions.extend(part.questions);
+    out.superseded.extend(part.superseded);
+    out.skipped.extend(part.skipped);
+    if let Some(commit) = part.commit {
+        out.commit = Some(commit.clone());
+        out.commits.push(commit);
+    }
+}
+
+/// The entities of a written window become known to the later windows.
+fn learn(known_entities: &mut Vec<KnownEntity>, resolved: Vec<KnownEntity>) {
+    for e in resolved {
+        match known_entities
+            .iter_mut()
+            .find(|k| k.ty == e.ty && norm(&k.name) == norm(&e.name))
+        {
+            Some(k) => {
+                if k.id.is_none() {
+                    k.id = e.id;
+                }
+            }
+            None => known_entities.push(e),
+        }
+    }
+}
+
+/// Whether the claims listed for `known` at `at` are the ones the plan listed, in the same
+/// order and with the same text: then the request built at `at` lists exactly what the model was
+/// shown (spec 0225).
+async fn listed_unchanged(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    known: &[KnownEntity],
+    listed: &[ListedClaim],
+) -> Result<bool, IngestError> {
+    let now = listed_claims(store, ctx, at, known).await?;
+    Ok(now.len() == listed.len()
+        && now
+            .iter()
+            .zip(listed)
+            .all(|(a, b)| a.id == b.id && a.subject == b.subject && a.text == b.text))
+}
+
 /// Whether the error is a lost race for the branch head.
 fn is_head_moved(e: &IngestError) -> bool {
     matches!(
@@ -2096,27 +2624,61 @@ async fn load_sources(
         if !seen.insert(*id) {
             continue;
         }
-        // Opened through the graph: sealed content comes back as text, erased as `Shredded`.
-        let record = graph
-            .open_source(ctx, at, *id)
-            .await?
-            .ok_or(IngestError::UnknownSource(*id))?;
+        let Some(record) = open_source(graph, ctx, at, *id).await? else {
+            return Err(IngestError::UnknownSource(*id));
+        };
         if matches!(record.value.content, SourceContent::Shredded { .. }) {
             continue;
         }
-        let author_name = match record.value.author {
-            Some(p) => store
-                .get_node(ctx, at, p.into())
-                .await?
-                .and_then(|n| name_of(&n, "display_name").map(str::to_owned)),
-            None => None,
-        };
-        out.push(LoadedSource {
-            record,
-            author_name,
-        });
+        out.push(with_author(store, ctx, at, record).await?);
     }
     Ok(out)
+}
+
+/// One source at `at` as the run reads it; `None` when it is erased (tombstone, or a sealed
+/// source whose key is shredded) or gone.
+async fn load_source(
+    graph: &Graph,
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    id: SourceId,
+) -> Result<Option<LoadedSource>, IngestError> {
+    match open_source(graph, ctx, at, id).await? {
+        Some(record) if !matches!(record.value.content, SourceContent::Shredded { .. }) => {
+            Ok(Some(with_author(store, ctx, at, record).await?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Opened through the graph: sealed content comes back as text, erased as `Shredded`.
+async fn open_source(
+    graph: &Graph,
+    ctx: &TenantCtx,
+    at: &Ref,
+    id: SourceId,
+) -> Result<Option<Record<Source>>, IngestError> {
+    Ok(graph.open_source(ctx, at, id).await?)
+}
+
+async fn with_author(
+    store: &dyn Store,
+    ctx: &TenantCtx,
+    at: &Ref,
+    record: Record<Source>,
+) -> Result<LoadedSource, IngestError> {
+    let author_name = match record.value.author {
+        Some(p) => store
+            .get_node(ctx, at, p.into())
+            .await?
+            .and_then(|n| name_of(&n, "display_name").map(str::to_owned)),
+        None => None,
+    };
+    Ok(LoadedSource {
+        record,
+        author_name,
+    })
 }
 
 /// A piece of one source's text sent in a request.
@@ -2131,23 +2693,30 @@ struct Segment {
 
 /// Cuts every source into windows of at most about `WINDOW_CHARS` characters, in order.
 fn window_segments(sources: &[LoadedSource]) -> Vec<Segment> {
-    let mut out = Vec::new();
-    for (i, s) in sources.iter().enumerate() {
-        let text = match &s.record.value.content {
-            SourceContent::Inline { text, .. } => text.as_str(),
-            SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => "",
-        };
-        let windows = windows(text, WINDOW_CHARS);
-        let total = windows.len();
-        for (k, w) in windows.into_iter().enumerate() {
-            out.push(Segment {
-                source: i,
-                text: w,
-                part: (total > 1).then_some((k + 1, total)),
-            });
-        }
-    }
-    out
+    sources
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| source_segments(i, s))
+        .collect()
+}
+
+/// The windows of one source (`i`: its index among the run's sources).
+fn source_segments(i: usize, s: &LoadedSource) -> Vec<Segment> {
+    let text = match &s.record.value.content {
+        SourceContent::Inline { text, .. } => text.as_str(),
+        SourceContent::Shredded { .. } | SourceContent::Sealed { .. } => "",
+    };
+    let windows = windows(text, WINDOW_CHARS);
+    let total = windows.len();
+    windows
+        .into_iter()
+        .enumerate()
+        .map(|(k, w)| Segment {
+            source: i,
+            text: w,
+            part: (total > 1).then_some((k + 1, total)),
+        })
+        .collect()
 }
 
 /// Groups consecutive segments into requests: short sources share a request while the sum

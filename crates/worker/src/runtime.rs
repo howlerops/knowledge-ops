@@ -260,29 +260,53 @@ pub(crate) struct Lanes {
     flights: Arc<Mutex<BTreeMap<TenantId, Flights>>>,
 }
 
-/// The ingest groups of one tenant that are between their extraction and their end (spec 0192).
+/// The ingest groups of one tenant that are under way (spec 0192, spec 0225).
 #[derive(Default)]
 struct Flights {
-    /// How many there are.
+    /// How many are extracting: started, extraction not committed yet (spec 0225).
+    boarding: usize,
+    /// How many are between their extraction and their end.
     count: usize,
     /// The end signal of the newest one: the next one waits for it (`Flight::turn`).
     tail: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
-/// One ingest group in its second stage (spec 0192, ADR 0020): extraction is committed and the
-/// group no longer holds the lane. Groups of a tenant take their turns in the order their
-/// extractions were committed; the flight is counted until it is dropped.
+/// One ingest group under way (spec 0192, ADR 0020). It is counted from its start
+/// ([`Lanes::board`]): it extracts beside the lane (spec 0225), then takes its place in the order
+/// of the tenant's groups ([`Flight::take_off`], while it holds the lane for its last extraction
+/// write), so groups of a tenant take their turns in the order their extractions were committed;
+/// the flight is counted until it is dropped.
 pub(crate) struct Flight {
     lanes: Lanes,
     tenant: TenantId,
+    /// In the order of groups (`take_off` was called).
+    joined: bool,
     prev: Option<tokio::sync::watch::Receiver<bool>>,
     done: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Flight {
+    /// The group's extraction is committed: it takes the next place in the order of the
+    /// tenant's groups. Call it while the lane is held, so the order of flights is the order of
+    /// commits. A second call does nothing.
+    pub(crate) fn take_off(&mut self) {
+        if self.joined {
+            return;
+        }
+        let (done, ended) = tokio::sync::watch::channel(false);
+        let mut flights = self.lanes.flights.lock().unwrap_or_else(|e| e.into_inner());
+        let f = flights.entry(self.tenant).or_default();
+        f.boarding = f.boarding.saturating_sub(1);
+        f.count += 1;
+        self.prev = f.tail.replace(ended);
+        self.done = Some(done);
+        self.joined = true;
+    }
+
     /// Waits until every group of the tenant that was committed before this one has ended
     /// (or was dropped). The model phase and the commit phase of a group run in this order.
     pub(crate) async fn turn(&mut self) {
+        self.take_off();
         if let Some(mut prev) = self.prev.take() {
             // An error is the sender dropped: that group is gone, which is also "ended".
             let _ = prev.wait_for(|ended| *ended).await;
@@ -302,7 +326,11 @@ impl Drop for Flight {
         self.end();
         let mut flights = self.lanes.flights.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(f) = flights.get_mut(&self.tenant) {
-            f.count = f.count.saturating_sub(1);
+            if self.joined {
+                f.count = f.count.saturating_sub(1);
+            } else {
+                f.boarding = f.boarding.saturating_sub(1);
+            }
         }
     }
 }
@@ -377,19 +405,26 @@ impl Lanes {
             .map_or(0, |f| f.count)
     }
 
-    /// Counts a group whose extraction was just committed (the caller still holds the lane, so
-    /// the order of flights is the order of commits).
-    pub(crate) fn take_off(&self, tenant: TenantId) -> Flight {
-        let (done, ended) = tokio::sync::watch::channel(false);
+    /// How many ingest groups of the tenant are extracting (spec 0225).
+    pub(crate) fn extracting(&self, tenant: TenantId) -> usize {
+        self.flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tenant)
+            .map_or(0, |f| f.boarding)
+    }
+
+    /// Counts a group that starts (the caller holds the lane). It is not in the order of the
+    /// tenant's groups until [`Flight::take_off`].
+    pub(crate) fn board(&self, tenant: TenantId) -> Flight {
         let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
-        let f = flights.entry(tenant).or_default();
-        f.count += 1;
-        let prev = f.tail.replace(ended);
+        flights.entry(tenant).or_default().boarding += 1;
         Flight {
             lanes: self.clone(),
             tenant,
-            prev,
-            done: Some(done),
+            joined: false,
+            prev: None,
+            done: None,
         }
     }
 
@@ -721,11 +756,12 @@ impl Runtime {
     }
 
     /// How many ingest groups of one tenant may be between their extraction and their end at once
-    /// (spec 0192, ADR 0020). A group commits its extraction on the tenant's lane, then makes its
-    /// conflict checks (the model phase) **without** the lane, so the next group's extraction runs
-    /// meanwhile, and takes the lane again only to write what the checks found, score beliefs
-    /// and mark the sources. Groups of a tenant end in the order their extractions were
-    /// committed. `0` or `1` keeps everything on the lane, as before the spec; the default is
+    /// (spec 0192, ADR 0020), and how many may be extracting at once (spec 0225). A group holds
+    /// the tenant's lane only to start; it makes its extraction's model requests **without** the
+    /// lane and takes it briefly to write each window, then makes its conflict checks (the model
+    /// phase) without it, and takes it again only to write what the checks found, score beliefs and
+    /// mark the sources. Groups of a tenant end in the order their extractions were committed.
+    /// `0` or `1` keeps everything on the lane, as before spec 0192; the default is
     /// [`DEFAULT_MODEL_PHASE_IN_FLIGHT`].
     #[must_use]
     pub fn with_model_phase_in_flight(mut self, groups: usize) -> Self {
