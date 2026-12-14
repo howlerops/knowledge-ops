@@ -1,0 +1,9 @@
+id = "0215"
+title = "Deploys wait for green CI on the same commit; Postgres, mods, edge and Omnigraph tests run in CI"
+spec = "docs/specs/0215-deploy-waits-for-ci.md"
+wave = "115"
+kind = "code"
+depends_on = ["0152", "0120"]
+owns = [".github/workflows/ci.yml", ".github/workflows/deploy-fly.yml", ".github/workflows/deploy-edge.yml", ".github/workflows/omnigraph.yml", "crates/store-pg/tests/**", "apps/ui/tests/mods/**", "apps/ui/src/mods/tree.ts", "crates/api/src/idle.rs", "crates/api/tests/idle_exit.rs", "scripts/real/idle_exit.sh", "deploy/fly/Dockerfile.server", "deploy/docker/**", "docs/DEPLOY-FLY.md", "docs/DEPLOY-EDGE.md"]
+crates = ["ko-store-pg", "ko-api"]
+harness = "claude-code-standard"

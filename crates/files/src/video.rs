@@ -138,6 +138,115 @@ fn chunk_count(size: u64) -> u64 {
     size.div_ceil(CHUNK)
 }
 
+/// Room a video read needs on top of its copy: one part of sound (10 minutes of 16 kHz mono
+/// WAV is about 19 MB) and the key frames (60 small JPEGs), with a margin.
+const MEDIA_WORK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Why a video was not read when the disk was too full for its temporary copy.
+const NO_SPACE_TO_READ: &str =
+    "there was not enough free space to read this file; delete some files, then upload it again";
+
+/// What reading a video or long audio came to.
+pub(crate) struct MediaRead {
+    pub outcome: Outcome,
+    pub meta: Option<MediaMeta>,
+    /// With a retry: the failures of the part that failed, in a row (spec 0216).
+    pub failures: Option<u32>,
+}
+
+impl MediaRead {
+    fn done(outcome: Outcome, meta: Option<MediaMeta>) -> Self {
+        Self {
+            outcome,
+            meta,
+            failures: None,
+        }
+    }
+}
+
+/// One timed piece of a transcript, as kept in the progress record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Seg {
+    s: u64,
+    e: u64,
+    t: String,
+}
+
+impl From<TranscriptSegment> for Seg {
+    fn from(x: TranscriptSegment) -> Self {
+        Self {
+            s: x.start_ms,
+            e: x.end_ms,
+            t: x.text,
+        }
+    }
+}
+
+impl From<&Seg> for TranscriptSegment {
+    fn from(x: &Seg) -> Self {
+        Self {
+            start_ms: x.s,
+            end_ms: x.e,
+            text: x.t.clone(),
+        }
+    }
+}
+
+/// How far reading an item in parts has come (spec 0216). Sealed beside the item's chunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Progress {
+    v: u8,
+    /// The part length it was made with, and the length of the recording.
+    part_ms: u64,
+    duration_ms: u64,
+    /// The first part not transcribed yet.
+    next_part: u32,
+    segments: Vec<Seg>,
+    #[serde(default)]
+    language: String,
+    /// The times of the key frames stored (`Part::Frame(i)`), once they are taken.
+    #[serde(default)]
+    frames: Option<Vec<u64>>,
+    /// The part that failed last, and how many times in a row with no part done since.
+    #[serde(default)]
+    fail_part: u32,
+    #[serde(default)]
+    fail_count: u32,
+}
+
+impl Progress {
+    fn fresh(part_ms: u64, duration_ms: u64) -> Self {
+        Self {
+            v: 1,
+            part_ms,
+            duration_ms,
+            next_part: 0,
+            segments: Vec::new(),
+            language: String::new(),
+            frames: None,
+            fail_part: 0,
+            fail_count: 0,
+        }
+    }
+
+    /// Part `n` failed: its failures in a row.
+    fn failed_at(&mut self, n: u32) -> u32 {
+        if self.fail_count > 0 && self.fail_part == n {
+            self.fail_count += 1;
+        } else {
+            self.fail_part = n;
+            self.fail_count = 1;
+        }
+        self.fail_count
+    }
+
+    /// Part `n` is transcribed.
+    fn part_done(&mut self, n: u32) {
+        self.next_part = n + 1;
+        self.fail_count = 0;
+    }
+}
+
 impl Files {
     /// Where videos live and how `ffmpeg` runs. By default from the environment
     /// ([`MediaConfig::from_env`]).
@@ -357,20 +466,47 @@ impl Files {
 
     // ---- reading a video ----------------------------------------------------------------
 
-    /// Reads a video: its length, key frames, and the transcript of its sound in parts. The
-    /// outcome is recorded by the caller; the key frames are already stored when this returns.
-    /// An error means the job should be tried again (the bytes could not be read).
-    pub(crate) async fn read_video(
+    /// Reads a video (or, with `audio_only`, an audio file): its length, key frames, and the
+    /// transcript of its sound in parts. The outcome is recorded by the caller; the key frames
+    /// are already stored when this returns. An error means the job should be tried again (the
+    /// bytes could not be read).
+    ///
+    /// Spec 0216: progress is kept after every part (sealed under the item's own key beside its
+    /// chunks), so a job that is cut, or one whose part fails, resumes at the first part not
+    /// done. The temporary plaintext copy the parts are cut from is in a job directory removed
+    /// on every path, and is refused when it would leave the data volume under its floor.
+    ///
+    /// `audio_only`: `Ok(None)` when the audio is no longer than one part, or cannot be probed
+    /// (the caller then sends it to speech-to-text whole, as before).
+    pub(crate) async fn read_media(
         &self,
         ctx: &TenantCtx,
         stored: &Stored,
-    ) -> Result<(Outcome, Option<MediaMeta>), FilesError> {
+        audio_only: bool,
+    ) -> Result<Option<MediaRead>, FilesError> {
         let _job = begin_media_job();
         let _turn = lane()
             .acquire()
             .await
             .map_err(|_| FilesError::Corrupt("video lane closed".to_owned()))?;
         let tenant = ctx.tenant();
+        let id = stored.item.id;
+        // The copy, one part of sound and the frames must fit above the floor.
+        if let Err(no) = self
+            .check_space(ctx, stored.item.size.saturating_add(MEDIA_WORK_BYTES))
+            .await
+        {
+            tracing::warn!(
+                needed = no.needed,
+                available = no.available,
+                floor = no.floor,
+                "not enough free space to read a video"
+            );
+            return Ok(Some(MediaRead::done(
+                Outcome::Failed(NO_SPACE_TO_READ.to_owned()),
+                None,
+            )));
+        }
         let work = match Workdir::new(&self.media).await {
             Ok(w) => w,
             Err(e) => {
@@ -383,69 +519,89 @@ impl Files {
 
         let probe = match media::probe(&self.media, &source).await {
             Ok(p) => p,
-            Err(f) => return Ok((Outcome::Failed(f.0), None)),
+            Err(_) if audio_only => return Ok(None),
+            Err(f) => return Ok(Some(MediaRead::done(Outcome::Failed(f.0), None))),
         };
+        let part = self.media.part.max(Duration::from_secs(1));
+        if audio_only && (probe.duration <= part || !probe.has_audio) {
+            return Ok(None);
+        }
         let duration_ms = u64::try_from(probe.duration.as_millis()).unwrap_or(u64::MAX);
+        let part_ms = u64::try_from(part.as_millis()).unwrap_or(u64::MAX);
         let mut meta = MediaMeta {
             duration_ms,
             has_audio: probe.has_audio,
             frames: Vec::new(),
             described: false,
         };
+        // An audio file keeps no media record: it has no frames and no player of its own.
+        let keep = |meta: MediaMeta| (!audio_only).then_some(meta);
         if probe.duration > self.media.max_duration {
             let why = format!(
-                "the video is longer than the {} hour limit",
+                "the {} is longer than the {} hour limit",
+                if audio_only { "recording" } else { "video" },
                 self.media.max_duration.as_secs().div_ceil(3600)
             );
-            return Ok((Outcome::Failed(why), Some(meta)));
+            return Ok(Some(MediaRead::done(Outcome::Failed(why), keep(meta))));
         }
 
-        // Key frames. A video whose pictures cannot be read still has its sound read.
-        let mut frame_files = Vec::new();
-        if probe.has_video {
-            let dir = work.path().join("frames");
-            if media::create_private_dir(&dir).is_ok() {
-                match media::key_frames(&self.media, &source, &dir).await {
-                    Ok(frames) => frame_files = frames,
-                    Err(f) => tracing::warn!(why = %f.0, "no key frames for a video"),
+        // Where an earlier attempt stopped. A record made with other part lengths (the setting
+        // changed) or for another length is started again.
+        let mut progress = match self.load_progress(tenant, id).await? {
+            Some(p) if p.part_ms == part_ms && p.duration_ms == duration_ms => p,
+            _ => Progress::fresh(part_ms, duration_ms),
+        };
+
+        // Key frames, once. A video whose pictures cannot be read still has its sound read.
+        if progress.frames.is_none() {
+            let mut times = Vec::new();
+            if probe.has_video && !audio_only {
+                let dir = work.path().join("frames");
+                let mut frame_files = Vec::new();
+                if media::create_private_dir(&dir).is_ok() {
+                    match media::key_frames(&self.media, &source, &dir).await {
+                        Ok(frames) => frame_files = frames,
+                        Err(f) => tracing::warn!(why = %f.0, "no key frames for a video"),
+                    }
+                }
+                for f in &frame_files {
+                    let Ok(jpeg) = tokio::fs::read(&f.path).await else {
+                        continue;
+                    };
+                    self.chunks
+                        .put(
+                            &self.vault,
+                            tenant,
+                            id,
+                            Part::Frame(times.len() as u64),
+                            &jpeg,
+                        )
+                        .await?;
+                    times.push(f.at_ms);
                 }
             }
+            progress.frames = Some(times);
+            self.save_progress(tenant, id, &progress).await?;
         }
-        let mut jpegs = Vec::new();
-        for (i, f) in frame_files.iter().enumerate() {
-            let Ok(jpeg) = tokio::fs::read(&f.path).await else {
-                continue;
-            };
-            self.chunks
-                .put(
-                    &self.vault,
-                    tenant,
-                    stored.item.id,
-                    Part::Frame(i as u64),
-                    &jpeg,
-                )
-                .await?;
-            meta.frames.push(f.at_ms);
-            jpegs.push((f.at_ms, jpeg));
-        }
+        meta.frames = progress.frames.clone().unwrap_or_default();
 
-        // The sound, part by part.
-        let mut segments: Vec<TranscriptSegment> = Vec::new();
-        let mut language = String::new();
+        // The sound, part by part, from the first part not done.
         let mut no_text_why: Option<String> = None;
         if !probe.has_audio {
             no_text_why = Some("the video has no sound".to_owned());
         } else if let Some(why) = self.stt_refusal() {
             no_text_why = Some(why);
         } else if let Some(stt) = self.stt.clone() {
-            let part = self.media.part.max(Duration::from_secs(1));
-            let mut start = Duration::ZERO;
-            let mut n = 0u32;
-            while start < probe.duration {
+            loop {
+                let start = part.saturating_mul(progress.next_part);
+                if start >= probe.duration {
+                    break;
+                }
                 let len = part.min(probe.duration - start);
+                let n = progress.next_part;
                 let wav = work.path().join(format!("part-{n}.wav"));
                 if let Err(f) = media::audio_part(&self.media, &source, start, len, &wav).await {
-                    return Ok((Outcome::Failed(f.0), Some(meta)));
+                    return Ok(Some(MediaRead::done(Outcome::Failed(f.0), keep(meta))));
                 }
                 let audio = tokio::fs::read(&wav).await.unwrap_or_default();
                 let _ = tokio::fs::remove_file(&wav).await;
@@ -456,34 +612,53 @@ impl Files {
                         offset.saturating_add(u64::try_from(len.as_millis()).unwrap_or(u64::MAX));
                     match stt.transcribe(&audio, "audio/wav", None).await {
                         Ok(t) => {
-                            if language.is_empty() && !t.language.trim().is_empty() {
-                                language = t.language.trim().to_owned();
+                            if progress.language.is_empty() && !t.language.trim().is_empty() {
+                                progress.language = t.language.trim().to_owned();
                             }
-                            segments.extend(offset_segments(
-                                &t.segments,
-                                &t.text,
-                                offset,
-                                part_end,
-                            ));
+                            progress.segments.extend(
+                                offset_segments(&t.segments, &t.text, offset, part_end)
+                                    .into_iter()
+                                    .map(Seg::from),
+                            );
                         }
-                        Err(_) => return Ok((Outcome::Retry, Some(meta))),
+                        Err(e) => {
+                            if let Some(why) = crate::files::permanent_stt_failure(&e) {
+                                return Ok(Some(MediaRead::done(Outcome::Failed(why), keep(meta))));
+                            }
+                            // This part again next time; three failures of one part in a row,
+                            // with no part done between them, fail the item.
+                            let failures = progress.failed_at(n);
+                            self.save_progress(tenant, id, &progress).await?;
+                            return Ok(Some(MediaRead {
+                                outcome: Outcome::Retry,
+                                meta: keep(meta),
+                                failures: Some(failures),
+                            }));
+                        }
                     }
                 }
                 drop(audio);
-                start += len;
-                n += 1;
+                progress.part_done(n);
+                self.save_progress(tenant, id, &progress).await?;
             }
         }
 
         // What is on screen, only when the workspace asked for it.
         let mut described: Vec<(u64, String)> = Vec::new();
-        if !jpegs.is_empty()
+        if !meta.frames.is_empty()
             && self.media_settings(ctx).await?.describe_frames
             && let Some(describer) = self.describer_allowed()
         {
             meta.described = true;
-            for (at_ms, jpeg) in &jpegs {
-                match describer.describe(jpeg).await {
+            for (i, at_ms) in meta.frames.iter().enumerate() {
+                let Some(jpeg) = self
+                    .chunks
+                    .get(&self.vault, tenant, id, Part::Frame(i as u64))
+                    .await?
+                else {
+                    continue;
+                };
+                match describer.describe(&jpeg).await {
                     Ok(text) => {
                         let text = one_line(&text);
                         if !text.is_empty() {
@@ -494,8 +669,12 @@ impl Files {
                 }
             }
         }
-        drop(jpegs);
 
+        let segments: Vec<TranscriptSegment> = progress
+            .segments
+            .iter()
+            .map(TranscriptSegment::from)
+            .collect();
         let mut paras = paragraphs(&segments);
         paras.extend(described);
         paras.sort_by_key(|(at, _)| *at);
@@ -505,22 +684,62 @@ impl Files {
             .collect::<Vec<_>>()
             .join("\n\n");
         if text.is_empty() {
-            let why =
-                no_text_why.unwrap_or_else(|| "nothing could be heard in the video".to_owned());
-            return Ok((Outcome::NoText(why), Some(meta)));
+            let why = no_text_why.unwrap_or_else(|| {
+                if audio_only {
+                    "nothing could be heard in the recording".to_owned()
+                } else {
+                    "nothing could be heard in the video".to_owned()
+                }
+            });
+            return Ok(Some(MediaRead::done(Outcome::NoText(why), keep(meta))));
         }
         if text.len() > self.limits.max_text_bytes {
-            return Ok((
+            return Ok(Some(MediaRead::done(
                 Outcome::Failed("the transcript is longer than the limit".to_owned()),
-                Some(meta),
-            ));
+                keep(meta),
+            )));
         }
-        let language = if language.is_empty() {
+        let language = if progress.language.is_empty() {
             "und".to_owned()
         } else {
-            language
+            progress.language.clone()
         };
-        Ok((Outcome::Text { text, language }, Some(meta)))
+        Ok(Some(MediaRead::done(
+            Outcome::Text { text, language },
+            keep(meta),
+        )))
+    }
+
+    /// The progress of reading an item in parts, if an earlier attempt left one.
+    async fn load_progress(
+        &self,
+        tenant: TenantId,
+        id: ItemId,
+    ) -> Result<Option<Progress>, FilesError> {
+        let Some(raw) = self
+            .chunks
+            .get(&self.vault, tenant, id, Part::Progress)
+            .await?
+        else {
+            return Ok(None);
+        };
+        // A record that does not decode is started again, not an error.
+        Ok(serde_json::from_slice(&raw).ok())
+    }
+
+    /// Keeps the progress, sealed under the item's own key: after an erasure (the key is
+    /// shredded) it can be neither written nor read.
+    async fn save_progress(
+        &self,
+        tenant: TenantId,
+        id: ItemId,
+        progress: &Progress,
+    ) -> Result<(), FilesError> {
+        let raw = serde_json::to_vec(progress)
+            .map_err(|_| FilesError::Corrupt("reading progress".to_owned()))?;
+        self.chunks
+            .put(&self.vault, tenant, id, Part::Progress, &raw)
+            .await
     }
 
     /// The vision model, when there is one this workspace may send frames to.

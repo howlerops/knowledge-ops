@@ -47,6 +47,12 @@ ENV GGML_NATIVE=OFF \
     GGML_FMA=ON \
     GGML_F16C=ON
 WORKDIR /src
+# The build /healthz reports (spec 0215): the commit and the UTC build time, passed by the deploy
+# (deploy-fly: --build-arg KO_BUILD_COMMIT=<commit> --build-arg KO_BUILD_TIME=<time>). ko-api reads
+# them at compile time with option_env!; a value that is not a hex id or a UTC time reads "unknown".
+# Declared here, just before the build, so a new commit does not invalidate the layers above.
+ARG KO_BUILD_COMMIT=unknown
+ARG KO_BUILD_TIME=unknown
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \

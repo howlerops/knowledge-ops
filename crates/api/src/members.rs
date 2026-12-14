@@ -429,7 +429,8 @@ async fn end_access(
 
 /// `POST /v1/members/{id}/signin-link` -> 201 `{url, expires_at, expires_in_seconds}`. Admin.
 ///
-/// A one-time link (30 minutes) for the admin to hand over. Works with no mail provider. `url`
+/// A one-time link (30 minutes) for the admin to hand over. Works with no mail provider; with one,
+/// the person is also told by mail that an admin made a link for them (spec 0217). `url`
 /// is absolute when `KO_PUBLIC_URL` is set, a path otherwise. 409 `member_inactive` for a
 /// deactivated person; 429 `too_many_links` at five live links.
 pub async fn signin_link(
@@ -460,7 +461,32 @@ pub async fn signin_link(
                 "this person already has five unused sign-in links",
             )
         })?;
-    audit::record(&auth, "member_signin_link", json!({ "person": person })).await?;
+    // Spec 0217: the person is told by mail (when mail is configured) that an admin can now sign
+    // in as them, and the ledger line names whom the link was for and whether they were told.
+    let told = si.magic_links_on() && person != auth.identity.person;
+    let note = if told {
+        format!("person {person}, told by email")
+    } else {
+        format!("person {person}")
+    };
+    audit::record_noted(
+        &auth,
+        "member_signin_link",
+        &note,
+        json!({ "person": person, "told": told }),
+    )
+    .await?;
+    if told {
+        let admin_name = find_member(si.directory(), tenant, auth.identity.person)
+            .await
+            .ok()
+            .map(|m| m.name);
+        crate::magic::send_mail_in_background(
+            si,
+            ko_auth::admin_link_mail(&member.email, admin_name.as_deref(), ADMIN_LINK_TTL),
+        )
+        .await;
+    }
     let expires = si.now() + ADMIN_LINK_TTL;
     Ok((
         StatusCode::CREATED,

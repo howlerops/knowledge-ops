@@ -4,6 +4,7 @@ import { Button as BaseButton, Menu, MenuItem } from "nsh/base";
 import { blockTitle, cellText, chartToRows, citesOf, headerText, isNumeric, renderFallback } from "../blocks/model";
 import type { Block, ChartBlock, FiguresBlock, StepsBlock, TableBlock, TableColumn, TableRow } from "../blocks/model";
 import { FOCUS } from "./Button";
+import { touchMin } from "../state/shell";
 import { ChartDrawing } from "./Charts";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
@@ -42,6 +43,7 @@ export function BlockMenu(props: { label: string; onCopy: () => void; onSave?: (
       role="button"
       focusable
       accessibilityLabel={props.label}
+      style={{ minWidth: touchMin(32), minHeight: touchMin(32) }}
       class={`h-8 w-8 items-center justify-center rounded-(--radius-control) ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name="dots" tone="text-2" />

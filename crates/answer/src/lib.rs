@@ -8,6 +8,7 @@ mod blocks;
 mod compose;
 mod engine;
 mod follow_up;
+mod readable;
 mod renumber;
 mod router;
 mod sink;
@@ -23,6 +24,7 @@ pub use blocks::{
     parse_blocks, render_block, render_fallback, sanitize_blocks, validate, without_blocks,
 };
 pub use engine::{AnswerEngine, public_principal};
+pub use readable::answer_sources_readable;
 pub use router::model_error_kind;
 pub use sink::{CollectSteps, NoSteps, StepSink};
 pub use types::{

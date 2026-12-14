@@ -28,6 +28,12 @@ const coarsePointer: boolean = (() => {
 export const touchUi = () => coarsePointer || narrow();
 /** Keyboard hints ("Enter to send"): only where there is a keyboard to press (not on a touch device, nor a narrow window). */
 export const keyboardHints = () => !coarsePointer && windowSize().width >= 600;
+/**
+ * The text size inside a text field: 16 px under a finger, because iOS Safari zooms the page into any field whose text is
+ * smaller and leaves it zoomed (spec 0219); the usual 15 elsewhere.
+ */
+export const fieldText = (): string =>
+  touchUi() ? "text-(length:--fs-compose) leading-(--lh-ui)" : "text-(length:--fs-ui) leading-(--lh-ui)";
 /** A control's minimum height: its own size on a desktop, 44 under a finger. */
 export const touchMin = (own = 0): number | undefined => (touchUi() ? Math.max(own, 44) : own || undefined);
 

@@ -58,6 +58,8 @@ import type {
   MemberChange,
   MemberInput,
   MemberList,
+  McpToken,
+  McpTokenMade,
   SigninLink,
   Ontology,
   PersonHit,
@@ -91,10 +93,86 @@ export class ApiError extends Error {
   }
 }
 
-/** One line a person can read: the server's message with its code and status. */
+// --- Plain words for failures (spec 0219) -----------------------------------------------------------
+// A failure that never reached the server, or that the server could not handle, is said the same way on every screen.
+
+/** No answer from the server at all (status 0: the request failed, timed out, or the device is offline). */
+export const CANT_REACH = "Can't reach the server. Check your connection and try again.";
+export const OFFLINE = "You're offline. Check your connection and try again.";
+export const TOO_SLOW = "The server took too long to answer. Try again.";
+export const SERVER_PROBLEM = "The server had a problem. Try again in a moment.";
+export const STREAM_DROPPED = "The connection dropped before the answer finished.";
+
+/** How long a request may wait for the server's answer (spec 0219), unless changed. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** How long an answer stream may go without a single byte before it counts as broken, unless changed. */
+export const STREAM_IDLE_MS = 60_000;
+const limits = { request: REQUEST_TIMEOUT_MS, streamIdle: STREAM_IDLE_MS };
+
+/** Changes the two limits (tests, and a person on a very slow link). Zero or less leaves a limit as it is. */
+export function setRequestTimeouts(request: number, streamIdle: number): void {
+  if (request > 0) limits.request = request;
+  if (streamIdle > 0) limits.streamIdle = streamIdle;
+}
+
+/** True when the device says it has no network (where it can tell). */
+function deviceOffline(): boolean {
+  const n = (globalThis as { navigator?: { onLine?: boolean } }).navigator;
+  return n?.onLine === false;
+}
+
+/** The error for a request that got no answer: offline, too slow, or not reached. */
+function unreachable(timedOut: boolean, cause: unknown): ApiError {
+  const why = cause instanceof Error ? cause.message : String(cause);
+  if (deviceOffline()) return new ApiError(0, "offline", OFFLINE, { cause: why });
+  if (timedOut) return new ApiError(0, "timeout", TOO_SLOW);
+  return new ApiError(0, "network", CANT_REACH, { cause: why });
+}
+
+/** True for a failure that never got an answer from the server (not one the caller stopped). */
+export function isNetworkError(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 0 && (e.code === "network" || e.code === "offline" || e.code === "timeout");
+}
+
+/** What a refusal without a message of the server's means, by status. */
+function statusWords(status: number): string {
+  if (status >= 500) return SERVER_PROBLEM;
+  switch (status) {
+    case 400:
+      return "The server could not read that request.";
+    case 401:
+      return "Your session ended. Sign in again.";
+    case 403:
+      return "You don't have access to that.";
+    case 404:
+      return "That could not be found. It may have been removed.";
+    case 408:
+      return TOO_SLOW;
+    case 409:
+      return "Someone changed this at the same time. Reload and try again.";
+    case 413:
+      return "That is too large to send.";
+    case 429:
+      return "Too many tries. Try again in a moment.";
+    default:
+      return "The server refused that request.";
+  }
+}
+
+/** The 5xx statuses that mean "something broke on the way or on the server" (501 says a feature is off, in its own words). */
+const BROKE = new Set([500, 502, 503, 504]);
+
+/**
+ * One line a person can read. No answer at all, a broken stream and a server failure are plain sentences; a refusal
+ * the server explained keeps its words, with its code and status for support.
+ */
 export function describeError(e: unknown): string {
   if (e instanceof ApiError) {
-    return e.status === 0 ? `${e.message} (${e.code})` : `${e.message} (${e.code}, HTTP ${e.status})`;
+    // No answer: the message is already one of the plain sentences above.
+    if (e.status === 0) return e.message;
+    if (BROKE.has(e.status) || e.code === "http_error") return statusWords(e.status);
+    if (e.status === 429 && e.code === "rate_limited") return statusWords(429);
+    return `${e.message} (${e.code}, HTTP ${e.status})`;
   }
   return e instanceof Error ? e.message : String(e);
 }
@@ -148,45 +226,60 @@ async function failure(res: Response): Promise<ApiError> {
   return new ApiError(
     res.status,
     body.code ?? "http_error",
-    body.error ?? `request failed with status ${res.status}`,
+    body.error ?? statusWords(res.status),
     body.details,
   );
 }
 
+/**
+ * One request with a time limit (spec 0219): `timeoutMs` (0: none) runs until the server's headers arrive, and the
+ * caller's `signal` still stops it. A request that gets no answer fails with status 0 and a plain sentence.
+ */
 async function send(
   method: string,
   path: string,
   body?: unknown,
   signal?: AbortSignal,
   extra?: Record<string, string>,
+  timeoutMs: number = limits.request,
 ): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch(path, {
+  return guarded(path, signal, timeoutMs, (s) =>
+    fetch(path, {
       method,
       headers: { ...headers(body !== undefined), ...extra },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    });
+      signal: s,
+    }),
+  );
+}
+
+/** Runs `go` with a signal that the caller's signal and the time limit both stop; a refused answer becomes an ApiError. */
+async function guarded(path: string, signal: AbortSignal | undefined, timeoutMs: number, go: (s: AbortSignal) => Promise<Response>): Promise<Response> {
+  const ctl = new AbortController();
+  let timedOut = false;
+  // The caller's signal stays linked after the headers: it also stops reading the body (an answer stream's Stop).
+  if (signal?.aborted) ctl.abort();
+  else signal?.addEventListener("abort", () => ctl.abort(), { once: true });
+  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs) : undefined;
+  let res: Response;
+  try {
+    res = await go(ctl.signal);
   } catch (e) {
-    if (isAbort(e)) throw new ApiError(0, "aborted", "stopped");
-    throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
+    if (!timedOut && (isAbort(e) || signal?.aborted)) throw new ApiError(0, "aborted", "stopped");
+    throw unreachable(timedOut, e);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
   // The cookie session ended (idle, expired or revoked): back to sign-in, said plainly.
   if (!res.ok) throw await refused(res, path);
   return res;
 }
 
-/** A request whose body is raw bytes (a recording), not JSON. */
+/** A request whose body is raw bytes (a recording), not JSON. Turning a recording into text takes a while: four times as long. */
 async function sendRaw(method: string, path: string, body: Blob, contentType: string): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch(path, { method, headers: { ...headers(false), "Content-Type": contentType }, body });
-  } catch (e) {
-    throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
-  }
-  if (!res.ok) throw await refused(res, path);
-  return res;
+  return guarded(path, undefined, limits.request * 4, (s) =>
+    fetch(path, { method, headers: { ...headers(false), "Content-Type": contentType }, body, signal: s }),
+  );
 }
 
 function isAbort(e: unknown): boolean {
@@ -208,34 +301,61 @@ function branchPath(name: string): string {
   return name.split("/").map(encodeURIComponent).join("/");
 }
 
-/** Reads a text/event-stream response and calls `onEvent` per frame (see `api.ask`). */
+/**
+ * Reads a text/event-stream response and calls `onEvent` per frame (see `api.ask`). The stream is broken (code
+ * `stream_broken`) when the connection drops or when `STREAM_IDLE_MS` pass without a byte (a phone that was locked).
+ */
 async function stream(path: string, body: unknown, onEvent: (e: AskEvent) => void, signal?: AbortSignal): Promise<void> {
-  const res = await send("POST", path, body, signal);
-  if (!res.body) throw new ApiError(0, "no_stream", "the server sent no stream");
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  const parser = new SseParser();
-  const deliver = (text: string) => {
-    for (const f of parser.push(text)) {
-      let data: unknown;
-      try {
-        data = JSON.parse(f.data);
-      } catch (_) {
-        continue; // a frame that is not JSON carries nothing we can show
-      }
-      onEvent({ event: f.event, data } as AskEvent);
-    }
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  if (signal?.aborted) ctl.abort();
+  else signal?.addEventListener("abort", stop);
+  let idle = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const quiet = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => { idle = true; ctl.abort(); }, limits.streamIdle);
   };
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      deliver(decoder.decode(value, { stream: true }));
+    quiet();
+    let res: Response;
+    try {
+      res = await send("POST", path, body, ctl.signal, undefined, 0);
+    } catch (e) {
+      if (idle) throw unreachable(true, e);
+      throw e;
     }
-    deliver(decoder.decode() + "\n\n");
-  } catch (e) {
-    if (isAbort(e) || signal?.aborted) throw new ApiError(0, "aborted", "stopped");
-    throw new ApiError(0, "stream_broken", `the answer stream broke: ${e instanceof Error ? e.message : String(e)}`);
+    if (!res.body) throw new ApiError(0, "no_stream", STREAM_DROPPED);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    const deliver = (text: string) => {
+      for (const f of parser.push(text)) {
+        let data: unknown;
+        try {
+          data = JSON.parse(f.data);
+        } catch (_) {
+          continue; // a frame that is not JSON carries nothing we can show
+        }
+        onEvent({ event: f.event, data } as AskEvent);
+      }
+    };
+    try {
+      for (;;) {
+        quiet();
+        const { done, value } = await reader.read();
+        if (done) break;
+        deliver(decoder.decode(value, { stream: true }));
+      }
+      deliver(decoder.decode() + "\n\n");
+    } catch (e) {
+      if (!idle && (isAbort(e) || signal?.aborted)) throw new ApiError(0, "aborted", "stopped");
+      const why = idle ? "no data" : e instanceof Error ? e.message : String(e);
+      throw new ApiError(0, "stream_broken", deviceOffline() ? OFFLINE : STREAM_DROPPED, { cause: why });
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
 }
 
@@ -261,6 +381,17 @@ export const api = {
   addMember: (input: MemberInput) => json<MemberAdded>("POST", "/v1/members", input),
   changeMember: (id: string, change: MemberChange) => json<Member>("PATCH", `/v1/members/${encodeURIComponent(id)}`, change),
   memberSigninLink: (id: string) => json<SigninLink>("POST", `/v1/members/${encodeURIComponent(id)}/signin-link`, {}),
+
+  // --- The caller's own tokens for MCP clients (spec 0217) ---
+  async mcpTokens(): Promise<McpToken[]> {
+    return (await json<{ tokens: McpToken[] }>("GET", "/v1/me/mcp-tokens")).tokens;
+  },
+  /** Shown once. 429 `too_many_tokens` at ten. */
+  createMcpToken: (name: string, days?: number) =>
+    json<McpTokenMade>("POST", "/v1/me/mcp-tokens", days === undefined ? { name } : { name, days }),
+  async revokeMcpToken(id: string): Promise<void> {
+    await send("DELETE", `/v1/me/mcp-tokens/${encodeURIComponent(id)}`);
+  },
 
   /**
    * POST /v1/ask: a one-shot question with no thread. Calls `onEvent` for each event as it
@@ -440,7 +571,7 @@ export const api = {
     try {
       res = await fetch("/v1/files", { method: "POST", headers: headers(false), body: form });
     } catch (e) {
-      throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
+      throw unreachable(false, e);
     }
     if (!res.ok) throw await refused(res, "/v1/files");
     return (await res.json()) as Uploaded;

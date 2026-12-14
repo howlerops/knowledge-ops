@@ -238,6 +238,11 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0210 | The Iron Rain colours as the app's default theme | 113 | code | claude-code-standard | landed | c575d91 |
 | 0211 | Documents by the answer they came from, list fields, blocks in the scripted server | 113 | code | claude-code-standard | landed | 43475df |
 | 0212 | Document panel beside the chat, saved chips that last, sources kept, real blocks | 113 | code | claude-code-standard | landed | c575d91 |
+| 0215 | Deploys wait for green CI on the same commit; Postgres, mods, edge and Omnigraph tests run in CI | 115 | code | claude-code-standard | ready |  |
+| 0216 | One big upload can no longer stall or break the app: storage cap, free-space floor, file reading off the lane, progress per part, no Pending for ever, whisper time limit | 115 | code | claude-code-standard | ready |  |
+| 0217 | Sign-in limits per person, daily link caps, per-person MCP tokens, no permanent admin token | 115 | code | claude-code-standard | ready |  |
+| 0218 | Answers respect lost access; an erased person's name leaves the ledger | 115 | code | claude-code-standard | ready |  |
+| 0219 | The phone app survives ordinary network and session hiccups | 115 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

@@ -358,6 +358,12 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/members", get(members::list).post(members::invite))
         .route("/v1/members/{id}", patch(members::change))
         .route("/v1/members/{id}/signin-link", post(members::signin_link))
+        // A person's own tokens for MCP clients (spec 0217).
+        .route(
+            "/v1/me/mcp-tokens",
+            get(mcp::list_tokens).post(mcp::create_token),
+        )
+        .route("/v1/me/mcp-tokens/{id}", delete(mcp::revoke_token))
         .route("/v1/settings/scim", get(scim::settings))
         .route(
             "/v1/settings/scim/token",

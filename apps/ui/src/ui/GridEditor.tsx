@@ -3,7 +3,7 @@ import { Button as BaseButton, Input, Menu, MenuItem } from "nsh/base";
 import type { ColumnKind } from "../blocks/model";
 import { fits, gridFromPaste, inferTypes } from "../blocks/doc";
 import { composition } from "../state/composing";
-import { touchMin } from "../state/shell";
+import { fieldText, touchMin } from "../state/shell";
 import { FOCUS, TextButton } from "./Button";
 import { Field } from "./Field";
 import { Icon } from "./Icon";
@@ -102,7 +102,7 @@ export function GridEditor(props: {
     pasteOpen.set(false);
   };
   const cellClass = (right: boolean, bad: boolean, head: boolean) =>
-    `h-11 rounded-(--radius-control) border bg-surface px-3 text-(length:--fs-ui) leading-(--lh-ui) text-text focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
+    `h-11 rounded-(--radius-control) border bg-surface px-3 ${fieldText()} text-text focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
       bad ? "border-danger" : "border-border"
     } ${right ? "text-right" : ""} ${head ? "font-semibold" : ""}`;
   return (

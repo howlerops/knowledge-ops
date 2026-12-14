@@ -13,7 +13,7 @@ use ko_kernel::{
     ScopeKind, TenantCtx, TypeName,
 };
 use ko_models::ModelSet;
-use ko_packs::best_pack;
+use ko_packs::{best_pack, pack_sources_readable};
 use ko_policy::{Authorized, Principal};
 use ko_store::Ref;
 
@@ -581,7 +581,14 @@ impl AnswerEngine {
                 }
             }
             walker.collect(cited).await?;
-            packs.push(pack.value.clone());
+            // The summary is prose written from every claim and conflict the pack was built
+            // from, and it is rebuilt only after a delay. When the asker can no longer read one
+            // of them (relabelled, moved out of their scopes, erased), the summary may hold its
+            // text: it is left out, and only the cited claims they can still read (collected
+            // above, as any claim the walk reaches) are used (spec 0218).
+            if pack_sources_readable(&view, &pack.value).await? {
+                packs.push(pack.value.clone());
+            }
         }
 
         // Walk.
@@ -607,8 +614,12 @@ impl AnswerEngine {
         // a side was already collected: the subject's disagreement must not depend on what
         // packs or the walk happened to reach. Any other open conflict with a collected side
         // is kept apart, only to be reported if the answer ends up citing one of its sides.
-        let (mut conflicts, unrelated) =
+        let (conflicts, unrelated) =
             open_conflicts_near(&view, &walker.claims, &seed_focus).await?;
+        // A conflict's summary quotes every side: one the asker can no longer read (or that
+        // was erased) keeps it from the composer and from the answer (spec 0218).
+        let mut conflicts = readable_conflicts(&view, conflicts).await?;
+        let unrelated = readable_conflicts(&view, unrelated).await?;
         // A conflict whose subjects the question does not name is still a disagreement about
         // what the question asks when the walk itself reached two of its sides (not a pack's citation): both values are in
         // the evidence, so the composer is told (spec 0188). With one side collected it stays
@@ -1136,6 +1147,21 @@ async fn open_conflicts_near(
         }
     }
     Ok((conflicts, unrelated))
+}
+
+/// The conflicts whose every side the view may still read and none is erased (spec 0218).
+async fn readable_conflicts(
+    view: &View,
+    conflicts: Vec<Conflict>,
+) -> Result<Vec<Conflict>, AnswerError> {
+    let mut out = Vec::with_capacity(conflicts.len());
+    for c in conflicts {
+        let sides: Vec<NodeId> = c.claims.iter().map(|id| NodeId::from(*id)).collect();
+        if view.all_still_readable(&sides).await? {
+            out.push(c);
+        }
+    }
+    Ok(out)
 }
 
 const QUESTION_NAMESPACE: uuid::Uuid =

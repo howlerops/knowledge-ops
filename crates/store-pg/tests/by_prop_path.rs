@@ -89,7 +89,7 @@ async fn the_nested_probe_uses_the_index_and_its_cost_follows_the_matches() {
         .await
         .unwrap();
     seed(&s, &c, 0, 5_000, 1_000).await;
-    sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+    db.analyze_own().await;
 
     let ty = TypeName::new("Claim");
     let path = ["object", "node"];
@@ -118,7 +118,7 @@ async fn the_nested_probe_uses_the_index_and_its_cost_follows_the_matches() {
             .unwrap(),
     );
     seed(&s, &c, 5_000, 50_000, 5_000).await;
-    sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+    db.analyze_own().await;
     let big_t = time(&s, &c).await;
     let plan = s
         .explain_nodes_by_prop_path(&c, &Ref::main(), &ty, &path, &ask, false)

@@ -11,11 +11,13 @@
 //   GET and HEAD, and every request that carries the `ko_canary` cookie go to ORIGIN unchanged:
 //   method, path, query, headers (Authorization, Cookie, Origin, X-Requested-With...) and body
 //   pass through, the response (status, Set-Cookie, Location, a streamed body) comes back as the
-//   origin sent it, and redirects are not followed. Only the Host changes, to ORIGIN's.
+//   origin sent it, and redirects are not followed. Only the Host changes, to ORIGIN's, and the
+//   client's address is added as X-KO-Client-IP (./client-ip.js).
 // - any other GET or HEAD is the app: a path whose last segment has a dot is a missing file
 //   (404, as ui.rs answers it), anything else gets index.html with the UI's security headers and
 //   `Cache-Control: no-cache`, so a new build is picked up at once.
 import { SECURITY_HEADERS } from "../build/headers.js";
+import { setClientIp } from "./client-ip.js";
 
 /** The paths that belong to the server (crates/api/src/ui.rs `is_api_path`, and Slack's routes). */
 const SERVER_PREFIXES = ["/healthz", "/mcp", "/v1", "/auth", "/scim", "/slack"];
@@ -56,7 +58,10 @@ async function toOrigin(request, env) {
   // `no-store`: the edge never keeps an origin answer in Cloudflare's cache (whose default
   // would cache a GET of a static-looking name, such as a canary bundle's file), so what a
   // person gets from the server is decided by the server on every request.
-  return fetch(new Request(target, request), { redirect: "manual", cache: "no-store" });
+  // The client's address goes with it (spec 0217, ./client-ip.js), so the server's sign-in
+  // limits count each person, not Cloudflare.
+  const outgoing = await setClientIp(new Request(target, request), request, env);
+  return fetch(outgoing, { redirect: "manual", cache: "no-store" });
 }
 
 export default {

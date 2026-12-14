@@ -1,6 +1,7 @@
 //! `POST /mcp`: a minimal MCP server (JSON-RPC 2.0 over HTTP) exposing the brain as tools.
 //!
-//! Auth is the same bearer token as the HTTP API. Writes go to the branch
+//! Auth is a bearer token: the HTTP API's, or a person's own MCP token (spec 0217, made in
+//! Settings; accepted here only), or a session cookie. Writes go to the branch
 //! `agent/<agent id>` only; the graph layer refuses agent writes to `main`.
 
 use axum::Json;
@@ -818,4 +819,140 @@ async fn propose_claim(auth: &Authed, agent: AgentId, actor: Actor, args: Value)
         ))],
         structured,
     ))
+}
+
+// ---------------------------------------------------------------- personal tokens (spec 0217)
+
+/// The longest name a token may have.
+const MAX_TOKEN_NAME: usize = 60;
+
+fn token_json(t: &ko_auth::PersonalTokenInfo) -> Value {
+    json!({
+        "id": t.id,
+        "name": t.name,
+        "created_at": t.created_at.to_rfc3339(),
+        "expires_at": t.expires_at.to_rfc3339(),
+        "last_used_at": t.last_used_at.map(|d| d.to_rfc3339()),
+    })
+}
+
+fn token_store_error(e: ko_auth::PersonalTokenError) -> ApiError {
+    tracing::error!(error = %e, "personal token store failure");
+    ApiError::internal()
+}
+
+fn sign_in(state: &ApiState) -> Result<&crate::signin::SignIn, ApiError> {
+    state
+        .auth
+        .sign_in()
+        .ok_or_else(crate::signin::not_configured)
+}
+
+/// `GET /v1/me/mcp-tokens` -> `{tokens: [{id, name, created_at, expires_at, last_used_at}]}`: the
+/// caller's own live tokens, newest first. Never a token itself.
+pub async fn list_tokens(
+    State(state): State<ApiState>,
+    auth: Authed,
+) -> Result<Response, ApiError> {
+    let si = sign_in(&state)?;
+    let tokens = si
+        .personal_tokens
+        .list(auth.identity.tenant, auth.identity.person, si.now())
+        .await
+        .map_err(token_store_error)?;
+    let list: Vec<Value> = tokens.iter().map(token_json).collect();
+    Ok(Json(json!({ "tokens": list })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct NewToken {
+    name: String,
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+/// `POST /v1/me/mcp-tokens {name, days?}` -> 201 with the token, shown this once. `days` is 1 to
+/// 365 (default 90). 429 `too_many_tokens` at ten live tokens.
+pub async fn create_token(
+    State(state): State<ApiState>,
+    auth: Authed,
+    crate::auth::ApiJson(body): crate::auth::ApiJson<NewToken>,
+) -> Result<Response, ApiError> {
+    let si = sign_in(&state)?;
+    let name = body.name.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_TOKEN_NAME
+        || name.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad_request(
+            "give the token a name of 1 to 60 characters",
+        ));
+    }
+    let ttl = match body.days {
+        None => ko_auth::PERSONAL_TOKEN_TTL,
+        Some(d) if (1..=ko_auth::PERSONAL_TOKEN_MAX_TTL.num_days()).contains(&d) => {
+            chrono::Duration::days(d)
+        }
+        Some(_) => return Err(ApiError::bad_request("days must be 1 to 365")),
+    };
+    let made = si
+        .personal_tokens
+        .create(
+            auth.identity.tenant,
+            auth.identity.person,
+            name,
+            si.now(),
+            ttl,
+            ko_auth::MAX_PERSONAL_TOKENS,
+        )
+        .await
+        .map_err(token_store_error)?;
+    let Some((info, token)) = made else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_tokens",
+            "you already have ten tokens; revoke one first",
+        ));
+    };
+    crate::audit::record_noted(
+        &auth,
+        "mcp_token_created",
+        &format!("token {}", info.id),
+        json!({ "token": info.id }),
+    )
+    .await?;
+    let mut body = token_json(&info);
+    body["token"] = json!(token.expose());
+    let mut r = (StatusCode::CREATED, Json(body)).into_response();
+    r.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(r)
+}
+
+/// `DELETE /v1/me/mcp-tokens/{id}` -> 204. 404 for a token that is not the caller's.
+pub async fn revoke_token(
+    State(state): State<ApiState>,
+    auth: Authed,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Response, ApiError> {
+    let si = sign_in(&state)?;
+    let id: Uuid = id.parse().map_err(|_| ApiError::not_found())?;
+    let gone = si
+        .personal_tokens
+        .revoke(auth.identity.tenant, auth.identity.person, id)
+        .await
+        .map_err(token_store_error)?;
+    if !gone {
+        return Err(ApiError::not_found());
+    }
+    crate::audit::record_noted(
+        &auth,
+        "mcp_token_revoked",
+        &format!("token {id}"),
+        json!({ "token": id }),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

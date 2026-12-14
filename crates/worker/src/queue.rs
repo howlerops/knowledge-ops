@@ -77,6 +77,16 @@ pub enum Job {
         tenant: TenantId,
         item: ItemId,
     },
+    /// Queues the ingest of a file's sources a few at a time (spec 0216): `Ingest` of the
+    /// sources from `from` on, at most [`crate::FILE_INGEST_BATCH`] of them, then this job again
+    /// for the rest, at the back of the queue. A long transcript's claims are then extracted in
+    /// small turns of the lane, with other work in between. Carries no text. A file erased or
+    /// taken out of the company's knowledge since ends the chain.
+    IngestFile {
+        tenant: TenantId,
+        item: ItemId,
+        from: usize,
+    },
     /// Works an interview's backlog in order (spec 0062): the interviewer's answer to each
     /// stored reply nobody has answered yet, then, when the person asked to finish, the
     /// completion and the ingest of its sources. Carries no text. The person is the
@@ -158,6 +168,7 @@ impl Job {
             Job::Reindex { .. } => "reindex",
             Job::Repair { .. } => "repair",
             Job::ExtractFile { .. } => "extract_file",
+            Job::IngestFile { .. } => "ingest_file",
             Job::InterviewWork { .. } => "interview_work",
             Job::PurgeErased { .. } => "purge_erased",
             Job::RecheckConflicts { .. } => "recheck_conflicts",
@@ -206,6 +217,7 @@ impl Job {
             | Job::Reindex { tenant }
             | Job::Repair { tenant }
             | Job::ExtractFile { tenant, .. }
+            | Job::IngestFile { tenant, .. }
             | Job::InterviewWork { tenant, .. }
             | Job::PurgeErased { tenant }
             | Job::RecheckConflicts { tenant, .. }

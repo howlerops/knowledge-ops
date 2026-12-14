@@ -192,6 +192,21 @@ impl View {
             .collect())
     }
 
+    /// True when every id names a node this view's principal may read and none of them is an
+    /// erased claim (spec 0218). Text built earlier from several nodes (a pack summary, a
+    /// conflict summary, an earlier answer) may be shown to this principal only when this holds
+    /// for everything it was built from: a relabel or an erasure then counts at once, not when
+    /// the text is rebuilt. One store call for the ids not yet remembered ([`View::nodes`]).
+    pub async fn all_still_readable(&self, ids: &[NodeId]) -> Result<bool, GraphError> {
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        Ok(self.nodes(ids).await?.iter().all(|n| {
+            n.as_ref()
+                .is_some_and(|n| !crate::sources::is_erased_claim(n))
+        }))
+    }
+
     pub async fn record<T: KernelType>(
         &self,
         id: NodeId,

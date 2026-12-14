@@ -41,3 +41,8 @@ implements it.
   `SkillRun` whose `audience` is the person: `output`, each action's `args` (a JSON string
   `[erased]`) and its outcome text (executed, refused or failed). Skill, audience, time, tool and
   action names and delivery stay. One commit with `ErasureMark::text`. Idempotent.
+
+## Lost access (spec 0218)
+
+- `list_conflicts` leaves out a conflict with a side the run's view cannot read or that is erased (its summary quotes
+  both sides; the conflict node keeps the labels it was written with).

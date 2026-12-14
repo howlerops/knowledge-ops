@@ -691,3 +691,26 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - `RecheckStart::AlreadyRunning` is an `Ok` variant (the API makes it a 409), not an error.
 - The settle sweep is not run by the pass (one uncapped call per claim per open conflict; redundant).
 - Tests: `tests/recheck.rs`.
+
+## Files beside the lane (spec 0216)
+
+- `ExtractFile` is leased like any lane job but runs beside the lane (`Lane::Detached`, at most
+  `MAX_EXTRACT_READS` per process): `Files::prepare_extract` holds no lane; only
+  `record_extract`, the index update and the queuing of the ingest take it. An item erased while
+  it was read gets nothing written back. A part whose transcription failed is queued again as a
+  new job (the file counts its own attempts), so a long file that keeps progressing is never
+  dead-lettered by the queue's count. A dead-lettered `ExtractFile` marks its item `Failed`.
+- A file's sources are ingested `FILE_INGEST_BATCH` (4) at a time: `Ingest` of a batch plus
+  `IngestFile { from }` for the rest, at the back of the queue, so other work runs between batches.
+  `IngestFile` of an erased file, or one no longer the company's knowledge, ends the chain. Repair
+  leaves the sources of a waiting chain alone.
+- `run_until_idle` looks at the queue again every `LOOK_AGAIN` (250 ms) while work beside the
+  lane runs, so a long read does not hold up jobs queued after it.
+- `Tick` runs `TenantRuntime::sweep_stuck_files` (Pending for `STUCK_FILE_AFTER` with no job
+  waiting, leased or being read in this process: queued again up to `ko_files::MAX_REQUEUES`
+  times, then `Failed` with `STUCK_FILE_REASON`), sweeps expired uploads in parts and media job
+  dirs of dead processes.
+- `Runtime::set_media_config` / `set_free_space_probe` change every tenant's `Files` (shared by
+  clones); tests use them instead of the environment.
+- Claim extraction itself (`ko_interview::Extractor`) is still on the lane: splitting it into a
+  plan and a write is outside this crate.

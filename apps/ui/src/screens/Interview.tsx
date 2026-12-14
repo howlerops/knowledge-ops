@@ -537,7 +537,7 @@ function YourInterviews() {
         <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
           Your interviews
         </Text>
-        <ErrorLine message={interviewListError()} />
+        <ErrorLine message={interviewListError()} onRetry={() => void refreshInterviewList()} />
         <Each of={resumable()} key={(r) => r.id}>
           {(r) => <ResumeRow row={r()} />}
         </Each>

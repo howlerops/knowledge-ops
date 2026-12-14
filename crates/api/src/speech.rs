@@ -89,6 +89,12 @@ fn provider_error(e: ModelError) -> ApiError {
             "unreadable_audio",
             "the recording could not be read",
         ),
+        // More sound than is read at once (spec 0216).
+        ModelError::Status { status: 413, .. } => ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "recording_too_long",
+            "the recording is too long; record a shorter one",
+        ),
         ModelError::Status { status: 503, .. } => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "speech_busy",

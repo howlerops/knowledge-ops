@@ -10,6 +10,7 @@ use ko_kernel::{PersonId, TenantId};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{Clock, SystemClock};
+use crate::limits::{PersonalTokens, SignInCounts};
 use crate::magic::{MagicTokens, MemoryMagicTokens};
 use crate::secret::random_token;
 
@@ -99,6 +100,18 @@ pub trait SessionStore: Send + Sync {
     /// outlives the process (Postgres) carries them in the same database, so a restart or a
     /// second process loses none and spends none twice. `None`: the host keeps them in memory.
     fn magic_tokens(&self) -> Option<Arc<dyn MagicTokens>> {
+        None
+    }
+
+    /// The daily sign-in counts kept where these sessions are kept (spec 0217), so a cap holds
+    /// across a restart. `None`: the host counts in memory.
+    fn sign_in_counts(&self) -> Option<Arc<dyn SignInCounts>> {
+        None
+    }
+
+    /// The personal MCP tokens kept where these sessions are kept (spec 0217). `None`: the host
+    /// keeps them in memory.
+    fn personal_tokens(&self) -> Option<Arc<dyn PersonalTokens>> {
         None
     }
 }

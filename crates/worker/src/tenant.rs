@@ -66,6 +66,24 @@ pub struct TenantRuntime {
     board: InterviewBoard,
     purge_days: u32,
     pack_refresh_delay: std::time::Duration,
+    /// Files read beside the lanes in this process now (spec 0216), shared by the runtime.
+    files_reading: crate::runtime::FilesReading,
+}
+
+/// A file still `Pending` this long after its upload, with no job to read it, is queued again or
+/// given up on by the stuck-file sweep (spec 0216).
+pub const STUCK_FILE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What a file whose reading kept stopping says in the Vault (spec 0216).
+pub const STUCK_FILE_REASON: &str = "reading this file stopped too often; upload it again";
+
+/// What the stuck-file sweep did (spec 0216).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SweptFiles {
+    /// Files queued to be read again.
+    pub requeued: usize,
+    /// Files marked failed (queued again too often already).
+    pub failed: usize,
 }
 
 mod erasures;
@@ -178,6 +196,10 @@ pub(crate) struct Extras {
     pub kept: Option<KeptSets>,
     /// Zero: a save's job rebuilds the packs it made stale; above: it schedules a refresh.
     pub pack_refresh_delay: std::time::Duration,
+    /// The upload vault's media setup and free-space probe, when the host set them (spec 0216).
+    pub files_setup: crate::runtime::FilesSetup,
+    /// Files read beside the lanes in this process now (spec 0216).
+    pub files_reading: crate::runtime::FilesReading,
 }
 
 /// How often a request's own write is run again when other writers keep moving the head under
@@ -243,8 +265,15 @@ impl TenantRuntime {
             (parts.index, embedder)
         });
         let search_index = semantic.as_ref().map(|(index, _)| index.clone());
+        let files_setup = extras.files_setup;
         let files = extras.vault.map(|vault| {
-            let files = Files::new(graph.clone(), vault);
+            let mut files = Files::new(graph.clone(), vault);
+            if let Some(media) = files_setup.media {
+                files = files.with_media(media);
+            }
+            if let Some(probe) = files_setup.free_space {
+                files = files.with_free_space_probe(probe);
+            }
             match &models.stt {
                 Some(stt) => files.with_stt(stt.clone(), tenant.regulated),
                 None => files,
@@ -318,6 +347,7 @@ impl TenantRuntime {
             board: extras.board,
             purge_days: extras.purge_days,
             pack_refresh_delay: extras.pack_refresh_delay,
+            files_reading: extras.files_reading,
         }
     }
 
@@ -762,12 +792,20 @@ impl TenantRuntime {
         let at = Ref::main();
         let mut waiting: BTreeSet<SourceId> = BTreeSet::new();
         for queued in self.queue.unfinished().await {
-            if let Job::Ingest {
-                tenant, sources, ..
-            } = queued.job
-                && tenant == self.tenant.id
-            {
-                waiting.extend(sources);
+            match queued.job {
+                Job::Ingest {
+                    tenant, sources, ..
+                } if tenant == self.tenant.id => waiting.extend(sources),
+                // A file whose sources are being queued a few at a time (spec 0216): the rest
+                // are on their way.
+                Job::IngestFile { tenant, item, from } if tenant == self.tenant.id => {
+                    if let Some(files) = &self.files
+                        && let Ok(item) = files.get(&sys, item).await
+                    {
+                        waiting.extend(item.sources.into_iter().skip(from));
+                    }
+                }
+                _ => {}
             }
         }
         // Text of files that are not the company's yet (personal, thread) waits for sharing.
@@ -834,6 +872,71 @@ impl TenantRuntime {
             tracing::info!(tenant = %self.tenant.id, sources = todo.len(), "queued ingest for uningested sources");
         }
         Ok(todo.len())
+    }
+
+    /// Files still `Pending` [`STUCK_FILE_AFTER`] after their upload with no job to read them
+    /// (none waiting or leased in the queue, none being read in this process): a job lost with a
+    /// process, or given up on. Each is queued again, at most [`ko_files::MAX_REQUEUES`] times;
+    /// after that it is marked failed with [`STUCK_FILE_REASON`], so the Vault stops saying
+    /// "Reading…" (spec 0216). A queue that cannot list its jobs while it has jobs waiting is
+    /// not trusted to say none is on its way: nothing is swept then.
+    pub async fn sweep_stuck_files(&self, now: DateTime<Utc>) -> Result<SweptFiles, RuntimeError> {
+        let mut swept = SweptFiles::default();
+        let Some(files) = &self.files else {
+            return Ok(swept);
+        };
+        let sys = self.system_ctx();
+        let since = chrono::Duration::from_std(STUCK_FILE_AFTER)
+            .unwrap_or_else(|_| chrono::Duration::minutes(10));
+        let stuck = files.stuck_items(&sys, now - since).await?;
+        if stuck.is_empty() {
+            return Ok(swept);
+        }
+        let listed = self.queue.unfinished().await;
+        if listed.is_empty() && self.queue.pending().await > 0 {
+            return Ok(swept);
+        }
+        let mut has_job: BTreeSet<ko_files::ItemId> = listed
+            .into_iter()
+            .filter_map(|q| match q.job {
+                Job::ExtractFile { tenant, item } if tenant == self.tenant.id => Some(item),
+                _ => None,
+            })
+            .collect();
+        has_job.extend(
+            self.files_reading
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(t, _)| *t == self.tenant.id)
+                .map(|(_, item)| *item),
+        );
+        for s in stuck {
+            if has_job.contains(&s.item) {
+                continue;
+            }
+            if s.requeued < ko_files::MAX_REQUEUES {
+                files.note_requeued(&sys, s.item).await?;
+                self.queue
+                    .enqueue(Job::ExtractFile {
+                        tenant: self.tenant.id,
+                        item: s.item,
+                    })
+                    .await?;
+                swept.requeued += 1;
+            } else if files.give_up(&sys, s.item, STUCK_FILE_REASON).await? {
+                swept.failed += 1;
+            }
+        }
+        if swept != SweptFiles::default() {
+            tracing::warn!(
+                tenant = %self.tenant.id,
+                requeued = swept.requeued,
+                failed = swept.failed,
+                "files whose reading had stopped were queued again or given up on"
+            );
+        }
+        Ok(swept)
     }
 
     /// Completes the session and queues ingest of its replies. Meters `InterviewTurns`.

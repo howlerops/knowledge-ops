@@ -822,6 +822,28 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       state.ownNames[who.person] = name;
       return json(res, 200, { display_name: name });
     }
+    // ---- Spec 0217: a person's own tokens for MCP clients (`state.mcpTokens`, per person; the token is shown once).
+    if (p === "/v1/me/mcp-tokens" || p.startsWith("/v1/me/mcp-tokens/")) {
+      const mine = ((state.mcpTokens ??= {})[who.person] ??= []);
+      if (p === "/v1/me/mcp-tokens" && m === "GET") return json(res, 200, { tokens: mine.map(({ token, ...t }) => t) });
+      if (p === "/v1/me/mcp-tokens" && m === "POST") {
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (name === "" || [...name].length > 60) return err(res, 400, "bad_request", "give the token a name of 1 to 60 characters");
+        if (mine.length >= 10) return err(res, 429, "too_many_tokens", "you already have ten tokens; revoke one first");
+        const at = "2026-12-14T09:00:00Z";
+        const t = { id: `tok-${mine.length + 1}-${Date.now()}`, name, created_at: at, expires_at: "2027-03-14T09:00:00Z", last_used_at: null, token: `ko_mcp_${"x".repeat(36)}${String(mine.length).padStart(7, "0")}` };
+        mine.unshift(t);
+        return json(res, 201, t);
+      }
+      const id = decodeURIComponent(p.slice("/v1/me/mcp-tokens/".length));
+      if (m === "DELETE") {
+        const i = mine.findIndex((t) => t.id === id);
+        if (i < 0) return err(res, 404, "not_found", "not found");
+        mine.splice(i, 1);
+        res.writeHead(204);
+        return res.end();
+      }
+    }
     // Rename the workspace (spec 0185: admin only; a bad name is a 422 with the usual error body).
     if (p === "/v1/tenant" && m === "PATCH") {
       if (!who.can.includes("admin")) return err(res, 403, "forbidden", "only an admin may rename the workspace");

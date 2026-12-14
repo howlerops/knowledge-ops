@@ -4,6 +4,9 @@
 //                       against the mock API's request log. Needs no browser and no built app.
 //   ui.test.mjs         the same feature in the built app, driven by Playwright. Needs the built app
 //                       (`nsh package App.tsx --target web`) as the main suite does: add `--ui`.
+//                       The app must be built with STUB_EXAMPLE_MODS = true (src/mods/build.ts), or no
+//                       example mod is listed: build a copy with the switch on and point UI_OUT_DIR at
+//                       its .nsh/out/KnowledgeOps (ci.yml, job edge-and-mods, does this; spec 0215).
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

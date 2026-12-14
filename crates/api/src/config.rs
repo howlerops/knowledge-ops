@@ -703,6 +703,9 @@ type ControlPlane = (
 struct SessionsWithLinks {
     sessions: PgSessions,
     links: Arc<PgMagicTokens>,
+    /// The daily sign-in counts and personal MCP tokens (spec 0217, control-pg migration 7).
+    counts: Arc<ko_control_pg::PgSignInCounts>,
+    tokens: Arc<ko_control_pg::PgPersonalTokens>,
 }
 
 impl SessionsWithLinks {
@@ -715,6 +718,8 @@ impl SessionsWithLinks {
         Ok(Self {
             sessions: PgSessions::new(pool.clone()),
             links: Arc::new(links),
+            counts: Arc::new(ko_control_pg::PgSignInCounts::new(pool.clone())),
+            tokens: Arc::new(ko_control_pg::PgPersonalTokens::new(pool.clone())),
         })
     }
 }
@@ -743,6 +748,14 @@ impl SessionStore for SessionsWithLinks {
 
     fn magic_tokens(&self) -> Option<Arc<dyn MagicTokens>> {
         Some(self.links.clone())
+    }
+
+    fn sign_in_counts(&self) -> Option<Arc<dyn ko_auth::SignInCounts>> {
+        Some(self.counts.clone())
+    }
+
+    fn personal_tokens(&self) -> Option<Arc<dyn ko_auth::PersonalTokens>> {
+        Some(self.tokens.clone())
     }
 }
 

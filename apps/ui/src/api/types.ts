@@ -76,6 +76,20 @@ export interface SigninLink {
   expires_in_seconds: number;
 }
 
+/** One of the caller's own tokens for an MCP client (spec 0217). The token itself is never listed. */
+export interface McpToken {
+  id: string;
+  name: string;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+}
+
+/** A token just made: the only time `token` is shown. */
+export interface McpTokenMade extends McpToken {
+  token: string;
+}
+
 export interface ErrorBody {
   error: string;
   code: string;

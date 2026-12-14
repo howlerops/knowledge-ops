@@ -11,8 +11,10 @@
 //! - `KO_DEV_TENANT` slug (default `dev`)
 //! - `KO_DEV_TENANT_NAME` display name (default: the slug, capitalised)
 //! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
-//! - `KO_DEV_TOKEN` bearer token for the admin. Dev tokens exist only when this is set;
-//!   without it the only way in is OpenID Connect.
+//! - `KO_DEV_TOKEN` bearer token for the admin. Dev tokens exist only when this is set; without
+//!   it the ways in are OpenID Connect and emailed links (`KO_MAIL_PROVIDER`). One of the three
+//!   is required (spec 0217). The sign-in page offers a box for the token only with
+//!   `KO_DEV_TOKEN_SIGNIN=on` (unset: only when there is no other way in).
 //! - `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET`, `KO_OIDC_NAME` (button
 //!   label), `KO_OIDC_ALLOWED_DOMAINS` (optional, comma separated) and `KO_PUBLIC_URL` (the
 //!   server's public URL, for the redirect URI and the same-origin check) turn on sign-in.
@@ -522,6 +524,23 @@ pub async fn dev_bootstrap_shared(
     }
 }
 
+/// The server needs at least one way in (spec 0217): a dev token, OpenID Connect, or sign-in by
+/// emailed link. The message names the variables, never a value.
+pub fn way_in(get: Lookup<'_>) -> Result<(), String> {
+    if ["KO_DEV_TOKEN", "KO_OIDC_ISSUER", "KO_MAIL_PROVIDER"]
+        .iter()
+        .any(|name| set(get, name).is_some())
+    {
+        Ok(())
+    } else {
+        Err(
+            "no way to sign in: set KO_MAIL_PROVIDER (sign-in by emailed link), KO_OIDC_ISSUER \
+             (OpenID Connect) or KO_DEV_TOKEN (a bearer token for the dev admin)"
+                .to_owned(),
+        )
+    }
+}
+
 async fn run() -> Result<(), String> {
     ko_api::startup::mark("process started");
     ko_worker::set_start_step_hook(ko_api::startup::mark);
@@ -529,11 +548,11 @@ async fn run() -> Result<(), String> {
     let slug = var("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
     let dev_token = var("KO_DEV_TOKEN");
-    if dev_token.is_none() && var("KO_OIDC_ISSUER").is_none() {
-        return Err(
-            "neither KO_DEV_TOKEN nor KO_OIDC_ISSUER is set: choose a bearer token for the dev \
-             admin or configure sign-in"
-                .to_owned(),
+    way_in(&env_lookup)?;
+    if dev_token.as_deref().is_some_and(|t| t.trim().len() < 32) {
+        tracing::warn!(
+            "KO_DEV_TOKEN is shorter than 32 characters: use a long random value, or unset it and \
+             sign in by email"
         );
     }
     let addr: SocketAddr = bind
@@ -617,6 +636,10 @@ async fn run() -> Result<(), String> {
     if let Some(sessions) = assembled.sessions.clone() {
         sign_in = sign_in.with_sessions(sessions);
     }
+    // Refused sign-ins that name no workspace (a bad link, a bad token) are audited in this one.
+    if let Ok(Some(tenant)) = runtime.registry().by_slug(&slug).await {
+        sign_in = sign_in.with_audit_tenant(tenant.id);
+    }
     // The embedding index lives in memory, whichever store holds the graphs: refill it for every
     // tenant after a start.
     let indexing = runtime.clone();
@@ -666,5 +689,32 @@ fn main() -> ExitCode {
             eprintln!("ko-server: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod way_in_tests {
+    use super::way_in;
+
+    fn env(
+        pairs: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Option<String> + Sync {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn mail_alone_is_a_way_in() {
+        assert!(way_in(&env(&[("KO_MAIL_PROVIDER", "resend")])).is_ok());
+        assert!(way_in(&env(&[("KO_OIDC_ISSUER", "https://id.example")])).is_ok());
+        assert!(way_in(&env(&[("KO_DEV_TOKEN", "x")])).is_ok());
+        let none = way_in(&env(&[("KO_DEV_TOKEN", "  ")])).unwrap_err();
+        assert!(none.contains("KO_MAIL_PROVIDER") && none.contains("KO_DEV_TOKEN"));
+        assert!(way_in(&env(&[])).is_err());
     }
 }

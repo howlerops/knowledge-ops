@@ -5,7 +5,7 @@ import { api, ApiError } from "../api";
 import type { Citation, Conflict, UnansweredReason } from "../api";
 import { go, location } from "../state/router";
 import { askForName, greetingName, me, saveOwnName, setNameAside } from "../state/session";
-import { chromeBottom, chromeTop, ensureConflicts, keyboardHints, narrow, openConflicts, openCount, touchUi } from "../state/shell";
+import { chromeBottom, chromeTop, ensureConflicts, keyboardHints, narrow, openConflicts, openCount, touchMin, touchUi } from "../state/shell";
 import {
   activeId,
   activeThread,
@@ -39,6 +39,7 @@ import {
   toggleSteps,
   stepDetail,
   usedFiles,
+  openThread,
 } from "../state/thread";
 import type { Turn } from "../state/thread";
 import { newThread } from "../state/thread";
@@ -386,6 +387,7 @@ function Callouts(props: { turn: Turn }) {
             <BaseButton
               onPress={() => reask(t().id)}
               accessibilityLabel="Try again"
+              style={{ minHeight: touchMin(32) }}
               class={`mt-1 h-8 flex-row items-center gap-2 self-start rounded-(--radius-control) border border-danger/40 px-3 hover:bg-surface ${FOCUS}`}
             >
               <Icon name="retry" tone="danger" />
@@ -1060,7 +1062,13 @@ function LoadState() {
           </Empty>
         </If>
         <If when={threadLoad() === "error"}>
-          <ErrorLine message={threadLoadError()} />
+          <ErrorLine
+            message={threadLoadError()}
+            onRetry={() => {
+              const id = location().screen === "ask" ? (location().thread ?? null) : null;
+              if (id !== null) void openThread(id);
+            }}
+          />
         </If>
       </Column>
     </View>

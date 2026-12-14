@@ -46,9 +46,15 @@ pub struct MediaConfig {
     pub scene_threshold: f32,
     /// Widest key frame kept, in pixels (640).
     pub frame_width: u32,
+    /// The free space the data volume keeps (`KO_MIN_FREE_MB`, default 300 MB, spec 0216): an
+    /// upload, a part or a video copy that would leave less is refused before anything is
+    /// written. 0 turns the check off.
+    pub min_free_bytes: u64,
 }
 
 pub(crate) const DEFAULT_MAX_VIDEO_BYTES: u64 = 500 * 1024 * 1024;
+/// The free space kept on the data volume unless `KO_MIN_FREE_MB` says otherwise (300 MB).
+pub const DEFAULT_MIN_FREE_BYTES: u64 = 300 * 1024 * 1024;
 
 impl MediaConfig {
     /// Defaults under `dir`.
@@ -64,12 +70,13 @@ impl MediaConfig {
             max_frames: 60,
             scene_threshold: 0.3,
             frame_width: 640,
+            min_free_bytes: DEFAULT_MIN_FREE_BYTES,
         }
     }
 
     /// From the environment: `KO_VAULT_DIR` (the media directory is `<it>/media`),
-    /// `KO_VIDEO_MAX_MB` and `KO_FFMPEG`. A value that does not parse is ignored (the default
-    /// stands) and logged.
+    /// `KO_VIDEO_MAX_MB`, `KO_MIN_FREE_MB` and `KO_FFMPEG`. A value that does not parse is
+    /// ignored (the default stands) and logged.
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Self {
         let dir = match get("KO_VAULT_DIR").filter(|v| !v.trim().is_empty()) {
             Some(vault) => PathBuf::from(vault.trim()).join("media"),
@@ -82,6 +89,12 @@ impl MediaConfig {
                     config.max_video_bytes = mb * 1024 * 1024;
                 }
                 _ => tracing::warn!("KO_VIDEO_MAX_MB is not a whole number of megabytes; ignored"),
+            }
+        }
+        if let Some(raw) = get("KO_MIN_FREE_MB").filter(|v| !v.trim().is_empty()) {
+            match raw.trim().parse::<u64>() {
+                Ok(mb) if mb <= 1_000_000_000 => config.min_free_bytes = mb * 1024 * 1024,
+                _ => tracing::warn!("KO_MIN_FREE_MB is not a whole number of megabytes; ignored"),
             }
         }
         if let Some(ffmpeg) = get("KO_FFMPEG").filter(|v| !v.trim().is_empty()) {
@@ -180,7 +193,13 @@ impl Workdir {
             uuid::Uuid::new_v4().simple()
         ));
         let made = path.clone();
+        let first = !SWEPT_AT_START.swap(true, Ordering::SeqCst);
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            if first {
+                // The first media job of this process: whatever a process that is gone left
+                // behind goes now, however young (spec 0216).
+                sweep_dead(&tmp, pid);
+            }
             sweep(&tmp, pid);
             create_private_dir(&made)
         })
@@ -202,6 +221,61 @@ impl Drop for Workdir {
             tracing::warn!(kind = ?e.kind(), "a video job directory could not be removed");
         }
     }
+}
+
+/// Whether this process has swept the job directories of dead processes yet.
+static SWEPT_AT_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The process id in a job directory's name (`job-<pid>-<uuid>`).
+fn pid_of(name: &str) -> Option<u32> {
+    name.strip_prefix(JOB_PREFIX)?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Whether a process with this id is running. Read from `/proc` where there is one; elsewhere
+/// every process is taken as alive (the age rule of [`sweep`] still applies).
+fn alive(pid: u32) -> bool {
+    let proc_dir = Path::new("/proc");
+    if !proc_dir.join("self").exists() {
+        return true;
+    }
+    proc_dir.join(pid.to_string()).exists()
+}
+
+/// Removes the job directories (each a plaintext copy of a video and its parts) that processes
+/// which are no longer running left behind, whatever their age, and those older than
+/// [`STALE_AFTER`]. The current process's own are kept (a job may be running). Called by the
+/// first media job of a process and by the server's tick (spec 0216). Returns how many went.
+pub fn sweep_media_leftovers(config: &MediaConfig) -> usize {
+    sweep_dead(&config.tmp(), std::process::id())
+}
+
+fn sweep_dead(tmp: &Path, pid: u32) -> usize {
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(owner) = pid_of(name) else { continue };
+        if owner == pid {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STALE_AFTER);
+        if (old || !alive(owner)) && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Removes job directories this process left (it runs one job at a time, and the caller holds

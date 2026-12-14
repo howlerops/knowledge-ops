@@ -1,0 +1,84 @@
+name: omnigraph
+
+# Spec 0215: the persistent backend's own tests (backends/omnigraph, a separate Cargo workspace the
+# root manifest excludes), which ran nowhere: the store conformance kit and its KNOWN_GAPS guard
+# (tests/conformance.rs), restart, recovery, purge, the commit wedge and the cost tests. real_s3
+# returns at once without KO_TEST_S3_URI; s3.yml runs it against a real S3 server.
+#
+# Not a deploy gate: production runs the Postgres store (deploy/fly/fly.toml), which ci.yml tests.
+# The backend links ko-api, ko-worker and ko-store, so a change to any workspace crate can break
+# it: the paths below cover them. The cold build of the engine takes 40 minutes or more; target/
+# is cached.
+#
+# UNVERIFIED until GitHub runs it (the backend was not built locally when this was written).
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - backends/omnigraph/**
+      - crates/**
+      - Cargo.lock
+      - .github/workflows/omnigraph.yml
+  push:
+    branches: [main]
+    paths:
+      - backends/omnigraph/**
+      - crates/**
+      - Cargo.lock
+      - .github/workflows/omnigraph.yml
+
+concurrency:
+  group: omnigraph-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      # This repository uses SHA-256 object ids, which actions/checkout@v4 cannot fetch.
+      - name: Check out
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      # The engine's target/ is several GB.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null
+          df -h /
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backends/omnigraph -> target
+
+      - name: Format
+        working-directory: backends/omnigraph
+        run: cargo fmt --check
+
+      # Tests first, so a lint does not hide a broken backend. --locked: the image build uses it.
+      - name: Tests (conformance kit and the rest; real_s3 skips without a bucket)
+        working-directory: backends/omnigraph
+        run: cargo test --locked
+
+      - name: Clippy
+        working-directory: backends/omnigraph
+        run: cargo clippy --locked --all-targets -- -D warnings

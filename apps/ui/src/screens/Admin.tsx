@@ -123,7 +123,7 @@ export function Clearances() {
         title="Who can read what"
         description="Each role is cleared for some sensitive labels. Separate labels with commas. A change applies to everyone holding the role from their next request."
       />
-      <ErrorLine message={rolesError()} />
+      <ErrorLine message={rolesError()} onRetry={() => void loadRoles()} />
       <If when={roles() === null && rolesError() === null}>
         <Skeleton rows={2} />
       </If>
@@ -201,7 +201,7 @@ export function Erasures() {
         title="Erasures"
         description="What has been erased, and whether it is gone from stored history too. Ids and dates only; the erased text is never shown."
       />
-      <ErrorLine message={erasuresError()} />
+      <ErrorLine message={erasuresError()} onRetry={() => void loadErasures()} />
       <If when={erasureList() === null && erasuresError() === null}>
         <Skeleton />
       </If>

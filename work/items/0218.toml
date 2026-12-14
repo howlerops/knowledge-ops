@@ -1,0 +1,9 @@
+id = "0218"
+title = "Answers respect lost access; an erased person's name leaves the ledger"
+spec = "docs/specs/0218-answers-respect-lost-access.md"
+wave = "115"
+kind = "code"
+depends_on = []
+owns = ["crates/answer/**", "crates/packs/**", "crates/graph/**", "crates/chat/**", "crates/skills/**", "crates/api/src/routes.rs", "crates/api/src/audit.rs", "crates/api/tests/ledger_names.rs", "docs/specs/0218-answers-respect-lost-access.md", "work/items/0218.toml"]
+crates = ["ko-graph", "ko-packs", "ko-answer", "ko-chat", "ko-skills", "ko-api"]
+harness = "claude-code-standard"

@@ -980,11 +980,20 @@ async fn at_most_five_live_tokens_an_address() {
             .await;
         assert_eq!(r.status, StatusCode::CREATED);
     }
-    // ... so a start sends no mail, though the answer is the same.
+    // Spec 0217: each admin-made link tells the member by email, with no link in it.
+    p.flush().await;
+    let notices = p.mailer.sent();
+    assert_eq!(notices.len(), 5);
+    assert!(
+        notices
+            .iter()
+            .all(|m| !m.text.contains("token=") && !m.html.contains("token="))
+    );
+    // ... so a start sends no link mail, though the answer is the same.
     let r = p.start("lea@example.com").await;
     assert_eq!(r.status, StatusCode::ACCEPTED);
     p.flush().await;
-    assert!(p.mailer.sent().is_empty());
+    assert_eq!(p.mailer.sent().len(), 5, "the start sent nothing");
     assert_eq!(p.links.len(), 5);
 }
 

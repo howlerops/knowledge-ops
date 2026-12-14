@@ -36,6 +36,8 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 quick-xml = "0.42.0"
 # PDF text layer. Pure Rust; rayon and the clock are not needed to read a file.
 lopdf = { version = "0.47.0", default-features = false }
+# Free space of the data volume (`statvfs`), spec 0216. Already in the tree through tantivy.
+fs4 = "0.13.1"
 
 [dev-dependencies]
 ko-policy = { workspace = true }

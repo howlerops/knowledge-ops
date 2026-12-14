@@ -3,7 +3,7 @@ import type { InputRef } from "nsh";
 import { Button as BaseButton, Input, Toggle } from "nsh/base";
 import { composition } from "../state/composing";
 import { prefs } from "../state/custom";
-import { focusRequest } from "../state/shell";
+import { focusRequest, touchMin } from "../state/shell";
 import { FOCUS } from "./Button";
 import { Icon } from "./Icon";
 import { createMic, MicButton, MicStatus } from "./Mic";
@@ -98,6 +98,7 @@ export function Composer(props: {
               pressed={lock().on}
               onChange={({ pressed }) => lock().onToggle(pressed)}
               accessibilityLabel="Confidential"
+              style={{ minWidth: touchMin(32), minHeight: touchMin(32) }}
               class={`h-8 w-8 items-center justify-center rounded-full ${TC()} aria-pressed:bg-warn-soft hover:bg-surface-2 ${FOCUS}`}
             >
               <Icon name="lock" tone={lock().on ? "warn" : "text-2"} />

@@ -319,45 +319,70 @@ export function whyNot(d: FileDetail, edit: EditKind | null): string {
   return "Only the person who made this document, or an admin, can edit it.";
 }
 
-// A draft is kept per document and per version it started from, in memory and in the device's storage, so a sheet closed by
-// accident does not lose it. Storage can be missing or refuse: every use is guarded and the page works without it.
+// A draft is kept per person, per document and per version it started from, in memory and in the device's storage, so a
+// sheet closed by accident, or a session that ends by itself, does not lose it. It is the person's: another person signed
+// in on the same device never sees it, and signing out removes every draft from the device (spec 0219). Storage can be
+// missing or refuse: every use is guarded and the page works without it.
 const drafts = new Map<string, { version: number; text: string }>();
-const KEY = (id: string) => `ko.doc-draft.${id}`;
+/** Every document draft's key starts with this; the person and the item follow. */
+const DRAFT_PREFIX = "ko.doc-draft.";
+/** Whose drafts are read and written: the person signed in, or nobody (then nothing is kept on the device). */
+let draftOwner: string | null = null;
+const KEY = (id: string): string | null => (draftOwner === null ? null : `${DRAFT_PREFIX}${draftOwner}.${id}`);
 const DRAFT_LIMIT = 400_000;
 
-function keepDraft(id: string, version: number, text: string, base: string): void {
-  if (text === base) {
-    drafts.delete(id);
-    try {
-      void Storage.removeItem(KEY(id)).catch(() => undefined);
-    } catch (_) {
-      // no storage
-    }
-    return;
-  }
-  drafts.set(id, { version, text });
-  if (text.length > DRAFT_LIMIT) return;
+/** The person whose drafts are kept (set on signing in, null on signing out). */
+export function setDraftOwner(person: string | null): void {
+  if (person !== draftOwner) drafts.clear();
+  draftOwner = person;
+}
+
+/** Removes every document draft from the device, whoever wrote it, and from memory (signing out). */
+export async function forgetAllDrafts(): Promise<void> {
+  drafts.clear();
   try {
-    void Storage.setItem(KEY(id), JSON.stringify({ version, text })).catch(() => undefined);
+    const keys = await Storage.keys();
+    await Promise.all(keys.filter((k) => k.startsWith(DRAFT_PREFIX)).map((k) => Storage.removeItem(k).catch(() => undefined)));
   } catch (_) {
-    // no storage: the copy in memory stays
+    // no storage: nothing was kept there
   }
 }
 
-function forgetDraft(id: string): void {
-  drafts.delete(id);
+/** Storage.setItem / removeItem on this person's key, if there is a person; a refusal changes nothing here. */
+function store(id: string, value: string | null): void {
+  const k = KEY(id);
+  if (k === null) return;
   try {
-    void Storage.removeItem(KEY(id)).catch(() => undefined);
+    void (value === null ? Storage.removeItem(k) : Storage.setItem(k, value)).catch(() => undefined);
   } catch (_) {
     // no storage
   }
 }
 
+function keepDraft(id: string, version: number, text: string, base: string): void {
+  if (text === base) {
+    drafts.delete(id);
+    store(id, null);
+    return;
+  }
+  drafts.set(id, { version, text });
+  if (text.length > DRAFT_LIMIT) return;
+  // A refusal leaves the copy in memory.
+  store(id, JSON.stringify({ version, text }));
+}
+
+function forgetDraft(id: string): void {
+  drafts.delete(id);
+  store(id, null);
+}
+
 async function readDraft(id: string): Promise<{ version: number; text: string } | null> {
   const mem = drafts.get(id);
   if (mem) return mem;
+  const k = KEY(id);
+  if (k === null) return null;
   try {
-    const raw = await Storage.getItem(KEY(id));
+    const raw = await Storage.getItem(k);
     if (!raw) return null;
     const v = JSON.parse(raw) as { version?: unknown; text?: unknown };
     if (typeof v.version === "number" && typeof v.text === "string") return { version: v.version, text: v.text };

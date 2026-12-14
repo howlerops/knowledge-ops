@@ -7,7 +7,8 @@
     "build": "node scripts/prepare.mjs",
     "dev": "node scripts/prepare.mjs && wrangler dev --local --var ORIGIN:http://127.0.0.1:8080",
     "check": "node scripts/prepare.mjs && wrangler deploy --dry-run --outdir build/dry-run",
-    "deploy": "node scripts/prepare.mjs && wrangler deploy"
+    "deploy": "node scripts/prepare.mjs && wrangler deploy",
+    "test": "node --test test/client-ip.test.mjs"
   },
   "devDependencies": {
     "wrangler": "4.173.1"

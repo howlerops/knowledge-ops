@@ -370,7 +370,7 @@ export function Conflicts() {
         <If when={admin}>
           <Recheck />
         </If>
-        <ErrorLine message={conflictsError()} />
+        <ErrorLine message={conflictsError()} onRetry={() => void refreshConflicts()} />
         <Each of={resolved()} key={(r) => r.id}>
           {(r) => (
             <View class="flex-row items-start gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-3">

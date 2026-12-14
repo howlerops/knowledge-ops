@@ -102,6 +102,21 @@ pub enum UploadError {
     WrongPartSize { part: u32, expected: u64, got: u64 },
     #[error("{} part(s) of the upload are still missing", missing.len())]
     Incomplete { missing: Vec<u32> },
+    /// The data volume would be left with less free space than it keeps (spec 0216). Nothing
+    /// was written.
+    #[error(transparent)]
+    NoSpace(#[from] crate::space::NoSpace),
+}
+
+/// The workspace's unfinished uploads in parts (spec 0216): they count against the storage
+/// quota at their declared size, and what they still owe is not free space.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenUploads {
+    pub count: usize,
+    /// The sizes they declared, together.
+    pub declared: u64,
+    /// The bytes still to arrive, together.
+    pub remaining: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -176,6 +191,8 @@ impl Files {
         self.require_labels_held(view.principal(), &new.labels)?;
         let tenant = ctx.tenant();
         self.sweep_uploads(tenant, new.now).await;
+        // The whole file must fit above the floor, with what other open uploads still owe.
+        self.check_space(ctx, new.size).await?;
 
         let id = UploadId::new();
         let session = Session {
@@ -296,6 +313,8 @@ impl Files {
                 got: bytes.len() as u64,
             });
         }
+        // The upload's reservation was checked when it began; the disk may have filled since.
+        self.check_space_alone(expected)?;
         let first = u64::from(part) * CHUNKS_PER_PART;
         for (k, piece) in bytes.chunks(CHUNK as usize).enumerate() {
             self.chunks
@@ -340,11 +359,12 @@ impl Files {
         let _ = self.vault.delete_secret(tenant, &secret_name(id)).await;
     }
 
-    /// Removes the workspace's uploads that expired. Best effort.
-    async fn sweep_uploads(&self, tenant: TenantId, now: DateTime<Utc>) {
+    /// Removes the workspace's uploads that expired. Best effort. Returns how many went.
+    async fn sweep_uploads(&self, tenant: TenantId, now: DateTime<Utc>) -> usize {
         let Ok(names) = self.vault.list_secrets(tenant).await else {
-            return;
+            return 0;
         };
+        let mut swept = 0;
         for name in names {
             let Some(raw) = name.strip_prefix(SESSION_PREFIX) else {
                 continue;
@@ -356,13 +376,65 @@ impl Files {
                 continue;
             };
             match serde_json::from_str::<Session>(&json) {
-                Ok(s) if s.expires_at <= now => self.drop_session(tenant, id, &s, now).await,
+                Ok(s) if s.expires_at <= now => {
+                    self.drop_session(tenant, id, &s, now).await;
+                    swept += 1;
+                }
                 Ok(_) => {}
                 Err(_) => {
                     let _ = self.vault.delete_secret(tenant, &name).await;
                 }
             }
         }
+        swept
+    }
+
+    /// Removes the workspace's expired uploads in parts (their parts and keys). The server's
+    /// tick calls it, so an abandoned upload does not wait for the next one to be swept.
+    pub async fn sweep_expired_uploads(&self, ctx: &TenantCtx, now: DateTime<Utc>) -> usize {
+        self.sweep_uploads(ctx.tenant(), now).await
+    }
+
+    /// The workspace's unfinished uploads in parts, after the expired ones are swept.
+    pub async fn open_upload_bytes(
+        &self,
+        ctx: &TenantCtx,
+        now: DateTime<Utc>,
+    ) -> Result<OpenUploads, FilesError> {
+        let tenant = ctx.tenant();
+        self.sweep_uploads(tenant, now).await;
+        Ok(self.open_uploads(tenant).await)
+    }
+
+    /// The open uploads as they are (none swept).
+    async fn open_uploads(&self, tenant: TenantId) -> OpenUploads {
+        let mut open = OpenUploads::default();
+        let Ok(names) = self.vault.list_secrets(tenant).await else {
+            return open;
+        };
+        for name in names {
+            if !name.starts_with(SESSION_PREFIX) {
+                continue;
+            }
+            let Ok(Some(json)) = self.vault.get_secret(tenant, &name).await else {
+                continue;
+            };
+            let Ok(session) = serde_json::from_str::<Session>(&json) else {
+                continue;
+            };
+            let on_disk = self.chunks.bytes_on_disk(tenant, session.item).await;
+            open.count += 1;
+            open.declared = open.declared.saturating_add(session.size);
+            open.remaining = open
+                .remaining
+                .saturating_add(session.size.saturating_sub(on_disk));
+        }
+        open
+    }
+
+    /// What the workspace's open uploads still owe the disk.
+    pub(crate) async fn owed_by_open_uploads(&self, tenant: TenantId) -> u64 {
+        self.open_uploads(tenant).await.remaining
     }
 
     /// Puts the parts together into an item, once every part is stored. A video becomes an
@@ -400,6 +472,8 @@ impl Files {
                 self.drop_session(tenant, id, &session, now).await;
                 return Err(too_large(session.size, limit).into());
             }
+            // Sealed as one vault secret it takes about twice its size for a moment.
+            self.check_space_alone(session.size.saturating_mul(2))?;
             let bytes = self
                 .load_chunked(tenant, session.item, session.size)
                 .await?

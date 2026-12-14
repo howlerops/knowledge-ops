@@ -115,6 +115,13 @@ nothing beyond it.
       request may start the Machine. A failure there is only a warning.
 4. Set `KO_APP_URL` (above) once the address is known.
 
+**Deploys wait for CI (spec 0215).** Before any of step 3, a job `gate` checks that the run is on
+`main` or `claude/knowledge-engine-planning-02h8j7` and waits, for up to 60 minutes, until the `ci`
+and `ui` runs on the same commit have finished; it fails the deploy unless both succeeded, or if
+either has no run on that commit after 15 minutes. `ci` includes this Worker's own suite
+(`apps/ui/tests/edge.test.mjs`, job `edge-and-mods`). Details and caveats (no `[skip ci]`, deploys
+from `main`): `docs/DEPLOY-FLY.md`, "Deploys wait for CI". UNVERIFIED until GitHub runs it.
+
 The UI's files on the edge come from the commit that was deployed. A UI change reaches the edge
 only through this workflow. `deploy-fly.yml` still builds the UI into the Fly image, so fly.dev
 always has the UI that was deployed there. Deploy both after a UI change that needs a new API.

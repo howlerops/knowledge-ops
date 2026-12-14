@@ -251,7 +251,7 @@ export function Memory() {
   return (
     <Page title="Memory" description="What the assistant remembers about you, for you alone.">
       <Switcher />
-      <ErrorLine message={memoryError()} />
+      <ErrorLine message={memoryError()} onRetry={() => void refreshMemory()} />
       <If when={loading()}>
         <Skeleton rows={2} />
       </If>

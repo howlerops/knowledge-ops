@@ -1,7 +1,7 @@
 import { safeArea, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input, Popover, Sheet } from "nsh/base";
 import { composition } from "../state/composing";
-import { narrow, touchMin } from "../state/shell";
+import { fieldText, narrow, touchMin } from "../state/shell";
 import { FOCUS, IconButton } from "./Button";
 import { Icon } from "./Icon";
 import { Chip } from "./Parts";
@@ -94,7 +94,7 @@ function Panel(props: {
           value={props.query()}
           onChange={({ value }) => props.setQuery(value)}
           onCompositionChange={ime.onCompositionChange}
-          class="min-w-0 flex-1 bg-transparent text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2"
+          class={`min-w-0 flex-1 bg-transparent ${fieldText()} text-text placeholder:text-text-2`}
         />
       </View>
       <View style={{ maxHeight: props.sheet ? 320 : 280 }}>

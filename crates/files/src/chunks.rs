@@ -32,6 +32,9 @@ pub(crate) enum Part {
     Chunk(u64),
     /// The `n`th key frame (JPEG).
     Frame(u64),
+    /// How far reading the item has come (spec 0216): the parts transcribed so far and the
+    /// frames taken, so a cut job resumes. Removed once the result is recorded.
+    Progress,
 }
 
 impl Part {
@@ -39,6 +42,7 @@ impl Part {
         match self {
             Part::Chunk(n) => format!("c-{n:08}"),
             Part::Frame(n) => format!("f-{n:04}"),
+            Part::Progress => "progress".to_owned(),
         }
     }
 
@@ -47,6 +51,7 @@ impl Part {
         let (kind, n) = match self {
             Part::Chunk(n) => (b'c', *n),
             Part::Frame(n) => (b'f', *n),
+            Part::Progress => (b'p', 0),
         };
         let mut t = [0u8; 9];
         t[0] = kind;
@@ -142,6 +147,34 @@ impl ChunkStore {
         tokio::fs::try_exists(self.path(tenant, item, part))
             .await
             .unwrap_or(false)
+    }
+
+    /// Removes one part of the item, if it is there. Best effort (logged).
+    pub(crate) async fn delete(&self, tenant: TenantId, item: ItemId, part: Part) {
+        match tokio::fs::remove_file(self.path(tenant, item, part)).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(kind = ?e.kind(), "a stored part could not be removed"),
+        }
+    }
+
+    /// The bytes the item's parts take on disk now (sealed, so a little over their plaintext).
+    pub(crate) async fn bytes_on_disk(&self, tenant: TenantId, item: ItemId) -> u64 {
+        let dir = self.item_dir(tenant, item);
+        tokio::task::spawn_blocking(move || {
+            std::fs::read_dir(dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|e| e.metadata().ok())
+                        .filter(|m| m.is_file())
+                        .map(|m| m.len())
+                        .sum()
+                })
+                .unwrap_or(0)
+        })
+        .await
+        .unwrap_or(0)
     }
 
     /// Removes every part of the item. Idempotent.

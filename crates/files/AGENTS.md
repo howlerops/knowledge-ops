@@ -108,3 +108,28 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
   is matched exhaustively in ko-api. A begin that declares a video is held to `video_cap`, anything else to the
   per-file limit; `complete_upload` checks plan, labels, cap and quota again.
 - Tests make their fixtures with `ffmpeg` and print SKIPPED without it; CI installs it.
+
+## Disk, parts and progress (spec 0216, `space.rs`, `video.rs`, `uploads.rs`, `tests/space.rs`)
+
+- Free space: `check_space(ctx, incoming)` refuses bytes that would leave the volume of the media
+  directory under `MediaConfig::min_free_bytes` (`KO_MIN_FREE_MB`, 300 MB; 0 is off). What the
+  tenant's open uploads in parts still owe counts as used. A probe that cannot read the disk lets
+  the write through. Tests inject a number with `with_free_space_probe`; never the real disk.
+  `begin_upload`, `put_part` and a non-video `complete_upload` refuse with `UploadError::NoSpace`;
+  a video or long recording that cannot be copied is recorded `Failed` with plain words.
+  `FilesError` has no such variant (ko-api matches it exhaustively): the one-request upload is
+  checked by the route.
+- Open uploads (`open_upload_bytes`) count against the storage quota at their declared size, after
+  expired ones are swept.
+- The plaintext copy a video or audio is read from exists only in a job dir, which is removed on
+  drop; the first media job of a process and `sweep_media_leftovers` (the tick) remove the job
+  dirs of dead processes whatever their age.
+- `extract` = `prepare_extract` (slow, writes nothing to the graph) + `record_extract` (one pinned
+  commit after reading the item again: an erased item gets nothing). The worker runs the first
+  without the lane.
+- Videos and audio longer than one part keep their progress (`Part::Progress`, sealed under the
+  item key beside the chunks: shredding the key erases it): segments, next part, frames, and the
+  failures of the part that failed. A retry starts at that part; three failures of one part in a
+  row fail the item. The progress is removed once the result is recorded or given up.
+- Stuck items: `stuck_items`, `note_requeued` (counted on the item, at most `MAX_REQUEUES`) and
+  `give_up` (Failed with a reason). The worker decides which have no job.

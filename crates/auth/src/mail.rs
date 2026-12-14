@@ -72,6 +72,32 @@ pub fn sign_in_mail(to: &str, link: &str, ttl: Duration) -> Mail {
     }
 }
 
+/// The notice a member gets when an admin makes a sign-in link for their account (spec 0217):
+/// who did it, when it ends, and what to do if it was not expected. No link is in it.
+pub fn admin_link_mail(to: &str, admin_name: Option<&str>, ttl: Duration) -> Mail {
+    let minutes = ttl.num_minutes().max(1);
+    let who = admin_name
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && n.len() <= 200 && !n.chars().any(char::is_control))
+        .map(|n| format!("An admin of your workspace, {n},"))
+        .unwrap_or_else(|| "An admin of your workspace".to_owned());
+    let line = format!(
+        "{who} made a sign-in link for your account. Whoever has it can sign in as you for the \
+         next {minutes} minutes, once."
+    );
+    let text = format!("{line}\n\nIf you did not expect this, tell your admin.\n");
+    let html = format!(
+        "<p>{}</p><p>If you did not expect this, tell your admin.</p>",
+        escape_html(&line)
+    );
+    Mail {
+        to: to.to_owned(),
+        subject: "An admin made a sign-in link for you".to_owned(),
+        text,
+        html,
+    }
+}
+
 /// Resend (`POST https://api.resend.com/emails`, bearer key).
 pub struct ResendMailer {
     client: reqwest::Client,

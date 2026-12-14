@@ -9,6 +9,7 @@
 
 import { Storage, UrlScheme, batch, openUrl, signal } from "nsh";
 import { api, ApiError, describeError, setPersonErasedHandler, setSessionEndedHandler, setToken } from "../api";
+import { isNetworkError } from "../api/client";
 import type { AuthConfig, Me } from "../api";
 import { resetAdminState } from "./admin";
 import { resetErase } from "./erase";
@@ -20,12 +21,15 @@ import { startMods, stopMods } from "../mods/state";
 import { resetInterviewList } from "./interviews";
 import { resetMembers } from "./members";
 import { resetVault } from "./vault";
-import { resetDocs } from "./docs";
+import { forgetAllDrafts, resetDocs, setDraftOwner } from "./docs";
+import { onOnline, onResume } from "./net";
+import { location } from "./router";
+import { items as vaultItems, loadList as loadVaultList } from "./vault";
 import { refreshMemory, resetMemory } from "./memory";
 import { resetModelsState } from "./models";
 import { resetRecheck } from "./recheck";
 import { refreshOpenCount, resetShell } from "./shell";
-import { refreshThreads, resetThreads } from "./thread";
+import { dropHeld, holdForSignIn, recoverBroken, refreshOpenThread, refreshThreads, resetThreads, restoreHeld } from "./thread";
 
 export const me = signal<Me | null>(null);
 export const signInBusy = signal(false);
@@ -34,6 +38,13 @@ export const signInError = signal<string | null>(null);
 export const authConfig = signal<AuthConfig | null>(null);
 /** True while the first look at the server (config, and a session cookie from an earlier visit) runs. */
 export const sessionChecking = signal(true);
+/**
+ * True when the first look could not reach the server (no answer, a time-out or a 5xx): the screen says so and tries
+ * again, instead of showing the sign-in card to someone who is signed in (spec 0219).
+ */
+export const serverUnreachable = signal(false);
+/** True while a look at the server for the unreachable card is running. */
+export const reachBusy = signal(false);
 /** True while the sign-in tab is open and this one waits for it. */
 export const waitingForProvider = signal(false);
 
@@ -247,7 +258,11 @@ export function refusalOf(url: string | null): string | null {
 }
 
 async function enter(): Promise<void> {
-  me.set(await api.me());
+  const m = await api.me();
+  me.set(m);
+  setDraftOwner(m.person);
+  // A question kept when the session ended comes back for the same person, and only for them.
+  restoreHeld(m.person);
   void loadNameAsked();
   void refreshOpenCount();
   void refreshThreads();
@@ -355,15 +370,18 @@ function clear(): void {
   resetErasures();
   resetVault();
   resetDocs();
+  setDraftOwner(null);
   resetCustom();
   resetCustomise();
   resetDev();
   void stopMods();
 }
 
-/** Ends the session on the server and forgets everything here. */
+/** Ends the session on the server and forgets everything here, the kept question and document drafts too. */
 export function signOut(): void {
   stopWaiting();
+  dropHeld();
+  void forgetAllDrafts();
   clear();
   signInError.set(null);
   // The server clears the cookie. Failing to reach it changes nothing here: the screen is
@@ -376,6 +394,7 @@ async function start(): Promise<void> {
   const url = UrlScheme.url();
   const refusal = refusalOf(url);
   const landed = hasMagicParam(url);
+  lookSkipsSession = refusal !== null || landed;
   if (refusal === "link_invalid") {
     linkExpired.set(true);
     UrlScheme.setUrl("/", { history: "replace" });
@@ -393,24 +412,119 @@ async function start(): Promise<void> {
       linkLanding.set(true);
     }
   }
-  try {
-    authConfig.set(await api.authConfig());
-  } catch (_) {
-    // An older server without /auth/config: the dev token is all there is.
-    authConfig.set({ oidc: false, provider_name: null, dev_tokens: true });
-  }
-  if (refusal === null && !landed && (authConfig()?.oidc || authConfig()?.magic_link === true)) {
-    try {
-      await enter();
-    } catch (_) {
-      // no session: the sign-in card shows
-    }
-  }
-  sessionChecking.set(false);
+  await firstLook();
 }
 
+/** What a server that has no `/auth/config` (an older one, 404) offers: the dev token only. */
+const OLDER_SERVER: AuthConfig = { oidc: false, provider_name: null, dev_tokens: true };
+
+/** True for a failure that says nothing about the session: no answer, a time-out, or a server that broke. */
+function notReached(e: unknown): boolean {
+  return isNetworkError(e) || (e instanceof ApiError && e.status >= 500);
+}
+
+/**
+ * The look at the server, tried again while it cannot be reached: the sign-in options, then whether a cookie from an
+ * earlier visit still works. Only a 404 on `/auth/config` is an older server, and only a refusal of `/v1/me` (a 401)
+ * means signed out; anything that did not reach the server shows "Can't reach the server" and is tried again.
+ */
+async function firstLook(): Promise<void> {
+  reachBusy.set(true);
+  let config: AuthConfig;
+  try {
+    config = await api.authConfig();
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) {
+      config = OLDER_SERVER;
+    } else {
+      unreachableNow();
+      return;
+    }
+  }
+  authConfig.set(config);
+  if (!lookSkipsSession && (config.oidc || config.magic_link === true)) {
+    try {
+      await enter();
+    } catch (e) {
+      if (notReached(e)) {
+        unreachableNow();
+        return;
+      }
+      // refused (401): no session, the sign-in card shows
+    }
+  }
+  stopRetrying();
+  batch(() => {
+    serverUnreachable.set(false);
+    reachBusy.set(false);
+    sessionChecking.set(false);
+  });
+}
+
+/** A sign-in link or a refusal in the address: the first look does not try the cookie. */
+let lookSkipsSession = false;
+/** How long to wait before each further try: 1, 2, 4, 8, 16 seconds, then every 30. */
+const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+let attempt = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function stopRetrying(): void {
+  if (retryTimer !== undefined) clearTimeout(retryTimer);
+  retryTimer = undefined;
+  attempt = 0;
+}
+
+function unreachableNow(): void {
+  batch(() => {
+    serverUnreachable.set(true);
+    reachBusy.set(false);
+  });
+  if (retryTimer !== undefined) clearTimeout(retryTimer);
+  const wait = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+  attempt += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    void firstLook();
+  }, wait);
+}
+
+/** "Try again" on the unreachable card, and the device coming back online: look now. */
+export function retryStart(): void {
+  if (!serverUnreachable() || reachBusy()) return;
+  if (retryTimer !== undefined) clearTimeout(retryTimer);
+  retryTimer = undefined;
+  void firstLook();
+}
+
+// Back online: the unreachable card looks again at once, and an answer whose stream broke is read back.
+onOnline(() => {
+  if (me() === null) retryStart();
+  else recoverBroken();
+});
+
+/** How long the page must have been hidden before coming back refreshes what is on screen. */
+export const RESUME_AFTER_MS = 30_000;
+
+// Back to the tab (a phone unlocked, an app switched back): an answer whose stream broke meanwhile is read from the
+// server at once, and after a while away the badge, the Recent list, the open thread and the Vault list are read again.
+onResume((away) => {
+  if (me() === null) {
+    if (serverUnreachable()) retryStart();
+    return;
+  }
+  recoverBroken();
+  if (away < RESUME_AFTER_MS) return;
+  void refreshOpenCount();
+  void refreshThreads();
+  void refreshOpenThread();
+  if (location().screen === "vault" && vaultItems() !== null) void loadVaultList();
+});
+
 setSessionEndedHandler(() => {
-  if (me() === null) return;
+  const m = me();
+  if (m === null) return;
+  // What the person was asking stays, for them, until they sign in again (spec 0219).
+  holdForSignIn(m.person);
   clear();
   signInError.set("Your session ended. Sign in again.");
 });

@@ -483,6 +483,29 @@ pub struct Runtime {
     /// The most ingest groups of a tenant between their extraction and their end at once
     /// (spec 0192); below 2 the model phase stays on the lane, as before.
     model_phase_in_flight: usize,
+    /// How the upload vault of every tenant reads media and the free space (spec 0216), shared
+    /// by every clone so a host (or a test) may set it after the runtime is handed out.
+    files_setup: Arc<std::sync::RwLock<FilesSetup>>,
+    /// File reads (transcription, video) running beside the lanes in this process (spec 0216).
+    extract_reads: Arc<tokio::sync::Semaphore>,
+    /// The files being read beside the lanes in this process now, which the stuck-file sweep
+    /// leaves alone whatever the queue says (spec 0216).
+    files_reading: FilesReading,
+}
+
+/// The files being read in this process now (spec 0216), by tenant.
+pub(crate) type FilesReading = Arc<Mutex<BTreeSet<(TenantId, ko_files::ItemId)>>>;
+
+/// The most file reads (`ExtractFile`) that run at once in a process, beside the lanes
+/// (spec 0216). Each holds a temporary copy of its file and runs `ffmpeg`; speech-to-text runs
+/// one call at a time whatever this says.
+pub const MAX_EXTRACT_READS: usize = 2;
+
+/// Overrides of the upload vault's media setup (spec 0216): `None` keeps the default.
+#[derive(Clone, Default)]
+pub(crate) struct FilesSetup {
+    pub media: Option<ko_files::MediaConfig>,
+    pub free_space: Option<ko_files::FreeSpaceProbe>,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -525,7 +548,46 @@ impl Runtime {
             kept: Some(KeptSets::with_max_tenants(KeptSets::DEFAULT_MAX_TENANTS)),
             pack_refresh_delay: Duration::ZERO,
             model_phase_in_flight: DEFAULT_MODEL_PHASE_IN_FLIGHT,
+            files_setup: Arc::default(),
+            extract_reads: Arc::new(tokio::sync::Semaphore::new(MAX_EXTRACT_READS)),
+            files_reading: Arc::default(),
         }
+    }
+
+    /// Where every tenant's upload vault keeps media and how it runs `ffmpeg` (spec 0216),
+    /// instead of the environment's ([`ko_files::MediaConfig::from_env`]). Shared by every clone
+    /// of this runtime, also those made before the call.
+    pub fn set_media_config(&self, config: ko_files::MediaConfig) {
+        self.files_setup
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .media = Some(config);
+    }
+
+    /// How every tenant's upload vault reads the free space of the data volume (spec 0216),
+    /// instead of asking the file system. For tests and for a host that knows better.
+    pub fn set_free_space_probe(&self, probe: ko_files::FreeSpaceProbe) {
+        self.files_setup
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .free_space = Some(probe);
+    }
+
+    pub(crate) fn files_setup(&self) -> FilesSetup {
+        self.files_setup
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The slots for file reads beside the lanes (spec 0216).
+    pub(crate) fn extract_reads(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.extract_reads
+    }
+
+    /// The files being read beside the lanes in this process (spec 0216).
+    pub(crate) fn files_reading(&self) -> &FilesReading {
+        &self.files_reading
     }
 
     /// Searches the head of `main` through `index` (ADR 0017, spec 0143) instead of the store's
@@ -907,6 +969,8 @@ impl Runtime {
                 text: self.text.clone(),
                 kept: self.kept.clone(),
                 pack_refresh_delay: self.pack_refresh_delay,
+                files_setup: self.files_setup(),
+                files_reading: self.files_reading.clone(),
             },
         );
         start_step("tenant runtime: built");

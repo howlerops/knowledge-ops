@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ko_models::{ModelError, ProviderInfo, SpeechToText, Transcript, TranscriptSegment};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::audio::{self, SAMPLE_RATE};
+use crate::gate::{Priority, SpeechGate};
+use crate::limits::{self, TimeLimit};
 use crate::{audio_error, is_non_speech};
 
 /// whisper.cpp returns no segment for less than a second of audio: shorter input is padded with
@@ -30,13 +32,22 @@ struct Inner {
     model: String,
     load: watch::Sender<Load>,
     started: AtomicBool,
-    run: Arc<Semaphore>,
+    gate: SpeechGate,
     threads: usize,
     load_wait: Duration,
     queue_wait: Duration,
     decode_timeout: Duration,
     ffmpeg: Option<PathBuf>,
+    time_limit: TimeLimit,
+    window: Duration,
+    max_audio: Duration,
 }
+
+/// Sound read by whisper.cpp in one run; the gate is given up between windows (spec 0216).
+const DEFAULT_WINDOW: Duration = Duration::from_secs(120);
+
+/// The most sound decoded for one call (spec 0216): 30 minutes is about 115 MB of samples.
+const DEFAULT_MAX_AUDIO: Duration = Duration::from_secs(30 * 60);
 
 /// whisper.cpp speech-to-text on the ggml model at a path. Cheap to clone (shared state).
 #[derive(Clone)]
@@ -81,12 +92,15 @@ impl LocalStt {
                 model,
                 load,
                 started: AtomicBool::new(false),
-                run: Arc::new(Semaphore::new(1)),
+                gate: SpeechGate::new(),
                 threads: default_threads(),
                 load_wait: Duration::from_secs(60),
                 queue_wait: Duration::from_secs(120),
                 decode_timeout: Duration::from_secs(60),
                 ffmpeg: audio::find_ffmpeg(),
+                time_limit: TimeLimit::default(),
+                window: DEFAULT_WINDOW,
+                max_audio: DEFAULT_MAX_AUDIO,
             }),
         }
     }
@@ -109,9 +123,31 @@ impl LocalStt {
         self.with(|i| i.load_wait = wait)
     }
 
-    /// How long a transcription waits for the one before it (default 120 s).
+    /// How long live speech waits for the one before it (default 120 s). Work for a job waits
+    /// as long as it takes: it is behind live speech, never in its way (spec 0216).
     pub fn with_queue_wait(self, wait: Duration) -> Self {
         self.with(|i| i.queue_wait = wait)
+    }
+
+    /// The time one recording may take, by its length (default: 30 s plus 1.5 s per second of
+    /// sound, at most 30 minutes). Past it the call ends with 504.
+    pub fn with_time_limit(self, limit: TimeLimit) -> Self {
+        self.with(|i| i.time_limit = limit)
+    }
+
+    /// The sound whisper.cpp reads in one run (default 2 minutes, at least 1 s).
+    pub fn with_window(self, window: Duration) -> Self {
+        self.with(|i| i.window = window.max(Duration::from_secs(1)))
+    }
+
+    /// The most sound decoded for one call (default 30 minutes); longer is refused with 413.
+    pub fn with_max_audio(self, max: Duration) -> Self {
+        self.with(|i| i.max_audio = max)
+    }
+
+    /// The gate one transcription at a time goes through (shared with clones).
+    pub fn gate(&self) -> &SpeechGate {
+        &self.inner.gate
     }
 
     /// The longest `ffmpeg` may take to decode one recording (default 60 s).
@@ -238,9 +274,15 @@ impl LocalStt {
     }
 
     /// Transcribes 16 kHz mono samples (the work behind [`SpeechToText::transcribe`]).
+    ///
+    /// The sound is read in windows ([`LocalStt::with_window`]), each a whisper.cpp run of its
+    /// own through the gate: live speech takes the gate first and waits at most the queue wait
+    /// (503 past it); a job's call ([`Priority::Background`]) waits as long as it takes and gives
+    /// the gate up between windows. The whole call has a time limit by its length, counted from
+    /// its first window (504 past it).
     pub async fn transcribe_pcm(
         &self,
-        mut pcm: Vec<f32>,
+        pcm: Vec<f32>,
         language_hint: Option<&str>,
     ) -> Result<Transcript, ModelError> {
         if pcm.is_empty() {
@@ -250,32 +292,83 @@ impl LocalStt {
                 segments: Vec::new(),
             });
         }
-        if pcm.len() < MIN_SAMPLES {
-            pcm.resize(MIN_SAMPLES, 0.0);
-        }
         let ctx = self.ready().await?;
-        let permit = tokio::time::timeout(
-            self.inner.queue_wait,
-            self.inner.run.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| ModelError::Status {
-            status: 503,
-            body: "speech-to-text is busy".into(),
-        })?
-        .map_err(|_| ModelError::Http("speech-to-text is shutting down".into()))?;
+        let priority = Priority::of_current_task();
+        let allowed = self.inner.time_limit.for_samples(pcm.len());
         let threads = self.inner.threads;
-        let hint = language_hint
+        let mut hint = language_hint
             .map(str::trim)
             .filter(|l| !l.is_empty() && l.len() <= 8)
             .map(str::to_ascii_lowercase);
-        tokio::task::spawn_blocking(move || {
-            let result = run(&ctx, &pcm, threads, hint.as_deref());
-            drop(permit);
-            result
+        let pcm = Arc::new(pcm);
+        let mut deadline: Option<Instant> = None;
+        let mut segments = Vec::new();
+        let mut language = None;
+        for range in limits::windows(pcm.len(), self.inner.window) {
+            let pass = match priority {
+                Priority::Live => {
+                    tokio::time::timeout(self.inner.queue_wait, self.inner.gate.acquire(priority))
+                        .await
+                        .map_err(|_| ModelError::Status {
+                            status: 503,
+                            body: "speech-to-text is busy".into(),
+                        })?
+                }
+                Priority::Background => self.inner.gate.acquire(priority).await,
+            };
+            let deadline = *deadline.get_or_insert_with(|| Instant::now() + allowed);
+            let left = deadline.saturating_duration_since(Instant::now());
+            let too_slow = || ModelError::Status {
+                status: 504,
+                body: format!(
+                    "transcribing took longer than {} seconds",
+                    allowed.as_secs()
+                ),
+            };
+            if left.is_zero() {
+                return Err(too_slow());
+            }
+            let offset_ms = limits::duration_of(range.start).as_millis();
+            let offset_ms = u64::try_from(offset_ms).unwrap_or(u64::MAX);
+            let ctx = ctx.clone();
+            let pcm = pcm.clone();
+            let window_hint = hint.clone();
+            // The pass goes with the run: if the time limit ends the wait, whisper.cpp still
+            // finishes this window on its thread, and the gate stays taken until it has.
+            let task = tokio::task::spawn_blocking(move || {
+                let mut window = pcm.get(range).map(<[f32]>::to_vec).unwrap_or_default();
+                if window.len() < MIN_SAMPLES {
+                    window.resize(MIN_SAMPLES, 0.0);
+                }
+                let result = run(&ctx, &window, threads, window_hint.as_deref());
+                drop(pass);
+                result
+            });
+            let part = tokio::time::timeout(left, task)
+                .await
+                .map_err(|_| too_slow())?
+                .map_err(|e| ModelError::Http(format!("speech-to-text task failed: {e}")))??;
+            if language.is_none() && part.language != "und" {
+                // Later windows keep the language the first one heard.
+                hint = Some(part.language.clone());
+                language = Some(part.language);
+            }
+            segments.extend(part.segments.into_iter().map(|s| TranscriptSegment {
+                start_ms: s.start_ms.saturating_add(offset_ms),
+                end_ms: s.end_ms.saturating_add(offset_ms),
+                text: s.text,
+            }));
+        }
+        let text = segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(Transcript {
+            text,
+            language: language.unwrap_or_else(|| "und".to_owned()),
+            segments,
         })
-        .await
-        .map_err(|e| ModelError::Http(format!("speech-to-text task failed: {e}")))?
     }
 }
 
@@ -356,11 +449,12 @@ impl SpeechToText for LocalStt {
         mime: &str,
         language_hint: Option<&str>,
     ) -> Result<Transcript, ModelError> {
-        let pcm = audio::to_pcm16k(
+        let pcm = audio::to_pcm16k_capped(
             audio,
             mime,
             self.inner.ffmpeg.as_deref(),
             self.inner.decode_timeout,
+            self.inner.max_audio,
         )
         .await
         .map_err(audio_error)?;

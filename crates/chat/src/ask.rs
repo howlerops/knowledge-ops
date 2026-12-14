@@ -2,7 +2,9 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ko_answer::{AskContext, CollectSteps, Intent, Outcome, PriorTurn, Step, StepSink};
+use ko_answer::{
+    AskContext, CollectSteps, Intent, Outcome, PriorTurn, Step, StepSink, answer_sources_readable,
+};
 use ko_graph::View;
 use ko_kernel::{Actor, Cause, Claim, KernelType, NodeId, Pack, PersonId, Record, TenantCtx};
 use ko_models::{ChatRequest, Purpose, cosine};
@@ -49,6 +51,15 @@ pub(crate) fn outcome_text(outcome: &Outcome) -> String {
         Outcome::Answered(a) => a.text.clone(),
         Outcome::Clarify(q) => q.clone(),
         Outcome::Unanswered { text, .. } | Outcome::Noted { text } => text.clone(),
+    }
+}
+
+/// Whether the person may still read everything a turn's answer drew on (spec 0218). A turn
+/// that is not an answer drew on no claim.
+async fn still_readable(view: &View, turn: &Turn) -> Result<bool, ChatError> {
+    match &turn.outcome {
+        Outcome::Answered(a) => Ok(answer_sources_readable(view, a).await?),
+        _ => Ok(true),
     }
 }
 
@@ -126,7 +137,9 @@ impl ChatEngine {
         thread: ThreadId,
         message: &str,
     ) -> Result<Prepared, ChatError> {
-        let user = self.user_view(ctx).await?;
+        // Remembers what it read for this one question: the checks below read the same
+        // claims, conflicts and packs for several turns.
+        let user = self.user_view(ctx).await?.with_memo();
         let sys = self.sys_view(ctx).await?;
         let mut visible = Vec::new();
         for t in self.turns_of(&sys, thread).await? {
@@ -135,8 +148,18 @@ impl ChatEngine {
             }
         }
         let keep = self.config.history_turns;
-        let recent = &visible[visible.len().saturating_sub(keep)..];
-        let history: Vec<PriorTurn> = recent
+        let split = visible.len().saturating_sub(keep);
+        let (older, recent) = visible.split_at(split);
+        // A turn's labels were fixed when it was written. An answer built on a claim the
+        // person can no longer read (relabelled, erased) is not shown to the model again
+        // (spec 0218): it may hold that claim's text.
+        let mut kept: Vec<&Turn> = Vec::with_capacity(recent.len());
+        for t in recent {
+            if still_readable(&user, t).await? {
+                kept.push(t);
+            }
+        }
+        let history: Vec<PriorTurn> = kept
             .iter()
             .map(|t| PriorTurn {
                 question: t.message.clone(),
@@ -146,10 +169,20 @@ impl ChatEngine {
                 ),
             })
             .collect();
-        let mut sources: Vec<NodeId> = recent.iter().map(|t| t.id.into()).collect();
+        let mut sources: Vec<NodeId> = kept.iter().map(|t| t.id.into()).collect();
 
         // Readable only if every turn it covers is readable: its labels are their union.
-        let summary = self.visible_summary(&user, thread).await?;
+        // The summary folds the older turns' answers together, so it is left out when any of
+        // them is no longer readable in full (spec 0218).
+        let mut summary = self.visible_summary(&user, thread).await?;
+        if summary.is_some() {
+            for t in older {
+                if !still_readable(&user, t).await? {
+                    summary = None;
+                    break;
+                }
+            }
+        }
         if summary.is_some() {
             sources.push(summary_id(thread));
         }

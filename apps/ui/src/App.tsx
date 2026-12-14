@@ -13,7 +13,7 @@ import { Memory } from "./screens/Memory";
 import { Ontology } from "./screens/Ontology";
 import { Questions } from "./screens/Questions";
 import { Vault } from "./screens/Vault";
-import { SignIn } from "./screens/SignIn";
+import { SignInGate } from "./screens/Unreachable";
 import { Settings } from "./screens/Settings";
 import { CanaryBanner, DevPanel } from "./screens/DevPanel";
 import { LocalModsMarker } from "./mods/ModsScreen";
@@ -263,7 +263,7 @@ export function App() {
   return (
     <View class="flex-1 overflow-hidden bg-bg font-sans text-text">
       <Wash />
-      <If when={me()} else={<SignIn />}>
+      <If when={me()} else={<SignInGate />}>
         {(m) => <Shell me={m()} />}
       </If>
       <EdgeFades />

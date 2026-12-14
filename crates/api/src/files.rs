@@ -212,15 +212,42 @@ fn declared_length(headers: &HeaderMap) -> Option<usize> {
         .and_then(|v| v.parse::<usize>().ok())
 }
 
-/// The bytes the tenant keeps in uploaded files now (erased files count nothing).
+/// The bytes the tenant keeps in uploaded files now (erased files count nothing), and the
+/// sizes its unfinished uploads in parts declared (spec 0216: an upload counts from the moment
+/// it begins, so many open ones cannot pass the limit together; expired ones are swept first).
 async fn stored_bytes(auth: &Authed, files: &Files) -> ApiResult<u64> {
     let sys = auth.rt.system_ctx();
-    Ok(files
+    let kept: u64 = files
         .list(&sys, &ItemFilter::default())
         .await?
         .iter()
         .map(|i| i.size)
-        .sum())
+        .sum();
+    let open = files.open_upload_bytes(&sys, Utc::now()).await?;
+    Ok(kept.saturating_add(open.declared))
+}
+
+/// The 507 of a data volume too full for a file (spec 0216), in plain words.
+fn no_space(e: &ko_files::NoSpace) -> ApiError {
+    tracing::warn!(
+        needed = e.needed,
+        available = e.available,
+        floor = e.floor,
+        "an upload was refused: the data volume is nearly full"
+    );
+    ApiError::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "insufficient_storage",
+        ko_files::NO_SPACE_MESSAGE,
+    )
+}
+
+/// Refuses `incoming` bytes that would leave the data volume under its floor (507).
+async fn check_space(files: &Files, auth: &Authed, incoming: u64) -> ApiResult<()> {
+    files
+        .check_space(&auth.ctx(), incoming)
+        .await
+        .map_err(|e| no_space(&e))
 }
 
 fn multipart_error(e: axum::extract::multipart::MultipartError, limit: usize) -> ApiError {
@@ -361,10 +388,17 @@ pub async fn upload(
         // The body is at least as large as the file inside it.
         quota::enforce_storage(&extras, stored, n.saturating_sub(FRAMING_SLACK) as u64)?;
     }
+    // The data volume (507, spec 0216): the file is held in memory and then written sealed, so
+    // its size must fit above the floor. Checked on the declared size now and the real one
+    // after the body.
+    if let Some(n) = declared {
+        check_space(files, &auth, n.saturating_sub(FRAMING_SLACK) as u64).await?;
+    }
 
     // 3. Only now the body, bounded again as it streams.
     let form = read_form(request, limit).await?;
     quota::enforce_storage(&extras, stored, form.bytes.len() as u64)?;
+    check_space(files, &auth, form.bytes.len() as u64).await?;
 
     let ctx = auth.ctx();
     let upload = Upload {
@@ -2004,6 +2038,7 @@ fn upload_error(e: UploadError) -> ApiError {
             "some parts of the upload have not arrived; send them, then finish again",
         )
         .with_details(json!({ "missing": missing })),
+        UploadError::NoSpace(e) => no_space(&e),
     }
 }
 
@@ -2176,7 +2211,10 @@ pub async fn complete_upload(
         .upload_state(&ctx, id, Utc::now())
         .await
         .map_err(upload_error)?;
-    let stored = stored_bytes(&auth, files).await?;
+    // This upload is already counted among the open ones: not twice.
+    let stored = stored_bytes(&auth, files)
+        .await?
+        .saturating_sub(pending.size);
     quota::enforce_storage(&extras, stored, pending.size)?;
     let now = Utc::now();
     let uploaded = files

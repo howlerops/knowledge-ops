@@ -427,7 +427,9 @@ async fn long_audio_is_split_into_parts() {
         .put(e.admin, "all-hands.mp4", bytes, Placement::Company)
         .await;
 
-    // The second part fails: the job is tried again, from the start, and nothing is recorded.
+    // The second part fails: the job is tried again and nothing is recorded yet. Since spec
+    // 0216 the first part is kept (sealed beside the chunks), so the retry starts at the part
+    // that failed, not from the start.
     e.stt.push_transcript("one", "en").push_error("busy");
     assert!(matches!(
         e.files.extract(&e.sys(), item.id).await,
@@ -440,18 +442,21 @@ async fn long_audio_is_split_into_parts() {
     );
 
     e.stt
-        .push_transcript("one", "en")
         .push_transcript("two", "en")
         .push_transcript("three", "en");
     let done = e.files.extract(&e.sys(), item.id).await.unwrap().item;
     assert!(matches!(done.extraction, ko_files::Extraction::Done { .. }));
 
-    // Two failed-attempt calls, then three parts: 10 s, 10 s and 5 s of 16 kHz mono 16-bit.
+    // The first attempt's two calls (the second failed), then the second and third parts
+    // again: 10 s, 10 s, 10 s and 5 s of 16 kHz mono 16-bit. The first part is not sent twice.
     let lens: Vec<usize> = e.stt.calls().iter().map(|c| c.audio_len).collect();
-    assert_eq!(lens.len(), 5, "{lens:?}");
+    assert_eq!(lens.len(), 4, "{lens:?}");
     let near = |got: usize, want: usize| got.abs_diff(want) <= 4_000;
-    assert!(near(lens[2], 320_078) && near(lens[3], 320_078), "{lens:?}");
-    assert!(near(lens[4], 160_078), "{lens:?}");
+    assert!(
+        near(lens[0], 320_078) && near(lens[1], 320_078) && near(lens[2], 320_078),
+        "{lens:?}"
+    );
+    assert!(near(lens[3], 160_078), "{lens:?}");
     // No part is longer than the part length, whatever the video's length.
     assert!(lens.iter().all(|l| *l <= 320_078 + 4_000), "{lens:?}");
 
@@ -611,4 +616,314 @@ async fn erasing_a_video_erases_everything_derived() {
     let history = e.history_text().await;
     assert!(!history.contains("pelican"), "no plaintext");
     assert_eq!(job_dirs(&s.path().join("media")), 0);
+}
+
+// ------------------------------------------------------------------- spec 0216: disk and parts
+
+/// A tone, `secs` long, as a WAV file.
+fn wav_tone(dir: &Path, secs: u32) -> Vec<u8> {
+    let a = format!("sine=frequency=440:duration={secs}");
+    let out = dir.join(format!("tone-{secs}.wav"));
+    ffmpeg(&["-f", "lavfi", "-i", &a], &out)
+}
+
+/// Every file under `dir` that holds `needle` (a plaintext copy would).
+fn files_holding(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(files_holding(&p, needle));
+        } else if let Ok(bytes) = std::fs::read(&p)
+            && bytes.windows(needle.len()).any(|w| w == needle)
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Speech-to-text that notes how many job directories exist while it is called.
+struct PeekStt {
+    media: PathBuf,
+    seen: Mutex<Vec<usize>>,
+}
+
+#[async_trait]
+impl SpeechToText for PeekStt {
+    fn info(&self) -> ProviderInfo {
+        ProviderInfo {
+            name: "peek".into(),
+            model: "test".into(),
+            self_hosted: true,
+            covered_by_agreement: false,
+        }
+    }
+
+    async fn transcribe(
+        &self,
+        _audio: &[u8],
+        _mime: &str,
+        _hint: Option<&str>,
+    ) -> Result<Transcript, ModelError> {
+        self.seen.lock().unwrap().push(job_dirs(&self.media));
+        Ok(Transcript {
+            text: "words".into(),
+            language: "en".into(),
+            segments: Vec::new(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_video_read_leaves_no_plaintext_copy() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("plain");
+    let peek = Arc::new(PeekStt {
+        media: s.path().join("media"),
+        seen: Mutex::new(Vec::new()),
+    });
+    let mut e = env_with(peek.clone()).await;
+    e.files = e.files.clone().with_media(s.media());
+    let bytes = mp4(s.path(), 25, 520);
+    let item = e
+        .put(e.admin, "plain.mp4", bytes.clone(), Placement::Company)
+        .await;
+    let done = e.files.extract(&e.sys(), item.id).await.unwrap().item;
+    assert!(matches!(done.extraction, ko_files::Extraction::Done { .. }));
+
+    // While a part was transcribed, the plaintext copy lived in one job directory ...
+    assert_eq!(*peek.seen.lock().unwrap(), vec![1, 1, 1]);
+    // ... which is gone now, and nothing under the media directory holds the video's bytes.
+    let media = s.path().join("media");
+    assert_eq!(job_dirs(&media), 0);
+    let needle = &bytes[bytes.len() / 2..bytes.len() / 2 + 256];
+    assert!(files_holding(&media, needle).is_empty());
+}
+
+#[tokio::test]
+async fn a_video_is_refused_reading_when_the_copy_would_not_fit() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("full");
+    let mut e = Env::new().await;
+    let mut media = s.media();
+    media.min_free_bytes = 300 * 1024 * 1024;
+    e.files = e.files.clone().with_media(media);
+    let item = e
+        .put(
+            e.admin,
+            "big.mp4",
+            mp4(s.path(), 25, 520),
+            Placement::Company,
+        )
+        .await;
+    // The disk says 350 MB are free: the copy and its working room would go under the floor.
+    e.files = e
+        .files
+        .clone()
+        .with_free_space_probe(Arc::new(|_| Some(350 * 1024 * 1024)));
+    let done = e.files.extract(&e.sys(), item.id).await.unwrap().item;
+    let ko_files::Extraction::Failed { why } = &done.extraction else {
+        panic!("{:?}", done.extraction)
+    };
+    assert!(why.contains("not enough free space"), "{why}");
+    assert!(!why.contains('-'), "plain words: {why}");
+    // Nothing was copied, and speech-to-text was never asked.
+    assert_eq!(job_dirs(&s.path().join("media")), 0);
+    assert!(e.stt.calls().is_empty());
+}
+
+#[tokio::test]
+async fn leftover_job_dirs_of_dead_processes_are_swept_at_start() {
+    let s = Scratch::new("leftover");
+    let media = s.media();
+    let tmp = s.path().join("media").join("tmp");
+    // A process id that is not running (looked up in /proc where there is one).
+    let dead = (1..u32::MAX)
+        .map(|i| 4_194_303u32.saturating_sub(i))
+        .find(|pid| !Path::new(&format!("/proc/{pid}")).exists())
+        .unwrap();
+    let own = std::process::id();
+    let gone = tmp.join(format!("job-{dead}-abc"));
+    let kept = tmp.join(format!("job-{own}-def"));
+    let other = tmp.join("not-a-job");
+    for d in [&gone, &kept, &other] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("video"), b"plaintext").unwrap();
+    }
+    if Path::new("/proc/self").exists() {
+        assert_eq!(ko_files::sweep_media_leftovers(&media), 1);
+        assert!(!gone.exists(), "a dead process's copy goes");
+    }
+    assert!(kept.exists(), "this process's own may still be in use");
+    assert!(other.exists(), "only job directories are touched");
+}
+
+#[tokio::test]
+async fn a_failed_part_resumes_where_it_stopped() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("resume");
+    let mut e = Env::new().await;
+    e.files = e.files.clone().with_media(s.media());
+    let item = e
+        .put(
+            e.admin,
+            "talk.mp4",
+            mp4(s.path(), 25, 520),
+            Placement::Company,
+        )
+        .await;
+    e.stt.push_transcript("one", "en").push_error("busy");
+    assert!(matches!(
+        e.files.extract(&e.sys(), item.id).await,
+        Err(FilesError::Transcription)
+    ));
+
+    // The process restarts: a new vault over the same graph, keys and media directory.
+    let again = ko_files::Files::new(e.graph.clone(), e.vault.clone())
+        .with_stt(e.stt.clone(), false)
+        .with_media(s.media());
+    e.stt
+        .push_transcript("two", "en")
+        .push_transcript("three", "en");
+    let done = again.extract(&e.sys(), item.id).await.unwrap().item;
+    assert!(matches!(done.extraction, ko_files::Extraction::Done { .. }));
+    // Part one was sent once; part two twice (it failed); part three once.
+    assert_eq!(e.stt.calls().len(), 4);
+    let media = again.media(&e.admin_ctx(), item.id).await.unwrap().unwrap();
+    assert_eq!(media.transcript[0].text, "one two three");
+    // Nothing of the progress is left once the text is recorded.
+    assert_eq!(job_dirs(&s.path().join("media")), 0);
+}
+
+#[tokio::test]
+async fn three_failures_of_one_part_fail_the_video() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("three");
+    let mut e = Env::new().await;
+    e.files = e.files.clone().with_media(s.media());
+    let item = e
+        .put(
+            e.admin,
+            "talk.mp4",
+            mp4(s.path(), 25, 520),
+            Placement::Company,
+        )
+        .await;
+    e.stt.push_transcript("one", "en").push_error("busy");
+    for _ in 0..2 {
+        assert!(matches!(
+            e.files.extract(&e.sys(), item.id).await,
+            Err(FilesError::Transcription)
+        ));
+        e.stt.push_error("busy");
+    }
+    let done = e.files.extract(&e.sys(), item.id).await.unwrap().item;
+    let ko_files::Extraction::Failed { why } = &done.extraction else {
+        panic!("{:?}", done.extraction)
+    };
+    assert_eq!(why, "the transcription failed");
+    // Part one once, then part two three times.
+    assert_eq!(e.stt.calls().len(), 4);
+}
+
+#[tokio::test]
+async fn long_audio_is_read_in_parts() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("audio");
+    let mut e = Env::new().await;
+    e.files = e.files.clone().with_media(s.media());
+    e.stt
+        .push_transcript("first", "en")
+        .push_transcript("second", "en")
+        .push_transcript("third", "en");
+    let item = e
+        .put(
+            e.admin,
+            "call.wav",
+            wav_tone(s.path(), 25),
+            Placement::Company,
+        )
+        .await;
+    let done = e.files.extract(&e.sys(), item.id).await.unwrap().item;
+    assert!(matches!(done.extraction, ko_files::Extraction::Done { .. }));
+    // Three parts of at most 10 s each, as WAV; never the whole recording at once.
+    let calls = e.stt.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|c| c.mime == "audio/wav"));
+    assert!(calls.iter().all(|c| c.audio_len <= 320_078 + 4_000));
+    let text = e
+        .files
+        .text(&e.admin_ctx(), item.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(text.contains("first second third"), "{text}");
+    // An audio file has no player record of its own.
+    assert!(
+        e.files
+            .media(&e.admin_ctx(), item.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(job_dirs(&s.path().join("media")), 0);
+}
+
+#[tokio::test]
+async fn an_erased_video_keeps_no_progress() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("erase-progress");
+    let mut e = Env::new().await;
+    e.files = e.files.clone().with_media(s.media());
+    let item = e
+        .put(
+            e.admin,
+            "talk.mp4",
+            mp4(s.path(), 25, 520),
+            Placement::Company,
+        )
+        .await;
+    e.stt
+        .push_transcript("secret pelican", "en")
+        .push_error("busy");
+    assert!(matches!(
+        e.files.extract(&e.sys(), item.id).await,
+        Err(FilesError::Transcription)
+    ));
+    let blobs = s.path().join("media").join("blobs");
+    let with_progress = files_under(&blobs);
+
+    e.files
+        .erase(&e.admin_ctx(), item.id, ts(60))
+        .await
+        .unwrap();
+    assert!(with_progress > 0);
+    assert_eq!(
+        files_under(&blobs),
+        0,
+        "the chunks and the progress are gone"
+    );
+    // A read that comes after finds nothing to read and writes nothing.
+    assert!(matches!(
+        e.files.extract(&e.sys(), item.id).await,
+        Err(FilesError::UnknownItem(_))
+    ));
+    assert_eq!(files_under(&blobs), 0);
+    assert!(!e.history_text().await.contains("pelican"));
 }

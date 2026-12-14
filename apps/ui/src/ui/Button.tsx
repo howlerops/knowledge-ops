@@ -116,6 +116,7 @@ export function LockToggle(props: {
       pressed={props.on}
       onChange={({ pressed }) => props.onChange(pressed)}
       accessibilityLabel={props.accessibilityLabel}
+      style={{ minHeight: touchMin(32) }}
       class={`h-(--control-h-sm) flex-row items-center gap-2 rounded-full border px-3 ${TC()} hover:bg-surface-2 ${FOCUS} ${
         props.on ? "border-warn bg-warn-soft" : "border-control"
       }`}

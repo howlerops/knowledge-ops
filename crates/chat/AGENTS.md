@@ -126,3 +126,9 @@ same layer as `skills` and `connectors`.
   A write that fails for good fails that person's remaining turns (planned on it), as `ChatError::Store(Backend(text))`.
 - Tests `tests/remember_group.rs` (equivalence on fixed inputs with `Script::memory_fn`, the cap, a failing call, a person's
   ctx). The worker's tests cover concurrency, the limiter and a moved head.
+
+## Lost access (spec 0218)
+
+- `prepare` keeps a prior turn as history only when `ko_answer::answer_sources_readable` holds for the asker now, and
+  the running summary only when every visible turn older than the history window passes too. A turn's labels were
+  fixed when it was written; this catches a later relabel or erasure. The user view in `prepare` has a memo.

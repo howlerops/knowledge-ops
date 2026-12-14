@@ -89,6 +89,14 @@ kill_timeout = "30s"
   # Queued work is looked at this often while the Machine is up.
   KO_JOB_POLL_SECS = "5"
 
+  # ---- storage cap and free space (spec 0216) ----
+  # The volume is 3 GB and will not be enlarged (that costs money). Uploaded files of the
+  # workspace may take at most 2 GiB (unfinished uploads in parts count at their declared size);
+  # past it an upload answers 429. Whatever the cap, 300 MB of the volume are always kept free:
+  # an upload, a part of one or the copy a video is read from that would go under it answers 507.
+  KO_QUOTA_STORAGE_BYTES = "2147483648"
+  KO_MIN_FREE_MB = "300"
+
 # One volume, one Machine. Create it first: fly volumes create ko_data --region ams --size 3
 # The volume is on one host: a stopped Machine with a volume can only start where its volume is.
 # (UNVERIFIED: start behaviour when that host is full.)

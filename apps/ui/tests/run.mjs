@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const r = spawnSync(process.execPath, ["--test", "--test-concurrency=1", "--test-reporter=spec", path.join(here, "contrast.test.mjs"), path.join(here, "ui.test.mjs"), path.join(here, "docs.test.mjs"), path.join(here, "members.test.mjs"), path.join(here, "vault-sheet.test.mjs"), path.join(here, "voice.test.mjs"), path.join(here, "video.test.mjs")], {
+const r = spawnSync(process.execPath, ["--test", "--test-concurrency=1", "--test-reporter=spec", path.join(here, "contrast.test.mjs"), path.join(here, "ui.test.mjs"), path.join(here, "docs.test.mjs"), path.join(here, "members.test.mjs"), path.join(here, "signin.test.mjs"), path.join(here, "vault-sheet.test.mjs"), path.join(here, "voice.test.mjs"), path.join(here, "video.test.mjs"), path.join(here, "network.test.mjs")], {
   stdio: "inherit",
 });
 process.exit(r.status ?? 1);

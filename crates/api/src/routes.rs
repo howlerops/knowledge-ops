@@ -862,7 +862,8 @@ pub async fn ledger(auth: Authed, ApiQuery(p): ApiQuery<LedgerParams>) -> ApiRes
         .map(|c| {
             json!({
                 "id": c.id.as_str(), "actor": c.meta.actor, "cause": c.meta.cause,
-                "message": c.meta.message, "at": c.meta.at,
+                // Never a person's name, even in commits written before spec 0218.
+                "message": ko_graph::ledger_message(&c.meta.message), "at": c.meta.at,
             })
         })
         .collect();

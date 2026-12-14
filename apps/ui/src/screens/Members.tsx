@@ -39,7 +39,7 @@ import {
 } from "../state/members";
 import { go } from "../state/router";
 import { can } from "../state/session";
-import { narrow } from "../state/shell";
+import { narrow, touchMin } from "../state/shell";
 import { Avatar } from "../ui/Avatar";
 import { Button, FOCUS, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
@@ -144,6 +144,7 @@ function ActionMenu(props: { member: Member }) {
       role="button"
       focusable
       accessibilityLabel={`Actions for ${m().name}`}
+      style={{ minWidth: touchMin(32), minHeight: touchMin(32) }}
       class={`h-8 w-8 items-center justify-center rounded-(--radius-control) ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name="dots" tone="text-2" />
@@ -325,7 +326,7 @@ export function Members() {
         <If when={memberList() !== null}>
           <Field label="Search members" hideLabel value={memberQuery()} onChange={(v) => memberQuery.set(v)} placeholder="Search by name or email" />
         </If>
-        <ErrorLine message={membersError()} />
+        <ErrorLine message={membersError()} onRetry={() => void loadMembers()} />
         <If when={memberList() === null && membersError() === null}>
           <Skeleton rows={3} />
         </If>

@@ -1,4 +1,5 @@
 import { api, hasToken } from "../api";
+import { CANT_REACH, SERVER_PROBLEM } from "../api/client";
 import { parseMarker } from "./videoTime";
 
 export { citedMoment, formatTime, parseMarker, spokenTime } from "./videoTime";
@@ -97,12 +98,23 @@ interface UploadState {
   missing: number[];
 }
 
-async function ok(res: Response): Promise<Response> {
-  if (res.ok) return res;
-  let message = `the upload failed (HTTP ${res.status})`;
+async function ok(res: Response | Promise<Response>): Promise<Response> {
+  let r: Response;
+  try {
+    r = await res;
+  } catch (_) {
+    // No answer at all (spec 0219): said plainly, never as the browser's "Failed to fetch".
+    throw new Error(CANT_REACH);
+  }
+  if (r.ok) return r;
+  return refusedUpload(r);
+}
+
+async function refusedUpload(res: Response): Promise<never> {
+  let message = res.status >= 500 ? SERVER_PROBLEM : "The upload was refused.";
   try {
     const body = (await res.json()) as { error?: string };
-    if (body.error) message = body.error;
+    if (body.error && res.status < 500) message = body.error;
   } catch (_) {
     // not JSON
   }
@@ -125,24 +137,24 @@ export async function uploadInParts(
 ): Promise<unknown> {
   const begun = (await (
     await ok(
-      await send("POST", "/v1/files/uploads", JSON.stringify({ name, size: file.size, placement, labels }), "application/json"),
+      send("POST", "/v1/files/uploads", JSON.stringify({ name, size: file.size, placement, labels }), "application/json"),
     )
   ).json()) as UploadState;
   const base = `/v1/files/uploads/${encodeURIComponent(begun.id)}`;
   let missing = begun.missing;
   for (let round = 0; missing.length > 0; round++) {
-    if (round >= tries) throw new Error("the connection kept dropping; try the upload again");
+    if (round >= tries) throw new Error("The connection kept dropping. Try the upload again.");
     for (const n of missing) {
       const part = file.slice(n * begun.part_bytes, Math.min(file.size, (n + 1) * begun.part_bytes));
       try {
-        await ok(await send("PUT", `${base}/parts/${n}`, part, "application/octet-stream"));
+        await ok(send("PUT", `${base}/parts/${n}`, part, "application/octet-stream"));
       } catch (_) {
         // Asked again below: the server says what it has.
       }
       onProgress?.(Math.min(1, ((n + 1) * begun.part_bytes) / file.size));
     }
-    const now = (await (await ok(await send("GET", base))).json()) as UploadState;
+    const now = (await (await ok(send("GET", base))).json()) as UploadState;
     missing = now.missing;
   }
-  return await (await ok(await send("POST", `${base}/complete`, "{}", "application/json"))).json();
+  return await (await ok(send("POST", `${base}/complete`, "{}", "application/json"))).json();
 }

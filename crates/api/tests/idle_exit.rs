@@ -508,10 +508,25 @@ async fn healthz_shows_only_a_timestamp_and_is_not_activity() {
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
     };
     let json = body(app.clone().oneshot(request("/healthz")).await.unwrap()).await;
-    assert_eq!(
-        json,
-        serde_json::json!({"status": "ok", "next_due_at": null})
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["next_due_at"], serde_json::Value::Null);
+    // The build (spec 0215): set by the image build, "unknown" in a local build.
+    assert!(
+        json["commit"].is_string() && json["built_at"].is_string(),
+        "{json}"
     );
+    if option_env!("KO_BUILD_COMMIT").is_none() {
+        assert_eq!(json["commit"], "unknown");
+        assert_eq!(json["built_at"], "unknown");
+    }
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["built_at", "commit", "next_due_at", "status"]);
 
     // Work falls due: the earliest time is shown, and nothing else.
     let at = r.clock.now() + chrono::Duration::seconds(due_in);
@@ -525,7 +540,7 @@ async fn healthz_shows_only_a_timestamp_and_is_not_activity() {
         json["next_due_at"],
         at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     );
-    assert_eq!(json.as_object().unwrap().len(), 2, "no other field");
+    assert_eq!(json.as_object().unwrap().len(), 4, "no other field");
 
     // Polling /healthz neither counts as in flight nor restarts the quiet period.
     assert_eq!(r.activity.in_flight(), 0);

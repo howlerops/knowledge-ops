@@ -101,14 +101,19 @@ pub(crate) async fn issue_link(
 
 /// Sends the sign-in mail in the background. Never blocks the caller on the provider.
 pub(crate) async fn send_in_background(si: &SignIn, to: &str, token: &MagicToken, ttl: Duration) {
-    let Some(mailer) = si.mailer.clone() else {
-        return;
-    };
     if si.public_origin().is_none() {
         tracing::error!("a sign-in mail needs KO_PUBLIC_URL; none was sent");
         return;
     }
-    let mail = sign_in_mail(to, &link_for(si, token), ttl);
+    send_mail_in_background(si, sign_in_mail(to, &link_for(si, token), ttl)).await;
+}
+
+/// Hands `mail` to the mail provider from a background task (nothing when no mail provider is
+/// configured). Failures are logged without the address.
+pub(crate) async fn send_mail_in_background(si: &SignIn, mail: ko_auth::Mail) {
+    let Some(mailer) = si.mailer.clone() else {
+        return;
+    };
     let mut tasks = si.mail_tasks.lock().await;
     // Forget what finished; refuse to pile up.
     while tasks.try_join_next().is_some() {}
@@ -179,6 +184,10 @@ pub async fn start(
                 START_EMAIL_WINDOW,
             )
             .is_ok();
+        // The daily caps (spec 0217), kept in Postgres so an idle stop does not reset them. Over a
+        // cap the answer is the same and nothing is sent.
+        let within_caps = si.within_link_caps(&email, &addr).await;
+        let within_limit = within_limit && within_caps;
         let found = si.directory().workspace_of(&email).await;
         match found {
             Ok(Some((tenant, user))) if within_limit && user.active => {
@@ -258,16 +267,19 @@ pub async fn finish(
     // The same cross-site defence as every cookie request: otherwise a hostile page could sign
     // a browser in as someone else.
     si.check_csrf(&parts)?;
-    let token = MagicToken::parse(&body.token).ok_or_else(gone)?;
-    let grant = si
-        .magic
-        .redeem(&token, si.now())
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "could not redeem a sign-in link");
-            ApiError::internal()
-        })?
-        .ok_or_else(gone)?;
+    let Some(token) = MagicToken::parse(&body.token) else {
+        si.audit_refusal(&state, None, "link_invalid").await;
+        return Err(gone());
+    };
+    let grant = si.magic.redeem(&token, si.now()).await.map_err(|e| {
+        tracing::error!(error = %e, "could not redeem a sign-in link");
+        ApiError::internal()
+    })?;
+    let Some(grant) = grant else {
+        si.audit_refusal(&state, None, "link_invalid").await;
+        return Err(gone());
+    };
+    let who = Some((grant.tenant, Some(grant.person)));
     // Spent. From here the person must still be allowed in.
     let user = si
         .directory()
@@ -276,10 +288,14 @@ pub async fn finish(
         .map_err(|e| {
             tracing::error!(error = %e, "member lookup failed at sign-in");
             ApiError::internal()
-        })?
-        .ok_or_else(gone)?;
+        })?;
+    let Some(user) = user else {
+        si.audit_refusal(&state, who, "link_invalid").await;
+        return Err(gone());
+    };
     if !user.active {
         tracing::info!(tenant = %grant.tenant, "sign-in by link refused: deactivated");
+        si.audit_refusal(&state, who, "deactivated").await;
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "deactivated",
@@ -291,7 +307,10 @@ pub async fn finish(
         tenant: grant.tenant,
         person: grant.person,
     };
-    check_standing(&rt, &identity, None).await?;
+    if let Err(e) = check_standing(&rt, &identity, None).await {
+        si.audit_refusal(&state, who, e.code).await;
+        return Err(e);
+    }
     let id: SessionId = si
         .sessions()
         .create(grant.tenant, grant.person)
@@ -301,6 +320,8 @@ pub async fn finish(
             ApiError::internal()
         })?;
     tracing::info!(tenant = %grant.tenant, person = %grant.person, "signed in by link");
+    si.audit_signin(&state, grant.tenant, grant.person, "link")
+        .await;
     if let Err(e) = si
         .directory()
         .touch_sign_in(grant.tenant, grant.person, si.now())

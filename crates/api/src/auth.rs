@@ -11,6 +11,7 @@ use axum::extract::{FromRequest, FromRequestParts, Query, Request};
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use chrono::{DateTime, Utc};
+use ko_auth::Directory as _;
 use ko_kernel::{Actor, PersonId, TenantCtx, TenantId};
 use ko_store::Ref;
 use ko_worker::TenantRuntime;
@@ -228,12 +229,29 @@ impl FromRequestParts<ApiState> for Authed {
         // An Authorization header means bearer authentication and nothing else: a bad
         // token is a 401, never a fall-back to a cookie.
         let (identity, token_digest, issued_at) = if parts.headers.contains_key(AUTHORIZATION) {
-            let token = bearer(parts).ok_or_else(ApiError::unauthorized)?;
-            let identity = state
-                .auth
-                .authenticate(token)
-                .await
-                .ok_or_else(ApiError::unauthorized)?;
+            // Spec 0217: bad tokens are limited per client, so the dev token (or anyone's) cannot
+            // be guessed at speed; a client over the limit is refused before its token is read.
+            let si = state.auth.sign_in();
+            let client = si.map(|si| si.client_key(parts));
+            if let (Some(si), Some(client)) = (si, client.as_deref()) {
+                si.bearer_allowed(client)?;
+            }
+            let found = match bearer(parts) {
+                Some(token) => match state.auth.authenticate(token).await {
+                    Some(identity) => Some((identity, token)),
+                    None => personal_token(parts, state, token)
+                        .await?
+                        .map(|identity| (identity, token)),
+                },
+                None => None,
+            };
+            let Some((identity, token)) = found else {
+                if let (Some(si), Some(client)) = (si, client.as_deref()) {
+                    si.bearer_failed(client);
+                    si.audit_refusal(state, None, "bad_token").await;
+                }
+                return Err(ApiError::unauthorized());
+            };
             (identity, digest(token), None)
         } else {
             let si = state.auth.sign_in().ok_or_else(ApiError::unauthorized)?;
@@ -255,6 +273,50 @@ impl FromRequestParts<ApiState> for Authed {
             token_digest,
         })
     }
+}
+
+/// The person a personal MCP token stands for (spec 0217). Such a token works on `/mcp` only, and
+/// only while its person is an active member; anything else is `None` (a 401 for the caller).
+async fn personal_token(
+    parts: &Parts,
+    state: &ApiState,
+    raw: &str,
+) -> Result<Option<Identity>, ApiError> {
+    let Some(si) = state.auth.sign_in() else {
+        return Ok(None);
+    };
+    let Some(token) = ko_auth::PersonalToken::parse(raw) else {
+        return Ok(None);
+    };
+    if parts.uri.path() != "/mcp" {
+        return Ok(None);
+    }
+    let grant = si
+        .personal_tokens
+        .find(&token, si.now())
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "personal token store failure");
+            ApiError::internal()
+        })?;
+    let Some(grant) = grant else {
+        return Ok(None);
+    };
+    let user = si
+        .directory()
+        .get_user(grant.tenant, grant.person)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "member lookup failed for a personal token");
+            ApiError::internal()
+        })?;
+    if !user.is_some_and(|u| u.active) {
+        return Ok(None);
+    }
+    Ok(Some(Identity {
+        tenant: grant.tenant,
+        person: grant.person,
+    }))
 }
 
 /// JSON body limited to 1 MiB; an empty body reads as `{}`. Errors use the API format.

@@ -98,6 +98,7 @@ import {
   sortSummary,
   statusSummary,
   STATUS_CHOICES,
+  loadList,
 } from "../state/vault";
 import type { Added, ItemTab, Reading, SearchIn, SortBy, TypeGroup, Where } from "../state/vault";
 import { AudiencePicker } from "../ui/AudiencePicker";
@@ -501,7 +502,7 @@ function List() {
             <Button label="New document" variant="secondary" small icon="plus" onPress={() => openNewDocument()} />
           </View>
           <Filters />
-          <ErrorLine message={listError()} />
+          <ErrorLine message={listError()} onRetry={() => void loadList()} />
           <If when={items() === null}>
             <Skeleton rows={3} />
           </If>

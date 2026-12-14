@@ -1,6 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button as BaseButton, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { composition } from "../state/composing";
+import { fieldText } from "../state/shell";
 import { FOCUS } from "./Button";
 import { Icon } from "./Icon";
 import { TC } from "./motion";
@@ -160,7 +161,7 @@ export function SearchBox(props: {
         onChange={({ value }) => props.onChange(value)}
         onCompositionChange={ime.onCompositionChange}
         onSubmit={submit}
-        class="h-(--control-h) rounded-(--radius-control) border border-control bg-surface pl-9 pr-10 text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+        class={`h-(--control-h) rounded-(--radius-control) border border-control bg-surface pl-9 pr-10 ${fieldText()} text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent`}
       />
       <View class="absolute left-3 top-0 h-(--control-h) justify-center" style={{ pointerEvents: "none" }}>
         <Icon name="search" tone="text-2" />

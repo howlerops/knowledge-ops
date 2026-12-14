@@ -47,6 +47,13 @@ struct Body {
     /// What reading a video found: its length and key frames (spec 0214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     media: Option<MediaMeta>,
+    /// Times the stuck-item sweep queued the reading of this item again (spec 0216).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    requeued: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// An item as stored: the public view plus what only this crate needs.
@@ -59,6 +66,8 @@ pub(crate) struct Stored {
     pub doc: Option<DocBody>,
     pub chunked: bool,
     pub media: Option<MediaMeta>,
+    /// Times the stuck-item sweep queued the reading again (spec 0216).
+    pub requeued: u32,
 }
 
 /// What reading a video found. Times only: what was said and shown is in the item's sources
@@ -93,6 +102,7 @@ impl Stored {
             doc: self.doc.clone(),
             chunked: self.chunked,
             media: self.media.clone(),
+            requeued: self.requeued,
         };
         let serde_json::Value::Object(map) =
             serde_json::to_value(body).map_err(|e| FilesError::Corrupt(e.to_string()))?
@@ -141,6 +151,7 @@ impl Stored {
             doc: body.doc,
             chunked: body.chunked,
             media: body.media,
+            requeued: body.requeued,
         }))
     }
 }

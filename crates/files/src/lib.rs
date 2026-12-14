@@ -14,6 +14,7 @@ mod item;
 mod media;
 mod parse;
 mod search;
+mod space;
 mod types;
 mod uploads;
 mod video;
@@ -26,19 +27,23 @@ pub use docs::{
     VersionInfo, VersionText,
 };
 pub use error::FilesError;
-pub use files::{Changed, Files};
+pub use files::{Changed, Files, MAX_REQUEUES, Prepared, Stuck};
 pub use media::{
-    MAX_VIDEO_CAP, MediaConfig, MediaJobGuard, MediaSettings, TimedParagraph, begin_media_job,
-    format_time, media_jobs_running, parse_marker, timed_paragraphs,
+    DEFAULT_MIN_FREE_BYTES, MAX_VIDEO_CAP, MediaConfig, MediaJobGuard, MediaSettings,
+    TimedParagraph, begin_media_job, format_time, media_jobs_running, parse_marker,
+    sweep_media_leftovers, timed_paragraphs,
 };
 pub use search::{
     FileGroup, FileHit, FilePage, FilePos, FileQuery, FileSort, Match, ReadState, SearchIn,
     TypeTerm, file_group,
 };
+pub use space::{FreeSpaceProbe, NO_SPACE_MESSAGE, NoSpace};
 pub use types::{
     Attachments, Erased, Extracted, Extraction, Item, ItemFilter, ItemId, Limits, Perception,
     PerceptionScope, Placement, PlacementKind, SourceQuote, Target, ThreadId, TurnId, Upload,
     Uploaded,
 };
-pub use uploads::{NewUpload, PART_BYTES, SESSION_TTL, UploadError, UploadId, UploadState};
+pub use uploads::{
+    NewUpload, OpenUploads, PART_BYTES, SESSION_TTL, UploadError, UploadId, UploadState,
+};
 pub use video::{ContentReader, FrameDescriber, FrameInfo, MediaInfo, MediaLimits};

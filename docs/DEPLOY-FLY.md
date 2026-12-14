@@ -125,16 +125,20 @@ and `<region>` throughout; the app name is global on Fly.
    Copy the output and add it as a repository secret named `FLY_API_TOKEN` (repository Settings,
    Secrets and variables, Actions, New repository secret). The token is scoped to this one app;
    never paste it anywhere else. The workflow stops with a clear message if the secret is missing.
-5. **Run the workflow.** Actions, `deploy-fly`, Run workflow, on the branch that holds your
-   `fly.toml`. Inputs: `app` (required), `region` (optional), `flyctl_version` (optional). It
+5. **Run the workflow.** Actions, `deploy-fly`, Run workflow, on `main` or
+   `claude/knowledge-engine-planning-02h8j7` (no other branch deploys, and it waits for green CI:
+   see "Deploys wait for CI" below). Inputs: `app` (required), `region` (optional),
+   `flyctl_version` (optional), `image` (optional, a rollback: see "Rolling back"). It
    checks out the repository, installs `flyctl`, runs
 
        flyctl deploy --remote-only --ha=false --app <app> \
-         --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server
+         --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server \
+         --build-arg KO_BUILD_COMMIT=<commit> --build-arg KO_BUILD_TIME=<utc time>
 
    (Fly's builder builds the image: the first build compiles the server and takes a long time;
    nothing is built on the runner), then calls `https://<app>.fly.dev/healthz` for about five
-   minutes and fails if it never answers. It never deploys on a push or on a schedule.
+   minutes and fails unless it answers with this commit (section 5). It never deploys on a push
+   or on a schedule, except a push that changes `deploy/fly/deploy-request`.
 6. **Check it.** `fly status -a <app>` shows one Machine; `fly logs -a <app>` shows
    `store="postgres"` at start; call the API with your `KO_DEV_TOKEN`. Leave it alone for
    `KO_EXIT_WHEN_IDLE_SECONDS` (300) and `fly status` shows it stopped; the next request starts it
@@ -166,6 +170,100 @@ and `<region>` throughout; the app name is global on Fly.
   entrypoint fixes.
 - That the first health check passes while the Machine runs its start-up passes, and that Fly's
   private network reaches your Postgres.
+
+## Deploys wait for CI, rolling back, protecting main (spec 0215)
+
+### Deploys wait for CI
+
+`deploy-fly` and `deploy-edge` start with a job `gate` that has only `actions: read`. It:
+
+1. fails unless the run is on `main` or `claude/knowledge-engine-planning-02h8j7`;
+2. looks up the runs of `ci` (`ci.yml`) and `ui` (`ui.yml`) whose head commit is the commit being
+   deployed, across events (`ci` runs on the pull request's head commit and on pushes to `main`);
+3. waits while the newest run of each event is not finished, for up to 60 minutes, and fails the
+   deploy as soon as one of them ends in anything but success;
+4. fails after 15 minutes if either workflow has no run on that commit at all.
+
+The deploy job `needs: gate`. So the commit that changes `deploy-request` must itself pass `ci`
+and `ui`: never put `[skip ci]` in its message, and push it to a branch with an open pull
+request (today PR #6). A cancelled run counts as a failure: a newer push to the same pull
+request cancels `ui` (its concurrency group), so push the deploy request last, or run the
+deploy again from Actions once the newer commit is green.
+
+**From `main`:** `ui.yml` does not run on pushes to `main` today, so a deploy from `main` waits
+15 minutes and fails with "No ui.yml run". `ui.yml` needs a push trigger for `main` before deploys
+from `main` can pass. (Not changed by spec 0215; `ui.yml` belongs to another spec.)
+
+What `ci` runs since spec 0215: the whole check with the Postgres tests against a real Postgres 16
+(they used to skip), the local-mods suites and the edge Worker suite (job `edge-and-mods`).
+`omnigraph.yml` runs the Omnigraph backend's tests but is not part of the gate: production runs
+the Postgres store.
+
+UNVERIFIED until GitHub runs them: the gate, the rollback input and the build arguments.
+
+### Which build is serving
+
+`/healthz` reports `commit` and `built_at` (section 5). After a build deploy the workflow waits
+until `/healthz` names the commit it deployed, so an old Machine that still answers does not pass
+the check. By hand: `curl -s https://knowledge-ops.fly.dev/healthz`.
+
+### Rolling back
+
+Migrations run forward at start and are never undone (`crates/store-pg/src/migrate.rs`,
+`crates/control-pg/src/migrate.rs`). Rolling back runs the older binary on the newer schema. That
+is safe when every migration since the older build only added things (new tables, new columns
+with defaults, new indexes) that the older code ignores. If one renamed, dropped or changed the
+meaning of something the older code reads, do not roll back: fix forward with a new deploy.
+
+1. Find the image that ran before: `fly releases --image -a knowledge-ops` lists each release
+   with its image, for example `registry.fly.io/knowledge-ops:deployment-01J...`
+   (**UNVERIFIED** flag; `fly image show -a knowledge-ops` shows the current one).
+2. Actions, `deploy-fly`, Run workflow, on `main` or `claude/knowledge-engine-planning-02h8j7`:
+   `app` = `knowledge-ops`, `image` = that reference. The input must be
+   `registry.fly.io/<app>:<tag>` or `registry.fly.io/<app>@sha256:<64 hex>` of the same app;
+   anything else stops the run before it touches Fly.
+3. The gate checks the branch but does not wait for CI (that image was built and gated by an
+   earlier deploy). The workflow skips the UI build and runs
+   `flyctl deploy --image <image> --ha=false --app <app> --config deploy/fly/fly.toml`, then
+   waits for `/healthz` and shows the commit it reports. Builds from before spec 0215 report none.
+4. Deploys of one app run one at a time (one concurrency group per app). If a deploy is still
+   waiting at its gate, cancel that run in Actions first, or the rollback waits behind it.
+5. Without GitHub, from a machine with flyctl and the app's token: the same `flyctl deploy --image`
+   command.
+6. Roll forward the same way: a normal deploy of a fixed commit.
+
+The edge has its own rollback (`docs/DEPLOY-EDGE.md`, Rollback).
+
+### Advice for the owner: protect main
+
+Nothing in the repository settings was changed. `main` has no branch protection today. In
+Settings, Branches (or Rules), add a rule for `main`:
+
+- require a pull request before merging, and the status checks `check`, `edge-and-mods` (both from
+  `ci`) and `ui` to pass on the latest commit;
+- block force pushes and deletion, and apply the rule to administrators too.
+
+Worth considering later: a GitHub environment `production` with a required reviewer on the two
+deploy jobs, and adding both `deploy-request` files to the refusals of
+`scripts/dev/guard_patch.py`.
+
+## Storage cap and free space (spec 0216)
+
+The volume is 3 GB and is not enlarged (that costs money). Two settings in `fly.toml` `[env]` keep
+one big upload from filling it:
+
+- `KO_QUOTA_STORAGE_BYTES = "2147483648"`: the workspace's uploaded files may take 2 GiB. An
+  upload in parts counts at its declared size from the moment it begins until it is finished,
+  given up or expired (24 hours). Past the cap an upload answers 429 `quota_exceeded`.
+- `KO_MIN_FREE_MB = "300"`: whatever the cap, 300 MB of the volume stay free. An upload, a part of
+  one, or the temporary copy a video or long recording is read from, that would leave less, is
+  refused: 507 `insufficient_storage`, "There isn't enough space for this file. Delete some files
+  or ask an admin for more space." A video refused this way is marked failed with that reason.
+  `0` turns the check off. Free space is read with `statvfs` on `$KO_VAULT_DIR/media`.
+
+The copy a video is read from lives in `$KO_VAULT_DIR/media/tmp/job-<pid>-<id>` only while it is
+read; a process that died leaves one behind, which the next process removes at its first media job
+and on every tick. To see the space: `fly ssh console -C "df -h /data"`.
 
 ## 1. What this is, and what it is not
 
@@ -326,7 +424,13 @@ hour of the purge retry and the 24 hours of the pack refresh are both comfortabl
 
 `GET /healthz` is unauthenticated and now answers
 
-    {"status":"ok","next_due_at":"2026-12-05T14:03:00Z"}
+    {"status":"ok","next_due_at":"2026-12-05T14:03:00Z","commit":"196e4846...","built_at":"2026-12-14T10:00:00Z"}
+
+`commit` and `built_at` (spec 0215) say which build answers: the image build sets them from the
+build arguments `KO_BUILD_COMMIT` and `KO_BUILD_TIME` (`deploy/fly/Dockerfile.server`), and
+`ko-api` reads them at compile time. A local build, or a value that is not a hex commit id or a
+UTC time, reports `"unknown"`. They are public on purpose: a commit id and a time, nothing about
+any workspace.
 
 `next_due_at` is the earliest time work is due, now (a time that is not later than the request)
 when something is queued or running, and `null` when nothing is. Since spec 0104 it also shows the

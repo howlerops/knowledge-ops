@@ -416,7 +416,7 @@ export function Models() {
         <If when={status() === "loading" && view() === null}>
           <Skeleton rows={2} />
         </If>
-        <ErrorLine message={loadError()} />
+        <ErrorLine message={loadError()} onRetry={() => void loadModels()} />
         <If when={view()}>
           <CurrentModel />
           <Notified text={selected() === null ? notice() : null} />

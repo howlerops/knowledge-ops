@@ -111,6 +111,8 @@ pub struct Files {
     pub(crate) max_versions: usize,
     /// Derived listing and content-search state (spec 0194), shared by clones.
     pub(crate) catalog: Arc<crate::search::Catalog>,
+    /// Reads the free space of the data volume (spec 0216).
+    pub(crate) free_space: crate::space::FreeSpaceProbe,
 }
 
 impl Files {
@@ -129,6 +131,7 @@ impl Files {
             limits: Limits::default(),
             max_versions: crate::docs::DEFAULT_MAX_VERSIONS,
             catalog: Arc::new(crate::search::Catalog::new()),
+            free_space: crate::space::statvfs_probe(),
         }
     }
 
@@ -665,6 +668,7 @@ impl Files {
             doc: None,
             chunked,
             media: None,
+            requeued: 0,
         };
         tx.put_node(stored.to_node()?)?;
         match item.placement {
@@ -712,42 +716,174 @@ impl Files {
     /// that was already extracted (or failed, or has no text) is returned as it is. A parser
     /// failure or limit is recorded on the item as `Failed` and is not an error here; an
     /// error means the job should be retried (a transcription that may pass).
+    ///
+    /// The same as [`Files::prepare_extract`] then [`Files::record_extract`]; a caller that
+    /// holds a lock for writes (the worker's lane) takes it only for the second.
     pub async fn extract(&self, ctx: &TenantCtx, item: ItemId) -> Result<Extracted, FilesError> {
+        let prepared = self.prepare_extract(ctx, item).await?;
+        self.record_extract(ctx, &prepared).await
+    }
+
+    /// The slow half of [`Files::extract`]: reads, parses or transcribes the file, and writes
+    /// nothing to the graph (a video's key frames and its progress are written beside its
+    /// chunks, sealed under the item's own key). Needs a system ctx. Spec 0216: the worker runs
+    /// this without the tenant's lane.
+    pub async fn prepare_extract(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+    ) -> Result<Prepared, FilesError> {
         let view = self.graph.view(ctx, &Ref::main()).await?;
         if !view.principal().system {
             return Err(FilesError::Graph(GraphError::NotSystem));
         }
         let stored = self.stored_in(&view, item).await?;
         if stored.item.extraction != Extraction::Pending {
-            return Ok(Extracted {
-                item: stored.item,
-                written: false,
+            return Ok(Prepared {
+                item,
+                read: None,
+                as_it_is: Some(stored.item),
             });
         }
         let tenant = ctx.tenant();
-        let (outcome, media) = if stored.item.mime.starts_with("video/") {
+        let read = if stored.item.mime.starts_with("video/") {
             // Read from the stored chunks through a file on disk, never whole in memory.
-            self.read_video(ctx, &stored).await?
+            self.read_media(ctx, &stored, false).await?
+        } else if stored.item.mime.starts_with("audio/") && self.stt_refusal().is_none() {
+            // Audio longer than one part is read in parts, as a video's sound is; shorter
+            // audio (or audio `ffmpeg` cannot read) goes to speech-to-text whole, as before.
+            self.read_media(ctx, &stored, true).await?
         } else {
-            let Some(bytes) = self.load_bytes(tenant, item).await? else {
-                return Err(FilesError::ContentGone);
-            };
-            (self.read_text(&stored, bytes).await, None)
+            None
         };
-        let media = media.as_ref();
-        match outcome {
+        let read = match read {
+            Some(read) => read,
+            None => {
+                let Some(bytes) = self.load_bytes(tenant, item).await? else {
+                    return Err(FilesError::ContentGone);
+                };
+                crate::video::MediaRead {
+                    outcome: self.read_text(&stored, bytes).await,
+                    meta: None,
+                    failures: None,
+                }
+            }
+        };
+        Ok(Prepared {
+            item,
+            read: Some(PreparedRead {
+                outcome: read.outcome,
+                meta: read.meta,
+                attempts: read.failures.unwrap_or(stored.attempts + 1),
+            }),
+            as_it_is: None,
+        })
+    }
+
+    /// The quick half of [`Files::extract`]: writes what [`Files::prepare_extract`] read, in
+    /// one commit pinned at the head, after reading the item again at that head. An item that
+    /// was erased (or already recorded) meanwhile gets nothing: `UnknownItem` for an erased
+    /// one, `written: false` for one another job recorded. `Transcription` when the read should
+    /// be tried again (its attempt is counted on the item first).
+    pub async fn record_extract(
+        &self,
+        ctx: &TenantCtx,
+        prepared: &Prepared,
+    ) -> Result<Extracted, FilesError> {
+        let item = prepared.item;
+        let Some(read) = &prepared.read else {
+            let Some(as_it_is) = &prepared.as_it_is else {
+                return Err(FilesError::UnknownItem(item));
+            };
+            return Ok(Extracted {
+                item: as_it_is.clone(),
+                written: false,
+            });
+        };
+        let media = read.meta.as_ref();
+        let extracted = match &read.outcome {
             Outcome::Retry => {
-                let attempts = stored.attempts + 1;
+                let attempts = read.attempts;
                 if attempts >= MAX_TRANSCRIBE_ATTEMPTS {
                     let failed = Outcome::Failed("the transcription failed".to_owned());
-                    return retry(|| self.record(ctx, item, &failed, media)).await;
+                    retry(|| self.record(ctx, item, &failed, media)).await?
+                } else {
+                    let bump = Outcome::Attempt(attempts);
+                    retry(|| self.record(ctx, item, &bump, None)).await?;
+                    return Err(FilesError::Transcription);
                 }
-                let bump = Outcome::Attempt(attempts);
-                retry(|| self.record(ctx, item, &bump, None)).await?;
-                Err(FilesError::Transcription)
             }
-            outcome => retry(|| self.record(ctx, item, &outcome, media)).await,
+            outcome => retry(|| self.record(ctx, item, outcome, media)).await?,
+        };
+        if extracted.written {
+            // The result is in the graph: the progress of a read in parts is no longer needed.
+            self.chunks
+                .delete(ctx.tenant(), item, crate::chunks::Part::Progress)
+                .await;
         }
+        Ok(extracted)
+    }
+
+    // ---- items whose reading stopped (spec 0216) ----------------------------------------
+
+    /// Items still `Pending` that were uploaded before `older_than`: their reading job may have
+    /// been lost (a crash between the upload's commit and its job, a job given up on). The
+    /// caller (the worker) leaves out those that still have a job. Needs a system ctx.
+    pub async fn stuck_items(
+        &self,
+        ctx: &TenantCtx,
+        older_than: DateTime<Utc>,
+    ) -> Result<Vec<Stuck>, FilesError> {
+        let view = self.graph.view(ctx, &Ref::main()).await?;
+        if !view.principal().system {
+            return Err(FilesError::Graph(GraphError::NotSystem));
+        }
+        let mut out = Vec::new();
+        for node in view.nodes_of_type(&TypeName::new(ITEM_TYPE)).await? {
+            let Some(stored) = Stored::from_node(&node)? else {
+                continue;
+            };
+            if stored.item.extraction == Extraction::Pending && stored.item.uploaded_at < older_than
+            {
+                out.push(Stuck {
+                    item: stored.item.id,
+                    requeued: stored.requeued,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Marks a `Pending` item `Failed` with `why` (plain words), so the Vault stops showing
+    /// "Reading…". Whatever an earlier attempt kept of its progress goes. `Ok(false)` when the
+    /// item is no longer pending or is gone. Needs a system ctx.
+    pub async fn give_up(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+        why: &str,
+    ) -> Result<bool, FilesError> {
+        let failed = Outcome::Failed(why.to_owned());
+        match retry(|| self.record(ctx, item, &failed, None)).await {
+            Ok(done) => {
+                if done.written {
+                    self.chunks
+                        .delete(ctx.tenant(), item, crate::chunks::Part::Progress)
+                        .await;
+                }
+                Ok(done.written)
+            }
+            Err(FilesError::UnknownItem(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Counts one more time the sweep queued the item's reading again; returns the new count.
+    pub async fn note_requeued(&self, ctx: &TenantCtx, item: ItemId) -> Result<u32, FilesError> {
+        retry(|| self.record(ctx, item, &Outcome::Requeued, None)).await?;
+        let system = sys(ctx);
+        let view = self.graph.view(&system, &Ref::main()).await?;
+        Ok(self.stored_in(&view, item).await?.requeued)
     }
 
     /// Why audio is not sent to speech-to-text here, if it is not.
@@ -834,7 +970,10 @@ impl Files {
                     Outcome::Text { text, language }
                 }
             }
-            Err(_) => Outcome::Retry,
+            Err(e) => match permanent_stt_failure(&e) {
+                Some(why) => Outcome::Failed(why),
+                None => Outcome::Retry,
+            },
         }
     }
 
@@ -867,6 +1006,7 @@ impl Files {
         }
         match outcome {
             Outcome::Attempt(n) => stored.attempts = *n,
+            Outcome::Requeued => stored.requeued = stored.requeued.saturating_add(1),
             Outcome::Retry => {}
             Outcome::NoText(why) => stored.item.extraction = Extraction::None { why: why.clone() },
             Outcome::Failed(why) => {
@@ -913,7 +1053,10 @@ impl Files {
         .await?;
         Ok(Extracted {
             item: stored.item,
-            written: !matches!(outcome, Outcome::Attempt(_) | Outcome::Retry),
+            written: !matches!(
+                outcome,
+                Outcome::Attempt(_) | Outcome::Retry | Outcome::Requeued
+            ),
         })
     }
 
@@ -1638,6 +1781,75 @@ pub struct Changed {
     pub commit: Option<CommitId>,
 }
 
+/// How many times the stuck-item sweep queues an item's reading again before it gives up on it
+/// (spec 0216).
+pub const MAX_REQUEUES: u32 = 2;
+
+/// An item whose reading seems to have stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stuck {
+    pub item: ItemId,
+    /// Times it was queued again already.
+    pub requeued: u32,
+}
+
+/// A speech-to-text error that trying again cannot fix, as a plain reason: audio that cannot be
+/// read (415, 422), too long to decode at once (413) or that took past the time limit (504).
+/// Anything else (the provider is down, busy) may pass.
+pub(crate) fn permanent_stt_failure(e: &ko_models::ModelError) -> Option<String> {
+    match e {
+        ko_models::ModelError::Status { status: 415, .. } => {
+            Some("this kind of recording cannot be read on this server".to_owned())
+        }
+        ko_models::ModelError::Status { status: 422, .. } => {
+            Some("the sound of the recording could not be read".to_owned())
+        }
+        ko_models::ModelError::Status { status: 413, .. } => {
+            Some("the recording is too long to transcribe in one go".to_owned())
+        }
+        ko_models::ModelError::Status { status: 504, .. } => {
+            Some("transcribing the recording took longer than the time limit".to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// What [`Files::prepare_extract`] read, for [`Files::record_extract`]. Holds the text in
+/// memory until it is recorded; nothing of it is logged.
+pub struct Prepared {
+    item: ItemId,
+    read: Option<PreparedRead>,
+    /// The item as it was when it needed no reading (already extracted).
+    as_it_is: Option<Item>,
+}
+
+struct PreparedRead {
+    outcome: Outcome,
+    meta: Option<MediaMeta>,
+    /// The item's failed attempts once this one is counted (used when the outcome is a retry).
+    attempts: u32,
+}
+
+impl Prepared {
+    pub fn item(&self) -> ItemId {
+        self.item
+    }
+
+    /// Whether [`Files::record_extract`] has anything to write.
+    pub fn needs_record(&self) -> bool {
+        self.read.is_some()
+    }
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("item", &self.item)
+            .field("needs_record", &self.needs_record())
+            .finish()
+    }
+}
+
 pub(crate) enum Outcome {
     Text {
         text: String,
@@ -1649,6 +1861,8 @@ pub(crate) enum Outcome {
     Retry,
     /// Record the number of failed attempts (the item stays pending).
     Attempt(u32),
+    /// The stuck-item sweep queued the reading again: counted (the item stays pending).
+    Requeued,
 }
 
 /// Whether a person may see an item: a team's item is for the team and admins (and the

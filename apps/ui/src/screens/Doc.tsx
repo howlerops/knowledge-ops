@@ -45,6 +45,8 @@ import { Segmented } from "../ui/Tabs";
 import { ErrorLine } from "../ui/Text";
 import { LAYOUT } from "../ui/tokens";
 import { running } from "../state/thread";
+import { keyboardInset } from "../state/net";
+import { touchUi } from "../state/shell";
 import { SourceRow } from "./Evidence";
 import { relative } from "./Ledger";
 
@@ -646,6 +648,22 @@ function ProposalCard(props: { d: OpenDoc }) {
   );
 }
 
+/** Whether the on-screen keyboard covers the page (a phone): Save then docks just above it (spec 0219). */
+const overKeyboard = (): boolean => keyboardInset() > 0 && touchUi();
+
+/** Save version, and Revert while there are changes. */
+function SaveRow(props: { d: OpenDoc }) {
+  const d = () => props.d;
+  return (
+    <View class="flex-row flex-wrap items-center gap-2">
+      <Button label="Save version" busy={d().saving} disabled={!unsaved(d())} onPress={() => void saveVersion()} />
+      <If when={unsaved(d())}>
+        <Button label="Revert changes" variant="ghost" onPress={() => revertDraft()} />
+      </If>
+    </View>
+  );
+}
+
 /** The conversation the Ask screen shows, if it is open. */
 const hereThread = (): string | null => (location().screen === "ask" ? (location().thread ?? null) : null);
 
@@ -705,12 +723,20 @@ export function DocView(props: { d: OpenDoc; where?: "vault" | "panel" }) {
       <If when={d().editable}>
         <View class="gap-2" role="group" accessibilityLabel="Save a version">
           <Field label="Note about this version (optional)" value={d().note} onChange={setNote} placeholder="What changed" />
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Button label="Save version" busy={d().saving} disabled={!unsaved(d())} onPress={() => void saveVersion()} />
-            <If when={unsaved(d())}>
-              <Button label="Revert changes" variant="ghost" onPress={() => revertDraft()} />
-            </If>
-          </View>
+          {/* While the on-screen keyboard is up the same buttons sit just above it instead (spec 0219). */}
+          <If when={!overKeyboard()}>
+            <SaveRow d={d()} />
+          </If>
+        </View>
+      </If>
+      <If when={d().editable && overKeyboard()}>
+        <View
+          role="toolbar"
+          accessibilityLabel="Save a version"
+          style={{ position: "fixed", left: 0, right: 0, bottom: keyboardInset(), zIndex: 50 }}
+          class="border-t border-border bg-glass-solid px-4 py-2 shadow-float dark:shadow-float-dark"
+        >
+          <SaveRow d={d()} />
         </View>
       </If>
       <AskBar d={d()} where={where()} />

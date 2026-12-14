@@ -35,6 +35,9 @@ pub enum AudioError {
     Decoder(String),
     #[error("decoding the audio took longer than {0:?}")]
     TimedOut(Duration),
+    /// More sound than may be decoded at once (spec 0216); long recordings are read in parts.
+    #[error("the audio is longer than {0:?}, the most decoded at once")]
+    TooLong(Duration),
 }
 
 /// A WAV file's samples, interleaved, as `f32`.
@@ -236,6 +239,24 @@ pub async fn ffmpeg_decode(
     audio: &[u8],
     timeout: Duration,
 ) -> Result<Vec<f32>, AudioError> {
+    ffmpeg_decode_capped(ffmpeg, audio, timeout, None).await
+}
+
+/// The number of 16 kHz mono samples in `d`.
+pub fn samples_in(d: Duration) -> usize {
+    usize::try_from(d.as_millis().saturating_mul(u128::from(SAMPLE_RATE)) / 1000)
+        .unwrap_or(usize::MAX)
+}
+
+/// [`ffmpeg_decode`] that stops reading, and kills `ffmpeg`, once more than `max` of sound has
+/// come out: [`AudioError::TooLong`]. Only `max` of sound is ever held, as 16-bit samples.
+pub async fn ffmpeg_decode_capped(
+    ffmpeg: &Path,
+    audio: &[u8],
+    timeout: Duration,
+    max: Option<Duration>,
+) -> Result<Vec<f32>, AudioError> {
+    let cap_bytes = max.map(|m| samples_in(m).saturating_mul(2));
     let mut child = tokio::process::Command::new(ffmpeg)
         .args([
             "-hide_banner",
@@ -275,10 +296,32 @@ pub async fn ffmpeg_decode(
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let read = stdout.read_to_end(&mut out);
+        let child_ref = &mut child;
+        let read = async {
+            match cap_bytes {
+                None => stdout.read_to_end(&mut out).await.map(|_| false),
+                Some(cap) => {
+                    // At most one byte past the cap is read: then it is too long, and the
+                    // decoder is stopped (else it would wait on a full pipe until the timeout).
+                    let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
+                    let mut bounded = (&mut stdout).take(limit);
+                    let read = bounded.read_to_end(&mut out).await;
+                    let too_long = out.len() > cap;
+                    if too_long {
+                        let _ = child_ref.start_kill();
+                    }
+                    read.map(|_| too_long)
+                }
+            }
+        };
         let read_err = stderr.read_to_end(&mut err);
         let ((), read, _) = tokio::join!(write, read, read_err);
-        read.map_err(|e| AudioError::Decoder(format!("reading ffmpeg's output: {e}")))?;
+        let too_long =
+            read.map_err(|e| AudioError::Decoder(format!("reading ffmpeg's output: {e}")))?;
+        if too_long && let Some(max) = max {
+            let _ = child.wait().await;
+            return Err(AudioError::TooLong(max));
+        }
         let status = child
             .wait()
             .await
@@ -323,6 +366,79 @@ pub async fn to_pcm16k(
             None => Err(AudioError::NoDecoder(base_mime(mime))),
         }
     }
+}
+
+/// [`to_pcm16k`] that refuses more than `max` of sound ([`AudioError::TooLong`]): `ffmpeg`'s
+/// output is read no further than that, and a WAV longer than that is not converted.
+pub async fn to_pcm16k_capped(
+    audio: &[u8],
+    mime: &str,
+    ffmpeg: Option<&Path>,
+    timeout: Duration,
+    max: Duration,
+) -> Result<Vec<f32>, AudioError> {
+    let looks_wav = audio.len() >= 12 && &audio[0..4] == b"RIFF" && &audio[8..12] == b"WAVE";
+    if is_wav_mime(mime) || looks_wav {
+        if let Some(d) = wav_duration(audio)
+            && d > max
+        {
+            return Err(AudioError::TooLong(max));
+        }
+        match wav_to_pcm16k(audio) {
+            Err(AudioError::UnsupportedWav(f)) => match ffmpeg {
+                Some(ff) => ffmpeg_decode_capped(ff, audio, timeout, Some(max)).await,
+                None => Err(AudioError::UnsupportedWav(f)),
+            },
+            Ok(pcm) if pcm.len() > samples_in(max) => Err(AudioError::TooLong(max)),
+            other => other,
+        }
+    } else {
+        match ffmpeg {
+            Some(ff) => ffmpeg_decode_capped(ff, audio, timeout, Some(max)).await,
+            None => Err(AudioError::NoDecoder(base_mime(mime))),
+        }
+    }
+}
+
+/// The length of a WAV file from its header (`None` when the header does not say).
+fn wav_duration(bytes: &[u8]) -> Option<Duration> {
+    let wav = parse_wav_header(bytes)?;
+    let per_second = u64::from(wav.0)
+        .checked_mul(u64::from(wav.1))?
+        .checked_mul(u64::from(wav.2 / 8).max(1))?;
+    (per_second > 0).then(|| Duration::from_secs_f64(wav.3 as f64 / per_second as f64))
+}
+
+/// Rate, channels, bits per sample and data bytes of a WAV, from its chunks (no samples read).
+fn parse_wav_header(bytes: &[u8]) -> Option<(u32, u16, u16, u64)> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut at = 12;
+    let mut fmt = None;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let size = u32_at(bytes, at + 4)? as usize;
+        let start = at + 8;
+        match id {
+            b"fmt " => {
+                let chunk = bytes.get(start..start.saturating_add(size).min(bytes.len()))?;
+                fmt = Some((u16_at(chunk, 2)?, u32_at(chunk, 4)?, u16_at(chunk, 14)?));
+            }
+            b"data" => {
+                let (channels, rate, bits) = fmt?;
+                let len = if size == 0 || size == 0xFFFF_FFFF {
+                    bytes.len() - start
+                } else {
+                    size.min(bytes.len() - start)
+                };
+                return Some((rate, channels, bits, len as u64));
+            }
+            _ => {}
+        }
+        at = start.saturating_add(size).saturating_add(size & 1);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -453,5 +569,62 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, AudioError::Decoder(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn decoding_stops_at_the_cap() {
+        // Three seconds of WAV against a two second cap: refused without converting it.
+        let three = vec![100i16; 48_000];
+        let bytes = wav16(16_000, 1, &three);
+        let err = to_pcm16k_capped(
+            &bytes,
+            "audio/wav",
+            None,
+            Duration::from_secs(5),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, AudioError::TooLong(Duration::from_secs(2)));
+        // Under the cap it reads as before.
+        let pcm = to_pcm16k_capped(
+            &bytes,
+            "audio/wav",
+            None,
+            Duration::from_secs(5),
+            Duration::from_secs(4),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pcm.len(), 48_000);
+        assert_eq!(samples_in(Duration::from_millis(1500)), 24_000);
+
+        let Some(ff) = find_ffmpeg() else {
+            println!("SKIPPED: no ffmpeg on PATH for the piped half");
+            return;
+        };
+        // Through ffmpeg: its output is read only up to the cap, then it is stopped.
+        let samples: Vec<i16> = (0..22_050 * 6).map(|i| ((i % 100) * 100) as i16).collect();
+        let long = wav16_with(22_050, 1, &samples, false);
+        let started = std::time::Instant::now();
+        let err = ffmpeg_decode_capped(
+            &ff,
+            &long,
+            Duration::from_secs(20),
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, AudioError::TooLong(Duration::from_secs(2)));
+        assert!(started.elapsed() < Duration::from_secs(15));
+        let fine = ffmpeg_decode_capped(
+            &ff,
+            &long,
+            Duration::from_secs(20),
+            Some(Duration::from_secs(10)),
+        )
+        .await
+        .unwrap();
+        assert!((95_000..=97_000).contains(&fine.len()), "{}", fine.len());
     }
 }

@@ -9,9 +9,13 @@ name: deploy-edge
 # Worker gets the default https://knowledge-ops.<account subdomain>.workers.dev address; no
 # custom domain, no route, no DNS change.
 #
-# NOTHING IN THIS WORKFLOW HAD BEEN RUN WHEN IT WAS WRITTEN (2026-12-12). The Worker and the
-# assets were tested locally with the same pinned wrangler (`wrangler dev --local` and
-# `wrangler deploy --dry-run`, apps/ui/tests/edge.test.mjs); the upload itself never was.
+# Written 2026-12-12 and run on GitHub since. The Worker and the assets are tested in CI with the
+# same pinned wrangler (`wrangler dev --local`, apps/ui/tests/edge.test.mjs, ci.yml job
+# edge-and-mods).
+#
+# Spec 0215: a deploy runs only from main or claude/knowledge-engine-planning-02h8j7, and only
+# after the `ci` and `ui` workflows concluded success on the same commit (the `gate` job below).
+# The gate is UNVERIFIED until GitHub runs it.
 
 on:
   push:
@@ -27,7 +31,86 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Spec 0215. Reads workflow runs only (actions: read, no contents, no secrets). Fails unless the
+  # run's branch is allowed and the ci and ui runs on this very commit concluded
+  # success. ci runs on the pull request's head commit (pull_request) and on pushes to main; ui
+  # on pull requests that touch the UI and on its own request file; so the runs are looked up by
+  # head_sha across events, and the newest run of each event must be green.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      REF: ${{ github.ref }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Allowed branch, then green ci and ui on this commit
+        run: |
+          set -euo pipefail
+          case "$REF" in
+            refs/heads/main | refs/heads/claude/knowledge-engine-planning-02h8j7) ;;
+            *)
+              echo "::error::Deploys run only from main or claude/knowledge-engine-planning-02h8j7; this run is on ${REF}."
+              exit 1 ;;
+          esac
+          case "$SHA" in
+            '' | *[!0-9a-f]*)
+              echo "::error::The commit id is not lowercase hex."
+              exit 1 ;;
+          esac
+          start=$(date +%s)
+          limit=$((60 * 60))   # the longest wait for the runs to finish
+          appear=$((15 * 60))  # the longest wait for a run to exist at all
+          while :; do
+            elapsed=$(( $(date +%s) - start ))
+            waiting=""
+            for wf in ci.yml ui.yml; do
+              # The newest run of each event on this commit: "event status conclusion url".
+              if ! runs=$(gh api -X GET "repos/${REPO}/actions/workflows/${wf}/runs" \
+                    -f head_sha="$SHA" -f per_page=100 \
+                    --jq '.workflow_runs | group_by(.event) | map(max_by(.id)) | .[] | "\(.event) \(.status) \(.conclusion // "none") \(.html_url)"'); then
+                echo "could not read the runs of ${wf}; trying again"
+                waiting="$waiting $wf"
+                continue
+              fi
+              if [ -z "$runs" ]; then
+                if [ "$elapsed" -ge "$appear" ]; then
+                  echo "::error::No ${wf} run on ${SHA} after $((appear / 60)) minutes. A deploy needs green ci and ui runs on the same commit (a commit with [skip ci], or a branch with no open pull request, gets none). See docs/DEPLOY-EDGE.md, Deploys wait for CI."
+                  exit 1
+                fi
+                echo "${wf}: no run on this commit yet"
+                waiting="$waiting $wf"
+                continue
+              fi
+              while read -r event status conclusion url; do
+                if [ "$status" != "completed" ]; then
+                  echo "${wf} (${event}): ${status} ${url}"
+                  waiting="$waiting $wf"
+                elif [ "$conclusion" != "success" ]; then
+                  echo "::error::${wf} (${event}) concluded ${conclusion} on ${SHA}: not deploying. ${url}"
+                  exit 1
+                else
+                  echo "${wf} (${event}): success ${url}"
+                fi
+              done <<< "$runs"
+            done
+            if [ -z "$waiting" ]; then
+              echo "ci and ui are green on ${SHA}."
+              echo "ci and ui green on ${SHA}." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$elapsed" -ge "$limit" ]; then
+              echo "::error::Still waiting for${waiting} after $((limit / 60)) minutes: not deploying."
+              exit 1
+            fi
+            sleep 30
+          done
+
   deploy:
+    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

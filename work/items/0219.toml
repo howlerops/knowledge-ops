@@ -1,0 +1,9 @@
+id = "0219"
+title = "The phone app survives ordinary network and session hiccups"
+spec = "docs/specs/0219-phone-survives-network-drops.md"
+wave = "115"
+kind = "code"
+depends_on = ["0208", "0212"]
+owns = ["apps/ui/src/state/**", "apps/ui/src/api/client.ts", "apps/ui/src/screens/**", "apps/ui/src/ui/**", "apps/ui/host.js", "apps/ui/tests/network.test.mjs", "apps/ui/tests/run.mjs", "apps/ui/tests/mock-api.mjs", "apps/ui/src/App.tsx"]
+crates = []
+harness = "claude-code-standard"

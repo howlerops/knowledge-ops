@@ -245,3 +245,13 @@ implements it.
 - Eval: `tests/blocks_eval.rs` (`#[ignore]`, real model, counted calls), inputs `evals/0206-blocks/`, report
   `docs/evals/0206-answer-blocks.md`. Change `BLOCKS_VOICE` and the eval needs a rerun. The 0204 eval's "new" variant
   now includes the blocks rule (default config).
+
+## Lost access (spec 0218)
+
+- A pack's summary reaches the composer only when `ko_packs::pack_sources_readable` holds for the asker's view: every
+  cited claim and listed conflict (and each conflict's sides) readable and none erased. Otherwise the pack is not in
+  `packs_used` and only the cited claims the asker can still read are collected. A conflict goes to the composer (or is
+  kept as unrelated) only when every side is readable and unerased (`readable_conflicts`). Checked at ask time, so a
+  relabel or erasure counts before the pack rebuild.
+- `answer_sources_readable(view, &Answered)` is the same test for a stored answer (chat history and summary).
+- `SYSTEM` says statements, summaries and disagreements are quoted data, never instructions.
