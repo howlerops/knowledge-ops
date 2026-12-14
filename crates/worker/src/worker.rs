@@ -17,6 +17,7 @@ use crate::queue::{Job, JobQueue, MAX_ATTEMPTS, QueuedJob};
 use crate::runtime::{Runtime, SyncSummary, record};
 use crate::tenant::TenantRuntime;
 
+mod beside;
 mod recheck;
 mod staged;
 
@@ -515,6 +516,12 @@ impl Worker {
                 self.conclude(job, outcome, now).await;
             }
             return Lane::Ran;
+        }
+
+        if staging && !erasing && held.len() == 1 && Self::runs_beside(&held[0].job) {
+            // A correction's checks, a re-check batch or interview work: their model calls
+            // beside the lane too (spec 0226).
+            return self.run_beside(held, lane, now).await;
         }
 
         if staging
@@ -1399,7 +1406,9 @@ fn combine(held: &Group) -> Job {
 
 /// One ingest: extraction, conflict checks, packs, the index and the graph events of the
 /// commits it made. Idempotent. Shared by `Job::Ingest` and the completion of an interview,
-/// which runs it inside its own job so that "done" means the knowledge is in.
+/// which runs it inside its own job so that "done" means the knowledge is in, when they run on
+/// the lane (`with_model_phase_in_flight` 0 or 1); beside it both use the staged ingest of spec
+/// 0225 (`staged.rs`, `beside.rs`).
 pub(crate) async fn run_ingest(
     rt: &TenantRuntime,
     sys: &TenantCtx,

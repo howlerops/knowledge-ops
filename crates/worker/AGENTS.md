@@ -712,5 +712,28 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
   dirs of dead processes.
 - `Runtime::set_media_config` / `set_free_space_probe` change every tenant's `Files` (shared by
   clones); tests use them instead of the environment.
-- Claim extraction itself (`ko_interview::Extractor`) is still on the lane: splitting it into a
-  plan and a write is outside this crate.
+- Claim extraction itself was split into a plan and a write by spec 0225 and runs beside the
+  lane in staged `Ingest` groups (and, since spec 0226, in a finished interview's ingest).
+
+## Detect, re-check batches and interview work beside the lane (spec 0226)
+
+- With `with_model_phase_in_flight` 2 or more, `run_lane_once` hands a lone `Detect`,
+  `RecheckConflicts` or `InterviewWork` job to `worker/beside.rs` (`Lane::Detached`); `0`/`1`
+  keeps `run_in_lane` (and `recheck::run_batch`, `work_interview` with `OnLane`).
+- `Detect` and a batch take their `Flight` place on the lane at start (a batch reads its pass
+  there: `recheck::begin`), plan beside the lane after their turn, apply and settle on the lane
+  (`check_beside`: erased claims dropped before the plan and again before the apply; stale plan
+  made again `MAX_REPLANS` times, then `detect` on the lane). A batch ends with `recheck::end`
+  (same counters; the counted model also counts the requests of a plan made again). A lost head
+  race reruns the job whole on the lane (`after_failure`).
+- `InterviewWork` holds no lane while the interviewer's question is asked; its completion and
+  flag writes take the lane (`InterviewLane::enter`), and a finished interview's sources go
+  through the staged ingest (`start_group`, `extract_beside`, `finish_ingest`) inside the job. It
+  counts toward the bound once it holds its interview's lock (`InterviewLane::working`), so a
+  duplicate job that waits for the lock holds up nothing. Lock order: interview lock, then lane.
+  A staged interview job is therefore never rerun with the lane held: a lost race is rerun beside
+  the lane (`head_moved_retries` times), then the queue's rule.
+- `DetectPlan::unchecked` (ko-conflict) carries the claims without a usable answer through
+  `apply_detect`, so a batch beside the lane counts `unchecked` and `hold` as `detect` did.
+- Tests: `tests/model_calls_beside_lane.rs`; `recheck.rs::live_saves_wait_for_one_batch_at_most`
+  runs at cap 1 (the on-lane bound it states).

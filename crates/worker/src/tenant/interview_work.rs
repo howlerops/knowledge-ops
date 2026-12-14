@@ -9,6 +9,7 @@
 //! Failure and the finish request live in a `work` prop of the Interview node (like `paused`):
 //! `{ "complete": bool, "failed": { "message": string } }`.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ko_graph::GraphError;
 use ko_interview::InterviewError;
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use super::TenantRuntime;
 use crate::error::RuntimeError;
 use crate::queue::Job;
+use crate::runtime::LaneHold;
 
 /// The `work` prop of an Interview node.
 const WORK: &str = "work";
@@ -33,6 +35,55 @@ const MAX_STEPS: usize = 500;
 const MODEL_FAILED: &str =
     "The interviewer could not get an answer from the language model. Your replies are saved.";
 const WORK_FAILED: &str = "The interview work could not be finished. Your replies are saved.";
+
+/// How an interview's job reaches the tenant's lane (spec 0226).
+///
+/// On the lane ([`OnLane`]) the whole job runs with the lane held, as before. Beside it (the
+/// worker's staged path) the interviewer's next question is asked with no lane, the job's own
+/// writes take the lane, and a finished interview's sources go through the staged ingest of spec
+/// 0225. The job takes its interview's lock before the lane, never the other way round.
+#[async_trait]
+pub(crate) trait InterviewLane: Send + Sync {
+    /// The job holds its interview's lock and starts working: from here it counts toward the
+    /// tenant's bound on work beside the lane (a job that only waits for the lock does not).
+    fn working(&self) {}
+
+    /// The lane, held around one of the job's own writes (the completion, its flags). `None`
+    /// when the caller already holds it.
+    async fn enter(&self) -> Option<LaneHold>;
+
+    /// The ingest of a finished interview's sources: extraction, conflict checks, beliefs, the
+    /// metric, the ingest markers, the index and the graph events, as `Job::Ingest` does.
+    async fn ingest(
+        &self,
+        rt: &TenantRuntime,
+        sys: &TenantCtx,
+        sources: &[SourceId],
+        cause: Cause,
+        now: DateTime<Utc>,
+    ) -> Result<(), RuntimeError>;
+}
+
+/// The job runs with the lane held by its caller: the ingest is `run_ingest`, in line.
+pub(crate) struct OnLane;
+
+#[async_trait]
+impl InterviewLane for OnLane {
+    async fn enter(&self) -> Option<LaneHold> {
+        None
+    }
+
+    async fn ingest(
+        &self,
+        rt: &TenantRuntime,
+        sys: &TenantCtx,
+        sources: &[SourceId],
+        cause: Cause,
+        now: DateTime<Utc>,
+    ) -> Result<(), RuntimeError> {
+        crate::worker::run_ingest(rt, sys, rt.tenant.id, sources, cause, now).await
+    }
+}
 
 /// Where interview work stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,11 +465,25 @@ impl TenantRuntime {
         person: PersonId,
         now: DateTime<Utc>,
     ) -> Result<(), RuntimeError> {
+        self.work_interview_with(tenant, interview, person, now, &OnLane)
+            .await
+    }
+
+    /// [`TenantRuntime::work_interview`], reaching the lane through `lane` (spec 0226).
+    pub(crate) async fn work_interview_with(
+        &self,
+        tenant: TenantId,
+        interview: InterviewId,
+        person: PersonId,
+        now: DateTime<Utc>,
+        lane: &dyn InterviewLane,
+    ) -> Result<(), RuntimeError> {
         let ctx = self.ctx(Actor::Person(person));
         let guard = self.board.lock(tenant, interview).await;
+        lane.working();
         self.board.set_running(tenant, interview, true);
         self.board.changed();
-        let outcome = self.work_steps(&ctx, interview, now).await;
+        let outcome = self.work_steps(&ctx, interview, now, lane).await;
         self.board.set_running(tenant, interview, false);
         let recorded = match outcome {
             Ok(()) => Ok(()),
@@ -441,6 +506,7 @@ impl TenantRuntime {
             Err(e) => {
                 tracing::warn!(%tenant, %interview, kind = failure_kind(&e), "interview work failed");
                 let message = failure_message(&e).to_owned();
+                let _lane = lane.enter().await;
                 self.update_flags(&ctx, interview, now, |f| f.failed = Some(message.clone()))
                     .await
             }
@@ -473,6 +539,7 @@ impl TenantRuntime {
         ctx: &TenantCtx,
         interview: InterviewId,
         now: DateTime<Utc>,
+        lane: &dyn InterviewLane,
     ) -> Result<(), RuntimeError> {
         let sys = self.system_ctx();
         for _ in 0..MAX_STEPS {
@@ -484,7 +551,9 @@ impl TenantRuntime {
                     let Some(reply) = reply_source(&entries[at]) else {
                         continue;
                     };
-                    // The prompt, the model call and the pinned write are `ko-interview`'s.
+                    // The prompt, the model call and the pinned write are `ko-interview`'s. The
+                    // write is pinned to the head it checked and checks again when overtaken, so
+                    // it needs no lane: beside the lane the model call holds none (spec 0226).
                     self.sessions
                         .next_message(ctx, interview, reply, now)
                         .await?;
@@ -493,6 +562,7 @@ impl TenantRuntime {
                 if !flags.complete {
                     break;
                 }
+                let _lane = lane.enter().await;
                 let completed = self.sessions.complete(ctx, interview, now).await?;
                 if !completed.sources.is_empty() {
                     crate::runtime::record(
@@ -510,20 +580,16 @@ impl TenantRuntime {
                 let replies = self.reply_unmarked(&snap.node).await?;
                 let sources = self.interview_sources(ctx, interview, &replies).await?;
                 if !sources.is_empty() {
-                    crate::worker::run_ingest(
-                        self,
-                        &sys,
-                        self.tenant.id,
-                        &sources,
-                        Cause::Interview(interview),
-                        now,
-                    )
-                    .await?;
+                    // In the job, so that `done` means the knowledge is in (ADR 0013); beside
+                    // the lane it is the staged ingest of spec 0225 (spec 0226).
+                    lane.ingest(self, &sys, &sources, Cause::Interview(interview), now)
+                        .await?;
                 }
             }
             break;
         }
         // Everything the job set out to do is done: a failure shown before is out of date.
+        let _lane = lane.enter().await;
         self.update_flags(ctx, interview, now, |f| f.failed = None)
             .await
     }

@@ -7,3 +7,4 @@ deploy requested 2026-12-13 (every screen fades into Safari's toolbar and status
 2026-12-13T23:39Z greeting leaves out address-made names; ask new people their name (a958800)
 2026-12-14T20:55Z waves 115-116: deploy safety, upload caps, sign-in limits, answer leak, phone network, in-app developer (cb3e40a)
 2026-12-14T22:40Z wave 117: conflicts list hides unreadable sides, ui tests on deploy requests, extraction beside the lane (0224, 0225)
+2026-12-14T23:55Z wave 118: correction checks, re-check batches and interview work beside the lane (0226)

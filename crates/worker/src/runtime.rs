@@ -414,8 +414,9 @@ impl Lanes {
             .map_or(0, |f| f.boarding)
     }
 
-    /// Counts a group that starts (the caller holds the lane). It is not in the order of the
-    /// tenant's groups until [`Flight::take_off`].
+    /// Counts a group that starts (the caller holds the lane; interview work, spec 0226, counts
+    /// itself once it holds its interview's lock). It is not in the order of the tenant's groups
+    /// until [`Flight::take_off`].
     pub(crate) fn board(&self, tenant: TenantId) -> Flight {
         let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
         flights.entry(tenant).or_default().boarding += 1;
@@ -761,8 +762,9 @@ impl Runtime {
     /// lane and takes it briefly to write each window, then makes its conflict checks (the model
     /// phase) without it, and takes it again only to write what the checks found, score beliefs and
     /// mark the sources. Groups of a tenant end in the order their extractions were committed.
-    /// `0` or `1` keeps everything on the lane, as before spec 0192; the default is
-    /// [`DEFAULT_MODEL_PHASE_IN_FLIGHT`].
+    /// A correction's checks (`Job::Detect`), a re-check batch and interview work run the same way
+    /// and count toward the same bound (spec 0226). `0` or `1` keeps everything on the lane, as
+    /// before spec 0192; the default is [`DEFAULT_MODEL_PHASE_IN_FLIGHT`].
     #[must_use]
     pub fn with_model_phase_in_flight(mut self, groups: usize) -> Self {
         self.model_phase_in_flight = groups;

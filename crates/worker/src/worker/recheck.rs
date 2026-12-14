@@ -13,17 +13,20 @@
 //! - it stops at its ceiling on model calls (a [`CountingChat`] in front of the model counts every
 //!   request and refuses the one after the ceiling).
 //!
-//! Detection is `detect`, not the staged plan and apply of spec 0192: that split exists to take
-//! the model calls off the lane for a save group, and a batch here is small and bounded, with
-//! nothing waiting behind it that the batch size does not already bound. `detect` is also the
-//! path whose meaning the save path has, and it needs no stale-plan retry.
+//! With `Runtime::with_model_phase_in_flight` 2 or more (spec 0226) a batch's detection is the
+//! staged plan and apply of spec 0192: the batch is read here on the lane ([`begin`]), its checks
+//! are planned beside the lane, and the plan is applied and the batch ended ([`end`]) on the lane,
+//! so a save queued behind a batch does not wait for its model calls. `0` or `1` runs the whole
+//! batch on the lane with `detect` ([`run_batch`]).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use ko_conflict::Detection;
-use ko_conflict::recheck::{DEFAULT_BATCH, RecheckStatus, claims_in_scope, next_batch};
+use ko_conflict::recheck::{
+    DEFAULT_BATCH, Mark, RecheckPass, RecheckStatus, Scope, claims_in_scope, next_batch,
+};
+use ko_conflict::{ConflictEngine, Detection};
 use ko_kernel::{BranchName, ClaimId, TenantCtx};
 use ko_store::Commit;
 use uuid::Uuid;
@@ -35,19 +38,91 @@ use crate::tenant::{CountingChat, TenantRuntime};
 /// Claims one batch looks at (at most; fewer when the ceiling is near).
 pub const RECHECK_BATCH: usize = DEFAULT_BATCH;
 
+/// A batch, read at its start: the pass as stored, the statements it checks and what the next
+/// state of the pass starts from.
+pub(super) struct Batch {
+    pass: RecheckPass,
+    next: RecheckPass,
+    covers: Scope,
+    scope: Vec<Mark>,
+    marks: Vec<Mark>,
+    last: Mark,
+    /// The statements of the batch that were not erased when it was read.
+    claims: Vec<ClaimId>,
+    /// Model requests the pass may still make.
+    left: u64,
+}
+
+impl Batch {
+    /// The batch's statements (erased ones left out).
+    pub(super) fn claims(&self) -> &[ClaimId] {
+        &self.claims
+    }
+
+    /// The tenant's model behind the pass's counter: every request of the batch is counted, and
+    /// the one after the ceiling is refused.
+    pub(super) fn counter(&self, rt: &TenantRuntime) -> Arc<CountingChat> {
+        Arc::new(CountingChat::new(rt.models.chat.clone(), self.left))
+    }
+
+    /// The detection of the batch: the save path's, asking the counted model, leaving each pair
+    /// with a statement the pass checks later to that check.
+    pub(super) fn engine(&self, rt: &TenantRuntime, counter: &Arc<CountingChat>) -> ConflictEngine {
+        rt.conflicts
+            .with_model(counter.clone())
+            .for_pass(self.covers)
+    }
+}
+
+/// What [`begin`] found.
+pub(super) enum Begun {
+    /// Nothing for this job to check: the pass is not the stored one or not running, or it was
+    /// ended here (out of calls, or out of statements).
+    Ended,
+    /// A batch to check.
+    Batch(Box<Batch>),
+}
+
 /// Runs the next batch of pass `pass`. Does nothing when the pass is not the stored one or is not
-/// running (a job left over from an earlier pass, a duplicate, a pass that ended).
+/// running (a job left over from an earlier pass, a duplicate, a pass that ended). On the lane,
+/// as before spec 0226.
 pub(super) async fn run_batch(
     rt: &TenantRuntime,
     sys: &TenantCtx,
     pass_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<(), RuntimeError> {
-    let Some(pass) = rt.read_recheck().await? else {
+    let Begun::Batch(batch) = begin(rt, sys, pass_id, now).await? else {
         return Ok(());
     };
+    let counter = batch.counter(rt);
+    let before = head(rt, sys).await?;
+    let claims = batch.claims.clone();
+    let outcome = if claims.is_empty() {
+        Ok(Detection::default())
+    } else {
+        batch
+            .engine(rt, &counter)
+            .detect(sys, &BranchName::main(), &claims, now)
+            .await
+            .map_err(RuntimeError::from)
+    };
+    end(rt, sys, *batch, &claims, &counter, &before, outcome, now).await
+}
+
+/// The start of a batch: reads the pass, its scope and the batch's statements, and ends a pass
+/// that is out of calls or out of statements. No model call.
+pub(super) async fn begin(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    pass_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Begun, RuntimeError> {
+    let Some(pass) = rt.read_recheck().await? else {
+        return Ok(Begun::Ended);
+    };
     if pass.id != pass_id || pass.status != RecheckStatus::Running {
-        return Ok(());
+        return Ok(Begun::Ended);
     }
     let mut next = pass.clone();
     let main = BranchName::main();
@@ -56,44 +131,68 @@ pub(super) async fn run_batch(
         next.status = RecheckStatus::StoppedAtCap;
         next.finished_at = Some(now);
         rt.advance_recheck(&pass, &next, now).await?;
-        return Ok(());
+        return Ok(Begun::Ended);
     }
     let covers = pass.scope();
     let scope = claims_in_scope(&rt.graph, sys, &main, &covers).await?;
     let limit = RECHECK_BATCH.min(usize::try_from(left).unwrap_or(usize::MAX));
-    let batch_marks = next_batch(&scope, pass.cursor, limit);
-    let Some(last) = batch_marks.last().copied() else {
+    let marks = next_batch(&scope, pass.cursor, limit);
+    let Some(last) = marks.last().copied() else {
         next.status = RecheckStatus::Done;
         next.finished_at = Some(now);
         rt.advance_recheck(&pass, &next, now).await?;
-        return Ok(());
+        return Ok(Begun::Ended);
     };
     // A claim erased since the scope was read says nothing to compare (spec 0187).
-    let batch: Vec<ClaimId> = batch_marks.iter().map(|m| m.id).collect();
+    let batch: Vec<ClaimId> = marks.iter().map(|m| m.id).collect();
     let erased = rt.graph.erased_claims(sys, &batch).await?;
     let claims: Vec<ClaimId> = batch.into_iter().filter(|c| !erased.contains(c)).collect();
+    Ok(Begun::Batch(Box::new(Batch {
+        pass,
+        next,
+        covers,
+        scope,
+        marks,
+        last,
+        claims,
+        left,
+    })))
+}
 
-    let counter = Arc::new(CountingChat::new(rt.models.chat.clone(), left));
-    let before = head(rt, sys).await?;
-    let outcome = if claims.is_empty() {
-        Ok(Detection::default())
-    } else {
-        rt.conflicts
-            .with_model(counter.clone())
-            .for_pass(covers)
-            .detect(sys, &main, &claims, now)
-            .await
-    };
+/// The end of a batch, on the lane: what its detection found (`outcome`, for `checked`: the
+/// statements it compared) is settled, indexed and given its graph events (the commits after
+/// `before`), the cursor and the counters move on, the pass is written and the next batch is
+/// queued. A request refused at the ceiling writes nothing of the batch: the cursor stays and the
+/// pass says it stopped at its ceiling.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn end(
+    rt: &TenantRuntime,
+    sys: &TenantCtx,
+    batch: Batch,
+    checked: &[ClaimId],
+    counter: &CountingChat,
+    before: &ko_kernel::CommitId,
+    outcome: Result<Detection, RuntimeError>,
+    now: DateTime<Utc>,
+) -> Result<(), RuntimeError> {
+    let Batch {
+        pass,
+        mut next,
+        scope,
+        marks,
+        last,
+        ..
+    } = batch;
     match outcome {
         Ok(detection) => {
             settle_found(rt, sys, &detection, now).await?;
-            rt.index_since(&before).await;
-            trigger_since(rt, sys, &before).await?;
+            rt.index_since(before).await;
+            trigger_since(rt, sys, before).await?;
             next.cursor = Some(last);
             // A statement the model gave no usable answer for is not covered: the next pass
             // starts from the first of them.
             next.unchecked += detection.unchecked.len() as u64;
-            let first_unchecked = batch_marks
+            let first_unchecked = marks
                 .iter()
                 .filter(|m| detection.unchecked.contains(&m.id))
                 .min()
@@ -102,7 +201,7 @@ pub(super) async fn run_batch(
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-            next.checked += claims.len() as u64;
+            next.checked += checked.len() as u64;
             next.model_calls += counter.used();
             next.contradictions += detection.contradictions.len() as u64;
             next.conflicts_opened += detection.opened.len() as u64;
@@ -121,14 +220,14 @@ pub(super) async fn run_batch(
             next.status = RecheckStatus::StoppedAtCap;
             next.finished_at = Some(now);
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(e),
     }
     if !rt.advance_recheck(&pass, &next, now).await? {
         // Another process moved the pass on; its job carries it.
         return Ok(());
     }
     if next.status == RecheckStatus::Running {
-        rt.enqueue_recheck(pass_id).await?;
+        rt.enqueue_recheck(pass.id).await?;
     }
     Ok(())
 }

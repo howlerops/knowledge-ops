@@ -92,6 +92,7 @@ mod recheck;
 
 pub use erasures::{CANNOT_PURGE_REASON, ErasureEntry, PurgeInfo, PurgeState, PurgeTick};
 
+pub(crate) use interview_work::InterviewLane;
 pub use interview_work::{InterviewWork, WorkState};
 pub(crate) use recheck::CountingChat;
 pub use recheck::{DEFAULT_RECHECK_MODEL_CALLS, RecheckStart};

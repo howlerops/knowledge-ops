@@ -505,7 +505,11 @@ async fn a_ceiling_that_covers_everything_ends_done_not_stopped() {
 
 #[tokio::test]
 async fn live_saves_wait_for_one_batch_at_most() {
-    let lab = lab().await;
+    let mut lab = lab().await;
+    // The bound of the lane: with the lane held for a batch's checks (`with_model_phase_in_flight`
+    // 1, as before spec 0226). Beside the lane a save waits for none of a batch's model calls:
+    // `model_calls_beside_lane.rs::a_save_goes_ahead_while_a_recheck_batch_waits_for_the_model`.
+    lab.e.rt = lab.e.rt.clone().with_model_phase_in_flight(1);
     lab.missed(10).await; // 20 statements: three batches
     lab.start(&lab.t, None).await;
     // A person saves while the pass is queued behind nothing but itself.

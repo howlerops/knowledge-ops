@@ -25,7 +25,7 @@ use ko_interview::WindowWrite;
 
 /// How many times a group's checks are made again because a claim they name changed while they
 /// ran (retracted, superseded, erased), before the group runs them on the lane, as before.
-const MAX_REPLANS: u32 = 2;
+pub(super) const MAX_REPLANS: u32 = 2;
 
 /// What an ingest group starts with, read on the lane (spec 0225).
 pub(super) struct Start {
@@ -49,7 +49,7 @@ impl Worker {
         self.runtime.model_phase_in_flight() >= 2
     }
 
-    async fn scoped<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+    pub(super) async fn scoped<T>(&self, work: impl std::future::Future<Output = T>) -> T {
         if self.read_scopes {
             ko_store::job_reads::scope(work).await
         } else {
@@ -59,7 +59,7 @@ impl Worker {
 
     /// The start of a group, on the lane: the head before its first write and, when packs are
     /// refreshed later, their refresh scheduled from it (spec 0164), before anything is written.
-    async fn start_group(
+    pub(super) async fn start_group(
         &self,
         tenant: TenantId,
         sources: &[ko_kernel::SourceId],
@@ -83,7 +83,7 @@ impl Worker {
 
     /// The group's extraction, beside the lane (spec 0225). `None` when every source was erased
     /// before it was read. What was committed before a failure is indexed, as before.
-    async fn extract_beside(
+    pub(super) async fn extract_beside(
         &self,
         start: &Start,
         flight: &mut Flight,
@@ -291,7 +291,7 @@ impl Worker {
     }
 
     /// What `run_lane_once` does with a group when it is not staged (the ordinary path).
-    async fn run_unstaged<'a>(
+    pub(super) async fn run_unstaged<'a>(
         &'a self,
         mut held: Group,
         lane: Entered,
@@ -326,7 +326,7 @@ impl Worker {
     /// again, the whole of it, on the lane at once (as `run_in_lane` does); any other failure goes
     /// through the queue's rule. Several jobs: nothing is failed on the group's account; each is run alone,
     /// on the lane, in queue order (the rule of spec 0110).
-    async fn after_failure(
+    pub(super) async fn after_failure(
         &self,
         mut held: Group,
         lane: Option<Entered>,
@@ -412,7 +412,7 @@ impl Worker {
         }
     }
 
-    async fn finish_ingest(
+    pub(super) async fn finish_ingest(
         &self,
         ex: &Extraction,
         flight: &mut Flight,
