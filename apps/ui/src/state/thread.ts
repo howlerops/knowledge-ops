@@ -444,7 +444,10 @@ export async function refreshThreads(): Promise<void> {
   try {
     const list = await api.threads();
     batch(() => {
-      threads.set(list);
+      // A conversation the server has not named yet (its first answer is still being written) keeps the name this page
+      // gave it, its first question, rather than going back to "New conversation".
+      const had = new Map(threads().map((t) => [t.id, t.title]));
+      threads.set(list.map((t) => (t.title === "" && (had.get(t.id) ?? "") !== "" ? { ...t, title: had.get(t.id) ?? "" } : t)));
       // A row read after an answer ended says for itself whether another is running.
       endedAt.update((m) => {
         const kept = Object.entries(m).filter(([, at]) => at > asked);

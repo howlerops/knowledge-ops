@@ -267,7 +267,11 @@ test("ui_answer_ready_toast_opens_the_thread", async () => {
   mock.releaseRun(second);
   await visible(`Answer ready: ${Q.contoso}`);
   await page.waitForTimeout(800);
-  assert.equal(await page.getByText(`Answer ready: ${Q.default}`).count(), 0, "the earlier toast stayed");
+  // The toasts themselves (alert role, named by their words): the latest only.
+  const ready = await page.locator('[role="alert"]').evaluateAll((els) =>
+    els.map((el) => el.getAttribute("aria-label") ?? "").filter((l) => l.startsWith("Answer ready")),
+  );
+  assert.deepEqual(ready, [`Answer ready: ${Q.contoso}`], "the earlier toast stayed");
   // Open goes to the thread.
   await openButton().click();
   await until(() => threadPath() === `/t/${second}`, "the answered thread");
@@ -280,7 +284,7 @@ test("ui_answer_ready_toast_opens_the_thread", async () => {
   mock.releaseRuns();
   await visible("Contoso earns a 3% volume rebate");
   await page.waitForTimeout(500);
-  assert.equal(await page.getByText("Answer ready:").count(), 0);
+  assert.equal(await page.locator('[role="alert"][aria-label^="Answer ready"]').count(), 0, "a toast for the thread on screen");
 });
 
 // --- Phone, light and dark ---------------------------------------------------------------------------------------------
