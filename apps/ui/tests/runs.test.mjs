@@ -319,7 +319,14 @@ test("ui_runs_phone_light_and_dark_screens", async () => {
       // Recent in the More sheet: the first conversation is answering.
       await button("More", pg).click();
       const row = recent(`${Q.default}, answering`, pg);
-      await row.waitFor({ state: "visible" });
+      await row.waitFor({ state: "visible" }).catch(async (e) => {
+        // Says what the sheet showed instead, so a failure in CI can be read without a rerun.
+        const labels = await pg.locator('[role="button"]').evaluateAll((els) =>
+          els.map((el) => el.getAttribute("aria-label") ?? "").filter((l) => l.startsWith("Recent:")),
+        );
+        const runs = mock.runs.map((r) => `${r.thread}:${r.state}:${r.message}`);
+        throw new Error(`${e.message}\nRecent rows: ${JSON.stringify(labels)}\nRuns: ${JSON.stringify(runs)}`);
+      });
       await pg.waitForTimeout(500);
       await big(row, "an answering row");
       await shot(pg, `runs-answering-phone-${scheme}.png`);

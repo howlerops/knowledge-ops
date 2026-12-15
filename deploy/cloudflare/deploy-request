@@ -9,3 +9,4 @@
 2026-12-15T19:43Z wave 119 again: ledger brought up to date (0227, 0228)
 2026-12-15T20:15Z wave 120: answers run on the server, parallel conversations, real Stop (0229, 0230)
 2026-12-15T20:30Z wave 120 again: omnigraph lock file carries the chat crate's tokio dependency
+2026-12-15T21:00Z wave 120 and 121: parallel answers fixed on the phone, side chats on the server (0231), GitHub App builds for dev requests

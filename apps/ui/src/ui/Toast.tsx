@@ -35,14 +35,21 @@ const expanded = signal(false);
 const contents = signal<Record<string, ToastContent>>({});
 let ticking: ReturnType<typeof setInterval> | undefined;
 let count = 0;
+/** Toasts a newer one of the same tag replaced: they leave at once, with no exit animation. */
+const replaced = new Set<string>();
+
+function visible(): ToastEntry[] {
+  return manager.visible(LIMIT).filter((e) => !replaced.has(e.id));
+}
 
 function tick(): void {
   const advanced = manager.advance(expanded());
   for (const gone of advanced.removed) {
     const { [gone.id]: _drop, ...rest } = contents();
     contents.set(rest);
+    replaced.delete(gone.id);
   }
-  if (advanced.changed) shown.set(manager.visible(LIMIT));
+  if (advanced.changed) shown.set(visible());
   if (manager.isEmpty() && ticking !== undefined) {
     clearInterval(ticking);
     ticking = undefined;
@@ -53,18 +60,22 @@ function tick(): void {
 export function toast(content: ToastContent): void {
   if (content.tag !== undefined) {
     // The latest replaces an earlier one of the same kind.
-    for (const [old, c] of Object.entries(contents())) if (c.tag === content.tag) manager.dismiss(old);
+    for (const [old, c] of Object.entries(contents()))
+      if (c.tag === content.tag && !replaced.has(old)) {
+        manager.dismiss(old);
+        replaced.add(old);
+      }
   }
   const id = `toast-${++count}`;
   contents.set({ ...contents(), [id]: content });
   manager.push(id, id, { timeout: content.duration ?? (content.kind === "error" ? 7000 : 4000) });
-  shown.set(manager.visible(LIMIT));
+  shown.set(visible());
   ticking ??= setInterval(tick, TICK);
 }
 
 function dismiss(id: string): void {
   manager.dismiss(id);
-  shown.set(manager.visible(LIMIT));
+  shown.set(visible());
   ticking ??= setInterval(tick, TICK);
 }
 

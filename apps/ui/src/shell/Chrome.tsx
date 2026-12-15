@@ -610,7 +610,12 @@ export function MoreSheet(props: { me: Me }) {
     untracked(() => installRuns(person));
   });
   // Answering first when two or more are (spec 0230 rule 7), then the newest.
-  const sheetRows = () => (grouped() ? [...workingRows(), ...restRows()] : threads()).slice(0, 6);
+  // Six rows at most, and never without one that is answering (an answering row never falls off the end).
+  const sheetRows = () => {
+    const top = (grouped() ? [...workingRows(), ...restRows()] : threads()).slice(0, 6);
+    const missing = workingRows().filter((w) => !top.some((t) => t.id === w.id));
+    return missing.length === 0 ? top : [...top.slice(0, Math.max(0, 6 - missing.length)), ...missing];
+  };
   return (
     <Sheet
       open={drawerOpen()}
