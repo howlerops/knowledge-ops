@@ -5,7 +5,8 @@ import { material } from "./Glass";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import { reduced } from "./motion";
-import { chromeBottom } from "../state/shell";
+import { chromeBottom, touchMin } from "../state/shell";
+import { online } from "../state/net";
 
 // Toasts (spec 0191): the result of a save, an upload, a rename or an erase, shown for a few seconds
 // over the content. nsh's unstyled `ToastManager` keeps them and their lifecycle, `ToastStack` lays them
@@ -91,8 +92,10 @@ function Item(props: { entry: ToastEntry }) {
       </View>
       <View
         role="button"
+        focusable
         accessibilityLabel="Dismiss"
         onPress={() => dismiss(props.entry.id)}
+        style={{ minWidth: touchMin(28), minHeight: touchMin(28) }}
         class="h-7 w-7 items-center justify-center rounded-full hover:bg-text/10"
       >
         <Icon name="close" tone="text-2" size={16} />
@@ -117,6 +120,17 @@ export function Toaster() {
         alignItems: pointer ? "flex-end" : "center",
       }}
     >
+      {/* Spec 0219: while the device has no network, one calm line says so above the toasts. */}
+      <If when={!online()}>
+        <View
+          role="alert"
+          accessibilityLabel="You're offline. Changes will need a connection."
+          class={`mb-2 flex-row items-center gap-2 rounded-(--radius-pill) px-4 py-2 shadow-float dark:shadow-float-dark ${material("strong")}`}
+        >
+          <Icon name="alert" tone="warn" />
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">You're offline. Changes will need a connection.</Text>
+        </View>
+      </If>
       <ToastStack
         placement={pointer ? "bottomRight" : "bottomCenter"}
         style={pointer ? { width: 360, maxWidth: "100%" } : { width: "100%", maxWidth: 480 }}

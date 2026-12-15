@@ -11,8 +11,10 @@
 //! - `KO_DEV_TENANT` slug (default `dev`)
 //! - `KO_DEV_TENANT_NAME` display name (default: the slug, capitalised)
 //! - `KO_DEV_ADMIN_EMAIL` (default `admin@dev.example`)
-//! - `KO_DEV_TOKEN` bearer token for the admin. Dev tokens exist only when this is set;
-//!   without it the only way in is OpenID Connect.
+//! - `KO_DEV_TOKEN` bearer token for the admin. Dev tokens exist only when this is set; without
+//!   it the ways in are OpenID Connect and emailed links (`KO_MAIL_PROVIDER`). One of the three
+//!   is required (spec 0217). The sign-in page offers a box for the token only with
+//!   `KO_DEV_TOKEN_SIGNIN=on` (unset: only when there is no other way in).
 //! - `KO_OIDC_ISSUER`, `KO_OIDC_CLIENT_ID`, `KO_OIDC_CLIENT_SECRET`, `KO_OIDC_NAME` (button
 //!   label), `KO_OIDC_ALLOWED_DOMAINS` (optional, comma separated) and `KO_PUBLIC_URL` (the
 //!   server's public URL, for the redirect URI and the same-origin check) turn on sign-in.
@@ -522,18 +524,40 @@ pub async fn dev_bootstrap_shared(
     }
 }
 
+/// The server needs at least one way in (spec 0217): a dev token, OpenID Connect, or sign-in by
+/// emailed link. The message names the variables, never a value.
+pub fn way_in(get: Lookup<'_>) -> Result<(), String> {
+    if ["KO_DEV_TOKEN", "KO_OIDC_ISSUER", "KO_MAIL_PROVIDER"]
+        .iter()
+        .any(|name| set(get, name).is_some())
+    {
+        Ok(())
+    } else {
+        Err(
+            "no way to sign in: set KO_MAIL_PROVIDER (sign-in by emailed link), KO_OIDC_ISSUER \
+             (OpenID Connect) or KO_DEV_TOKEN (a bearer token for the dev admin)"
+                .to_owned(),
+        )
+    }
+}
+
 async fn run() -> Result<(), String> {
+    ko_api::startup::mark("process started");
+    ko_worker::set_start_step_hook(ko_api::startup::mark);
     let bind = var("KO_BIND").unwrap_or_else(|| "127.0.0.1:8080".to_owned());
     let slug = var("KO_DEV_TENANT").unwrap_or_else(|| "dev".to_owned());
     let email = var("KO_DEV_ADMIN_EMAIL").unwrap_or_else(|| "admin@dev.example".to_owned());
     let dev_token = var("KO_DEV_TOKEN");
-    if dev_token.is_none() && var("KO_OIDC_ISSUER").is_none() {
-        return Err(
-            "neither KO_DEV_TOKEN nor KO_OIDC_ISSUER is set: choose a bearer token for the dev \
-             admin or configure sign-in"
-                .to_owned(),
+    way_in(&env_lookup)?;
+    if dev_token.as_deref().is_some_and(|t| t.trim().len() < 32) {
+        tracing::warn!(
+            "KO_DEV_TOKEN is shorter than 32 characters: use a long random value, or unset it and \
+             sign in by email"
         );
     }
+    let addr: SocketAddr = bind
+        .parse()
+        .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
     let store_kind = store_kind_from(&env_lookup)?;
     // A server that exits when idle must not forget anything it knows: with the graphs in memory
     // it would. With the Postgres store the graphs, the registry, the queue, the sessions and the
@@ -547,20 +571,27 @@ async fn run() -> Result<(), String> {
         );
     }
     let models = models_from_env().map_err(|e| e.message)?;
+    // Bind the port now, before the store and the tenant are ready, and serve the UI files from
+    // it: after an idle stop the browser downloads and compiles the app during the start
+    // instead of after it. Everything else waits for the full server (see `ko_api::early`).
+    ko_api::early::start(addr, ui_dir_from_env().as_deref())
+        .await
+        .map_err(|e| format!("cannot listen on {bind}: {e}"))?;
     let info = models.chat.info();
     let (provider, model) = (info.name, info.model);
     // Everything else the environment configures (database, vault, index, speech, quotas,
     // Slack) is read in one place, shared with `ko-server-omnigraph`. Tenants choose their own
     // provider in Settings; this environment's is their default.
-    let assembled = assemble(
-        &env_lookup,
-        backend_from(&env_lookup, store_kind).await?,
-        models,
-        dev_token.is_some(),
-    )
-    .await
-    .map_err(|e| e.0)?;
+    let backend = backend_from(&env_lookup, store_kind).await?;
+    ko_api::startup::mark("knowledge store ready");
+    let assembled = assemble(&env_lookup, backend, models, dev_token.is_some())
+        .await
+        .map_err(|e| e.0)?;
+    ko_api::startup::mark("control plane ready");
     let runtime = assembled.runtime.clone();
+    // A tenant's crash repair (sources a crash left un-ingested) runs beside the start and the
+    // first request instead of before them: on Fly it took about a second of every wake.
+    runtime.repair_in_background();
 
     // Without a dev token the tenant is still created; the unused token is random and never
     // registered with the server.
@@ -583,10 +614,8 @@ async fn run() -> Result<(), String> {
         }
     }
     .map_err(|e| format!("could not bootstrap tenant `{slug}`: {e}"))?;
+    ko_api::startup::mark("tenant ready");
 
-    let addr: SocketAddr = bind
-        .parse()
-        .map_err(|_| format!("KO_BIND is not a socket address: {bind}"))?;
     tracing::info!(
         tenant = %slug,
         %provider,
@@ -606,6 +635,10 @@ async fn run() -> Result<(), String> {
     .map_err(|e| e.message)?;
     if let Some(sessions) = assembled.sessions.clone() {
         sign_in = sign_in.with_sessions(sessions);
+    }
+    // Refused sign-ins that name no workspace (a bad link, a bad token) are audited in this one.
+    if let Ok(Some(tenant)) = runtime.registry().by_slug(&slug).await {
+        sign_in = sign_in.with_audit_tenant(tenant.id);
     }
     // The embedding index lives in memory, whichever store holds the graphs: refill it for every
     // tenant after a start.
@@ -656,5 +689,32 @@ fn main() -> ExitCode {
             eprintln!("ko-server: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod way_in_tests {
+    use super::way_in;
+
+    fn env(
+        pairs: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Option<String> + Sync {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn mail_alone_is_a_way_in() {
+        assert!(way_in(&env(&[("KO_MAIL_PROVIDER", "resend")])).is_ok());
+        assert!(way_in(&env(&[("KO_OIDC_ISSUER", "https://id.example")])).is_ok());
+        assert!(way_in(&env(&[("KO_DEV_TOKEN", "x")])).is_ok());
+        let none = way_in(&env(&[("KO_DEV_TOKEN", "  ")])).unwrap_err();
+        assert!(none.contains("KO_MAIL_PROVIDER") && none.contains("KO_DEV_TOKEN"));
+        assert!(way_in(&env(&[])).is_err());
     }
 }

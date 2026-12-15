@@ -52,6 +52,17 @@ services:
       KO_OIDC_NAME: Local test sign-in
       KO_INSECURE_COOKIES: "1"
 
+      # Sign-in by emailed link (spec 0208). Off while KO_MAIL_PROVIDER is empty; `resend` turns
+      # it on and then needs KO_MAIL_FROM (a sender on a domain verified with the provider) and
+      # KO_MAIL_API_KEY, or the server does not start. Links use KO_PUBLIC_URL above.
+      # KO_BOOTSTRAP_ADMIN_EMAIL: made an admin member of KO_DEV_TENANT at start if it has no
+      # active admin member. KO_MAIL_API_KEY and KO_BOOTSTRAP_ADMIN_EMAIL are secrets: set them
+      # in deploy/.env, never here.
+      KO_MAIL_PROVIDER: ${KO_MAIL_PROVIDER:-}
+      KO_MAIL_FROM: ${KO_MAIL_FROM:-}
+      KO_MAIL_API_KEY: ${KO_MAIL_API_KEY:-}
+      KO_BOOTSTRAP_ADMIN_EMAIL: ${KO_BOOTSTRAP_ADMIN_EMAIL:-}
+
       # The vault: sealed sources (so a source can be erased), provider keys and the Slack mapping.
       # Both variables are needed. KO_MASTER_KEY is 32 random bytes, base64: set it in
       # deploy/.env. Losing it makes everything in the vault unreadable.

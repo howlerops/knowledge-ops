@@ -6,7 +6,11 @@ name: deploy-fly
 # are set once with `fly secrets set` on the owner's machine, never here. See docs/DEPLOY-FLY.md,
 # "First deployment".
 #
-# NOTHING IN THIS WORKFLOW HAD BEEN RUN BEFORE 2026-12-09. Every flyctl flag and the install script are UNVERIFIED.
+# Runs since 2026-12-09 have deployed the build path. UNVERIFIED until GitHub runs them (spec
+# 0215): the gate job, the `image` rollback input and the build arguments for /healthz.
+#
+# Spec 0215: a deploy runs only from main or claude/knowledge-engine-planning-02h8j7, and only
+# after the `ci` and `ui` workflows concluded success on the same commit (the `gate` job below).
 #
 # One Machine only: this workflow never scales the count (`--ha=false` keeps flyctl from adding a
 # second Machine; docs/HANDOFF.md: one process per tenant graph).
@@ -34,17 +38,109 @@ on:
         required: false
         default: ""
         type: string
+      image:
+        description: "Rollback: an image this app already ran, registry.fly.io/<app>:<tag> or registry.fly.io/<app>@sha256:<digest> (see `fly releases --image`); redeployed without a build. Empty builds this commit."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
-# Two deploys of one app at once would be two writers.
+# Two deploys of one app at once would be two writers. One group per app, whatever started the
+# run (a request-file push deploys knowledge-ops, as a dispatch for it does).
 concurrency:
-  group: deploy-fly-${{ inputs.app || 'from-request-file' }}
+  group: deploy-fly-${{ inputs.app || 'knowledge-ops' }}
   cancel-in-progress: false
 
 jobs:
+  # Spec 0215. Reads workflow runs only (actions: read, no contents, no secrets). Fails unless the
+  # run's branch is allowed and, for a build, the ci and ui runs on this very commit concluded
+  # success. ci runs on the pull request's head commit (pull_request) and on pushes to main; ui
+  # on pull requests that touch the UI, its own request file and the deploy requests (spec 0224,
+  # so main has one too); so the runs are looked up by
+  # head_sha across events, and the newest run of each event must be green.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      REF: ${{ github.ref }}
+      SHA: ${{ github.sha }}
+      IMAGE: ${{ inputs.image }}
+    steps:
+      - name: Allowed branch, then green ci and ui on this commit
+        run: |
+          set -euo pipefail
+          case "$REF" in
+            refs/heads/main | refs/heads/claude/knowledge-engine-planning-02h8j7) ;;
+            *)
+              echo "::error::Deploys run only from main or claude/knowledge-engine-planning-02h8j7; this run is on ${REF}."
+              exit 1 ;;
+          esac
+          case "$SHA" in
+            '' | *[!0-9a-f]*)
+              echo "::error::The commit id is not lowercase hex."
+              exit 1 ;;
+          esac
+          if [ -n "$IMAGE" ]; then
+            echo "Rollback to an image that an earlier deploy built and gated: not waiting for CI on ${SHA}."
+            echo "Rollback: CI not awaited (image deploy)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          start=$(date +%s)
+          limit=$((60 * 60))   # the longest wait for the runs to finish
+          appear=$((15 * 60))  # the longest wait for a run to exist at all
+          while :; do
+            elapsed=$(( $(date +%s) - start ))
+            waiting=""
+            for wf in ci.yml ui.yml; do
+              # The newest run of each event on this commit: "event status conclusion url".
+              if ! runs=$(gh api -X GET "repos/${REPO}/actions/workflows/${wf}/runs" \
+                    -f head_sha="$SHA" -f per_page=100 \
+                    --jq '.workflow_runs | group_by(.event) | map(max_by(.id)) | .[] | "\(.event) \(.status) \(.conclusion // "none") \(.html_url)"'); then
+                echo "could not read the runs of ${wf}; trying again"
+                waiting="$waiting $wf"
+                continue
+              fi
+              if [ -z "$runs" ]; then
+                if [ "$elapsed" -ge "$appear" ]; then
+                  echo "::error::No ${wf} run on ${SHA} after $((appear / 60)) minutes. A deploy needs green ci and ui runs on the same commit (a commit with [skip ci], or a branch with no open pull request, gets none). See docs/DEPLOY-FLY.md, Deploys wait for CI."
+                  exit 1
+                fi
+                echo "${wf}: no run on this commit yet"
+                waiting="$waiting $wf"
+                continue
+              fi
+              while read -r event status conclusion url; do
+                if [ "$status" != "completed" ]; then
+                  echo "${wf} (${event}): ${status} ${url}"
+                  waiting="$waiting $wf"
+                elif [ "$conclusion" != "success" ]; then
+                  echo "::error::${wf} (${event}) concluded ${conclusion} on ${SHA}: not deploying. ${url}"
+                  exit 1
+                else
+                  echo "${wf} (${event}): success ${url}"
+                fi
+              done <<< "$runs"
+            done
+            if [ -z "$waiting" ]; then
+              echo "ci and ui are green on ${SHA}."
+              echo "ci and ui green on ${SHA}." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$elapsed" -ge "$limit" ]; then
+              echo "::error::Still waiting for${waiting} after $((limit / 60)) minutes: not deploying."
+              exit 1
+            fi
+            sleep 30
+          done
+
   deploy:
+    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -52,6 +148,8 @@ jobs:
       APP: ${{ inputs.app || 'knowledge-ops' }}
       REGION: ${{ inputs.region }}
       FLYCTL_VERSION: ${{ inputs.flyctl_version }}
+      IMAGE: ${{ inputs.image }}
+      COMMIT: ${{ github.sha }}
       # Only whether the secret exists; the value is never copied into a step's text.
       HAVE_TOKEN: ${{ secrets.FLY_API_TOKEN != '' }}
     steps:
@@ -77,6 +175,18 @@ jobs:
               echo "::error::flyctl_version has characters a version does not."
               exit 1 ;;
           esac
+          # A rollback image must be this app's own, by tag or digest, and nothing else.
+          if [ -n "$IMAGE" ]; then
+            case "$IMAGE" in
+              *[!A-Za-z0-9_.:/@-]*)
+                echo "::error::image has characters an image reference does not."
+                exit 1 ;;
+            esac
+            if [ "${#IMAGE}" -gt 200 ] || ! printf '%s' "$IMAGE" | grep -Eqx "registry\.fly\.io/${APP}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})"; then
+              echo "::error::image must be registry.fly.io/${APP}:<tag> or registry.fly.io/${APP}@sha256:<64 hex>, an image this app already ran (fly releases --image -a ${APP})."
+              exit 1
+            fi
+          fi
 
       # This repository uses SHA-256 object ids, which actions/checkout cannot fetch (the same
       # step as ci.yml). No third-party action is used in this workflow, so there is nothing to pin.
@@ -113,6 +223,7 @@ jobs:
       # (read before use, ADR 0004) downloads the release tarball for NSH_VERSION, checks its
       # sha256 file and puts `nsh` in ~/.local/bin. The version is the one apps/ui/README.md pins.
       - name: Build the web UI
+        if: env.IMAGE == ''
         env:
           NSH_VERSION: v0.8.0
         run: |
@@ -143,33 +254,51 @@ jobs:
           printf 'OPENAI_API_KEY=%s\n' "$MODEL_KEY" | flyctl secrets import --stage --app "$APP" >/dev/null
           echo "OPENAI_API_KEY staged on $APP"
 
+      # A build deploy passes the commit and the build time, which /healthz then reports (spec
+      # 0215). A rollback (`image`) deploys that image as it is: no build, no UI build.
       - name: Deploy
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           set -eu
           flyctl version
-          set -- --remote-only --ha=false --app "$APP" \
-            --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server \
-            --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps
+          if [ -n "$IMAGE" ]; then
+            set -- --image "$IMAGE" --ha=false --app "$APP" --config deploy/fly/fly.toml
+            echo "Rollback of ${APP} to ${IMAGE}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            set -- --remote-only --ha=false --app "$APP" \
+              --config deploy/fly/fly.toml --dockerfile deploy/fly/Dockerfile.server \
+              --build-arg UI_DIR=apps/ui/.nsh/out/KnowledgeOps \
+              --build-arg "KO_BUILD_COMMIT=${COMMIT}" \
+              --build-arg "KO_BUILD_TIME=${built_at}"
+          fi
           if [ -n "$REGION" ]; then
             set -- "$@" --primary-region "$REGION"
           fi
           flyctl deploy "$@"
 
       # /healthz needs no token. A Machine that stopped by itself is started by this request, so
-      # the first answers can be slow or fail while it starts: try for about five minutes.
+      # the first answers can be slow or fail while it starts: try for about five minutes. After a
+      # build deploy the answer must also name this commit (spec 0215), so an old Machine still
+      # answering does not pass the check; after a rollback the commit is only shown.
       - name: Check /healthz
         run: |
           set -eu
           url="https://${APP}.fly.dev/healthz"
           for i in $(seq 1 30); do
-            if curl -fsS --max-time 20 -o /dev/null "$url"; then
-              echo "healthy after attempt $i: $url"
-              exit 0
+            if body="$(curl -fsS --max-time 20 "$url")"; then
+              got="$(printf '%s' "$body" | jq -r '.commit // "none"' 2>/dev/null || echo unreadable)"
+              if [ -n "$IMAGE" ] || [ "$got" = "$COMMIT" ]; then
+                echo "healthy after attempt $i: $url, commit $got"
+                echo "/healthz: commit $got" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              echo "attempt $i: healthy, but serving commit $got, not $COMMIT yet"
+            else
+              echo "attempt $i: not healthy yet"
             fi
-            echo "attempt $i: not healthy yet"
             sleep 10
           done
-          echo "::error::${url} was not healthy within about five minutes. Check 'fly logs -a ${APP}' and 'fly status -a ${APP}'."
+          echo "::error::${url} did not answer healthy with commit ${COMMIT} within about five minutes. Check 'fly logs -a ${APP}' and 'fly status -a ${APP}'."
           exit 1

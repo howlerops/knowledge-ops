@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Refuse a patch that an agent should not be able to land. Deliberately strict.
 
-usage: guard_patch.py PATCH [--tree DIR]
+usage: guard_patch.py PATCH [--tree DIR] [--lane ui|wide]
 
 PATCH is `git diff --binary --full-index --no-renames` output. Exit 0 when allowed, 1 with a
 list of `refused: <path>: <why>` lines when not, 2 when the patch cannot be understood (which
-also refuses it). With --tree DIR (after the patch was applied there) every touched file is
-also checked on disk: regular file, not a link, at most 1 MiB.
+also refuses it), 3 when the only problem is that a path is outside the lane (the workflow
+reports `outside_lane`, docs/specs/0220 rule 9). With --tree DIR (after the patch was applied
+there) every touched file is also checked on disk: regular file, not a link, at most 1 MiB.
+
+--lane ui (the lane every request starts in) also refuses any path not under `apps/ui/`.
+--lane wide, and no --lane, is the guard below and nothing more.
 
 Refused (docs/DEV-REQUESTS.md lists the same):
   * any change under .github/ or scripts/dev/
@@ -224,6 +228,15 @@ def lock_problem(path, touched):
     return "lock file changed without its manifest (%s)" % " or ".join(manifests)
 
 
+OUTSIDE_LANE = "outside the app's screens (apps/ui/); an engineer can allow wider changes"
+
+
+def lane_problems(changes, lane):
+    if lane != "ui":
+        return []
+    return [(c.path, OUTSIDE_LANE) for c in changes if not c.path.startswith("apps/ui/")]
+
+
 def check(changes):
     refused = []
     seen = {}
@@ -281,15 +294,29 @@ def printable(path):
     return "".join(ch if ch.isprintable() else "?" for ch in path)[:200]
 
 
+USAGE = "usage: guard_patch.py PATCH [--tree DIR] [--lane ui|wide]"
+
+
 def main(argv):
     args = argv[1:]
     tree = None
-    if len(args) == 3 and args[1] == "--tree":
-        tree = args[2]
-        args = args[:1]
-    if len(args) != 1:
-        print("usage: guard_patch.py PATCH [--tree DIR]", file=sys.stderr)
+    lane = "wide"
+    rest = []
+    i = 0
+    while i < len(args):
+        if args[i] in ("--tree", "--lane") and i + 1 < len(args):
+            if args[i] == "--tree":
+                tree = args[i + 1]
+            else:
+                lane = args[i + 1]
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    if len(rest) != 1 or lane not in ("ui", "wide"):
+        print(USAGE, file=sys.stderr)
         return 2
+    args = rest
     data = pathlib.Path(args[0]).read_bytes()
     if len(data) > MAX_PATCH:
         print("refused: (patch): over 8 MiB")
@@ -299,14 +326,18 @@ def main(argv):
         refused = check(changes)
         if tree is not None and not refused:
             refused = check_tree(changes, tree)
+        outside = lane_problems(changes, lane)
     except Unreadable as e:
         print(f"refused: (patch): {e}")
         return 2
-    for path, why in refused:
+    for path, why in refused + outside:
         print(f"refused: {printable(path)}: {why}")
     if refused:
-        print(f"::error::patch refused: {len(refused)} problem(s); see the list above")
+        print(f"::error::patch refused: {len(refused) + len(outside)} problem(s); see the list above")
         return 1
+    if outside:
+        print(f"::error::patch outside the lane: {len(outside)} file(s) not under apps/ui/")
+        return 3
     print(f"patch allowed: {len(changes)} file(s)")
     return 0
 

@@ -691,3 +691,49 @@ erasures stay pending and the tick keeps answering `Blocked`. Test: `a_blocked_p
 - `RecheckStart::AlreadyRunning` is an `Ok` variant (the API makes it a 409), not an error.
 - The settle sweep is not run by the pass (one uncapped call per claim per open conflict; redundant).
 - Tests: `tests/recheck.rs`.
+
+## Files beside the lane (spec 0216)
+
+- `ExtractFile` is leased like any lane job but runs beside the lane (`Lane::Detached`, at most
+  `MAX_EXTRACT_READS` per process): `Files::prepare_extract` holds no lane; only
+  `record_extract`, the index update and the queuing of the ingest take it. An item erased while
+  it was read gets nothing written back. A part whose transcription failed is queued again as a
+  new job (the file counts its own attempts), so a long file that keeps progressing is never
+  dead-lettered by the queue's count. A dead-lettered `ExtractFile` marks its item `Failed`.
+- A file's sources are ingested `FILE_INGEST_BATCH` (4) at a time: `Ingest` of a batch plus
+  `IngestFile { from }` for the rest, at the back of the queue, so other work runs between batches.
+  `IngestFile` of an erased file, or one no longer the company's knowledge, ends the chain. Repair
+  leaves the sources of a waiting chain alone.
+- `run_until_idle` looks at the queue again every `LOOK_AGAIN` (250 ms) while work beside the
+  lane runs, so a long read does not hold up jobs queued after it.
+- `Tick` runs `TenantRuntime::sweep_stuck_files` (Pending for `STUCK_FILE_AFTER` with no job
+  waiting, leased or being read in this process: queued again up to `ko_files::MAX_REQUEUES`
+  times, then `Failed` with `STUCK_FILE_REASON`), sweeps expired uploads in parts and media job
+  dirs of dead processes.
+- `Runtime::set_media_config` / `set_free_space_probe` change every tenant's `Files` (shared by
+  clones); tests use them instead of the environment.
+- Claim extraction itself was split into a plan and a write by spec 0225 and runs beside the
+  lane in staged `Ingest` groups (and, since spec 0226, in a finished interview's ingest).
+
+## Detect, re-check batches and interview work beside the lane (spec 0226)
+
+- With `with_model_phase_in_flight` 2 or more, `run_lane_once` hands a lone `Detect`,
+  `RecheckConflicts` or `InterviewWork` job to `worker/beside.rs` (`Lane::Detached`); `0`/`1`
+  keeps `run_in_lane` (and `recheck::run_batch`, `work_interview` with `OnLane`).
+- `Detect` and a batch take their `Flight` place on the lane at start (a batch reads its pass
+  there: `recheck::begin`), plan beside the lane after their turn, apply and settle on the lane
+  (`check_beside`: erased claims dropped before the plan and again before the apply; stale plan
+  made again `MAX_REPLANS` times, then `detect` on the lane). A batch ends with `recheck::end`
+  (same counters; the counted model also counts the requests of a plan made again). A lost head
+  race reruns the job whole on the lane (`after_failure`).
+- `InterviewWork` holds no lane while the interviewer's question is asked; its completion and
+  flag writes take the lane (`InterviewLane::enter`), and a finished interview's sources go
+  through the staged ingest (`start_group`, `extract_beside`, `finish_ingest`) inside the job. It
+  counts toward the bound once it holds its interview's lock (`InterviewLane::working`), so a
+  duplicate job that waits for the lock holds up nothing. Lock order: interview lock, then lane.
+  A staged interview job is therefore never rerun with the lane held: a lost race is rerun beside
+  the lane (`head_moved_retries` times), then the queue's rule.
+- `DetectPlan::unchecked` (ko-conflict) carries the claims without a usable answer through
+  `apply_detect`, so a batch beside the lane counts `unchecked` and `hold` as `detect` did.
+- Tests: `tests/model_calls_beside_lane.rs`; `recheck.rs::live_saves_wait_for_one_batch_at_most`
+  runs at cap 1 (the on-lane bound it states).

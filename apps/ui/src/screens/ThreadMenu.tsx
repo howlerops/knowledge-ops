@@ -2,6 +2,7 @@ import { signal, Text, View } from "nsh";
 import { Menu, MenuItem } from "nsh/base";
 import { deleteCurrent, renameCurrent, threadAction } from "../state/thread";
 import { Button, FOCUS, TextButton } from "../ui/Button";
+import { touchMin } from "../state/shell";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { ErrorLine } from "../ui/Text";
@@ -50,6 +51,7 @@ export function ThreadMenu(props: { title: string }) {
       role="button"
       focusable
       accessibilityLabel="Conversation menu"
+      style={{ minWidth: touchMin(32), minHeight: touchMin(32) }}
       class={`h-8 w-8 items-center justify-center rounded-(--radius-control) ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name="dots" tone="text-2" />

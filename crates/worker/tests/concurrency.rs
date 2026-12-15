@@ -398,7 +398,9 @@ async fn jobs_of_different_tenants_run_in_parallel() {
     let worker = Worker::new(rt);
     let (x, y) = tokio::join!(worker.run_until_idle(ts()), worker.run_until_idle(ts()));
 
-    assert_eq!((x, y), (1, 1));
+    // Each job ran once. Which drain ran which is not the point: since spec 0225 a group's
+    // extraction runs beside the lane, so one drain may start both and run them side by side.
+    assert_eq!(x + y, 2);
     assert_eq!(spy.max_inflight.load(Ordering::SeqCst), 2);
     assert_eq!(a.claims().await.len(), 1);
     assert_eq!(b.claims().await.len(), 1);

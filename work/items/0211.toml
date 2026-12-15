@@ -1,0 +1,9 @@
+id = "0211"
+title = "Documents by the answer they came from, list fields, blocks in the scripted server"
+spec = "docs/specs/0211-documents-by-origin.md"
+wave = "113"
+kind = "code"
+depends_on = ["0205", "0206"]
+owns = ["crates/files/**", "crates/api/src/files.rs", "crates/api/src/lib.rs", "crates/api/examples/**", "crates/api/tests/files_documents.rs", "crates/api/tests/files_origin.rs", "crates/api/AGENTS.md"]
+crates = ["ko-files", "ko-api"]
+harness = "claude-code-standard"

@@ -7,6 +7,7 @@ import { add, busyPerson, closeShare, openShare, query, remove, results, search,
 import { current } from "../state/thread";
 import { composition } from "../state/composing";
 import { Button, FOCUS, IconButton } from "../ui/Button";
+import { fieldText, touchMin } from "../state/shell";
 import { Icon } from "../ui/Icon";
 import { Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
@@ -97,7 +98,7 @@ function PanelContent() {
       </View>
       <If when={owner()}>
         <View class="gap-2">
-          <View class="h-9 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 focus-within:border-accent">
+          <View class="h-9 flex-row items-center gap-2 rounded-(--radius-control) border border-control bg-surface px-3 focus-within:border-accent">
             <Icon name="search" tone="text-2" />
             <Input
               ref={input}
@@ -106,7 +107,7 @@ function PanelContent() {
               value={query()}
               onChange={({ value }) => search(value)}
               onCompositionChange={ime.onCompositionChange}
-              class="min-w-0 flex-1 bg-transparent text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2"
+              class={`min-w-0 flex-1 bg-transparent ${fieldText()} text-text placeholder:text-text-2`}
             />
           </View>
           <View style={{ maxHeight: 220 }}>
@@ -149,7 +150,7 @@ export function ShareControl() {
       role="button"
       focusable
       accessibilityLabel={label()}
-      class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
+      class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-control bg-surface px-3 ${TC()} hover:bg-surface-2 ${FOCUS}`}
     >
       <Icon name={owner() ? "share" : "users"} tone="text" />
       <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{label()}</Text>
@@ -178,7 +179,8 @@ export function ShareControl() {
         <BaseButton
           onPress={openShare}
           accessibilityLabel={label()}
-          class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-border bg-surface px-3 hover:bg-surface-2 ${FOCUS}`}
+          style={{ minHeight: touchMin(32), minWidth: touchMin(32) }}
+          class={`h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-control bg-surface px-3 hover:bg-surface-2 ${FOCUS}`}
         >
           <Icon name={owner() ? "share" : "users"} tone="text" />
           <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-text">{label()}</Text>

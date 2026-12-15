@@ -127,7 +127,8 @@ pub(crate) async fn enforce(
 }
 
 /// Refuses an upload of `incoming` bytes when the tenant's stored files plus it would pass the
-/// storage limit. `stored` is what the tenant keeps now.
+/// storage limit. `stored` is what the tenant keeps now, its unfinished uploads included (spec
+/// 0216). The words are plain; the numbers are in the details.
 pub(crate) fn enforce_storage(
     extras: &ApiExtras,
     stored: u64,
@@ -137,9 +138,7 @@ pub(crate) fn enforce_storage(
         Some(limit) if stored.saturating_add(incoming) > limit => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "quota_exceeded",
-            format!(
-                "this workspace has reached its storage limit of {limit} bytes for uploaded files; erase a file you no longer need or ask an admin to raise the limit"
-            ),
+            "Your workspace is out of storage space for files. Delete some files or ask an admin for more space.",
         )
         .with_details(json!({ "limit": limit, "resource": "storage bytes", "stored": stored }))),
         _ => Ok(()),

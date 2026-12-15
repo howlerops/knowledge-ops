@@ -445,3 +445,115 @@ async fn held_sources_are_the_unshared_ones() {
     assert!(e.files.held_sources(&e.admin_ctx()).await.is_err());
     let _ = e.store.log(&e.sys(), &Ref::main(), 1).await;
 }
+
+// ------------------------------------------------------------------------- spec 0216
+
+#[tokio::test]
+async fn prepare_then_record_writes_nothing_for_an_erased_item() {
+    let e = Env::new().await;
+    let sys = e.sys();
+    let item = e
+        .put(
+            e.admin,
+            "plan.txt",
+            b"The pelican plan is secret.".to_vec(),
+            Placement::Company,
+        )
+        .await;
+    // Read without any lock (the worker's way), then erased before the result is written.
+    let prepared = e.files.prepare_extract(&sys, item.id).await.unwrap();
+    assert!(prepared.needs_record());
+    assert_eq!(prepared.item(), item.id);
+    e.files
+        .erase(&e.admin_ctx(), item.id, ts(20))
+        .await
+        .unwrap();
+    let head = e.head().await;
+    assert!(matches!(
+        e.files.record_extract(&sys, &prepared).await,
+        Err(FilesError::UnknownItem(_))
+    ));
+    assert_eq!(e.head().await, head, "nothing was committed");
+    assert!(!e.history_text().await.contains("pelican"));
+
+    // A file that is still there is recorded once; a second record of the same read does not
+    // write again.
+    let kept = e
+        .put(
+            e.admin,
+            "terms.txt",
+            b"Net 30.".to_vec(),
+            Placement::Company,
+        )
+        .await;
+    let prepared = e.files.prepare_extract(&sys, kept.id).await.unwrap();
+    let first = e.files.record_extract(&sys, &prepared).await.unwrap();
+    assert!(first.written);
+    let second = e.files.record_extract(&sys, &prepared).await.unwrap();
+    assert!(!second.written);
+    // And a read of a file already recorded needs no record at all.
+    let again = e.files.prepare_extract(&sys, kept.id).await.unwrap();
+    assert!(!again.needs_record());
+}
+
+#[tokio::test]
+async fn stuck_items_are_requeued_then_given_up() {
+    let e = Env::new().await;
+    let sys = e.sys();
+    let item = e
+        .put(e.admin, "notes.txt", b"Notes.".to_vec(), Placement::Company)
+        .await;
+    assert_eq!(item.extraction, Extraction::Pending);
+    // Only the system lists them.
+    assert!(e.files.stuck_items(&e.admin_ctx(), ts(20)).await.is_err());
+    // Uploaded at ts(10): not stuck as of an earlier time, stuck as of a later one.
+    assert!(e.files.stuck_items(&sys, ts(5)).await.unwrap().is_empty());
+    let stuck = e.files.stuck_items(&sys, ts(20)).await.unwrap();
+    assert_eq!(stuck.len(), 1);
+    assert_eq!((stuck[0].item, stuck[0].requeued), (item.id, 0));
+
+    // Each time it is queued again is counted on the item.
+    assert_eq!(e.files.note_requeued(&sys, item.id).await.unwrap(), 1);
+    assert_eq!(
+        e.files.note_requeued(&sys, item.id).await.unwrap(),
+        ko_files::MAX_REQUEUES
+    );
+    let stuck = e.files.stuck_items(&sys, ts(20)).await.unwrap();
+    assert_eq!(stuck[0].requeued, ko_files::MAX_REQUEUES);
+    assert_eq!(
+        e.files
+            .get(&e.admin_ctx(), item.id)
+            .await
+            .unwrap()
+            .extraction,
+        Extraction::Pending
+    );
+
+    // Given up on: failed with plain words, and no longer stuck.
+    assert!(
+        e.files
+            .give_up(
+                &sys,
+                item.id,
+                "reading this file stopped too often; upload it again"
+            )
+            .await
+            .unwrap()
+    );
+    let failed = e.files.get(&e.admin_ctx(), item.id).await.unwrap();
+    assert_eq!(
+        failed.extraction,
+        Extraction::Failed {
+            why: "reading this file stopped too often; upload it again".to_owned()
+        }
+    );
+    assert!(e.files.stuck_items(&sys, ts(20)).await.unwrap().is_empty());
+    // A second give-up, or one for a file that is gone, changes nothing.
+    assert!(!e.files.give_up(&sys, item.id, "again").await.unwrap());
+    assert!(
+        !e.files
+            .give_up(&sys, ko_files::ItemId::new(), "gone")
+            .await
+            .unwrap()
+    );
+}

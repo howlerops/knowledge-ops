@@ -105,3 +105,18 @@ parallel against any database. Never point `KO_TEST_DATABASE_URL` at production.
 - `take_waiting` does not lease an erasure job while a refresh of its tenant is alive.
 - `ko-api`'s `PgJobQueue` and `SharedJobQueue` must forward the two methods (decode as `next_for_at`
   does); until they do, a server has only the in-process rules.
+
+## Change requests (specs 0220 to 0223)
+
+- `src/dev.rs`: `PgDevRequests` with plain row types; `ko-api`'s `dev/pg.rs` adapts it to
+  `ChangeRequests`, like `PgTicketStore`. Migrations 8 to 11: `dev_change_requests`, `dev_runs`
+  (builds counted per calendar month, UTC), `dev_events`, `dev_notifications`, `dev_screenshots`,
+  `dev_canaries`, `dev_shape_calls`, `dev_access`, `dev_access_changes`.
+- Limits hold across processes: filing counts and inserts under `pg_advisory_xact_lock` keyed by
+  the person; choosing the next request to dispatch is one transaction under one advisory lock
+  (count dispatched, move the oldest waiting by approval time, then creation). Tests:
+  `tests/dev_requests.rs` (two pools), `tests/dev_access.rs` (an access change and its audit row
+  commit together or not at all).
+- `requester_email` is stored (normalised) for notifications and never returned by a route.
+  `erase_person` blanks name, slug and address on a person's requests.
+

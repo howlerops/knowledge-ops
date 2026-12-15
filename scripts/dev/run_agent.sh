@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Run the configured coding agent on one validated request and capture its work as a patch.
 #
-# usage: scripts/dev/run_agent.sh REQUEST_DIR OUT_DIR      (run from the repository root)
+# usage: scripts/dev/run_agent.sh REQUEST_DIR OUT_DIR
+#        (run from the tree the agent works in: the repository root for a build, the fetched
+#        branch for a revise; this script and the prompt always come from the base checkout)
 #
-#   REQUEST_DIR  title.txt, description.md, route.txt (from prepare_request.py), outside the repo
+#   REQUEST_DIR  the files from prepare_request.py, outside the repo
 #   OUT_DIR      receives prompt.md, changes.patch, summary.md, reason.txt; outside the repo
 #
 # Environment (owner's choice, never read here beyond use):
@@ -12,6 +14,10 @@
 #                         summary. It runs with the repository as the working directory.
 #   KO_DEV_AGENT_KEY      the model key. Visible to the agent command and to nothing else.
 #   KO_DEV_AGENT_TIMEOUT  limit for the command, default 25m.
+#   KO_DEV_AGENT_MAX_TURNS  most turns the agent may take: a whole number 1 to 200, default 40
+#                         (repository variable). Exported to the agent command, which passes it
+#                         on (for a Claude Code style CLI: --max-turns "$KO_DEV_AGENT_MAX_TURNS").
+#                         Anything else is refused with invalid_request.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,6 +34,15 @@ fail() { # fail REASON MESSAGE
 if [ -z "${KO_DEV_AGENT_CMD:-}" ]; then
   fail not_configured "No agent is configured: set the repository variable KO_DEV_AGENT_CMD (and the secret KO_DEV_AGENT_KEY). See docs/DEV-REQUESTS.md. Nothing was opened."
 fi
+
+turns="${KO_DEV_AGENT_MAX_TURNS:-}"
+if [ -z "$turns" ]; then
+  turns=40
+fi
+if ! [[ "$turns" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$turns" -gt 200 ]; then
+  fail invalid_request "KO_DEV_AGENT_MAX_TURNS must be a whole number from 1 to 200. Nothing was opened."
+fi
+export KO_DEV_AGENT_MAX_TURNS="$turns"
 
 # Git commands here run in a tree the agent has just written to: switch off hooks and the
 # file-system monitor, which are the two ways a repository setting can run a program.

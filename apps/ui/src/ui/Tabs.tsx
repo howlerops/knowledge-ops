@@ -24,7 +24,7 @@ export function Segmented(props: {
     <Scroll horizontal scrollbar={false} class="max-w-full flex-none self-start">
     <Tabs
       accessibilityLabel={props.label}
-      class="flex-row gap-1 rounded-(--radius-pill) border border-glass-border bg-text/8 p-1"
+      class="flex-row gap-1 rounded-(--radius-pill) border border-control bg-text/8 p-1"
       indicatorClass="inset-y-1 rounded-(--radius-pill) bg-surface shadow-float dark:shadow-float-dark"
     >
       <Each of={props.items} key={(i) => i.id}>

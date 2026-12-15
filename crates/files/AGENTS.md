@@ -61,3 +61,75 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
   prove the files are rewritten clears and rebuilds the content index.
 - Tests: `tests/search.rs` (content, permissions, erasure, every filter against `list`, reads of a page of 50
   out of 5,000 with a counting store).
+
+## Documents and versions (spec 0205, ADR 0021, `docs.rs`, `tests/documents.rs`)
+
+- A document is a `FileItem` with `doc: Option<DocBody>` (kind, version, `dropped_through`, version rows,
+  origin, `retired`). Uploads of text types get the record on their first edit (extracted text sealed as v1).
+- Current text = the item's sources (ingest follows these). Each version's exact text is a vault secret
+  `ver:<item>:<rev>`; `text()`/`download()` return it when `doc` is set.
+- A save writes new sources and a new version row in one commit pinned at the head (`base_version` is
+  re-checked on a head race), then erases the superseded sources (`erase_source_for`, claims retracted).
+  The ids to erase are in `retired` in the same commit; `held_sources` keeps them out of ingest.
+- The create commit has empty `derived_from` on purpose: the graph deletes a node whose creating commit's
+  sources are all erased.
+- At most `max_versions` (default 200) rows are kept; the oldest secret is deleted and its row dropped,
+  `dropped_through` makes reading it `DocError::VersionGone`. `Files::erase` deletes every version secret.
+- `Files::erase_person_authorship` scrubs author and note under an `ErasureMark`; reads mask them at once.
+- Errors are `DocError` (wraps `FilesError`); `FilesError` is unchanged.
+
+## Documents by origin and list fields (spec 0211, `search.rs`, `tests/origin.rs`)
+
+- `FileQuery::origin_thread` keeps the items whose `doc.origin.thread` is that thread. The catalog `Entry` holds the
+  origin, so the filter reads no record. The caller's right to read the thread is checked once (`View::node`); if they
+  cannot, the page is empty with `total` 0 (same as for no documents).
+- `FileHit::doc` is a `DocState` (kind, version, editable, origin) for every hit, from the page's own records. The origin
+  is kept only when the caller can read its thread: the threads of the page's origins are read in the same `View::nodes`
+  call as the page (one call, one record per distinct thread, never one per row). `may_edit_by` and `kind_from` in
+  `docs.rs` are the one rule `doc_state` and the catalog share.
+
+## Video (spec 0214, `media.rs`, `chunks.rs`, `video.rs`, `uploads.rs`, `tests/video.rs`)
+
+- A video's bytes are sealed under the item's own key (`file:<id>`) in 4 MiB chunks on the media volume
+  (`<KO_VAULT_DIR>/media/blobs/<tenant>/<item>/c-%08d`, key frames `f-%04d`), not as vault secrets. Each chunk's
+  envelope names its place, so chunks cannot be swapped. `item.chunked` says the bytes live there; `download`,
+  `reader` (byte ranges, chunk by chunk) and erase all go through `ChunkStore`.
+- Erasing shreds the key first (every chunk and frame is unreadable at once), then removes the item's chunk dir.
+- `ffmpeg` runs only as a child process (`kill_on_drop`, a deadline on every step) on a plaintext copy in a job dir
+  under `<media>/tmp/job-<pid>-<uuid>`, removed on drop; leftovers older than 6 h are swept. One video job per
+  process (`lane()`); `begin_media_job` / `media_jobs_running` feed the idle exit in ko-api.
+- Audio goes to `SpeechToText` in WAV parts of `MediaConfig::part` (10 min) so memory stays bounded; segments are
+  moved onto the video's clock and grouped by `timed_paragraphs`. The text carries `[m:ss]` markers (second
+  precision); `parse_marker` reads them back for search snippets and `match.at_ms`. Do not change
+  `Transcript.segments`.
+- Frames are always taken (scene change, at most one per `frame_gap`, at most `max_frames`) and never described
+  unless the workspace's `describe_frames` is on (admins only) and a `FrameDescriber` is set.
+- Uploads in parts (`uploads.rs`) write parts straight as chunks; `UploadError` is separate because `FilesError`
+  is matched exhaustively in ko-api. A begin that declares a video is held to `video_cap`, anything else to the
+  per-file limit; `complete_upload` checks plan, labels, cap and quota again.
+- Tests make their fixtures with `ffmpeg` and print SKIPPED without it; CI installs it.
+
+## Disk, parts and progress (spec 0216, `space.rs`, `video.rs`, `uploads.rs`, `tests/space.rs`)
+
+- Free space: `check_space(ctx, incoming)` refuses bytes that would leave the volume of the media
+  directory under `MediaConfig::min_free_bytes` (`KO_MIN_FREE_MB`, 300 MB; 0 is off). What the
+  tenant's open uploads in parts still owe counts as used. A probe that cannot read the disk lets
+  the write through. Tests inject a number with `with_free_space_probe`; never the real disk.
+  `begin_upload`, `put_part` and a non-video `complete_upload` refuse with `UploadError::NoSpace`;
+  a video or long recording that cannot be copied is recorded `Failed` with plain words.
+  `FilesError` has no such variant (ko-api matches it exhaustively): the one-request upload is
+  checked by the route.
+- Open uploads (`open_upload_bytes`) count against the storage quota at their declared size, after
+  expired ones are swept.
+- The plaintext copy a video or audio is read from exists only in a job dir, which is removed on
+  drop; the first media job of a process and `sweep_media_leftovers` (the tick) remove the job
+  dirs of dead processes whatever their age.
+- `extract` = `prepare_extract` (slow, writes nothing to the graph) + `record_extract` (one pinned
+  commit after reading the item again: an erased item gets nothing). The worker runs the first
+  without the lane.
+- Videos and audio longer than one part keep their progress (`Part::Progress`, sealed under the
+  item key beside the chunks: shredding the key erases it): segments, next part, frames, and the
+  failures of the part that failed. A retry starts at that part; three failures of one part in a
+  row fail the item. The progress is removed once the result is recorded or given up.
+- Stuck items: `stuck_items`, `note_requeued` (counted on the item, at most `MAX_REQUEUES`) and
+  `give_up` (Failed with a reason). The worker decides which have no job.

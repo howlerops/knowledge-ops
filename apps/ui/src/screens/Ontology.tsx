@@ -376,7 +376,7 @@ export function Ontology() {
         </If>
         <If when={!showPropose() && proposalNote()}>{(t) => <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{t()}</Text>}</If>
 
-        <ErrorLine message={ontology.error() ? describeError(ontology.error()) : null} />
+        <ErrorLine message={ontology.error() ? describeError(ontology.error()) : null} onRetry={() => void ontology.refetch()} />
         <If when={ontology.state() === "pending" || ontology.state() === "unresolved"}>
           <Skeleton rows={2} />
         </If>

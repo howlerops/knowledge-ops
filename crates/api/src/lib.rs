@@ -12,15 +12,19 @@ mod custom;
 mod dev;
 mod directory;
 mod download;
+pub mod early;
 mod error;
 mod files;
 mod idle;
 mod interviews;
 mod local_mods;
+mod magic;
 mod mcp;
+mod members;
 mod model_settings;
 mod presets;
 mod quota;
+mod quotes;
 mod recheck;
 mod retry;
 mod routes;
@@ -30,6 +34,8 @@ mod shared_queue;
 mod signin;
 mod skills;
 mod slack;
+mod speech;
+pub mod startup;
 mod tenant_name;
 mod ui;
 mod views;
@@ -62,6 +68,17 @@ pub use dev::{
     MemoryRequests, NoDispatcher, RateWindow, Reported, RequestStatus, RequestsError, ResultReport,
     Screenshot,
 };
+// Specs 0220 to 0223 (additive).
+pub use dev::{
+    Budget as DevBudget, CiStart as DevCiStart, Confidence as DevConfidence, DISPATCH_FAILED,
+    DevLimits, DevRole, DispatchAction, Effects as DevEffects, Event as DevEvent,
+    EventKind as DevEventKind, FreeSpace as DevFreeSpace, Kind as DevKind, Lane as DevLane,
+    MAX_FOLLOW_UP_CHARS, NOT_CONFIGURED_MESSAGE, Notification as DevNotification,
+    NotificationKind as DevNotificationKind, Notify as DevNotify, PgChangeRequests,
+    Plan as DevPlan, Pointed as DevPointed, Question as DevQuestion, READY_FAILED, SCREEN_MAP,
+    Shape as DevShape, ShapeState as DevShapeState, Theme as DevTheme, Viewport as DevViewport,
+    erase_requester, shape_system_prompt,
+};
 pub use download::{MemoryTickets, PgTicketStore, TicketStore};
 pub use error::ApiError;
 pub use idle::{
@@ -71,7 +88,9 @@ pub use idle::{
     background_work, instrument, purge_status, run_idle_loop, serve_until, shutdown_grace_from,
     wait_for_signal,
 };
+pub use magic::START_FLOOR;
 pub use mcp::PROTOCOL_VERSION;
+pub use members::{Bootstrap, bootstrap_admin};
 pub use quota::Quotas;
 pub use serve::{
     DEFAULT_JOB_LEASE, DEFAULT_JOB_POLL, DEFAULT_PACK_REFRESH_DELAY, DevBootstrap, dev_bootstrap,
@@ -200,7 +219,7 @@ fn api_routes() -> Router<ApiState> {
     use routes::*;
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/v1/me", get(me))
+        .route("/v1/me", get(me).patch(members::rename_self))
         .route("/v1/tenant", patch(tenant_name::rename))
         .merge(dev::routes())
         .merge(recheck::routes())
@@ -210,6 +229,7 @@ fn api_routes() -> Router<ApiState> {
             post(create_interview).get(interviews::list),
         )
         .route("/v1/interviews/{id}/voice", post(interviews::voice))
+        .route("/v1/speech/transcribe", post(speech::transcribe))
         .route(
             "/v1/interviews/{id}/attachments",
             post(files::attach_interview).get(files::interview_attachments),
@@ -268,12 +288,26 @@ fn api_routes() -> Router<ApiState> {
                 .get(files::list),
         )
         .route("/v1/files/{id}", get(files::get).delete(files::erase))
-        .route("/v1/files/{id}/text", get(files::text))
+        // Documents written in the app and their versions (spec 0205). The static
+        // `documents` segment wins over `{id}`.
+        .route("/v1/files/documents", post(files::create_document))
+        .route(
+            "/v1/files/{id}/text",
+            get(files::text).put(files::save_text),
+        )
+        .route("/v1/files/{id}/versions", get(files::versions))
+        .route("/v1/files/{id}/versions/{n}", get(files::version))
+        .route(
+            "/v1/files/{id}/versions/{n}/restore",
+            post(files::restore_version),
+        )
         .route("/v1/files/{id}/content", get(files::content))
         .route("/v1/files/{id}/download-link", post(files::download_link))
         .route("/v1/files/{id}/perceptions", post(files::perceive))
         .route("/v1/files/{id}/share", post(files::share))
         .route("/v1/files/{id}/labels", put(files::put_labels))
+        // Video (spec 0214): uploads in parts, media settings, transcript and key frames.
+        .merge(files::video_routes())
         .route("/v1/search", get(search))
         .route("/v1/nodes/{id}", get(get_node))
         .route("/v1/ontology", get(get_ontology))
@@ -285,7 +319,7 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/ledger", get(ledger))
         .route("/v1/audit", get(audit::export))
         .route("/v1/sources/{id}", delete(admin::erase_source))
-        .route("/v1/people/{id}/erase", post(admin::erase_person))
+        .route("/v1/people/{id}/erase", post(members::erase_person))
         .route("/v1/roles", get(admin::list_roles))
         .route("/v1/roles/{role}/clearances", put(admin::put_clearances))
         .route("/v1/admin/reindex", post(admin::reindex))
@@ -328,6 +362,19 @@ fn api_routes() -> Router<ApiState> {
         .route("/auth/login", get(signin::login))
         .route("/auth/callback", get(signin::callback))
         .route("/auth/logout", post(signin::logout))
+        // Sign-in by emailed link, and the people it lets in (spec 0208).
+        .route("/auth/magic/start", post(magic::start))
+        .route("/auth/magic/verify", get(magic::verify))
+        .route("/auth/magic/finish", post(magic::finish))
+        .route("/v1/members", get(members::list).post(members::invite))
+        .route("/v1/members/{id}", patch(members::change))
+        .route("/v1/members/{id}/signin-link", post(members::signin_link))
+        // A person's own tokens for MCP clients (spec 0217).
+        .route(
+            "/v1/me/mcp-tokens",
+            get(mcp::list_tokens).post(mcp::create_token),
+        )
+        .route("/v1/me/mcp-tokens/{id}", delete(mcp::revoke_token))
         .route("/v1/settings/scim", get(scim::settings))
         .route(
             "/v1/settings/scim/token",

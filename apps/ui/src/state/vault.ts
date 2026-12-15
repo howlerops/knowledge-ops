@@ -10,9 +10,16 @@ import type { Extraction, FileChip, FileDetail, FileText, VaultItem } from "../a
 import { followUp } from "./erasures";
 import { go, replace, setVaultQuery } from "./router";
 import { me } from "./session";
+import { uploadInParts } from "./video";
 
 /** The server's default limit for one file. The server decides; this only saves a pointless upload. */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** The default per-workspace video cap (spec 0214): a video above MAX_FILE_BYTES goes up in parts. */
+export const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
+
+function isVideo(f: PickedFile): boolean {
+  return f.type.toLowerCase().startsWith("video/") || /\.(mp4|m4v|mov|webm|mkv)$/i.test(f.name);
+}
 
 // --- Words for sizes, types and reading states -------------------------------------------------
 
@@ -620,15 +627,20 @@ export type Sent = { ok: true; item: VaultItem; duplicate: boolean } | { ok: fal
 
 /** One picked file to the server, with the sentence to show if it cannot go. */
 export async function sendPicked(f: PickedFile, where: string, labels: string[]): Promise<Sent> {
-  if (f.status === "tooLarge" || f.file === null) {
+  const video = isVideo(f);
+  const limit = video ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
+  if (f.status === "tooLarge" || f.file === null || f.size > limit) {
     return {
       ok: false,
-      error: `${f.name} is larger than ${Math.round(MAX_FILE_BYTES / (1024 * 1024))} MB, the most that can be added. Split it into smaller files.`,
+      error: `${f.name} is larger than ${Math.round(limit / (1024 * 1024))} MB, the most that can be added${video ? " for a video" : ""}. Split it into smaller files.`,
     };
   }
   if (f.size === 0) return { ok: false, error: `${f.name} is empty, so there is nothing to add.` };
   try {
-    const up = await api.uploadFile(f.file, f.name, where, labels);
+    const up =
+      video && f.size > MAX_FILE_BYTES
+        ? ((await uploadInParts(f.file, f.name, where, labels, undefined, api.send)) as Awaited<ReturnType<typeof api.uploadFile>>)
+        : await api.uploadFile(f.file, f.name, where, labels);
     return { ok: true, item: up, duplicate: up.duplicate };
   } catch (e) {
     if (e instanceof ApiError && e.status === 501) return { ok: false, error: "This workspace has no file vault set up, so files cannot be added." };
@@ -639,7 +651,7 @@ export async function sendPicked(f: PickedFile, where: string, labels: string[])
 /** Opens the system picker. Resolves with the files chosen ([] when cancelled); a picker failure is said. */
 export async function pickFiles(multiple: boolean): Promise<{ files: PickedFile[]; error: string | null }> {
   try {
-    const files = await Picker.pickFiles({ multiple, limit: 10, maxSize: MAX_FILE_BYTES });
+    const files = await Picker.pickFiles({ multiple, limit: 10, maxSize: MAX_VIDEO_BYTES });
     return { files, error: null };
   } catch (e) {
     return { files: [], error: describeError(e) };
@@ -788,6 +800,7 @@ export function textLines(): string[] {
 export function closeItem(): void {
   detailRun++;
   batch(() => {
+    itemTab.set("details");
     detail.set(null);
     text.set(null);
     detailStatus.set("idle");
@@ -805,6 +818,12 @@ export const eraseAsk = signal(false);
 export const viewDraft = signal("");
 export const viewScope = signal<"item" | "personal" | "company">("item");
 export const labelDraft = signal<string | null>(null);
+/**
+ * The tab of the open file's sheet (its header stays put, the tab's body scrolls): Details, Versions or Access. It stays
+ * as it was while Up and Down move between files, and is Details again once the file is closed.
+ */
+export type ItemTab = "details" | "versions" | "access";
+export const itemTab = signal<ItemTab>("details");
 
 function resetItemActions(): void {
   batch(() => {
@@ -988,6 +1007,29 @@ export function shareChoices(d: FileDetail): { id: string; label: string }[] {
   return out;
 }
 
+/**
+ * Every audience the share list offers, whether the file has it or not (the list shows a check on those it has): each team
+ * the person is in, then everyone. A file in a team is visible to that team; a company file to all of them.
+ */
+export function shareOptions(d: FileDetail): { id: string; label: string; on: boolean; onHint: string }[] {
+  const out: { id: string; label: string; on: boolean; onHint: string }[] = [];
+  for (const t of me()?.teams ?? []) {
+    const on = d.placement === `team:${t.id}` || d.placement_kind === "company";
+    out.push({ id: `team:${t.id}`, label: `the ${t.name} team`, on, onHint: "Can see it" });
+  }
+  out.push({ id: "company", label: "everyone in the company", on: d.placement_kind === "company", onHint: "Can see it" });
+  return out;
+}
+
+/** Who can read the file now, as chips beside the share control: "Only you", a team, or everyone. */
+export function audienceChips(d: FileDetail): string[] {
+  if (d.placement_kind === "company") return ["Everyone in the company"];
+  const team = (me()?.teams ?? []).find((t) => d.placement === `team:${t.id}`);
+  if (team) return [`The ${team.name} team`];
+  if (d.placement_kind === "personal") return ["Only you"];
+  return [];
+}
+
 export function resetVault(): void {
   stopTyping();
   addressRead = false;
@@ -1020,6 +1062,7 @@ export function resetVault(): void {
     text.set(null);
     detailStatus.set("idle");
     erased.set({});
+    itemTab.set("details");
     resetItemActions();
   });
 }

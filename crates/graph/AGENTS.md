@@ -361,3 +361,11 @@ purge ignores it).
   `get_node` of the marker id on `main`. `restore_person` now writes a `PersonRestored` node (same id, `restored_at_ms`,
   label `internal`) instead of deleting the marker, so "restored at T" is durable. A later erase writes the marker over
   it. `Tx` checks only `PersonErased`. `is_person_erased` is unchanged.
+
+## Ledger messages (spec 0218)
+
+- No commit message carries a person's name (commit metadata is never purged): `add_person` writes `add person <id>`.
+  Readers that show messages (`GET /v1/ledger`, `GET /v1/audit`) pass them through `ledger_message`, which shows an old
+  `add person <name>` as `add person`.
+- `View::all_still_readable(ids)`: every id readable and no erased claim among them; the test for showing text built
+  from several nodes.

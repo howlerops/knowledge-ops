@@ -105,6 +105,15 @@ data:
   KO_OIDC_ALLOWED_DOMAINS: {{ . | quote }}
   {{- end }}
   {{- end }}
+  {{- /* Sign-in by emailed link (spec 0208). The API key is a Secret (statefulset.yaml). */}}
+  {{- with .Values.mail.provider }}
+  KO_MAIL_PROVIDER: {{ . | quote }}
+  KO_MAIL_FROM: {{ required "mail.from is required when mail.provider is set" $.Values.mail.from | quote }}
+  {{- $publicUrl := required "oidc.publicUrl is required when mail.provider is set (the origin of the sign-in link)" $.Values.oidc.publicUrl }}
+  {{- if not $.Values.oidc.enabled }}
+  KO_PUBLIC_URL: {{ $publicUrl | quote }}
+  {{- end }}
+  {{- end }}
   {{- if .Values.vault.enabled }}
   KO_VAULT_DIR: {{ .Values.vault.dir | quote }}
   {{- end }}

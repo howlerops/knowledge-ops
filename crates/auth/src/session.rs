@@ -10,6 +10,8 @@ use ko_kernel::{PersonId, TenantId};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{Clock, SystemClock};
+use crate::limits::{PersonalTokens, SignInCounts};
+use crate::magic::{MagicTokens, MemoryMagicTokens};
 use crate::secret::random_token;
 
 /// A session with no request for this long is over.
@@ -93,6 +95,25 @@ pub trait SessionStore: Send + Sync {
     async fn revoke(&self, id: &SessionId) -> Result<bool, SessionError>;
     /// Ends every session of the person; returns how many.
     async fn revoke_all_for(&self, person: PersonId) -> Result<usize, SessionError>;
+
+    /// The one-time sign-in links kept where these sessions are kept (spec 0208): a store that
+    /// outlives the process (Postgres) carries them in the same database, so a restart or a
+    /// second process loses none and spends none twice. `None`: the host keeps them in memory.
+    fn magic_tokens(&self) -> Option<Arc<dyn MagicTokens>> {
+        None
+    }
+
+    /// The daily sign-in counts kept where these sessions are kept (spec 0217), so a cap holds
+    /// across a restart. `None`: the host counts in memory.
+    fn sign_in_counts(&self) -> Option<Arc<dyn SignInCounts>> {
+        None
+    }
+
+    /// The personal MCP tokens kept where these sessions are kept (spec 0217). `None`: the host
+    /// keeps them in memory.
+    fn personal_tokens(&self) -> Option<Arc<dyn PersonalTokens>> {
+        None
+    }
 }
 
 /// In-memory sessions for the dev server and tests. Clones share state.
@@ -101,6 +122,7 @@ pub struct MemorySessions {
     inner: Arc<Mutex<HashMap<[u8; 32], Session>>>,
     clock: Arc<dyn Clock>,
     config: SessionConfig,
+    magic: MemoryMagicTokens,
 }
 
 impl Default for MemorySessions {
@@ -119,6 +141,7 @@ impl MemorySessions {
             inner: Arc::default(),
             clock,
             config,
+            magic: MemoryMagicTokens::new(),
         }
     }
 
@@ -190,5 +213,9 @@ impl SessionStore for MemorySessions {
         let before = map.len();
         map.retain(|_, s| s.person != person);
         Ok(before - map.len())
+    }
+
+    fn magic_tokens(&self) -> Option<Arc<dyn MagicTokens>> {
+        Some(Arc::new(self.magic.clone()))
     }
 }

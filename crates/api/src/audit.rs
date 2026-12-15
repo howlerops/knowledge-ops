@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use ko_graph::GraphError;
 use ko_kernel::{Actor, BranchName, Cause, CommitId, Label, LabelSet, Node, NodeId, TypeName};
 use ko_store::{Ref, StoreError};
+use ko_worker::TenantRuntime;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -71,21 +72,68 @@ where
 /// Writes the audit entry of an action by the caller: one commit on `main`, with the actor
 /// recorded as the caller. `detail` holds ids and counts only.
 pub(crate) async fn record(auth: &Authed, action: &str, detail: Value) -> ApiResult<()> {
+    record_by(
+        &auth.rt,
+        Actor::Person(auth.identity.person),
+        action,
+        None,
+        detail,
+    )
+    .await
+}
+
+/// [`record`] with a short note in the ledger line (`audit: <action> (<note>)`), because the
+/// export shows the message and not the detail. The note holds ids and codes only.
+pub(crate) async fn record_noted(
+    auth: &Authed,
+    action: &str,
+    note: &str,
+    detail: Value,
+) -> ApiResult<()> {
+    record_by(
+        &auth.rt,
+        Actor::Person(auth.identity.person),
+        action,
+        Some(note),
+        detail,
+    )
+    .await
+}
+
+/// Writes an audit entry in `rt`'s tenant with `actor` as who acted: the sign-in entries of
+/// spec 0217, which happen before anyone is authenticated. `detail` and `note` hold ids, counts
+/// and codes only, never an address or a token.
+pub(crate) async fn record_by(
+    rt: &TenantRuntime,
+    actor: Actor,
+    action: &str,
+    note: Option<&str>,
+    detail: Value,
+) -> ApiResult<()> {
     let internal = |what: &str, e: &dyn std::fmt::Display| {
         tracing::error!(error = %e, "{what}");
         ApiError::internal()
     };
-    let sys = auth.rt.system_ctx();
-    let actor = Actor::Person(auth.identity.person);
+    let sys = rt.system_ctx();
     let label = Label::new("internal").map_err(|e| internal("audit label", &e))?;
     let mut props = std::collections::BTreeMap::new();
     props.insert("action".to_owned(), json!(action));
-    props.insert("by".to_owned(), json!(auth.identity.person));
+    if let Actor::Person(person) = &actor {
+        props.insert("by".to_owned(), json!(person));
+    }
     props.insert("detail".to_owned(), detail);
-    let message = format!("audit: {action}");
+    let message = match note {
+        Some(n) => format!("audit: {action} ({n})"),
+        None => format!("audit: {action}"),
+    };
+    let cause = match actor {
+        Actor::System => Cause::System {
+            job: "sign-in".to_owned(),
+        },
+        _ => Cause::Human,
+    };
     commit_retrying("audit", || async {
-        let mut tx = auth
-            .rt
+        let mut tx = rt
             .graph
             .tx_on_behalf(&sys, &BranchName::main(), actor.clone())
             .await?;
@@ -96,7 +144,7 @@ pub(crate) async fn record(auth: &Authed, action: &str, detail: Value) -> ApiRes
             labels: LabelSet::from_labels([label.clone()]),
             scopes: BTreeSet::new(),
         })?;
-        tx.commit_at(Cause::Human, &message, Vec::new(), Utc::now())
+        tx.commit_at(cause.clone(), &message, Vec::new(), Utc::now())
             .await?;
         Ok(())
     })
@@ -184,7 +232,7 @@ pub async fn export(auth: Authed, ApiQuery(p): ApiQuery<AuditParams>) -> ApiResu
                     "at": commit.meta.at,
                     "actor": commit.meta.actor,
                     "cause": commit.meta.cause,
-                    "message": commit.meta.message,
+                    "message": ko_graph::ledger_message(&commit.meta.message),
                 }));
                 last_returned = Some(commit.id.clone());
             }

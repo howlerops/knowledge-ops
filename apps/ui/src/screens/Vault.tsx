@@ -2,10 +2,13 @@ import { Notified } from "../ui/Toast";
 import { BlockEditor } from "../ui/BlockEditor";
 import { Markdown } from "../ui/Markdown";
 import { DocumentText } from "../ui/DocumentText";
+import { DocView } from "./Doc";
+import { closeDoc, isDocument, loadDoc, loadVersions, openDoc, openInPanel, openNewDocument, restore, unsaved, viewVersion, whyNot } from "../state/docs";
+import { editKindOf } from "../blocks/doc";
 import { cleanup, computed, effect, keymap, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Sheet } from "nsh/base";
-import type { VaultItem } from "../api";
+import type { FileDetail, VaultItem, VersionRow } from "../api";
 import { go, location } from "../state/router";
 import {
   ADDED_CHOICES,
@@ -37,6 +40,7 @@ import {
   followAddress,
   formatSize,
   items,
+  itemTab,
   kindLabel,
   labelDraft,
   listError,
@@ -67,7 +71,9 @@ import {
   setTypes,
   setWhere,
   shareAsk,
+  audienceChips,
   shareChoices,
+  shareOptions,
   shareWith,
   snippetParts,
   text,
@@ -92,9 +98,11 @@ import {
   sortSummary,
   statusSummary,
   STATUS_CHOICES,
+  loadList,
 } from "../state/vault";
-import type { Added, Reading, SearchIn, SortBy, TypeGroup, Where } from "../state/vault";
-import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
+import type { Added, ItemTab, Reading, SearchIn, SortBy, TypeGroup, Where } from "../state/vault";
+import { AudiencePicker } from "../ui/AudiencePicker";
+import { Button, FOCUS, TextButton } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { FilterChip, FilterPill, SearchBox } from "../ui/Filter";
 import { Icon } from "../ui/Icon";
@@ -102,11 +110,14 @@ import { LAYOUT } from "../ui/tokens";
 import { Glass, material } from "../ui/Glass";
 import { Page } from "../ui/Page";
 import { Segmented } from "../ui/Tabs";
-import { collapsed } from "../state/shell";
+import { collapsed, touchMin } from "../state/shell";
+import { ActionButton, MoreActions, SheetHeader, SheetTabs } from "../ui/SheetHeader";
+import type { MoreAction } from "../ui/SheetHeader";
 import { Callout, Card, Chip, Empty, Skeleton } from "../ui/Parts";
 import { ErrorLine } from "../ui/Text";
 import { relative } from "./Ledger";
 import { TC } from "../ui/motion";
+import { VideoPlayer } from "../ui/VideoPlayer";
 
 /** Who can read a file, in a few words, for a list row. */
 export function whoSees(i: VaultItem): string {
@@ -182,7 +193,7 @@ function UploadCard() {
       </If>
       <If when={compact()}>
         <View class="flex-row items-center gap-3">
-          <Button label="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
+          <Button label={windowSize().width < 360 ? "Upload" : "Upload files"} accessibilityLabel="Upload files" icon="plus" small onPress={() => void pickAndUpload()} />
           <Text class="min-w-0 flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
             {uploadOptions() ? "" : choiceLabel()}
           </Text>
@@ -487,8 +498,11 @@ function List() {
           </Empty>
         }>
           <UploadCard />
+          <View class="flex-row">
+            <Button label="New document" variant="secondary" small icon="plus" onPress={() => openNewDocument()} />
+          </View>
           <Filters />
-          <ErrorLine message={listError()} />
+          <ErrorLine message={listError()} onRetry={() => void loadList()} />
           <If when={items() === null}>
             <Skeleton rows={3} />
           </If>
@@ -528,6 +542,11 @@ function List() {
 }
 
 // --- The item page ---------------------------------------------------------------------------------
+//
+// The open file is a sheet on a phone and a pane beside the list on a wide window. Its header stays put while the body
+// scrolls (the 2026-12-11 review, top pick 1): the name, the sensitivity badge, one row of actions (Open, Share,
+// Download, and "..." for the rest), an optional media preview, and tabs for Details, Versions and Access. Only the
+// selected tab's body scrolls, so the sheet stays about one screen tall on a phone and no action sits under a long scroll.
 
 function Section(props: { title: string; children: import("nsh").JSX.Element }) {
   return (
@@ -540,6 +559,7 @@ function Section(props: { title: string; children: import("nsh").JSX.Element }) 
   );
 }
 
+/** What an action did: a toast for a success, a line under the actions for a refusal (it stays until the next action). */
 function Notice() {
   return (
     <>
@@ -549,47 +569,135 @@ function Notice() {
   );
 }
 
-function ShareBlock() {
+/** Who can read it, as the header's badge says it: "Everyone in the company", "The Sales team", "Only you". */
+function audienceBadge(d: FileDetail): string {
+  const chips = audienceChips(d);
+  if (chips.length > 0) return chips[0];
+  if (d.visibility.kind === "interview") return "Shared in an interview";
+  if (d.visibility.kind === "thread") return "In a conversation";
+  return d.visibility.kind === "personal" ? "Private" : "Company";
+}
+
+/** The sensitivity badge (the labels, or that there are none) and who can read it. */
+function Badges() {
+  const d = () => detail()!;
+  const labelled = () => d().labels.length > 0;
+  return (
+    <>
+      <View accessibilityLabel={labelled() ? `Sensitivity labels: ${d().labels.join(", ")}` : "Sensitivity: no labels"}>
+        <Chip label={labelled() ? d().labels.join(", ") : "No labels"} icon="lock" tone={labelled() ? "warn" : "neutral"} />
+      </View>
+      <View accessibilityLabel={`Who can see it: ${audienceBadge(d())}`}>
+        <Chip label={audienceBadge(d())} icon="users" />
+      </View>
+    </>
+  );
+}
+
+/** Whether the person may widen who can read the file, and there is someone left to widen it to. */
+const canShare = (d: FileDetail) => d.can_share && shareChoices(d).length > 0;
+
+/** The "..." menu: every action on the file that is not on the row. */
+function moreActions(d: FileDetail): MoreAction[] {
+  const out: MoreAction[] = [];
+  if (d.can_relabel) {
+    out.push({
+      id: "labels",
+      label: "Change labels",
+      icon: "pen",
+      onSelect: () => {
+        itemTab.set("access");
+        labelDraft.set(d.labels.join(", "));
+      },
+    });
+  }
+  if (d.can_erase && !eraseAsk()) {
+    out.push({ id: "erase", label: "Erase", accessibilityLabel: `Erase ${d.name}`, icon: "trash", danger: true, onSelect: () => {
+      shareAsk.set(null);
+      eraseAsk.set(true);
+    } });
+  }
+  return out;
+}
+
+/**
+ * The row of actions, all outlined (a document's own Save version is the one filled button in view). Open shows a document
+ * beside a conversation, where it can be edited and asked about; another file has nowhere else to open, so its row starts
+ * at Share. Share opens the searchable list of audiences (a popover, or a sheet on a phone) and asks before it widens
+ * anything. The rest (labels, erase) is under "...".
+ */
+function Actions() {
   const d = () => detail()!;
   return (
-    <If when={d().can_share && shareChoices(d()).length > 0}>
-      <View class="gap-2">
-        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Share it with more people</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Each of={shareChoices(d())} key={(c) => c.id}>
-            {(c) => (
-              <Button
-                label={`Share with ${c().label}`}
-                variant="secondary"
-                small
-                disabled={busyAction() !== null}
-                onPress={() => shareAsk.set(c().id)}
-              />
-            )}
-          </Each>
-        </View>
-        <If when={shareAsk()}>
-          {(to) => {
-            const choice = () => shareChoices(d()).find((c) => c.id === to());
-            return (
-              <View class="gap-2 rounded-(--radius-control) border border-warn/40 bg-warn-soft p-3" role="group" accessibilityLabel="Confirm sharing">
-                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
-                  {`Share this file with ${choice()?.label ?? "them"}? They will be able to read the file and its text, and answers may quote it. Sharing can only widen who sees it: you cannot take it back to fewer people afterwards, though you can erase the file.`}
-                </Text>
-                <View class="flex-row flex-wrap items-center gap-2">
-                  <Button
-                    label="Share"
-                    small
-                    busy={busyAction() === "share"}
-                    accessibilityLabel={`Confirm sharing with ${choice()?.label ?? "them"}`}
-                    onPress={() => void shareWith(to(), choice()?.label ?? "them")}
-                  />
-                  <TextButton label="Keep it as it is" onPress={() => shareAsk.set(null)} />
-                </View>
-              </View>
-            );
+    <>
+      <If when={isDocument(d())}>
+        <ActionButton label="Open" icon="panel" accessibilityLabel="Open beside a conversation" onPress={() => openInPanel(d().id)} />
+      </If>
+      <If when={canShare(d())}>
+        <AudiencePicker
+          title="Share this file"
+          hint="Sharing only widens who can read it. It cannot be taken back, though you can erase the file."
+          options={shareOptions(d())}
+          disabled={busyAction() !== null}
+          onPick={(id) => {
+            eraseAsk.set(false);
+            shareAsk.set(id);
           }}
-        </If>
+        />
+      </If>
+      <If when={canDownload()}>
+        <ActionButton label="Download" accessibilityLabel="Download the original" onPress={() => void download(d().id)} />
+      </If>
+      <If when={moreActions(d()).length > 0}>
+        <MoreActions items={moreActions(d())} />
+      </If>
+    </>
+  );
+}
+
+/** Sharing waits for a second press, right under the actions, whichever tab is open. */
+function ShareConfirm() {
+  const d = () => detail()!;
+  return (
+    <If when={shareAsk()}>
+      {(to) => {
+        const choice = () => shareChoices(d()).find((c) => c.id === to());
+        return (
+          <View class="gap-2 rounded-(--radius-control) border border-warn/40 bg-warn-soft p-3" role="group" accessibilityLabel="Confirm sharing">
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
+              {`Share this file with ${choice()?.label ?? "them"}? They will be able to read the file and its text, and answers may quote it. Sharing can only widen who sees it: you cannot take it back to fewer people afterwards, though you can erase the file.`}
+            </Text>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button
+                label="Share"
+                small
+                busy={busyAction() === "share"}
+                accessibilityLabel={`Confirm sharing with ${choice()?.label ?? "them"}`}
+                onPress={() => void shareWith(to(), choice()?.label ?? "them").then(() => itemTab.set("access"))}
+              />
+              <TextButton label="Keep it as it is" onPress={() => shareAsk.set(null)} />
+            </View>
+          </View>
+        );
+      }}
+    </If>
+  );
+}
+
+/** Erasing waits for a second press, right under the actions, and says what cannot be undone. */
+function EraseConfirm() {
+  const d = () => detail()!;
+  return (
+    <If when={eraseAsk()}>
+      <View class="gap-2 rounded-(--radius-control) border border-danger/40 bg-danger-soft p-3" role="group" accessibilityLabel="Confirm erase">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
+          Erase this file for good? The file and the text read from it are destroyed, and the statements that rest on it
+          alone are withdrawn from answers. This cannot be undone and no one can get it back.
+        </Text>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Button label="Erase for good" small busy={busyAction() === "erase"} accessibilityLabel={`Confirm erase of ${d().name}`} onPress={() => void eraseItem()} />
+          <TextButton label="Keep it" onPress={() => eraseAsk.set(false)} />
+        </View>
       </View>
     </If>
   );
@@ -627,7 +735,26 @@ function LabelsBlock() {
 function TextBlock() {
   const d = () => detail()!;
   return (
+    <If
+      when={isDocument(d())}
+      else={<ReadText />}
+    >
+      <Section title={d().kind ? "Document" : "Text"}>
+        <If when={openDoc()} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Loading the document…</Text>}>
+          {(od) => <DocView d={od()} />}
+        </If>
+      </Section>
+    </If>
+  );
+}
+
+function ReadText() {
+  const d = () => detail()!;
+  return (
     <Section title="Text read from the file">
+      <If when={d().editable === false}>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel="Why this cannot be edited">{whyNot(d(), editKindOf(d()))}</Text>
+      </If>
       <If
         when={d().extraction.state === "done"}
         else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">{readingLine(d().extraction).text}.</Text>}
@@ -671,24 +798,258 @@ function ViewsBlock() {
   );
 }
 
-/** The frame of the open file: a pane beside the list on a wide window, the body of a sheet on a phone. */
-function DetailFrame(props: { title: string; description: string; sheet: boolean; children: import("nsh").JSX.Element }) {
-  const header = (
-    <View class="flex-row items-start gap-3 px-5 pb-3 pt-4">
-      <View class="min-w-0 flex-1 gap-1">
-        <Text class="text-(length:--fs-title) leading-(--lh-title) font-semibold tracking-heading text-text" role="header" style={{ numberOfLines: 2 }}>
-          {props.title}
+/** Details: what the file is and who can see it in two lines, its text or document, views, where it is attached, what was learned. */
+function DetailsTab() {
+  const d = () => detail()!;
+  return (
+    <View class="gap-6">
+      <View class="gap-2">
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" accessibilityLabel="About this file">
+          {`${kindLabel(d().mime, d().name)} · ${formatSize(d().size)} · added by ${d().mine ? "you" : (d().uploader_name ?? "someone")}${d().uploaded_at ? ` ${relative(d().uploaded_at)}` : ""}`}
         </Text>
-        <If when={props.description !== ""}>
-          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.description}</Text>
+        <ReadingChip item={d()} />
+        <View class="flex-row flex-wrap items-center gap-x-2" role="group" accessibilityLabel="Who can see it">
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">Who can see it</Text>
+          <Text class="min-w-0 flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{d().visibility.summary}</Text>
+          <TextButton label="Access" meta tone="accent" accessibilityLabel="Show who can see it and its labels" onPress={() => itemTab.set("access")} />
+        </View>
+        <If when={!canDownload()}>
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Download is not available here: the page does not know its own address.</Text>
         </If>
       </View>
-      <IconButton icon="close" label="Close file" onPress={() => backToList()} />
+      <TextBlock />
+      <ViewsBlock />
+      <Section title="Where it is attached">
+        <If when={d().attached_to.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Not attached to a conversation, an interview or a conflict you can see.</Text>}>
+          <Each of={d().attached_to} key={(a) => `${a.kind}:${a.id}`}>
+            {(a) => (
+              <BaseButton
+                onPress={() => {
+                  if (a().kind === "thread") go({ screen: "ask", branch: null, thread: a().id });
+                  else if (a().kind === "conflict") go({ screen: "conflicts", branch: null });
+                  else go({ screen: "interview", branch: null });
+                }}
+                accessibilityLabel={`Attached to ${a().kind}: ${a().label ?? "untitled"}`}
+                style={{ minHeight: touchMin(36) }}
+                class={`h-9 flex-row items-center gap-2 self-start rounded-(--radius-control) px-2 hover:bg-surface-2 ${FOCUS}`}
+              >
+                <Icon name={a().kind === "thread" ? "chat" : a().kind === "conflict" ? "scale" : "person"} tone="text-2" />
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-accent">{`${a().kind === "thread" ? "Conversation" : a().kind === "conflict" ? "Conflict" : "Interview"}: ${a().label || "untitled"}`}</Text>
+              </BaseButton>
+            )}
+          </Each>
+        </If>
+      </Section>
+      <Section title="What the company learned from it">
+        <If when={d().knowledge.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">No statements have been drawn from this file yet.</Text>}>
+          <Each of={d().knowledge} key={(k) => k.id}>
+            {(k) => (
+              <View class="rounded-(--radius-control) bg-surface-2 px-3 py-2">
+                <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{k().statement}</Text>
+              </View>
+            )}
+          </Each>
+        </If>
+      </Section>
     </View>
   );
+}
+
+/** One version as a row: its number, "Current", who saved it and when, its note, and what can be done with it. */
+function VersionRowView(props: { row: VersionRow; editable: boolean; busy: boolean; onOpen?: (compare: boolean) => void; onRestore?: () => void }) {
+  const r = () => props.row;
+  return (
+    <View class="gap-2 rounded-(--radius-control) border border-border bg-surface p-3" role="row" accessibilityLabel={`Version ${r().n}${r().current ? ", current" : ""}`}>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{`Version ${r().n}`}</Text>
+        <If when={r().current}>
+          <Chip label="Current" tone="accent" icon="check" />
+        </If>
+      </View>
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${r().author_name ?? "Someone"} · ${relative(r().at)} · ${formatSize(r().size)}`}</Text>
+      <If when={r().note}>{(n) => <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text">{n()}</Text>}</If>
+      <If when={props.onOpen}>
+        {(open) => (
+          <View class="flex-row flex-wrap items-center gap-1">
+            <TextButton label="Open" meta disabled={props.busy} accessibilityLabel={`Open version ${r().n}`} onPress={() => open()(false)} />
+            <If when={!r().current}>
+              <TextButton label="Compare" meta disabled={props.busy} accessibilityLabel={`Compare version ${r().n} with the current one`} onPress={() => open()(true)} />
+              <If when={props.editable && props.onRestore}>
+                <TextButton label="Restore" meta tone="accent" disabled={props.busy} accessibilityLabel={`Restore version ${r().n}`} onPress={() => props.onRestore?.()} />
+              </If>
+            </If>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
+/** A document's versions, newest first: open or compare one (shown in Details, over the document), or restore it as the newest. */
+function DocVersions() {
+  const d = () => detail()!;
+  const od = () => {
+    const o = openDoc();
+    return o !== null && o.id === d().id ? o : null;
+  };
+  // The list is asked for once per document when the tab first shows; a save or a restore reads it again by itself.
+  let asked: string | null = null;
+  effect(() => {
+    const o = od();
+    untracked(() => {
+      if (o !== null && o.versions === null && asked !== o.id) {
+        asked = o.id;
+        void loadVersions();
+      }
+    });
+  });
+  const show = async (row: VersionRow, compare: boolean) => {
+    await viewVersion(row, compare);
+    if (openDoc()?.viewing) itemTab.set("details");
+  };
+  return (
+    <Section title="Versions">
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
+        Each save keeps a version. Open one to read it, compare it with the current one, or restore it: restoring saves its text as the newest version, and nothing is overwritten.
+      </Text>
+      <If when={od()} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Loading the document…</Text>}>
+        {(o) => (
+          <View class="gap-2">
+            <If when={o().notice}>{(n) => <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-ok" accessibilityLabel="Notice">{n()}</Text>}</If>
+            <ErrorLine message={o().versionsError} />
+            <If when={unsaved(o()) && o().editable}>
+              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-warn">Restoring a version replaces your unsaved changes.</Text>
+            </If>
+            <If when={o().versions} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Loading the versions…</Text>}>
+              {(rows) => (
+                <View class="gap-2" role="list" accessibilityLabel="Versions">
+                  <Each of={rows()} key={(r) => String(r.n)}>
+                    {(r) => (
+                      <VersionRowView
+                        row={r()}
+                        editable={o().editable}
+                        busy={o().busyVersion !== null}
+                        onOpen={(compare) => void show(r(), compare)}
+                        onRestore={() => void restore(r().n)}
+                      />
+                    )}
+                  </Each>
+                </View>
+              )}
+            </If>
+          </View>
+        )}
+      </If>
+    </Section>
+  );
+}
+
+/** A file that is not a document keeps the one version that was added. */
+function OneVersion() {
+  const d = () => detail()!;
+  const row = (): VersionRow => ({ n: 1, author: d().uploader, author_name: d().mine ? "You" : d().uploader_name, at: d().uploaded_at, note: null, size: d().size, current: true });
+  return (
+    <Section title="Versions">
+      <View class="gap-2" role="list" accessibilityLabel="Versions">
+        <VersionRowView row={row()} editable={false} busy={false} />
+      </View>
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">
+        This file keeps the one version that was added. Documents written here, and text files that can be edited, keep a version each time they are saved.
+      </Text>
+    </Section>
+  );
+}
+
+function VersionsTab() {
+  const d = () => detail()!;
+  return (
+    <If when={isDocument(d())} else={<OneVersion />}>
+      <DocVersions />
+    </If>
+  );
+}
+
+/** Access: who can read it now and how that can change, and its sensitivity labels. */
+function AccessTab() {
+  const d = () => detail()!;
+  const how = () =>
+    canShare(d())
+      ? "Share, at the top, widens who can read it. It asks before it does, and it cannot be taken back, though you can erase the file."
+      : d().placement_kind === "company"
+        ? "Everyone in the company can read it already, so there is no one left to share it with."
+        : "You cannot share this file further.";
+  return (
+    <View class="gap-6">
+      <Section title="Who can see it">
+        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{d().visibility.summary}</Text>
+        <If when={audienceChips(d()).length > 0}>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Each of={audienceChips(d())} key={(a) => a}>
+              {(a) => <Chip label={a()} icon="users" />}
+            </Each>
+          </View>
+        </If>
+        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{how()}</Text>
+      </Section>
+      <LabelsBlock />
+    </View>
+  );
+}
+
+const ITEM_TABS: { id: ItemTab; label: string }[] = [
+  { id: "details", label: "Details" },
+  { id: "versions", label: "Versions" },
+  { id: "access", label: "Access" },
+];
+
+/**
+ * The media preview slot of the file sheet: drawn between the header (name, badges, actions) and the tabs, in the part
+ * that stays put. Nothing yet; return the player for a video here (spec 0214), for example
+ * `d.mime.startsWith("video/") ? <VideoPlayer item={d} /> : null`.
+ */
+function filePreview(d: FileDetail): import("nsh").JSX.Element | null {
+  return d.mime.startsWith("video/") ? <VideoPlayer item={d} /> : null;
+}
+
+/**
+ * The frame of the open file: a pane beside the list on a wide window, the body of a sheet on a phone. The header (and
+ * the preview and tabs, when given) stays put; the body scrolls, and goes back to its top when `scrollKey` changes.
+ */
+function DetailFrame(props: {
+  title: string;
+  description?: string;
+  sheet: boolean;
+  badges?: import("nsh").JSX.Element;
+  actions?: import("nsh").JSX.Element;
+  below?: import("nsh").JSX.Element;
+  preview?: import("nsh").JSX.Element | null;
+  tabs?: import("nsh").JSX.Element;
+  scrollKey?: string;
+  children: import("nsh").JSX.Element;
+}) {
+  let scrollRef: ScrollRef | undefined;
+  effect(() => {
+    props.scrollKey;
+    untracked(() => scrollRef?.scrollTo({ x: 0, y: 0, animated: false }));
+  });
+  const header = (
+    <SheetHeader
+      title={props.title}
+      onClose={() => backToList()}
+      closeLabel="Close file"
+      badges={
+        props.badges ??
+        (props.description ? <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{props.description}</Text> : undefined)
+      }
+      actions={props.actions}
+      below={props.below}
+      preview={props.preview}
+      tabs={props.tabs}
+    />
+  );
   const scroll = (
-    <Scroll class="flex-1" contentStyle={{ paddingBottom: props.sheet ? 40 + Math.round(safeArea().bottom) : 24 }}>
-      <View class="gap-6 px-5 pb-4 pt-2">{props.children}</View>
+    <Scroll class="flex-1" ref={(r: ScrollRef) => (scrollRef = r)} contentStyle={{ paddingBottom: props.sheet ? 40 + Math.round(safeArea().bottom) : 24 }}>
+      <View class="gap-6 px-5 pb-4 pt-4">{props.children}</View>
     </Scroll>
   );
   return props.sheet ? (
@@ -701,8 +1062,7 @@ function DetailFrame(props: { title: string; description: string; sheet: boolean
     </View>
   ) : (
     <Glass class="flex-1 overflow-hidden rounded-(--radius-card)" role="region" accessibilityLabel="File">
-      {header}
-      <View class="h-px bg-border" />
+      <View class="pt-1">{header}</View>
       {scroll}
     </Glass>
   );
@@ -730,86 +1090,36 @@ function ItemDetail(props: { sheet: boolean }) {
   return (
     <DetailFrame
       title={d().name}
-      description={`${kindLabel(d().mime, d().name)} · ${formatSize(d().size)} · added by ${d().mine ? "you" : (d().uploader_name ?? "someone")}${d().uploaded_at ? ` ${relative(d().uploaded_at)}` : ""}`}
       sheet={props.sheet}
+      badges={<Badges />}
+      actions={<Actions />}
+      below={
+        <>
+          <EraseConfirm />
+          <ShareConfirm />
+          <Notice />
+        </>
+      }
+      preview={filePreview(d())}
+      tabs={<SheetTabs label="File sections" items={ITEM_TABS} value={itemTab()} onChange={(id) => itemTab.set(id as ItemTab)} />}
+      scrollKey={`${d().id}:${itemTab()}`}
     >
-      <View class="gap-6">
-        <View class="flex-row flex-wrap items-center gap-2">
-          <ReadingChip item={d()} />
-          <Chip label={d().visibility.kind === "company" ? "Company" : d().visibility.kind === "personal" ? "Private" : d().visibility.kind} icon="users" />
-        </View>
-        <Notice />
-        <Section title="Who can see it">
-          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{d().visibility.summary}</Text>
-          <ShareBlock />
-        </Section>
-        <LabelsBlock />
-        <TextBlock />
-        <ViewsBlock />
-        <Section title="Where it is attached">
-          <If when={d().attached_to.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">Not attached to a conversation, an interview or a conflict you can see.</Text>}>
-            <Each of={d().attached_to} key={(a) => `${a.kind}:${a.id}`}>
-              {(a) => (
-                <BaseButton
-                  onPress={() => {
-                    if (a().kind === "thread") go({ screen: "ask", branch: null, thread: a().id });
-                    else if (a().kind === "conflict") go({ screen: "conflicts", branch: null });
-                    else go({ screen: "interview", branch: null });
-                  }}
-                  accessibilityLabel={`Attached to ${a().kind}: ${a().label ?? "untitled"}`}
-                  class={`h-9 flex-row items-center gap-2 self-start rounded-(--radius-control) px-2 hover:bg-surface-2 ${FOCUS}`}
-                >
-                  <Icon name={a().kind === "thread" ? "chat" : a().kind === "conflict" ? "scale" : "person"} tone="text-2" />
-                  <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-accent">{`${a().kind === "thread" ? "Conversation" : a().kind === "conflict" ? "Conflict" : "Interview"}: ${a().label || "untitled"}`}</Text>
-                </BaseButton>
-              )}
-            </Each>
-          </If>
-        </Section>
-        <Section title="What the company learned from it">
-          <If when={d().knowledge.length > 0} else={<Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">No statements have been drawn from this file yet.</Text>}>
-            <Each of={d().knowledge} key={(k) => k.id}>
-              {(k) => (
-                <View class="rounded-(--radius-control) bg-surface-2 px-3 py-2">
-                  <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{k().statement}</Text>
-                </View>
-              )}
-            </Each>
-          </If>
-        </Section>
-        <Section title="Download or erase">
-          <View class="flex-row flex-wrap items-center gap-2">
-            <If
-              when={canDownload()}
-              else={<Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Download is not available here: the page does not know its own address.</Text>}
-            >
-              <Button label="Download the original" variant="secondary" icon="share" onPress={() => void download(d().id)} />
-            </If>
-            <If when={d().can_erase && !eraseAsk()}>
-              <Button label="Erase" variant="secondary" icon="trash" accessibilityLabel={`Erase ${d().name}`} onPress={() => eraseAsk.set(true)} />
-            </If>
-          </View>
-          <If when={eraseAsk()}>
-            <View class="gap-2 rounded-(--radius-control) border border-danger/40 bg-danger-soft p-3" role="group" accessibilityLabel="Confirm erase">
-              <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">
-                Erase this file for good? The file and the text read from it are destroyed, and the statements that rest on it
-                alone are withdrawn from answers. This cannot be undone and no one can get it back.
-              </Text>
-              <View class="flex-row flex-wrap items-center gap-2">
-                <Button label="Erase for good" small busy={busyAction() === "erase"} accessibilityLabel={`Confirm erase of ${d().name}`} onPress={() => void eraseItem()} />
-                <TextButton label="Keep it" onPress={() => eraseAsk.set(false)} />
-              </View>
-            </View>
-          </If>
-        </Section>
-      </View>
+      <If when={itemTab() === "details"}>
+        <DetailsTab />
+      </If>
+      <If when={itemTab() === "versions"}>
+        <VersionsTab />
+      </If>
+      <If when={itemTab() === "access"}>
+        <AccessTab />
+      </If>
     </DetailFrame>
   );
 }
 
 function StateDetail(props: { id: string; sheet: boolean }) {
   return (
-    <DetailFrame title="File" description="" sheet={props.sheet}>
+    <DetailFrame title="File" sheet={props.sheet}>
       <If when={detailStatus() === "loading"}>
         <Skeleton rows={2} />
       </If>
@@ -915,6 +1225,16 @@ export function Vault() {
     untracked(() => {
       if (id === null) closeItem();
       else void loadDetail(id);
+    });
+  });
+  // A document (written in the app, or an editable text file) opens in the document view when its detail arrives; a
+  // quiet reload of the same file (after a save) leaves it as it is.
+  effect(() => {
+    const d = detail();
+    untracked(() => {
+      if (d === null || !isDocument(d)) {
+        if (openDoc() !== null) closeDoc();
+      } else if (openDoc()?.id !== d.id) void loadDoc(d);
     });
   });
   // The address can move while the list is up (a link, the back button, the sidebar): the filters follow

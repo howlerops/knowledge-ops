@@ -1,0 +1,40 @@
+id = "0217"
+title = "Sign-in limits per person, daily link caps, per-person MCP tokens, no permanent admin token"
+spec = "docs/specs/0217-sign-in-limits-per-person.md"
+wave = "115"
+kind = "code"
+depends_on = ["0040", "0196", "0208"]
+owns = [
+  "crates/api/src/signin.rs",
+  "crates/api/src/magic.rs",
+  "crates/api/src/auth.rs",
+  "crates/api/src/main.rs",
+  "crates/api/src/mcp.rs",
+  "crates/api/src/members.rs",
+  "crates/api/src/audit.rs",
+  "crates/api/src/config.rs",
+  "crates/api/src/lib.rs",
+  "crates/api/tests/signin_limits.rs",
+  "crates/auth/**",
+  "crates/control-pg/migrations/0007_signin_limits.sql",
+  "crates/control-pg/src/signin.rs",
+  "crates/control-pg/src/migrate.rs",
+  "crates/control-pg/src/lib.rs",
+  "crates/control-pg/tests/signin_limits.rs",
+  "deploy/cloudflare/src/**",
+  "deploy/cloudflare/test/client-ip.test.mjs",
+  "deploy/cloudflare/package.json",
+  "apps/ui/src/screens/SignIn.tsx",
+  "apps/ui/src/screens/Settings.tsx",
+  "apps/ui/src/screens/McpTokens.tsx",
+  "apps/ui/src/api/client.ts",
+  "apps/ui/src/api/types.ts",
+  "apps/ui/tests/signin.test.mjs",
+  "apps/ui/tests/run.mjs",
+  "apps/ui/tests/mock-api.mjs",
+  "docs/DEPLOY-SIGNIN-LIMITS.md",
+  "docs/specs/0217-sign-in-limits-per-person.md",
+  "work/items/0217.toml",
+]
+crates = ["ko-auth", "ko-control-pg", "ko-api"]
+harness = "claude-code-standard"

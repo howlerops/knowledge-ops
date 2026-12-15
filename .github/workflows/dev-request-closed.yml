@@ -1,0 +1,47 @@
+name: dev-request-closed
+
+# Tells the app when a change request's pull request is merged or closed (docs/specs/0222
+# rule 15; docs/DEV-REQUESTS.md). The app then shows "Shipped" or "Not shipped" and removes the
+# request's stored preview.
+#
+# pull_request_target runs this file as it is on the base branch, with this repository's
+# settings. So it never checks out or runs anything from the pull request: it checks out
+# github.sha (the base branch) and runs scripts/dev/callback.py from there. Only pull requests
+# from this repository's own dev/cr_ branches count; one from a fork is ignored. The head ref,
+# the merged flag and the link reach the script through `env:` only, and the script validates
+# them.
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  report:
+    if: ${{ startsWith(github.event.pull_request.head.ref, 'dev/cr_') && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+      - name: Tell the app
+        env:
+          KO_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          KO_PR_MERGED: ${{ github.event.pull_request.merged }}
+          KO_PR_URL: ${{ github.event.pull_request.html_url }}
+          KO_DEV_SERVER_URL: ${{ vars.KO_DEV_SERVER_URL }}
+          KO_DEV_CALLBACK_SECRET: ${{ secrets.KO_DEV_CALLBACK_SECRET }}
+        run: python3 scripts/dev/callback.py closed

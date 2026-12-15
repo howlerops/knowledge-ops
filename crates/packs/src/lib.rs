@@ -9,6 +9,7 @@ mod conflicts;
 mod delta;
 mod incremental;
 mod key;
+mod readable;
 mod stale;
 
 use ko_graph::GraphError;
@@ -21,6 +22,7 @@ pub use build::{
     Refreshed, best_pack, packs_of_target,
 };
 pub use key::{PackConfig, PackKey};
+pub use readable::pack_sources_readable;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PackError {

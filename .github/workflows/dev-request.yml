@@ -1,22 +1,37 @@
 name: dev-request
 
-# Carries out one change request made in the app (docs/adr/0015, layer 3; docs/DEV-REQUESTS.md).
-# The server dispatches this workflow with the request; a coding agent works it on a branch,
-# the whole-repo check runs, and a DRAFT pull request is opened. A person reviews and merges.
+# Carries out one change request made in the app (docs/adr/0015, layer 3; docs/DEV-REQUESTS.md;
+# docs/specs/0220 to 0222). The server dispatches this workflow with one of three actions:
+#   build   a coding agent works the request on dev/<request id>, the whole-repo check runs,
+#           a DRAFT pull request is opened, a preview is made and handed to the app
+#   revise  the same, on the request's existing branch, for the person's follow-up: a new commit
+#           and a comment on the existing pull request
+#   ready   the draft pull request is marked ready for review. Nothing else runs.
+# A person reviews and merges. .github/workflows/dev-request-closed.yml tells the app when the
+# pull request is merged or closed.
 #
-# The title, description and route were typed by a person and are hostile text. They are
-# never interpolated into a `run:` script, a ref, a path or a file name: they enter through
-# `env:` only, are validated and written to files by scripts/dev/prepare_request.py, and are
-# read from those files afterwards. scripts/dev/test.sh checks that no `run:` block contains
-# an `inputs.` expression.
+# Everything a person typed (title, description, route, plan, follow_up, pointed) is hostile
+# text. It is never interpolated into a `run:` script, a ref, a path or a file name: it enters
+# through `env:` only, is validated and written to files by scripts/dev/prepare_request.py, and
+# is read from those files afterwards. The only other places an input appears are the job
+# `if:` conditions (comparing `inputs.action` with a constant) and the concurrency group.
+# scripts/dev/tests/test_dev.py checks all of this, and every expression against the contexts
+# GitHub allows where it stands (a file GitHub cannot parse fails every push with no jobs).
 #
 # Jobs and what each can do:
+#   start    contents: read          tells the app the build started (callback secret; no agent code)
 #   agent    contents: read          runs the agent (model key only), hands over a patch
 #   check    contents: read, actions: read   guards the patch, applies it, runs scripts/check.sh
 #   pr       contents: write, pull-requests: write, actions: read   guards again, pushes
-#            dev/<request id>, opens the draft pull request. No agent runs here.
-#   report   contents: read          writes result.json and the job summary
-# Needs the owner to set the repository variable KO_DEV_AGENT_CMD and the secret KO_DEV_AGENT_KEY.
+#            dev/<request id>, opens the draft pull request or comments on it. No agent runs here.
+#   report   contents: read, actions: read   writes result.json and the summary, tells the app
+#   preview  contents: read          builds the UI before and after, takes the pictures. Runs
+#            code the agent wrote and holds nothing worth stealing.
+#   deliver  contents: read, actions: read   sends the preview to the app (callback secret)
+#   ready    contents: read, pull-requests: write   marks the pull request ready, tells the app
+# The owner adds the repository variables KO_DEV_AGENT_CMD, KO_DEV_SERVER_URL and
+# KO_DEV_AGENT_MAX_TURNS, and the secrets KO_DEV_AGENT_KEY and KO_DEV_CALLBACK_SECRET (and,
+# optionally, KO_DEV_APP_ID and KO_DEV_APP_PRIVATE_KEY): see docs/DEV-REQUESTS.md.
 
 on:
   workflow_dispatch:
@@ -38,11 +53,76 @@ on:
         type: string
         required: false
         default: ""
+      action:
+        description: build, revise or ready
+        type: string
+        required: false
+        default: build
+      lane:
+        description: ui (only apps/ui may change) or wide
+        type: string
+        required: false
+        default: ui
+      iteration:
+        description: Which try this is, 1 to 99
+        type: string
+        required: false
+        default: "1"
+      plan:
+        description: The approved plan as plain text (may be empty)
+        type: string
+        required: false
+        default: ""
+      follow_up:
+        description: The person's follow-up, for revise (may be empty)
+        type: string
+        required: false
+        default: ""
+      pointed:
+        description: One line on what the person pointed at (may be empty)
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
+# Two runs of one request never overlap. The server limits builds at once (a concurrency group
+# keeps only one pending run and cancels the others, so it cannot be the limit).
+concurrency:
+  group: dev-request-${{ inputs.request_id }}
+  cancel-in-progress: false
+
 jobs:
+  start:
+    if: ${{ inputs.action == 'build' || inputs.action == 'revise' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+      # Only a warning when the app cannot be told: the build goes on.
+      - name: Tell the app the build started
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
+          KO_DEV_SERVER_URL: ${{ vars.KO_DEV_SERVER_URL }}
+          KO_DEV_CALLBACK_SECRET: ${{ secrets.KO_DEV_CALLBACK_SECRET }}
+        run: python3 scripts/dev/callback.py started --warn-only
+
   agent:
+    if: ${{ inputs.action == 'build' || inputs.action == 'revise' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -76,14 +156,38 @@ jobs:
           KO_REQUEST_TITLE: ${{ inputs.title }}
           KO_REQUEST_DESCRIPTION: ${{ inputs.description }}
           KO_REQUEST_ROUTE: ${{ inputs.route }}
+          KO_REQUEST_ACTION: ${{ inputs.action }}
+          KO_REQUEST_LANE: ${{ inputs.lane }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
+          KO_REQUEST_PLAN: ${{ inputs.plan }}
+          KO_REQUEST_FOLLOW_UP: ${{ inputs.follow_up }}
+          KO_REQUEST_POINTED: ${{ inputs.pointed }}
         run: python3 scripts/dev/prepare_request.py "$RUN_DIR/request"
+      # A revise works on the request's branch, fetched beside the workspace; the scripts stay
+      # those of github.sha.
+      - name: Choose the tree
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "$(cat "$RUN_DIR/request/action.txt")" = revise ]; then
+            KO_DEV_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+            export KO_DEV_AUTH_HEADER
+            scripts/dev/fetch_branch.sh "$RUN_DIR/request" "$RUN_DIR/branch" "$RUN_DIR/out/branch_head.txt"
+            echo "TREE=$RUN_DIR/branch" >> "$GITHUB_ENV"
+          else
+            echo "TREE=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          fi
       # The only step that sees the model key, and it reads the request from files.
       - name: Run the agent
         id: agent
         env:
           KO_DEV_AGENT_CMD: ${{ vars.KO_DEV_AGENT_CMD }}
+          KO_DEV_AGENT_MAX_TURNS: ${{ vars.KO_DEV_AGENT_MAX_TURNS }}
           KO_DEV_AGENT_KEY: ${{ secrets.KO_DEV_AGENT_KEY }}
-        run: scripts/dev/run_agent.sh "$RUN_DIR/request" "$RUN_DIR/out"
+        run: |
+          cd "$TREE"
+          "$GITHUB_WORKSPACE/scripts/dev/run_agent.sh" "$RUN_DIR/request" "$RUN_DIR/out"
       - name: Outcome
         id: outcome
         if: ${{ always() }}
@@ -100,18 +204,20 @@ jobs:
           path: |
             ${{ runner.temp }}/dev-request/out/changes.patch
             ${{ runner.temp }}/dev-request/out/summary.md
+            ${{ runner.temp }}/dev-request/out/branch_head.txt
           if-no-files-found: error
           retention-days: 7
 
   check:
     needs: agent
+    if: ${{ inputs.action == 'build' || inputs.action == 'revise' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read
       actions: read # lets `gh run download` fetch the agent job's artifact
     outputs:
-      reason: ${{ steps.guard.outputs.reason }}
+      reason: ${{ steps.outcome.outputs.reason }}
     steps:
       # The runner context cannot be read in a job-level `env:` (GitHub rejects the whole
       # file), so the run directory is set here for the steps that follow.
@@ -136,26 +242,63 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: gh run download "$RUN_ID" --name dev-request-agent --dir "$RUN_DIR/agent"
-      - name: Guard and apply the patch
-        id: guard
+      - name: Validate the request
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_TITLE: ${{ inputs.title }}
+          KO_REQUEST_DESCRIPTION: ${{ inputs.description }}
+          KO_REQUEST_ROUTE: ${{ inputs.route }}
+          KO_REQUEST_ACTION: ${{ inputs.action }}
+          KO_REQUEST_LANE: ${{ inputs.lane }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
+          KO_REQUEST_PLAN: ${{ inputs.plan }}
+          KO_REQUEST_FOLLOW_UP: ${{ inputs.follow_up }}
+          KO_REQUEST_POINTED: ${{ inputs.pointed }}
+        run: python3 scripts/dev/prepare_request.py "$RUN_DIR/request"
+      - name: Choose the tree
+        env:
+          TOKEN: ${{ github.token }}
         run: |
           set -eu
-          if ! python3 scripts/dev/guard_patch.py "$RUN_DIR/agent/changes.patch"; then
-            echo "reason=patch_refused" >> "$GITHUB_OUTPUT"; exit 1
+          if [ "$(cat "$RUN_DIR/request/action.txt")" = revise ]; then
+            KO_DEV_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+            export KO_DEV_AUTH_HEADER
+            scripts/dev/fetch_branch.sh "$RUN_DIR/request" "$RUN_DIR/branch" "$RUN_DIR/branch_head.txt" "$RUN_DIR/agent/branch_head.txt"
+            echo "TREE=$RUN_DIR/branch" >> "$GITHUB_ENV"
+          else
+            echo "TREE=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
           fi
-          if ! git apply --index --whitespace=nowarn "$RUN_DIR/agent/changes.patch"; then
-            echo "reason=patch_does_not_apply" >> "$GITHUB_OUTPUT"; exit 1
+      - name: Guard and apply the patch
+        run: |
+          set -eu
+          lane="$(cat "$RUN_DIR/request/lane.txt")"
+          patch="$RUN_DIR/agent/changes.patch"
+          refuse() { echo "$1" > "$RUN_DIR/reason.txt"; exit 1; }
+          status=0
+          python3 scripts/dev/guard_patch.py "$patch" --lane "$lane" || status=$?
+          if [ "$status" -eq 3 ]; then refuse outside_lane; elif [ "$status" -ne 0 ]; then refuse patch_refused; fi
+          if ! git -C "$TREE" -c core.hooksPath=/dev/null apply --index --whitespace=nowarn "$patch"; then
+            refuse patch_does_not_apply
           fi
-          if ! python3 scripts/dev/guard_patch.py "$RUN_DIR/agent/changes.patch" --tree .; then
-            echo "reason=patch_refused" >> "$GITHUB_OUTPUT"; exit 1
-          fi
+          status=0
+          python3 scripts/dev/guard_patch.py "$patch" --tree "$TREE" --lane "$lane" || status=$?
+          if [ "$status" -eq 3 ]; then refuse outside_lane; elif [ "$status" -ne 0 ]; then refuse patch_refused; fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       # No dependency cache here: this job builds code an agent wrote, and a cache it saved
       # could be restored by a trusted run.
       - name: Run the whole-repo check
-        run: scripts/dev/run_check.sh "$RUN_DIR/check"
+        run: |
+          cd "$TREE"
+          "$GITHUB_WORKSPACE/scripts/dev/run_check.sh" "$RUN_DIR/check"
+      - name: Outcome
+        id: outcome
+        if: ${{ always() }}
+        run: |
+          reason=""
+          if [ -f "$RUN_DIR/reason.txt" ]; then reason="$(head -n 1 "$RUN_DIR/reason.txt" | tr -cd 'a-z_')"; fi
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
       - name: Hand over the check result
         uses: actions/upload-artifact@v4
         with:
@@ -168,7 +311,7 @@ jobs:
 
   pr:
     needs: [agent, check]
-    if: ${{ needs.agent.result == 'success' && needs.check.result == 'success' }}
+    if: ${{ (inputs.action == 'build' || inputs.action == 'revise') && needs.agent.result == 'success' && needs.check.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -178,7 +321,9 @@ jobs:
     outputs:
       branch: ${{ steps.publish.outputs.branch }}
       pr_url: ${{ steps.publish.outputs.pr_url }}
+      head: ${{ steps.publish.outputs.head }}
       reason: ${{ steps.publish.outputs.reason }}
+      ci: ${{ steps.publish.outputs.ci }}
     steps:
       # The runner context cannot be read in a job-level `env:` (GitHub rejects the whole
       # file), so the run directory is set here for the steps that follow.
@@ -213,22 +358,49 @@ jobs:
           KO_REQUEST_TITLE: ${{ inputs.title }}
           KO_REQUEST_DESCRIPTION: ${{ inputs.description }}
           KO_REQUEST_ROUTE: ${{ inputs.route }}
+          KO_REQUEST_ACTION: ${{ inputs.action }}
+          KO_REQUEST_LANE: ${{ inputs.lane }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
+          KO_REQUEST_PLAN: ${{ inputs.plan }}
+          KO_REQUEST_FOLLOW_UP: ${{ inputs.follow_up }}
+          KO_REQUEST_POINTED: ${{ inputs.pointed }}
         run: python3 scripts/dev/prepare_request.py "$RUN_DIR/request"
+      # The GitHub App's token when both secrets are set (CI then runs on the pull request),
+      # else this workflow's own token. The secrets are tested in the script, never in an `if:`.
+      - name: Choose the token
+        env:
+          KO_DEV_APP_ID: ${{ secrets.KO_DEV_APP_ID }}
+          KO_DEV_APP_PRIVATE_KEY: ${{ secrets.KO_DEV_APP_PRIVATE_KEY }}
+          KO_DEV_FALLBACK_TOKEN: ${{ github.token }}
+        run: scripts/dev/app_token.sh "$RUN_DIR/token"
       - name: Guard, push and open the draft pull request
         id: publish
         env:
-          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KO_DEV_BASE: ${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}
-          TOKEN: ${{ github.token }}
         run: |
           set -eu
-          KO_DEV_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          export KO_DEV_AUTH_HEADER
-          unset TOKEN
+          token="$(cat "$RUN_DIR/token/token")"
+          rm -f "$RUN_DIR/token/token"
+          GH_TOKEN="$token"
+          KO_DEV_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 -w0)"
+          KO_DEV_CI="$(head -n 1 "$RUN_DIR/token/ci.txt" | tr -cd 'a-z_')"
+          KO_DEV_RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          KO_DEV_EXPECTED_HEAD_FILE="$RUN_DIR/agent/branch_head.txt"
+          export GH_TOKEN KO_DEV_AUTH_HEADER KO_DEV_CI KO_DEV_RUN_URL KO_DEV_EXPECTED_HEAD_FILE
+          unset token
+          echo "ci=$KO_DEV_CI" >> "$GITHUB_OUTPUT"
           status=0
-          scripts/dev/publish.sh "$RUN_DIR/request" "$RUN_DIR/agent" "$RUN_DIR/check" "$RUN_DIR/work" || status=$?
-          for name in branch:branch.txt pr_url:pr-url.txt reason:reason.txt; do
+          tree="$GITHUB_WORKSPACE"
+          if [ "$(cat "$RUN_DIR/request/action.txt")" = revise ]; then
+            tree="$RUN_DIR/branch"
+            scripts/dev/fetch_branch.sh "$RUN_DIR/request" "$tree" "$RUN_DIR/branch_head.txt" "$KO_DEV_EXPECTED_HEAD_FILE" || status=$?
+            if [ -f "$RUN_DIR/reason.txt" ]; then mkdir -p "$RUN_DIR/work"; cp "$RUN_DIR/reason.txt" "$RUN_DIR/work/reason.txt"; fi
+          fi
+          if [ "$status" -eq 0 ]; then
+            (cd "$tree" && "$GITHUB_WORKSPACE/scripts/dev/publish.sh" "$RUN_DIR/request" "$RUN_DIR/agent" "$RUN_DIR/check" "$RUN_DIR/work") || status=$?
+          fi
+          for name in branch:branch.txt pr_url:pr-url.txt head:head.txt reason:reason.txt; do
             key="${name%%:*}"; file="$RUN_DIR/work/${name#*:}"
             if [ -f "$file" ]; then echo "$key=$(head -n 1 "$file" | tr -cd 'A-Za-z0-9_./:-')" >> "$GITHUB_OUTPUT"; fi
           done
@@ -236,7 +408,7 @@ jobs:
 
   report:
     needs: [agent, check, pr]
-    if: ${{ always() }}
+    if: ${{ always() && (inputs.action == 'build' || inputs.action == 'revise') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -266,6 +438,7 @@ jobs:
         id: result
         env:
           KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
           KO_AGENT_RESULT: ${{ needs.agent.result }}
           KO_CHECK_JOB_RESULT: ${{ needs.check.result }}
           KO_PR_JOB_RESULT: ${{ needs.pr.result }}
@@ -274,6 +447,7 @@ jobs:
           KO_PR_REASON: ${{ needs.pr.outputs.reason }}
           KO_BRANCH: ${{ needs.pr.outputs.branch }}
           KO_PR_URL: ${{ needs.pr.outputs.pr_url }}
+          KO_CI: ${{ needs.pr.outputs.ci }}
         run: |
           set -eu
           if [ -f "$RUNNER_TEMP/check/outcome.txt" ]; then
@@ -287,11 +461,213 @@ jobs:
           path: ${{ runner.temp }}/result/result.json
           if-no-files-found: error
           retention-days: 30
+      # result.json and the summary are written first, so a missing setting loses nothing.
+      - name: Tell the app the result
+        env:
+          KO_DEV_SERVER_URL: ${{ vars.KO_DEV_SERVER_URL }}
+          KO_DEV_CALLBACK_SECRET: ${{ secrets.KO_DEV_CALLBACK_SECRET }}
+        run: python3 scripts/dev/callback.py send "$RUNNER_TEMP/result/result.json"
       - name: Fail the run unless a pull request was opened
         env:
           PR_RESULT: ${{ needs.pr.result }}
         run: |
           if [ "$PR_RESULT" != "success" ]; then
             echo "::error::No pull request was opened. See the earlier jobs and result.json."
+            exit 1
+          fi
+
+  preview:
+    needs: pr
+    if: ${{ needs.pr.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Set the run directory
+        run: echo "RUN_DIR=$RUNNER_TEMP/dev-request" >> "$GITHUB_ENV"
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+      - name: Validate the request
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_TITLE: ${{ inputs.title }}
+          KO_REQUEST_DESCRIPTION: ${{ inputs.description }}
+          KO_REQUEST_ROUTE: ${{ inputs.route }}
+          KO_REQUEST_ACTION: ${{ inputs.action }}
+          KO_REQUEST_LANE: ${{ inputs.lane }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
+          KO_REQUEST_PLAN: ${{ inputs.plan }}
+          KO_REQUEST_FOLLOW_UP: ${{ inputs.follow_up }}
+          KO_REQUEST_POINTED: ${{ inputs.pointed }}
+        run: python3 scripts/dev/prepare_request.py "$RUN_DIR/request"
+      # The "after" tree is exactly the commit the pr job pushed.
+      - name: Fetch the branch just pushed
+        env:
+          TOKEN: ${{ github.token }}
+          PUSHED: ${{ needs.pr.outputs.head }}
+        run: |
+          set -eu
+          printf '%s\n' "$PUSHED" | tr -cd '0-9a-f\n' > "$RUN_DIR/pushed.txt"
+          KO_DEV_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          export KO_DEV_AUTH_HEADER
+          scripts/dev/fetch_branch.sh "$RUN_DIR/request" "$RUN_DIR/after" "$RUN_DIR/after_head.txt" "$RUN_DIR/pushed.txt"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install nsh and Playwright
+        env:
+          NSH_VERSION: v0.8.0
+        run: |
+          set -eu
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/node"
+          cd "$RUNNER_TEMP/node"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1
+          npx playwright install --with-deps chromium
+          echo "NODE_PATH=$RUNNER_TEMP/node/node_modules" >> "$GITHUB_ENV"
+      - name: Build the web UI before the change
+        working-directory: apps/ui
+        run: nsh package App.tsx --target web
+      - name: Build the web UI after the change
+        run: |
+          cd "$RUN_DIR/after/apps/ui"
+          nsh package App.tsx --target web
+      # preview.mjs and the mock API come from the github.sha checkout, never from the branch.
+      - name: Take the pictures and zip the build
+        run: |
+          set -eu
+          mkdir -p "$RUN_DIR/preview"
+          node scripts/dev/preview.mjs --static apps/ui/.nsh/out/KnowledgeOps --mock apps/ui/tests/mock-api.mjs \
+            --request "$RUN_DIR/request" --out "$RUN_DIR/preview/before.png"
+          node scripts/dev/preview.mjs --static "$RUN_DIR/after/apps/ui/.nsh/out/KnowledgeOps" \
+            --mock apps/ui/tests/mock-api.mjs --request "$RUN_DIR/request" \
+            --out "$RUN_DIR/preview/after.png" --zip "$RUN_DIR/preview/bundle.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-request-preview
+          path: |
+            ${{ runner.temp }}/dev-request/preview/bundle.zip
+            ${{ runner.temp }}/dev-request/preview/before.png
+            ${{ runner.temp }}/dev-request/preview/after.png
+          if-no-files-found: error
+          retention-days: 7
+
+  deliver:
+    needs: [preview, report]
+    if: ${{ always() && needs.preview.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # lets `gh run download` fetch the preview and the result
+    steps:
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+      - name: Fetch the preview and the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          gh run download "$RUN_ID" --name dev-request-preview --dir "$RUNNER_TEMP/preview"
+          gh run download "$RUN_ID" --name result --dir "$RUNNER_TEMP/result"
+      # A failure here is a warning: the request keeps its result without a preview.
+      - name: Send the preview to the app
+        env:
+          KO_DEV_SERVER_URL: ${{ vars.KO_DEV_SERVER_URL }}
+          KO_DEV_CALLBACK_SECRET: ${{ secrets.KO_DEV_CALLBACK_SECRET }}
+        run: python3 scripts/dev/deliver.py "$RUNNER_TEMP/preview" "$RUNNER_TEMP/result/result.json"
+
+  ready:
+    if: ${{ inputs.action == 'ready' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Set the run directory
+        run: echo "RUN_DIR=$RUNNER_TEMP/dev-request" >> "$GITHUB_ENV"
+      - name: Check out
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+      - name: Validate the request
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_TITLE: ${{ inputs.title }}
+          KO_REQUEST_DESCRIPTION: ${{ inputs.description }}
+          KO_REQUEST_ROUTE: ${{ inputs.route }}
+          KO_REQUEST_ACTION: ${{ inputs.action }}
+          KO_REQUEST_LANE: ${{ inputs.lane }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
+          KO_REQUEST_PLAN: ${{ inputs.plan }}
+          KO_REQUEST_FOLLOW_UP: ${{ inputs.follow_up }}
+          KO_REQUEST_POINTED: ${{ inputs.pointed }}
+        run: python3 scripts/dev/prepare_request.py "$RUN_DIR/request"
+      - name: Choose the token
+        env:
+          KO_DEV_APP_ID: ${{ secrets.KO_DEV_APP_ID }}
+          KO_DEV_APP_PRIVATE_KEY: ${{ secrets.KO_DEV_APP_PRIVATE_KEY }}
+          KO_DEV_FALLBACK_TOKEN: ${{ github.token }}
+        run: scripts/dev/app_token.sh "$RUN_DIR/token"
+      - name: Mark the pull request ready for review
+        continue-on-error: true
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          GH_TOKEN="$(cat "$RUN_DIR/token/token")"
+          rm -f "$RUN_DIR/token/token"
+          export GH_TOKEN
+          scripts/dev/ready.sh "$RUN_DIR/request" "$RUN_DIR/work"
+      # Sends ready_for_review with the link, or ready_failed when there is no link.
+      - name: Tell the app
+        if: ${{ always() }}
+        env:
+          KO_REQUEST_ID: ${{ inputs.request_id }}
+          KO_REQUEST_ITERATION: ${{ inputs.iteration }}
+          KO_DEV_SERVER_URL: ${{ vars.KO_DEV_SERVER_URL }}
+          KO_DEV_CALLBACK_SECRET: ${{ secrets.KO_DEV_CALLBACK_SECRET }}
+        run: |
+          KO_PR_URL="$(head -n 1 "$RUN_DIR/work/pr-url.txt" 2>/dev/null || true)"
+          export KO_PR_URL
+          python3 scripts/dev/callback.py ready
+      - name: Fail the run unless the pull request is ready
+        run: |
+          if [ ! -s "$RUN_DIR/work/pr-url.txt" ]; then
+            echo "::error::The pull request was not marked ready for review."
             exit 1
           fi

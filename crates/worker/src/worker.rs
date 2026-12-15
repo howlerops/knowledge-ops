@@ -17,6 +17,7 @@ use crate::queue::{Job, JobQueue, MAX_ATTEMPTS, QueuedJob};
 use crate::runtime::{Runtime, SyncSummary, record};
 use crate::tenant::TenantRuntime;
 
+mod beside;
 mod recheck;
 mod staged;
 
@@ -28,6 +29,18 @@ const POPULAR_ON_TICK: usize = 20;
 const POPULAR_FOR_REFRESH: usize = 500;
 /// A popular subject's Node pack older than this is rebuilt on a tick.
 const PACK_MAX_AGE_HOURS: i64 = 24;
+
+/// The most sources of one file an `Ingest` job is queued with (spec 0216): a long transcript's
+/// claims are extracted a few sources per turn of the lane, with other work in between
+/// ([`Job::IngestFile`]).
+pub const FILE_INGEST_BATCH: usize = 4;
+
+/// How often a drain that has nothing for the lane looks at the queue again while work beside
+/// the lane (a file read, a pack refresh) is still running (spec 0216).
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What a file whose reading failed for good says in the Vault (spec 0216).
+const EXTRACT_DEAD_REASON: &str = "reading this file failed; upload it again";
 
 /// Jobs of one kind waiting for one tenant that this process does not serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,12 +263,15 @@ impl<'a> Beside<'a> {
         .await
     }
 
-    /// Waits until at least one refresh has ended (there must be one).
-    async fn one_ends(&mut self) {
+    /// Waits until at least one future beside the lane has ended (there must be one), or
+    /// `at_most` has passed: a file read beside the lane may take an hour, and the jobs queued
+    /// meanwhile must not wait for it (spec 0216).
+    async fn one_ends_within(&mut self, at_most: std::time::Duration) {
         let before = self.running.len();
+        let mut timer = std::pin::pin!(tokio::time::sleep(at_most));
         std::future::poll_fn(|cx| {
             self.advance(cx);
-            if self.running.len() < before {
+            if self.running.len() < before || timer.as_mut().poll(cx).is_ready() {
                 std::task::Poll::Ready(())
             } else {
                 std::task::Poll::Pending
@@ -431,12 +447,17 @@ impl Worker {
         let served = self.runtime.served_tenants().await;
         let staging = self.stages_ingest();
         let in_flight = self.runtime.model_phase_in_flight();
-        // A tenant whose lane is free but whose ingest groups are all in their second stage waits
-        // for one to end (spec 0192): a group is as big as the queue is when it is taken.
+        // A tenant whose lane is free but whose ingest groups are all extracting, or all in their
+        // second stage, waits for one to move on (specs 0192, 0225): a group is as big as the queue
+        // is when it is taken.
         let idle: Vec<TenantId> = served
             .iter()
             .copied()
-            .filter(|t| lanes.is_free(*t) && (!staging || lanes.in_flight(*t) < in_flight))
+            .filter(|t| {
+                lanes.is_free(*t)
+                    && (!staging
+                        || (lanes.in_flight(*t) < in_flight && lanes.extracting(*t) < in_flight))
+            })
             .collect();
         if idle.is_empty() && !served.is_empty() {
             // Every served tenant has a job running: that drain takes the next one.
@@ -449,6 +470,14 @@ impl Worker {
         let erasing = first.job.is_erasure();
         // From here on a dropped future gives the job back (spec 0105).
         let mut held = Group(vec![Held::new(&queue, first)]);
+        if matches!(held[0].job, Job::ExtractFile { .. }) {
+            // A file is read beside the lane (spec 0216, ADR 0020): only its quick write takes
+            // the lane, so a long video or recording does not hold up the tenant's other work.
+            let Some(held) = held.0.pop() else {
+                return Lane::Idle;
+            };
+            return Lane::Detached(Box::pin(self.run_extract(held, now)));
+        }
         if held[0].job.is_pack_refresh() {
             // The queue's ordinary lease handed out a refresh: it runs beside the lane.
             let slot = lanes.slot(tenant).await;
@@ -487,6 +516,12 @@ impl Worker {
                 self.conclude(job, outcome, now).await;
             }
             return Lane::Ran;
+        }
+
+        if staging && !erasing && held.len() == 1 && Self::runs_beside(&held[0].job) {
+            // A correction's checks, a re-check batch or interview work: their model calls
+            // beside the lane too (spec 0226).
+            return self.run_beside(held, lane, now).await;
         }
 
         if staging
@@ -544,6 +579,116 @@ impl Worker {
             }
         }
         Lane::Ran
+    }
+
+    /// Reads a leased `ExtractFile` beside the lane, then tells the queue how it ended (spec
+    /// 0216). At most [`crate::runtime::MAX_EXTRACT_READS`] run at once in a process; the lease
+    /// is kept (and beats) while one waits for its turn.
+    async fn run_extract(&self, mut held: Held, now: DateTime<Utc>) {
+        let outcome = {
+            let _slot = self.runtime.extract_reads().clone().acquire_owned().await;
+            let Job::ExtractFile { tenant, item } = held.job else {
+                return;
+            };
+            let key = (tenant, item);
+            self.runtime
+                .files_reading()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key);
+            let attempt = Box::pin(self.extract_file(tenant, item, now, true));
+            let outcome = ko_models::background(self.runtime.with_kept_scope(attempt)).await;
+            self.runtime
+                .files_reading()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            outcome
+        };
+        self.conclude(&mut held, outcome, now).await;
+    }
+
+    /// Marks a file whose reading job was dead-lettered as failed (spec 0216).
+    async fn give_up_file(&self, tenant: TenantId, item: ko_files::ItemId) {
+        if let Ok(rt) = self.runtime.tenant(tenant).await
+            && let Ok(files) = rt.files()
+            && let Err(e) = files
+                .give_up(&rt.system_ctx(), item, EXTRACT_DEAD_REASON)
+                .await
+        {
+            tracing::warn!(%tenant, error = %e, "could not mark a file as failed");
+        }
+    }
+
+    /// Reads a file and records what it read (`Files::prepare_extract`, then
+    /// `Files::record_extract`). With `own_lane`, the read runs without the tenant's lane and
+    /// only the record takes it; without, the caller holds the lane already.
+    ///
+    /// A file erased while it was read gets nothing: the record reads the item again at the
+    /// head it commits on, and the read's progress is sealed under the file's own key, which an
+    /// erasure shreds. A read that should be tried again (a part whose transcription failed;
+    /// the file counts the attempts and gives up itself) is queued again as a new job after a
+    /// pause, so a long file that keeps making progress is never dead-lettered by the queue's
+    /// count. Then the file's sources are queued for ingest, a few at a time.
+    async fn extract_file(
+        &self,
+        tenant: TenantId,
+        item: ko_files::ItemId,
+        now: DateTime<Utc>,
+        own_lane: bool,
+    ) -> Result<(), RuntimeError> {
+        let _ = now;
+        let rt = self.runtime.tenant(tenant).await?;
+        let sys = rt.system_ctx();
+        let files = rt.files()?;
+        let gone = |e: &FilesError| matches!(e, FilesError::UnknownItem(_));
+        let prepared = match files.prepare_extract(&sys, item).await {
+            Ok(p) => p,
+            Err(e) if gone(&e) => {
+                tracing::info!(%tenant, "extract skipped: the file is gone");
+                return Ok(());
+            }
+            Err(e) => {
+                // Erased while it was read (its chunks or its key went): nothing to do.
+                if matches!(files.get(&sys, item).await, Err(FilesError::UnknownItem(_))) {
+                    tracing::info!(%tenant, "extract stopped: the file was erased");
+                    return Ok(());
+                }
+                return Err(e.into());
+            }
+        };
+        let lane = if own_lane {
+            Some(self.runtime.lanes().hold(tenant, "extract").await)
+        } else {
+            None
+        };
+        let before = head(&rt, &sys).await?;
+        let recorded = files.record_extract(&sys, &prepared).await;
+        rt.index_since(&before).await;
+        let extracted = match recorded {
+            Ok(e) => e,
+            Err(e) if gone(&e) => {
+                tracing::info!(%tenant, "extract dropped: the file was erased while it was read");
+                return Ok(());
+            }
+            Err(FilesError::Transcription) => {
+                drop(lane);
+                // Not a failure of this job: the file keeps its own count of attempts.
+                self.runtime.job_retry().wait(1).await;
+                self.runtime
+                    .queue()
+                    .enqueue(Job::ExtractFile { tenant, item })
+                    .await?;
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        drop(lane);
+        let item = extracted.item;
+        if extracted.written && item.placement.is_ingested() && !item.sources.is_empty() {
+            queue_file_ingest(self.runtime.queue(), tenant, &item, 0).await?;
+        }
+        Ok(())
     }
 
     /// Adds to `held` the waiting `Ingest` jobs the leader may be run with (see `run_once`).
@@ -771,6 +916,10 @@ impl Worker {
                         rt.record_interview_work_dead(*interview, *person, now)
                             .await;
                     }
+                    // A file whose reading failed for good says so in the Vault (spec 0216).
+                    if let Job::ExtractFile { item, .. } = job {
+                        Box::pin(self.give_up_file(tenant, *item)).await;
+                    }
                     // A pass whose batch failed for good says so, instead of staying running.
                     if let Job::RecheckConflicts { pass, .. } = job
                         && let Ok(rt) = self.runtime.tenant(tenant).await
@@ -939,8 +1088,9 @@ impl Worker {
                 }
                 Lane::Idle if beside.is_empty() => return n,
                 // Nothing for the lane now; what a refresh leaves behind (a retry, an event job)
-                // is looked at when one ends.
-                Lane::Idle => beside.one_ends().await,
+                // is looked at when one ends, and the queue again every `LOOK_AGAIN` while a
+                // long one runs (spec 0216).
+                Lane::Idle => beside.one_ends_within(LOOK_AGAIN).await,
             }
         }
     }
@@ -1127,6 +1277,15 @@ impl Worker {
                 if let Err(e) = rt.resume_orphaned_recheck().await {
                     tracing::warn!(%tenant, error = %e, "re-check resume check failed");
                 }
+                // Files whose reading stopped, part-uploads given up on, and media work left
+                // behind by a process that died (spec 0216).
+                if let Err(e) = Box::pin(rt.sweep_stuck_files(now)).await {
+                    tracing::warn!(%tenant, error = %e, "stuck file check failed");
+                }
+                if let Ok(files) = rt.files() {
+                    files.sweep_expired_uploads(&sys, now).await;
+                    ko_files::sweep_media_leftovers(files.media_config());
+                }
                 refresh_popular(&rt, &sys, now).await?;
             }
             Job::Reindex { .. } => {
@@ -1136,39 +1295,67 @@ impl Worker {
                 rt.repair().await?;
             }
             Job::ExtractFile { tenant, item } => {
+                // Workers take this job beside the lane (`run_extract`); a caller that holds the
+                // lane already reads it here.
+                Box::pin(self.extract_file(tenant, item, now, false)).await?;
+            }
+            Job::IngestFile { tenant, item, from } => {
                 let files = rt.files()?;
-                let before = head(&rt, &sys).await?;
-                let extracted = match files.extract(&sys, item).await {
-                    Ok(e) => e,
-                    // Erased before the job ran: nothing to read.
-                    Err(FilesError::UnknownItem(_)) => {
-                        tracing::info!(%tenant, "extract skipped: the file is gone");
-                        return Ok(());
+                match files.get(&sys, item).await {
+                    Ok(item) if item.placement.is_ingested() => {
+                        Box::pin(queue_file_ingest(self.runtime.queue(), tenant, &item, from))
+                            .await?;
                     }
-                    // A failed transcription: the job is retried, and the file is marked
-                    // failed on the last attempt.
+                    // Erased, or no longer the company's knowledge: nothing more to ingest.
+                    Ok(_) | Err(FilesError::UnknownItem(_)) => {}
                     Err(e) => return Err(e.into()),
-                };
-                rt.index_since(&before).await;
-                let item = extracted.item;
-                if extracted.written && item.placement.is_ingested() && !item.sources.is_empty() {
-                    let cause = match item.placement {
-                        Placement::Interview(id) => Cause::Interview(id),
-                        _ => Cause::Human,
-                    };
-                    self.runtime
-                        .queue()
-                        .enqueue(Job::Ingest {
-                            tenant,
-                            sources: item.sources,
-                            cause,
-                        })
-                        .await?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Queues `Ingest` of the file's sources from `from` on, [`FILE_INGEST_BATCH`] of them, and,
+/// when more are left, a [`Job::IngestFile`] for the rest behind it (spec 0216).
+async fn queue_file_ingest(
+    queue: &Arc<dyn JobQueue>,
+    tenant: TenantId,
+    item: &ko_files::Item,
+    from: usize,
+) -> Result<(), RuntimeError> {
+    let batch: Vec<ko_kernel::SourceId> = item
+        .sources
+        .iter()
+        .skip(from)
+        .take(FILE_INGEST_BATCH)
+        .copied()
+        .collect();
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let cause = match item.placement {
+        Placement::Interview(id) => Cause::Interview(id),
+        _ => Cause::Human,
+    };
+    queue
+        .enqueue(Job::Ingest {
+            tenant,
+            sources: batch,
+            cause,
+        })
+        .await?;
+    let next = from + FILE_INGEST_BATCH;
+    if next < item.sources.len() {
+        queue
+            .enqueue(Job::IngestFile {
+                tenant,
+                item: item.id,
+                from: next,
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 /// Whether a job runs inside a read scope (`ko_store::job_reads`, spec 0155). Only the kinds
@@ -1219,7 +1406,9 @@ fn combine(held: &Group) -> Job {
 
 /// One ingest: extraction, conflict checks, packs, the index and the graph events of the
 /// commits it made. Idempotent. Shared by `Job::Ingest` and the completion of an interview,
-/// which runs it inside its own job so that "done" means the knowledge is in.
+/// which runs it inside its own job so that "done" means the knowledge is in, when they run on
+/// the lane (`with_model_phase_in_flight` 0 or 1); beside it both use the staged ingest of spec
+/// 0225 (`staged.rs`, `beside.rs`).
 pub(crate) async fn run_ingest(
     rt: &TenantRuntime,
     sys: &TenantCtx,

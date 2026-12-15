@@ -57,7 +57,7 @@ function Draw(props: { node: Node; onEvent: EventSink }) {
             if (id !== undefined) props.onEvent(id);
           }}
           accessibilityLabel={label}
-          class={`h-(--control-h) flex-row items-center justify-center self-start rounded-(--radius-control) border border-border bg-surface px-4 hover:bg-surface-2 ${FOCUS} ${n.class}`}
+          class={`h-(--control-h) flex-row items-center justify-center self-start rounded-(--radius-control) border border-control bg-surface px-4 hover:bg-surface-2 ${FOCUS} ${n.class}`}
         >
           <Text class={styleOf({ tokens: [], class: "" }, { size: TEXT_SIZE, colour: "text-text" })}>{n.text ?? label}</Text>
         </BaseButton>

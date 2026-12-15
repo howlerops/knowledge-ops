@@ -6,6 +6,29 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # Spec 0215: the Postgres store's tests (ko-store-pg, ko-control-pg, ko-auth, ko-api) run
+    # against a real Postgres 16 here instead of printing SKIPPED and counting as passed. The
+    # server lives for this job only and trusts local connections: there is no password.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ko
+          POSTGRES_DB: ko_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        # Docker's 64 MB /dev/shm is too small for parallel queries under many connections.
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U ko -d ko_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      KO_TEST_DATABASE_URL: postgres://ko@127.0.0.1:5432/ko_ci
+      # The store-pg tests fail instead of skipping when the URL above is missing.
+      KO_TEST_REQUIRE_DATABASE: "1"
     steps:
       # This repository uses SHA-256 object ids, which actions/checkout@v4 cannot fetch (it
       # initialises a SHA-1 repository and takes a 64-character id for a branch name).
@@ -25,4 +48,103 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Each test makes its own schema and a pool of up to 12 connections, several tests at once:
+      # the image's default of 100 connections is too few. A service container takes no server
+      # arguments, so the setting is written and the container restarted.
+      - name: Give the test database room for parallel tests
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          docker exec "$PG" psql -U ko -d ko_ci -qc "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$PG" >/dev/null
+          for i in $(seq 1 60); do
+            if docker exec "$PG" pg_isready -q -U ko -d ko_ci; then break; fi
+            sleep 1
+          done
+          docker exec "$PG" psql -U ko -d ko_ci -Atc "SELECT 'Postgres ' || current_setting('server_version') || ', max_connections ' || current_setting('max_connections')"
+      # Spec 0214: the video tests make their fixtures with ffmpeg and read them with it (without
+      # it they print SKIPPED and pass, which CI must not settle for).
+      - name: Install ffmpeg
+        run: command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
       - run: ./scripts/check.sh
+      # Spec 0213: speech-to-text inside the server (whisper.cpp, built with cmake and bindgen) is
+      # behind a cargo feature that the workspace check above does not turn on; the images do.
+      - name: Speech inside the server (whisper.cpp)
+        run: |
+          set -eu
+          command -v cmake || (sudo apt-get update -q && sudo apt-get install -y -q cmake)
+          cargo clippy -p ko-stt-local --features whisper --all-targets -- -D warnings
+          cargo clippy -p ko-api --features local-stt --all-targets -- -D warnings
+          cargo test -p ko-stt-local --features whisper
+          cargo test -p ko-api --features local-stt --test speech
+
+  # Spec 0215: suites that ran nowhere. The local-mods contract (pure Node, no build) and the same
+  # feature in the built app; the Cloudflare edge Worker (wrangler dev, local mode) in front of the
+  # real example server, the path production traffic takes. Same nsh and Playwright as ui.yml.
+  edge-and-mods:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # SHA-256 object ids: the same check-out as the job above.
+      - name: Check out
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth" fetch --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Mods contract suite
+        run: node apps/ui/tests/mods/run.mjs
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install nsh and Playwright
+        env:
+          NSH_VERSION: v0.8.0
+        run: |
+          set -eu
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/node"
+          cd "$RUNNER_TEMP/node"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1
+          npx playwright install --with-deps chromium
+          echo "NODE_PATH=$RUNNER_TEMP/node/node_modules" >> "$GITHUB_ENV"
+      - name: Build the web UI
+        working-directory: apps/ui
+        run: |
+          set -eu
+          nsh --version
+          nsh package App.tsx --target web
+          test -f .nsh/out/KnowledgeOps/index.html
+      # wrangler at the exact version of deploy/cloudflare/package.json, from its lockfile.
+      - name: Install wrangler
+        working-directory: deploy/cloudflare
+        run: npm ci --no-audit --no-fund
+      # The edge suite builds it too; building first keeps its compile out of the test's timeout.
+      - name: Build the example server
+        run: cargo build -p ko-api --example ko-server-scripted
+      - name: Edge Worker suite
+        run: node --test --test-concurrency=1 --test-reporter=spec apps/ui/tests/edge.test.mjs
+      # The mods screens list the two example mods only in a build with STUB_EXAMPLE_MODS = true
+      # (apps/ui/src/mods/build.ts; false in the repository, so no one is offered them). The UI
+      # suite needs them: build a copy of the app with the switch on, beside the real build.
+      - name: Mods suite in a build with the example mods
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/ui-mods"
+          mkdir -p "$dir"
+          tar -C apps/ui --exclude=./.nsh --exclude=./docs --exclude=./tests -cf - . | tar -xf - -C "$dir"
+          sed -i 's/^export const STUB_EXAMPLE_MODS = false;$/export const STUB_EXAMPLE_MODS = true;/' "$dir/src/mods/build.ts"
+          grep -q '^export const STUB_EXAMPLE_MODS = true;$' "$dir/src/mods/build.ts"
+          (cd "$dir" && nsh package App.tsx --target web)
+          UI_OUT_DIR="$dir/.nsh/out/KnowledgeOps" node apps/ui/tests/mods/run.mjs --ui

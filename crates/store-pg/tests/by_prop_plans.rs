@@ -259,7 +259,7 @@ async fn grow_and_measure(test: &str, analyze: bool, probe: Probe, settings: &[b
     for (from, to) in [(0, SMALL), (SMALL, BIG)] {
         seed(&s, &c, from, to, 2_500).await;
         if analyze {
-            sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+            db.analyze_own().await;
         } else {
             for t in ["node_versions", part.as_str()] {
                 let n: f32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -580,7 +580,7 @@ async fn memories_by_person_cost_follows_the_memories_not_the_other_types() {
             }
             done = others;
             if analyze {
-                sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+                db.analyze_own().await;
             }
             let ty = TypeName::new("Memory");
             let got = s
@@ -714,7 +714,7 @@ async fn claim_and_conflict_reads_keep_their_cost() {
                 .await
                 .unwrap();
         }
-        sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+        db.analyze_own().await;
         let h = s.lineage(&c, &Ref::main()).await.unwrap();
         let stmt = ko_store_pg::statement_text("by_prop", c.tenant().as_uuid()).unwrap();
         let mut costs = Vec::new();

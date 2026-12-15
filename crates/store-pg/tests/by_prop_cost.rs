@@ -266,7 +266,7 @@ async fn the_narrow_statement_has_the_plan_of_the_statement_before_0157() {
         }
         seed_narrow(&s, &c, 6_000, 120).await;
         if analyze {
-            sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+            db.analyze_own().await;
         }
         let old = ko_store_pg::statement_text("by_prop_pre0157", c.tenant().as_uuid()).unwrap();
         let narrow = ko_store_pg::statement_text("by_prop_narrow", c.tenant().as_uuid()).unwrap();
@@ -282,8 +282,21 @@ async fn the_narrow_statement_has_the_plan_of_the_statement_before_0157() {
                 for text in [&old, &narrow] {
                     explain(&db.pool, text, &p, generic).await;
                 }
-                let before = explain(&db.pool, &old, &p, generic).await;
-                let after = explain(&db.pool, &narrow, &p, generic).await;
+                // Buffer counts still move by a few with hint bits and pruning that other sessions
+                // on the shared server cause (spec 0215: "785 against 782"): take the least of
+                // three interleaved measurements of each, the statement's own cost.
+                let mut before = explain(&db.pool, &old, &p, generic).await;
+                let mut after = explain(&db.pool, &narrow, &p, generic).await;
+                for _ in 0..2 {
+                    let b = explain(&db.pool, &old, &p, generic).await;
+                    let a = explain(&db.pool, &narrow, &p, generic).await;
+                    if b.buffers < before.buffers {
+                        before = b;
+                    }
+                    if a.buffers < after.buffers {
+                        after = a;
+                    }
+                }
                 println!(
                     "analyze={analyze} generic={generic} {key}={value}: before 0157 {before:?}, narrow {after:?}"
                 );
@@ -523,7 +536,7 @@ async fn a_wide_value_is_switched_to_the_typed_statement_and_stays_bounded() {
         if others > done {
             done = seed_person(&s, &c, others, done).await;
         }
-        sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+        db.analyze_own().await;
         // The first read of a (type, key) is on the narrow statement; it sees that the value is
         // named by many other versions, and the next reads use the typed one.
         if others == 1_000 {
@@ -610,12 +623,17 @@ async fn a_narrow_value_stays_on_the_narrow_statement_and_an_expired_mark_is_a_t
 // ---- the index: migration from 0157 and statistics -----------------------------------------
 
 async fn typed_indexes(pool: &PgPool) -> Vec<(String, bool)> {
+    // Only this test's own schema is read before pg_get_indexdef runs: other tests drop their
+    // schemas at the same time, and pg_get_indexdef on a dropped index fails (seen in CI).
     sqlx::query_as(
-        "SELECT c.relname::text, x.indisvalid FROM pg_index x JOIN pg_class c ON c.oid = x.indexrelid \
-           JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND (pg_get_indexdef(x.indexrelid) LIKE '%node_text_key(%' \
-             OR pg_get_indexdef(x.indexrelid) LIKE '%jsonb_set(%')",
+        "WITH mine AS MATERIALIZED ( \
+           SELECT c.relname::text AS relname, x.indisvalid, x.indexrelid FROM pg_index x \
+             JOIN pg_class c ON c.oid = x.indexrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+           WHERE n.nspname = current_schema()) \
+         SELECT relname, indisvalid FROM mine \
+         WHERE pg_get_indexdef(indexrelid) LIKE '%node_text_key(%' \
+            OR pg_get_indexdef(indexrelid) LIKE '%jsonb_set(%'",
     )
     .fetch_all(pool)
     .await
@@ -801,7 +819,7 @@ async fn a_new_graph_gets_the_typed_index_without_statistics() {
         "the typed index of the partition has its statistics off"
     );
     seed_narrow(&s, &c, 2_000, 40).await;
-    sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+    db.analyze_own().await;
     let index_stats: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_stats s JOIN pg_class c ON c.relname = s.tablename AND c.relkind = 'i' \
          WHERE s.schemaname = current_schema()",

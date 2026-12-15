@@ -1698,6 +1698,9 @@ pub struct DetectPlan {
     /// No model judges (`use_model` off or no neighbours): nothing was planned, `apply` runs the
     /// whole structural detection.
     structural: bool,
+    /// Claims whose check got no usable answer from the model, in claim order (spec 0226: what
+    /// `Detection::unchecked` says after `detect`, which a re-check pass counts).
+    unchecked: Vec<ClaimId>,
 }
 
 impl DetectPlan {
@@ -1726,6 +1729,13 @@ impl DetectPlan {
     /// The findings, as `(new claim, candidate, relation)`.
     pub fn findings(&self) -> &[(ClaimId, ClaimId, Relation)] {
         &self.findings
+    }
+
+    /// The claims whose check got no usable answer from the model, in claim order: what
+    /// `Detection::unchecked` says after `detect` (spec 0226). `apply` returns them in its
+    /// detection, whether it writes or not.
+    pub fn unchecked(&self) -> &[ClaimId] {
+        &self.unchecked
     }
 }
 
@@ -1767,6 +1777,7 @@ pub(crate) async fn plan(
             vouched: BTreeSet::new(),
             read: BTreeMap::new(),
             structural: true,
+            unchecked: Vec::new(),
         });
     }
     let mut run = Run::load(&*store, ctx, Ref::Commit(head.clone()), now).await?;
@@ -1789,6 +1800,7 @@ pub(crate) async fn plan(
         }
     }
     let vouched = run.vouched.clone();
+    let unchecked = std::mem::take(&mut run.out.unchecked);
     run.release(setup.carry);
     Ok(DetectPlan {
         head,
@@ -1797,6 +1809,7 @@ pub(crate) async fn plan(
         vouched,
         read,
         structural: false,
+        unchecked,
     })
 }
 
@@ -1823,7 +1836,10 @@ pub(crate) async fn apply(
         return Ok(Applied::Done(Box::new(detection)));
     }
     if plan.findings.is_empty() {
-        return Ok(Applied::Done(Box::default()));
+        return Ok(Applied::Done(Box::new(Detection {
+            unchecked: plan.unchecked.clone(),
+            ..Detection::default()
+        })));
     }
     let store = graph.system_store(ctx)?;
     let message = format!("detect conflicts for {} new claim(s)", plan.order.len());
@@ -1848,7 +1864,12 @@ pub(crate) async fn apply(
             {
                 repins += 1;
             }
-            other => return other.map(|found| Applied::Done(Box::new(found))),
+            other => {
+                return other.map(|mut found| {
+                    found.unchecked = plan.unchecked.clone();
+                    Applied::Done(Box::new(found))
+                });
+            }
         }
     }
 }

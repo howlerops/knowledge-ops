@@ -12,8 +12,12 @@ import type {
   AskEvent,
   Attachments,
   FileChip,
+  DocItem,
+  DocKind,
   FileDetail,
   FileErased,
+  VersionRow,
+  VersionText,
   FileText,
   Uploaded,
   VaultItem,
@@ -28,9 +32,17 @@ import type {
   CustomItem,
   CustomItemRow,
   CustomKind,
+  DevAccessChange,
+  DevAccessEntry,
+  DevAccessInput,
+  DevAccessList,
   DevFiled,
+  DevLane,
+  DevNotification,
+  DevPlanInput,
   DevRequest,
   DevRequestInput,
+  DevRequestList,
   Effective,
   ErrorBody,
   Erased,
@@ -49,6 +61,14 @@ import type {
   ModelTestInput,
   ModelTestResult,
   AuthConfig,
+  Member,
+  MemberAdded,
+  MemberChange,
+  MemberInput,
+  MemberList,
+  McpToken,
+  McpTokenMade,
+  SigninLink,
   Ontology,
   PersonHit,
   Proposal,
@@ -64,6 +84,17 @@ import type {
   NodeView,
   SearchNode,
 } from "./types";
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/** Bytes as base64 (no `btoa`: not every runtime the app runs in has it). */
+function base64(b: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < b.length; i += 3) {
+    const n = (b[i] << 16) | ((b[i + 1] ?? 0) << 8) | (b[i + 2] ?? 0);
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < b.length ? B64[(n >> 6) & 63] : "=") + (i + 2 < b.length ? B64[n & 63] : "=");
+  }
+  return out;
+}
 
 /** A failed API call: HTTP status (0 for a network failure), stable code, safe message. */
 /** How many conflicts one request asks for (the server's default and a fine page). */
@@ -81,10 +112,86 @@ export class ApiError extends Error {
   }
 }
 
-/** One line a person can read: the server's message with its code and status. */
+// --- Plain words for failures (spec 0219) -----------------------------------------------------------
+// A failure that never reached the server, or that the server could not handle, is said the same way on every screen.
+
+/** No answer from the server at all (status 0: the request failed, timed out, or the device is offline). */
+export const CANT_REACH = "Can't reach the server. Check your connection and try again.";
+export const OFFLINE = "You're offline. Check your connection and try again.";
+export const TOO_SLOW = "The server took too long to answer. Try again.";
+export const SERVER_PROBLEM = "The server had a problem. Try again in a moment.";
+export const STREAM_DROPPED = "The connection dropped before the answer finished.";
+
+/** How long a request may wait for the server's answer (spec 0219), unless changed. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** How long an answer stream may go without a single byte before it counts as broken, unless changed. */
+export const STREAM_IDLE_MS = 60_000;
+const limits = { request: REQUEST_TIMEOUT_MS, streamIdle: STREAM_IDLE_MS };
+
+/** Changes the two limits (tests, and a person on a very slow link). Zero or less leaves a limit as it is. */
+export function setRequestTimeouts(request: number, streamIdle: number): void {
+  if (request > 0) limits.request = request;
+  if (streamIdle > 0) limits.streamIdle = streamIdle;
+}
+
+/** True when the device says it has no network (where it can tell). */
+function deviceOffline(): boolean {
+  const n = (globalThis as { navigator?: { onLine?: boolean } }).navigator;
+  return n?.onLine === false;
+}
+
+/** The error for a request that got no answer: offline, too slow, or not reached. */
+function unreachable(timedOut: boolean, cause: unknown): ApiError {
+  const why = cause instanceof Error ? cause.message : String(cause);
+  if (deviceOffline()) return new ApiError(0, "offline", OFFLINE, { cause: why });
+  if (timedOut) return new ApiError(0, "timeout", TOO_SLOW);
+  return new ApiError(0, "network", CANT_REACH, { cause: why });
+}
+
+/** True for a failure that never got an answer from the server (not one the caller stopped). */
+export function isNetworkError(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 0 && (e.code === "network" || e.code === "offline" || e.code === "timeout");
+}
+
+/** What a refusal without a message of the server's means, by status. */
+function statusWords(status: number): string {
+  if (status >= 500) return SERVER_PROBLEM;
+  switch (status) {
+    case 400:
+      return "The server could not read that request.";
+    case 401:
+      return "Your session ended. Sign in again.";
+    case 403:
+      return "You don't have access to that.";
+    case 404:
+      return "That could not be found. It may have been removed.";
+    case 408:
+      return TOO_SLOW;
+    case 409:
+      return "Someone changed this at the same time. Reload and try again.";
+    case 413:
+      return "That is too large to send.";
+    case 429:
+      return "Too many tries. Try again in a moment.";
+    default:
+      return "The server refused that request.";
+  }
+}
+
+/** The 5xx statuses that mean "something broke on the way or on the server" (501 says a feature is off, in its own words). */
+const BROKE = new Set([500, 502, 503, 504]);
+
+/**
+ * One line a person can read. No answer at all, a broken stream and a server failure are plain sentences; a refusal
+ * the server explained keeps its words, with its code and status for support.
+ */
 export function describeError(e: unknown): string {
   if (e instanceof ApiError) {
-    return e.status === 0 ? `${e.message} (${e.code})` : `${e.message} (${e.code}, HTTP ${e.status})`;
+    // No answer: the message is already one of the plain sentences above.
+    if (e.status === 0) return e.message;
+    if (BROKE.has(e.status) || e.code === "http_error") return statusWords(e.status);
+    if (e.status === 429 && e.code === "rate_limited") return statusWords(429);
+    return `${e.message} (${e.code}, HTTP ${e.status})`;
   }
   return e instanceof Error ? e.message : String(e);
 }
@@ -138,45 +245,60 @@ async function failure(res: Response): Promise<ApiError> {
   return new ApiError(
     res.status,
     body.code ?? "http_error",
-    body.error ?? `request failed with status ${res.status}`,
+    body.error ?? statusWords(res.status),
     body.details,
   );
 }
 
+/**
+ * One request with a time limit (spec 0219): `timeoutMs` (0: none) runs until the server's headers arrive, and the
+ * caller's `signal` still stops it. A request that gets no answer fails with status 0 and a plain sentence.
+ */
 async function send(
   method: string,
   path: string,
   body?: unknown,
   signal?: AbortSignal,
   extra?: Record<string, string>,
+  timeoutMs: number = limits.request,
 ): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch(path, {
+  return guarded(path, signal, timeoutMs, (s) =>
+    fetch(path, {
       method,
       headers: { ...headers(body !== undefined), ...extra },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    });
+      signal: s,
+    }),
+  );
+}
+
+/** Runs `go` with a signal that the caller's signal and the time limit both stop; a refused answer becomes an ApiError. */
+async function guarded(path: string, signal: AbortSignal | undefined, timeoutMs: number, go: (s: AbortSignal) => Promise<Response>): Promise<Response> {
+  const ctl = new AbortController();
+  let timedOut = false;
+  // The caller's signal stays linked after the headers: it also stops reading the body (an answer stream's Stop).
+  if (signal?.aborted) ctl.abort();
+  else signal?.addEventListener("abort", () => ctl.abort(), { once: true });
+  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs) : undefined;
+  let res: Response;
+  try {
+    res = await go(ctl.signal);
   } catch (e) {
-    if (isAbort(e)) throw new ApiError(0, "aborted", "stopped");
-    throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
+    if (!timedOut && (isAbort(e) || signal?.aborted)) throw new ApiError(0, "aborted", "stopped");
+    throw unreachable(timedOut, e);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
   // The cookie session ended (idle, expired or revoked): back to sign-in, said plainly.
   if (!res.ok) throw await refused(res, path);
   return res;
 }
 
-/** A request whose body is raw bytes (a recording), not JSON. */
+/** A request whose body is raw bytes (a recording), not JSON. Turning a recording into text takes a while: four times as long. */
 async function sendRaw(method: string, path: string, body: Blob, contentType: string): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch(path, { method, headers: { ...headers(false), "Content-Type": contentType }, body });
-  } catch (e) {
-    throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
-  }
-  if (!res.ok) throw await refused(res, path);
-  return res;
+  return guarded(path, undefined, limits.request * 4, (s) =>
+    fetch(path, { method, headers: { ...headers(false), "Content-Type": contentType }, body, signal: s }),
+  );
 }
 
 function isAbort(e: unknown): boolean {
@@ -198,34 +320,61 @@ function branchPath(name: string): string {
   return name.split("/").map(encodeURIComponent).join("/");
 }
 
-/** Reads a text/event-stream response and calls `onEvent` per frame (see `api.ask`). */
+/**
+ * Reads a text/event-stream response and calls `onEvent` per frame (see `api.ask`). The stream is broken (code
+ * `stream_broken`) when the connection drops or when `STREAM_IDLE_MS` pass without a byte (a phone that was locked).
+ */
 async function stream(path: string, body: unknown, onEvent: (e: AskEvent) => void, signal?: AbortSignal): Promise<void> {
-  const res = await send("POST", path, body, signal);
-  if (!res.body) throw new ApiError(0, "no_stream", "the server sent no stream");
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  const parser = new SseParser();
-  const deliver = (text: string) => {
-    for (const f of parser.push(text)) {
-      let data: unknown;
-      try {
-        data = JSON.parse(f.data);
-      } catch (_) {
-        continue; // a frame that is not JSON carries nothing we can show
-      }
-      onEvent({ event: f.event, data } as AskEvent);
-    }
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  if (signal?.aborted) ctl.abort();
+  else signal?.addEventListener("abort", stop);
+  let idle = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const quiet = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => { idle = true; ctl.abort(); }, limits.streamIdle);
   };
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      deliver(decoder.decode(value, { stream: true }));
+    quiet();
+    let res: Response;
+    try {
+      res = await send("POST", path, body, ctl.signal, undefined, 0);
+    } catch (e) {
+      if (idle) throw unreachable(true, e);
+      throw e;
     }
-    deliver(decoder.decode() + "\n\n");
-  } catch (e) {
-    if (isAbort(e) || signal?.aborted) throw new ApiError(0, "aborted", "stopped");
-    throw new ApiError(0, "stream_broken", `the answer stream broke: ${e instanceof Error ? e.message : String(e)}`);
+    if (!res.body) throw new ApiError(0, "no_stream", STREAM_DROPPED);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    const deliver = (text: string) => {
+      for (const f of parser.push(text)) {
+        let data: unknown;
+        try {
+          data = JSON.parse(f.data);
+        } catch (_) {
+          continue; // a frame that is not JSON carries nothing we can show
+        }
+        onEvent({ event: f.event, data } as AskEvent);
+      }
+    };
+    try {
+      for (;;) {
+        quiet();
+        const { done, value } = await reader.read();
+        if (done) break;
+        deliver(decoder.decode(value, { stream: true }));
+      }
+      deliver(decoder.decode() + "\n\n");
+    } catch (e) {
+      if (!idle && (isAbort(e) || signal?.aborted)) throw new ApiError(0, "aborted", "stopped");
+      const why = idle ? "no data" : e instanceof Error ? e.message : String(e);
+      throw new ApiError(0, "stream_broken", deviceOffline() ? OFFLINE : STREAM_DROPPED, { cause: why });
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
 }
 
@@ -236,7 +385,32 @@ export const api = {
   logout: async (): Promise<void> => {
     await send("POST", "/auth/logout", {});
   },
+  /** Asks for a sign-in link by email (spec 0208). The server answers 202 the same way for any well-formed address. */
+  magicStart: async (email: string): Promise<void> => {
+    await send("POST", "/auth/magic/start", { email });
+  },
+  /** Spends a sign-in link: the server sets the session cookie. 410 `link_invalid`, 403 `deactivated` / `person_erased`. */
+  magicFinish: (token: string) => json<{ redirect: string }>("POST", "/auth/magic/finish", { token }),
   me: () => json<Me>("GET", "/v1/me"),
+  /** The person names themselves. 409 `scim_managed` when the identity provider owns names. */
+  renameSelf: (displayName: string) => json<{ display_name: string }>("PATCH", "/v1/me", { display_name: displayName }),
+
+  // --- Members (spec 0208; admins only) ---
+  members: () => json<MemberList>("GET", "/v1/members"),
+  addMember: (input: MemberInput) => json<MemberAdded>("POST", "/v1/members", input),
+  changeMember: (id: string, change: MemberChange) => json<Member>("PATCH", `/v1/members/${encodeURIComponent(id)}`, change),
+  memberSigninLink: (id: string) => json<SigninLink>("POST", `/v1/members/${encodeURIComponent(id)}/signin-link`, {}),
+
+  // --- The caller's own tokens for MCP clients (spec 0217) ---
+  async mcpTokens(): Promise<McpToken[]> {
+    return (await json<{ tokens: McpToken[] }>("GET", "/v1/me/mcp-tokens")).tokens;
+  },
+  /** Shown once. 429 `too_many_tokens` at ten. */
+  createMcpToken: (name: string, days?: number) =>
+    json<McpTokenMade>("POST", "/v1/me/mcp-tokens", days === undefined ? { name } : { name, days }),
+  async revokeMcpToken(id: string): Promise<void> {
+    await send("DELETE", `/v1/me/mcp-tokens/${encodeURIComponent(id)}`);
+  },
 
   /**
    * POST /v1/ask: a one-shot question with no thread. Calls `onEvent` for each event as it
@@ -352,6 +526,14 @@ export const api = {
     const res = await sendRaw("POST", `/v1/interviews/${encodeURIComponent(id)}/voice${q}`, audio, mime);
     return (await res.json()) as VoiceTurn;
   },
+  /**
+   * Spoken words as text (spec 0213): the recording is the request body (at most 25 MB). Nothing is stored;
+   * the text goes into a box for the person to read and send.
+   */
+  async transcribe(audio: Blob, mime: string): Promise<{ text: string; language: string }> {
+    const res = await sendRaw("POST", "/v1/speech/transcribe", audio, mime);
+    return (await res.json()) as { text: string; language: string };
+  },
 
   // The upload vault (spec 0052)
   /**
@@ -371,6 +553,8 @@ export const api = {
     until?: string;
     status?: string;
     sort?: string;
+    /** Only the documents made from this thread (spec 0211), each with `origin: {thread, message}`. */
+    originThread?: string;
     cursor?: string | null;
     limit?: number;
   }): Promise<VaultPage> {
@@ -384,6 +568,7 @@ export const api = {
     if (q.until) p.set("until", q.until);
     if (q.status) p.set("status", q.status);
     if (q.sort) p.set("sort", q.sort);
+    if (q.originThread) p.set("origin_thread", q.originThread);
     if (q.cursor) p.set("cursor", q.cursor);
     if (q.limit) p.set("limit", String(q.limit));
     const qs = p.toString();
@@ -405,11 +590,40 @@ export const api = {
     try {
       res = await fetch("/v1/files", { method: "POST", headers: headers(false), body: form });
     } catch (e) {
-      throw new ApiError(0, "network", `cannot reach the server: ${e instanceof Error ? e.message : String(e)}`);
+      throw unreachable(false, e);
     }
     if (!res.ok) throw await refused(res, "/v1/files");
     return (await res.json()) as Uploaded;
   },
+  /** One plain request with this session's credentials (bearer token or cookie): for an upload in parts (spec 0214). */
+  send: (method: string, path: string, body?: Blob | string, contentType?: string): Promise<Response> =>
+    fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: { ...headers(false), ...(contentType ? { "Content-Type": contentType } : {}) },
+      body,
+    }),
+  /**
+   * A document written in the app or made from a chat (spec 0205): version 1 of a new item. `kind` says how `text` is read:
+   * Markdown, CSV for a table, or one JSON object for a chart. `origin` names the thread and message it was made from.
+   */
+  createDocument: (input: {
+    name: string;
+    kind: DocKind;
+    text: string;
+    placement?: string;
+    labels?: string[];
+    note?: string;
+    origin?: { thread: string; message: string };
+  }) => json<DocItem>("POST", "/v1/files/documents", input),
+  /** Saves `text` as the next version; `base_version` is the one the edit started from (409 `version_conflict` otherwise). */
+  saveFileText: (id: string, text: string, baseVersion: number, note?: string) =>
+    json<DocItem>("PUT", `/v1/files/${encodeURIComponent(id)}/text`, { text, base_version: baseVersion, ...(note ? { note } : {}) }),
+  fileVersions: async (id: string): Promise<VersionRow[]> =>
+    (await json<{ versions: VersionRow[] }>("GET", `/v1/files/${encodeURIComponent(id)}/versions`)).versions,
+  fileVersion: (id: string, n: number) => json<VersionText>("GET", `/v1/files/${encodeURIComponent(id)}/versions/${n}`),
+  restoreFileVersion: (id: string, n: number, baseVersion: number) =>
+    json<DocItem>("POST", `/v1/files/${encodeURIComponent(id)}/versions/${n}/restore`, { base_version: baseVersion }),
   /** The original bytes. The server sends them as an attachment, never as a page. */
   async downloadFile(id: string): Promise<Blob> {
     const res = await send("GET", `/v1/files/${encodeURIComponent(id)}/content`);
@@ -579,6 +793,35 @@ export const api = {
   /** Back to the normal build. */
   async clearCanary(): Promise<void> {
     await send("DELETE", "/v1/dev/canary");
+  },
+  // Specs 0220 to 0223 (the shared contract's routes R2 to R20)
+  devRequestList: (scope: "mine" | "all") => json<DevRequestList>("GET", `/v1/dev/requests?scope=${scope}`),
+  devRequest: (id: string) => json<DevRequest>("GET", `/v1/dev/requests/${encodeURIComponent(id)}`),
+  editDevRequest: (id: string, body: { title?: string; description?: string }) =>
+    json<DevRequest>("PATCH", `/v1/dev/requests/${encodeURIComponent(id)}`, body),
+  shapeDevRequest: (id: string) => json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/shape`, {}),
+  answerDevRequest: (id: string, answers: { id: string; answer: string }[]) =>
+    json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/answers`, { answers }),
+  approveDevRequest: (id: string, plan?: DevPlanInput) =>
+    json<DevFiled>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/approve`, plan ? { plan } : {}),
+  setDevLane: (id: string, lane: DevLane) => json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/lane`, { lane }),
+  reviseDevRequest: (id: string, message: string) =>
+    json<DevFiled>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/revise`, { message }),
+  looksGood: (id: string) => json<DevRequest>("POST", `/v1/dev/requests/${encodeURIComponent(id)}/looks-good`, {}),
+  /** A before or after picture of a request (R12), as a `data:` URL an `Image` shows: the bytes need the session. */
+  async devScreenshot(id: string, which: "before" | "after"): Promise<string> {
+    const res = await send("GET", `/v1/dev/requests/${encodeURIComponent(id)}/screenshots/${which}`);
+    return `data:image/png;base64,${base64(new Uint8Array(await res.arrayBuffer()))}`;
+  },
+  devNotifications: () => json<{ unread: number; items: DevNotification[] }>("GET", "/v1/dev/notifications"),
+  readDevNotifications: (body: { ids: string[] } | { all: true }) => json<{ unread: number }>("POST", "/v1/dev/notifications/read", body),
+  devAccess: () => json<DevAccessList>("GET", "/v1/dev/access"),
+  addDevAccess: (input: DevAccessInput) => json<DevAccessEntry>("POST", "/v1/dev/access", input),
+  changeDevAccess: (id: string, body: { role?: string; monthly_runs?: number | null }) =>
+    json<DevAccessEntry>("PATCH", `/v1/dev/access/${encodeURIComponent(id)}`, body),
+  removeDevAccess: (id: string) => json<{ removed: true }>("DELETE", `/v1/dev/access/${encodeURIComponent(id)}`),
+  async devAccessAudit(limit = 50): Promise<DevAccessChange[]> {
+    return (await json<{ changes: DevAccessChange[] }>("GET", `/v1/dev/access/audit?limit=${limit}`)).changes;
   },
 
   async ledger(limit: number): Promise<LedgerCommit[]> {

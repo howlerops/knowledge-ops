@@ -109,6 +109,11 @@ secrets:
   anthropicApiKey: ANTHROPIC_API_KEY
   # OPENAI_API_KEY: optional, read when server.provider is openai (a placeholder is used if absent).
   openaiApiKey: OPENAI_API_KEY
+  # Key in this Secret holding KO_BOOTSTRAP_ADMIN_EMAIL (spec 0208): at start, if the bootstrap
+  # tenant (server.devTenant) has no active admin member, that address is made one. A personal
+  # address, so it lives in the Secret, never in a values file. Empty (the default): not set.
+  # Set it to the key's name, e.g. KO_BOOTSTRAP_ADMIN_EMAIL, to read it.
+  bootstrapAdminEmail: ""
 
 # ---------------------------------------------------------------- dev access (spec 0097, 0100)
 # Operator staff who can file change requests from the live app, and the canary UI bundles they
@@ -138,9 +143,27 @@ oidc:
   issuer: ""          # KO_OIDC_ISSUER, e.g. https://login.example.com/realms/ko
   clientId: ""        # KO_OIDC_CLIENT_ID
   name: "Sign in"     # KO_OIDC_NAME: label of the sign-in button
-  publicUrl: ""       # KO_PUBLIC_URL: https://ko.example.com (for the redirect URI); match ingress.host
+  # KO_PUBLIC_URL: https://ko.example.com (for the redirect URI); match ingress.host. It is also
+  # the origin of emailed sign-in links: required, and written even with enabled: false, when
+  # mail.provider (below) is set.
+  publicUrl: ""
   allowedDomains: ""  # KO_OIDC_ALLOWED_DOMAINS: comma-separated email domains; empty allows any
   clientSecretKey: KO_OIDC_CLIENT_SECRET   # key in secrets.name holding KO_OIDC_CLIENT_SECRET
+
+# ---------------------------------------------------------------- sign-in by emailed link (spec 0208)
+# Off while `provider` is empty (the default). With it set, KO_MAIL_PROVIDER, KO_MAIL_FROM and
+# KO_PUBLIC_URL (oidc.publicUrl) go into the ConfigMap and KO_MAIL_API_KEY is read from
+# secrets.name. This does not lift the start rule: the server still needs a dev token
+# (secrets.devToken) or OIDC (oidc.enabled). Without postgres.enabled the one-time links are
+# kept in memory and lost at a restart.
+mail:
+  provider: ""        # KO_MAIL_PROVIDER: "resend" or empty; any other value stops the server at start
+  # KO_MAIL_FROM: the sender, "Name <address>" or an address (at most 200 characters), on a domain
+  # verified with the provider. Required when `provider` is set.
+  from: ""
+  # Key in secrets.name holding KO_MAIL_API_KEY, the provider's API key. Read, and required,
+  # only when `provider` is set.
+  apiKeyKey: KO_MAIL_API_KEY
 
 # ---------------------------------------------------------------- vault
 vault:
@@ -313,6 +336,8 @@ networkPolicy:
   egress:
     # Provider and IdP address ranges, e.g. ["203.0.113.0/24"]. Empty: DNS only, so model calls
     # and sign-in fail. Use your provider's published ranges, or a proxy with a fixed address.
+    # With mail.provider set, the mail provider's API must be reachable too, or no sign-in mail
+    # leaves (the start request still answers 202).
     cidrs: []
     ports:
       - 443

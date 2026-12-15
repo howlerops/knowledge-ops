@@ -13,6 +13,9 @@ pub(crate) enum Kind {
     Pdf,
     Docx,
     Audio,
+    /// MP4, QuickTime, WebM or Matroska video: its sound is transcribed with times and key
+    /// frames are taken (spec 0214).
+    Video,
     /// Stored, no text in v1.
     Image,
     /// An archive or office file other than DOCX: stored, never unpacked.
@@ -86,21 +89,8 @@ fn by_magic(declared: Option<&str>, b: &[u8]) -> Option<Detected> {
     if starts(b, b"ID3") || mpeg_frame(b) {
         return Some(d("audio/mpeg", Kind::Audio));
     }
-    if at(b, 4, b"ftyp") {
-        return Some(if at(b, 8, b"M4A ") || at(b, 8, b"M4B ") {
-            d("audio/mp4", Kind::Audio)
-        } else {
-            d("video/mp4", Kind::Opaque)
-        });
-    }
-    if starts(b, b"\x1A\x45\xDF\xA3") {
-        // Matroska/WebM holds audio or video; the declared type only settles which.
-        let audio = declared.is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("audio/"));
-        return Some(if audio {
-            d("audio/webm", Kind::Audio)
-        } else {
-            d("video/webm", Kind::Opaque)
-        });
+    if let Some(found) = media_kind(declared, b) {
+        return Some(found);
     }
     if starts(b, b"PK\x03\x04") || starts(b, b"PK\x05\x06") {
         return Some(zip_kind(b));
@@ -116,6 +106,36 @@ fn by_magic(declared: Option<&str>, b: &[u8]) -> Option<Detected> {
     }
     if at(b, 257, b"ustar") {
         return Some(d("application/x-tar", Kind::Archive));
+    }
+    None
+}
+
+/// MP4 and QuickTime (an `ftyp` box), WebM and Matroska (an EBML header). Only the first few
+/// dozen bytes are looked at, so a prefix of a large file is enough.
+pub(crate) fn media_kind(declared: Option<&str>, b: &[u8]) -> Option<Detected> {
+    if at(b, 4, b"ftyp") {
+        return Some(if at(b, 8, b"M4A ") || at(b, 8, b"M4B ") {
+            d("audio/mp4", Kind::Audio)
+        } else if at(b, 8, b"qt  ") {
+            d("video/quicktime", Kind::Video)
+        } else {
+            d("video/mp4", Kind::Video)
+        });
+    }
+    if starts(b, b"\x1A\x45\xDF\xA3") {
+        // Matroska/WebM holds audio or video; the declared type only settles which.
+        let audio = declared.is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("audio/"));
+        if audio {
+            return Some(d("audio/webm", Kind::Audio));
+        }
+        // The EBML header names the document type near the start.
+        let head = &b[..b.len().min(64)];
+        let matroska = head.windows(8).any(|w| w == b"matroska");
+        return Some(if matroska {
+            d("video/x-matroska", Kind::Video)
+        } else {
+            d("video/webm", Kind::Video)
+        });
     }
     None
 }
@@ -251,5 +271,21 @@ mod tests {
             b.extend(u.to_le_bytes());
         }
         assert_eq!(as_text(&b).as_deref(), Some("héllo"));
+    }
+
+    #[test]
+    fn videos_are_told_apart_from_audio_by_their_headers() {
+        let mp4 = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
+        assert_eq!(detect("a", None, mp4).kind, Kind::Video);
+        assert_eq!(detect("a", None, mp4).mime, "video/mp4");
+        let mov = b"\0\0\0\x14ftypqt  \0\0\x02\0qt  ";
+        assert_eq!(detect("a", None, mov).mime, "video/quicktime");
+        let m4a = b"\0\0\0\x18ftypM4A \0\0\x02\0isom";
+        assert_eq!(detect("a", None, m4a).kind, Kind::Audio);
+        let webm = b"\x1A\x45\xDF\xA3\x9f\x42\x86\x81\x01\x42\x82\x84webm";
+        assert_eq!(detect("a", None, webm).mime, "video/webm");
+        assert_eq!(detect("a", Some("audio/webm"), webm).kind, Kind::Audio);
+        let mkv = b"\x1A\x45\xDF\xA3\xa3\x42\x86\x81\x01\x42\x82\x88matroska";
+        assert_eq!(detect("a", None, mkv).mime, "video/x-matroska");
     }
 }

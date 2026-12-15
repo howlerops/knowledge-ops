@@ -1,0 +1,9 @@
+id = "0208"
+title = "Sign in by emailed link, invitations, and managing admins"
+spec = "docs/specs/0208-magic-links-and-admins.md"
+wave = "112"
+kind = "code"
+depends_on = ["0040", "0196"]
+owns = ["crates/auth/**", "crates/api/src/signin.rs", "crates/api/src/magic.rs", "crates/api/src/members.rs", "crates/api/src/directory.rs", "crates/api/src/auth.rs", "crates/api/src/lib.rs", "crates/api/src/serve.rs", "crates/api/src/config.rs", "crates/api/tests/magic_links.rs", "crates/api/tests/members.rs", "crates/api/AGENTS.md", "crates/auth/AGENTS.md", "docs/adr/0022-magic-links-and-admins.md", "deploy/fly/README.md"]
+crates = ["ko-auth", "ko-api"]
+harness = "claude-code-standard"

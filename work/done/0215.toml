@@ -1,0 +1,6 @@
+id = "0215"
+commit = "5003e5f"
+landed_at = "2026-12-14T15:13:51Z"
+agent = "worker-0215"
+tests_passed = 73
+notes = "Deploy gate waits for green ci and ui on the same commit and allows only the two branches; Postgres 16 in CI with tests required; edge, mods and Omnigraph jobs; /healthz commit and built_at; rollback image input. ui.yml has no push-to-main trigger, so a deploy from main cannot pass the gate yet."

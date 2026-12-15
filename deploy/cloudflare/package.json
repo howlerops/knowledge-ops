@@ -1,0 +1,19 @@
+{
+  "name": "knowledge-ops-edge",
+  "private": true,
+  "description": "The Cloudflare Worker that serves the built web UI from the edge and passes server paths to the Fly origin. See docs/DEPLOY-EDGE.md.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/prepare.mjs",
+    "dev": "node scripts/prepare.mjs && wrangler dev --local --var ORIGIN:http://127.0.0.1:8080",
+    "check": "node scripts/prepare.mjs && wrangler deploy --dry-run --outdir build/dry-run",
+    "deploy": "node scripts/prepare.mjs && wrangler deploy",
+    "test": "node --test test/client-ip.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

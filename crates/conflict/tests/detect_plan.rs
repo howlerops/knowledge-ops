@@ -219,3 +219,85 @@ async fn saves_and_unrelated_claims_between_plan_and_apply_do_not_make_it_stale(
     assert_eq!(w.conflicts().await.len(), 1);
     assert_eq!(w.model.requests().len(), asked, "nothing asked again");
 }
+
+/// Spec 0226: a re-check pass counts the claims the model gave no usable answer for; a plan
+/// carries them to its `Detection`, as `detect` returns them, whether it writes or not.
+#[tokio::test]
+async fn a_plan_keeps_the_claims_the_model_gave_no_answer_for() {
+    fn unusable() -> MockChat {
+        MockChat::new().with_handler(|_| {
+            Err(ko_models::ModelError::SchemaViolation(
+                "not the schema".into(),
+            ))
+        })
+    }
+    let direct = world_with(unusable(), DetectConfig::default()).await;
+    let (_, new) = setup(&direct).await;
+    let found = direct
+        .engine
+        .detect(&direct.sys(), &main(), &new, ts())
+        .await
+        .unwrap();
+    assert_eq!(found.unchecked, new);
+
+    let w = world_with(unusable(), DetectConfig::default()).await;
+    let (_, new) = setup(&w).await;
+    let plan = w
+        .engine
+        .plan_detect(&w.sys(), &main(), &new, ts())
+        .await
+        .unwrap();
+    assert!(plan.is_empty(), "nothing to write");
+    assert_eq!(plan.unchecked(), new.as_slice());
+    let Applied::Done(applied) = w
+        .engine
+        .apply_detect(&w.sys(), &main(), &plan, ts())
+        .await
+        .unwrap()
+    else {
+        panic!("stale");
+    };
+    assert_eq!(applied.unchecked, new, "as `detect` gives them");
+    assert!(applied.commit.is_none());
+
+    // With a finding as well: the written detection carries them too.
+    let mixed = world_with(
+        MockChat::new().with_handler(|req| {
+            if req.messages[0]
+                .content
+                .starts_with("New statement:\nAcme pays net 20.")
+            {
+                return Err(ko_models::ModelError::SchemaViolation("no".into()));
+            }
+            let results: Vec<_> = candidates_of(req)
+                .into_iter()
+                .map(|(i, _)| json!({ "index": i, "relation": "contradicts", "explanation": "x" }))
+                .collect();
+            Ok(reply(json!({ "results": results })))
+        }),
+        DetectConfig::default(),
+    )
+    .await;
+    let (acme, mut new) = setup(&mixed).await;
+    new.push(
+        mixed
+            .assert(claim(acme, "payment terms", "net20", "Acme pays net 20."))
+            .await,
+    );
+    let plan = mixed
+        .engine
+        .plan_detect(&mixed.sys(), &main(), &new, ts())
+        .await
+        .unwrap();
+    assert!(!plan.is_empty());
+    let Applied::Done(applied) = mixed
+        .engine
+        .apply_detect(&mixed.sys(), &main(), &plan, ts())
+        .await
+        .unwrap()
+    else {
+        panic!("stale");
+    };
+    assert!(applied.commit.is_some());
+    assert_eq!(applied.unchecked, vec![new[1]]);
+}

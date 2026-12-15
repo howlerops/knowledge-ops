@@ -1,0 +1,9 @@
+id = "0226"
+title = "Correction checks, re-check batches and interview work make their model calls beside the lane: Detect and each re-check batch plan beside it and apply on it, interview work answers and ingests a finished interview through the staged path"
+spec = "docs/specs/0226-detect-recheck-interview-off-the-lane.md"
+wave = "118"
+kind = "code"
+depends_on = ["0225", "0199", "0192"]
+owns = ["crates/worker/**", "crates/conflict/**", "docs/adr/0020-model-calls-off-the-lane.md", "docs/specs/0226-detect-recheck-interview-off-the-lane.md", "work/items/0226.toml"]
+crates = ["ko-worker", "ko-conflict"]
+harness = "claude-code-standard"

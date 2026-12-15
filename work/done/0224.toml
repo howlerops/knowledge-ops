@@ -1,0 +1,6 @@
+id = "0224"
+commit = "675928f"
+landed_at = "2026-12-14T22:40:00Z"
+agent = "lead"
+tests_passed = 10
+notes = "Conflicts list, count and MCP list_conflicts leave out a conflict with a side the caller can't read; sides still read once. ui.yml runs on deploy request pushes; seen running on the deploy push of 675928f. A deploy from main is still untried."

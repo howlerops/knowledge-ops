@@ -210,7 +210,11 @@ fn user_prompt(first_name: &str, message: &str, ctx: &AskContext, ontology: &str
     if !ctx.history.is_empty() {
         user.push_str("\nConversation so far:\n");
         for t in &ctx.history {
-            user.push_str(&format!("User: {}\nAssistant: {}\n", t.question, t.answer));
+            user.push_str(&format!(
+                "User: {}\nAssistant: {}\n",
+                t.question,
+                crate::blocks::for_context(&t.answer)
+            ));
         }
     }
     if !ctx.memories.is_empty() {

@@ -128,6 +128,20 @@ pub struct Item {
     pub uploaded_at: DateTime<Utc>,
 }
 
+/// The start of a source cut from a file's text, as an answer quotes it (spec 0214):
+/// [`Files::quotes`](crate::Files::quotes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceQuote {
+    pub source: SourceId,
+    /// The item the source was cut from.
+    pub item: ItemId,
+    /// That item's type (`video/mp4`).
+    pub mime: String,
+    /// The first characters of the source's text: for a video, the time it was said first
+    /// (`[12:40] ...`).
+    pub text: String,
+}
+
 /// A file to upload.
 #[derive(Debug, Clone)]
 pub struct Upload {

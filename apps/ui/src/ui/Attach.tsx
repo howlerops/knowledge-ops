@@ -23,20 +23,34 @@ import { Icon } from "./Icon";
 import { Chip } from "./Parts";
 import { ErrorLine } from "./Text";
 
-/** A file as a pill: its name, how big, and whether its text was read. `onRemove` adds an x. */
-export function FileChipView(props: { file: FileChip; onRemove?: () => void }) {
+/**
+ * A file as a pill: its name, how big, and whether its text was read. `onRemove` adds an x; `onOpen` makes the name a button
+ * (a document attached to a question opens beside the chat, spec 0212).
+ */
+export function FileChipView(props: { file: FileChip; onRemove?: () => void; onOpen?: () => void }) {
   const f = () => props.file;
+  const words = () => (
+    <>
+      <Icon name="file" tone="text-2" />
+      <Text class="max-w-[220px] text-(length:--fs-meta) leading-(--lh-meta) text-text" style={{ numberOfLines: 1 }}>
+        {f().name}
+      </Text>
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${kindLabel(f().mime, f().name)} · ${formatSize(f().size)}${f().extraction.state === "done" ? "" : ` · ${readingShort(f().extraction)}`}`}</Text>
+    </>
+  );
   return (
     <View
       class="h-8 flex-row items-center gap-2 self-start rounded-full border border-border bg-surface px-3"
       role="group"
       accessibilityLabel={`Attached file ${f().name}`}
     >
-      <Icon name="file" tone="text-2" />
-      <Text class="max-w-[220px] text-(length:--fs-meta) leading-(--lh-meta) text-text" style={{ numberOfLines: 1 }}>
-        {f().name}
-      </Text>
-      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${kindLabel(f().mime, f().name)} · ${formatSize(f().size)}${f().extraction.state === "done" ? "" : ` · ${readingShort(f().extraction)}`}`}</Text>
+      <If when={props.onOpen} else={words()}>
+        {(open) => (
+          <BaseButton onPress={open()} accessibilityLabel={`Open the attached file ${f().name}`} class={`h-7 flex-row items-center gap-2 rounded-full ${FOCUS}`}>
+            {words()}
+          </BaseButton>
+        )}
+      </If>
       <If when={props.onRemove}>
         {(remove) => <IconButton icon="close" label={`Remove ${f().name}`} onPress={remove()} />}
       </If>

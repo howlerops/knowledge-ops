@@ -50,6 +50,20 @@ pub trait ModelSource: Send + Sync {
     }
 }
 
+static START_STEP: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::new();
+
+/// Lets the server record how long the parts of a start take (`ko_api::startup::mark`). The
+/// hook is told the name of each step; it decides when the start is over and later steps count.
+pub fn set_start_step_hook(hook: fn(&'static str)) {
+    let _ = START_STEP.set(hook);
+}
+
+fn start_step(step: &'static str) {
+    if let Some(hook) = START_STEP.get() {
+        hook(step);
+    }
+}
+
 /// The same model set for every tenant (dev, tests).
 pub struct FixedModels(pub ModelSet);
 
@@ -246,29 +260,53 @@ pub(crate) struct Lanes {
     flights: Arc<Mutex<BTreeMap<TenantId, Flights>>>,
 }
 
-/// The ingest groups of one tenant that are between their extraction and their end (spec 0192).
+/// The ingest groups of one tenant that are under way (spec 0192, spec 0225).
 #[derive(Default)]
 struct Flights {
-    /// How many there are.
+    /// How many are extracting: started, extraction not committed yet (spec 0225).
+    boarding: usize,
+    /// How many are between their extraction and their end.
     count: usize,
     /// The end signal of the newest one: the next one waits for it (`Flight::turn`).
     tail: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
-/// One ingest group in its second stage (spec 0192, ADR 0020): extraction is committed and the
-/// group no longer holds the lane. Groups of a tenant take their turns in the order their
-/// extractions were committed; the flight is counted until it is dropped.
+/// One ingest group under way (spec 0192, ADR 0020). It is counted from its start
+/// ([`Lanes::board`]): it extracts beside the lane (spec 0225), then takes its place in the order
+/// of the tenant's groups ([`Flight::take_off`], while it holds the lane for its last extraction
+/// write), so groups of a tenant take their turns in the order their extractions were committed;
+/// the flight is counted until it is dropped.
 pub(crate) struct Flight {
     lanes: Lanes,
     tenant: TenantId,
+    /// In the order of groups (`take_off` was called).
+    joined: bool,
     prev: Option<tokio::sync::watch::Receiver<bool>>,
     done: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Flight {
+    /// The group's extraction is committed: it takes the next place in the order of the
+    /// tenant's groups. Call it while the lane is held, so the order of flights is the order of
+    /// commits. A second call does nothing.
+    pub(crate) fn take_off(&mut self) {
+        if self.joined {
+            return;
+        }
+        let (done, ended) = tokio::sync::watch::channel(false);
+        let mut flights = self.lanes.flights.lock().unwrap_or_else(|e| e.into_inner());
+        let f = flights.entry(self.tenant).or_default();
+        f.boarding = f.boarding.saturating_sub(1);
+        f.count += 1;
+        self.prev = f.tail.replace(ended);
+        self.done = Some(done);
+        self.joined = true;
+    }
+
     /// Waits until every group of the tenant that was committed before this one has ended
     /// (or was dropped). The model phase and the commit phase of a group run in this order.
     pub(crate) async fn turn(&mut self) {
+        self.take_off();
         if let Some(mut prev) = self.prev.take() {
             // An error is the sender dropped: that group is gone, which is also "ended".
             let _ = prev.wait_for(|ended| *ended).await;
@@ -288,7 +326,11 @@ impl Drop for Flight {
         self.end();
         let mut flights = self.lanes.flights.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(f) = flights.get_mut(&self.tenant) {
-            f.count = f.count.saturating_sub(1);
+            if self.joined {
+                f.count = f.count.saturating_sub(1);
+            } else {
+                f.boarding = f.boarding.saturating_sub(1);
+            }
         }
     }
 }
@@ -363,19 +405,27 @@ impl Lanes {
             .map_or(0, |f| f.count)
     }
 
-    /// Counts a group whose extraction was just committed (the caller still holds the lane, so
-    /// the order of flights is the order of commits).
-    pub(crate) fn take_off(&self, tenant: TenantId) -> Flight {
-        let (done, ended) = tokio::sync::watch::channel(false);
+    /// How many ingest groups of the tenant are extracting (spec 0225).
+    pub(crate) fn extracting(&self, tenant: TenantId) -> usize {
+        self.flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tenant)
+            .map_or(0, |f| f.boarding)
+    }
+
+    /// Counts a group that starts (the caller holds the lane; interview work, spec 0226, counts
+    /// itself once it holds its interview's lock). It is not in the order of the tenant's groups
+    /// until [`Flight::take_off`].
+    pub(crate) fn board(&self, tenant: TenantId) -> Flight {
         let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
-        let f = flights.entry(tenant).or_default();
-        f.count += 1;
-        let prev = f.tail.replace(ended);
+        flights.entry(tenant).or_default().boarding += 1;
         Flight {
             lanes: self.clone(),
             tenant,
-            prev,
-            done: Some(done),
+            joined: false,
+            prev: None,
+            done: None,
         }
     }
 
@@ -437,6 +487,12 @@ pub struct Runtime {
     index: Option<IndexParts>,
     /// Tenants whose crash repair ran in this process.
     repaired_tenants: Arc<Mutex<BTreeSet<TenantId>>>,
+    /// Shared by every clone: when set, a tenant's first crash repair runs in a task of its
+    /// own instead of inside the first [`Runtime::tenant`] call (see
+    /// [`Runtime::repair_in_background`]).
+    background_repair: Arc<std::sync::atomic::AtomicBool>,
+    /// The crash repairs running in the background, which [`Runtime::shutdown`] waits for.
+    repairs: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// Sources repair has queued in this process (so a repair run twice queues them once).
     repaired_sources: Arc<Mutex<BTreeSet<SourceId>>>,
     /// Interview work in progress in this process (spec 0062).
@@ -463,6 +519,29 @@ pub struct Runtime {
     /// The most ingest groups of a tenant between their extraction and their end at once
     /// (spec 0192); below 2 the model phase stays on the lane, as before.
     model_phase_in_flight: usize,
+    /// How the upload vault of every tenant reads media and the free space (spec 0216), shared
+    /// by every clone so a host (or a test) may set it after the runtime is handed out.
+    files_setup: Arc<std::sync::RwLock<FilesSetup>>,
+    /// File reads (transcription, video) running beside the lanes in this process (spec 0216).
+    extract_reads: Arc<tokio::sync::Semaphore>,
+    /// The files being read beside the lanes in this process now, which the stuck-file sweep
+    /// leaves alone whatever the queue says (spec 0216).
+    files_reading: FilesReading,
+}
+
+/// The files being read in this process now (spec 0216), by tenant.
+pub(crate) type FilesReading = Arc<Mutex<BTreeSet<(TenantId, ko_files::ItemId)>>>;
+
+/// The most file reads (`ExtractFile`) that run at once in a process, beside the lanes
+/// (spec 0216). Each holds a temporary copy of its file and runs `ffmpeg`; speech-to-text runs
+/// one call at a time whatever this says.
+pub const MAX_EXTRACT_READS: usize = 2;
+
+/// Overrides of the upload vault's media setup (spec 0216): `None` keeps the default.
+#[derive(Clone, Default)]
+pub(crate) struct FilesSetup {
+    pub media: Option<ko_files::MediaConfig>,
+    pub free_space: Option<ko_files::FreeSpaceProbe>,
 }
 
 /// The embedding index and the embedder that fills and queries it.
@@ -492,6 +571,8 @@ impl Runtime {
                 .index
                 .map(|(index, embedder)| IndexParts { index, embedder }),
             repaired_tenants: Arc::default(),
+            background_repair: Arc::default(),
+            repairs: Arc::default(),
             repaired_sources: Arc::default(),
             interviews: InterviewBoard::default(),
             purge_days: ko_graph::DEFAULT_PURGE_DAYS,
@@ -503,7 +584,46 @@ impl Runtime {
             kept: Some(KeptSets::with_max_tenants(KeptSets::DEFAULT_MAX_TENANTS)),
             pack_refresh_delay: Duration::ZERO,
             model_phase_in_flight: DEFAULT_MODEL_PHASE_IN_FLIGHT,
+            files_setup: Arc::default(),
+            extract_reads: Arc::new(tokio::sync::Semaphore::new(MAX_EXTRACT_READS)),
+            files_reading: Arc::default(),
         }
+    }
+
+    /// Where every tenant's upload vault keeps media and how it runs `ffmpeg` (spec 0216),
+    /// instead of the environment's ([`ko_files::MediaConfig::from_env`]). Shared by every clone
+    /// of this runtime, also those made before the call.
+    pub fn set_media_config(&self, config: ko_files::MediaConfig) {
+        self.files_setup
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .media = Some(config);
+    }
+
+    /// How every tenant's upload vault reads the free space of the data volume (spec 0216),
+    /// instead of asking the file system. For tests and for a host that knows better.
+    pub fn set_free_space_probe(&self, probe: ko_files::FreeSpaceProbe) {
+        self.files_setup
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .free_space = Some(probe);
+    }
+
+    pub(crate) fn files_setup(&self) -> FilesSetup {
+        self.files_setup
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The slots for file reads beside the lanes (spec 0216).
+    pub(crate) fn extract_reads(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.extract_reads
+    }
+
+    /// The files being read beside the lanes in this process (spec 0216).
+    pub(crate) fn files_reading(&self) -> &FilesReading {
+        &self.files_reading
     }
 
     /// Searches the head of `main` through `index` (ADR 0017, spec 0143) instead of the store's
@@ -524,9 +644,25 @@ impl Runtime {
     /// running catch-ups (spec 0146). A host calls it when it stops, after it stopped accepting
     /// requests, so no catch-up task outlives it. Nothing else here runs detached.
     pub async fn shutdown(&self) {
+        let repairs: Vec<_> =
+            std::mem::take(&mut *self.repairs.lock().unwrap_or_else(|e| e.into_inner()));
+        for repair in repairs {
+            let _ = repair.await;
+        }
         if let Some(text) = &self.text {
             text.settle().await;
         }
+    }
+
+    /// From now on, for this runtime and every clone of it, a tenant's first crash repair in
+    /// this process runs in a task of its own, so the first use of the tenant (a server's start,
+    /// or the request that woke it) does not wait for it. The repair only queues `Ingest` jobs
+    /// for sources a crash left behind, and a worker runs those later anyway. A host that stops
+    /// waits for it in [`Runtime::shutdown`]. Off by default: tests and tools see the repair done
+    /// when [`Runtime::tenant`] returns.
+    pub fn repair_in_background(&self) {
+        self.background_repair
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same runtime over another job queue (spec 0111: a test, or a host, that wraps or
@@ -621,12 +757,14 @@ impl Runtime {
     }
 
     /// How many ingest groups of one tenant may be between their extraction and their end at once
-    /// (spec 0192, ADR 0020). A group commits its extraction on the tenant's lane, then makes its
-    /// conflict checks (the model phase) **without** the lane, so the next group's extraction runs
-    /// meanwhile, and takes the lane again only to write what the checks found, score beliefs
-    /// and mark the sources. Groups of a tenant end in the order their extractions were
-    /// committed. `0` or `1` keeps everything on the lane, as before the spec; the default is
-    /// [`DEFAULT_MODEL_PHASE_IN_FLIGHT`].
+    /// (spec 0192, ADR 0020), and how many may be extracting at once (spec 0225). A group holds
+    /// the tenant's lane only to start; it makes its extraction's model requests **without** the
+    /// lane and takes it briefly to write each window, then makes its conflict checks (the model
+    /// phase) without it, and takes it again only to write what the checks found, score beliefs and
+    /// mark the sources. Groups of a tenant end in the order their extractions were committed.
+    /// A correction's checks (`Job::Detect`), a re-check batch and interview work run the same way
+    /// and count toward the same bound (spec 0226). `0` or `1` keeps everything on the lane, as
+    /// before spec 0192; the default is [`DEFAULT_MODEL_PHASE_IN_FLIGHT`].
     #[must_use]
     pub fn with_model_phase_in_flight(mut self, groups: usize) -> Self {
         self.model_phase_in_flight = groups;
@@ -789,19 +927,61 @@ impl Runtime {
     /// Builds the tenant's engines. Fails with `UnknownTenant` for a missing id and with the
     /// control error for a tenant that is not active.
     pub async fn tenant(&self, id: TenantId) -> Result<TenantRuntime, RuntimeError> {
+        let rt = self.build_tenant(id).await?;
+        // Crash repair, once per tenant after start. A failure is logged and tried again on
+        // the tenant's next use; it never keeps the tenant from working.
+        let first = self
+            .repaired_tenants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id);
+        if first
+            && self
+                .background_repair
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let runtime = self.clone();
+            let task = tokio::spawn(async move {
+                let repaired = match runtime.build_tenant(id).await {
+                    Ok(rt) => rt.repair().await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = repaired {
+                    runtime.repair_failed(id, &e);
+                }
+            });
+            let mut repairs = self.repairs.lock().unwrap_or_else(|e| e.into_inner());
+            repairs.retain(|t| !t.is_finished());
+            repairs.push(task);
+            start_step("tenant runtime: crash repair started in the background");
+        } else if first {
+            if let Err(e) = rt.repair().await {
+                self.repair_failed(id, &e);
+            }
+            start_step("tenant runtime: crash repair done");
+        }
+        Ok(rt)
+    }
+
+    /// A tenant's engines, without the crash repair of [`Runtime::tenant`].
+    async fn build_tenant(&self, id: TenantId) -> Result<TenantRuntime, RuntimeError> {
         let tenant = self
             .registry
             .get(id)
             .await?
             .ok_or(RuntimeError::UnknownTenant(id))?;
+        start_step("tenant runtime: registry read");
         // Also the active-status gate.
         tenant_ctx(&tenant, Actor::System)?;
         let models = self.models.models_for(&tenant).await?;
+        start_step("tenant runtime: models ready");
         models.validate(tenant.regulated)?;
         // A tenant's own provider settings mean its own credential, so its own rate limit; every
         // other tenant calls with the platform's credential and shares one limiter.
         let limit_scope = self.models.limit_scope(&tenant).await?;
+        start_step("tenant runtime: limit scope read");
         let connectors = self.connectors.connectors_for(&tenant).await?;
+        start_step("tenant runtime: connectors ready");
         let settings = SkillSettings {
             allowed_actions: self.allowed_actions.clone(),
             regulated: tenant.regulated,
@@ -827,23 +1007,22 @@ impl Runtime {
                 text: self.text.clone(),
                 kept: self.kept.clone(),
                 pack_refresh_delay: self.pack_refresh_delay,
+                files_setup: self.files_setup(),
+                files_reading: self.files_reading.clone(),
             },
         );
-        // Crash repair, once per tenant after start. A failure is logged and tried again on
-        // the tenant's next use; it never keeps the tenant from working.
-        let first = self
-            .repaired_tenants
+        start_step("tenant runtime: built");
+        Ok(rt)
+    }
+
+    /// A failed crash repair is logged and tried again on the tenant's next use; it never keeps
+    /// the tenant from working.
+    fn repair_failed(&self, id: TenantId, e: &RuntimeError) {
+        tracing::warn!(tenant = %id, error = %e, "crash repair failed");
+        self.repaired_tenants
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id);
-        if first && let Err(e) = rt.repair().await {
-            tracing::warn!(tenant = %id, error = %e, "crash repair failed");
-            self.repaired_tenants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-        }
-        Ok(rt)
+            .remove(&id);
     }
 
     /// The tenant-settable model providers, when the runtime was built over `TenantModels`.

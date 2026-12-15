@@ -1,0 +1,6 @@
+id = "0203"
+commit = "370a23a"
+landed_at = "2026-12-11T15:30:51Z"
+agent = "w0203"
+tests_passed = 218
+notes = "Text measured as the DOM draws it (host.js), AudiencePicker, step lines, overflow check on every screen. Not seen on an iPhone."

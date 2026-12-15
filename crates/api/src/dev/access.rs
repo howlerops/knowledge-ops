@@ -1,24 +1,25 @@
-//! The dev-access flag: who has it is the operator's decision, read once at start.
+//! The operator's lists, read once at start: `KO_DEV_ACCESS` (engineers, spec 0097) and
+//! `KO_DEV_OPERATORS` (who edits the in-app access list, spec 0223).
 //!
-//! `KO_DEV_ACCESS` is a comma-separated list of `tenant-slug:email` entries. Nothing in the
-//! running product (an API, a tenant admin, a SCIM group, a role) can add to it.
-
-use std::collections::BTreeSet;
+//! Each is a comma-separated list of `tenant-slug:email` entries. Nothing in the running
+//! product (an API, a tenant admin, a SCIM group, a role) can add to either. The in-app list
+//! (`dev_access`, spec 0223) is a third source that only operators edit.
 
 use ko_auth::normalize_email;
 
-/// An entry of `KO_DEV_ACCESS` that is not `tenant-slug:email`. Names the entry's place in the
-/// list (counting from 1), never its text: the value is a person's email address.
+/// An entry of a list that is not `tenant-slug:email`. Names the variable and the entry's place
+/// in the list (counting from 1), never its text: the value is a person's email address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("KO_DEV_ACCESS entry {position} is not tenant-slug:email")]
+#[error("{variable} entry {position} is not tenant-slug:email")]
 pub struct DevAccessError {
     pub position: usize,
+    pub variable: &'static str,
 }
 
-/// The people (by tenant slug and normalised email) who have dev access.
+/// People by tenant slug and normalised email, in the order listed (first of each pair kept).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct DevAccess {
-    entries: BTreeSet<(String, String)>,
+    entries: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for DevAccess {
@@ -37,7 +38,12 @@ impl DevAccess {
     /// Reads the value of `KO_DEV_ACCESS`. A blank value is nobody; any other empty or
     /// malformed entry (including one left by a stray comma) is an error.
     pub fn parse(raw: &str) -> Result<Self, DevAccessError> {
-        let mut entries = BTreeSet::new();
+        Self::parse_named(raw, "KO_DEV_ACCESS")
+    }
+
+    /// [`Self::parse`] for the list in `variable` (`KO_DEV_OPERATORS`), which errors name.
+    pub fn parse_named(raw: &str, variable: &'static str) -> Result<Self, DevAccessError> {
+        let mut entries: Vec<(String, String)> = Vec::new();
         if raw.trim().is_empty() {
             return Ok(Self { entries });
         }
@@ -46,13 +52,16 @@ impl DevAccess {
             let (slug, email) = entry
                 .trim()
                 .split_once(':')
-                .ok_or(DevAccessError { position })?;
+                .ok_or(DevAccessError { position, variable })?;
             let slug = slug.trim();
             let email = normalize_email(email);
             if !valid_slug(slug) || !valid_email(&email) {
-                return Err(DevAccessError { position });
+                return Err(DevAccessError { position, variable });
             }
-            entries.insert((slug.to_owned(), email));
+            let pair = (slug.to_owned(), email);
+            if !entries.contains(&pair) {
+                entries.push(pair);
+            }
         }
         Ok(Self { entries })
     }
@@ -64,13 +73,18 @@ impl DevAccess {
     /// Whether `email` (as stored for a person) in the tenant with `slug` is listed. The match
     /// is on both: the same address listed for another tenant grants nothing here.
     pub fn allows(&self, slug: &str, email: &str) -> bool {
-        self.entries
-            .contains(&(slug.to_owned(), normalize_email(email)))
+        let email = normalize_email(email);
+        self.entries.iter().any(|(s, e)| s == slug && *e == email)
+    }
+
+    /// The entries in the order listed: (tenant slug, normalised email).
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries.iter().map(|(s, e)| (s.as_str(), e.as_str()))
     }
 }
 
 /// The tenant registry's rule: `^[a-z0-9][a-z0-9-]{1,62}$`.
-fn valid_slug(slug: &str) -> bool {
+pub(crate) fn valid_slug(slug: &str) -> bool {
     (2..=63).contains(&slug.len())
         && slug.bytes().enumerate().all(|(i, c)| {
             let alnum = c.is_ascii_lowercase() || c.is_ascii_digit();
@@ -79,7 +93,7 @@ fn valid_slug(slug: &str) -> bool {
 }
 
 /// One `@`, something on each side, no whitespace or control characters.
-fn valid_email(email: &str) -> bool {
+pub(crate) fn valid_email(email: &str) -> bool {
     match email.split_once('@') {
         Some((local, domain)) => {
             !local.is_empty()
@@ -130,6 +144,20 @@ mod tests {
             assert_eq!(e.position, position, "{raw}");
             assert!(!e.to_string().contains("x.io"), "{e}");
         }
+    }
+
+    #[test]
+    fn the_operator_list_names_its_own_variable() {
+        let e = DevAccess::parse_named("acme:a@x.io,bad", "KO_DEV_OPERATORS").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "KO_DEV_OPERATORS entry 2 is not tenant-slug:email"
+        );
+        let list = DevAccess::parse("beta:x@y.io,acme:x@y.io,beta:X@y.io").unwrap();
+        assert_eq!(
+            list.entries().collect::<Vec<_>>(),
+            vec![("beta", "x@y.io"), ("acme", "x@y.io")]
+        );
     }
 
     #[test]

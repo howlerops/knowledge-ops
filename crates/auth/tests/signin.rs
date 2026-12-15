@@ -113,3 +113,49 @@ async fn the_person_comes_from_the_domains_tenant_only() {
     assert_eq!((sa.tenant, sb.tenant), (a, b));
     assert_ne!(sa.person, sb.person);
 }
+
+/// Spec 0208: a member an administrator added signs in by exact email, whatever the domain, and
+/// a workspace that registered a domain does not take them.
+#[tokio::test]
+async fn a_member_resolves_by_exact_email_without_the_domain_rule() {
+    let dir = Arc::new(TestDirectory::default());
+    let corp = dir.add_tenant("corp.example", false);
+    let club = dir.add_tenant("club.example", false);
+    let guest = dir
+        .create_user(
+            club,
+            NewUser {
+                user_name: "guest@mail.example".into(),
+                display_name: "Guest".into(),
+                external_id: None,
+                active: true,
+            },
+        )
+        .await
+        .unwrap();
+    let s = resolve_sign_in(&*dir, &claims("Guest@Mail.Example"))
+        .await
+        .unwrap();
+    assert_eq!((s.tenant, s.person), (club, guest.id));
+    assert_ne!(s.tenant, corp);
+    // Another address on that domain is still nobody's.
+    let e = resolve_sign_in(&*dir, &claims("other@mail.example"))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, SignInError::Refused(Refusal::NoWorkspace)));
+    // Deactivated: refused, not sent on to the domain rule.
+    dir.update_user(
+        club,
+        guest.id,
+        UserUpdate {
+            active: Some(false),
+            ..UserUpdate::default()
+        },
+    )
+    .await
+    .unwrap();
+    let e = resolve_sign_in(&*dir, &claims("guest@mail.example"))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, SignInError::Refused(Refusal::Deactivated)));
+}

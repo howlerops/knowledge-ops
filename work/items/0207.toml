@@ -1,0 +1,9 @@
+id = "0207"
+title = "The app draws answer blocks and edits versioned Vault documents"
+spec = "docs/specs/0207-ui-blocks-documents.md"
+wave = "112"
+kind = "code"
+depends_on = ["0203", "0205", "0206"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

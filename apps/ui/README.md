@@ -50,6 +50,13 @@ toolchain is too heavy for the default check. To look at the app by hand:
 `node apps/ui/tests/mock-api.mjs "apps/ui/.nsh/out/KnowledgeOps"`, tokens `ann-token`
 (member) and `lea-token` (admin).
 
+## Run both suites on GitHub
+
+Where Chromium or the nsh release cannot be downloaded, the workflow `.github/workflows/ui.yml`
+runs both suites on GitHub: on a pull request that touches `apps/ui`, or on a push that changes
+`apps/ui/tests/ui-request` (write any new line in it). After a green run from such a push it
+commits the rewritten screenshots in `docs/` back to the branch. Pull before your next push.
+
 ## Test against the real server (one command)
 
     node apps/ui/tests/run-real.mjs
@@ -82,8 +89,8 @@ Writes `docs/real-ask.png`, `real-thread.png`, `real-memory.png` (plus two more,
 
 ## Glass theme, shell and palette (spec 0191)
 
-- **Look.** Glass (iOS-style, light and dark) is the default; the flat theme of spec 0031 is "Classic", chosen in
-  Customise > "Look on this device". Both go through `theme.json` and the customisation system (a person's own
+- **Look.** Glass (iOS-style, light and dark) was the default until spec 0210 made Iron Rain the default (below); Glass
+  and the flat theme of spec 0031, "Classic", are chosen in Customise > "Look on this device". Both go through `theme.json` and the customisation system (a person's own
   colours, shapes and keys apply to either). Glass adds tokens: `glass`, `glass-strong`, `glass-solid`,
   `glass-border`, `glass-hi` (the material: tinted fill, hairline, soft top highlight), `wash-1..3` (the coloured
   wash behind content), `radius-pill`, `fs-large`, `fs-title`. Classic is `src/ui/looks.ts` (`CLASSIC`), layered
@@ -257,7 +264,8 @@ When the API changes, update `src/api/types.ts` and `src/api/client.ts` (routes 
 
 ## Addresses
 
-`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/settings/models` (admins; account menu > Settings, spec 0038), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
+`/ask`, `/t/<thread id>` (a server thread; reload restores it), `/t/<thread id>?doc=<file id>` (the thread with a document
+open beside it, spec 0212; `/ask/<thread id>?doc=` and `/ask?doc=` are read too), `/settings/models` (admins; account menu > Settings, spec 0038), `/memory`, `/interview`, `/questions`, `/conflicts`, `/ontology[?branch=<name>]`, `/ledger`.
 Navigation uses browser history. A reload loses the token, so it shows sign-in first, then
 opens the address that was loaded.
 
@@ -355,3 +363,153 @@ clock. Screenshots: `docs/vault-filters-*.png`.
   the end is worded (finished, stopped at the limit with the statements not reached, failed). 409 `recheck_running` shows the
   running pass. Members see nothing and never read the route. Mock: `mock.recheckSet(patch)`, `setOpenConflicts(n)`,
   `setClosedConflicts(n)`. Screenshots: `docs/conflicts-recheck-<state>-<desktop|phone>.png`.
+
+## Phone layout: text measured as drawn, the share list, step lines (spec 0203)
+
+- **Why text was drawn wider than its box on an iPhone.** nsh 0.8.0 lays text out from canvas measurements and draws it in DOM
+  runs. `measureWidth` (`crates/nsh-platform-web/web/nsh.js`) sets the measuring context's font to the run's size TIMES
+  `devicePixelRatio` and divides the width by the ratio (a fix for hinted fonts). The DOM draws the run at the plain size. For a
+  font whose widths are not proportional to its size, the two disagree: the system font of an iPhone (`-apple-system`, SF) changes
+  optical size and tracking with the size, so 16 px text (ratio 3) is measured as 48 px text, the larger and tighter cut. Runs are
+  placed and wrapped at that narrower width and drawn wider: past the edge of the card, over the chip or icon after them.
+  `host.js` (`measureTextInTheDom`) answers the engine's measuring context with the DOM's own width for the same string. Proven in
+  Chromium with a variable font that has an `opsz` axis (`ui_text_is_measured_as_the_dom_draws_it`) and, for every screen, with a
+  forced narrow measure (`tests/forced.mjs`). Not provable without an iPhone: that SF is the font that differs by size in iOS
+  Safari's canvas, which is inferred from the symptoms in `docs/feedback/2026-12-11-phone/` (a few percent, every run, on a ratio-3
+  screen only).
+- **Overflow check.** `tests/overflow.mjs` fails when a visible text run passes the right edge of the box it was laid out in, of
+  its card, or of the viewport. It runs on every screen of the glass screenshot test and, at 320, 375, 393 and 430 wide under the
+  forced narrow measure, on every screen and flow in `ui_no_text_leaves_its_box_on_any_screen_at_any_phone_width`.
+- **Share** (`ui/AudiencePicker.tsx`): one "Share" button, a popover on a wide window and a bottom sheet on a phone, over a
+  searchable list with a check on the audiences that already have the file; the current audience is chips beside the button. Used
+  for a file's teams and for sharing a custom item with a team. Sharing a file can only widen it (the API has no call to narrow
+  it), so a checked row takes no press and a new audience is still confirmed before the call.
+- **Steps** (`stepDetail` in `state/thread.ts`): a title line and, only when the server's detail adds something, the specific part
+  in a quieter colour on its own line ("Reading the summary" / "Tallyworks").
+
+## Answer blocks and Vault documents (spec 0207)
+
+- **Blocks** (`blocks/model.ts`, `ui/Blocks.tsx`, `ui/Charts.tsx`). `parseBlocks` mirrors the server's `parse_blocks`: Markdown and
+  fenced `ko:<type>` blocks in order. A valid block is drawn by the app (table, chart, figures, steps); an invalid or unknown fence
+  shows nothing; an unclosed fence of a known type shows a quiet placeholder ("A table is being written"), never JSON. The server
+  sends an answer whole in one `answer` event, so the placeholder shows for an unclosed fence in an answer, not token by token.
+  Tables sort by header (ascending, descending, original), hold the first column and scroll the rest sideways in the card.
+  Charts use `nsh/base/plot`; each series has a marker shape, a bar pattern, a dash and a dot shape as well as a colour
+  (`chart-1..6` in `theme.json`, both themes), a value readout on hover or touch, and a Chart/Table switch. Every block has a menu
+  (copy as Markdown, Save to the Vault), a note and citation chips that open the same evidence as `[n]` in the text.
+- **Save to the Vault** (`state/docs.ts`, `screens/SaveSheet.tsx`). The answer menu saves the answer as a Markdown document (blocks
+  as their fallback Markdown); a block's menu saves a table as CSV, a chart as its block JSON, figures and steps as Markdown. The
+  sheet has a name (suggested from the question), where it goes (personal or a team, `AudiencePicker`) and a note; it posts
+  `origin: {thread, message}`. A chip then links to the document. "New document" in the Vault makes an empty Markdown, table or
+  chart. Since spec 0212 the chips come from the server (`GET /v1/files?origin_thread=`), see below.
+- **Document view** (`screens/Doc.tsx`, `ui/GridEditor.tsx`). Shown in the Vault where the text of a file was: beside the list on a
+  wide window, in the file's sheet on a phone. Markdown uses `BlockEditor`; a table uses the grid editor (cells, rows, columns,
+  paste from a spreadsheet, a type per column that sets alignment and marks cells that do not fit; the type is a view over the CSV,
+  not stored); a chart shows the drawing, kind/title/x label/unit fields and its data in the grid, updating as you type. "Save
+  version" sends `base_version` and an optional note. Unsaved changes are marked and kept per document and version in memory and in
+  local storage (guarded). A 409 `version_conflict` offers "See their version", "Save mine as the next version" (sent again on the
+  new base) and "Discard mine". The versions list opens any version read-only, compares it with the current one (changed lines or
+  cells marked, with words as well as colour) and restores it as a new version; a 410 says the version is no longer kept.
+  `editable: false` says why. `origin` shows "Made from a chat". "Ask about this" and "Ask for a change" start a chat with the
+  document attached; for a change, the answer offers "Save as the next version" (text, or the table or chart block).
+- **Tests.** `tests/docs.test.mjs` (mock, run by `tests/run.mjs` after `ui.test.mjs`), including the overflow check at 320, 375,
+  393 and 430 wide on every new surface; `real_a_document_made_from_an_answer_is_edited_twice_and_version_1_is_restored` in
+  `tests/real.test.mjs`. Screenshots: `docs/block-*.png`, `save-sheet.png`, `doc-*.png`.
+
+## The document panel beside the chat, saved chips that last, sources kept (spec 0212)
+
+- **Panel** (`screens/DocPanel.tsx`, the panel half of `state/docs.ts`). A document opened from a conversation (a "Saved in the
+  Vault" chip, a file attached to a question, "Saved as version n: open it") opens at the right of the conversation from 1000
+  points wide, as Claude shows artifacts: name, kind and version, the same `DocView` as the Vault page (editor or drawing, Save
+  version, Versions, compare, restore), "Open in the Vault" and Close (Escape). The conversation keeps its own scroll and composer.
+  The divider (`ResizablePanelGroup`, "Resize the conversation and the document") is dragged between 340 and the room less 360 for
+  the conversation; the width is kept per viewer in local storage (`ko.doc-panel-width.<person>`). Narrower (a phone, a tablet
+  upright) the document is a sheet over the chat, 90% high, closed by a swipe or Close. The address is the thread's with
+  `?doc=<id>`, so a reload, a link and back/forward open and close it; a document that was erased or cannot be read says "This
+  document was not found", and a file that is not a document points to the Vault. While the panel is open, the evidence panel
+  opens as a sheet.
+- **Ask for a change in the panel** asks in the same conversation (the document attached, the person's own draft and attached
+  files left as they were). When the answer comes, the panel shows "The change you asked for" as a compare with the current
+  version and "Save as the next version" (`base_version` sent); the chat's own offer stays under the answer. "Ask about this"
+  attaches the document to the composer of this conversation.
+- **Saved chips that last.** Opening a thread reads `GET /v1/files?origin_thread=<id>` (pages of 200, at most 5) and shows
+  "Saved in the Vault: name" under each answer whose server message id matches the row's `origin.message`, after a reload and on
+  another device. The server only lists documents this person can read, so an erased or unreadable one shows no chip. The server
+  records the answer, not the block, so the chips sit under the answer.
+- **Sources kept** (`blocks/sources.ts`). A chart saved from an answer keeps its series' `cite` arrays and adds `sources`: for
+  each cited number its claim id, source ids and label (the statement as the answer showed it, kind and probability). The
+  document view draws a chip per cited number under the chart, which opens that evidence in a sheet, in any later session. A
+  table gets a trailing "Sources" column with the labels of each row's citations; a Markdown save (the whole answer, figures,
+  steps) gets a "Sources" list at the end with the labels its `[n]` marks refer to. Editing keeps the sources of untouched rows
+  and series and marks edited ones "edited, not from a source" (a chart series: `edited: true`, `cite: []`). A table cell can
+  hold only text, so a table's sources are labels (no claim ids) and open nothing.
+- **Tests.** In `tests/docs.test.mjs` (mock; the mock answers `origin_thread`): `panel_*` (chip after a reload, attached file,
+  erased or unreadable document, divider and kept width, ask for a change in the same thread, chart and table sources, the
+  phone sheet, the 0203 overflow check at 1024, 1280 and 1440 with the panel at its narrowest and widest). In
+  `tests/real.test.mjs`: `real_northwind_*` against the scripted Northwind questions of spec 0211 (every block type, the
+  invented-number answer shows only its lead sentence, the third block as Markdown; a real chart and table saved, the chips after
+  a reload, opened in the panel, edited, a version saved, the sources still opening the evidence). Screenshots: `docs/panel-*.png`.
+
+## Sign-in by link and Members (spec 0209, server spec 0208)
+
+- **Sign-in card** (`screens/SignIn.tsx`, `state/session.ts`): with `magic_link: true` in `/auth/config` (the key is absent when
+  off) the email box and "Email me a sign-in link" are the main action; "Check your email" is the same for any address and
+  "Send again" waits 30 s; the dev token folds under "Sign in with a token". 400 and 429 (`retry_after_seconds`) are said in words.
+- **Link landing**: `/?magic=<token>` shows "Sign in to Knowledge Ops" and one "Sign in" button (never automatic), then
+  `POST /auth/magic/finish`. The token lives in one module variable: never in web storage, never logged, and removed from the
+  address bar when the link is used or refused. 410 `link_invalid` and `/?signin_error=link_invalid` show "This link has been used or
+  has expired". The card says "Knowledge Ops", not the workspace: the server cannot say which workspace a link is for before sign-in.
+- **Settings > Members** (`screens/Members.tsx`, `state/members.ts`; admins only): list, search, add, make/remove admin,
+  deactivate/reactivate, rename, "Copy a sign-in link" (shown once). The last active admin's "Remove admin" and "Deactivate" are
+  disabled with the reason; changing your own row asks first; SCIM-owned actions are disabled with the reason.
+- **Tests**: `tests/members.test.mjs` (mock; `tests/mock-members.mjs` holds the server's shapes), and the last test of
+  `tests/real.test.mjs` (add a member, make a link, finish it in a fresh browser, sign out). Screenshots: `docs/members-*.png`.
+
+## The Iron Rain look (spec 0210)
+
+- **Default look.** "Iron Rain" takes the colours of the owner's Iron Rain page: warm near-black (dark) or warm paper
+  (light) surfaces, warm off-white or near-black text, one gold accent, thin warm borders, radii 18 (cards, bubbles, the
+  composer), 12 (controls) and 8, and a faint gold glow for the wash. The glass structure of 0191 and 0197 stays (floating
+  tab bar and sidebar, translucent blurred material in the card colour, the large title). The tokens are
+  `src/ui/ironRain.ts` (plain data), layered over the Glass tokens of `theme.json` by `lookTokens` in `src/ui/looks.ts` and
+  `buildTheme` in `state/custom.ts`, so a person's own colours still apply on top. A device that never chose a look gets
+  Iron Rain; a stored "glass" or "classic" (nsh `Storage`, `ko.look`) is kept. Customise > "Look on this device" offers
+  Iron Rain, Glass and Classic; the command palette offers "Switch to the ... look" for the two not in use. The theme is
+  now applied from the app's root (`installTheme`), so the sign-in screen is in the look as well.
+- **Two golds.** No one gold is 4.5:1 both under `#130E00` text and as text on the light mode's paper, so the look has
+  `accent-fill` (the filled gold `#C49B21`: primary button, send and stop, the "New question" buttons, switches and
+  check boxes, the conflict count) with `on-accent` `#130E00` on it, and `accent` (text, links, icons, the active tab,
+  focus rings, progress): `#C49B21` in dark (7.6:1 on the background, so any size and weight) and a deeper dark gold,
+  `#70570F`, in light (6.6:1 on the background, 4.8:1 on a selected row). `accent-fill` is a new token of `theme.json`
+  (equal to `accent` in Glass and Classic); the server's customisation schema does not know it, so a person's own accent
+  colours the fill too (`buildTheme`). The conflict count on the tab bar and sidebar is filled gold in Iron Rain and stays
+  amber in Glass and Classic.
+- **Warnings and errors** are a warm orange-red (`warn`, the "People disagree" callout and the scales icon) and a crimson
+  (`danger`), 26 to 61 degrees of hue from the gold. Muted text is the page's medium muted in dark (`#9A9088`; its plain
+  `#6E6860` is 3.6:1) and `#6B635B` in light (the page's `#706860` is 4.3:1 on the hover colour that fills chips).
+- **Cards** are the card colour, opaque: `surface` also fills menus and popovers, where a translucent fill would show text
+  under text; on the near-black base a translucent card would look the same. The translucent material is the glass.
+- **Charts** (`chart-1..6`): gold first, then blue, rust (light) or vermillion (dark), bluish green, magenta and a warm grey
+  (charcoal in light), spread in lightness so no two collapse with protanopia, deuteranopia or tritanopia (closest pair
+  at least 19.9 CIE76 in every case); each mark is at least 3:1 on the card. Markers, patterns and dashes (spec 0207) still
+  tell series apart without colour.
+- **Type: not changed.** The page uses DM Sans, Instrument Serif (display headings) and Fira Code. nsh 0.8.0 can bundle a
+  font with the build (import a `.ttf`, `.otf`, `.woff` or `.woff2` file from TSX: it is registered before the first frame,
+  no font CDN at run time), but none of the three font files is in the repository or on the build machine, and they could
+  not be downloaded there. The system font stack of Glass stays, which also keeps the text measuring of spec 0203 as it was
+  proven. To adopt the page's fonts later: add the font files (all three are SIL Open Font License, which allows bundling)
+  under `apps/ui/fonts/`, import them for their side effect from `looks.ts` (`ironRain.ts` stays free of imports for the
+  contrast test), set `font-sans`/`font-mono` (and a
+  display family for headings) in `IRON_RAIN_THEME`, and run the overflow check at every phone width.
+- **Page edges.** `host.js` already reads the edge colours and `theme-color` from the app's drawing, so it follows the look
+  with no change: the base colour with the faint glow at the top-left corner.
+- **Tests.** `tests/contrast.test.mjs` (plain `node --test`, no browser, first in `tests/run.mjs`) computes from the tokens:
+  text and muted text 4.5:1 on the background, card, hover colour, glass, accent tint and (text) a selected row, over the
+  plain base and the glow, both modes; gold text 4.5:1 on the same; `#130E00` on the gold fill; warn, danger and ok text;
+  warn and danger apart from the gold in hue and colour difference (the colour-vision numbers are reported); every
+  colour token set (nothing of Glass's blue shows); and the chart palette. Mock suite: `ui_iron_rain_screenshots`
+  (`docs/iron-rain-<signin|ask|answer|vault|conflicts|document|settings>-<light|dark>-<desktop|phone>.png`, each screen
+  through the 0203 overflow check, `theme-color` near the page colour), `ui_look_iron_rain_is_the_default_...` (the
+  default, the gold button, Glass and Classic selectable, the choice kept over a reload), `ui_dark_mode_tokens_applied`
+  (Iron Rain's dark values). `ui_glass_screenshots` and `ui_glass_vault_twopane_screenshots` now choose Glass first
+  (`useLook`, which writes nsh's storage key) and check the page colour, so `glass-*.png` still shows Glass.

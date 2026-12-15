@@ -1,0 +1,6 @@
+id = "0217"
+commit = "5003e5f"
+landed_at = "2026-12-14T15:13:51Z"
+agent = "worker-0217"
+tests_passed = 480
+notes = "Client IP from Fly-Client-IP or the Worker header, per-address and per-IP daily caps, Dev token box off when mail or OIDC is set, wrong bearer guesses limited, per-person MCP tokens, sign-in audit, notice mail on admin-made links."

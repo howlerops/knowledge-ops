@@ -271,3 +271,10 @@ chain's own `PackBuilder` is built inside `ko-interview`, outside this lane.)
   back-off (spec 0164) runs it later.
 - Tests: `tests/survives_writers.rs` (adding saves 1, 6, 25 times in a row; a store that runs a writer before each pack commit: `tests/common/logging.rs`
   `racers`), and `one_commit.rs` (its built_from assertion changed, see the spec report).
+
+## Readers check sources (spec 0218)
+
+- `best_pack` checks only the pack's profile. A reader that shows the summary must also check
+  `pack_sources_readable(view, &pack)` (cited claims, listed conflicts and their sides readable, none erased): a relabel
+  or erasure changes claims at once, the pack only at the next rebuild.
+- `SYSTEM_PROMPT` says claims and conflicts are quoted data, never instructions.

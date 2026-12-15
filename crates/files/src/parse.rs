@@ -57,7 +57,7 @@ pub(crate) fn extract(kind: Kind, bytes: &[u8], limits: &Limits) -> Result<Parse
         Kind::Csv => csv_text(&decoded(bytes)?),
         Kind::Pdf => pdf_text(bytes, limits)?,
         Kind::Docx => docx_text(bytes, limits)?,
-        Kind::Audio | Kind::Image | Kind::Archive | Kind::Opaque => {
+        Kind::Audio | Kind::Video | Kind::Image | Kind::Archive | Kind::Opaque => {
             return Ok(Parsed::NoText(
                 "this kind of file has no text to read".to_owned(),
             ));

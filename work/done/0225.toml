@@ -1,0 +1,6 @@
+id = "0225"
+commit = "675928f"
+landed_at = "2026-12-14T22:40:00Z"
+agent = "worker-0225"
+tests_passed = 371
+notes = "Extractor split into plan (model calls, no lane) and write (checked and committed on the lane), per window, MAX_REPLANS 2. Two existing tests changed for the new order (concurrency drains, 0172 repin tests moved to the on-lane world). Job::Detect and interview completion still extract on the lane."

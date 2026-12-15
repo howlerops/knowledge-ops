@@ -13,6 +13,12 @@ workspace = true
 name = "ko-server"
 path = "src/main.rs"
 
+[features]
+# Speech-to-text inside the server (spec 0213): whisper.cpp through ko-stt-local, used when
+# KO_STT_LOCAL_MODEL is set. Off by default so ordinary builds do not compile whisper.cpp; the
+# server images and one CI job build with it.
+local-stt = ["dep:ko-stt-local", "ko-stt-local/whisper"]
+
 [dependencies]
 ko-kernel = { workspace = true }
 ko-store = { workspace = true }
@@ -36,6 +42,7 @@ ko-voice = { workspace = true }
 ko-slack = { workspace = true }
 ko-control-pg = { workspace = true }
 ko-store-pg = { workspace = true }
+ko-stt-local = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -55,12 +62,16 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 tokio-stream = "0.1"
 futures = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tower = { version = "0.5", features = ["util"] }
+# Dev request previews (spec 0222): the UI bundle CI uploads is a zip, unpacked with limits; the
+# free space of its volume is read like ko-files does. Same versions as ko-files.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+fs4 = "0.13.1"
 
 [dev-dependencies]
 # The fake OpenID Connect provider, for the sign-in tests and the scripted server.
 ko-auth = { workspace = true, features = ["testkit"] }
 reqwest = { version = "0.12", default-features = false }
-tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 http-body-util = "0.1"
 # Paused time, so a request that waits is tested without waiting.

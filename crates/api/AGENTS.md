@@ -351,34 +351,51 @@ Test: `the_erase_response_and_the_listing_say_blocked_over_http` (`tests/erasure
   world is called under a mutex, so a test cannot block a model call to stage "stuck": hold a
   store commit instead (`gated::Gated`).
 
-## Dev access and change requests (spec 0097, ADR 0015 layer 3)
+## Dev access and change requests (specs 0097, 0100, 0220 to 0223, ADR 0015 layer 3)
 
-- `src/dev.rs` (+ `src/dev/{access,dispatch,store}.rs`). `ApiExtras.dev: DevSettings` (`Default`: nobody,
-  no CI, memory store, system clock; `ApiState` is unchanged). `GET /v1/me` has `dev_access`.
-- The flag is the operator's: `KO_DEV_ACCESS` = `tenant-slug:email,...` (emails normalised like
-  sign-in), read by `config::dev_from` at start; a bad entry stops the server naming its position.
-  It is resolved per request: the caller's `Person.email` in their tenant's graph plus the tenant
-  slug, against the list (`dev::has_access`). No API, role, group or SCIM field is consulted. A
-  tenant that can write a person's email can therefore give that person a listed address; the list
-  names the tenant, so only tenants the operator already listed can do it.
-- Routes (`POST|GET /v1/dev/requests`, `GET /v1/dev/requests/{id}`, `POST .../{id}/cancel`) use the
-  `DevAuthed` extractor: no list, no token, a bad token, or no flag is the same 404 as an unknown
-  path, and a method the routes do not offer is a 404 too (never 401, 403 or 405). The body is read
-  only after the flag is checked, up to 4 MiB; title 120 chars, description 8000, route 512 (422),
-  screenshot 2 MiB decoded (413) and a PNG (422). Text is stored and sent exactly as typed.
-- Dispatch happens inside `POST /v1/dev/requests`: `status` in the 201 is `dispatched`, `failed`
-  (with `reason`) or, with `NoDispatcher` (no `KO_DEV_REPO`), `queued` with `dispatch:
-  "not_configured"`. `DispatchError` prints fixed text and at most an HTTP status; a response body,
-  URL or the token never reaches a reason, a log or the ledger. `GithubWorkflowDispatcher` checks
-  repo, workflow, ref and API base once at start, builds the URL from path segments, sends the
-  text only as JSON values (`inputs`: `request_id`, `title`, `description`, `route`), does not
-  follow redirects and times out at 10 s. `KO_DEV_DISPATCH_TOKEN` is a `ko_auth::Secret`.
-- Requests are operator data behind `ChangeRequests` (memory now; the Postgres table and the atomic
-  count-and-insert it needs are in `dev/store.rs`). 20 per person per hour, counted from the store
-  with the injectable `DevSettings.clock`; cancelled and failed ones count.
-- Ledger: `audit::record` with `dev_request.filed|dispatched|failed|cancelled` (ids and status).
-- Tests: `tests/dev_access.rs` mounts its own router over the world's runtime (the world's people
-  have no emails) and a stub GitHub on loopback; no change to `tests/common`.
+- `src/dev.rs` (+ `src/dev/{access,dispatch,store,pg,flow,requests,shape,callback,upload,canary,people}.rs`,
+  `screen_map.md`, `shape_prompt.md`). `ApiExtras.dev: DevSettings` (`Default`: nobody, no CI,
+  memory store, system clock, shaping off; `ApiState` is unchanged). The wire contract is
+  `docs/specs/0220` C1 to C11; names there are fixed (add, never rename).
+- Who: an engineer is anyone in `KO_DEV_ACCESS` (server settings, read only) or an `engineer`
+  row of the in-app list; a `shaper` row may file and follow only their own requests. Operators
+  (`KO_DEV_OPERATORS`) edit the list (`/v1/dev/access`, audit rows written in the same
+  transaction). `GET /v1/me` adds `dev_role`, `dev_operator`, `dev_unread`. Everything else is the
+  same 404 as an unknown path (no list, no token, no role, another person's request for a shaper).
+- Flow: filing stores a request `shaping` (shaping on) or `planned` (off, the default: the plan is
+  the person's own words, no questions, confidence `not_checked`). Nothing is built before
+  approval (`/approve`), which applies the caps (429 `run_budget_spent`, scope person or everyone,
+  calendar months in UTC by the injectable clock), counts a build in `dev_runs` and dispatches or
+  waits (`waiting: "slot"` under `KO_DEV_MAX_RUNNING`, `"not_configured"` with `NoDispatcher`).
+  `/revise` (a follow-up, iteration + 1, same branch) and `/looks-good` (action `ready`) dispatch
+  too. Waiting requests go in order after any result, cancel or approval, and once lazily on the
+  first dev call or `/v1/me` after start (no `serve.rs` hook). A dispatched request with no word
+  for `KO_DEV_RUN_STALE_MINUTES` is `failed` with `LOST_REASON` and frees its slot.
+- Dispatch sends the ten C10 inputs as JSON values (`DispatchRequest`: action, lane, iteration,
+  plan, follow_up, pointed added). `DispatchError` prints fixed text and at most an HTTP status;
+  the person sees `DISPATCH_FAILED`. `KO_DEV_DISPATCH_TOKEN` is a `ko_auth::Secret`.
+- CI talks back on `POST .../result` (HMAC `t=..,v1=..` over `"<t>." + body`), `PUT
+  .../canary/{canary_id}` and `PUT .../iterations/{n}/screenshots/{before|after}` (the MAC also
+  covers `"PUT <path>."`, the path rebuilt from the parsed parameters). A result for an older
+  iteration is 200 `{changed:false, stale:true}`; a newer one is 409 `already_reported`; merged and
+  closed ignore the iteration. Reasons are C3's sentences (`callback::reason_text`). Bundles are
+  unpacked with the zip limits of 0222 rule 6 into a hidden directory and renamed; `fs4` reads the
+  volume's free space (`KO_MIN_FREE_MB`).
+- Store: `ChangeRequests` (`MemoryRequests`, and `PgChangeRequests` over
+  `ko_control_pg::PgDevRequests` when `KO_DATABASE_URL` is set). Updates take a closure returning
+  `Effects` (events, notifications, counted or returned builds, files to drop) written in one
+  transaction. Both stores pass one behaviour suite (`tests/dev_store_pg.rs`).
+- Notifications go to the requester (and review ones to engineers), and by mail when
+  `KO_MAIL_*` and `KO_PUBLIC_URL` are set: the title, never the description; a mail failure is quiet.
+- Erasure: `dev::erase_requester(&dev, tenant, person)` blanks a person's name, slug and address
+  on their requests (name becomes `ERASED_NAME`). It is not yet called from `admin.rs`
+  `erase_person` (not a dev file); the lead wires it after `state.auth.revoke`.
+- Ledger: `dev_request.filed|approved|dispatched|failed|cancelled|lane|...` and `dev_access.*`
+  (ids, status, never text or addresses).
+- Tests: `tests/dev_{access,canary,runs,shape,preview,people,store_pg}.rs` share `tests/dev_kit/`
+  (a recording dispatcher, signed callbacks and uploads, `MockChat`, `RecordingMailer`, a
+  per-test Postgres schema). Postgres tests skip without `KO_TEST_DATABASE_URL`. No test calls
+  GitHub, a model or a mailer.
 
 ## Customisation as data (spec 0098)
 
@@ -827,3 +844,68 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   golden texts in it were recorded from the one-read-per-side list. `the_whole_cost_is_constant` is
   `#[ignore]`d until `ko-graph`'s `View::nodes` checks claims for an erasure together (each claim read costs
   two store calls otherwise); run it with `--ignored`.
+
+## Vault documents and versions (spec 0205, ADR 0021, `files.rs`, `tests/files_documents.rs`)
+
+- `POST /v1/files/documents` {name, kind: markdown|table|chart, text, placement/labels as upload, origin?
+  {thread, message}} -> 201 item. `PUT /v1/files/{id}/text` {text, base_version, note?} -> item + `work`.
+  Bodies up to 16 MiB (`DocJson`; other routes keep 1 MiB).
+- `GET /v1/files/{id}/versions` -> rows `{n, author, author_name, at, note, size, current}` newest first, from one
+  node read (no version text). `GET .../versions/{n}` adds `text`. `POST .../versions/{n}/restore` makes a new version.
+- `GET /v1/files/{id}` and `/text` gain `kind`, `version`, `editable`, `origin` (origin only if the viewer can read the thread).
+- Errors: 409 `version_conflict` (`current` at top level and in `details`), 409 `not_ready`, 422 `not_editable`
+  (binary uploads), `invalid_chart`, `note_too_long`, `unknown_origin`, 404 unknown version, 410 `version_gone`.
+- Rights: owner or admin (no team-edit right exists); `LabelNotHeld` applies. Saves audit `create_document`,
+  `save_document`, `restore_version`; a save enqueues `Job::Settle` per erased commit and `Job::Ingest` for the new text
+  (not for personal or thread items).
+- `/var/tmp/0205.patch` (not applied) hooks person erasure in `admin.rs`; its test is `#[ignore]`d.
+- Documents by origin and list fields (spec 0211, `tests/files_origin.rs`): `GET /v1/files?origin_thread=<thread id>`
+  lists the items made from that thread, with every other filter, the order and the cursor working as before (an empty
+  value is no filter, a malformed id is 400). A caller who cannot read the thread gets `{items: [], total: 0}`, the same
+  body as for a thread nothing was made from. Every row of `GET /v1/files` now carries `kind`, `version`, `editable`
+  and `origin` (`{thread, message}` or `null`, only for a thread the caller reads), the same values as
+  `GET /v1/files/{id}`; they come from `ko-files` (`FileHit::doc`), not from a read per row.
+- `version` of a create, a save and a restore is the number that call made (`Saved::version`), not a re-read of the item
+  (a second save landing between the two would otherwise be reported as this one). Every route answers it; a 409 carries
+  `current`.
+- The scripted server (`examples/ko-server-scripted.rs`, `examples/ko-server-scripted/blocks.rs`): seven trigger
+  questions about an invented company, Northwind, are answered with blocks over statements it saves; the header of the
+  example lists them. The statements avoid the first three letters of any word of the other scripted questions (the
+  default model keeps a statement that shares them: "month", "payment", "Starter" once did), and
+  `tests/files_origin.rs` asks every old question with and without them. Add a scripted question with words of its own and
+  extend that list.
+
+## Sign-in by link, members and admins (spec 0208, ADR 0022)
+
+- Routes. `src/magic.rs`: `POST /auth/magic/start {email}` (always 202 `{"status":"check_your_email"}` for a well-formed
+  address, 400 for a malformed one, 429 `rate_limited` per client address (10 a minute); sends the mail from a background
+  task and never answers sooner than `SignIn::with_start_floor`, default 250 ms; the same lookup runs for known and unknown
+  addresses), `GET /auth/magic/verify?token=` (never signs in: 302 to `/?magic=<token>`, or `/?signin_error=link_invalid`;
+  `Referrer-Policy: no-referrer`, `no-store`), `POST /auth/magic/finish {token}` (CSRF headers like any cookie request;
+  200 `{"redirect":"/"}` plus the `ko_session` cookie; 410 `link_invalid` for a used, expired, unknown or malformed token, all
+  the same body; 403 `deactivated` or `person_erased` after the token was spent). `GET /auth/config` has `magic_link: true`
+  only when mail is on (the key is absent otherwise: `tests/auth.rs` pins the exact body).
+- `src/members.rs` (all admin only, audited by id): `GET /v1/members` -> `{members:[{id,name,email,admin,active,
+  last_sign_in,invited_by,pending}], scim_managed, magic_link}`; `POST /v1/members {email,name?,admin?,send_link?}` -> 201
+  `{member, link_sent}`; `PATCH /v1/members/{id} {admin?,active?,name?}` -> the member row; `POST
+  /v1/members/{id}/signin-link` -> 201 `{url, expires_at, expires_in_seconds}` (30 minutes, works without mail; `url` is
+  a path when `KO_PUBLIC_URL` is unset). Errors: 409 `last_admin`, `break_glass_identity`, `scim_managed`, `already_member`,
+  `email_in_use`, `member_inactive`; 429 `too_many_links`; 404 for an unknown or erased person.
+- Representation. A member is a `Person` with an email; admin is the `admin` role (`HAS_ROLE`), nothing else. Who invited,
+  when and the last sign-in live in the person's internal `ScimUser` node (`directory.rs::Extra`). "Counted" admins (the
+  last-admin rule) are active, not erased and not break-glass (`Authenticator::is_break_glass`) holders of the role,
+  email or not. SCIM-managed (a SCIM token exists): adding, renaming, activating and deactivating are refused, and so is
+  removing an admin role a SCIM group granted.
+- `POST /v1/people/{id}/erase` is now `members::erase_person`: the last admin is refused (409), then `admin::erase_person`
+  runs, then the person's pending links are deleted and their email is blanked in a commit with an `ErasureMark` (purge
+  queued). Response gains `email_removed`, `signin_links_revoked`.
+- Tokens live in the session store's `magic_tokens()` (Postgres with `KO_DATABASE_URL`, via `config.rs::SessionsWithLinks`),
+  else in memory. `SignIn::with_mailer`, `with_magic_tokens`, `with_start_floor`; `from_lookup` reads `KO_MAIL_PROVIDER`
+  (`resend`), `KO_MAIL_API_KEY`, `KO_MAIL_FROM`, `KO_PUBLIC_URL` (required with mail). `SignIn::flush_mail()` waits for
+  background mail (tests, shutdown).
+- First admin: `KO_BOOTSTRAP_ADMIN_EMAIL`, read by `serve_with` (`members::bootstrap_admin`, also public) for the
+  `KO_DEV_TENANT` workspace (default `dev`); idempotent, never logged.
+- Never log or return in an error: tokens, hashes, links, addresses, keys (`tests/magic_links.rs` scans the logs).
+  Deactivation ends sessions through `Authenticator::revoke` (every process with Postgres sessions) and deletes the
+  person's pending links; there is no per-request deactivation gate (erasure has one).
+- Tests: `tests/magic_links.rs` (incl. two processes on Postgres), `tests/members.rs`.

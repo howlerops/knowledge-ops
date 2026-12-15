@@ -30,7 +30,7 @@ export function Select(props: {
         popupClass={`w-72 max-w-full rounded-(--radius-card) p-1 shadow-float dark:shadow-float-dark ${material("strong")}`}
         trigger={
           <View
-            class={`h-(--control-h) flex-row items-center gap-2 rounded-(--radius-pill) border border-border bg-surface px-4 ${FOCUS}`}
+            class={`h-(--control-h) flex-row items-center gap-2 rounded-(--radius-pill) border border-control bg-surface px-4 ${FOCUS}`}
             style={{ minHeight: touchMin() }}
             role="button"
             focusable

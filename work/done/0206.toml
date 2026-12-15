@@ -1,0 +1,6 @@
+id = "0206"
+commit = "24490ec"
+landed_at = "2026-12-11T15:19:45Z"
+agent = "w0206"
+tests_passed = 129
+notes = "Blocks as ko: fences in Answered.text, enforced by sanitize_blocks. Lead added without_blocks for Slack and MCP. Wave verification pending."

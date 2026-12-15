@@ -21,7 +21,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
-tokio = { workspace = true }
+# `process`: ffmpeg runs as a child with a deadline; `fs`, `io-util`: video copies in a job
+# directory (spec 0214).
+tokio = { workspace = true, features = ["process", "fs", "io-util"] }
+async-trait = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v5"] }
 sha2 = { workspace = true }
 hex = { workspace = true }
@@ -33,6 +36,8 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 quick-xml = "0.42.0"
 # PDF text layer. Pure Rust; rayon and the clock are not needed to read a file.
 lopdf = { version = "0.47.0", default-features = false }
+# Free space of the data volume (`statvfs`), spec 0216. Already in the tree through tantivy.
+fs4 = "0.13.1"
 
 [dev-dependencies]
 ko-policy = { workspace = true }

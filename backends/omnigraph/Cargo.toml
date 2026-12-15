@@ -31,6 +31,10 @@ hex = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "signal"] }
 
+# Speech-to-text inside the server (spec 0213): whisper.cpp through ko-api. The images build with it.
+[features]
+local-stt = ["ko-api/local-stt"]
+
 [[bin]]
 name = "ko-server-omnigraph"
 path = "src/bin/ko-server-omnigraph.rs"

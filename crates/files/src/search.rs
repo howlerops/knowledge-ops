@@ -47,10 +47,11 @@ use ko_kernel::{
 use ko_policy::{Action, Principal};
 use ko_store::{Ref, Store, StoreError};
 
+use crate::docs::{DocState, Origin, kind_from, may_edit_by};
 use crate::error::FilesError;
 use crate::files::Files;
 use crate::item::{ITEM_TYPE, Stored};
-use crate::types::{Extraction, Item, ItemId, Placement, PlacementKind};
+use crate::types::{Extraction, Item, ItemId, Placement, PlacementKind, ThreadId};
 
 /// Ids read from the store in one call while the catalog catches up.
 const READ_CHUNK: usize = 2_000;
@@ -68,11 +69,13 @@ pub enum FileGroup {
     Spreadsheets,
     Images,
     Audio,
+    /// Videos (spec 0214).
+    Video,
     Other,
 }
 
 impl FileGroup {
-    /// `pdf`, `documents`, `spreadsheets`, `images`, `audio` or `other`.
+    /// `pdf`, `documents`, `spreadsheets`, `images`, `audio`, `video` or `other`.
     pub fn parse(word: &str) -> Option<FileGroup> {
         Some(match word {
             "pdf" => FileGroup::Pdf,
@@ -80,6 +83,7 @@ impl FileGroup {
             "spreadsheets" => FileGroup::Spreadsheets,
             "images" => FileGroup::Images,
             "audio" => FileGroup::Audio,
+            "video" => FileGroup::Video,
             "other" => FileGroup::Other,
             _ => return None,
         })
@@ -103,6 +107,9 @@ pub fn file_group(mime: &str, name: &str) -> FileGroup {
     }
     if m.starts_with("audio/") {
         return FileGroup::Audio;
+    }
+    if m.starts_with("video/") {
+        return FileGroup::Video;
     }
     if m.contains("spreadsheetml")
         || m == "application/vnd.ms-excel"
@@ -131,6 +138,7 @@ pub fn file_group(mime: &str, name: &str) -> FileGroup {
             "xls" | "xlsx" | "ods" | "csv" | "tsv" => FileGroup::Spreadsheets,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" => FileGroup::Images,
             "mp3" | "wav" | "ogg" | "flac" | "m4a" => FileGroup::Audio,
+            "mp4" | "mov" | "webm" | "mkv" | "m4v" => FileGroup::Video,
             _ => FileGroup::Other,
         };
     }
@@ -247,6 +255,9 @@ pub struct FileQuery {
     /// Search text: a part of a name, or the words to find in the content. Blank is no search.
     pub text: Option<String>,
     pub search_in: SearchIn,
+    /// Only documents made from this thread (their `origin`). A caller who cannot read the
+    /// thread gets an empty page, the same as for a thread nothing was made from (ADR 0021).
+    pub origin_thread: Option<ThreadId>,
 }
 
 impl Default for FileQuery {
@@ -264,6 +275,7 @@ impl Default for FileQuery {
             limit: 50,
             text: None,
             search_in: SearchIn::All,
+            origin_thread: None,
         }
     }
 }
@@ -283,6 +295,10 @@ pub struct FileHit {
     pub item: Item,
     /// `None` when the query had no text.
     pub matched: Option<Match>,
+    /// Kind, version, whether the caller may save and where it came from: what
+    /// `Files::doc_state` says, answered from the catalog and the page's own records (the
+    /// origin only when the caller can read that thread; one batched read for the page).
+    pub doc: DocState,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -309,6 +325,9 @@ struct Entry {
     sources: Vec<SourceId>,
     labels: LabelSet,
     scopes: BTreeSet<ScopeId>,
+    /// The thread and message a document was made from (for the `origin_thread` filter and to
+    /// know which threads a page must check).
+    origin: Option<Origin>,
 }
 
 impl Entry {
@@ -326,6 +345,7 @@ impl Entry {
             sources: i.sources.clone(),
             labels: i.labels.clone(),
             scopes: s.scopes.clone(),
+            origin: s.doc.as_ref().and_then(|d| d.origin),
         }
     }
 
@@ -457,8 +477,9 @@ impl Files {
         let by_content = needle.is_some() && q.search_in != SearchIn::Name;
 
         let cell = self.catalog.cell(tenant);
+        let mut readable_threads: HashSet<NodeId> = HashSet::new();
         // The rows that match, in order, and the view that decided who may read them.
-        let (rows, total, view) = {
+        let (rows, total, view, threads) = {
             let mut st = cell.lock().await;
             if by_content {
                 st.content.wanted = true;
@@ -468,6 +489,19 @@ impl Files {
                 self.sync_content(&system, &mut st).await?;
             }
             let view = self.graph.view(ctx, &Ref::main()).await?;
+            // A thread the caller cannot read has no documents for them: one read, and the
+            // answer is the empty page whatever was made from it.
+            if let Some(thread) = q.origin_thread {
+                let nid: NodeId = thread.into();
+                if view.node(nid).await?.is_none() {
+                    return Ok(FilePage {
+                        hits: Vec::new(),
+                        total: 0,
+                        more: false,
+                    });
+                }
+                readable_threads.insert(nid);
+            }
             let content_hits: Option<HashSet<NodeId>> = match (&needle, by_content) {
                 (Some(text), true) => {
                     let found = self
@@ -520,13 +554,33 @@ impl Files {
                 .take(limit)
                 .map(|(_, id, content_only)| (id, content_only))
                 .collect();
-            ((page, more), total, view)
+            // The threads the page's documents came from, each once, that are not yet known
+            // to be readable: read together with the page's records.
+            let mut threads: Vec<NodeId> = Vec::new();
+            for (id, _) in &page {
+                if let Some(o) = st.items.get(id).and_then(|e| e.origin) {
+                    let t: NodeId = o.thread.into();
+                    if !readable_threads.contains(&t) && !threads.contains(&t) {
+                        threads.push(t);
+                    }
+                }
+            }
+            ((page, more), total, view, threads)
         };
         let (page, more) = rows;
 
-        // The records of the page, in one call, through the caller's view.
-        let ids: Vec<NodeId> = page.iter().map(|(id, _)| NodeId::from(*id)).collect();
-        let nodes = view.nodes(&ids).await?;
+        // The records of the page, and the threads of their origins, in one call, through the
+        // caller's view.
+        let mut ids: Vec<NodeId> = page.iter().map(|(id, _)| NodeId::from(*id)).collect();
+        let n = ids.len();
+        ids.extend(threads.iter().copied());
+        let mut nodes = view.nodes(&ids).await?;
+        let thread_nodes = nodes.split_off(n);
+        for (t, node) in threads.iter().zip(thread_nodes) {
+            if node.is_some() {
+                readable_threads.insert(*t);
+            }
+        }
         let words = needle.as_deref().map(words_of).unwrap_or_default();
         let mut hits = Vec::with_capacity(page.len());
         for ((id, content_only), node) in page.iter().zip(nodes) {
@@ -540,7 +594,11 @@ impl Files {
             let matched = if needle.is_none() {
                 None
             } else if *content_only {
-                match self.snippet(&system, &stored.item.sources, &words).await? {
+                let timed = stored.media.is_some();
+                match self
+                    .snippet(&system, &stored.item.sources, &words, timed)
+                    .await?
+                {
                     Some(snippet) => Some(Match::Content { snippet }),
                     // The words are not in the text any more: not a hit.
                     None => continue,
@@ -548,12 +606,49 @@ impl Files {
             } else {
                 Some(Match::Name)
             };
+            let doc = self
+                .hit_state(&view, &stored, &mut readable_threads)
+                .await?;
             hits.push(FileHit {
                 item: stored.item,
                 matched,
+                doc,
             });
         }
         Ok(FilePage { hits, total, more })
+    }
+
+    /// The document fields of a record the caller can read. The origin is kept only when its
+    /// thread is readable by the caller: known from the batch read of the page, else one read.
+    async fn hit_state(
+        &self,
+        view: &View,
+        stored: &Stored,
+        readable: &mut HashSet<NodeId>,
+    ) -> Result<DocState, FilesError> {
+        let kind = kind_from(stored.doc.as_ref(), &stored.item.mime);
+        let ready =
+            stored.doc.is_some() || matches!(stored.item.extraction, Extraction::Done { .. });
+        let origin = match stored.doc.as_ref().and_then(|d| d.origin) {
+            Some(o) => {
+                let t: NodeId = o.thread.into();
+                if readable.contains(&t) || view.node(t).await?.is_some() {
+                    readable.insert(t);
+                    Some(o)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        Ok(DocState {
+            kind,
+            version: stored.doc.as_ref().map_or(1, |d| d.version),
+            editable: kind.is_some()
+                && ready
+                && may_edit_by(view.principal(), stored.item.uploader),
+            origin,
+        })
     }
 
     /// The number of items whose words the content index holds (zero before the first content
@@ -576,6 +671,8 @@ impl Files {
             && q.since.is_none_or(|t| e.micros >= t.timestamp_micros())
             && q.until.is_none_or(|t| e.micros < t.timestamp_micros())
             && q.status.is_none_or(|s| e.state == Some(s))
+            && q.origin_thread
+                .is_none_or(|t| e.origin.is_some_and(|o| o.thread == t))
     }
 
     /// Brings the catalog to the head of `main`: reads only the nodes that changed since its
@@ -717,6 +814,7 @@ impl Files {
         system: &TenantCtx,
         sources: &[SourceId],
         words: &BTreeSet<String>,
+        timed: bool,
     ) -> Result<Option<String>, FilesError> {
         for source in sources {
             let Some(rec) = self
@@ -727,7 +825,7 @@ impl Files {
                 continue;
             };
             if let SourceContent::Inline { text, .. } = &rec.value.content
-                && let Some(s) = snippet_of(text, words)
+                && let Some(s) = snippet_of(text, words, timed)
             {
                 return Ok(Some(s));
             }
@@ -808,7 +906,10 @@ fn words_of(text: &str) -> BTreeSet<String> {
 
 /// A piece of `text` of at most `SNIPPET_CHARS` characters around the first word of `words`,
 /// white space collapsed, with an ellipsis where it was cut. `None` when no word is in it.
-fn snippet_of(text: &str, words: &BTreeSet<String>) -> Option<String> {
+/// A short piece of `text` around the first word of the query. For a video (`timed`), the
+/// snippet starts with the time of the paragraph the word is in, `[12:40] …`, so a hit can be
+/// cited and opened at that moment (spec 0214).
+fn snippet_of(text: &str, words: &BTreeSet<String>, timed: bool) -> Option<String> {
     if words.is_empty() {
         return None;
     }
@@ -837,6 +938,12 @@ fn snippet_of(text: &str, words: &BTreeSet<String>) -> Option<String> {
     let piece: String = chars[from..to].iter().collect();
     let piece = piece.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
+    if timed
+        && let Some(time) = crate::media::marker_before(text, at)
+        && !piece.starts_with(&format!("[{time}]"))
+    {
+        out.push_str(&format!("[{time}] "));
+    }
     if from > 0 {
         out.push('…');
     }
@@ -862,20 +969,36 @@ mod tests {
             "x ".repeat(100),
             "y ".repeat(100)
         );
-        let s = snippet_of(&text, &words("Budget")).unwrap_or_default();
+        let s = snippet_of(&text, &words("Budget"), false).unwrap_or_default();
         assert!(s.contains("budget approved"));
         assert!(s.starts_with('…') && s.ends_with('…'));
         assert!(s.chars().count() <= SNIPPET_CHARS + 2);
-        assert_eq!(snippet_of(&text, &words("nothing")), None);
-        assert_eq!(snippet_of("", &words("a")), None);
+        assert_eq!(snippet_of(&text, &words("nothing"), false), None);
+        assert_eq!(snippet_of("", &words("a"), false), None);
         // A word only counts whole: "bud" is not "budget".
-        assert_eq!(snippet_of("the budget", &words("bud")), None);
+        assert_eq!(snippet_of("the budget", &words("bud"), false), None);
     }
 
     #[test]
     fn a_short_text_is_shown_whole_with_white_space_collapsed() {
-        let s = snippet_of("Net\n\n  60 days", &words("days")).unwrap_or_default();
+        let s = snippet_of("Net\n\n  60 days", &words("days"), false).unwrap_or_default();
         assert_eq!(s, "Net 60 days");
+    }
+
+    #[test]
+    fn a_video_snippet_starts_with_the_time_of_its_paragraph() {
+        let text = format!(
+            "[0:00] {}\n\n[12:40] the budget was approved\n\n[13:10] bye",
+            "x ".repeat(100)
+        );
+        let s = snippet_of(&text, &words("budget"), true).unwrap_or_default();
+        assert!(s.starts_with("[12:40] "), "{s}");
+        assert!(s.contains("budget was approved"));
+        let plain = snippet_of(&text, &words("budget"), false).unwrap_or_default();
+        assert!(!plain.starts_with("[12:40] "), "{plain}");
+        // A snippet that already begins at the marker does not repeat it.
+        let short = snippet_of("[0:05] budget", &words("budget"), true).unwrap_or_default();
+        assert_eq!(short, "[0:05] budget");
     }
 
     #[test]
@@ -890,6 +1013,8 @@ mod tests {
         );
         assert_eq!(g("image/webp", "a"), FileGroup::Images);
         assert_eq!(g("audio/mp4", "a"), FileGroup::Audio);
+        assert_eq!(g("video/webm", "a"), FileGroup::Video);
+        assert_eq!(g("application/octet-stream", "talk.MOV"), FileGroup::Video);
         assert_eq!(g("application/json", "a.json"), FileGroup::Other);
         assert_eq!(g("application/zip", "a.docx"), FileGroup::Other);
         assert_eq!(

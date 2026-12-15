@@ -4,6 +4,9 @@
 export interface Me {
   person: string;
   display_name: string | null;
+  /** The name was made from the start of the address at sign-in, not given by anyone: the greeting leaves it out and
+   * the person is asked what to call them. Absent on an older server. */
+  name_from_email?: boolean;
   roles: string[];
   tenant: { slug: string; name: string };
   /** Actions the person holds: "merge", "resolve_conflict", "manage_skill", "admin" (spec 0033). */
@@ -14,6 +17,12 @@ export interface Me {
   dev_access?: boolean;
   /** The canary build this session is switched to (spec 0100), or null. Absent on an older server. */
   canary?: string | null;
+  /** The person's dev role (specs 0220, 0223): absent on an older server, where `dev_access` means an engineer. */
+  dev_role?: DevRole | null;
+  /** Edits who may use the dev panel (spec 0223). Grants no dev access by itself. */
+  dev_operator?: boolean;
+  /** Unread dev notifications (spec 0222). */
+  dev_unread?: number;
 }
 
 /** `GET /auth/config`: what the sign-in card offers. */
@@ -22,6 +31,69 @@ export interface AuthConfig {
   /** The button label's provider ("Google"); null without OpenID Connect. */
   provider_name: string | null;
   dev_tokens: boolean;
+  /** Sign-in by emailed link is on (spec 0208). The server leaves the key out when it is off. */
+  magic_link?: boolean;
+}
+
+/** One person of the workspace, as `GET /v1/members` lists them (spec 0208). Admins only. */
+export interface Member {
+  id: string;
+  name: string;
+  email: string | null;
+  admin: boolean;
+  active: boolean;
+  /** RFC 3339, or null when the person never signed in. */
+  last_sign_in: string | null;
+  invited_by: string | null;
+  /** Never signed in. */
+  pending: boolean;
+}
+
+export interface MemberList {
+  members: Member[];
+  /** An identity provider (SCIM) owns adding, renaming, activating and deactivating. */
+  scim_managed: boolean;
+  /** Sign-in by emailed link is on: an invitation can send one. */
+  magic_link: boolean;
+}
+
+export interface MemberAdded {
+  member: Member;
+  link_sent: boolean;
+}
+
+export interface MemberInput {
+  email: string;
+  name?: string;
+  admin?: boolean;
+  send_link?: boolean;
+}
+
+export interface MemberChange {
+  admin?: boolean;
+  active?: boolean;
+  name?: string;
+}
+
+/** `POST /v1/members/{id}/signin-link`: a one-time link to hand over. */
+export interface SigninLink {
+  url: string;
+  expires_at: string;
+  expires_in_seconds: number;
+}
+
+/** One of the caller's own tokens for an MCP client (spec 0217). The token itself is never listed. */
+export interface McpToken {
+  id: string;
+  name: string;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+}
+
+/** A token just made: the only time `token` is shown. */
+export interface McpTokenMade extends McpToken {
+  token: string;
 }
 
 export interface ErrorBody {
@@ -37,6 +109,24 @@ export interface Citation {
   probability: number;
   kind: string;
   sources: string[];
+  /**
+   * What each cited source quotes, when the server says (spec 0214): the file it was cut from, that file's type and
+   * the start of its text. A source of a video starts with the time it was said (`[12:40] ...`). Absent, or shorter
+   * than `sources`, when the server sends less; the evidence then shows the source without it.
+   */
+  quotes?: CitedQuote[];
+}
+
+/** One cited source as the answer quotes it (`Citation.quotes`). */
+export interface CitedQuote {
+  /** The source's id, as in `Citation.sources`. */
+  source: string;
+  /** The vault item the source was cut from; null when it came from somewhere else or the reader may not see it. */
+  file?: string | null;
+  /** That item's type (`video/webm`); null or absent when not known. */
+  mime?: string | null;
+  /** The start of the source's text. */
+  text?: string | null;
 }
 
 export interface Answered {
@@ -558,8 +648,11 @@ export type Extraction =
 /** `personal`, `company`, `team:<id>`, `interview:<id>` or `thread:<id>`. */
 export type PlacementKind = "personal" | "team" | "company" | "interview" | "thread";
 
-/** One file as the list and the item page show it. */
-export interface VaultItem {
+/**
+ * One file as the list and the item page show it. Every row of `GET /v1/files` also carries the document fields (spec
+ * 0211: `kind`, `version`, `editable`, `origin`), as the item does.
+ */
+export interface VaultItem extends DocFields {
   id: string;
   name: string;
   mime: string;
@@ -634,8 +727,19 @@ export interface FileAttachedTo {
   label: string | null;
 }
 
+/** What kind of written document a Vault item is (spec 0205). `null` on an upload. */
+export type DocKind = "markdown" | "table" | "chart";
+
+/** The document fields of `GET /v1/files/{id}`, `/text` and of a save (spec 0205). `origin` is shown only to a reader who can read that thread. */
+export interface DocFields {
+  kind?: DocKind | null;
+  version?: number;
+  editable?: boolean;
+  origin?: { thread: string; message: string } | null;
+}
+
 /** `GET /v1/files/{id}`. */
-export interface FileDetail extends VaultItem {
+export interface FileDetail extends VaultItem, DocFields {
   visibility: { kind: PlacementKind; summary: string };
   perceptions: FilePerception[];
   attached_to: FileAttachedTo[];
@@ -646,10 +750,31 @@ export interface FileDetail extends VaultItem {
 }
 
 /** `GET /v1/files/{id}/text`: `text` is null when the file has none (see `extraction`). */
-export interface FileText {
+export interface FileText extends DocFields {
   id: string;
   extraction: Extraction;
   text: string | null;
+}
+
+/** `POST /v1/files/documents` (201) and `PUT /v1/files/{id}/text`, `POST .../restore` (200): the item with its document fields. */
+export interface DocItem extends VaultItem, DocFields {
+  work?: unknown;
+}
+
+/** One row of `GET /v1/files/{id}/versions`, newest first. `author` is null for a person who was erased. */
+export interface VersionRow {
+  n: number;
+  author: string | null;
+  author_name: string | null;
+  at: string;
+  note: string | null;
+  size: number;
+  current: boolean;
+}
+
+/** `GET /v1/files/{id}/versions/{n}`: a row with the version's exact text. */
+export interface VersionText extends VersionRow {
+  text: string;
 }
 
 /** `DELETE /v1/files/{id}`. */
@@ -763,10 +888,76 @@ export interface Effective {
   skipped: SkippedItem[];
 }
 
-/** Status of a change request: 0097 has the first four, 0100 adds the rest. */
-export type DevStatus = "queued" | "dispatched" | "failed" | "cancelled" | "opened" | "check_failed" | "refused";
+// The dev panel's shared contract: docs/specs/0220-dev-requests-end-to-end.md, sections C2 to C9.
 
-/** One request in `GET /v1/dev/requests` (the screenshot itself is never returned). */
+/** Status of a change request (C2): 0097 and 0100, then 0221 and 0222. */
+export type DevStatus =
+  | "queued" | "dispatched" | "failed" | "cancelled" | "opened" | "check_failed" | "refused"
+  | "shaping" | "planned"
+  | "in_review" | "merged" | "closed";
+
+export type DevLane = "ui" | "wide";
+export type DevKind = "words" | "looks" | "broken" | "idea";
+export type DevRole = "shaper" | "engineer";
+
+/** The part of the app the person pointed at (C7). A field the app cannot tell is null. */
+export interface DevPointed {
+  route: string;
+  label: string | null;
+  role: string | null;
+  component: string | null;
+  text: string | null;
+  viewport: { width: number; height: number };
+  theme: "light" | "dark";
+}
+export type DevConfidence = "high" | "medium" | "low" | "not_checked";
+export interface DevPlan {
+  summary: string;
+  will_change: string[];
+  will_not_change: string[];
+  screens: string[];
+  outside_ui: boolean;
+  confidence: DevConfidence;
+  confidence_why: string;
+  edited: boolean;
+}
+export type DevPlanInput = Pick<DevPlan, "summary" | "will_change" | "will_not_change" | "screens">;
+export interface DevQuestion {
+  id: "q1" | "q2" | "q3";
+  text: string;
+  answer: string | null;
+}
+export interface DevShape {
+  state: "thinking" | "questions" | "plan" | "failed";
+  questions: DevQuestion[];
+  plan: DevPlan | null;
+  rounds: number;
+  error: string | null;
+}
+
+export type DevEventKind =
+  | "filed" | "questions_asked" | "answered" | "plan_ready" | "plan_edited" | "approved"
+  | "lane_widened" | "lane_narrowed" | "build_started" | "built" | "built_with_problems"
+  | "not_built" | "failed" | "preview_ready" | "change_asked" | "looks_good"
+  | "ready_for_review" | "shipped" | "not_shipped" | "cancelled";
+export interface DevEvent {
+  at: string;
+  kind: DevEventKind;
+  iteration: number;
+  /** Only for "change_asked": the person's own message. */
+  text: string | null;
+}
+export type DevNotificationKind = "ready_to_try" | "needs_you" | "shipped" | "not_shipped" | "ready_for_review";
+export interface DevNotification {
+  id: string;
+  kind: DevNotificationKind;
+  request_id: string;
+  title: string;
+  at: string;
+  read: boolean;
+}
+
+/** One request (C4): a row of `GET /v1/dev/requests`, or `GET /v1/dev/requests/{id}` with `events`. */
 export interface DevRequest {
   id: string;
   status: DevStatus;
@@ -780,15 +971,52 @@ export interface DevRequest {
   canary_id: string | null;
   created_at: string;
   updated_at: string;
+  // 0220 (the panel reads every one of these as possibly absent: an older server leaves them out)
+  lane?: DevLane;
+  iteration?: number;
+  waiting?: "slot" | "not_configured" | null;
+  run_url?: string | null;
+  ci?: "will_run" | "needs_a_push" | null;
+  mine?: boolean;
+  requested_by?: { tenant_slug: string; name: string };
+  // 0221
+  kind?: DevKind | null;
+  pointed?: DevPointed | null;
+  shape?: DevShape | null;
+  // 0222
+  handoff?: "asked" | null;
+  screenshots?: { iteration: number; before: boolean; after: boolean } | null;
+  events?: DevEvent[];
 }
 
-/** `POST /v1/dev/requests`: what was filed and how dispatch went. */
+/** Builds this month and how many are allowed (C5). */
+export interface DevBudget {
+  runs_used: number;
+  runs_limit: number;
+  everyone_used: number;
+  everyone_limit: number;
+  running: number;
+  max_running: number;
+  resets_at: string;
+  shapes_today: number;
+  shapes_limit: number;
+}
+
+/** `GET /v1/dev/requests` (R2). */
+export interface DevRequestList {
+  requests: DevRequest[];
+  /** Absent on an older server. */
+  budget?: DevBudget;
+}
+
+/** What filing, approving or asking for a change answers (R1, R7, R10). */
 export interface DevFiled {
   id: string;
   status: DevStatus;
-  dispatch: "dispatched" | "failed" | "not_configured";
+  dispatch: "dispatched" | "failed" | "not_configured" | "waiting" | "not_yet";
   reason?: string;
   message?: string;
+  request?: DevRequest;
 }
 
 /** The fields a change request carries (and no others). */
@@ -797,6 +1025,45 @@ export interface DevRequestInput {
   description: string;
   route?: string;
   screenshot_png_base64?: string;
+  kind?: DevKind;
+  pointed?: DevPointed;
+}
+
+/** One person who may use the dev panel (C9). */
+export interface DevAccessEntry {
+  id: string;
+  tenant_slug: string;
+  email: string;
+  role: DevRole;
+  monthly_runs: number | null;
+  runs_this_month: number;
+  source: "app" | "server_settings";
+  added_at: string | null;
+  updated_at: string | null;
+}
+export interface DevAccessInput {
+  tenant_slug: string;
+  email: string;
+  role: DevRole;
+  monthly_runs?: number | null;
+}
+export interface DevAccessList {
+  people: DevAccessEntry[];
+  default_monthly_runs: number;
+  everyone_monthly_runs: number;
+  everyone_used: number;
+}
+export interface DevAccessChange {
+  id: string;
+  at: string;
+  by: string;
+  action: "added" | "changed" | "removed";
+  tenant_slug: string;
+  email: string;
+  role_before: DevRole | null;
+  role: DevRole | null;
+  monthly_runs_before: number | null;
+  monthly_runs: number | null;
 }
 
 // --- Local mods (specs 0119 and 0120) ---------------------------------------------------------

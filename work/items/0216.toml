@@ -1,0 +1,9 @@
+id = "0216"
+title = "One big upload can no longer stall or break the app: storage cap, free-space floor, file reading off the lane, progress per part, no Pending for ever, whisper time limit"
+spec = "docs/specs/0216-uploads-cannot-fill-the-disk.md"
+wave = "115"
+kind = "code"
+depends_on = ["0192"]
+owns = ["crates/files/**", "crates/worker/**", "crates/stt-local/**", "crates/api/src/files.rs", "crates/api/src/quota.rs", "crates/api/src/speech.rs", "crates/api/src/download.rs", "crates/api/tests/storage_cap.rs", "deploy/fly/fly.toml", "docs/DEPLOY-FLY.md", "docs/specs/0216-uploads-cannot-fill-the-disk.md", "work/items/0216.toml"]
+crates = ["ko-files", "ko-worker", "ko-stt-local", "ko-api"]
+harness = "claude-code-standard"

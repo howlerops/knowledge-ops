@@ -22,30 +22,71 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635
 # Directory with the built web UI (its index.html must be at the top). The default is an empty
 # directory, so the image then serves the API only.
 ARG UI_DIR=deploy/docker/no-ui
+# Speech-to-text inside the server (spec 0213): whisper.cpp with this ggml model from the
+# whisper.cpp project's repository on Hugging Face, checked against its sha256 (Hugging Face's LFS
+# id for the file, read 2026-12-12 from the file's page and the repository's tree API, which agree).
+# The build fails if the download differs.
+ARG WHISPER_MODEL=ggml-base.en-q5_1.bin
+ARG WHISPER_MODEL_SHA256=4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f
 
 # ---------------------------------------------------------------- build
 FROM ${RUST_IMAGE} AS build
 # Use the toolchain this image ships, not a rust-toolchain.toml file in the repository.
 ENV RUSTUP_TOOLCHAIN=stable
+# whisper.cpp (crate whisper-rs-sys) is built with cmake, its bindings with bindgen (libclang).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends cmake clang libclang-dev \
+ && rm -rf /var/lib/apt/lists/*
+# Portable x86-64 code (AVX2, FMA, F16C), not the build machine's own CPU: the Machine that runs
+# the image may lack what the builder has (AVX-512), which would be an illegal instruction.
+ENV GGML_NATIVE=OFF \
+    GGML_AVX=ON \
+    GGML_AVX2=ON \
+    GGML_FMA=ON \
+    GGML_F16C=ON
 WORKDIR /src
+# The build /healthz reports (spec 0215): the commit and the UTC build time, passed by the deploy
+# (deploy-fly: --build-arg KO_BUILD_COMMIT=<commit> --build-arg KO_BUILD_TIME=<time>). ko-api reads
+# them at compile time with option_env!; a value that is not a hex id or a UTC time reads "unknown".
+# Declared here, just before the build, so a new commit does not invalidate the layers above.
+ARG KO_BUILD_COMMIT=unknown
+ARG KO_BUILD_TIME=unknown
 COPY . .
 # Cache mounts keep the cargo registry and target directory between builds. The binary is copied
 # out inside the same RUN, because the target directory is not part of the image layer.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --release -p ko-api --bin ko-server \
+    cargo build --locked --release -p ko-api --features local-stt --bin ko-server \
  && install -D -m 0755 /src/target/release/ko-server /out/ko-server
+
+# ---------------------------------------------------------------- speech model
+FROM ${RUNTIME_IMAGE} AS model
+ARG WHISPER_MODEL
+ARG WHISPER_MODEL_SHA256
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN if ! echo "${WHISPER_MODEL_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then \
+      echo "WHISPER_MODEL_SHA256 is not set: put the sha256 of ${WHISPER_MODEL} in the Dockerfile (see its comment)" >&2; \
+      exit 1; \
+    fi \
+ && mkdir -p /model \
+ && curl -fsSL --retry 3 -o "/model/${WHISPER_MODEL}" \
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL}" \
+ && echo "${WHISPER_MODEL_SHA256}  /model/${WHISPER_MODEL}" | sha256sum -c -
 
 # ---------------------------------------------------------------- runtime
 FROM ${RUNTIME_IMAGE} AS runtime
 ARG UI_DIR
+ARG WHISPER_MODEL
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
+ && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libstdc++6 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 ko \
  && useradd --system --uid 10001 --gid ko --no-create-home --shell /usr/sbin/nologin ko
 
 COPY --from=build /out/ko-server /usr/local/bin/ko-server
+COPY --from=model /model/ /opt/ko/models/
 COPY --chmod=0555 deploy/docker/entrypoint.sh /usr/local/bin/ko-entrypoint
 COPY --chmod=0555 deploy/docker/healthcheck.sh /usr/local/bin/ko-healthcheck
 # The UI is optional: entrypoint.sh sets KO_UI_DIR only when index.html is present.
@@ -55,6 +96,7 @@ COPY ${UI_DIR}/ /opt/ko/ui/
 # KO_ALLOW_PRIVATE_MODEL_HOSTS, KO_PROVIDER, ANTHROPIC_API_KEY, KO_MODEL, KO_OPENAI_BASE_URL,
 # KO_MODEL_MAX_CONCURRENCY, OPENAI_API_KEY, KO_UI_DIR. See docs/DEPLOY.md for the full reference.
 ENV KO_BIND=0.0.0.0:8080 \
+    KO_STT_LOCAL_MODEL=/opt/ko/models/${WHISPER_MODEL} \
     RUST_LOG=info
 
 USER 10001:10001

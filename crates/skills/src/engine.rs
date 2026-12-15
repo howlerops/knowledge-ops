@@ -456,9 +456,17 @@ impl SkillEngine {
     }
 
     async fn list_conflicts(&self, view: &View) -> Result<String, SkillError> {
-        let open = self.conflicts.open(view).await?;
-        let mut out = format!("Open conflicts: {}\n", open.len());
-        for c in open {
+        // A conflict's summary quotes every side: one the run's reader can no longer read
+        // (relabelled, erased) keeps it out of the skill's prompt (spec 0218).
+        let mut readable = Vec::new();
+        for c in self.conflicts.open(view).await? {
+            let sides: Vec<NodeId> = c.value.claims.iter().map(|id| NodeId::from(*id)).collect();
+            if view.all_still_readable(&sides).await? {
+                readable.push(c);
+            }
+        }
+        let mut out = format!("Open conflicts: {}\n", readable.len());
+        for c in readable {
             out.push_str(&format!("- {}\n", clip(&c.value.summary, 400)));
         }
         Ok(out)

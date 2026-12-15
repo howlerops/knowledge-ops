@@ -14,7 +14,7 @@ export interface Crumb {
 }
 
 export const screenLabel = (id: string, section?: string | null): string => {
-  if (id === "settings") return section === "customise" ? "Customise" : section === "mods" ? "Mods" : "Settings";
+  if (id === "settings") return section === "customise" ? "Customise" : section === "members" ? "Members" : section === "mods" ? "Mods" : "Settings";
   return SCREENS.find((s) => s.id === id)?.label ?? "Ask";
 };
 

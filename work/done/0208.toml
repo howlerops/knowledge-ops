@@ -1,0 +1,6 @@
+id = "0208"
+commit = "56d8eef"
+landed_at = "2026-12-11T16:45:45Z"
+agent = "w0208"
+tests_passed = 489
+notes = "ADR 0022. magic_tokens table created at start by ko-auth (not a control-pg migration). Wave verification pending."

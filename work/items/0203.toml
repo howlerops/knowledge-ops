@@ -1,0 +1,9 @@
+id = "0203"
+title = "Phone layout: nothing leaves its box, share picker, step lines"
+spec = "docs/specs/0203-phone-layout-fixes.md"
+wave = "111"
+kind = "fix"
+depends_on = ["0197", "0198", "0202"]
+owns = ["apps/ui/**"]
+crates = []
+harness = "claude-code-standard"

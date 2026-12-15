@@ -29,9 +29,14 @@ pub struct TestDb {
 }
 
 /// `None` (with a message) when `KO_TEST_DATABASE_URL` is unset: the test is skipped, as in
-/// `crates/control-pg`.
+/// `crates/control-pg`. With `KO_TEST_REQUIRE_DATABASE=1` (CI sets it, spec 0215) a missing URL
+/// fails the test instead, so a CI job that lost its database cannot pass by skipping.
 pub async fn test_db(test: &str) -> Option<TestDb> {
     let Ok(url) = std::env::var("KO_TEST_DATABASE_URL") else {
+        assert!(
+            std::env::var("KO_TEST_REQUIRE_DATABASE").as_deref() != Ok("1"),
+            "{test}: KO_TEST_DATABASE_URL is not set and KO_TEST_REQUIRE_DATABASE=1"
+        );
         eprintln!("SKIPPED {test}: KO_TEST_DATABASE_URL is not set");
         return None;
     };
@@ -71,6 +76,26 @@ impl TestDb {
         let store = PgStore::from_pool(self.pool.clone());
         store.migrate().await.unwrap();
         store
+    }
+
+    /// `ANALYZE` of this test's own tables only (spec 0215). A bare `ANALYZE` analyses every
+    /// table of the database, including the private schemas of tests running at the same time,
+    /// which breaks the tests that check a table has no statistics yet (`reltuples` is -1).
+    pub async fn analyze_own(&self) {
+        let tables: Option<String> = sqlx::query_scalar(
+            "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ' ORDER BY c.relname) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')",
+        )
+        .bind(&self.schema)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        let tables = tables.expect("the test schema has tables to analyse");
+        sqlx::query(sqlx::AssertSqlSafe(format!("ANALYZE {tables}")))
+            .execute(&self.pool)
+            .await
+            .unwrap();
     }
 
     pub async fn cleanup(self) {

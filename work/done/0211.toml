@@ -1,0 +1,6 @@
+id = "0211"
+commit = "43475df"
+landed_at = "2026-12-11T17:47:23Z"
+agent = "w0211"
+tests_passed = 498
+notes = "origin_thread filter, doc fields on list rows, scripted block questions. Erasure test not reproduced (10 alone, 3 full suites). Wave verification pending."

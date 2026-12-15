@@ -36,7 +36,7 @@ export function Questions() {
               title="Open questions"
               description="Ranked by how much answering them would help the company know more."
             />
-            <ErrorLine message={items.error() ? describeError(items.error()) : null} />
+            <ErrorLine message={items.error() ? describeError(items.error()) : null} onRetry={() => void items.refetch()} />
             <If when={items.state() === "pending" || items.state() === "unresolved"}>
               <Skeleton rows={4} />
             </If>

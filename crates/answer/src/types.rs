@@ -294,6 +294,15 @@ pub struct AnswerConfig {
     pub enough_evidence: f64,
     /// Below this confidence the question is treated as unanswered.
     pub min_confidence: f64,
+    /// Whether the composer may write typed blocks (spec 0206). Off for a surface that cannot
+    /// draw them: the prompt does not mention blocks and any fence that still appears is
+    /// turned into its Markdown fallback.
+    #[serde(default = "default_blocks")]
+    pub blocks: bool,
+}
+
+fn default_blocks() -> bool {
+    true
 }
 
 impl Default for AnswerConfig {
@@ -304,6 +313,7 @@ impl Default for AnswerConfig {
             max_expansions: 60,
             enough_evidence: 3.0,
             min_confidence: 0.35,
+            blocks: true,
         }
     }
 }

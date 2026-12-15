@@ -20,9 +20,10 @@ import type {
   ThreadSummary,
   UnansweredReason,
 } from "../api";
-import { go, replace } from "./router";
+import { go, location, replace } from "./router";
 import { focusRequest } from "./shell";
 import { memoryEnabled, refreshMemory } from "./memory";
+import type { EditKind } from "../blocks/doc";
 
 export interface Step {
   id: number;
@@ -73,6 +74,11 @@ export interface Turn {
   /** The message stated something and asked nothing. `remembered`: a memory was made from it. */
   noted: { text: string; remembered: boolean } | null;
   error: string | null;
+  /**
+   * The answer stream broke (the connection dropped, a locked phone) before an answer arrived: the server may have
+   * finished and saved it, so it is read from the thread before anything is asked again (spec 0219).
+   */
+  broken: boolean;
   /** Milliseconds from asking to the terminal event, once there is one. */
   elapsedMs: number | null;
   /** The step rows are shown (always while working; a choice once finished). */
@@ -88,6 +94,19 @@ export interface Turn {
    * (null: a file this reader may not see).
    */
   fileRefs: { marker: string | null; name: string | null }[];
+}
+
+/** A question that asks for a change to a Vault document (spec 0207): its answer offers "Save as the next version". */
+export interface ChangeFor {
+  id: string;
+  name: string;
+  edit: EditKind;
+  /** The document's version when the change was asked for: the next version is saved on top of it. */
+  version: number;
+  busy: boolean;
+  error: string | null;
+  /** The version the answer was saved as. */
+  saved: number | null;
 }
 
 export interface Thread {
@@ -110,6 +129,11 @@ export const threadLoadError = signal<string | null>(null);
 export const draft = signal("");
 /** Set once a first question has been sent: the composer's hint is for the first time only. */
 export const hintSeen = signal(false);
+
+/** Set by "Ask for a change" on a document: the next question asked is about it. */
+export const pendingChange = signal<{ id: string; name: string; edit: EditKind; version: number } | null>(null);
+/** Which turns asked for a change to which document, by the turn's local id. */
+export const changeFor = signal<Record<number, ChangeFor>>({});
 
 /** The citation the evidence panel shows: the panel is open while this is not null. */
 export const evidence = signal<{ turn: number; index: number | null } | null>(null);
@@ -158,6 +182,7 @@ function fresh(question: string): Turn {
     unanswered: null,
     noted: null,
     error: null,
+    broken: false,
     elapsedMs: null,
     stepsOpen: true,
     capture: null,
@@ -416,7 +441,9 @@ async function ensureThread(title: string): Promise<string> {
     current.update((c) => (c ? { ...c, id: made.id, title: made.title || title } : c));
     threads.update((l) => [{ ...made, title: made.title || title }, ...l.filter((x) => x.id !== made.id)]);
   });
-  replace({ screen: "ask", branch: null, thread: made.id });
+  // A document open in the panel beside the chat stays open (spec 0212).
+  const doc = location().screen === "ask" ? (location().doc ?? null) : null;
+  replace({ screen: "ask", branch: null, thread: made.id, doc });
   return made.id;
 }
 
@@ -446,7 +473,8 @@ async function stream(turnId: number, message: string, attach: string[] = []): P
     if (mine !== run) return;
     await api.askThread(id, message, onEvent, ctl.signal, attach);
     if (mine === run && !terminal) {
-      finish((t) => ({ ...t, status: "error", error: "The stream ended before an answer arrived." }));
+      finish((t) => ({ ...t, status: "error", error: "The connection dropped before the answer finished.", broken: true }));
+      void recoverTurn(turnId);
     }
     if (mine === run) {
       void refreshThreads();
@@ -456,7 +484,13 @@ async function stream(turnId: number, message: string, attach: string[] = []): P
     if (mine !== run) return;
     // Everything that arrived stays; the error (or the stop) is added below it.
     if (isAborted(e)) finish((t) => ({ ...t, status: "stopped" }));
-    else finish((t) => ({ ...t, status: "error", error: describeError(e) }));
+    else {
+      // The question reached the server once the thread exists: the answer may be saved there even though the
+      // stream broke (spec 0219). A refusal (4xx) was not answered, so there is nothing to read back.
+      const reached = e instanceof ApiError && (e.status === 0 || e.status >= 500) && current()?.id != null;
+      finish((t) => ({ ...t, status: "error", error: describeError(e), broken: reached }));
+      if (reached) void recoverTurn(turnId);
+    }
   } finally {
     if (controller === ctl) controller = null;
   }
@@ -553,6 +587,13 @@ export function ask(): void {
     hintSeen.set(true);
     evidence.set(null);
   });
+  const change = pendingChange();
+  if (change !== null) {
+    batch(() => {
+      changeFor.update((m) => ({ ...m, [turn.id]: { ...change, busy: false, error: null, saved: null } }));
+      pendingChange.set(null);
+    });
+  }
   void stream(turn.id, q, attach);
 }
 
@@ -566,6 +607,10 @@ export function reask(turnId: number): void {
   const turn = th.turns.find((t) => t.id === turnId);
   if (!turn) return;
   if (turn.status === "error" || turn.status === "stopped") {
+    if (turn.broken) {
+      void recoverThenAsk(turnId);
+      return;
+    }
     batch(() => {
       patch(turnId, (t) => ({ ...fresh(t.question), id: t.id, files: t.files, filesHidden: t.filesHidden }));
       evidence.set(null);
@@ -575,6 +620,140 @@ export function reask(turnId: number): void {
   }
   draft.set(turn.question);
   ask();
+}
+
+// --- A broken stream, read back from the server (spec 0219) ---------------------------------------------------
+
+const recovering = new Set<number>();
+
+/** The stored turn a broken local turn became: the same server id, or the last saved turn that asked the same words. */
+function savedFor(d: ThreadDetail, t: Turn): StoredTurn | null {
+  const stored = d.turns.filter((x) => !("hidden" in x && x.hidden)) as StoredTurn[];
+  if (t.serverId !== null) return stored.find((x) => x.id === t.serverId) ?? null;
+  const taken = new Set((current()?.turns ?? []).map((x) => x.serverId).filter((x): x is string => x !== null));
+  const finished = (x: StoredTurn) => x.steps.some((e) => TERMINAL.has(e.event));
+  for (let i = stored.length - 1; i >= 0; i--) {
+    const x = stored[i];
+    if (!taken.has(x.id) && x.message === t.question && finished(x)) return x;
+  }
+  return null;
+}
+
+/**
+ * Reads the open thread from the server and, if the broken turn was saved there, shows the saved answer in its place.
+ * True when it did. A failure (still offline, nothing saved yet) leaves the turn as it was.
+ */
+export async function recoverTurn(turnId: number): Promise<boolean> {
+  const threadId = current()?.id ?? null;
+  const t = turnById(turnId);
+  if (threadId === null || !t || !t.broken || recovering.has(turnId)) return false;
+  recovering.add(turnId);
+  try {
+    const d = await api.thread(threadId);
+    const now = turnById(turnId);
+    if (current()?.id !== threadId || !now || !now.broken) return false;
+    const stored = savedFor(d, now);
+    if (stored === null) return false;
+    const saved = fromStored(stored);
+    patch(turnId, (x) => ({ ...saved, id: x.id, elapsedMs: x.elapsedMs }));
+    void refreshThreads();
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    recovering.delete(turnId);
+  }
+}
+
+/** "Try again" on a turn whose stream broke: the saved answer if the server has one, else the question again. */
+async function recoverThenAsk(turnId: number): Promise<void> {
+  patch(turnId, (t) => ({ ...t, status: "working", error: null }));
+  if (await recoverTurn(turnId)) return;
+  const t = turnById(turnId);
+  if (!t || t.status !== "working" || !t.broken) return;
+  batch(() => {
+    patch(turnId, (x) => ({ ...fresh(x.question), id: x.id, files: x.files, filesHidden: x.filesHidden }));
+    evidence.set(null);
+  });
+  void stream(turnId, t.question, t.files.map((f) => f.id));
+}
+
+/** Every turn of the open thread whose stream broke is read back (the person came back to the tab). */
+export function recoverBroken(): void {
+  for (const t of current()?.turns ?? []) if (t.broken && t.status === "error") void recoverTurn(t.id);
+}
+
+/**
+ * The person came back after a while: the open thread is read again when nothing is running, so answers given and
+ * turns asked meanwhile (by someone it is shared with) show. Turns kept on screen keep their local ids.
+ */
+export async function refreshOpenThread(): Promise<void> {
+  const th = current();
+  if (!th?.id || running()) return;
+  const id = th.id;
+  try {
+    const d = await api.thread(id);
+    const now = current();
+    if (now?.id !== id || running() || now.turns.length > d.turns.length) return;
+    const next = fromDetail(d);
+    current.set({
+      ...next,
+      // A turn already on screen stays as it is (what is open on it stays put); new and recovered ones come from the server.
+      turns: next.turns.map((t, i) => {
+        const old = now.turns[i];
+        if (!old) return t;
+        if (old.serverId !== null && old.serverId === t.serverId) return old;
+        return { ...t, id: old.id };
+      }),
+    });
+  } catch (_) {
+    // What is on screen stays.
+  }
+}
+
+// --- A question kept while the person signs in again (spec 0219) ---------------------------------------------
+
+interface Held {
+  person: string;
+  text: string;
+  files: FileChip[];
+}
+let held: Held | null = null;
+
+/** What is kept for whom, if anything (for tests of this module and the sign-in card). */
+export const heldQuestion = (): { person: string; text: string; files: number } | null =>
+  held === null ? null : { person: held.person, text: held.text, files: held.files.length };
+
+/**
+ * The session ended: keep, in memory only, what the person was asking (the composer's text, or the question that
+ * was being sent when the server refused it) and its attached files, for that person.
+ */
+export function holdForSignIn(person: string): void {
+  let text = draft();
+  let files = pendingFiles();
+  const last = current()?.turns.at(-1);
+  if (text.trim() === "" && last && !last.hidden && last.asker === null && last.serverId === null && (last.status === "working" || last.status === "error")) {
+    text = last.question;
+    files = last.files;
+  }
+  held = text.trim() === "" && files.length === 0 ? null : { person, text, files };
+}
+
+/** After signing in: the kept question comes back to the composer for the same person; anyone else never sees it. */
+export function restoreHeld(person: string): void {
+  const h = held;
+  held = null;
+  if (h === null || h.person !== person) return;
+  batch(() => {
+    draft.set(h.text);
+    pendingFiles.set(h.files);
+    attachNote.set("Your question was kept. Send it when you're ready.");
+  });
+}
+
+/** Signing out forgets the kept question. */
+export function dropHeld(): void {
+  held = null;
 }
 
 /** The Stop button: aborts the request. What already arrived stays on screen. */
@@ -605,6 +784,8 @@ export function resetThreads(): void {
     corrections.set({});
     pendingFiles.set([]);
     attachNote.set(null);
+    changeFor.set({});
+    pendingChange.set(null);
   });
 }
 
@@ -782,4 +963,44 @@ export function stepLabel(tool: string): string {
     default:
       return tool;
   }
+}
+
+/**
+ * The part of a step's detail worth a second line: what is specific to it. The server words a detail as a sentence of its
+ * own ("Loading the summary for Tallyworks", "Following related knowledge"); the title above it already says the same
+ * thing in fewer words, so the sentence is cut down to what it adds ("Tallyworks"), and a sentence that adds nothing
+ * ("Writing the answer" under "Writing the answer") is dropped. Null: nothing to show.
+ */
+export function stepDetail(tool: string, detail: string): string | null {
+  let d = detail.trim().replace(/\s+/g, " ");
+  if (d === "") return null;
+  const add = (prefix: RegExp) => {
+    d = d.replace(prefix, "").trim();
+  };
+  switch (tool) {
+    case "load_pack":
+      add(/^(loading|reading) the summary (for|of) /i);
+      break;
+    case "search":
+      add(/^searching( what's recorded)?( for)? /i);
+      break;
+    case "walk_graph":
+      add(/^following (related knowledge|connections)\.?$/i);
+      break;
+    case "check_conflicts":
+      add(/^checking for (open )?disagreements\.?$/i);
+      break;
+    case "compose":
+      add(/^writing the answer\.?$/i);
+      break;
+    default:
+      break;
+  }
+  if (d === "") return null;
+  // Whatever is left must not repeat the title.
+  const words = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").split(" ").filter(Boolean);
+  const title = new Set(words(stepLabel(tool)));
+  const rest = words(d);
+  if (rest.length > 0 && rest.every((w) => title.has(w))) return null;
+  return d.charAt(0).toUpperCase() + d.slice(1);
 }

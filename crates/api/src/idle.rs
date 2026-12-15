@@ -503,7 +503,9 @@ impl Duty for Gate {
     }
 }
 
-/// Work counted by [`background_work`].
+/// Work counted by [`background_work`], and videos being read (spec 0214): a video job runs
+/// for minutes, holding a job directory and a lease the queue may not show as busy throughout,
+/// so the process stays up until every one has finished.
 pub struct BackgroundDuty;
 
 #[async_trait]
@@ -511,6 +513,8 @@ impl Duty for BackgroundDuty {
     async fn status(&self, _now: DateTime<Utc>) -> WorkStatus {
         if BACKGROUND.load(Ordering::SeqCst) > 0 {
             WorkStatus::Busy("background_work_running")
+        } else if ko_files::media_jobs_running() > 0 {
+            WorkStatus::Busy("video_job_running")
         } else {
             WorkStatus::Idle
         }
@@ -895,6 +899,49 @@ struct Layer {
     due: Arc<IdleMonitor>,
 }
 
+// --------------------------------------------------------------------------- build (spec 0215)
+
+/// The commit this binary was built from, set at compile time by the image build
+/// (`--build-arg KO_BUILD_COMMIT=...` in `deploy/fly/Dockerfile.server`). `/healthz` shows it so a
+/// deploy can tell which build answers.
+const BUILD_COMMIT: Option<&str> = option_env!("KO_BUILD_COMMIT");
+/// When the image was built (UTC, RFC 3339), set the same way as [`BUILD_COMMIT`].
+const BUILD_TIME: Option<&str> = option_env!("KO_BUILD_TIME");
+
+/// A lowercase hex commit id of 7 to 64 characters (SHA-1 or SHA-256), else `unknown`.
+fn commit_or_unknown(value: Option<&'static str>) -> &'static str {
+    match value {
+        Some(c)
+            if (7..=64).contains(&c.len())
+                && c.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            c
+        }
+        _ => "unknown",
+    }
+}
+
+/// A UTC RFC 3339 time of at most 40 characters, else `unknown`.
+fn time_or_unknown(value: Option<&'static str>) -> &'static str {
+    match value {
+        Some(t) if t.len() <= 40 && t.ends_with('Z') && DateTime::parse_from_rfc3339(t).is_ok() => {
+            t
+        }
+        _ => "unknown",
+    }
+}
+
+/// The commit `/healthz` reports: the build's, or `unknown` (a local build).
+pub(crate) fn build_commit() -> &'static str {
+    commit_or_unknown(BUILD_COMMIT)
+}
+
+/// The build time `/healthz` reports, or `unknown`.
+pub(crate) fn build_time() -> &'static str {
+    time_or_unknown(BUILD_TIME)
+}
+
 async fn track(State(layer): State<Layer>, req: Request, next: Next) -> Response {
     // The probe is not activity: health checks and the scheduled wake must not keep the
     // process up, and must not be what keeps it from exiting.
@@ -904,8 +951,13 @@ async fn track(State(layer): State<Layer>, req: Request, next: Next) -> Response
             .next_due()
             .await
             .map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, true));
-        return axum::Json(serde_json::json!({ "status": "ok", "next_due_at": due }))
-            .into_response();
+        return axum::Json(serde_json::json!({
+            "status": "ok",
+            "next_due_at": due,
+            "commit": build_commit(),
+            "built_at": build_time(),
+        }))
+        .into_response();
     }
     let detach = classify(req.uri().path());
     let guard = layer.activity.begin();
@@ -932,7 +984,8 @@ async fn track(State(layer): State<Layer>, req: Request, next: Next) -> Response
 
 /// Wraps `app` so that every request except `/healthz` counts as in flight until its response
 /// body is finished (a stream, until it ends or the client leaves), and `GET /healthz` answers
-/// `{"status":"ok","next_due_at":<time or null>}`: only a timestamp, no tenant detail.
+/// `{"status":"ok","next_due_at":<time or null>,"commit":<id or "unknown">,"built_at":<time or
+/// "unknown">}`: a timestamp and the build, no tenant detail.
 ///
 /// Two kinds of work outlive their response: the engine task behind `/v1/ask` and
 /// `/v1/threads/{id}/ask` keeps running when the client leaves early, and Slack handlers run on
@@ -947,4 +1000,40 @@ pub fn instrument(app: Router, activity: Activity, monitor: Arc<IdleMonitor>) ->
         },
         track,
     ))
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::{commit_or_unknown, time_or_unknown};
+
+    #[test]
+    fn a_build_commit_is_a_hex_id_or_unknown() {
+        let sha256 = "196e48469f1c2b1b0d2f1d8e7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b";
+        assert_eq!(commit_or_unknown(Some(sha256)), sha256);
+        assert_eq!(commit_or_unknown(Some("196e484")), "196e484");
+        for bad in ["", "unknown", "196e48", "196E484", "196e484 x", "<script>"] {
+            assert_eq!(commit_or_unknown(Some(bad)), "unknown", "{bad:?}");
+        }
+        assert_eq!(commit_or_unknown(None), "unknown");
+        let long: &'static str = Box::leak("a".repeat(65).into_boxed_str());
+        assert_eq!(commit_or_unknown(Some(long)), "unknown");
+    }
+
+    #[test]
+    fn a_build_time_is_a_utc_time_or_unknown() {
+        assert_eq!(
+            time_or_unknown(Some("2026-12-14T10:00:00Z")),
+            "2026-12-14T10:00:00Z"
+        );
+        for bad in [
+            "",
+            "unknown",
+            "2026-12-14",
+            "2026-12-14T10:00:00+01:00",
+            "yesterday",
+        ] {
+            assert_eq!(time_or_unknown(Some(bad)), "unknown", "{bad:?}");
+        }
+        assert_eq!(time_or_unknown(None), "unknown");
+    }
 }

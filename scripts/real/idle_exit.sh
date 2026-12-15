@@ -131,7 +131,7 @@ T_FIRST_EMPTY="$(first_answer)"
 note "start to first answer, empty data directory (provisions the tenant): ${T_FIRST_EMPTY}s"
 H="$(healthz)"
 note "/healthz: $H"
-printf '%s' "$H" | jq -e '.status == "ok" and has("next_due_at") and (keys | length == 2)' >/dev/null || fail "/healthz must be {status, next_due_at} and nothing else"
+printf '%s' "$H" | jq -e '.status == "ok" and (keys == ["built_at", "commit", "next_due_at", "status"]) and (.commit | type == "string") and (.built_at | type == "string")' >/dev/null || fail "/healthz must be {status, next_due_at, commit, built_at} and nothing else"
 THREAD="$(api POST /v1/threads -H 'Content-Type: application/json' -d '{"title":"written before the idle exit"}')"
 THREAD_ID="$(printf '%s' "$THREAD" | jq -r '.id // empty')"
 [ -n "$THREAD_ID" ] || { echo "$THREAD"; fail "could not write a thread"; }

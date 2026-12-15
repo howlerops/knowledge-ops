@@ -19,18 +19,22 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ko_files::{
-    Attachments, Extraction, FileGroup, FilePos, FileQuery, FileSort, Files, Item, ItemFilter,
-    ItemId, Match, PerceptionScope, Placement, PlacementKind, ReadState, SearchIn, Target,
-    TypeTerm, Upload,
+    Attachments, CHUNK_BYTES, ContentReader, DocError, DocKind, DocState, Extraction, FileGroup,
+    FilePos, FileQuery, FileSort, Files, FilesError, Item, ItemFilter, ItemId, Match,
+    MediaSettings, NewDocument, NewUpload, Origin, PART_BYTES, PerceptionScope, Placement,
+    PlacementKind, ReadState, Saved, SearchIn, Target, ThreadId, TurnId, TypeTerm, Upload,
+    UploadError, UploadId, UploadState,
 };
 use ko_graph::{ROLE_ADMIN, View};
 use ko_kernel::{
-    Claim, ClaimId, ClaimStatus, ConflictId, DERIVED_FROM, Interview, InterviewId, Label, LabelSet,
-    NodeId, Person, PersonId, Team,
+    Cause, Claim, ClaimId, ClaimStatus, ConflictId, DERIVED_FROM, Interview, InterviewId, Label,
+    LabelSet, NodeId, Person, PersonId, Team,
 };
 use ko_policy::{Action, Resource};
 use ko_store::Ref;
+use ko_worker::Job;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::audit;
@@ -208,15 +212,42 @@ fn declared_length(headers: &HeaderMap) -> Option<usize> {
         .and_then(|v| v.parse::<usize>().ok())
 }
 
-/// The bytes the tenant keeps in uploaded files now (erased files count nothing).
+/// The bytes the tenant keeps in uploaded files now (erased files count nothing), and the
+/// sizes its unfinished uploads in parts declared (spec 0216: an upload counts from the moment
+/// it begins, so many open ones cannot pass the limit together; expired ones are swept first).
 async fn stored_bytes(auth: &Authed, files: &Files) -> ApiResult<u64> {
     let sys = auth.rt.system_ctx();
-    Ok(files
+    let kept: u64 = files
         .list(&sys, &ItemFilter::default())
         .await?
         .iter()
         .map(|i| i.size)
-        .sum())
+        .sum();
+    let open = files.open_upload_bytes(&sys, Utc::now()).await?;
+    Ok(kept.saturating_add(open.declared))
+}
+
+/// The 507 of a data volume too full for a file (spec 0216), in plain words.
+fn no_space(e: &ko_files::NoSpace) -> ApiError {
+    tracing::warn!(
+        needed = e.needed,
+        available = e.available,
+        floor = e.floor,
+        "an upload was refused: the data volume is nearly full"
+    );
+    ApiError::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "insufficient_storage",
+        ko_files::NO_SPACE_MESSAGE,
+    )
+}
+
+/// Refuses `incoming` bytes that would leave the data volume under its floor (507).
+async fn check_space(files: &Files, auth: &Authed, incoming: u64) -> ApiResult<()> {
+    files
+        .check_space(&auth.ctx(), incoming)
+        .await
+        .map_err(|e| no_space(&e))
 }
 
 fn multipart_error(e: axum::extract::multipart::MultipartError, limit: usize) -> ApiError {
@@ -357,10 +388,17 @@ pub async fn upload(
         // The body is at least as large as the file inside it.
         quota::enforce_storage(&extras, stored, n.saturating_sub(FRAMING_SLACK) as u64)?;
     }
+    // The data volume (507, spec 0216): the file is held in memory and then written sealed, so
+    // its size must fit above the floor. Checked on the declared size now and the real one
+    // after the body.
+    if let Some(n) = declared {
+        check_space(files, &auth, n.saturating_sub(FRAMING_SLACK) as u64).await?;
+    }
 
     // 3. Only now the body, bounded again as it streams.
     let form = read_form(request, limit).await?;
     quota::enforce_storage(&extras, stored, form.bytes.len() as u64)?;
+    check_space(files, &auth, form.bytes.len() as u64).await?;
 
     let ctx = auth.ctx();
     let upload = Upload {
@@ -441,6 +479,10 @@ pub struct ListParams {
     /// What `q` looks at: `name`, `content` or `all` (the default).
     #[serde(default, rename = "in")]
     search_in: Option<String>,
+    /// Only documents made from this thread (the answer they were saved from). A thread the
+    /// caller cannot read gives an empty list, as for a thread nothing was made from.
+    #[serde(default)]
+    origin_thread: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -589,7 +631,7 @@ fn parse_cursor(raw: &str, sort: FileSort) -> ApiResult<FilePos> {
     Ok(pos)
 }
 
-/// `GET /v1/files?placement=&q=&in=&owner=&type=&since=&until=&status=&sort=&cursor=&limit=`:
+/// `GET /v1/files?placement=&q=&in=&owner=&type=&since=&until=&status=&sort=&origin_thread=&cursor=&limit=`:
 /// the items the caller can read that match every filter, in the chosen order (newest first by
 /// default), paged. `next_cursor` is present when more follow; `total` is how many match, before
 /// paging. Only items the caller can read are ever looked at, so neither the list nor `total`
@@ -600,6 +642,10 @@ fn parse_cursor(raw: &str, sort: FileSort) -> ApiResult<FilePos> {
 /// `match: {in: "name"|"content", snippet}` (`snippet` only for a content hit, cut from the text
 /// as it is now). The filters, the order, the cursor and `total` are answered by `ko-files`
 /// from its catalog: a page reads its own records, not every file's (spec 0194).
+///
+/// Every row carries `kind`, `version`, `editable` and `origin` (`{thread, message}` or `null`),
+/// as `GET /v1/files/{id}` does; `origin_thread=<thread id>` lists the documents made from that
+/// thread (spec 0211). The origin is given only for a thread the caller can read.
 pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<Json<Value>> {
     let files = auth.rt.files()?;
     let me = auth.identity.person;
@@ -635,6 +681,10 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         Some(s) => parse_sort(s)?,
         None => FileSort::Newest,
     };
+    query.origin_thread = match p.origin_thread.as_deref().filter(|s| !s.is_empty()) {
+        Some(t) => Some(parse_id::<ThreadId>(t)?),
+        None => None,
+    };
     query.limit = p.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
     query.after = match p.cursor.as_deref().filter(|c| !c.is_empty()) {
         Some(c) => Some(parse_cursor(c, query.sort)?),
@@ -655,10 +705,17 @@ pub async fn list(auth: Authed, ApiQuery(p): ApiQuery<ListParams>) -> ApiResult<
         .iter()
         .map(|h| {
             let mut row = item_json(&h.item, me, &names);
+            add_doc_fields(&mut row, &h.doc);
             match &h.matched {
                 Some(Match::Name) => row["match"] = json!({ "in": "name" }),
                 Some(Match::Content { snippet }) => {
                     row["match"] = json!({ "in": "content", "snippet": snippet });
+                    // A video's snippet starts with the time it was said (spec 0214).
+                    if h.item.mime.starts_with("video/")
+                        && let Some((at_ms, _)) = ko_files::parse_marker(snippet)
+                    {
+                        row["match"]["at_ms"] = json!(at_ms);
+                    }
                 }
                 None => {}
             }
@@ -838,6 +895,7 @@ pub async fn get(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>>
     body["can_share"] = json!(manage && !matches!(item.placement, Placement::Company));
     body["can_relabel"] = json!(manage);
     body["can_erase"] = json!(can_erase(&auth, &view, &item).await);
+    add_doc_fields(&mut body, &files.doc_state(&ctx, id).await?);
     Ok(Json(body))
 }
 
@@ -848,9 +906,11 @@ pub async fn text(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>
     let ctx = auth.ctx();
     let item = files.get(&ctx, id).await?;
     let text = files.text(&ctx, id).await?;
-    Ok(Json(json!({
+    let mut body = json!({
         "id": id, "extraction": extraction_json(&item.extraction), "text": text,
-    })))
+    });
+    add_doc_fields(&mut body, &files.doc_state(&ctx, id).await?);
+    Ok(Json(body))
 }
 
 /// A file name that is safe inside a `Content-Disposition` header: ASCII, no quotes,
@@ -952,6 +1012,10 @@ async fn authed_by_ticket(
 /// the uploader declared), and a sandboxing `Content-Security-Policy`. The caller is a bearer
 /// token, a cookie session, or (with no `Authorization` header) a one-time `?ticket=`; all
 /// three read the file as the person they stand for, and the response is the same.
+///
+/// A single byte range (`Range: bytes=a-b`, `a-`, `-n`) is answered 206 with `Content-Range`,
+/// so a video player can seek (spec 0214); a range past the end is 416; several ranges, or
+/// one that does not parse, get the whole file. Every answer says `Accept-Ranges: bytes`.
 pub async fn content(
     State(state): State<ApiState>,
     axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
@@ -972,16 +1036,38 @@ pub async fn content(
     };
     let files = auth.rt.files()?;
     let ctx = auth.ctx();
-    let item = files.get(&ctx, id).await?;
-    let bytes = files.download(&ctx, id).await?;
-    let mut response = (StatusCode::OK, bytes).into_response();
+    // The access check is made once, here; a video is then read chunk by chunk as it is sent.
+    let reader = Arc::new(files.reader(&ctx, id).await?);
+    let len = reader.len();
+    let item = reader.item().clone();
+    let (status, start, end) = match range_of(&headers, len) {
+        RangeAsk::Whole => (StatusCode::OK, 0, len),
+        RangeAsk::Part(start, end) => (StatusCode::PARTIAL_CONTENT, start, end),
+        RangeAsk::Unsatisfiable => (StatusCode::RANGE_NOT_SATISFIABLE, 0, 0),
+    };
+    let mut response = (status, body_of(reader, start, end)).into_response();
     let h = response.headers_mut();
     let set = |h: &mut HeaderMap, k: header::HeaderName, v: &str| {
         if let Ok(v) = HeaderValue::from_str(v) {
             h.insert(k, v);
         }
     };
-    set(h, header::CONTENT_TYPE, &item.mime);
+    set(h, header::ACCEPT_RANGES, "bytes");
+    set(h, header::CONTENT_LENGTH, &(end - start).to_string());
+    match status {
+        StatusCode::PARTIAL_CONTENT => set(
+            h,
+            header::CONTENT_RANGE,
+            &format!("bytes {start}-{}/{len}", end - 1),
+        ),
+        StatusCode::RANGE_NOT_SATISFIABLE => {
+            set(h, header::CONTENT_RANGE, &format!("bytes */{len}"));
+        }
+        _ => {}
+    }
+    if status != StatusCode::RANGE_NOT_SATISFIABLE {
+        set(h, header::CONTENT_TYPE, &item.mime);
+    }
     set(
         h,
         header::CONTENT_DISPOSITION,
@@ -1004,6 +1090,85 @@ pub async fn content(
         "same-origin",
     );
     Ok(response)
+}
+
+/// What a `Range` header asks of a body of some length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeAsk {
+    /// No range, one this server does not serve (several ranges, another unit) or one that
+    /// does not parse: the whole body, as RFC 9110 allows.
+    Whole,
+    /// Bytes `start..end` (end exclusive, within the body).
+    Part(u64, u64),
+    /// A range that starts past the end: 416.
+    Unsatisfiable,
+}
+
+fn range_of(headers: &HeaderMap, len: u64) -> RangeAsk {
+    let Some(raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return RangeAsk::Whole;
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return RangeAsk::Whole;
+    };
+    if spec.contains(',') {
+        return RangeAsk::Whole;
+    }
+    let Some((a, b)) = spec.split_once('-') else {
+        return RangeAsk::Whole;
+    };
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() {
+        // The last `n` bytes.
+        let Ok(n) = b.parse::<u64>() else {
+            return RangeAsk::Whole;
+        };
+        if n == 0 || len == 0 {
+            return RangeAsk::Unsatisfiable;
+        }
+        return RangeAsk::Part(len.saturating_sub(n), len);
+    }
+    let Ok(start) = a.parse::<u64>() else {
+        return RangeAsk::Whole;
+    };
+    let end = if b.is_empty() {
+        len
+    } else {
+        match b.parse::<u64>() {
+            Ok(last) if last >= start => last.saturating_add(1).min(len),
+            _ => return RangeAsk::Whole,
+        }
+    };
+    if start >= len {
+        return RangeAsk::Unsatisfiable;
+    }
+    RangeAsk::Part(start, end)
+}
+
+/// Bytes `start..end` of the content, read a chunk at a time as the client takes them, so a
+/// large video is never whole in memory.
+fn body_of(reader: Arc<ContentReader>, start: u64, end: u64) -> axum::body::Body {
+    let stream = futures::stream::unfold(start, move |pos| {
+        let reader = reader.clone();
+        async move {
+            if pos >= end {
+                return None;
+            }
+            let to = ((pos / CHUNK_BYTES + 1) * CHUNK_BYTES).min(end);
+            match reader.read(pos, to).await {
+                Ok(bytes) => Some((Ok(axum::body::Bytes::from(bytes)), to)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "a file's bytes could not be read while sending");
+                    // The client sees a cut-off body, never a wrong one.
+                    Some((
+                        Err(std::io::Error::other("the file could not be read")),
+                        end,
+                    ))
+                }
+            }
+        }
+    });
+    axum::body::Body::from_stream(stream)
 }
 
 // ---------------------------------------------------------------- change
@@ -1150,6 +1315,417 @@ pub async fn erase(
         "purge": purge,
         "purge_days": auth.rt.erasure_purge_days(),
     })))
+}
+
+// ---------------------------------------------------------------- documents and versions
+
+/// What one JSON body of a document route may hold: the text (5 MB by default) with room for
+/// JSON escaping. Larger text is refused by the handler against `Limits::max_text_bytes`.
+const DOC_BODY_CAP: usize = 16 * 1024 * 1024;
+
+/// JSON body for the document routes, which carry whole documents (the usual `ApiJson` stops at
+/// 1 MiB). Read only after the caller is known: `Authed` comes first in each handler.
+pub struct DocJson<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for DocJson<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = axum::body::to_bytes(req.into_body(), DOC_BODY_CAP)
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                    "the request body is too large",
+                )
+            })?;
+        serde_json::from_slice(&bytes)
+            .map(DocJson)
+            .map_err(|e| ApiError::bad_request(format!("invalid JSON body: {e}")))
+    }
+}
+
+impl From<DocError> for ApiError {
+    fn from(e: DocError) -> Self {
+        use ko_graph::GraphError;
+        use ko_store::StoreError;
+        match e {
+            DocError::Files(FilesError::Graph(GraphError::Store(StoreError::HeadMoved {
+                ..
+            }))) => crate::retry::busy(),
+            DocError::Files(e) => ApiError::from(e),
+            DocError::Conflict { current } => version_conflict(current),
+            DocError::NotEditable => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_editable",
+                "only Markdown, plain text and CSV files can be edited here",
+            ),
+            DocError::NotReady => ApiError::conflict(
+                "not_ready",
+                "the file's text has not been read yet; try again in a moment",
+            ),
+            DocError::BadChart => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_chart",
+                "the text of a chart must be a JSON object",
+            ),
+            DocError::NoteTooLong => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "note_too_long",
+                "a note is at most 200 characters",
+            ),
+            DocError::NoSuchVersion => ApiError::not_found(),
+            DocError::VersionGone => ApiError::new(
+                StatusCode::GONE,
+                "version_gone",
+                "that version is no longer kept",
+            ),
+            DocError::BadOrigin => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unknown_origin",
+                "that conversation or message does not exist, or you may not read it",
+            ),
+        }
+    }
+}
+
+fn version_conflict(current: u32) -> ApiError {
+    ApiError::conflict(
+        "version_conflict",
+        "someone saved a newer version first; read it and save again",
+    )
+    .with_details(json!({ "current": current }))
+}
+
+/// The 409 for a stale `base_version`: the usual error body, and `current` beside `details`.
+fn conflict_response(current: u32) -> Response {
+    let e = version_conflict(current);
+    let mut body = e.body();
+    body["current"] = json!(current);
+    (StatusCode::CONFLICT, Json(body)).into_response()
+}
+
+fn add_doc_fields(body: &mut Value, s: &DocState) {
+    body["kind"] = json!(s.kind.map(|k| k.as_str()));
+    body["version"] = json!(s.version);
+    body["editable"] = json!(s.editable);
+    body["origin"] = match s.origin {
+        Some(o) => json!({ "thread": o.thread, "message": o.message }),
+        None => Value::Null,
+    };
+}
+
+/// The item as the caller sees it, with its document fields.
+async fn doc_item_body(auth: &Authed, files: &Files, item: &Item) -> ApiResult<Value> {
+    let ctx = auth.ctx();
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let names = names_of(&view, std::slice::from_ref(item)).await;
+    let mut body = item_json(item, auth.identity.person, &names);
+    add_doc_fields(&mut body, &files.doc_state(&ctx, item.id).await?);
+    Ok(body)
+}
+
+/// What a new version still needs after its commit: the settle of each erasure that retracted
+/// claims of the text it replaced, and the ingest of the new text (never for a personal or
+/// thread item: `saved.ingest`).
+async fn follow_up(state: &ApiState, auth: &Authed, saved: &Saved) -> ApiResult<()> {
+    let queue = state.runtime.queue();
+    let tenant = auth.rt.tenant.id;
+    let queued = |e| ApiError::from(ko_worker::RuntimeError::from(e));
+    for commit in &saved.erased.commits {
+        queue
+            .enqueue(Job::Settle {
+                tenant,
+                commit: commit.clone(),
+            })
+            .await
+            .map_err(queued)?;
+    }
+    if saved.ingest && !saved.new_sources.is_empty() {
+        queue
+            .enqueue(Job::Ingest {
+                tenant,
+                sources: saved.new_sources.clone(),
+                cause: Cause::Human,
+            })
+            .await
+            .map_err(queued)?;
+    }
+    Ok(())
+}
+
+fn parse_version(raw: &str) -> ApiResult<u32> {
+    raw.parse::<u32>().map_err(|_| ApiError::not_found())
+}
+
+#[derive(Deserialize)]
+pub struct OriginBody {
+    thread: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+pub struct NewDocumentBody {
+    name: String,
+    kind: String,
+    text: String,
+    #[serde(default)]
+    placement: Option<String>,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    origin: Option<OriginBody>,
+}
+
+/// `POST /v1/files/documents`: a document written in the app (or made from a chat) as version
+/// 1 of a new item. `kind` is `markdown`, `table` (CSV text) or `chart` (a JSON object); the
+/// placement (default `personal`), labels and rights are those of an upload. `origin` names the
+/// thread and message it was made from. 201 with the item and its document fields.
+pub async fn create_document(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    DocJson(body): DocJson<NewDocumentBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
+    let files = auth.rt.files()?;
+    let kind = DocKind::parse(&body.kind)
+        .ok_or_else(|| ApiError::bad_request("kind must be markdown, table or chart"))?;
+    if body.name.trim().is_empty() {
+        return Err(ApiError::bad_request("a document needs a name"));
+    }
+    if body.labels.len() > 32 {
+        return Err(ApiError::bad_request("too many labels"));
+    }
+    let placement = parse_placement(body.placement.as_deref().unwrap_or("personal"))?;
+    let labels = parse_labels(&body.labels)?;
+    let origin = match &body.origin {
+        Some(o) => Some(Origin {
+            thread: parse_id::<ThreadId>(&o.thread)?,
+            message: parse_id::<TurnId>(&o.message)?,
+        }),
+        None => None,
+    };
+    let stored = stored_bytes(&auth, files).await?;
+    quota::enforce_storage(&extras, stored, body.text.len() as u64)?;
+    let ctx = auth.ctx();
+    let size = body.text.len();
+    let saved = files
+        .create_document(
+            &ctx,
+            NewDocument {
+                name: body.name,
+                kind,
+                text: body.text,
+                placement,
+                labels,
+                note: body.note,
+                origin,
+                now: Utc::now(),
+            },
+        )
+        .await?;
+    follow_up(&state, &auth, &saved).await?;
+    audit::record(
+        &auth,
+        "create_document",
+        json!({
+            "item": saved.item.id, "kind": kind.as_str(), "size": size,
+            "placement": kind_str(&saved.item.placement), "from_chat": origin.is_some(),
+        }),
+    )
+    .await?;
+    settle(&state).await;
+    let work = work_state(&state, auth.identity.tenant).await;
+    let item = files.get(&ctx, saved.item.id).await?;
+    let mut out = doc_item_body(&auth, files, &item).await?;
+    out["version"] = json!(saved.version);
+    out["work"] = json!(work);
+    Ok((StatusCode::CREATED, Json(out)))
+}
+
+#[derive(Deserialize)]
+pub struct SaveBody {
+    text: String,
+    base_version: u32,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `PUT /v1/files/{id}/text`: saves `text` as the next version. `base_version` must be the
+/// current one, else 409 `version_conflict` with `current`. The owner or an admin who can read
+/// the file; an uploaded Markdown, plain text or CSV file becomes version 2 over its upload;
+/// anything else is 422. 200 with the item.
+pub async fn save_text(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+    DocJson(body): DocJson<SaveBody>,
+) -> ApiResult<Response> {
+    auth.refuse_if_erased().await?;
+    let id = parse_item(&id)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    // An item the caller cannot read is a 404 before anything else is said about it.
+    files.get(&ctx, id).await?;
+    let stored = stored_bytes(&auth, files).await?;
+    quota::enforce_storage(&extras, stored, body.text.len() as u64)?;
+    let size = body.text.len();
+    let saved = match files
+        .save_text(
+            &ctx,
+            id,
+            body.text,
+            body.base_version,
+            body.note,
+            Utc::now(),
+        )
+        .await
+    {
+        Ok(saved) => saved,
+        Err(DocError::Conflict { current }) => return Ok(conflict_response(current)),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(
+        Json(finish_save(&state, &auth, files, &saved, "save_document", size, None).await?)
+            .into_response(),
+    )
+}
+
+/// The follow-up, audit and answer of a save or a restore.
+async fn finish_save(
+    state: &ApiState,
+    auth: &Authed,
+    files: &Files,
+    saved: &Saved,
+    action: &'static str,
+    size: usize,
+    from: Option<u32>,
+) -> ApiResult<Value> {
+    follow_up(state, auth, saved).await?;
+    audit::record(
+        auth,
+        action,
+        json!({
+            "item": saved.item.id, "version": saved.version, "size": size, "from": from,
+            "retracted_claims": saved.erased.retracted_claims.len(),
+        }),
+    )
+    .await?;
+    settle(state).await;
+    let work = work_state(state, auth.identity.tenant).await;
+    let item = files.get(&auth.ctx(), saved.item.id).await?;
+    let mut out = doc_item_body(auth, files, &item).await?;
+    // The number this save made, whatever a later save has made of the item since it was read.
+    out["version"] = json!(saved.version);
+    out["work"] = json!(work);
+    Ok(out)
+}
+
+fn version_json(v: &ko_files::VersionInfo, name: Option<String>) -> Value {
+    json!({
+        "n": v.n, "author": v.author, "author_name": name, "at": v.at, "note": v.note,
+        "size": v.size, "current": v.current,
+    })
+}
+
+/// `GET /v1/files/{id}/versions`: `{ versions: [{ n, author, author_name, at, note, size,
+/// current }] }`, newest first. Reads the item once, never a version's text. A person who was
+/// erased shows as `author: null` with no note. A file never edited has one version, its upload.
+pub async fn versions(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let id = parse_item(&id)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let versions = files.versions(&ctx, id).await?;
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let mut names: BTreeMap<PersonId, Option<String>> = BTreeMap::new();
+    let mut rows = Vec::new();
+    for v in &versions {
+        let name = match v.author {
+            Some(a) => match names.get(&a) {
+                Some(n) => n.clone(),
+                None => {
+                    let n = person_name(&view, a).await;
+                    names.insert(a, n.clone());
+                    n
+                }
+            },
+            None => None,
+        };
+        rows.push(version_json(v, name));
+    }
+    Ok(Json(json!({ "versions": rows })))
+}
+
+/// `GET /v1/files/{id}/versions/{n}`: one version with its exact text. 404 for a number that
+/// was never made, 410 `version_gone` for one past the limit of 200 kept.
+pub async fn version(
+    auth: Authed,
+    Path((id, n)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_item(&id)?;
+    let n = parse_version(&n)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let got = files.version(&ctx, id, n).await?;
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let name = match got.info.author {
+        Some(a) => person_name(&view, a).await,
+        None => None,
+    };
+    let mut body = version_json(&got.info, name);
+    body["text"] = json!(got.text);
+    Ok(Json(body))
+}
+
+#[derive(Deserialize)]
+pub struct RestoreBody {
+    base_version: u32,
+}
+
+/// `POST /v1/files/{id}/versions/{n}/restore`: saves version `n`'s text as a new version
+/// (history is not rewritten). Same rights and 409 as a save. 200 with the item.
+pub async fn restore_version(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    Path((id, n)): Path<(String, String)>,
+    ApiJson(body): ApiJson<RestoreBody>,
+) -> ApiResult<Response> {
+    auth.refuse_if_erased().await?;
+    let id = parse_item(&id)?;
+    let n = parse_version(&n)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let item = files.get(&ctx, id).await?;
+    let stored = stored_bytes(&auth, files).await?;
+    quota::enforce_storage(&extras, stored, item.size)?;
+    let saved = match files
+        .restore_version(&ctx, id, n, body.base_version, Utc::now())
+        .await
+    {
+        Ok(saved) => saved,
+        Err(DocError::Conflict { current }) => return Ok(conflict_response(current)),
+        Err(e) => return Err(e.into()),
+    };
+    let size = saved.item.size as usize;
+    Ok(Json(
+        finish_save(
+            &state,
+            &auth,
+            files,
+            &saved,
+            "restore_version",
+            size,
+            Some(n),
+        )
+        .await?,
+    )
+    .into_response())
 }
 
 // ---------------------------------------------------------------- attachments
@@ -1408,6 +1984,433 @@ pub(crate) async fn checked_attachments(auth: &Authed, raw: &[String]) -> ApiRes
     Ok(out)
 }
 
+// ---------------------------------------------------------------- video (spec 0214)
+
+/// The routes of videos and of uploads in parts. Merged into the API's router; the part route
+/// carries its own body limit (one part), which wins over the router's small default.
+pub(crate) fn video_routes() -> axum::Router<ApiState> {
+    use axum::routing::{get, post, put};
+    axum::Router::new()
+        .route("/v1/files/uploads", post(begin_upload))
+        .route(
+            "/v1/files/uploads/{upload}",
+            get(upload_state).delete(abort_upload),
+        )
+        .route(
+            "/v1/files/uploads/{upload}/parts/{part}",
+            put(put_part).layer(DefaultBodyLimit::max(PART_BODY_CAP)),
+        )
+        .route("/v1/files/uploads/{upload}/complete", post(complete_upload))
+        .route(
+            "/v1/files/media-settings",
+            get(media_settings).put(put_media_settings),
+        )
+        .route("/v1/files/{id}/media", get(media))
+        .route("/v1/files/{id}/frames/{n}", get(frame))
+}
+
+/// One part of an upload in parts, and a byte more so a longer body is seen as too long.
+const PART_BODY_CAP: usize = PART_BYTES as usize + 1;
+
+fn upload_error(e: UploadError) -> ApiError {
+    match e {
+        UploadError::Files(e) => e.into(),
+        // Unknown, someone else's and expired are the same 404.
+        UploadError::UnknownUpload => ApiError::not_found(),
+        UploadError::NoSuchPart { part } => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "no_such_part",
+            "that part number is not a part of this upload",
+        )
+        .with_details(json!({ "part": part })),
+        UploadError::WrongPartSize {
+            part,
+            expected,
+            got,
+        } => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "wrong_part_size",
+            "the part is not the size this upload expects",
+        )
+        .with_details(json!({ "part": part, "expected": expected, "got": got })),
+        UploadError::Incomplete { missing } => ApiError::conflict(
+            "upload_incomplete",
+            "some parts of the upload have not arrived; send them, then finish again",
+        )
+        .with_details(json!({ "missing": missing })),
+        UploadError::NoSpace(e) => no_space(&e),
+    }
+}
+
+fn parse_upload(raw: &str) -> ApiResult<UploadId> {
+    raw.parse::<UploadId>().map_err(|_| ApiError::not_found())
+}
+
+fn upload_state_json(s: &UploadState) -> Value {
+    json!({
+        "id": s.id.to_string(),
+        "size": s.size,
+        "part_bytes": s.part_bytes,
+        "parts": s.parts,
+        "received": s.received,
+        "missing": s.missing,
+        "expires_at": s.expires_at,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct BeginUploadBody {
+    name: String,
+    /// The whole file's size in bytes.
+    size: u64,
+    /// Only a hint, as for the one-request upload.
+    #[serde(default)]
+    mime: Option<String>,
+    #[serde(default)]
+    placement: Option<String>,
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+/// `POST /v1/files/uploads`: starts an upload in parts, for a file larger than one request may
+/// carry (a video up to the workspace's cap). The same checks as a one-request upload are made
+/// now and again when it is finished: the place, the right to write there, the labels, the size
+/// against the limit and the storage quota. 201 with the upload: its id, the part size and the
+/// parts to send (`PUT .../parts/{n}`, in any order, again after a dropped request).
+pub async fn begin_upload(
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    ApiJson(body): ApiJson<BeginUploadBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
+    let files = auth.rt.files()?;
+    if body.name.trim().is_empty() || body.name.len() > 1024 {
+        return Err(ApiError::bad_request("name the file (up to 1024 bytes)"));
+    }
+    let stored = stored_bytes(&auth, files).await?;
+    quota::enforce_storage(&extras, stored, body.size)?;
+    let placement = parse_placement(body.placement.as_deref().unwrap_or("personal"))?;
+    let labels = parse_labels(&body.labels)?;
+    let ctx = auth.ctx();
+    let state = files
+        .begin_upload(
+            &ctx,
+            NewUpload {
+                name: body.name,
+                declared_mime: body.mime,
+                size: body.size,
+                placement,
+                labels,
+                now: Utc::now(),
+            },
+        )
+        .await
+        .map_err(upload_error)?;
+    audit::record(
+        &auth,
+        "begin_upload",
+        json!({ "upload": state.id.to_string(), "size": state.size, "parts": state.parts }),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(upload_state_json(&state))))
+}
+
+/// `GET /v1/files/uploads/{upload}`: which parts have arrived and which are missing.
+pub async fn upload_state(auth: Authed, Path(upload): Path<String>) -> ApiResult<Json<Value>> {
+    let id = parse_upload(&upload)?;
+    let state = auth
+        .rt
+        .files()?
+        .upload_state(&auth.ctx(), id, Utc::now())
+        .await
+        .map_err(upload_error)?;
+    Ok(Json(upload_state_json(&state)))
+}
+
+/// `PUT /v1/files/uploads/{upload}/parts/{n}`: part `n` (from 0) as the raw body, exactly
+/// `part_bytes` long but the last. Sending a part again replaces it. The upload is looked up
+/// before the body is read; the body is bounded by one part.
+pub async fn put_part(
+    auth: Authed,
+    Path((upload, part)): Path<(String, String)>,
+    request: Request,
+) -> ApiResult<Json<Value>> {
+    auth.refuse_if_erased().await?;
+    let id = parse_upload(&upload)?;
+    let part: u32 = part
+        .parse()
+        .map_err(|_| ApiError::bad_request("the part number is a whole number from 0"))?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let before = files
+        .upload_state(&ctx, id, Utc::now())
+        .await
+        .map_err(upload_error)?;
+    if part >= before.parts {
+        return Err(upload_error(UploadError::NoSuchPart { part }));
+    }
+    if declared_length(request.headers()).is_some_and(|n| n as u64 > before.part_bytes) {
+        return Err(too_large_file(PART_BYTES as usize));
+    }
+    // Read as it streams, bounded by the part's size. A body cut off midway stores nothing:
+    // the client sends the part again.
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut stream = request.into_body().into_data_stream();
+    while let Some(piece) = futures::StreamExt::next(&mut stream).await {
+        let piece = piece
+            .map_err(|_| ApiError::bad_request("the part did not arrive whole; send it again"))?;
+        if (bytes.len() + piece.len()) as u64 > before.part_bytes {
+            return Err(too_large_file(PART_BYTES as usize));
+        }
+        bytes.extend_from_slice(&piece);
+    }
+    files
+        .put_part(&ctx, id, part, &bytes, Utc::now())
+        .await
+        .map_err(upload_error)?;
+    let state = files
+        .upload_state(&ctx, id, Utc::now())
+        .await
+        .map_err(upload_error)?;
+    audit::record(
+        &auth,
+        "upload_part",
+        json!({ "upload": id.to_string(), "part": part, "size": bytes.len() }),
+    )
+    .await?;
+    Ok(Json(upload_state_json(&state)))
+}
+
+/// `DELETE /v1/files/uploads/{upload}`: gives the upload up; its parts are removed.
+pub async fn abort_upload(auth: Authed, Path(upload): Path<String>) -> ApiResult<StatusCode> {
+    let id = parse_upload(&upload)?;
+    auth.rt
+        .files()?
+        .abort_upload(&auth.ctx(), id, Utc::now())
+        .await
+        .map_err(upload_error)?;
+    audit::record(&auth, "abort_upload", json!({ "upload": id.to_string() })).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/files/uploads/{upload}/complete`: once every part has arrived, the file becomes an
+/// item like a one-request upload (201, or 200 with `duplicate: true`), and the job that reads
+/// it is queued. A video's text is read in the background: the answer does not wait for it.
+/// 409 `upload_incomplete` lists the parts still missing.
+pub async fn complete_upload(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    Path(upload): Path<String>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
+    let id = parse_upload(&upload)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let pending = files
+        .upload_state(&ctx, id, Utc::now())
+        .await
+        .map_err(upload_error)?;
+    // This upload is already counted among the open ones: not twice.
+    let stored = stored_bytes(&auth, files)
+        .await?
+        .saturating_sub(pending.size);
+    quota::enforce_storage(&extras, stored, pending.size)?;
+    let now = Utc::now();
+    let uploaded = files
+        .complete_upload(&ctx, id, now)
+        .await
+        .map_err(upload_error)?;
+    let tenant = auth.identity.tenant;
+    if !uploaded.duplicate {
+        state
+            .runtime
+            .meter()
+            .record(ko_control::UsageEvent {
+                tenant,
+                metric: ko_control::Metric::StorageBytes,
+                quantity: uploaded.item.size,
+                at: now,
+            })
+            .await;
+    }
+    if !uploaded.duplicate || uploaded.item.extraction == Extraction::Pending {
+        state
+            .runtime
+            .queue()
+            .enqueue(Job::ExtractFile {
+                tenant,
+                item: uploaded.item.id,
+            })
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "the job that reads an uploaded file was not queued");
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "queue_unavailable",
+                    "the file is stored, but reading it could not be started; try again",
+                )
+            })?;
+    }
+    crate::routes::spawn_worker(&state);
+    let item = files.get(&ctx, uploaded.item.id).await?;
+    audit::record(
+        &auth,
+        "upload_file",
+        json!({
+            "item": item.id, "size": item.size, "upload": id.to_string(),
+            "placement": kind_str(&item.placement), "duplicate": uploaded.duplicate,
+        }),
+    )
+    .await?;
+    let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
+    let names = names_of(&view, std::slice::from_ref(&item)).await;
+    let mut body = item_json(&item, auth.identity.person, &names);
+    body["duplicate"] = json!(uploaded.duplicate);
+    body["work"] = json!(work_state(&state, tenant).await);
+    let status = if uploaded.duplicate {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(body)))
+}
+
+/// `GET /v1/files/media-settings`: the workspace's video settings as they apply here: the
+/// largest video it keeps, whether key frames are described, whether this server can describe
+/// them at all, and the part size of uploads in parts.
+pub async fn media_settings(auth: Authed) -> ApiResult<Json<Value>> {
+    let files = auth.rt.files()?;
+    let limits = files.media_limits(&auth.ctx()).await?;
+    Ok(Json(json!({
+        "max_video_bytes": limits.max_video_bytes,
+        "describe_frames": limits.describe_frames,
+        "can_describe": limits.can_describe,
+        "part_bytes": limits.part_bytes,
+        "max_file_bytes": files.limits().max_bytes,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct MediaSettingsBody {
+    /// "Describe what's on screen": each key frame of a new video is described by the vision
+    /// model (a model call each, up to 60 a video). Off unless set.
+    #[serde(default)]
+    describe_frames: Option<bool>,
+    /// The largest video, in megabytes; `null` returns to the server's default.
+    #[serde(default, deserialize_with = "some_or_null")]
+    max_video_mb: Option<Option<u64>>,
+}
+
+/// Tells a field set to `null` (`Some(None)`) from one left out (`None`).
+fn some_or_null<'de, D>(d: D) -> Result<Option<Option<u64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(d).map(Some)
+}
+
+/// `PUT /v1/files/media-settings` (admins): changes the given settings, keeps the others.
+pub async fn put_media_settings(
+    auth: Authed,
+    ApiJson(body): ApiJson<MediaSettingsBody>,
+) -> ApiResult<Json<Value>> {
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let mut settings: MediaSettings = files.media_settings(&ctx).await?;
+    if let Some(on) = body.describe_frames {
+        settings.describe_frames = on;
+    }
+    if let Some(cap) = body.max_video_mb {
+        settings.max_video_bytes = cap.map(|mb| mb.saturating_mul(1024 * 1024));
+    }
+    let saved = files.set_media_settings(&ctx, settings).await?;
+    audit::record(
+        &auth,
+        "set_media_settings",
+        json!({
+            "describe_frames": saved.describe_frames,
+            "max_video_bytes": saved.max_video_bytes,
+        }),
+    )
+    .await?;
+    media_settings(auth).await
+}
+
+/// `GET /v1/files/{id}/media`: what reading a video found, for the player: its length, the key
+/// frames (`GET .../frames/{index}`) and the transcript as timed paragraphs. For a file that is
+/// not a video, or not read yet, the lists are empty and `duration_ms` is null.
+pub async fn media(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let id = parse_item(&id)?;
+    let files = auth.rt.files()?;
+    let ctx = auth.ctx();
+    let item = files.get(&ctx, id).await?;
+    let info = files.media(&ctx, id).await?;
+    let (duration, has_audio, described, frames, transcript) = match &info {
+        Some(m) => (
+            json!(m.duration_ms),
+            json!(m.has_audio),
+            m.described,
+            m.frames
+                .iter()
+                .map(|f| json!({ "index": f.index, "at_ms": f.at_ms }))
+                .collect::<Vec<_>>(),
+            m.transcript
+                .iter()
+                .map(|p| json!({ "start_ms": p.start_ms, "end_ms": p.end_ms, "text": p.text }))
+                .collect::<Vec<_>>(),
+        ),
+        None => (Value::Null, Value::Null, false, Vec::new(), Vec::new()),
+    };
+    Ok(Json(json!({
+        "id": id,
+        "mime": item.mime,
+        "video": item.mime.starts_with("video/"),
+        "extraction": extraction_json(&item.extraction),
+        "duration_ms": duration,
+        "has_audio": has_audio,
+        "described": described,
+        "frames": frames,
+        "transcript": transcript,
+    })))
+}
+
+/// `GET /v1/files/{id}/frames/{n}`: key frame `n` of a video, a JPEG, under the same headers as
+/// the file's own bytes (never run in the app's origin).
+pub async fn frame(auth: Authed, Path((id, n)): Path<(String, String)>) -> ApiResult<Response> {
+    let id = parse_item(&id)?;
+    let n: u32 = n.parse().map_err(|_| ApiError::not_found())?;
+    let jpeg = auth
+        .rt
+        .files()?
+        .frame(&auth.ctx(), id, n)
+        .await
+        .map_err(|e| match e {
+            FilesError::ContentGone => ApiError::not_found(),
+            e => e.into(),
+        })?;
+    let mut response = (StatusCode::OK, jpeg).into_response();
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    h.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    Ok(response)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod filter_tests {
@@ -1456,5 +2459,26 @@ mod filter_tests {
         assert_eq!(name.name, "abc");
         let size = parse_cursor(&format!("size:42_{id}"), FileSort::Size).unwrap();
         assert_eq!(size.size, 42);
+    }
+
+    #[test]
+    fn one_byte_range_is_served_and_others_get_the_whole_file() {
+        let h = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::RANGE, HeaderValue::from_str(v).unwrap());
+            h
+        };
+        assert_eq!(range_of(&HeaderMap::new(), 10), RangeAsk::Whole);
+        assert_eq!(range_of(&h("bytes=0-3"), 10), RangeAsk::Part(0, 4));
+        assert_eq!(range_of(&h("bytes=4-"), 10), RangeAsk::Part(4, 10));
+        assert_eq!(range_of(&h("bytes=-3"), 10), RangeAsk::Part(7, 10));
+        assert_eq!(range_of(&h("bytes=-30"), 10), RangeAsk::Part(0, 10));
+        assert_eq!(range_of(&h("bytes=5-99"), 10), RangeAsk::Part(5, 10));
+        assert_eq!(range_of(&h("bytes=10-"), 10), RangeAsk::Unsatisfiable);
+        assert_eq!(range_of(&h("bytes=-0"), 10), RangeAsk::Unsatisfiable);
+        assert_eq!(range_of(&h("bytes=0-1,4-5"), 10), RangeAsk::Whole);
+        assert_eq!(range_of(&h("bytes=5-3"), 10), RangeAsk::Whole);
+        assert_eq!(range_of(&h("items=0-3"), 10), RangeAsk::Whole);
+        assert_eq!(range_of(&h("bytes=x-3"), 10), RangeAsk::Whole);
     }
 }

@@ -35,11 +35,24 @@ struct World {
 }
 
 async fn world(head_moved_retries: u32) -> World {
+    world_with(head_moved_retries, ko_worker::DEFAULT_MODEL_PHASE_IN_FLIGHT).await
+}
+
+/// The ingest whole on the lane (`with_model_phase_in_flight(1)`): extraction plans and commits
+/// in one call (`Extractor::extract`), re-pinned over saves only (spec 0172). Beside the lane
+/// (spec 0225) a window's write checks what its request was built from instead: see
+/// `extract_beside_lane.rs`.
+async fn world_on_lane(head_moved_retries: u32) -> World {
+    world_with(head_moved_retries, 1).await
+}
+
+async fn world_with(head_moved_retries: u32, in_flight: usize) -> World {
     let mut e = env();
     let counting = CountingStore::new(e.store.clone());
     e.rt = e
         .runtime_over(counting.clone(), Setup::default())
-        .with_job_retry(no_waiting(head_moved_retries));
+        .with_job_retry(no_waiting(head_moved_retries))
+        .with_model_phase_in_flight(in_flight);
     let t = e.tenant("acme-co").await;
     World { e, t, counting }
 }
@@ -264,7 +277,7 @@ async fn real_saves_landing_during_an_ingest_job_cost_it_commits_and_nothing_els
 #[tokio::test]
 async fn a_writer_that_changes_what_the_job_read_is_the_workers_rerun() {
     // The run that started after the writer.
-    let after = world(100).await;
+    let after = world_on_lane(100).await;
     after.e.script_ok(extraction(vec![acme_claim(
         "payment_terms",
         "net20",
@@ -289,7 +302,7 @@ async fn a_writer_that_changes_what_the_job_read_is_the_workers_rerun() {
     Worker::new(after.e.rt.clone()).run_until_idle(ts()).await;
     let expected = written(&after.t).await;
 
-    let w = world(100).await;
+    let w = world_on_lane(100).await;
     w.e.script_ok(extraction(vec![acme_claim(
         "payment_terms",
         "net20",
@@ -330,7 +343,7 @@ async fn a_writer_that_changes_what_the_job_read_is_the_workers_rerun() {
 #[tokio::test]
 async fn writers_that_never_stop_end_the_lease_after_the_workers_bound_and_write_nothing() {
     // The worker's bound is unchanged: `head_moved_retries` reruns, then the ordinary rule.
-    let w = world(3).await;
+    let w = world_on_lane(3).await;
     w.e.script_ok(extraction(vec![acme_claim(
         "payment_terms",
         "net20",

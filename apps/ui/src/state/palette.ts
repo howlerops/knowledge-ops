@@ -11,7 +11,7 @@ import type { Screen } from "./router";
 import { can, signOut } from "./session";
 import { drawerOpen, focusRequest } from "./shell";
 import { ask as askDraft, draft, goAsk, newThread, threads } from "./thread";
-import { setLook, look } from "../ui/looks";
+import { setLook, look, LOOKS } from "../ui/looks";
 import type { IconName } from "../ui/Icon";
 
 export const paletteOpen = signal(false);
@@ -131,7 +131,8 @@ export function entries(q: string): Entry[] {
   const actions: Entry[] = [
     { id: "act:new", label: "New question", group: "Actions", icon: "plus", run: () => { newThread(); go({ screen: "ask", branch: null, thread: null }); drawerOpen.set(false); focusRequest.update((n) => n + 1); } },
     { id: "act:customise", label: "Customise", group: "Actions", icon: "pen", keywords: ["theme", "look", "appearance", "settings"], run: () => go({ screen: "settings", branch: null, section: "customise" }) },
-    { id: "act:look", label: look() === "glass" ? "Switch to the Classic look" : "Switch to the Glass look", group: "Actions", icon: "gear", keywords: ["theme", "glass", "classic", "appearance"], run: () => setLook(look() === "glass" ? "classic" : "glass") },
+    // One row per look not in use: "Switch to the Glass look".
+    ...LOOKS.filter((l) => l.id !== look()).map((l): Entry => ({ id: `act:look:${l.id}`, label: `Switch to the ${l.label} look`, group: "Actions", icon: "gear", keywords: ["theme", "look", "iron rain", "glass", "classic", "appearance", "gold"], run: () => setLook(l.id) })),
     { id: "act:out", label: "Sign out", group: "Actions", icon: "logout", run: signOut },
   ];
   if (can("admin")) actions.splice(2, 0, { id: "act:settings", label: "Settings", group: "Actions", icon: "gear", keywords: ["models", "admin"], run: () => open("settings") });

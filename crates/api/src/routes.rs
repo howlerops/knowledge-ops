@@ -125,11 +125,13 @@ pub async fn healthz() -> Json<Value> {
 // ---------------------------------------------------------------- me
 
 pub async fn me(
+    axum::extract::State(state): axum::extract::State<ApiState>,
     auth: Authed,
     axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
     headers: axum::http::HeaderMap,
 ) -> ApiResult<Json<Value>> {
-    let dev_access = crate::dev::has_access(&extras.dev, &auth).await?;
+    // Dev role, operator flag and unread count (specs 0220 to 0223).
+    let (dev_access, dev) = crate::dev::me_fields(&state, &extras.dev, &auth).await?;
     // The canary the UI is being served from for this person right now, if any (spec 0100).
     let canary = crate::dev::active_for(&extras.dev, &auth, &headers, dev_access)
         .await
@@ -137,10 +139,19 @@ pub async fn me(
     let ctx = auth.ctx();
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     let principal = view.principal();
-    let name = view
-        .record::<Person>(auth.identity.person.into())
-        .await?
-        .map(|p| p.value.display_name.clone());
+    let person = view.record::<Person>(auth.identity.person.into()).await?;
+    let name = person.as_ref().map(|p| p.value.display_name.clone());
+    // The name was made from the start of the address at sign-in, not given by anyone (spec 0208): the UI then
+    // leaves it out of the greeting and asks the person what to call them.
+    let name_from_email = person.as_ref().is_some_and(|p| {
+        p.value
+            .email
+            .as_deref()
+            .and_then(|e| e.split('@').next())
+            .is_some_and(|local| {
+                !local.is_empty() && local.eq_ignore_ascii_case(p.value.display_name.trim())
+            })
+    });
     // What the person may do, so the UI does not have to guess from role names.
     let authz = auth.rt.graph.authorizer();
     let can: Vec<&str> = [
@@ -168,10 +179,14 @@ pub async fn me(
     Ok(Json(json!({
         "person": auth.identity.person,
         "display_name": name,
+        "name_from_email": name_from_email,
         "teams": teams,
         "roles": principal.roles,
         "can": can,
         "dev_access": dev_access,
+        "dev_role": dev["dev_role"],
+        "dev_operator": dev["dev_operator"],
+        "dev_unread": dev["dev_unread"],
         "canary": canary,
         "local_mods": local_mods.as_str(),
         "tenant": { "slug": auth.rt.tenant.slug, "name": auth.rt.tenant.name },
@@ -336,7 +351,26 @@ pub struct AskBody {
     question: String,
 }
 
-pub(crate) struct ChannelSink(pub(crate) mpsc::Sender<Result<Event, Infallible>>);
+/// Sends each step of an answer to the client as an SSE event. With a reader set
+/// ([`ChannelSink::quoting_for`]), an answer's citations carry what their sources quote for that
+/// reader (spec 0214).
+pub(crate) struct ChannelSink {
+    tx: mpsc::Sender<Result<Event, Infallible>>,
+    reader: Option<(ko_files::Files, ko_kernel::TenantCtx)>,
+}
+
+impl ChannelSink {
+    pub(crate) fn new(tx: mpsc::Sender<Result<Event, Infallible>>) -> Self {
+        Self { tx, reader: None }
+    }
+
+    /// Quotes cited sources as `auth`'s caller may read them; nothing when the server has no
+    /// vault.
+    pub(crate) fn quoting_for(mut self, auth: &Authed) -> Self {
+        self.reader = auth.rt.files().ok().map(|f| (f.clone(), auth.ctx()));
+        self
+    }
+}
 
 pub(crate) fn event<T: serde::Serialize>(name: &str, payload: &T) -> Event {
     let e = Event::default().event(name);
@@ -373,8 +407,16 @@ fn step_event(step: &Step) -> Event {
 #[async_trait]
 impl StepSink for ChannelSink {
     async fn emit(&self, step: Step) {
+        let event = match (&step, &self.reader) {
+            (Step::Answer(_), Some((files, ctx))) => {
+                let (name, mut data) = step_parts(&step);
+                crate::quotes::quote_answer(files, ctx, &mut data).await;
+                event(name, &data)
+            }
+            _ => step_event(&step),
+        };
         // A closed receiver means the client left; the engine finishes regardless.
-        let _ = self.0.send(Ok(step_event(&step))).await;
+        let _ = self.tx.send(Ok(event)).await;
     }
 }
 
@@ -389,7 +431,7 @@ pub async fn ask(
     let (tx, rx) = mpsc::channel(64);
     let ctx = auth.ctx();
     tokio::spawn(async move {
-        let sink = ChannelSink(tx.clone());
+        let sink = ChannelSink::new(tx.clone()).quoting_for(&auth);
         if let Err(e) = auth.rt.ask(&ctx, &body.question, &sink, now()).await {
             let api: ApiError = e.into();
             let _ = tx.send(Ok(event("error", &api.body()))).await;
@@ -825,7 +867,8 @@ pub async fn ledger(auth: Authed, ApiQuery(p): ApiQuery<LedgerParams>) -> ApiRes
         .map(|c| {
             json!({
                 "id": c.id.as_str(), "actor": c.meta.actor, "cause": c.meta.cause,
-                "message": c.meta.message, "at": c.meta.at,
+                // Never a person's name, even in commits written before spec 0218.
+                "message": ko_graph::ledger_message(&c.meta.message), "at": c.meta.at,
             })
         })
         .collect();

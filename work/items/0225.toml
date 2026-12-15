@@ -1,0 +1,9 @@
+id = "0225"
+title = "Claim extraction makes its model calls beside the lane: the extractor split into a plan and a write, the staged ingest group extracts window by window without holding the lane"
+spec = "docs/specs/0225-extraction-off-the-lane.md"
+wave = "117"
+kind = "code"
+depends_on = ["0216", "0192"]
+owns = ["crates/interview/**", "crates/worker/**", "docs/adr/0020-model-calls-off-the-lane.md", "docs/specs/0225-extraction-off-the-lane.md", "docs/specs/0216-uploads-cannot-fill-the-disk.md", "work/items/0225.toml"]
+crates = ["ko-interview", "ko-worker"]
+harness = "claude-code-standard"

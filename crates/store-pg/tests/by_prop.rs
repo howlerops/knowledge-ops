@@ -294,7 +294,7 @@ async fn the_query_uses_the_index_and_its_cost_follows_the_matches() {
         .await
         .unwrap();
     seed(&s, &c, 0, 5_000, 1_000, 10).await;
-    sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+    db.analyze_own().await;
 
     let ty = TypeName::new("Claim");
     let ask = json!("the-subject");
@@ -308,7 +308,7 @@ async fn the_query_uses_the_index_and_its_cost_follows_the_matches() {
     let t = Instant::now();
     seed(&s, &c, 5_000, 50_000, 5_000, 100).await;
     println!("seed of 45,000 nodes in 9 commits: {:?}", t.elapsed());
-    sqlx::query("ANALYZE").execute(&db.pool).await.unwrap();
+    db.analyze_own().await;
     let big_t = median_time(&s, &c).await;
     let plan = s
         .explain_nodes_by_prop(&c, &Ref::main(), &ty, "subject", &ask, false)

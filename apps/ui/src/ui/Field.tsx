@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { composition } from "../state/composing";
-import { touchMin } from "../state/shell";
+import { fieldText, touchMin } from "../state/shell";
 
 /** A labelled text box, 36 tall. Enter submits unless an IME composition is open. */
 export function Field(props: {
@@ -40,7 +40,7 @@ export function Field(props: {
         onChange={({ value }) => props.onChange(value)}
         onCompositionChange={ime.onCompositionChange}
         onSubmit={submit}
-        class={`${props.multiline ? "rounded-(--radius-control)" : "rounded-(--radius-pill)"} border border-border bg-surface px-4 text-(length:--fs-ui) leading-(--lh-ui) text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
+        class={`${props.multiline ? "rounded-(--radius-control)" : "rounded-(--radius-pill)"} border border-control bg-surface px-4 ${fieldText()} text-text placeholder:text-text-2 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent ${
           props.multiline ? (props.tall ? "min-h-72 py-2" : props.compact ? "min-h-16 py-2" : "min-h-24 py-2") : "h-(--control-h)"
         }`}
       />

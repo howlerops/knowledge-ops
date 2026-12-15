@@ -309,7 +309,8 @@ impl Graph {
         let meta = CommitMeta {
             actor: ctx.actor().clone(),
             cause: commit_cause(ctx, "add_person"),
-            message: format!("add person {}", person.display_name),
+            // The id, never the name: the ledger outlives an erasure (spec 0218).
+            message: format!("add person {}", person.id),
             derived_from: Vec::new(),
             at: Utc::now(),
         };

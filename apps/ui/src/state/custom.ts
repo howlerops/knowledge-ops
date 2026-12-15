@@ -17,7 +17,7 @@
 import { computed, effect, setColorScheme, setTheme, signal, untracked } from "nsh";
 import type { Theme } from "nsh";
 import base from "../../theme.json";
-import { CLASSIC, look } from "../ui/looks";
+import { look, lookTokens } from "../ui/looks";
 import { api, describeError } from "../api";
 import type { CustomFrom, CustomKind, Effective, KeysDoc, LayoutDoc, LayoutNode, SettingsDoc, SkippedItem, ThemeDoc } from "../api";
 import { CONTROL, TYPE } from "../ui/tokens";
@@ -262,13 +262,16 @@ export function buildTheme(doc: ThemeDoc, p: Pick<Prefs, "text_size" | "ui_scale
     for (const [k, v] of Object.entries(mine ?? {})) out[k] = fix(v);
     return out;
   };
-  const classic = look() === "classic";
-  const under = (g: "theme" | "light" | "dark") => (classic ? { ...cssVars[g], ...CLASSIC[g] } : cssVars[g]);
+  const over = lookTokens(look());
+  const under = (g: "theme" | "light" | "dark") => ({ ...cssVars[g], ...over[g] });
+  // The filled accent (`accent-fill`: the primary button, send, switches) is not a token the server knows, so a
+  // person's own accent colours it too; without one, the look's fill stays (gold under Iron Rain's dark-gold text).
+  const fill = (mine: Record<string, string> | undefined) => (mine?.accent && !mine["accent-fill"] ? { ...mine, "accent-fill": mine.accent } : mine);
   return {
     cssVars: {
       theme: { ...group(under("theme"), doc.theme, length), ...sizeTokens(p) },
-      light: group(under("light"), doc.light, colour),
-      dark: group(under("dark"), doc.dark, colour),
+      light: group(under("light"), fill(doc.light), colour),
+      dark: group(under("dark"), fill(doc.dark), colour),
     },
   };
 }
@@ -298,12 +301,22 @@ export function applyTheme(t: Theme): boolean {
 // ---------------------------------------------------------------------------------------
 // Installing the effects (once, when the shell mounts)
 
-/** The effects that turn the values above into the running app. Call once from the shell. */
-export function installCustomisation(): void {
+/**
+ * The theme in force: the look's tokens, the derived sizes and the person's own (none before sign-in). Call once,
+ * from the app's root, so the sign-in screen is drawn in the look too and not in the build's `theme.json`.
+ */
+let themeInstalled = false;
+export function installTheme(): void {
+  if (themeInstalled) return;
+  themeInstalled = true;
   effect(() => {
     const t = buildTheme(themeDoc(), prefs());
     untracked(() => applyTheme(t));
   });
+}
+
+/** The effects that turn the values above into the running app. Call once from the shell. */
+export function installCustomisation(): void {
   effect(() => {
     const mode = prefs().theme_mode;
     untracked(() => setColorScheme(mode as "system" | "light" | "dark"));

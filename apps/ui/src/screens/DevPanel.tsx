@@ -1,171 +1,124 @@
-import { openUrl, Scroll, Text, View, windowSize } from "nsh";
-import { BlockEditor } from "../ui/BlockEditor";
-import { Sheet, Switch } from "nsh/base";
-import type { DevRequest, DevStatus } from "../api";
+import { effect, keymap, safeArea, Scroll, Text, untracked, View, windowSize } from "nsh";
+import type { ViewRef } from "nsh";
+import { Button as BaseButton, Sheet } from "nsh/base";
 import {
   activeCanary,
   backToNormal,
-  cancelRequest,
   canaryBusy,
   canaryError,
-  CARRIES,
+  cancelPointing,
+  canRequest,
+  CATCHER,
   closePanel,
-  currentRoute,
-  description,
   devOpen,
-  fileError,
-  fileRequest,
-  filed,
-  filing,
   hasDevAccess,
+  highlighted,
+  isEngineer,
+  isOperator,
   loadRequests,
-  NO_SCREENSHOT,
+  newItems,
+  NOTIFICATION_WORDS,
+  pointAt,
+  pointing,
+  POINTING_BAR,
   reloadNeeded,
   reloadNow,
   requests,
   requestsError,
   requestsStatus,
-  title,
-  tryBuild,
+  scope,
+  setScope,
+  showRequest,
+  showTab,
+  shownTab,
+  syncUnread,
 } from "../state/dev";
-import { Button, IconButton, TextButton } from "../ui/Button";
-import { Field } from "../ui/Field";
+import { Button, FOCUS, IconButton, TextButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { Callout, Chip, Skeleton } from "../ui/Parts";
+import { TC } from "../ui/motion";
+import { Callout, Skeleton } from "../ui/Parts";
+import { DevChoice as Segmented } from "./DevChoice";
 import { ErrorLine } from "../ui/Text";
+import { NewRequest } from "./DevForm";
+import { People } from "./DevPeople";
+import { RequestCard } from "./DevRequestCard";
 
-const STATUS: Record<DevStatus, { label: string; tone: "neutral" | "accent" | "warn" }> = {
-  queued: { label: "Waiting to start", tone: "neutral" },
-  dispatched: { label: "Sent to CI", tone: "accent" },
-  failed: { label: "Failed", tone: "warn" },
-  cancelled: { label: "Cancelled", tone: "neutral" },
-  opened: { label: "Pull request open", tone: "accent" },
-  check_failed: { label: "Checks failed", tone: "warn" },
-  refused: { label: "Refused", tone: "warn" },
-};
+const meta = "text-(length:--fs-meta) leading-(--lh-meta)";
+const ui = "text-(length:--fs-ui) leading-(--lh-ui)";
 
-const when = (iso: string): string => iso.slice(0, 16).replace("T", " ");
-const safeLink = (u: string | null): string | null => (u !== null && /^https:\/\/[^\s]+$/.test(u) ? u : null);
+/** Where each card is, so "New" can scroll to it. */
+const cards = new Map<string, ViewRef>();
 
-function RequestRow(props: { r: DevRequest }) {
-  const r = () => props.r;
-  const st = () => STATUS[r().status] ?? { label: r().status, tone: "neutral" as const };
-  const live = () => r().status === "queued" || r().status === "dispatched";
+/** What happened since the person last looked (0222 rule 21): a tap scrolls to that request. */
+function NewForYou() {
+  const jump = (id: string) => {
+    showRequest(id);
+    const ref = cards.get(id);
+    if (ref) ref.reveal({ vertical: "start" });
+    else if (isEngineer() && scope() === "mine") setScope("all");
+  };
   return (
-    <View class="gap-2 rounded-(--radius-card) border border-border bg-surface p-3" role="group" accessibilityLabel={`Request: ${r().title}`}>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="min-w-32 flex-1 text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text">{r().title}</Text>
-        <Chip label={st().label} tone={st().tone} />
-      </View>
-      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 3 }}>
-        {r().description}
-      </Text>
-      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`${when(r().created_at)}${r().route ? ` · ${r().route}` : ""}${r().branch ? ` · ${r().branch}` : ""}`}</Text>
-      <If when={r().reason}>
-        {(why) => <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-warn">{why()}</Text>}
-      </If>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <If when={safeLink(r().pull_request_url)}>
-          {(u) => (
-            <Button
-              label="Open pull request"
-              icon="branch"
-              variant="secondary"
-              small
-              accessibilityLabel={`Open the pull request for ${r().title}`}
-              onPress={() => void openUrl(u()).catch(() => undefined)}
-            />
-          )}
-        </If>
-        <If when={r().canary_id}>
-          {(id) => (
-            <If
-              when={activeCanary() === id()}
-              else={
-                <Button
-                  label="Try this build"
-                  small
-                  busy={canaryBusy() === id()}
-                  accessibilityLabel={`Try this build: ${r().title}`}
-                  onPress={() => void tryBuild(id())}
-                />
-              }
+    <If when={newItems().length > 0}>
+      <View class="gap-2" role="group" accessibilityLabel="New">
+        <Text class={`${ui} font-semibold text-text`} role="header">
+          New
+        </Text>
+        <Each of={newItems()} key={(n) => n.id}>
+          {(n) => (
+            <BaseButton
+              onPress={() => jump(n().request_id)}
+              accessibilityLabel={`${NOTIFICATION_WORDS[n().kind] ?? "Updated"}: ${n().title}`}
+              class={`flex-row items-center gap-3 rounded-(--radius-control) bg-accent-soft px-3 py-2 ${TC()} hover:opacity-90 ${FOCUS}`}
+              style={{ minHeight: 44 }}
             >
-              <Button
-                label="Back to normal"
-                small
-                variant="secondary"
-                busy={canaryBusy() === "normal"}
-                accessibilityLabel={`Back to normal: ${r().title}`}
-                onPress={() => void backToNormal()}
-              />
-            </If>
+              <View class="min-w-0 flex-1">
+                <Text class={`${meta} font-medium text-accent`}>{NOTIFICATION_WORDS[n().kind] ?? "Updated"}</Text>
+                <Text class={`${ui} text-text`} style={{ numberOfLines: 2 }}>
+                  {n().title}
+                </Text>
+              </View>
+              <Icon name="chevron-right" tone="text-2" size={18} />
+            </BaseButton>
           )}
-        </If>
-        <If when={live()}>
-          <TextButton label="Cancel request" meta accessibilityLabel={`Cancel request: ${r().title}`} onPress={() => void cancelRequest(r().id)} />
-        </If>
+        </Each>
       </View>
-    </View>
+    </If>
   );
 }
 
-function Form() {
+function RequestList() {
+  // A request reached from "New" after the list loaded (Everyone's, for an engineer) is scrolled to as well.
+  effect(() => {
+    const id = highlighted();
+    const list = requests();
+    if (!id || !list.some((r) => r.id === id)) return;
+    untracked(() => setTimeout(() => cards.get(id)?.reveal({ vertical: "start" }), 50));
+  });
+  const heading = () => (isEngineer() && scope() === "all" ? "Everyone's requests" : "My requests");
   return (
-    <View class="gap-4" role="group" accessibilityLabel="Describe a change">
-      <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">
-        Describe a change to this app. A coding agent works on it in a branch and opens a pull request that a person reviews. Nothing changes for anyone else until it is merged.
-      </Text>
-      <Field label="Title" value={title()} onChange={(v) => title.set(v)} placeholder="Short name for the change" />
-      <BlockEditor label="What should change" value={description()} onChange={(v) => description.set(v)} placeholder="What you see now, and what you want instead" />
-      <View class="gap-2 rounded-(--radius-control) bg-surface-2 p-3" role="group" accessibilityLabel="What is sent">
-        <Text class="text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text">What is sent</Text>
-        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{CARRIES}</Text>
-        <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`This page: ${currentRoute()}`}</Text>
-        <View class="flex-row items-center gap-3 pt-1">
-          <Switch
-            checked={false}
-            disabled
-            accessibilityLabel="Attach a screenshot (not available)"
-            class="rounded-full opacity-60"
-            trackClass="h-6 w-10 justify-center rounded-full border border-border bg-surface-2 checked:bg-accent"
-            thumbClass="ml-0.5 h-5 w-5 rounded-full bg-text-2 checked:translate-x-4"
-          />
-          <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{NO_SCREENSHOT}</Text>
-        </View>
-      </View>
-      <ErrorLine message={fileError()} />
-      <If when={filed()}>
-        {(f) => (
-          <View class="flex-row items-start gap-2">
-            <View class="pt-0.5">
-              <Icon name="check" tone="ok" />
-            </View>
-            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{f()}</Text>
-          </View>
-        )}
-      </If>
-      <View class="flex-row">
-        <Button label="Send request" busy={filing()} onPress={() => void fileRequest()} />
-      </View>
-    </View>
-  );
-}
-
-function Mine() {
-  return (
-    <View class="gap-3" role="group" accessibilityLabel="My requests">
+    <View class="gap-3" role="group" accessibilityLabel={heading()}>
       <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
-          My requests
+        <Text class={`flex-1 ${ui} font-semibold text-text`} role="header">
+          {heading()}
         </Text>
         <TextButton label="Refresh" icon="retry" meta onPress={() => void loadRequests()} />
       </View>
+      <If when={isEngineer()}>
+        <Segmented
+          label="Whose requests"
+          items={[
+            { id: "mine", label: "Mine" },
+            { id: "all", label: "Everyone's" },
+          ]}
+          value={scope()}
+          onChange={(id) => setScope(id as "mine" | "all")}
+        />
+      </If>
       <ErrorLine message={requestsError()} />
       <ErrorLine message={canaryError()} />
       <If when={reloadNeeded()}>
         <Callout tone="warn" icon="retry" title="Reload to finish switching">
-          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">The switch is made, but this window could not reload itself. Reload the page.</Text>
+          <Text class={`${ui} text-text`}>The switch is made, but this window could not reload itself. Reload the page.</Text>
           <View class="pt-1">
             <TextButton label="Try reloading" onPress={reloadNow} />
           </View>
@@ -175,20 +128,53 @@ function Mine() {
         <Skeleton rows={1} />
       </If>
       <If when={requestsStatus() === "ready" && requests().length === 0}>
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text-2">You have not asked for a change yet.</Text>
+        <Text class={`${ui} text-text-2`}>{scope() === "all" && isEngineer() ? "Nobody has asked for a change yet." : "You have not asked for a change yet."}</Text>
       </If>
       <Each of={requests()} key={(r) => r.id}>
-        {(r) => <RequestRow r={r()} />}
+        {(r) => (
+          <View
+            ref={(v: ViewRef) => {
+              cards.set(r().id, v);
+            }}
+          >
+            <RequestCard r={r()} />
+          </View>
+        )}
       </Each>
+    </View>
+  );
+}
+
+/** While pointing: the next tap on the app is caught here, not passed on, and what is under it is recorded. */
+function PointingBar() {
+  keymap.bind("escape", cancelPointing, { scope: "app", when: "always" });
+  return (
+    <View class="absolute inset-0">
+      <View role="button" onPress={(e) => pointAt(e.pagePosition.x, e.pagePosition.y)} accessibilityLabel={CATCHER} class="absolute inset-0 bg-accent/5" />
+      <View
+        class="absolute inset-x-3 flex-row items-center gap-3 rounded-(--radius-card) border border-border bg-surface px-4 py-2 shadow-float dark:shadow-float-dark"
+        style={{ bottom: Math.max(12, Math.round(safeArea().bottom) + 12) }}
+        role="group"
+        accessibilityLabel={POINTING_BAR}
+      >
+        <Icon name="search" tone="accent" />
+        <Text class={`min-w-0 flex-1 ${ui} text-text`}>Tap the part of the app you mean.</Text>
+        <Button label="Cancel" variant="secondary" small accessibilityLabel="Cancel pointing" onPress={cancelPointing} />
+      </View>
     </View>
   );
 }
 
 /** The dev panel: a sheet at the right, opened from the shell's dev button. Only people with dev access get it. */
 export function DevPanel() {
+  effect(syncUnread);
   const width = () => Math.min(460, windowSize().width);
+  const heading = () => (shownTab() === "people" ? "Who can use the dev panel" : "Request a change");
   return (
     <If when={hasDevAccess()}>
+      <If when={pointing()}>
+        <PointingBar />
+      </If>
       <Sheet
         open={devOpen()}
         side="right"
@@ -200,15 +186,29 @@ export function DevPanel() {
       >
         <View class="h-full border-l border-border bg-surface" style={{ width: width() }} role="region" accessibilityLabel="Dev panel">
           <View class="h-14 flex-row items-center gap-2 border-b border-border pl-4 pr-2">
-            <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text" role="header">
-              Request a change
+            <Text class={`flex-1 ${ui} font-semibold text-text`} role="header" style={{ numberOfLines: 1 }}>
+              {heading()}
             </Text>
             <IconButton icon="close" label="Close dev panel" onPress={closePanel} />
           </View>
           <Scroll class="flex-1">
             <View class="gap-6 p-4 pb-12">
-              <Form />
-              <Mine />
+              <If when={isOperator() && canRequest()}>
+                <Segmented
+                  label="Dev panel parts"
+                  items={[
+                    { id: "requests", label: "Requests" },
+                    { id: "people", label: "People" },
+                  ]}
+                  value={shownTab()}
+                  onChange={(id) => showTab(id as "requests" | "people")}
+                />
+              </If>
+              <If when={shownTab() === "requests"} else={<People />}>
+                <NewForYou />
+                <NewRequest />
+                <RequestList />
+              </If>
             </View>
           </Scroll>
         </View>
@@ -228,7 +228,7 @@ export function CanaryBanner() {
           accessibilityLabel="Test build in use"
         >
           <Icon name="alert" tone="warn" />
-          <Text class="min-w-40 flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-warn">
+          <Text class={`min-w-40 flex-1 ${ui} text-warn`}>
             {`You are trying a test build (${id()}). Only you see it. Everyone else has the normal app.`}
           </Text>
           <Button label="Back to normal" small variant="secondary" busy={canaryBusy() === "normal"} onPress={() => void backToNormal()} />

@@ -30,6 +30,12 @@
 //!   0097); see [`dev_from`]. All unset: no one has dev access. `KO_DEV_CALLBACK_SECRET` (at
 //!   least 32 characters; needs `KO_DEV_REPO`) turns on the CI result callback and
 //!   `KO_UI_CANARY_DIR` the canary UI bundles (spec 0100).
+//! - `KO_MAIL_PROVIDER` (`resend`), `KO_MAIL_API_KEY`, `KO_MAIL_FROM` (the sender) and `KO_PUBLIC_URL`
+//!   (the origin of the link): turn on sign-in by emailed link (spec 0208; read by
+//!   `SignIn::from_env`). `KO_APP_URL` (an https URL): where the app is served from when that is
+//!   not this server (the static front end in docs/DEPLOY-EDGE.md); its cookie requests pass the cross-site
+//!   check and mailed links open it. `KO_BOOTSTRAP_ADMIN_EMAIL`: the first admin member (read by `serve_with`).
+//!   With `KO_DATABASE_URL` the one-time links are kept in Postgres beside the sessions.
 //! - `KO_ALLOW_PRIVATE_MODEL_HOSTS`: see `ko_control::HostPolicy`.
 //! - `KO_TENANT_MODEL_EGRESS` (`direct`, the default, or `proxy`): how a tenant's own model URL
 //!   leaves the deployment. `proxy` sends it through `HTTPS_PROXY` (honouring `NO_PROXY`), which
@@ -49,7 +55,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ko_auth::{Secret, SessionStore};
+use ko_auth::{MagicTokens, PgMagicTokens, Secret, Session, SessionError, SessionId, SessionStore};
 use ko_control::{HostPolicy, MemoryMeter, MemorySecrets, Meter, SecretStore, TenantRegistry};
 use ko_control_pg::{JsonJobQueue, PgMeter, PgQueue, PgRegistry, PgSessions, PgTickets};
 use ko_index::MemoryIndex;
@@ -471,12 +477,21 @@ fn key_of(get: &dyn Fn(&str) -> Option<String>, prefix: &str) -> Option<String> 
 
 /// Adds speech providers from `KO_STT_*` and `KO_TTS_*` to `models`. A provider needs both its
 /// base URL and its model; with neither it is off; with one only, that is an error.
+/// `KO_STT_LOCAL_MODEL` (a whisper.cpp model file, spec 0213) takes precedence over the `KO_STT_*`
+/// pair when this server can use it (see `crate::speech::local_stt`).
 pub fn with_speech(
     get: &dyn Fn(&str) -> Option<String>,
     mut models: ModelSet,
 ) -> Result<ModelSet, ConfigError> {
     let get = lookup(get);
+    let local = get("KO_STT_LOCAL_MODEL").and_then(|p| crate::speech::local_stt(&p));
     for (prefix, label) in [("KO_STT", "speech-to-text"), ("KO_TTS", "text-to-speech")] {
+        if prefix == "KO_STT"
+            && let Some(local) = &local
+        {
+            models.stt = Some(local.clone());
+            continue;
+        }
         let base = get(&format!("{prefix}_BASE_URL"));
         let model = get(&format!("{prefix}_MODEL"));
         let (base, model) = match (base, model) {
@@ -570,23 +585,67 @@ pub fn tenant_egress_from(
     .map_err(|e| err(e.to_string()))
 }
 
-/// Dev access and CI dispatch from the environment (spec 0097), checked at startup.
+/// Dev access and CI dispatch from the environment (specs 0097, 0220 to 0223), checked at
+/// startup.
 ///
-/// `KO_DEV_ACCESS` is the operator's list of people with dev access (blank or unset: nobody).
-/// `KO_DEV_REPO` turns dispatch on and then needs `KO_DEV_DISPATCH_TOKEN`, a token that can only
-/// dispatch that workflow. Without `KO_DEV_REPO`, requests stay queued. Errors name a variable or
-/// an entry's position, never a value.
+/// `KO_DEV_ACCESS` is the operator's list of engineers (blank or unset: nobody) and
+/// `KO_DEV_OPERATORS` the list of who edits the in-app access list. `KO_DEV_REPO` turns dispatch
+/// on and then needs `KO_DEV_DISPATCH_TOKEN`, a token that can only dispatch that workflow.
+/// Without `KO_DEV_REPO`, approved requests stay saved and nobody builds them. Limits:
+/// `KO_DEV_MAX_RUNNING` (1 to 5, default 1), `KO_DEV_RUNS_PER_PERSON_MONTH` (0 to 1000, default
+/// 10), `KO_DEV_RUNS_PER_MONTH` (0 to 10000, default 40), `KO_DEV_RUN_STALE_MINUTES` (10 to
+/// 1440, default 240), `KO_DEV_SHAPES_PER_PERSON_DAY` (0 to 1000, default 30),
+/// `KO_DEV_CANARY_KEEP` (1 to 100, default 10), `KO_MIN_FREE_MB` (default 300).
+/// `KO_DEV_SHAPING` is `off` (the default here) or `on`; the model is attached in [`assemble`].
+/// Dev notifications are mailed when the sign-in mailer (`KO_MAIL_*`) and `KO_PUBLIC_URL` are
+/// set. Errors name a variable or an entry's position, never a value.
 pub fn dev_from(get: &dyn Fn(&str) -> Option<String>) -> Result<crate::DevSettings, ConfigError> {
     let get = lookup(get);
     let access = match get("KO_DEV_ACCESS") {
         Some(raw) => crate::DevAccess::parse(&raw).map_err(|e| err(e.to_string()))?,
         None => crate::DevAccess::none(),
     };
-    let mut settings = crate::DevSettings::new(access);
+    let operators = match get("KO_DEV_OPERATORS") {
+        Some(raw) => crate::DevAccess::parse_named(&raw, "KO_DEV_OPERATORS")
+            .map_err(|e| err(e.to_string()))?,
+        None => crate::DevAccess::none(),
+    };
+    let number = |name: &str, min: u64, max: u64, default: u64| -> Result<u64, ConfigError> {
+        match get(name) {
+            None => Ok(default),
+            Some(raw) => raw
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|n| (min..=max).contains(n))
+                .ok_or_else(|| err(format!("{name} must be a whole number from {min} to {max}"))),
+        }
+    };
+    let as_u32 = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+    let limits = crate::DevLimits {
+        max_running: as_u32(number("KO_DEV_MAX_RUNNING", 1, 5, 1)?),
+        runs_per_person: as_u32(number("KO_DEV_RUNS_PER_PERSON_MONTH", 0, 1_000, 10)?),
+        runs_per_month: as_u32(number("KO_DEV_RUNS_PER_MONTH", 0, 10_000, 40)?),
+        stale_minutes: i64::try_from(number("KO_DEV_RUN_STALE_MINUTES", 10, 1_440, 240)?)
+            .unwrap_or(240),
+        shapes_per_day: as_u32(number("KO_DEV_SHAPES_PER_PERSON_DAY", 0, 1_000, 30)?),
+        canary_keep: usize::try_from(number("KO_DEV_CANARY_KEEP", 1, 100, 10)?).unwrap_or(10),
+        min_free_mb: number("KO_MIN_FREE_MB", 0, 1_000_000, 300)?,
+    };
+    match get("KO_DEV_SHAPING").as_deref().map(str::trim) {
+        None | Some("off" | "on") => {}
+        Some(_) => return Err(err("KO_DEV_SHAPING must be on or off")),
+    }
+    let mut settings = crate::DevSettings::new(access)
+        .with_operators(operators)
+        .with_limits(limits);
     if let Some(dir) = get("KO_UI_CANARY_DIR") {
         let dir = crate::CanaryDir::open(std::path::Path::new(dir.trim()))
             .map_err(|e| err(e.to_string()))?;
         settings = settings.with_canary_dir(dir);
+    }
+    if let Some((mailer, origin)) = dev_mailer(&get) {
+        settings = settings.with_mailer(mailer, &origin);
     }
     let Some(repo) = get("KO_DEV_REPO") else {
         if get("KO_DEV_CALLBACK_SECRET").is_some() {
@@ -617,6 +676,29 @@ pub fn dev_from(get: &dyn Fn(&str) -> Option<String>) -> Result<crate::DevSettin
     )
     .map_err(|e| err(e.to_string()))?;
     Ok(settings.with_dispatcher(Arc::new(dispatcher)))
+}
+
+/// The sign-in mailer for dev notifications, when `KO_MAIL_PROVIDER=resend`, its key and
+/// sender, and `KO_PUBLIC_URL` (an http(s) origin) are all set. The sign-in settings check
+/// these values at start; here a missing one only means no dev mail.
+fn dev_mailer(get: &dyn Fn(&str) -> Option<String>) -> Option<(Arc<dyn ko_auth::Mailer>, String)> {
+    if !get("KO_MAIL_PROVIDER")?
+        .trim()
+        .eq_ignore_ascii_case("resend")
+    {
+        return None;
+    }
+    let key = get("KO_MAIL_API_KEY")?;
+    let from = get("KO_MAIL_FROM")
+        .map(|f| f.trim().to_owned())
+        .filter(|f| !f.is_empty() && f.len() <= 200 && !f.chars().any(char::is_control))?;
+    let url = url::Url::parse(get("KO_PUBLIC_URL")?.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    let origin = url.origin().ascii_serialization();
+    let mailer = ko_auth::ResendMailer::new(Secret::new(key.trim()), from).ok()?;
+    Some((Arc::new(mailer), origin))
 }
 
 /// How chat calls are retried and limited, from `KO_MODEL_MAX_CONCURRENCY` (1 to 32).
@@ -683,6 +765,67 @@ type ControlPlane = (
     Arc<dyn TicketStore>,
 );
 
+/// The Postgres sessions, carrying the one-time sign-in links in the same database (spec 0208,
+/// ADR 0022): a restart or a second process loses none and spends none twice.
+struct SessionsWithLinks {
+    sessions: PgSessions,
+    links: Arc<PgMagicTokens>,
+    /// The daily sign-in counts and personal MCP tokens (spec 0217, control-pg migration 7).
+    counts: Arc<ko_control_pg::PgSignInCounts>,
+    tokens: Arc<ko_control_pg::PgPersonalTokens>,
+}
+
+impl SessionsWithLinks {
+    async fn new(pool: &ko_control_pg::PgPool) -> Result<Self, ConfigError> {
+        let links = PgMagicTokens::new(pool.clone());
+        links
+            .ensure_schema()
+            .await
+            .map_err(|_| err("could not prepare the sign-in link table"))?;
+        Ok(Self {
+            sessions: PgSessions::new(pool.clone()),
+            links: Arc::new(links),
+            counts: Arc::new(ko_control_pg::PgSignInCounts::new(pool.clone())),
+            tokens: Arc::new(ko_control_pg::PgPersonalTokens::new(pool.clone())),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl SessionStore for SessionsWithLinks {
+    async fn create(
+        &self,
+        tenant: ko_kernel::TenantId,
+        person: ko_kernel::PersonId,
+    ) -> Result<SessionId, SessionError> {
+        self.sessions.create(tenant, person).await
+    }
+
+    async fn get(&self, id: &SessionId) -> Result<Option<Session>, SessionError> {
+        self.sessions.get(id).await
+    }
+
+    async fn revoke(&self, id: &SessionId) -> Result<bool, SessionError> {
+        self.sessions.revoke(id).await
+    }
+
+    async fn revoke_all_for(&self, person: ko_kernel::PersonId) -> Result<usize, SessionError> {
+        self.sessions.revoke_all_for(person).await
+    }
+
+    fn magic_tokens(&self) -> Option<Arc<dyn MagicTokens>> {
+        Some(self.links.clone())
+    }
+
+    fn sign_in_counts(&self) -> Option<Arc<dyn ko_auth::SignInCounts>> {
+        Some(self.counts.clone())
+    }
+
+    fn personal_tokens(&self) -> Option<Arc<dyn ko_auth::PersonalTokens>> {
+        Some(self.tokens.clone())
+    }
+}
+
 /// What the host binary brings: where graphs and tenants live by default.
 pub struct Backend {
     pub store: Arc<dyn Store>,
@@ -730,7 +873,15 @@ pub async fn assemble(
     let job_lease = crate::job_lease_from(get).map_err(err)?;
     let coalesce = crate::serve::ingest_coalesce_from(get).map_err(err)?;
     let pack_delay = crate::serve::pack_refresh_delay_from(get).map_err(err)?;
-    let dev = dev_from(get)?;
+    let mut dev = dev_from(get)?;
+    // The assistant of the shape step (spec 0221): the environment's own chat model, never a
+    // tenant's, with the usual retries. Off unless `KO_DEV_SHAPING=on` (it costs model use).
+    if get_("KO_DEV_SHAPING").as_deref().map(str::trim) == Some("on") {
+        dev = dev.with_shaper(Arc::new(ko_models::ResilientChat::new(
+            models.chat.clone(),
+            chat_retry.policy,
+        )));
+    }
 
     let (registry, meter, queue, sessions, tickets): ControlPlane = match get_("KO_DATABASE_URL") {
         Some(url) => {
@@ -741,8 +892,11 @@ pub async fn assemble(
                 .await
                 .map_err(|e| err(format!("database migrations failed: {e}")))?;
             tracing::info!(
-                "control plane on Postgres: registry, meter, sessions, download tickets and job queue"
+                "control plane on Postgres: registry, meter, sessions, download tickets, job queue and change requests"
             );
+            dev = dev.with_requests(Arc::new(crate::PgChangeRequests::new(
+                ko_control_pg::PgDevRequests::new(pool.clone()),
+            )));
             (
                 Arc::new(PgRegistry::new(pool.clone())),
                 Arc::new(PgMeter::new(pool.clone())),
@@ -753,7 +907,7 @@ pub async fn assemble(
                     pool.clone(),
                     job_lease,
                 )))),
-                Some(Arc::new(PgSessions::new(pool.clone()))),
+                Some(Arc::new(SessionsWithLinks::new(&pool).await?)),
                 Arc::new(PgTicketStore::new(PgTickets::new(pool))),
             )
         }

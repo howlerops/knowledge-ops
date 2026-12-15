@@ -26,11 +26,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::detect::{Detected, Kind, detect};
+use crate::chunks::ChunkStore;
+use crate::detect::{Detected, Kind, detect, media_kind};
 use crate::error::FilesError;
-use crate::item::{ATTACHED_TO, EVIDENCE_FOR, ITEM_TYPE, Stored, tombstone};
+use crate::item::{ATTACHED_TO, EVIDENCE_FOR, ITEM_TYPE, MediaMeta, Stored, tombstone};
+use crate::media::MediaConfig;
 use crate::parse::{self, Parsed, guarded};
 use crate::types::*;
+use crate::video::FrameDescriber;
 
 const DEDUPE_SECRET: &str = "files:dedupe-key";
 /// Failed transcription attempts after which the item is marked failed.
@@ -38,7 +41,7 @@ const MAX_TRANSCRIBE_ATTEMPTS: u32 = 3;
 /// Writes are retried this many times when another commit lands first.
 const RETRIES: usize = 4;
 
-fn data_key(id: ItemId) -> String {
+pub(crate) fn data_key(id: ItemId) -> String {
     format!("file:{id}")
 }
 
@@ -46,23 +49,23 @@ fn blob_name(id: ItemId) -> String {
     format!("filedata:{id}")
 }
 
-fn uri_of(id: ItemId) -> String {
+pub(crate) fn uri_of(id: ItemId) -> String {
     format!("upload:{id}")
 }
 
-fn sys(ctx: &TenantCtx) -> TenantCtx {
+pub(crate) fn sys(ctx: &TenantCtx) -> TenantCtx {
     ctx.with_actor(Actor::System)
 }
 
-fn person_of(ctx: &TenantCtx) -> Result<PersonId, FilesError> {
+pub(crate) fn person_of(ctx: &TenantCtx) -> Result<PersonId, FilesError> {
     ctx.principal_person().ok_or(FilesError::NotAPerson)
 }
 
-fn is_admin(principal: &Principal) -> bool {
+pub(crate) fn is_admin(principal: &Principal) -> bool {
     principal.system || principal.roles.contains(ROLE_ADMIN)
 }
 
-async fn retry<T, F, Fut>(mut f: F) -> Result<T, FilesError>
+pub(crate) async fn retry<T, F, Fut>(mut f: F) -> Result<T, FilesError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, FilesError>>,
@@ -81,37 +84,54 @@ where
 }
 
 /// Where a placement puts an item.
-struct Plan {
+pub(crate) struct Plan {
     /// Scopes that exist now.
-    ids: BTreeSet<ScopeId>,
+    pub(crate) ids: BTreeSet<ScopeId>,
     /// A team scope to create with the item's commit if it does not exist yet.
-    ensure_team: Option<ko_kernel::TeamId>,
+    pub(crate) ensure_team: Option<ko_kernel::TeamId>,
     /// Every scope kind, for the write check.
-    kinds: Vec<ScopeKind>,
+    pub(crate) kinds: Vec<ScopeKind>,
 }
 
 /// The upload vault over one tenant's graph.
 #[derive(Clone)]
 pub struct Files {
     pub(crate) graph: Graph,
-    vault: Arc<Vault>,
-    stt: Option<Arc<dyn SpeechToText>>,
-    regulated: bool,
-    limits: Limits,
+    pub(crate) vault: Arc<Vault>,
+    pub(crate) stt: Option<Arc<dyn SpeechToText>>,
+    pub(crate) regulated: bool,
+    /// Where videos live and how `ffmpeg` runs (spec 0214).
+    pub(crate) media: MediaConfig,
+    /// Sealed video chunks and key frames on the media volume.
+    pub(crate) chunks: ChunkStore,
+    /// Describes key frames, when a workspace turns that on.
+    pub(crate) describer: Option<Arc<dyn FrameDescriber>>,
+    pub(crate) limits: Limits,
+    /// Most versions of a document kept readable (ADR 0021).
+    pub(crate) max_versions: usize,
     /// Derived listing and content-search state (spec 0194), shared by clones.
     pub(crate) catalog: Arc<crate::search::Catalog>,
+    /// Reads the free space of the data volume (spec 0216).
+    pub(crate) free_space: crate::space::FreeSpaceProbe,
 }
 
 impl Files {
-    /// `vault` must be the vault `graph` seals its sources in.
+    /// `vault` must be the vault `graph` seals its sources in. Videos go under the media
+    /// directory the environment names ([`MediaConfig::from_env`]); see [`Files::with_media`].
     pub fn new(graph: Graph, vault: Arc<Vault>) -> Self {
+        let media = MediaConfig::default();
         Self {
             graph,
             vault,
             stt: None,
             regulated: false,
+            chunks: ChunkStore::new(media.blobs()),
+            media,
+            describer: None,
             limits: Limits::default(),
+            max_versions: crate::docs::DEFAULT_MAX_VERSIONS,
             catalog: Arc::new(crate::search::Catalog::new()),
+            free_space: crate::space::statvfs_probe(),
         }
     }
 
@@ -136,13 +156,17 @@ impl Files {
 
     // ---- reading -----------------------------------------------------------------------
 
-    async fn read(&self, ctx: &TenantCtx, id: ItemId) -> Result<(Stored, View), FilesError> {
+    pub(crate) async fn read(
+        &self,
+        ctx: &TenantCtx,
+        id: ItemId,
+    ) -> Result<(Stored, View), FilesError> {
         let view = self.graph.view(ctx, &Ref::main()).await?;
         let stored = self.stored_in(&view, id).await?;
         Ok((stored, view))
     }
 
-    async fn stored_in(&self, view: &View, id: ItemId) -> Result<Stored, FilesError> {
+    pub(crate) async fn stored_in(&self, view: &View, id: ItemId) -> Result<Stored, FilesError> {
         let node = view
             .node(id.into())
             .await?
@@ -198,9 +222,94 @@ impl Files {
     /// The original bytes. The access check is made again here, on every call.
     pub async fn download(&self, ctx: &TenantCtx, id: ItemId) -> Result<Vec<u8>, FilesError> {
         let (stored, _) = self.read(ctx, id).await?;
+        if stored.doc.is_some() {
+            // A document written or edited in the app is its current text (ADR 0021).
+            return self
+                .current_doc_text(ctx.tenant(), &stored)
+                .await?
+                .map(String::into_bytes)
+                .ok_or(FilesError::ContentGone);
+        }
+        if stored.chunked {
+            // A video, whole: prefer `reader`, which reads only the range asked for.
+            return self
+                .load_chunked(ctx.tenant(), stored.item.id, stored.item.size)
+                .await?
+                .ok_or(FilesError::ContentGone);
+        }
         self.load_bytes(ctx.tenant(), stored.item.id)
             .await?
             .ok_or(FilesError::ContentGone)
+    }
+
+    /// The start of each of `sources` that was cut from the text of a file the caller may read,
+    /// with that file and its type (spec 0214: an answer's evidence offers to play a video
+    /// from the time its cited source starts at). A source the caller may not read, an erased
+    /// one, one that is not part of a file's text (a perception about a file is not) and one
+    /// of a file the caller may not read get nothing, and nothing about them is returned: the
+    /// source is read as the caller, and the file gets the check of [`Files::get`], once per
+    /// file. At most `chars` characters of each text, in the order of `sources`, each source
+    /// once. One view serves them all; the caller bounds how many sources it asks about.
+    pub async fn quotes(
+        &self,
+        ctx: &TenantCtx,
+        sources: &[SourceId],
+        chars: usize,
+    ) -> Result<Vec<SourceQuote>, FilesError> {
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let view = self.graph.view(ctx, &Ref::main()).await?;
+        // Each file once: `None` when the caller may not read it.
+        let mut items: std::collections::BTreeMap<ItemId, Option<Item>> = Default::default();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for source in sources {
+            if !seen.insert(*source) {
+                continue;
+            }
+            // Read as the caller: a source they may not read is `None`, never an error.
+            let Some(rec) = view.record::<Source>((*source).into()).await? else {
+                continue;
+            };
+            let src = &rec.value;
+            if src.kind != SourceKind::Upload {
+                continue;
+            }
+            let SourceContent::Inline { text, .. } = &src.content else {
+                continue;
+            };
+            let Some(uri) = src.uri.as_deref() else {
+                continue;
+            };
+            let Some(id) = uri
+                .strip_prefix("upload:")
+                .and_then(|raw| raw.parse::<ItemId>().ok())
+                .filter(|id| uri_of(*id) == uri)
+            else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = items.entry(id) {
+                slot.insert(match self.stored_in(&view, id).await {
+                    Ok(stored) => Some(stored.item),
+                    Err(FilesError::UnknownItem(_)) => None,
+                    Err(e) => return Err(e),
+                });
+            }
+            let Some(Some(item)) = items.get(&id) else {
+                continue;
+            };
+            if !item.sources.contains(source) {
+                continue;
+            }
+            out.push(SourceQuote {
+                source: *source,
+                item: id,
+                mime: item.mime.clone(),
+                text: text.trim_start().chars().take(chars).collect(),
+            });
+        }
+        Ok(out)
     }
 
     /// The extracted text of an item the caller may read, parts joined by blank lines. `None`
@@ -209,6 +318,11 @@ impl Files {
     /// item may read the text drawn from it.
     pub async fn text(&self, ctx: &TenantCtx, id: ItemId) -> Result<Option<String>, FilesError> {
         let (stored, _) = self.read(ctx, id).await?;
+        if stored.doc.is_some() {
+            // The exact text of the current version: chunks are trimmed and re-joined, which
+            // would corrupt a table or a chart (ADR 0021).
+            return self.current_doc_text(ctx.tenant(), &stored).await;
+        }
         let system = sys(ctx);
         let mut parts = Vec::new();
         for source in &stored.item.sources {
@@ -233,10 +347,15 @@ impl Files {
         }
         let mut held = BTreeSet::new();
         for node in view.nodes_of_type(&TypeName::new(ITEM_TYPE)).await? {
-            if let Some(stored) = Stored::from_node(&node)?
-                && !stored.item.placement.is_ingested()
-            {
+            let Some(stored) = Stored::from_node(&node)? else {
+                continue;
+            };
+            if !stored.item.placement.is_ingested() {
                 held.extend(stored.item.sources.iter().copied());
+            }
+            // Text of a superseded version waiting to be erased is never ingested.
+            if let Some(doc) = &stored.doc {
+                held.extend(doc.retired.iter().copied());
             }
         }
         Ok(held)
@@ -257,7 +376,7 @@ impl Files {
         Ok(())
     }
 
-    async fn load_bytes(
+    pub(crate) async fn load_bytes(
         &self,
         tenant: TenantId,
         id: ItemId,
@@ -278,12 +397,21 @@ impl Files {
     ) -> Result<(), FilesError> {
         self.vault.shred_at(tenant, &data_key(id), now).await?;
         self.vault.delete_secret(tenant, &blob_name(id)).await?;
+        // A video's chunks and key frames (unreadable already: their key is gone).
+        self.chunks.remove(tenant, id).await?;
         Ok(())
     }
 
     /// Keyed hash of the bytes under a key only this tenant has (kept in the vault), so equal
     /// files can be found without the hash saying anything to another tenant.
     async fn content_hash(&self, tenant: TenantId, bytes: &[u8]) -> Result<String, FilesError> {
+        let mut mac = self.dedupe_mac(tenant).await?;
+        mac.update(bytes);
+        Ok(hex::encode(mac.finalize().into_bytes()))
+    }
+
+    /// The keyed hash [`Files::content_hash`] uses, to feed in pieces (a video's chunks).
+    pub(crate) async fn dedupe_mac(&self, tenant: TenantId) -> Result<Hmac<Sha256>, FilesError> {
         let key = match self.vault.get_secret(tenant, DEDUPE_SECRET).await? {
             Some(key) => key,
             None => {
@@ -292,15 +420,13 @@ impl Files {
                 key
             }
         };
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes())
-            .map_err(|_| FilesError::Corrupt("hash key".to_owned()))?;
-        mac.update(bytes);
-        Ok(hex::encode(mac.finalize().into_bytes()))
+        <Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes())
+            .map_err(|_| FilesError::Corrupt("hash key".to_owned()))
     }
 
     // ---- placement ---------------------------------------------------------------------
 
-    async fn plan(
+    pub(crate) async fn plan(
         &self,
         view: &View,
         person: PersonId,
@@ -374,7 +500,7 @@ impl Files {
     /// person who added the label, so a file with a label they lack would vanish from their
     /// own list and they could not even erase it. Refusing the label keeps that from
     /// happening; someone who is cleared (a lead, an admin) can add it.
-    fn require_labels_held(
+    pub(crate) fn require_labels_held(
         &self,
         principal: &Principal,
         labels: &LabelSet,
@@ -390,7 +516,7 @@ impl Files {
 
     /// The write check for a document in `plan`'s scopes, ignoring labels: a label only
     /// restricts, so it never needs clearance to add.
-    fn check_write(&self, principal: &Principal, plan: &Plan) -> Result<(), FilesError> {
+    pub(crate) fn check_write(&self, principal: &Principal, plan: &Plan) -> Result<(), FilesError> {
         let mut resource = Resource::of_type(Document::TYPE);
         for kind in &plan.kinds {
             resource = resource.with_scope(kind.clone());
@@ -412,10 +538,21 @@ impl Files {
         if up.bytes.is_empty() {
             return Err(FilesError::Empty);
         }
-        if up.bytes.len() > self.limits.max_bytes {
+        // A video may be larger than other files (the workspace's video cap); which it is is
+        // known from its first bytes.
+        let video = media_kind(
+            up.declared_mime.as_deref(),
+            &up.bytes[..up.bytes.len().min(64)],
+        )
+        .filter(|d| d.kind == Kind::Video);
+        let limit = match &video {
+            Some(_) => usize::try_from(self.video_cap(ctx).await?).unwrap_or(usize::MAX),
+            None => self.limits.max_bytes,
+        };
+        if up.bytes.len() > limit {
             return Err(FilesError::TooLarge {
                 size: up.bytes.len(),
-                limit: self.limits.max_bytes,
+                limit,
             });
         }
         let view = self.graph.view(ctx, &Ref::main()).await?;
@@ -436,7 +573,9 @@ impl Files {
         }
 
         let (name, declared, bytes) = (up.name.clone(), up.declared_mime.clone(), up.bytes);
-        let (detected, bytes) = {
+        let (detected, bytes) = if let Some(found) = video {
+            (found, bytes)
+        } else {
             let for_detect = bytes.clone();
             let found = guarded(self.limits.parse_timeout, move || {
                 detect(&name, declared.as_deref(), &for_detect)
@@ -465,8 +604,15 @@ impl Files {
             sources: Vec::new(),
             uploaded_at: up.now,
         };
-        self.store_bytes(tenant, id, &bytes).await?;
-        let written = retry(|| self.write_upload(ctx, person, &item, &hash, &plan, up.now)).await;
+        let chunked = detected.kind == Kind::Video;
+        if chunked {
+            self.store_video(tenant, id, &bytes).await?;
+        } else {
+            self.store_bytes(tenant, id, &bytes).await?;
+        }
+        drop(bytes);
+        let written =
+            retry(|| self.write_upload(ctx, person, &item, &hash, &plan, up.now, chunked)).await;
         match written {
             Ok(item) => Ok(Uploaded {
                 item,
@@ -482,7 +628,8 @@ impl Files {
         }
     }
 
-    async fn write_upload(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn write_upload(
         &self,
         ctx: &TenantCtx,
         person: PersonId,
@@ -490,6 +637,7 @@ impl Files {
         hash: &str,
         plan: &Plan,
         now: DateTime<Utc>,
+        chunked: bool,
     ) -> Result<Item, FilesError> {
         let system = sys(ctx);
         let head = self.head(&system).await?;
@@ -517,6 +665,10 @@ impl Files {
             hash: Some(hash.to_owned()),
             attempts: 0,
             scopes,
+            doc: None,
+            chunked,
+            media: None,
+            requeued: 0,
         };
         tx.put_node(stored.to_node()?)?;
         match item.placement {
@@ -533,7 +685,7 @@ impl Files {
         Ok(stored.item)
     }
 
-    async fn find_duplicate(
+    pub(crate) async fn find_duplicate(
         &self,
         view: &View,
         hash: &str,
@@ -553,7 +705,7 @@ impl Files {
         Ok(None)
     }
 
-    async fn head(&self, system: &TenantCtx) -> Result<CommitId, FilesError> {
+    pub(crate) async fn head(&self, system: &TenantCtx) -> Result<CommitId, FilesError> {
         let store = self.graph.system_store(system)?;
         Ok(store.resolve(system, &Ref::main()).await?)
     }
@@ -564,36 +716,192 @@ impl Files {
     /// that was already extracted (or failed, or has no text) is returned as it is. A parser
     /// failure or limit is recorded on the item as `Failed` and is not an error here; an
     /// error means the job should be retried (a transcription that may pass).
+    ///
+    /// The same as [`Files::prepare_extract`] then [`Files::record_extract`]; a caller that
+    /// holds a lock for writes (the worker's lane) takes it only for the second.
     pub async fn extract(&self, ctx: &TenantCtx, item: ItemId) -> Result<Extracted, FilesError> {
+        let prepared = self.prepare_extract(ctx, item).await?;
+        self.record_extract(ctx, &prepared).await
+    }
+
+    /// The slow half of [`Files::extract`]: reads, parses or transcribes the file, and writes
+    /// nothing to the graph (a video's key frames and its progress are written beside its
+    /// chunks, sealed under the item's own key). Needs a system ctx. Spec 0216: the worker runs
+    /// this without the tenant's lane.
+    pub async fn prepare_extract(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+    ) -> Result<Prepared, FilesError> {
         let view = self.graph.view(ctx, &Ref::main()).await?;
         if !view.principal().system {
             return Err(FilesError::Graph(GraphError::NotSystem));
         }
         let stored = self.stored_in(&view, item).await?;
         if stored.item.extraction != Extraction::Pending {
-            return Ok(Extracted {
-                item: stored.item,
-                written: false,
+            return Ok(Prepared {
+                item,
+                read: None,
+                as_it_is: Some(stored.item),
             });
         }
         let tenant = ctx.tenant();
-        let Some(bytes) = self.load_bytes(tenant, item).await? else {
-            return Err(FilesError::ContentGone);
+        let read = if stored.item.mime.starts_with("video/") {
+            // Read from the stored chunks through a file on disk, never whole in memory.
+            self.read_media(ctx, &stored, false).await?
+        } else if stored.item.mime.starts_with("audio/") && self.stt_refusal().is_none() {
+            // Audio longer than one part is read in parts, as a video's sound is; shorter
+            // audio (or audio `ffmpeg` cannot read) goes to speech-to-text whole, as before.
+            self.read_media(ctx, &stored, true).await?
+        } else {
+            None
         };
-        let outcome = self.read_text(&stored, bytes).await;
-        match outcome {
+        let read = match read {
+            Some(read) => read,
+            None => {
+                let Some(bytes) = self.load_bytes(tenant, item).await? else {
+                    return Err(FilesError::ContentGone);
+                };
+                crate::video::MediaRead {
+                    outcome: self.read_text(&stored, bytes).await,
+                    meta: None,
+                    failures: None,
+                }
+            }
+        };
+        Ok(Prepared {
+            item,
+            read: Some(PreparedRead {
+                outcome: read.outcome,
+                meta: read.meta,
+                attempts: read.failures.unwrap_or(stored.attempts + 1),
+            }),
+            as_it_is: None,
+        })
+    }
+
+    /// The quick half of [`Files::extract`]: writes what [`Files::prepare_extract`] read, in
+    /// one commit pinned at the head, after reading the item again at that head. An item that
+    /// was erased (or already recorded) meanwhile gets nothing: `UnknownItem` for an erased
+    /// one, `written: false` for one another job recorded. `Transcription` when the read should
+    /// be tried again (its attempt is counted on the item first).
+    pub async fn record_extract(
+        &self,
+        ctx: &TenantCtx,
+        prepared: &Prepared,
+    ) -> Result<Extracted, FilesError> {
+        let item = prepared.item;
+        let Some(read) = &prepared.read else {
+            let Some(as_it_is) = &prepared.as_it_is else {
+                return Err(FilesError::UnknownItem(item));
+            };
+            return Ok(Extracted {
+                item: as_it_is.clone(),
+                written: false,
+            });
+        };
+        let media = read.meta.as_ref();
+        let extracted = match &read.outcome {
             Outcome::Retry => {
-                let attempts = stored.attempts + 1;
+                let attempts = read.attempts;
                 if attempts >= MAX_TRANSCRIBE_ATTEMPTS {
                     let failed = Outcome::Failed("the transcription failed".to_owned());
-                    return retry(|| self.record(ctx, item, &failed)).await;
+                    retry(|| self.record(ctx, item, &failed, media)).await?
+                } else {
+                    let bump = Outcome::Attempt(attempts);
+                    retry(|| self.record(ctx, item, &bump, None)).await?;
+                    return Err(FilesError::Transcription);
                 }
-                let bump = Outcome::Attempt(attempts);
-                retry(|| self.record(ctx, item, &bump)).await?;
-                Err(FilesError::Transcription)
             }
-            outcome => retry(|| self.record(ctx, item, &outcome)).await,
+            outcome => retry(|| self.record(ctx, item, outcome, media)).await?,
+        };
+        if extracted.written {
+            // The result is in the graph: the progress of a read in parts is no longer needed.
+            self.chunks
+                .delete(ctx.tenant(), item, crate::chunks::Part::Progress)
+                .await;
         }
+        Ok(extracted)
+    }
+
+    // ---- items whose reading stopped (spec 0216) ----------------------------------------
+
+    /// Items still `Pending` that were uploaded before `older_than`: their reading job may have
+    /// been lost (a crash between the upload's commit and its job, a job given up on). The
+    /// caller (the worker) leaves out those that still have a job. Needs a system ctx.
+    pub async fn stuck_items(
+        &self,
+        ctx: &TenantCtx,
+        older_than: DateTime<Utc>,
+    ) -> Result<Vec<Stuck>, FilesError> {
+        let view = self.graph.view(ctx, &Ref::main()).await?;
+        if !view.principal().system {
+            return Err(FilesError::Graph(GraphError::NotSystem));
+        }
+        let mut out = Vec::new();
+        for node in view.nodes_of_type(&TypeName::new(ITEM_TYPE)).await? {
+            let Some(stored) = Stored::from_node(&node)? else {
+                continue;
+            };
+            if stored.item.extraction == Extraction::Pending && stored.item.uploaded_at < older_than
+            {
+                out.push(Stuck {
+                    item: stored.item.id,
+                    requeued: stored.requeued,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Marks a `Pending` item `Failed` with `why` (plain words), so the Vault stops showing
+    /// "Reading…". Whatever an earlier attempt kept of its progress goes. `Ok(false)` when the
+    /// item is no longer pending or is gone. Needs a system ctx.
+    pub async fn give_up(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+        why: &str,
+    ) -> Result<bool, FilesError> {
+        let failed = Outcome::Failed(why.to_owned());
+        match retry(|| self.record(ctx, item, &failed, None)).await {
+            Ok(done) => {
+                if done.written {
+                    self.chunks
+                        .delete(ctx.tenant(), item, crate::chunks::Part::Progress)
+                        .await;
+                }
+                Ok(done.written)
+            }
+            Err(FilesError::UnknownItem(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Counts one more time the sweep queued the item's reading again; returns the new count.
+    pub async fn note_requeued(&self, ctx: &TenantCtx, item: ItemId) -> Result<u32, FilesError> {
+        retry(|| self.record(ctx, item, &Outcome::Requeued, None)).await?;
+        let system = sys(ctx);
+        let view = self.graph.view(&system, &Ref::main()).await?;
+        Ok(self.stored_in(&view, item).await?.requeued)
+    }
+
+    /// Why audio is not sent to speech-to-text here, if it is not.
+    pub(crate) fn stt_refusal(&self) -> Option<String> {
+        let Some(stt) = &self.stt else {
+            return Some(
+                "the sound is not transcribed: no speech-to-text provider is set up for your company"
+                    .to_owned(),
+            );
+        };
+        let info = stt.info();
+        if self.regulated && !(info.self_hosted || info.covered_by_agreement) {
+            return Some(
+                "the sound is not transcribed: the speech-to-text provider is not covered by your company's agreement"
+                    .to_owned(),
+            );
+        }
+        None
     }
 
     /// Detects, parses (or transcribes) and chunks.
@@ -662,7 +970,10 @@ impl Files {
                     Outcome::Text { text, language }
                 }
             }
-            Err(_) => Outcome::Retry,
+            Err(e) => match permanent_stt_failure(&e) {
+                Some(why) => Outcome::Failed(why),
+                None => Outcome::Retry,
+            },
         }
     }
 
@@ -673,6 +984,7 @@ impl Files {
         ctx: &TenantCtx,
         id: ItemId,
         outcome: &Outcome,
+        media: Option<&MediaMeta>,
     ) -> Result<Extracted, FilesError> {
         let system = sys(ctx);
         let head = self.head(&system).await?;
@@ -689,8 +1001,12 @@ impl Files {
             .tx_at(&system, &BranchName::main(), &head)
             .await?;
         let mut derived = Vec::new();
+        if let Some(meta) = media {
+            stored.media = Some(meta.clone());
+        }
         match outcome {
             Outcome::Attempt(n) => stored.attempts = *n,
+            Outcome::Requeued => stored.requeued = stored.requeued.saturating_add(1),
             Outcome::Retry => {}
             Outcome::NoText(why) => stored.item.extraction = Extraction::None { why: why.clone() },
             Outcome::Failed(why) => {
@@ -737,7 +1053,10 @@ impl Files {
         .await?;
         Ok(Extracted {
             item: stored.item,
-            written: !matches!(outcome, Outcome::Attempt(_) | Outcome::Retry),
+            written: !matches!(
+                outcome,
+                Outcome::Attempt(_) | Outcome::Retry | Outcome::Requeued
+            ),
         })
     }
 
@@ -1205,7 +1524,11 @@ impl Files {
         Ok(Changed { item, commit })
     }
 
-    async fn get_system(&self, ctx: &TenantCtx, item: ItemId) -> Result<Item, FilesError> {
+    pub(crate) async fn get_system(
+        &self,
+        ctx: &TenantCtx,
+        item: ItemId,
+    ) -> Result<Item, FilesError> {
         let system = sys(ctx);
         let view = self.graph.view(&system, &Ref::main()).await?;
         Ok(self.stored_in(&view, item).await?.item)
@@ -1382,6 +1705,13 @@ impl Files {
             }
         }
         doomed.extend(stored.item.sources.iter().copied());
+        // Every version of a document: the secrets with their exact text, and the sources of
+        // versions that were superseded but not yet erased (ADR 0021).
+        if let Some(doc) = &stored.doc {
+            doomed.extend(doc.retired.iter().copied());
+            self.drop_versions(tenant, item, doc.versions.iter().map(|v| v.rev.as_str()))
+                .await?;
+        }
         for source in doomed {
             let e = self
                 .graph
@@ -1451,7 +1781,76 @@ pub struct Changed {
     pub commit: Option<CommitId>,
 }
 
-enum Outcome {
+/// How many times the stuck-item sweep queues an item's reading again before it gives up on it
+/// (spec 0216).
+pub const MAX_REQUEUES: u32 = 2;
+
+/// An item whose reading seems to have stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stuck {
+    pub item: ItemId,
+    /// Times it was queued again already.
+    pub requeued: u32,
+}
+
+/// A speech-to-text error that trying again cannot fix, as a plain reason: audio that cannot be
+/// read (415, 422), too long to decode at once (413) or that took past the time limit (504).
+/// Anything else (the provider is down, busy) may pass.
+pub(crate) fn permanent_stt_failure(e: &ko_models::ModelError) -> Option<String> {
+    match e {
+        ko_models::ModelError::Status { status: 415, .. } => {
+            Some("this kind of recording cannot be read on this server".to_owned())
+        }
+        ko_models::ModelError::Status { status: 422, .. } => {
+            Some("the sound of the recording could not be read".to_owned())
+        }
+        ko_models::ModelError::Status { status: 413, .. } => {
+            Some("the recording is too long to transcribe in one go".to_owned())
+        }
+        ko_models::ModelError::Status { status: 504, .. } => {
+            Some("transcribing the recording took longer than the time limit".to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// What [`Files::prepare_extract`] read, for [`Files::record_extract`]. Holds the text in
+/// memory until it is recorded; nothing of it is logged.
+pub struct Prepared {
+    item: ItemId,
+    read: Option<PreparedRead>,
+    /// The item as it was when it needed no reading (already extracted).
+    as_it_is: Option<Item>,
+}
+
+struct PreparedRead {
+    outcome: Outcome,
+    meta: Option<MediaMeta>,
+    /// The item's failed attempts once this one is counted (used when the outcome is a retry).
+    attempts: u32,
+}
+
+impl Prepared {
+    pub fn item(&self) -> ItemId {
+        self.item
+    }
+
+    /// Whether [`Files::record_extract`] has anything to write.
+    pub fn needs_record(&self) -> bool {
+        self.read.is_some()
+    }
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("item", &self.item)
+            .field("needs_record", &self.needs_record())
+            .finish()
+    }
+}
+
+pub(crate) enum Outcome {
     Text {
         text: String,
         language: String,
@@ -1462,11 +1861,13 @@ enum Outcome {
     Retry,
     /// Record the number of failed attempts (the item stays pending).
     Attempt(u32),
+    /// The stuck-item sweep queued the reading again: counted (the item stays pending).
+    Requeued,
 }
 
 /// Whether a person may see an item: a team's item is for the team and admins (and the
 /// uploader); the rest is decided by scopes and labels in the view.
-fn visible(principal: &Principal, stored: &Stored) -> bool {
+pub(crate) fn visible(principal: &Principal, stored: &Stored) -> bool {
     match stored.item.placement {
         Placement::Team(team) => {
             principal.system
@@ -1487,7 +1888,7 @@ fn prop_has_person(node: &Node, key: &str, person: PersonId) -> bool {
 }
 
 /// A file name for display: no path, no control characters, at most 200 characters.
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let cleaned: String = base.chars().filter(|c| !c.is_control()).take(200).collect();
     let cleaned = cleaned.trim().to_owned();
