@@ -1,0 +1,6 @@
+id = "0230"
+commit = "13544c0"
+landed_at = "2026-12-15T22:29:00Z"
+agent = "worker-0230"
+tests_passed = 9
+notes = "Parallel conversations in the app: one stream per thread, answering and new answer marks in Recent, answer-ready toast, follow again after reload, Stop, too-many line. Two phone fixes by the lead (replaced toast hidden at once; an unnamed answering conversation keeps its question as its name). Mock and real-server suites green on CI for 13544c0; live."

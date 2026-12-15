@@ -1,0 +1,6 @@
+id = "0229"
+commit = "1ce5c90"
+landed_at = "2026-12-15T22:29:00Z"
+agent = "worker-0229"
+tests_passed = 913
+notes = "Answers run on the server: Stop that stops, runs list and follow, 409 already_asking, 429 too_many_running (KO_MAX_RUNS_PER_PERSON, default 3). Checked locally (chat, worker, api, slack) and on CI; live on 13544c0. Gaps: a turn may still store after erasure if storing began; idle exit does not see runs."

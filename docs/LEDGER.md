@@ -252,10 +252,10 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0226 | Correction checks, re-check batches and interview work make their model calls beside the lane: Detect and each re-check batch plan beside it and apply on it, interview work answers and ingests a finished interview through the staged path | 118 | code | claude-code-standard | landed | b5668b9 |
 | 0227 | Branch from here and New chat from here: fork a conversation at a turn, copying readable turns or carrying a summary, with knowledge rules kept | 119 | code | claude-code-standard | landed | f22c119 |
 | 0228 | UI: turn menu with Branch from here and New chat from here, edit a question into a branch, origin line, Branches list | 119 | code | claude-code-standard | landed | f22c119 |
-| 0229 | Answers run on the server: a run registry, reattach, several at once, Stop that stops before storing | 120 | code | claude-code-standard | ready |  |
-| 0230 | UI: conversations answer in parallel, Recent shows answering and new answers, answer-ready notice, real Stop, reattach | 120 | code | claude-code-standard | blocked |  |
-| 0231 | Side chats on a turn: shared audience with the main chat, context up to the anchor, bring back a summary | 121 | code | claude-code-standard | blocked |  |
-| 0232 | UI: side chat panel and phone sheet, chip under the turn, bring back card | 121 | code | claude-code-standard | blocked |  |
+| 0229 | Answers run on the server: a run registry, reattach, several at once, Stop that stops before storing | 120 | code | claude-code-standard | landed | 1ce5c90 |
+| 0230 | UI: conversations answer in parallel, Recent shows answering and new answers, answer-ready notice, real Stop, reattach | 120 | code | claude-code-standard | landed | 13544c0 |
+| 0231 | Side chats on a turn: shared audience with the main chat, context up to the anchor, bring back a summary | 121 | code | claude-code-standard | landed | f47e5f9 |
+| 0232 | UI: side chat panel and phone sheet, chip under the turn, bring back card | 121 | code | claude-code-standard | ready |  |
 
 <!-- adlc:end -->
 

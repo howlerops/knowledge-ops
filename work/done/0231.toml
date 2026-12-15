@@ -1,0 +1,6 @@
+id = "0231"
+commit = "f47e5f9"
+landed_at = "2026-12-15T22:29:00Z"
+agent = "worker-0231"
+tests_passed = 1115
+notes = "Side chats on the server: open on a turn, roles follow the parent, kept out of the list, deleted with the parent, Bring back posts a noted turn with from_side; files placed in a side check the parent's viewers. Live on 13544c0. Gaps: shared is false on POST /sides and rename responses; no audit for side open or bring back."
