@@ -1,0 +1,9 @@
+id = "0229"
+title = "Answers run on the server: a run registry, reattach, several at once, Stop that stops before storing"
+spec = "docs/specs/0229-answers-run-on-the-server.md"
+wave = "120"
+kind = "code"
+depends_on = ["0227", "0219"]
+owns = ["crates/chat/**", "crates/worker/src/tenant.rs", "crates/api/src/runs.rs", "crates/api/src/chat.rs", "crates/api/src/lib.rs", "crates/api/tests/chat_runs.rs", "docs/DEPLOY.md", "docs/DEPLOY-FLY.md", "docs/specs/0229-answers-run-on-the-server.md", "work/items/0229.toml"]
+crates = ["ko-chat", "ko-worker", "ko-api"]
+harness = "claude-code-standard"

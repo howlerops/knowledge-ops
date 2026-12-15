@@ -1,0 +1,9 @@
+id = "0232"
+title = "UI: side chat panel and phone sheet, chip under the turn, bring back card"
+spec = "docs/specs/0232-ui-side-chats.md"
+wave = "121"
+kind = "code"
+depends_on = ["0231", "0230"]
+owns = ["apps/ui/src/screens/Ask.tsx", "apps/ui/src/screens/SidePanel.tsx", "apps/ui/src/state/thread.ts", "apps/ui/src/state/sides.ts", "apps/ui/src/state/router.ts", "apps/ui/src/api/client.ts", "apps/ui/src/api/types.ts", "apps/ui/tests/**", "apps/ui/docs/sides-*.png", "docs/specs/0232-ui-side-chats.md", "work/items/0232.toml"]
+crates = []
+harness = "claude-code-standard"

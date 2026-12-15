@@ -1,0 +1,9 @@
+id = "0227"
+title = "Branch from here and New chat from here: fork a conversation at a turn, copying readable turns or carrying a summary, with knowledge rules kept"
+spec = "docs/specs/0227-chat-branch-and-new-chat-from-a-turn.md"
+wave = "119"
+kind = "code"
+depends_on = ["0218", "0226"]
+owns = ["crates/chat/**", "crates/api/src/chat.rs", "crates/api/src/lib.rs", "crates/api/tests/chat_forks.rs", "docs/adr/0023-chat-forks-side-chats-and-runs.md", "docs/specs/0227-chat-branch-and-new-chat-from-a-turn.md", "work/items/0227.toml"]
+crates = ["ko-chat", "ko-api"]
+harness = "claude-code-standard"
