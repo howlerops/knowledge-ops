@@ -316,7 +316,7 @@ function PanelHeader() {
           />
         </View>
         <If when={bringing().done}>
-          <View class="flex-row items-center gap-1" role="status">
+          <View class="flex-row items-center gap-1" accessibilityLiveRegion="polite">
             <Icon name="check" tone="ok" />
             <Text class={`${META} text-text-2`}>{BRING_DONE}</Text>
           </View>
