@@ -1,4 +1,4 @@
-import { keymap, Scroll, Text, View, windowSize } from "nsh";
+import { effect, keymap, Scroll, Text, untracked, View, windowSize } from "nsh";
 import { Button as BaseButton, Menu, MenuItem, Sheet } from "nsh/base";
 import { FOCUS, IconButton } from "../ui/Button";
 import { Glass, material } from "../ui/Glass";
@@ -6,7 +6,7 @@ import { goldAccent, solidMaterial } from "../ui/looks";
 import { Avatar } from "../ui/Avatar";
 import { Icon } from "../ui/Icon";
 import type { IconName } from "../ui/Icon";
-import { TC } from "../ui/motion";
+import { reduced, TC } from "../ui/motion";
 import { LAYOUT } from "../ui/tokens";
 import { crumbs, screenLabel } from "../state/crumbs";
 import { startNewQuestion } from "../state/commands";
@@ -17,6 +17,7 @@ import { can, forbids, signOut } from "../state/session";
 import { collapsed, drawerOpen, largeTitle, narrow, openCount, restricted, tabBarBottom, titleScroll } from "../state/shell";
 import { activeId, activeThread, goAsk, threads } from "../state/thread";
 import { kindLabel, rowTitle } from "../state/forks";
+import { answering, anyNewAnswer, installRuns, newAnswer, recentLabel, workingRows } from "../state/runs";
 import type { Me, ThreadSummary } from "../api";
 import { safeArea } from "nsh";
 
@@ -83,41 +84,83 @@ function rowDescription(t: ThreadSummary): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
+type Mark = "answering" | "new" | null;
+
+/** Spec 0230 rule 5: what a Recent row shows beside its title. */
+function markOf(t: ThreadSummary): Mark {
+  return answering(t) ? "answering" : newAnswer(t) ? "new" : null;
+}
+
+/** Answering: a small turning mark (a still dot with reduced motion). A new answer: an accent dot. */
+function RunMark(props: { mark: Mark }) {
+  return (
+    <>
+      <If when={props.mark === "answering"}>
+        <If when={!reduced()} else={<View class="h-2 w-2 flex-none rounded-full bg-text/40" />}>
+          <View class="flex-none animate-spin" style={{ width: 14, height: 14 }}>
+            <Icon name="retry" tone="accent" size={14} />
+          </View>
+        </If>
+      </If>
+      <If when={props.mark === "new"}>
+        <View class="h-2 w-2 flex-none rounded-full bg-accent" />
+      </If>
+    </>
+  );
+}
+
+/** With two or more answers running, they come first under "Answering now" (spec 0230 rule 7). */
+const grouped = (): boolean => workingRows().length >= 2;
+const restRows = (): ThreadSummary[] => (grouped() ? threads().filter((t) => !answering(t)) : threads());
+
+function RecentRow(props: { row: ThreadSummary }) {
+  const t = () => props.row;
+  return (
+    <BaseButton
+      onPress={() => {
+        go({ screen: "ask", branch: null, thread: t().id });
+        drawerOpen.set(false);
+      }}
+      accessibilityLabel={recentLabel(t())}
+      accessibilityDescription={rowDescription(t())}
+      selected={screen() === "ask" && activeId() === t().id}
+      class={`h-(--control-h-sm) flex-row items-center gap-2 rounded-(--radius-pill) px-3 ${TC()} hover:bg-text/10 ${FOCUS} ${
+        screen() === "ask" && activeId() === t().id ? "bg-text/10" : ""
+      }`}
+    >
+      <If when={t().origin_kind}>
+        {(kind) => (
+          <View accessibilityLabel={kindLabel(kind())} class="flex-none">
+            <Icon name="fork" tone="text-2" />
+          </View>
+        )}
+      </If>
+      <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
+        {rowTitle(t())}
+      </Text>
+      <RunMark mark={markOf(t())} />
+      <If when={t().shared || t().role !== "owner"}>
+        <Icon name="users" tone="text-2" />
+      </If>
+    </BaseButton>
+  );
+}
+
 function Recent() {
   return (
     <View class="min-h-0 flex-1 gap-1">
       <Text class="px-3 pb-1 pt-2 text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Recent</Text>
       <Scroll class="flex-1">
         <View class="gap-1 pb-2">
-          <Each of={threads()} key={(t) => t.id}>
-            {(t) => (
-              <BaseButton
-                onPress={() => {
-                  go({ screen: "ask", branch: null, thread: t().id });
-                  drawerOpen.set(false);
-                }}
-                accessibilityLabel={`Recent: ${rowTitle(t())}`}
-                accessibilityDescription={rowDescription(t())}
-                selected={screen() === "ask" && activeId() === t().id}
-                class={`h-(--control-h-sm) flex-row items-center gap-2 rounded-(--radius-pill) px-3 ${TC()} hover:bg-text/10 ${FOCUS} ${
-                  screen() === "ask" && activeId() === t().id ? "bg-text/10" : ""
-                }`}
-              >
-                <If when={t().origin_kind}>
-                  {(kind) => (
-                    <View accessibilityLabel={kindLabel(kind())} class="flex-none">
-                      <Icon name="fork" tone="text-2" />
-                    </View>
-                  )}
-                </If>
-                <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
-                  {rowTitle(t())}
-                </Text>
-                <If when={t().shared || t().role !== "owner"}>
-                  <Icon name="users" tone="text-2" />
-                </If>
-              </BaseButton>
-            )}
+          <If when={grouped()}>
+            <Text class="px-3 pb-1 text-(length:--fs-meta) leading-(--lh-meta) font-medium text-accent">Answering now</Text>
+            <Each of={workingRows()} key={(t) => t.id}>
+              {(t) => <RecentRow row={t()} />}
+            </Each>
+            <View class="mx-3 my-1 bg-text/10" style={{ height: 1 }} />
+          </If>
+          <Each of={restRows()} key={(t) => t.id}>
+            {(t) => <RecentRow row={t()} />}
           </Each>
           <If when={threads().length === 0}>
             <Text class="px-3 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">Your conversations will be listed here.</Text>
@@ -446,7 +489,7 @@ function TabBadge(props: { n: number }) {
 const ICON = 22;
 
 /** One of the five equal cells: icon over label, centred, one weight (the selection is colour and the fill, so widths never move). */
-function TabCell(props: { label: string; icon: IconName; on: boolean; onPress: () => void; count?: number }) {
+function TabCell(props: { label: string; icon: IconName; on: boolean; onPress: () => void; count?: number; dot?: boolean; description?: string }) {
   // A step smaller on a very narrow phone, before any label would be cut.
   const size = () => (windowSize().width < 360 ? 11 : 12);
   return (
@@ -454,6 +497,7 @@ function TabCell(props: { label: string; icon: IconName; on: boolean; onPress: (
       onPress={props.onPress}
       selected={props.on}
       accessibilityLabel={props.label}
+      accessibilityDescription={props.description}
       class={`h-full min-w-0 flex-1 items-center justify-center rounded-full ${TC()} ${FOCUS} ${props.on ? "bg-accent/15" : ""}`}
       style={{ flexBasis: 0 }}
     >
@@ -461,6 +505,9 @@ function TabCell(props: { label: string; icon: IconName; on: boolean; onPress: (
         <Icon name={props.icon} tone={props.on ? "accent" : "text-2"} size={ICON} />
         <If when={(props.count ?? 0) > 0}>
           <TabBadge n={props.count ?? 0} />
+        </If>
+        <If when={props.dot === true && (props.count ?? 0) === 0}>
+          <View class="absolute h-2 w-2 rounded-full bg-accent" style={{ left: ICON - 2, top: -2 }} />
         </If>
       </View>
       <Text
@@ -513,14 +560,22 @@ export function TabBar() {
         <Each of={TABS} key={(t) => t.id}>
           {(t) => <TabCell label={t().label} icon={t().icon} on={screen() === t().id} onPress={() => open(t().id)} count={t().id === "conflicts" ? openCount() : 0} />}
         </Each>
-        <TabCell label="More" icon="dots" on={inMore()} onPress={() => drawerOpen.set(true)} />
+        {/* Spec 0230 rule 5: a dot when a conversation in Recent has a new answer. */}
+        <TabCell
+          label="More"
+          icon="dots"
+          on={inMore()}
+          onPress={() => drawerOpen.set(true)}
+          dot={anyNewAnswer()}
+          description={anyNewAnswer() ? "New answers in Recent" : undefined}
+        />
       </Glass>
     </View>
     </>
   );
 }
 
-function SheetRow(props: { icon: IconName; label: string; onPress: () => void; description?: string; locked?: boolean; text?: string; count?: number }) {
+function SheetRow(props: { icon: IconName; label: string; onPress: () => void; description?: string; locked?: boolean; text?: string; count?: number; mark?: Mark }) {
   return (
     <BaseButton
       onPress={props.onPress}
@@ -530,6 +585,7 @@ function SheetRow(props: { icon: IconName; label: string; onPress: () => void; d
     >
       <Icon name={props.icon} tone="text-2" size={20} />
       <Text class="flex-1 text-(length:--fs-compose) leading-(--lh-compose) text-text" style={{ numberOfLines: 1 }}>{props.text ?? props.label}</Text>
+      <RunMark mark={props.mark ?? null} />
       <If when={props.locked}>
         <Icon name="lock" tone="text-2" />
       </If>
@@ -548,6 +604,13 @@ export function MoreSheet(props: { me: Me }) {
     drawerOpen.set(false);
     fn();
   };
+  // Spec 0230: the shell is drawn once per sign-in, and this sheet always (on every width): the runs module starts here.
+  effect(() => {
+    const person = props.me.person;
+    untracked(() => installRuns(person));
+  });
+  // Answering first when two or more are (spec 0230 rule 7), then the newest.
+  const sheetRows = () => (grouped() ? [...workingRows(), ...restRows()] : threads()).slice(0, 6);
   return (
     <Sheet
       open={drawerOpen()}
@@ -588,12 +651,13 @@ export function MoreSheet(props: { me: Me }) {
               <SheetRow icon="spark" label={devLabel()} text="Dev panel" count={devUnread()} onPress={go2(openPanel)} />
             </If>
             <Text class="px-3 pb-1 pt-3 text-(length:--fs-meta) leading-(--lh-meta) font-medium text-text-2">Recent</Text>
-            <Each of={threads().slice(0, 6)} key={(t) => t.id}>
+            <Each of={sheetRows()} key={(t) => t.id}>
               {(t) => (
                 <SheetRow
                   icon={t().origin_kind ? "fork" : "chat"}
-                  label={`Recent: ${rowTitle(t())}`}
+                  label={recentLabel(t())}
                   text={rowTitle(t())}
+                  mark={markOf(t())}
                   description={t().origin_kind ? kindLabel(t().origin_kind ?? "branch") : undefined}
                   onPress={go2(() => go({ screen: "ask", branch: null, thread: t().id }))}
                 />

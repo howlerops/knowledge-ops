@@ -13,8 +13,8 @@ use serde_json::json;
 use crate::engine::{ChatEngine, TURN_OF, cut, det_id, person_of, record_of, retry, title_from};
 use crate::threads::summary_id;
 use crate::types::{
-    Asked, CaptureProposal, ChatError, Memory, ProposalId, ProposalKind, ProposalStatus, Thread,
-    ThreadId, ThreadRole, ThreadSummary, TopicStats, Turn, TurnId,
+    Asked, CaptureProposal, ChatError, Memory, ProposalId, ProposalKind, ProposalStatus, Stop,
+    Thread, ThreadId, ThreadRole, ThreadSummary, TopicStats, Turn, TurnId,
 };
 
 const TITLE_CHARS: usize = 60;
@@ -81,6 +81,23 @@ impl ChatEngine {
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Asked, ChatError> {
+        self.ask_stoppable(ctx, thread, message, sink, &Stop::new(), now)
+            .await
+    }
+
+    /// [`ChatEngine::ask`] that `stop` can stop (spec 0229). A stop before the answer engine
+    /// returned, or after it returned and before the turn began to be stored, is
+    /// [`ChatError::Stopped`] and stores nothing. Once storing began the stop no longer counts:
+    /// the turn is stored and the ask ends as usual.
+    pub async fn ask_stoppable(
+        &self,
+        ctx: &TenantCtx,
+        thread: ThreadId,
+        message: &str,
+        sink: &dyn StepSink,
+        stop: &Stop,
+        now: DateTime<Utc>,
+    ) -> Result<Asked, ChatError> {
         let person = person_of(ctx)?;
         let message = message.trim();
         if message.is_empty() {
@@ -90,16 +107,32 @@ impl ChatEngine {
         if role == ThreadRole::Viewer {
             return Err(ChatError::ReadOnly);
         }
-        let prepared = self.prepare(ctx, person, thread, message).await?;
+        if stop.is_stopped() {
+            return Err(ChatError::Stopped);
+        }
 
         let tee = Tee {
             inner: sink,
             seen: CollectSteps::new(),
         };
-        let asked = self
-            .answers
-            .ask_with(ctx, message, &prepared.context, &tee, now)
-            .await?;
+        // The reading and the answer race the stop: a stop drops them where they are.
+        let work = async {
+            let prepared = self.prepare(ctx, person, thread, message).await?;
+            let asked = self
+                .answers
+                .ask_with(ctx, message, &prepared.context, &tee, now)
+                .await?;
+            Ok::<_, ChatError>((prepared, asked))
+        };
+        let (prepared, asked) = tokio::select! {
+            biased;
+            () = stop.stopped() => return Err(ChatError::Stopped),
+            done = work => done?,
+        };
+        // The point of no return: a stop that came first wins and nothing is stored.
+        if !stop.begin_storing() {
+            return Err(ChatError::Stopped);
+        }
         let steps = tee.seen.steps();
 
         let turn_id = TurnId::new();
@@ -511,6 +544,38 @@ JSON only.",
             Ok(())
         })
         .await
+    }
+
+    /// The time of the newest stored turn in each of `threads` that the caller can read (spec
+    /// 0229, the thread list's `last_turn_at`). A thread with none the caller can read, or one
+    /// the caller is not in, is left out. Reads the turns newest first and stops at the first
+    /// readable one.
+    pub async fn last_turn_times(
+        &self,
+        ctx: &TenantCtx,
+        threads: &[ThreadId],
+    ) -> Result<std::collections::BTreeMap<ThreadId, DateTime<Utc>>, ChatError> {
+        let person = person_of(ctx)?;
+        let user = self.user_view(ctx).await?.with_memo();
+        let sys = self.sys_view(ctx).await?;
+        let mut out = std::collections::BTreeMap::new();
+        for thread in threads {
+            // Only a thread the caller is in: the system view below reads any thread.
+            let member = user
+                .record::<Thread>((*thread).into())
+                .await?
+                .is_some_and(|t| t.value.role_of(person).is_some());
+            if !member {
+                continue;
+            }
+            for t in self.turns_of(&sys, *thread).await?.iter().rev() {
+                if user.node(t.value.id.into()).await?.is_some() {
+                    out.insert(*thread, t.value.at);
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// How often each entity has been the subject of an answered question, most asked first.

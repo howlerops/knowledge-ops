@@ -80,6 +80,7 @@ import type {
   ThreadDetail,
   ThreadRole,
   ThreadSummary,
+  RunInfo,
   VoiceTurn,
   LocalModsSetting,
   NodeView,
@@ -324,8 +325,9 @@ function branchPath(name: string): string {
 /**
  * Reads a text/event-stream response and calls `onEvent` per frame (see `api.ask`). The stream is broken (code
  * `stream_broken`) when the connection drops or when `STREAM_IDLE_MS` pass without a byte (a phone that was locked).
+ * `method` is POST for an ask and GET to follow a run that is already answering (spec 0229).
  */
-async function stream(path: string, body: unknown, onEvent: (e: AskEvent) => void, signal?: AbortSignal): Promise<void> {
+async function stream(path: string, body: unknown, onEvent: (e: AskEvent) => void, signal?: AbortSignal, method: "POST" | "GET" = "POST"): Promise<void> {
   const ctl = new AbortController();
   const stop = () => ctl.abort();
   if (signal?.aborted) ctl.abort();
@@ -340,7 +342,7 @@ async function stream(path: string, body: unknown, onEvent: (e: AskEvent) => voi
     quiet();
     let res: Response;
     try {
-      res = await send("POST", path, body, ctl.signal, undefined, 0);
+      res = await send(method, path, method === "GET" ? undefined : body, ctl.signal, undefined, 0);
     } catch (e) {
       if (idle) throw unreachable(true, e);
       throw e;
@@ -431,6 +433,23 @@ export const api = {
       onEvent,
       signal,
     ),
+
+  // --- Runs (spec 0229): an answer is a run the server owns ---
+  /** GET /v1/runs: the caller's own runs, working first, then finished (kept ten minutes), newest first. */
+  async runs(): Promise<RunInfo[]> {
+    return (await json<{ runs: RunInfo[] }>("GET", "/v1/runs")).runs;
+  },
+  /**
+   * GET /v1/threads/{id}/run: follows the caller's own newest run in the thread, the same stream as an ask: the frames so
+   * far, then new ones, ending after the terminal one. 404 when there is none (it finished and was dropped).
+   */
+  followRun: (thread: string, onEvent: (e: AskEvent) => void, signal?: AbortSignal) =>
+    stream(`/v1/threads/${encodeURIComponent(thread)}/run`, undefined, onEvent, signal, "GET"),
+  /**
+   * POST /v1/threads/{id}/stop: stops the caller's own working run there, so no turn is stored (202). 409 `finishing` once the
+   * turn began to be stored (the answer arrives); 404 when nothing of theirs is working there.
+   */
+  stopThread: (thread: string) => json<{ state: string }>("POST", `/v1/threads/${encodeURIComponent(thread)}/stop`, {}),
 
   // Threads
   async threads(): Promise<ThreadSummary[]> {

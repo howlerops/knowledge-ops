@@ -183,7 +183,9 @@ export type AskEvent =
   /** Thread asks only, after the terminal event: the turn as stored (its id is needed to rate or correct). */
   | { event: "turn"; data: StoredTurn }
   /** Thread asks only, after `turn`: an offer to save what the person stated. */
-  | { event: "capture"; data: CaptureProposal };
+  | { event: "capture"; data: CaptureProposal }
+  /** Spec 0229: the run was stopped on the server (`POST /v1/threads/{id}/stop`) before its turn was stored. Data `{}`. */
+  | { event: "stopped"; data: Record<string, unknown> };
 
 // --- Threads, captures, memory (spec 0032, routes of spec 0033 part A) -----------------
 
@@ -231,6 +233,23 @@ export interface ThreadSummary {
   origin_kind?: "branch" | "split" | null;
   /** The title of the conversation it was made from, when the caller can read it (null otherwise, or with no origin). */
   parent_title?: string | null;
+  /** Spec 0229: the caller has an answer running in it now (absent from an older server, which reads as false). */
+  running?: boolean;
+  /** Spec 0229: when the newest turn the caller can see was stored (null: none; absent from an older server). */
+  last_turn_at?: string | null;
+}
+
+/** Where a run stands (spec 0229). */
+export type RunState = "working" | "done" | "error" | "stopped";
+
+/** One of the caller's own runs, as `GET /v1/runs` lists them: working first, then finished, newest first. */
+export interface RunInfo {
+  thread: string;
+  started_at: string;
+  state: RunState;
+  /** The stored turn, once the run is done. */
+  turn: string | null;
+  message: string;
 }
 
 /** Where a forked conversation came from (spec 0227 rule 13). The code says fork/origin; "branch" here is a chat branch. */

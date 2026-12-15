@@ -201,9 +201,16 @@ async fn ask_all(e: &Env, t: &T, asks: &[(&str, &str)]) -> BTreeMap<String, Pers
             "standalone_question": "", "intent": "preference", "noted": Value::Null
         });
         let sink = CollectSteps::new();
-        t.rt.chat_ask(&t.rt_ctx(people[*who]), threads[*who], message, &sink, ts())
-            .await
-            .unwrap();
+        t.rt.chat_ask(
+            &t.rt_ctx(people[*who]),
+            threads[*who],
+            message,
+            &sink,
+            &ko_chat::Stop::new(),
+            ts(),
+        )
+        .await
+        .unwrap();
     }
     people
 }

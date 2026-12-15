@@ -11,6 +11,7 @@ import {
   activeThread,
   addPending,
   ask,
+  askNote,
   attachNote,
   canAsk,
   confidenceWords,
@@ -68,6 +69,7 @@ import { ShareControl } from "./Share";
 import { DeleteRow, headerMode, RenameRow, resetHeader, ThreadActionError, ThreadMenu } from "./ThreadMenu";
 import { CarriedCard, EditButton, EditQuestion, ForksList, ForkStatus, LeftOutNote, OriginLine, TurnMore } from "./Forks";
 import { canEdit, canFork, editing, leaveThread, threadTitle } from "../state/forks";
+import { markSeen } from "../state/runs";
 import { relative } from "./Ledger";
 import { TC, PULSE } from "../ui/motion";
 
@@ -1192,13 +1194,24 @@ function Conversation() {
               value={draft()}
               onChange={(v) => draft.set(v)}
               onSend={ask}
-              onStop={stop}
+              onStop={() => void stop()}
               running={running()}
               placeholder={narrow() ? "Ask a question…" : "Ask anything about the company…"}
               accessibilityLabel="Question"
               autoFocus
             />
             <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
+            {/* Spec 0230 rule 4: the person has the most answers running at once; the question stays above. */}
+            <If when={askNote()}>
+              {(n) => (
+                <View role="alert" class="w-full flex-row items-start gap-2" style={{ maxWidth: LAYOUT.column }}>
+                  <View class="pt-0.5">
+                    <Icon name="alert" tone="warn" />
+                  </View>
+                  <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{n()}</Text>
+                </View>
+              )}
+            </If>
             <If when={!hintSeen() && keyboardHints()}>
               <Text class="max-w-full text-center text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
             </If>
@@ -1235,6 +1248,15 @@ export function Ask() {
   effect(() => {
     const id = activeId();
     untracked(() => leaveThread(id));
+  });
+  // Spec 0230 rule 5: the thread on screen, and every answer it gets while it is, counts as seen (Recent's dot).
+  effect(() => {
+    const th = activeThread();
+    if (th?.id) {
+      const id = th.id;
+      const at = th.turns.reduce<string | null>((m, t) => (t.at && (m === null || t.at > m) ? t.at : m), null);
+      untracked(() => markSeen(id, at));
+    }
   });
   // The panel's width is kept for this viewer.
   effect(() => {

@@ -412,4 +412,107 @@ pub enum ChatError {
     NotAllowed,
     #[error("there is no turn the caller can read to carry into a new thread")]
     NothingToCarry,
+    /// The ask was stopped before its turn began to be stored (spec 0229): nothing was stored.
+    #[error("the answer was stopped")]
+    Stopped,
+}
+
+/// Where a [`Stop`] stands: an ask still running, stopped, or past the point of no return
+/// (its turn began to be stored).
+const RUNNING: u8 = 0;
+const STOPPED: u8 = 1;
+const STORING: u8 = 2;
+
+struct StopInner {
+    state: std::sync::atomic::AtomicU8,
+    signal: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for StopInner {
+    fn default() -> Self {
+        Self {
+            state: std::sync::atomic::AtomicU8::new(RUNNING),
+            signal: tokio::sync::watch::Sender::new(false),
+        }
+    }
+}
+
+/// Asks a running `ask` to stop (spec 0229). Cloning shares the signal.
+///
+/// A stop counts only until the ask begins to store its turn: from then on the turn is stored
+/// and the ask ends normally, and [`Stop::try_stop`] reports that the stop came too late.
+#[derive(Clone, Default)]
+pub struct Stop {
+    inner: std::sync::Arc<StopInner>,
+}
+
+impl fmt::Debug for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stop")
+            .field("stopped", &self.is_stopped())
+            .field("storing", &self.is_storing())
+            .finish()
+    }
+}
+
+impl Stop {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the ask to stop. Does nothing once its turn began to be stored.
+    pub fn stop(&self) {
+        let _ = self.try_stop();
+    }
+
+    /// Like [`Stop::stop`], and says whether the stop counts: `false` when the ask already began
+    /// to store its turn (the turn will be stored). Stopping twice counts both times.
+    pub fn try_stop(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        match self.inner.state.compare_exchange(
+            RUNNING,
+            STOPPED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => {
+                self.inner.signal.send_replace(true);
+                true
+            }
+            Err(now) => now == STOPPED,
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.inner.state.load(std::sync::atomic::Ordering::SeqCst) == STOPPED
+    }
+
+    /// Whether the ask began to store its turn, after which a stop no longer counts.
+    pub fn is_storing(&self) -> bool {
+        self.inner.state.load(std::sync::atomic::Ordering::SeqCst) == STORING
+    }
+
+    /// Marks that storing begins. `false` when the ask was stopped first: it must then store
+    /// nothing. Called by `ChatEngine::ask_stoppable`.
+    pub fn begin_storing(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        match self.inner.state.compare_exchange(
+            RUNNING,
+            STORING,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => true,
+            Err(now) => now == STORING,
+        }
+    }
+
+    /// Resolves once `stop` was called (and counted).
+    pub async fn stopped(&self) {
+        let mut rx = self.inner.signal.subscribe();
+        if rx.wait_for(|stopped| *stopped).await.is_err() {
+            // The sender lives as long as `self`; this is never reached.
+            std::future::pending::<()>().await;
+        }
+    }
 }

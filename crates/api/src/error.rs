@@ -309,6 +309,10 @@ fn chat(e: &ChatError) -> ApiError {
             "nothing_to_carry",
             "there is no turn you can read to carry into a new chat",
         ),
+        // The asker stopped the answer (spec 0229); the run's stream says `stopped` instead.
+        ChatError::Stopped => {
+            ApiError::conflict("stopped", "the answer was stopped and nothing was saved")
+        }
     }
 }
 

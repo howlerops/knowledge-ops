@@ -377,7 +377,14 @@ async fn ask(auth: &Authed, actor: Actor, args: Value) -> ToolOut {
     let outcome = match thread {
         Some(id) => {
             auth.rt
-                .chat_ask(&ctx, id, &question, &sink, Utc::now())
+                .chat_ask(
+                    &ctx,
+                    id,
+                    &question,
+                    &sink,
+                    &ko_chat::Stop::new(),
+                    Utc::now(),
+                )
                 .await
                 .map_err(api)?
                 .turn

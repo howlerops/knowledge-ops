@@ -178,6 +178,16 @@ function initialState() {
     localMods: "allowed",
     localModsFail: false,
     aborted: 0,
+    // Spec 0229/0230: the answers being written, one run per ask in a thread (see `runAsk`). `maxRuns` is the server's cap
+    // of working runs per person; `runsSurviveClose` keeps a run going when every stream following it closes (as the
+    // real server does; off by default so a closed stream still drops its answer, as the 0219 tests expect);
+    // `runHold` holds new runs before their answer (`{ finishing: true }`: after it began to be saved, so a stop is a
+    // 409) until `releaseRun`; `answerDelayMs` waits that long before each answer.
+    runs: [],
+    maxRuns: 3,
+    runsSurviveClose: false,
+    runHold: null,
+    answerDelayMs: 0,
     conflicts: [conflictOne()],
     // Spec 0199: the latest re-check pass (`idle` until one starts), how many statements a pass covers, and a refusal to make.
     recheck: { status: "idle", pass: null, full: false, statements_checked: 0, statements_total: 0, statements_unchecked: 0, model_calls: 0,
@@ -622,13 +632,18 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     const parent = state.threads.find((x) => x.id === th.origin.parent);
     return parent && hasPerson(parent, who) ? parent.title : null;
   };
+  const turnReadable = (t, who) => !(t.clearedFor && !t.clearedFor.includes(who));
+  /** Spec 0229: whether the reader has a working run in the thread, and when its newest turn was stored. */
+  const workingRun = (threadId, who) => state.runs.find((r) => r.thread === threadId && r.person === who && r.state === "working");
+  const lastTurnAt = (th) => th.turns.reduce((m, t) => (t.at && (m === null || t.at > m) ? t.at : m), null);
   const summary = (th, who) => ({
     id: th.id, title: th.title, role: roleOf(th, who), owner: th.owner,
     shared: Object.keys(th.members).length > 0, created_at: th.created ?? th.updated, updated_at: th.updated,
     origin_kind: th.origin && th.origin.kind !== "side" ? th.origin.kind : null,
     parent_title: parentTitle(th, who),
+    running: workingRun(th.id, who) !== undefined,
+    last_turn_at: lastTurnAt(th),
   });
-  const turnReadable = (t, who) => !(t.clearedFor && !t.clearedFor.includes(who));
   const detail = (th, who) => ({
     ...summary(th, who),
     people: [{ person: th.owner, display_name: nameOf(th.owner), role: "owner" },
@@ -716,6 +731,126 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     }
     return res.end();
   }
+
+  // --- Runs (spec 0229): an answer in a thread is a run the server owns ------------------------------------------
+  // The ask's stream is one follower of its run. Every frame is kept, so GET /v1/threads/{id}/run replays them and then
+  // follows; POST /v1/threads/{id}/stop ends a working run with `stopped` (409 `finishing` once its turn is being saved).
+
+  const frameOf = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  /** Writes one frame to the run's followers and keeps it. `split` writes it in two pieces (the client's parser). */
+  const runWrite = async (run, event, data, split = false) => {
+    const frame = frameOf(event, data);
+    run.frames.push(frame);
+    if (!split) {
+      for (const res of run.subs) res.write(frame);
+      return;
+    }
+    for (const res of run.subs) res.write(frame.slice(0, 40));
+    await wait(20);
+    for (const res of run.subs) if (!res.writableEnded) res.write(frame.slice(40));
+  };
+  /** The run ended: its followers' streams end; it is kept (finished) for GET /v1/runs and a late follower. */
+  const runEnd = (run, end) => {
+    if (run.state !== "working") return;
+    run.state = end;
+    run.halt();
+    run.open();
+    for (const res of [...run.subs]) res.end();
+    run.subs.clear();
+  };
+  /** One more stream follows `run`: what it wrote so far, then the rest. */
+  const follow = (st, run, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    for (const f of run.frames) res.write(f);
+    if (run.state !== "working") return res.end();
+    run.subs.add(res);
+    res.on("close", () => {
+      if (res.writableEnded || !run.subs.has(res)) return;
+      run.subs.delete(res);
+      if (run.state !== "working") return;
+      st.aborted += 1;
+      // With no one following, the answer is dropped (nothing is stored) unless runs outlive their streams.
+      if (!st.runsSurviveClose && run.subs.size === 0 && !run.finishing) {
+        run.state = "dropped";
+        st.runs = st.runs.filter((r) => r !== run);
+        run.halt();
+        run.open();
+      }
+    });
+  };
+
+  /** POST /v1/threads/{id}/ask: starts a run (409 `already_asking`, 429 `too_many_running`) and follows it. */
+  async function runAsk(req, res, question, who, thread, askedFiles = []) {
+    const st = state;
+    if (st.runs.some((r) => r.thread === thread.id && r.person === who && r.state === "working"))
+      return err(res, 409, "already_asking", "you are already asking in this thread; wait for the answer or stop it");
+    const working = st.runs.filter((r) => r.person === who && r.state === "working").length;
+    if (working >= st.maxRuns)
+      return err(res, 429, "too_many_running", `you already have ${working} answers running, the most at once; wait for one to finish or stop one`);
+    let halt, open;
+    const halted = new Promise((r) => { halt = r; });
+    const gate = new Promise((r) => { open = r; });
+    const run = {
+      thread: thread.id, person: who, message: question, started_at: new Date().toISOString(), state: "working", turn: null,
+      finishing: false, frames: [], subs: new Set(), halt, open, gate, halted,
+      holdAt: st.runHold ? (st.runHold.finishing ? "finishing" : "answer") : null,
+    };
+    st.runs.push(run);
+    follow(st, run, res);
+    const gone = () => run.state !== "working";
+    const until = (p) => Promise.race([p, halted]);
+
+    const basePlan = planFor(question, thread);
+    // Answers carry the model that wrote them (spec 0038); seeded older turns do not.
+    const read = (thread.files ?? []).map((id) => st.files.find((f) => f.id === id)).filter((f) => f && !f.erased && f.extraction.state === "done");
+    const withModel = basePlan.terminal.event === "answer"
+      ? { ...basePlan, terminal: { event: "answer", data: { ...basePlan.terminal.data, model: modelUsed() } } }
+      : basePlan;
+    // Attached files that were read: the answer cites them as [A1] and names them (spec 0052).
+    const plan = withModel.terminal.event === "answer" && read.length > 0
+      ? { ...withModel, terminal: { event: "answer", data: { ...withModel.terminal.data, text: `${withModel.terminal.data.text}\n\nThe attached file says: ${read[0].text.split("\n")[0]} [A1]`, attachments_used: read.map((f) => f.name) } } }
+      : withModel;
+    const step = async () => { if (eventDelayMs) await until(wait(eventDelayMs)); };
+    await runWrite(run, "ack", { text: plan.ack });
+    if (!plan.early) await until(toolsGate); // paused here until the test releases it
+    for (const [name, detail] of plan.tools) {
+      await step();
+      if (gone()) return;
+      await runWrite(run, "tool", { tool: name, detail });
+    }
+    if (!plan.early) { await until(answerGate); await step(); }
+    if (run.holdAt === "answer") await until(gate);
+    if (st.answerDelayMs > 0) await until(wait(st.answerDelayMs));
+    if (gone()) return;
+    // From here the turn is being saved: a stop is refused with 409 `finishing`, and nothing drops it.
+    run.finishing = true;
+    if (run.holdAt === "finishing") await gate;
+    if (run.state !== "working") return;
+    await runWrite(run, plan.terminal.event, plan.terminal.data, plan.terminal.event === "answer");
+    if (plan.store !== false) {
+      let capture = null;
+      if (plan.capture) {
+        capture = { id: `cap-${turnSeq}`, turn: "", text: plan.capture, kind: "statement", claim: null, status: "offered" };
+      }
+      const turn = storedTurn(thread.turns.length, who, question, plan, 0, { ...(capture ? { capture } : {}), fileIds: askedFiles });
+      if (capture) capture.turn = turn.id;
+      turn.at = new Date().toISOString();
+      thread.turns.push(turn);
+      thread.updated = turn.at;
+      run.turn = turn.id;
+      // The server names a thread after its first message, trimmed to 80 characters.
+      if (!thread.title) thread.title = question.trim().slice(0, 80);
+      if (capture) st.proposals[capture.id] = { ...capture, thread: thread.id, turn: turn.id };
+      if (plan.memory && st.memoryEnabled) {
+        st.memories.push({ id: `mem-${memorySeq++}`, kind: plan.memory.kind, text: plan.memory.text, from_thread: thread.id, created_at: turn.at, updated_at: turn.at });
+      }
+      await runWrite(run, "turn", readerTurn(thread, turn, who));
+      if (capture) await runWrite(run, "capture", capture);
+    }
+    runEnd(run, plan.terminal.event === "error" ? "error" : "done");
+  }
+
+  const runInfo = (r) => ({ thread: r.thread, started_at: r.started_at, state: r.state, turn: r.turn, message: r.message });
 
   const SESSION_COOKIE = "ko_session=mock-session";
 
@@ -980,7 +1115,28 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       if (unreadable) return noThread();
       state.attachAsks.push({ thread: th.id, ids });
       th.files = [...new Set([...(th.files ?? []), ...ids])];
-      return ask(req, res, body.message, who.person, th, ids);
+      return runAsk(req, res, body.message, who.person, th, ids);
+    }
+    // Spec 0229: the caller's own runs, working first, then finished newest first.
+    if (p === "/v1/runs" && m === "GET") {
+      const own = state.runs.filter((r) => r.person === who.person);
+      const working = own.filter((r) => r.state === "working");
+      const ended = own.filter((r) => r.state !== "working").reverse();
+      return json(res, 200, { runs: [...working, ...ended].map(runInfo) });
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/run$/)) && m === "GET") {
+      const run = state.runs.filter((x) => x.thread === r[1] && x.person === who.person).at(-1);
+      if (!run) return noThread();
+      return follow(state, run, res);
+    }
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/stop$/)) && m === "POST") {
+      const run = workingRun(r[1], who.person);
+      if (!run) return noThread();
+      if (run.finishing) return err(res, 409, "finishing", "the answer is already being saved and will finish");
+      state.aborted += 1;
+      runWrite(run, "stopped", {});
+      runEnd(run, "stopped");
+      return json(res, 202, { state: "stopping" });
     }
     // Spec 0227: Branch from here and New chat from here. Anyone who can read the thread may fork it (a viewer too); the
     // new thread is the caller's own and private. A branch copies the turns up to the chosen one that the caller can read;
@@ -1575,6 +1731,14 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     get aborted() { return state.aborted; },
     releaseTools: () => { toolsOpen(); },
     releaseAsk: () => { toolsOpen(); answerOpen(); },
+    /** Spec 0230: new runs wait before their answer (`{ finishing: true }`: after it began to be saved) until released. */
+    holdRuns: (opts = {}) => { state.runHold = { finishing: opts.finishing === true }; },
+    /** The held run in one thread goes on. */
+    releaseRun: (thread) => { for (const r of state.runs) if (r.thread === thread) r.open(); },
+    /** Every held run goes on, and new ones are not held. */
+    releaseRuns: () => { state.runHold = null; for (const r of state.runs) r.open(); },
+    /** The runs as GET /v1/runs lists them (all people). */
+    get runs() { return state.runs.map((r) => ({ ...runInfo(r), person: r.person, finishing: r.finishing })); },
     /** A file that is still being read finishes (spec 0052). */
     /** Holds the answer to the file search for `q` until `releaseFiles()` (a stale answer must not show). */
     holdFiles: (q) => { state.holdFiles = q; state.heldFiles = new Promise((r) => { releaseHeld = r; }); },

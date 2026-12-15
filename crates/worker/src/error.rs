@@ -117,7 +117,7 @@ wraps!(AnswerError; wrapping [Graph, Store, Ontology, Pack];
 wraps!(ChatError; wrapping [Graph, Store, Answer];
     terminal [Model, Kernel, Policy, UnknownThread, UnknownTurn, UnknownMemory, UnknownProposal,
               NotOwner, OwnerImmutable, ReadOnly, NotCited, AlreadyDecided, NotAPerson,
-              EmptyMessage, TextTooLong, UnknownPerson, NotAllowed, NothingToCarry]);
+              EmptyMessage, TextTooLong, UnknownPerson, NotAllowed, NothingToCarry, Stopped]);
 wraps!(InterviewError; wrapping [Graph, Store, Ontology];
     terminal [Model, Kernel, Policy, UnknownInterview, UnknownQuestion, NotInterviewee,
               WrongStatus, ConsentRequired, RateLimited]);

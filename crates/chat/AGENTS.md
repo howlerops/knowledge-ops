@@ -161,3 +161,10 @@ same layer as `skills` and `connectors`.
   `UNREAD_TYPES`, `ko-graph` purge `INTEREST`): `CarriedSummary`. Access is enforced by its labels
   and scopes either way.
 - Tests: `tests/forks.rs`.
+
+## Stopping an answer (spec 0229)
+
+`Stop` is a shared signal. `ask` is `ask_stoppable` with a `Stop` nobody stops. A stop counts
+until `Stop::begin_storing` (one atomic step, so a stop and the start of storing cannot both
+win); after that the turn is stored and the caller reports `finishing`. A stopped ask stores no
+turn, but the answer engine may already have queued an unanswered question.

@@ -18,16 +18,16 @@ use ko_chat::{
 };
 use ko_kernel::{ClaimId, Person, PersonId};
 use ko_store::Ref;
+use ko_worker::RuntimeError;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 use crate::ApiState;
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
 use crate::retry::settled;
-use crate::routes::{ChannelSink, event, settle, step_parts, work_state};
+use crate::routes::{settle, step_parts, work_state};
+use crate::runs::{Run, RunSink, RunState};
 use crate::views::parse_id;
 
 type ApiResult<T> = Result<T, ApiError>;
@@ -394,13 +394,24 @@ pub async fn create_thread(
     ))
 }
 
-pub async fn list_threads(auth: Authed) -> ApiResult<Json<Value>> {
-    let listed = auth.rt.chat.list_threads(&auth.ctx()).await?;
+/// The threads the caller is in. Each row says whether the caller has an answer running there
+/// and when the newest turn they can read was stored (spec 0229).
+pub async fn list_threads(
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
+    auth: Authed,
+) -> ApiResult<Json<Value>> {
+    let ctx = auth.ctx();
+    let listed = auth.rt.chat.list_threads(&ctx).await?;
     // The list holds every thread the caller is in, so a parent they can read is in it.
     let titles: BTreeMap<ThreadId, &str> = listed
         .iter()
         .map(|(t, _)| (t.id, t.title.as_str()))
         .collect();
+    let ids: Vec<ThreadId> = listed.iter().map(|(t, _)| t.id).collect();
+    let last = auth.rt.chat.last_turn_times(&ctx, &ids).await?;
+    let running = extras
+        .runs
+        .running_threads(auth.identity.tenant, auth.identity.person);
     let threads: Vec<Value> = listed
         .iter()
         .map(|(t, role)| {
@@ -408,16 +419,32 @@ pub async fn list_threads(auth: Authed) -> ApiResult<Json<Value>> {
                 .origin
                 .as_ref()
                 .and_then(|o| titles.get(&o.parent).copied());
-            thread_row(t, *role, parent)
+            let mut row = thread_row(t, *role, parent);
+            row["running"] = json!(running.contains(&t.id));
+            row["last_turn_at"] = json!(last.get(&t.id));
+            row
         })
         .collect();
     Ok(Json(json!({ "threads": threads })))
 }
 
-pub async fn get_thread(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn get_thread(
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
     let view = auth.rt.chat.thread(&auth.ctx(), id).await?;
-    Ok(Json(thread_detail(&auth, view).await?))
+    let mut out = thread_detail(&auth, view).await?;
+    // Only the caller's own run counts (spec 0229): another member's answer in progress is
+    // not shown.
+    out["running"] = json!(
+        extras
+            .runs
+            .working_in(auth.identity.tenant, auth.identity.person, id)
+            .is_some()
+    );
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -576,6 +603,8 @@ pub struct ThreadAskBody {
     attachments: Vec<String>,
 }
 
+/// Asks in a thread as a run the server owns (spec 0229): the run is registered before it is
+/// spawned, and the response follows it. Closing the response never stops the run.
 pub async fn ask_thread(
     State(state): State<ApiState>,
     axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
@@ -600,19 +629,26 @@ pub async fn ask_thread(
         || crate::files::thread_attachments(&auth, id)
             .await
             .is_some_and(|a| !a.items.is_empty());
-    let (tx, rx) = mpsc::channel(64);
+    let run = extras.runs.start(
+        auth.identity.tenant,
+        auth.identity.person,
+        id,
+        body.message.trim(),
+    )?;
+    let stream = Run::follow(run.clone());
     tokio::spawn(async move {
-        let sink = ChannelSink::new(tx.clone()).quoting_for(&auth);
+        let sink = RunSink::new(run.clone(), &auth);
+        let stop = run.stop_signal().clone();
         let asked = if with_files {
             auth.rt
-                .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, now())
+                .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, &stop, now())
                 .await
         } else {
             auth.rt
-                .chat_ask(&ctx, id, &body.message, &sink, now())
+                .chat_ask(&ctx, id, &body.message, &sink, &stop, now())
                 .await
         };
-        match asked {
+        let (end, turn) = match asked {
             Ok(asked) => {
                 if !attach.is_empty() {
                     // Ids only: never the files' names or text.
@@ -627,21 +663,28 @@ pub async fn ask_thread(
                 if let Ok(files) = auth.rt.files() {
                     crate::quotes::quote_turns(files, &ctx, &mut [&mut turn]).await;
                 }
-                let _ = tx.send(Ok(event("turn", &turn))).await;
+                run.push("turn", turn);
                 if let Some(capture) = &asked.capture {
-                    let _ = tx.send(Ok(event("capture", &capture_json(capture)))).await;
+                    run.push("capture", capture_json(capture));
                 }
+                (RunState::Done, Some(asked.turn.id))
+            }
+            Err(RuntimeError::Chat(ko_chat::ChatError::Stopped)) => {
+                run.push("stopped", json!({}));
+                (RunState::Stopped, None)
             }
             Err(e) => {
                 let api: ApiError = e.into();
-                let _ = tx.send(Ok(event("error", &api.body()))).await;
+                run.push("error", api.body());
+                (RunState::Error, None)
             }
-        }
+        };
         // With an inline worker the queued `Remember` runs before the stream closes, so a
         // memory made from this turn exists once the client sees the end of the stream.
         settle(&state).await;
+        run.finish(end, turn);
     });
-    Ok(Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 // ---------------------------------------------------------------- captures, corrections, ratings

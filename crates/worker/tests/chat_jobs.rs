@@ -64,9 +64,16 @@ async fn chat_ask_meters_and_queues_remember() {
 
     let sink = CollectSteps::new();
     let asked =
-        t.rt.chat_ask(&ctx, thread.id, "How does Acme pay?", &sink, ts())
-            .await
-            .unwrap();
+        t.rt.chat_ask(
+            &ctx,
+            thread.id,
+            "How does Acme pay?",
+            &sink,
+            &ko_chat::Stop::new(),
+            ts(),
+        )
+        .await
+        .unwrap();
     assert!(matches!(asked.turn.outcome, Outcome::Answered(_)));
     assert_eq!(e.totals(t.id()).await[&Metric::Questions], 1);
     let job = e.queue.next().await.unwrap();
@@ -111,9 +118,16 @@ async fn remember_job_stores_memory_via_the_model() {
     let ctx = t.admin_ctx();
     let thread = t.rt.chat.create_thread(&ctx, None, ts()).await.unwrap();
     let sink = CollectSteps::new();
-    t.rt.chat_ask(&ctx, thread.id, "keep answers short", &sink, ts())
-        .await
-        .unwrap();
+    t.rt.chat_ask(
+        &ctx,
+        thread.id,
+        "keep answers short",
+        &sink,
+        &ko_chat::Stop::new(),
+        ts(),
+    )
+    .await
+    .unwrap();
     // The default Memory reply adds nothing: the job completes cleanly.
     let worker = Worker::new(e.rt.clone());
     assert_eq!(worker.run_until_idle(ts()).await, 1);
@@ -147,9 +161,16 @@ async fn save_capture_queues_ingest_and_correct_queues_detect() {
         "standalone_question": "", "intent": "statement", "noted": "Gamma pays net 45."
     });
     let asked =
-        t.rt.chat_ask(&ctx, thread.id, "Gamma pays net 45.", &sink, ts())
-            .await
-            .unwrap();
+        t.rt.chat_ask(
+            &ctx,
+            thread.id,
+            "Gamma pays net 45.",
+            &sink,
+            &ko_chat::Stop::new(),
+            ts(),
+        )
+        .await
+        .unwrap();
     let proposal = asked.capture.unwrap();
     Worker::new(e.rt.clone()).run_until_idle(ts()).await;
     let claims_before = t.claims().await.len();
@@ -171,9 +192,16 @@ async fn save_capture_queues_ingest_and_correct_queues_detect() {
     // A correction of a cited claim queues Detect, which opens a conflict.
     *e.router_reply.lock().unwrap() = router(&["acme"]);
     let asked =
-        t.rt.chat_ask(&ctx, thread.id, "How does Acme pay?", &sink, ts())
-            .await
-            .unwrap();
+        t.rt.chat_ask(
+            &ctx,
+            thread.id,
+            "How does Acme pay?",
+            &sink,
+            &ko_chat::Stop::new(),
+            ts(),
+        )
+        .await
+        .unwrap();
     let Outcome::Answered(answer) = &asked.turn.outcome else {
         panic!("{:?}", asked.turn.outcome)
     };
@@ -258,7 +286,9 @@ async fn ask_about(e: &Env, t: &T, term: &str, q: &str) {
     let ctx = t.admin_ctx();
     let thread = t.rt.chat.create_thread(&ctx, None, ts()).await.unwrap();
     let sink = CollectSteps::new();
-    let asked = t.rt.chat_ask(&ctx, thread.id, q, &sink, ts()).await;
+    let asked =
+        t.rt.chat_ask(&ctx, thread.id, q, &sink, &ko_chat::Stop::new(), ts())
+            .await;
     assert!(matches!(asked.unwrap().turn.outcome, Outcome::Answered(_)));
 }
 

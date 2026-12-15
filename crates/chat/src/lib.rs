@@ -18,7 +18,8 @@ pub use erase::{RecordErasure, TextErasure};
 pub use types::{
     Asked, CaptureProposal, ChatConfig, ChatError, ChatSettings, Feedback, ForkMode, Forked,
     Memory, MemoryId, MemoryKind, Origin, OriginKind, ProposalId, ProposalKind, ProposalStatus,
-    Rating, Saved, Thread, ThreadId, ThreadRole, ThreadView, TopicStats, Turn, TurnId, TurnView,
+    Rating, Saved, Stop, Thread, ThreadId, ThreadRole, ThreadView, TopicStats, Turn, TurnId,
+    TurnView,
 };
 
 pub use memory::rejection_kind as memory_rejection_kind;

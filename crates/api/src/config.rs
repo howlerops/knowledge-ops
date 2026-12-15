@@ -22,6 +22,8 @@
 //!   [`crate::Quotas`].
 //! - `KO_SLACK_SIGNING_SECRET`, `KO_SLACK_BOT_TOKEN`, optional `KO_SLACK_API_BASE`: mount the
 //!   Slack routes.
+//! - `KO_MAX_RUNS_PER_PERSON` (1 to 20, default 3): answers one person may have running at once
+//!   (spec 0229); see [`crate::max_runs_from`].
 //! - `KO_ERASURE_PURGE_DAYS` (1 to 365, default 30): days within which the text of an erased item
 //!   is purged from stored history and every older backup must have expired (ADR 0014).
 //! - `KO_DEV_ACCESS` (`tenant-slug:email,...`), `KO_DEV_REPO` (`owner/name`), `KO_DEV_WORKFLOW`
@@ -870,6 +872,7 @@ pub async fn assemble(
     let chat_retry = chat_retry_from(get)?;
     tenant_egress_from(get)?;
     let purge_days = erasure_purge_days_from(get)?;
+    let max_runs = crate::runs::max_runs_from(&get_).map_err(err)?;
     let job_lease = crate::job_lease_from(get).map_err(err)?;
     let coalesce = crate::serve::ingest_coalesce_from(get).map_err(err)?;
     let pack_delay = crate::serve::pack_refresh_delay_from(get).map_err(err)?;
@@ -976,6 +979,7 @@ pub async fn assemble(
             slack,
             tickets,
             dev,
+            runs: crate::Runs::new(max_runs),
         },
         indexed,
         text_index_on_disk,
