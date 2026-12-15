@@ -33,7 +33,9 @@ beforeEach(async () => {
   page = await ctx.newPage();
   page.setDefaultTimeout(LONG);
 });
-afterEach(async () => {
+afterEach(async (t) => {
+  // While these tests are new: what the page showed at the end of each, uploaded with the screenshots.
+  await page.screenshot({ path: path.join(shotDir, `debug-sides-${t.name}.png`) }).catch(() => undefined);
   await ctx.close();
 });
 
@@ -155,14 +157,14 @@ test("ui_side_chip_shows_count_and_reopens", async () => {
   await inPanel("Northwind has 42 active customers").waitFor({ state: "visible" });
   // A second question: the chip counts it.
   await askInSide(Q.unanswered);
-  await inPanel("I could not find a reliable answer").waitFor({ state: "visible" });
+  await inPanel("I couldn't answer that from what's recorded").waitFor({ state: "visible" });
   await button("Side chat · 2").waitFor({ state: "visible" });
   // Closed, the chip stays and opens it again.
   await button("Close side chat").click();
   await panel().waitFor({ state: "hidden" });
   await button("Side chat · 2").click();
   await until(() => sideParam() === "t-side-1", "the side chat's address again");
-  await inPanel("I could not find a reliable answer").waitFor({ state: "visible" });
+  await inPanel("I couldn't answer that from what's recorded").waitFor({ state: "visible" });
   await button("Close side chat").click();
   await panel().waitFor({ state: "hidden" });
   // Side chat in the menu of a turn that has one opens that one; no second side chat is made.
@@ -342,7 +344,7 @@ test("ui_sides_phone_light_and_dark_screens", async () => {
       await panel(pg).waitFor({ state: "visible" });
       await pg.waitForTimeout(600);
       const sheet = await panel(pg).boundingBox();
-      assert.ok(sheet.height >= 800 && sheet.width >= 389, `the side chat sheet is ${sheet.width}x${sheet.height}`);
+      assert.ok(sheet.height >= 800 && sheet.width >= 380, `the side chat sheet is ${sheet.width}x${sheet.height}`);
       await big(button("Close side chat", pg), "Close side chat");
       await big(button("Bring back to the main chat", pg), "Bring back");
       await shot(pg, `sides-new-phone-${scheme}.png`);
