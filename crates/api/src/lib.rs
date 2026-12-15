@@ -275,6 +275,9 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/threads/{id}/stop", post(runs::stop))
         .route("/v1/runs", get(runs::list))
         .route("/v1/threads/{id}/fork", post(chat::fork_thread))
+        // Side chats on a turn, and bringing them back (spec 0231).
+        .route("/v1/threads/{id}/sides", post(chat::open_side))
+        .route("/v1/threads/{id}/bring-back", post(chat::bring_back))
         .route("/v1/captures/{id}/save", post(chat::save_capture))
         .route("/v1/captures/{id}/dismiss", post(chat::dismiss_capture))
         .route("/v1/turns/{id}/corrections", post(chat::correct_turn))

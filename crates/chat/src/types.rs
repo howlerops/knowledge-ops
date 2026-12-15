@@ -109,7 +109,7 @@ pub enum OriginKind {
     Branch,
     /// New chat from here: a summary of the readable turns up to one turn is carried.
     Split,
-    /// A side chat anchored to one turn (wave 121). Not made in this crate yet.
+    /// A side chat anchored to one turn (spec 0231): it lives in the parent's own scope.
     Side,
 }
 
@@ -182,8 +182,34 @@ pub struct Turn {
     pub outcome: Outcome,
     pub focus: Vec<NodeId>,
     pub at: DateTime<Utc>,
+    /// Set on a turn that brought a side chat back into its parent (spec 0231).
+    #[serde(default)]
+    pub from_side: Option<FromSide>,
 }
 node_type!(Turn);
+
+/// The side chat a bring-back turn summarises (spec 0231).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FromSide {
+    pub thread: ThreadId,
+    /// Who asked the summarised turns (for erasure).
+    pub askers: BTreeSet<PersonId>,
+    /// What the summarised answers drew on (claims, conflicts, packs; no text), so the turn is
+    /// left out of later context once a reader can no longer read all of it (spec 0218), and
+    /// the purge finds it when one of those claims is erased.
+    #[serde(default)]
+    pub drew_on: Vec<ko_answer::Answered>,
+}
+
+/// A side chat as `ChatEngine::sides_of` lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideSummary {
+    pub thread: Thread,
+    /// The parent's turn the side chat is anchored to.
+    pub anchor: TurnId,
+    /// The side chat's turns the caller can read.
+    pub turns: usize,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
@@ -415,6 +441,15 @@ pub enum ChatError {
     /// The ask was stopped before its turn began to be stored (spec 0229): nothing was stored.
     #[error("the answer was stopped")]
     Stopped,
+    /// A side chat has its parent's audience: it is shared and unshared with the parent only.
+    #[error("a side chat follows its parent's sharing")]
+    SideFollowsParent,
+    /// The thread is not a side chat.
+    #[error("the thread is not a side chat")]
+    NotASide,
+    /// The side chat has no turn the caller can read to bring back.
+    #[error("there is no turn the caller can read to bring back")]
+    NothingToBring,
 }
 
 /// Where a [`Stop`] stands: an ask still running, stopped, or past the point of no return

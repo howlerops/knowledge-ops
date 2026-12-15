@@ -134,6 +134,12 @@ pub const DERIVED_TEXT: &[DerivedText] = &[
     },
     DerivedText {
         ty: "Turn",
+        fields: "outcome text of a turn that brought a side chat back",
+        treatment: Treatment::Purged,
+        how: "versions whose `from_side.drew_on` (what the summarised answers drew on) includes an erased claim: the summary text becomes [erased]",
+    },
+    DerivedText {
+        ty: "Turn",
         fields: "message, standalone_question, noted, tool details",
         treatment: Treatment::Reported,
         how: "the asker's own words; a turn that was captured as an erased source is counted in the report",
@@ -382,6 +388,35 @@ fn mentions(value: &Value, ids: &BTreeSet<String>) -> bool {
     }
 }
 
+/// Sets every string under a `text` key anywhere in `value` to `[erased]`. Returns whether
+/// anything changed.
+fn blank_texts(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = false;
+            for (k, v) in map.iter_mut() {
+                if k == "text" && v.is_string() {
+                    if *v != erased_value() {
+                        *v = erased_value();
+                        changed = true;
+                    }
+                } else {
+                    changed |= blank_texts(v);
+                }
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for v in items {
+                changed |= blank_texts(v);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
 fn scrub_answers(value: &mut Value, erased: &BTreeSet<String>) -> bool {
     match value {
         Value::Object(map) => {
@@ -542,6 +577,20 @@ fn decide(plan: &PurgePlan, history: &History) -> Decisions {
         for key in ["outcome", "steps"] {
             if let Some(v) = props.get_mut(key) {
                 changed |= scrub_answers(v, &claims);
+            }
+        }
+        // A turn that brought a side chat back (spec 0231) summarises answers it does not
+        // quote: what they drew on is in `from_side.drew_on`.
+        let summarised_erased = node
+            .props
+            .get("from_side")
+            .and_then(|f| f.get("drew_on"))
+            .is_some_and(|v| mentions(v, &claims));
+        if summarised_erased {
+            for key in ["outcome", "steps"] {
+                if let Some(v) = props.get_mut(key) {
+                    changed |= blank_texts(v);
+                }
             }
         }
         if changed {

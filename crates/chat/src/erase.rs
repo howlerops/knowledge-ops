@@ -28,7 +28,8 @@ use crate::types::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextErasure {
     /// Turns the person asked that were blanked (question, rewritten question, answer text
-    /// and quoted evidence), in threads of any owner.
+    /// and quoted evidence), in threads of any owner, and turns that brought back a side chat
+    /// in which they asked (spec 0231).
     pub turns: Vec<ko_kernel::NodeId>,
     /// Threads the person owns whose title was blanked.
     pub titles: usize,
@@ -116,7 +117,14 @@ impl ChatEngine {
             let mut turns: Vec<Record<Turn>> = Vec::new();
             for n in view.nodes_of_type(&TypeName::new(Turn::TYPE)).await? {
                 let rec = record_of::<Turn>(&n)?;
-                if rec.value.asker == person && blanked_turn(&rec.value) != rec.value {
+                // A turn that brought a side chat back (spec 0231) summarises its askers' words.
+                let covers = rec.value.asker == person
+                    || rec
+                        .value
+                        .from_side
+                        .as_ref()
+                        .is_some_and(|s| s.askers.contains(&person));
+                if covers && blanked_turn(&rec.value) != rec.value {
                     turns.push(rec);
                 }
             }

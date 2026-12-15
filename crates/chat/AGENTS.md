@@ -168,3 +168,42 @@ same layer as `skills` and `connectors`.
 until `Stop::begin_storing` (one atomic step, so a stop and the start of storing cannot both
 win); after that the turn is stored and the caller reports `finishing`. A stopped ask stores no
 turn, but the answer engine may already have queued an unanswered question.
+
+## Side chats (spec 0231, ADR 0023 rule 4)
+
+- A side chat is a `Thread` with origin `Side` (anchor `turn`, `at_index`, no audience), owner its
+  creator, no participants or viewers of its own, stored **in the parent's own `People` scope**
+  (no new scope) and linked `side_of` (side -> parent). Its turns, summary, proposals and feedback
+  are ordinary chat records, so no other crate's list of chat types needs a new name.
+- `load_thread` on a side reads the parent through the caller's view: no parent, no side
+  (`UnknownThread`). The role is the caller's role in the parent, except that the creator is
+  `Owner` while they are not a viewer of the parent. Rename/delete: the creator or the parent's
+  owner. `share`/`unshare` on a side is `SideFollowsParent` (checked after the read, so an outsider
+  still gets `UnknownThread`). Sharing the parent rewrites the scope both use, so the side follows.
+- `open_side`: owner or participant of the parent (viewer `ReadOnly`), on a parent turn the caller
+  reads; on a side, or a turn of another thread or unreadable, `UnknownTurn`.
+- `prepare` for a side: the parent's turns with `index <= at_index` that the asker reads and
+  `still_readable`, then the side's own visible turns; the newest `history_turns` of that sequence,
+  the anchor always kept (it replaces the oldest of a full window). Every parent turn used is in
+  `sources`. The parent's summary and carried summary are not used; the side's own summary is, by
+  the usual rule. Focus and last subjects come from the whole sequence.
+- `list_threads` skips sides; `forks_of` lists none; `sides_of` reads `side_of` edges with the system
+  view and keeps the sides the caller's view reads, with the count of their readable turns.
+- `bring_back`: owner or participant (role computed as above; viewer `ReadOnly`); `NotASide` for a
+  thread the caller reads that is not a side; the side's turns the caller reads and `still_readable`,
+  none is `NothingToBring` (an addition to the contract) with no model call. One `Purpose::Summary`
+  call (120 words, `{summary}`), then the commit re-reads and, if the set changed, asks again (at
+  most 3 rounds, as a split). Stored as a parent turn (message empty, intent `Other`, outcome
+  `Noted`, focus union cut to 12) with `from_side { thread, askers, drew_on }` (`drew_on`, an
+  addition: what the summarised answers cited, no text, as `CarriedSummary.drew_on`). Labels and
+  restrictive scopes from `restrictions` over the summarised turns, plus the parent scope.
+- `still_readable` also checks a turn's `from_side.drew_on` (spec 0218), so a bring-back turn is left
+  out of history once its summarised claims are unreadable. The graph purge blanks a bring-back
+  turn's outcome text when `from_side.drew_on` cites an erased claim (`ko-graph` purge.rs).
+- Deleting a parent deletes its sides (threads, turns, summaries, proposals, feedback) in the same
+  commit and the shared scope once; deleting a side never deletes the scope. Forking a side is
+  `UnknownThread`; forking a parent copies none of its sides (side turns are `turn_of` the side).
+- `erase_person_text` blanks a turn whose `from_side.askers` holds the person (counted in `turns`).
+- Known gap (not this crate): `ko-files` refuses a thread placement/target for the people in the
+  Thread node's `viewers`; a side has none, so it relies on the API refusing viewers before asking.
+- Tests: `tests/sides.rs`; HTTP `crates/api/tests/chat_sides.rs`.

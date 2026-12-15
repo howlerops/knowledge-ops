@@ -57,6 +57,15 @@ pub(crate) fn outcome_text(outcome: &Outcome) -> String {
 /// Whether the person may still read everything a turn's answer drew on (spec 0218). A turn
 /// that is not an answer drew on no claim.
 pub(crate) async fn still_readable(view: &View, turn: &Turn) -> Result<bool, ChatError> {
+    // A turn that brought a side chat back (spec 0231) summarises answers: it is readable in
+    // full only while everything they drew on is.
+    if let Some(side) = &turn.from_side {
+        for a in &side.drew_on {
+            if !answer_sources_readable(view, a).await? {
+                return Ok(false);
+            }
+        }
+    }
     match &turn.outcome {
         Outcome::Answered(a) => Ok(answer_sources_readable(view, a).await?),
         _ => Ok(true),
@@ -180,9 +189,44 @@ impl ChatEngine {
                 visible.push(t.value);
             }
         }
+        let side = user
+            .record::<Thread>(thread.into())
+            .await?
+            .and_then(|t| t.value.origin.clone())
+            .filter(|o| o.kind == crate::types::OriginKind::Side);
+        // A side chat (spec 0231) reads its parent up to the anchor first: the parent's turns
+        // the asker can read and still read in full (spec 0218), then its own turns.
+        let mut sequence: Vec<Turn> = Vec::new();
+        if let Some(origin) = &side {
+            for t in self.turns_of(&sys, origin.parent).await? {
+                if t.value.index <= origin.at_index
+                    && user.node(t.value.id.into()).await?.is_some()
+                    && still_readable(&user, &t.value).await?
+                {
+                    sequence.push(t.value);
+                }
+            }
+        }
+        let own_from = sequence.len();
+        sequence.extend(visible);
         let keep = self.config.history_turns;
-        let split = visible.len().saturating_sub(keep);
-        let (older, recent) = visible.split_at(split);
+        let split = sequence.len().saturating_sub(keep);
+        let (before, window) = sequence.split_at(split);
+        let mut recent: Vec<&Turn> = window.iter().collect();
+        // A side chat always keeps its anchor.
+        if let Some(origin) = &side
+            && let Some(anchor) = before.iter().find(|t| t.id == origin.turn)
+        {
+            if keep > 0 && recent.len() >= keep {
+                recent.remove(0);
+            }
+            recent.insert(0, anchor);
+        }
+        // The thread's own turns that are not in the window: its summary covers them.
+        let older: Vec<&Turn> = sequence[own_from..]
+            .iter()
+            .filter(|t| !recent.iter().any(|r| r.id == t.id))
+            .collect();
         // A turn's labels were fixed when it was written. An answer built on a claim the
         // person can no longer read (relabelled, erased) is not shown to the model again
         // (spec 0218): it may hold that claim's text.
@@ -209,7 +253,7 @@ impl ChatEngine {
         // them is no longer readable in full (spec 0218).
         let mut summary = self.visible_summary(&user, thread).await?;
         if summary.is_some() {
-            for t in older {
+            for t in older.iter().copied() {
                 if !still_readable(&user, t).await? {
                     summary = None;
                     break;
@@ -233,8 +277,10 @@ impl ChatEngine {
             (None, s) => s.map(|s| s.text),
         };
 
+        // Focus and the last subjects come from the whole sequence (for a side chat, the
+        // parent's turns up to the anchor too).
         let mut focus: Vec<NodeId> = Vec::new();
-        for t in visible.iter().rev() {
+        for t in sequence.iter().rev() {
             for f in &t.focus {
                 if !focus.contains(f) && focus.len() < MAX_FOCUS {
                     focus.push(*f);
@@ -244,7 +290,7 @@ impl ChatEngine {
 
         // The subjects of the most recent answered turn (spec 0061), for a follow-up that
         // refers back and still names nothing after the router's second attempt.
-        let last_subjects: Vec<NodeId> = visible
+        let last_subjects: Vec<NodeId> = sequence
             .iter()
             .rev()
             .find(|t| matches!(t.outcome, Outcome::Answered(_)) && !t.focus.is_empty())
@@ -390,6 +436,7 @@ impl ChatEngine {
             outcome: asked.outcome.clone(),
             focus,
             at: now,
+            from_side: None,
         };
         tx.put(Record {
             value: turn.clone(),

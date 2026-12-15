@@ -55,7 +55,7 @@ struct Plan {
 }
 
 /// The parts of an answer that say what it drew on, without any text.
-fn drew_on(answered: &Answered) -> Answered {
+pub(crate) fn drew_on(answered: &Answered) -> Answered {
     let mut a = answered.clone();
     a.text = String::new();
     for c in &mut a.citations {
@@ -157,7 +157,11 @@ impl ChatEngine {
     }
 
     /// The caller's own view at the commit `sys` reads.
-    async fn user_view_at(&self, ctx: &TenantCtx, sys: &View) -> Result<View, ChatError> {
+    pub(crate) async fn user_view_at(
+        &self,
+        ctx: &TenantCtx,
+        sys: &View,
+    ) -> Result<View, ChatError> {
         Ok(self
             .graph
             .view(ctx, &Ref::Commit(sys.commit().clone()))

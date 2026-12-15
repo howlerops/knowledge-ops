@@ -477,7 +477,7 @@ impl Files {
                     .await?
                     .filter(|n| n.ty.as_str() == "Thread")
                     .ok_or(FilesError::BadPlacement)?;
-                if prop_has_person(&node, "viewers", person) {
+                if thread_viewer(view, &node, person).await? {
                     return Err(FilesError::ReadOnly);
                 }
                 let ids = node.scopes.clone();
@@ -1215,7 +1215,7 @@ impl Files {
                     .await?
                     .filter(|n| n.ty.as_str() == "Thread")
                     .ok_or(FilesError::BadTarget)?;
-                if prop_has_person(&node, "viewers", person) {
+                if thread_viewer(view, &node, person).await? {
                     return Err(FilesError::ReadOnly);
                 }
                 Ok(((*id).into(), Vec::new()))
@@ -1876,6 +1876,31 @@ pub(crate) fn visible(principal: &Principal, stored: &Stored) -> bool {
                 || principal.person == Some(stored.item.uploader)
         }
         _ => true,
+    }
+}
+
+/// Whether `person` only views the thread `node`: listed among its viewers, or, for a side
+/// chat (spec 0231, which keeps no people of its own), among its parent's viewers.
+async fn thread_viewer(view: &View, node: &Node, person: PersonId) -> Result<bool, FilesError> {
+    if prop_has_person(node, "viewers", person) {
+        return Ok(true);
+    }
+    let Some(origin) = node.props.get("origin").filter(|o| !o.is_null()) else {
+        return Ok(false);
+    };
+    if origin.get("kind").and_then(Value::as_str) != Some("side") {
+        return Ok(false);
+    }
+    let parent = origin
+        .get("parent")
+        .cloned()
+        .and_then(|p| serde_json::from_value::<NodeId>(p).ok());
+    let Some(parent) = parent else {
+        return Ok(true);
+    };
+    match view.node(parent).await? {
+        Some(p) => Ok(prop_has_person(&p, "viewers", person)),
+        None => Ok(true),
     }
 }
 

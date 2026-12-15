@@ -313,6 +313,21 @@ fn chat(e: &ChatError) -> ApiError {
         ChatError::Stopped => {
             ApiError::conflict("stopped", "the answer was stopped and nothing was saved")
         }
+        // Spec 0231: a side chat has its parent's audience.
+        ChatError::SideFollowsParent => ApiError::conflict(
+            "side_follows_parent",
+            "a side chat is shared with its main chat; share the main chat instead",
+        ),
+        ChatError::NotASide => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_a_side",
+            "this conversation is not a side chat",
+        ),
+        ChatError::NothingToBring => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "nothing_to_bring",
+            "there is no turn you can read to bring back",
+        ),
     }
 }
 
