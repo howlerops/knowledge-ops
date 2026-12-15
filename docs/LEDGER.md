@@ -249,7 +249,7 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0223 | Who may use the dev panel, edited in the app by the operator | 116 | code | claude-code-standard | landed | 1d357c0 |
 | 0224 | Conflicts list, count and MCP tool leave out a conflict with a side the caller can't read; ui.yml runs on deploy requests so a deploy from main can pass the gate | 117 | code | claude-code-standard | landed | 675928f |
 | 0225 | Claim extraction makes its model calls beside the lane: the extractor split into a plan and a write, the staged ingest group extracts window by window without holding the lane | 117 | code | claude-code-standard | landed | 675928f |
-| 0226 | Correction checks, re-check batches and interview work make their model calls beside the lane: Detect and each re-check batch plan beside it and apply on it, interview work answers and ingests a finished interview through the staged path | 118 | code | claude-code-standard | ready |  |
+| 0226 | Correction checks, re-check batches and interview work make their model calls beside the lane: Detect and each re-check batch plan beside it and apply on it, interview work answers and ingests a finished interview through the staged path | 118 | code | claude-code-standard | landed | b5668b9 |
 
 <!-- adlc:end -->
 
