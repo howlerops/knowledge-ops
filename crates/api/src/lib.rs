@@ -259,6 +259,7 @@ fn api_routes() -> Router<ApiState> {
             put(chat::share_thread).delete(chat::unshare_thread),
         )
         .route("/v1/threads/{id}/ask", post(chat::ask_thread))
+        .route("/v1/threads/{id}/fork", post(chat::fork_thread))
         .route("/v1/captures/{id}/save", post(chat::save_capture))
         .route("/v1/captures/{id}/dismiss", post(chat::dismiss_capture))
         .route("/v1/turns/{id}/corrections", post(chat::correct_turn))

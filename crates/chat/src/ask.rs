@@ -56,7 +56,7 @@ pub(crate) fn outcome_text(outcome: &Outcome) -> String {
 
 /// Whether the person may still read everything a turn's answer drew on (spec 0218). A turn
 /// that is not an answer drew on no claim.
-async fn still_readable(view: &View, turn: &Turn) -> Result<bool, ChatError> {
+pub(crate) async fn still_readable(view: &View, turn: &Turn) -> Result<bool, ChatError> {
     match &turn.outcome {
         Outcome::Answered(a) => Ok(answer_sources_readable(view, a).await?),
         _ => Ok(true),
@@ -186,6 +186,19 @@ impl ChatEngine {
         if summary.is_some() {
             sources.push(summary_id(thread));
         }
+        // A new chat from here carries a summary of the chat it came from (spec 0227): given
+        // before the thread's own summary, and a basis of the turn, when the asker may read it.
+        let carried = self.visible_carried(&user, thread).await?;
+        if carried.is_some() {
+            sources.push(crate::fork::carried_id(thread));
+        }
+        let summary = match (carried, summary) {
+            (Some(c), s) => Some(Self::carried_context(
+                &c.text,
+                s.as_ref().map(|s| s.text.as_str()),
+            )),
+            (None, s) => s.map(|s| s.text),
+        };
 
         let mut focus: Vec<NodeId> = Vec::new();
         for t in visible.iter().rev() {
@@ -209,7 +222,7 @@ impl ChatEngine {
         Ok(Prepared {
             context: AskContext {
                 history,
-                summary: summary.map(|s| s.text),
+                summary,
                 focus,
                 last_subjects,
                 memories,

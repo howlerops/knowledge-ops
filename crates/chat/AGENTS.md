@@ -132,3 +132,32 @@ same layer as `skills` and `connectors`.
 - `prepare` keeps a prior turn as history only when `ko_answer::answer_sources_readable` holds for the asker now, and
   the running summary only when every visible turn older than the history window passes too. A turn's labels were
   fixed when it was written; this catches a later relabel or erasure. The user view in `prepare` has a memo.
+
+## Branch and new chat from here (spec 0227, ADR 0023)
+
+- `ChatEngine::fork(ctx, parent, at, mode, now)`: the caller must read the parent (any role, a viewer
+  too) and the turn `at` (`UnknownThread` / `UnknownTurn`; a side chat parent is `UnknownThread`).
+  The new thread is the caller's own, with its own new `People({caller})` scope (made as
+  `create_thread` makes it), an empty title and `origin` set.
+- Carried turns: the parent's turns with `index <= at.index` the caller's view reads **and**
+  `still_readable` (spec 0218); the rest count in `left_out`. None is `NothingToCarry`, nothing written.
+- Branch copies keep the source's labels and every scope of the source except the parent thread's
+  own (non-restrictive scopes are kept too: dropping one would only widen access), plus the new
+  thread's scope, plus the audience scope `People(parent members at fork time)` named
+  `fork-audience:<thread>` when those members are not exactly `{caller}`. Captures, feedback and
+  ratings are not copied.
+- Split: one `Purpose::Summary` call over the carried turns (no turn copied), stored as the
+  crate-private `CarriedSummary` (`det_id("carried", thread)`) with the union of their labels, scopes
+  as a branch's copies, `askers`, and `drew_on` (what the summarised answers cited, with no text).
+  The commit re-reads the parent; if the carried set changed while the model wrote, the summary is
+  asked for again (at most 3 rounds), never stored over a different set.
+- `prepare` (and `carried()`) reads the carried summary through the asker's view and uses it only when
+  every `drew_on` answer passes `answer_sources_readable` (spec 0218); then it is prefixed
+  "Earlier, in the chat this one came from: " before the thread summary and is a `basis` of the turn.
+- Deleting a fork deletes its audience scope and carried summary; deleting a parent leaves forks whole.
+  `erase_person_text` blanks carried summaries whose `askers` hold the person (counted in `summaries`);
+  `erase_person_records` blanks then deletes carried summaries of the person whose thread is gone.
+- Not yet listed by name in other crates (`ko-answer`/`ko-index` `NOT_KNOWLEDGE`, `ko-conflict`
+  `UNREAD_TYPES`, `ko-graph` purge `INTEREST`): `CarriedSummary`. Access is enforced by its labels
+  and scopes either way.
+- Tests: `tests/forks.rs`.

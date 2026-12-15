@@ -94,8 +94,56 @@ pub struct Thread {
     pub summarised_through: usize,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Set on a thread made from another one (spec 0227); `None` for every other thread, and
+    /// for threads stored before the field existed.
+    #[serde(default)]
+    pub origin: Option<Origin>,
 }
 node_type!(Thread);
+
+/// How a thread was made from another one (ADR 0023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginKind {
+    /// Branch from here: the readable turns up to one turn were copied.
+    Branch,
+    /// New chat from here: a summary of the readable turns up to one turn is carried.
+    Split,
+    /// A side chat anchored to one turn (wave 121). Not made in this crate yet.
+    Side,
+}
+
+/// Where a thread came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub kind: OriginKind,
+    pub parent: ThreadId,
+    /// The parent's turn the thread was made from (a side chat's anchor).
+    pub turn: TurnId,
+    /// That turn's index in the parent.
+    pub at_index: usize,
+    /// Branch and Split only: the scope made for the parent's audience (ADR 0023 rule 2), if
+    /// the parent had other members. Deleted with this thread.
+    #[serde(default)]
+    pub audience: Option<ko_kernel::ScopeId>,
+}
+
+/// Which kind of fork to make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkMode {
+    Branch,
+    Split,
+}
+
+/// The result of `ChatEngine::fork`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Forked {
+    pub thread: Thread,
+    /// Turns copied (Branch) or summarised (Split).
+    pub carried: usize,
+    /// Turns up to `at` the forker could not read, or whose answers they can no longer read.
+    pub left_out: usize,
+}
 
 impl Thread {
     /// Everyone in the thread's private scope.
@@ -268,6 +316,22 @@ pub(crate) struct ThreadSummary {
 }
 node_type!(ThreadSummary);
 
+/// The summary a new chat from here carries (spec 0227), labelled with the union of what the
+/// summarised turns carry and scoped like a branch's copies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CarriedSummary {
+    pub id: NodeId,
+    pub thread: ThreadId,
+    pub text: String,
+    /// Who asked the summarised turns (for erasure).
+    pub askers: BTreeSet<PersonId>,
+    /// What the summarised answers drew on (claims, conflicts, packs; no text), so the summary
+    /// is left out once a reader can no longer read all of it (spec 0218).
+    #[serde(default)]
+    pub drew_on: Vec<ko_answer::Answered>,
+}
+node_type!(CarriedSummary);
+
 /// The result of `ChatEngine::ask`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Asked {
@@ -346,4 +410,6 @@ pub enum ChatError {
     UnknownPerson(PersonId),
     #[error("a person's context may only act on their own turns here")]
     NotAllowed,
+    #[error("there is no turn the caller can read to carry into a new thread")]
+    NothingToCarry,
 }

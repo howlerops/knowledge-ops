@@ -8,6 +8,7 @@ use ko_kernel::TenantCtx;
 use ko_kernel::{Actor, Cause, KernelType, NodeId, Person, PersonId, Record, Scope, ScopeKind};
 
 use crate::engine::{ChatEngine, cut, det_id, person_of, record_of, retry};
+use crate::fork::carried_id;
 use crate::types::{
     CaptureProposal, ChatError, Feedback, Thread, ThreadId, ThreadRole, ThreadSummary, ThreadView,
     Turn, TurnView,
@@ -17,7 +18,7 @@ pub(crate) fn summary_id(thread: ThreadId) -> NodeId {
     det_id("summary", &thread.to_string())
 }
 
-fn scope_name(thread: ThreadId) -> String {
+pub(crate) fn scope_name(thread: ThreadId) -> String {
     format!("thread:{thread}")
 }
 
@@ -41,6 +42,7 @@ impl ChatEngine {
             summarised_through: 0,
             created_at: now,
             updated_at: now,
+            origin: None,
         };
         retry(|| self.create_once(ctx, &thread, now)).await?;
         Ok(thread)
@@ -187,7 +189,11 @@ impl ChatEngine {
                 .await?
                 .ok_or(ChatError::UnknownThread(id))?
                 .into_inner();
-            let mut doomed: Vec<NodeId> = vec![id.into(), summary_id(id)];
+            let mut doomed: Vec<NodeId> = vec![id.into(), summary_id(id), carried_id(id)];
+            // A fork's audience scope (spec 0227) was made for this thread alone.
+            if let Some(audience) = rec.value.origin.as_ref().and_then(|o| o.audience) {
+                doomed.push(audience.into());
+            }
             doomed.extend(
                 self.turns_of(&view, id)
                     .await?

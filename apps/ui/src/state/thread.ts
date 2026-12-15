@@ -15,6 +15,8 @@ import type {
   Rating,
   StoredTurn,
   ThreadDetail,
+  ThreadFork,
+  ThreadOrigin,
   ThreadPerson,
   ThreadRole,
   ThreadSummary,
@@ -116,6 +118,12 @@ export interface Thread {
   role: ThreadRole;
   people: ThreadPerson[];
   turns: Turn[];
+  /** Spec 0228: where the thread was made from (a branch or a new chat from a turn), or null. */
+  origin: ThreadOrigin | null;
+  /** A new chat from here: the summary it starts from, or null. */
+  carried: string | null;
+  /** The branches and new chats made from this thread that the reader can open, newest first. */
+  forks: ThreadFork[];
 }
 
 /** Recent: the server's list, newest activity first. */
@@ -152,6 +160,8 @@ export const running = computed(() => {
 });
 /** Viewers can read a thread but not ask in it. */
 export const canAsk = computed(() => (current()?.role ?? "owner") !== "viewer");
+/** Any answer of the open thread is still being written (Branch from here and New chat from here wait for it). */
+export const anyWorking = computed(() => (current()?.turns ?? []).some((t) => t.status === "working"));
 
 export function personName(id: string | null): string {
   if (id === null) return "You";
@@ -320,7 +330,29 @@ function fromDetail(d: ThreadDetail): Thread {
     role: d.role,
     people: d.people,
     turns: d.turns.map((t) => ("hidden" in t && t.hidden ? hiddenTurn(t) : fromStored(t as StoredTurn))),
+    // A server older than spec 0227 sends none of these.
+    origin: d.origin ?? null,
+    carried: d.carried ?? null,
+    forks: d.forks ?? [],
   };
+}
+
+/**
+ * A question to ask in a thread as soon as it is open (spec 0228: an edited question is asked in the branch made for it).
+ * The thread is opened by its address, so the question waits for the load; one is kept at a time.
+ */
+let askOnOpen: { thread: string; text: string } | null = null;
+
+export function askWhenOpened(thread: string, text: string): void {
+  askOnOpen = { thread, text };
+}
+
+/** The question kept for `thread`, taken (it is asked once). */
+function takeAskOnOpen(thread: string): string | null {
+  if (askOnOpen === null || askOnOpen.thread !== thread) return null;
+  const text = askOnOpen.text;
+  askOnOpen = null;
+  return text;
 }
 
 /** Opens a thread from the server (an address, a Recent row). */
@@ -341,6 +373,8 @@ export async function openThread(id: string): Promise<void> {
       current.set(fromDetail(d));
       threadLoad.set("idle");
     });
+    const waiting = takeAskOnOpen(id);
+    if (waiting !== null) askText(waiting);
   } catch (e) {
     if (mine !== run) return;
     // A thread you are not in does not exist for you: the server answers 404 and so do we.
@@ -571,23 +605,37 @@ export function removePending(id: string): void {
 
 /** Asks the composer's text: a new turn at the end of the open thread (or a new thread). */
 export function ask(): void {
-  const q = draft().trim();
+  submit(draft().trim(), true);
+}
+
+/**
+ * Asks `text` as a new turn without touching the composer: what the person was writing there, and the files they chose
+ * for it, stay for their own question (spec 0228: an edited question asked in a branch or a new chat).
+ */
+export function askText(text: string): void {
+  submit(text.trim(), false);
+}
+
+function submit(q: string, fromComposer: boolean): void {
   if (q === "" || running() || !canAsk()) return;
-  const turn = { ...fresh(q), files: pendingFiles() };
-  const attach = pendingFiles().map((f) => f.id);
+  const files = fromComposer ? pendingFiles() : [];
+  const turn = { ...fresh(q), files };
+  const attach = files.map((f) => f.id);
   batch(() => {
     current.update((th) =>
       th === null
-        ? { id: null, title: q, role: "owner", people: [], turns: [turn] }
+        ? { id: null, title: q, role: "owner", people: [], turns: [turn], origin: null, carried: null, forks: [] }
         : { ...th, turns: [...th.turns, turn] },
     );
-    draft.set("");
-    pendingFiles.set([]);
-    attachNote.set(null);
+    if (fromComposer) {
+      draft.set("");
+      pendingFiles.set([]);
+      attachNote.set(null);
+    }
     hintSeen.set(true);
     evidence.set(null);
   });
-  const change = pendingChange();
+  const change = fromComposer ? pendingChange() : null;
   if (change !== null) {
     batch(() => {
       changeFor.update((m) => ({ ...m, [turn.id]: { ...change, busy: false, error: null, saved: null } }));
@@ -773,6 +821,7 @@ export function newThread(): void {
 export function resetThreads(): void {
   controller?.abort();
   run++;
+  askOnOpen = null;
   batch(() => {
     threads.set([]);
     current.set(null);

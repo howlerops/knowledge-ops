@@ -206,6 +206,7 @@ pub(crate) const NOT_FOCUS: &[&str] = &[
 pub(crate) const NOT_KNOWLEDGE: &[&str] = &[
     "Thread",
     "ThreadSummary",
+    "CarriedSummary",
     "Turn",
     "Memory",
     "CaptureProposal",

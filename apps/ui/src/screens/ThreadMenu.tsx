@@ -1,6 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Menu, MenuItem } from "nsh/base";
 import { deleteCurrent, renameCurrent, threadAction } from "../state/thread";
+import { forksOpen } from "../state/forks";
 import { Button, FOCUS, TextButton } from "../ui/Button";
 import { touchMin } from "../state/shell";
 import { Field } from "../ui/Field";
@@ -44,8 +45,13 @@ async function confirmDelete(): Promise<void> {
   busy.set(false);
 }
 
-/** The "⋯" menu at the end of the header: Rename, Delete. */
-export function ThreadMenu(props: { title: string }) {
+/**
+ * The "⋯" menu at the end of the header: Branches (N) when branches or new chats were made from this conversation (spec
+ * 0228; anyone who can read it), then Rename and Delete for the owner.
+ */
+export function ThreadMenu(props: { title: string; owner?: boolean; forks?: number }) {
+  const owner = () => props.owner ?? true;
+  const forks = () => props.forks ?? 0;
   const trigger = (
     <View
       role="button"
@@ -64,23 +70,37 @@ export function ThreadMenu(props: { title: string }) {
       trigger={trigger}
       popupClass="w-56 rounded-(--radius-card) border border-border bg-surface p-1 shadow-float dark:shadow-float-dark"
     >
-      <MenuItem
-        onSelect={() => startRename(props.title)}
-        class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
-      >
-        <Icon name="pen" tone="text-2" />
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">Rename</Text>
-      </MenuItem>
-      <MenuItem
-        onSelect={() => {
-          threadAction.set({ error: null });
-          headerMode.set("delete");
-        }}
-        class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
-      >
-        <Icon name="trash" tone="danger" />
-        <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-danger">Delete conversation</Text>
-      </MenuItem>
+      {/* The list opens once the menu has closed (the menu gives the focus back to its button first). */}
+      <If when={forks() > 0}>
+        <MenuItem
+          onSelect={() => setTimeout(() => forksOpen.set(true), 50)}
+          accessibilityLabel={`Branches (${forks()})`}
+          style={{ minHeight: touchMin() }}
+          class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
+        >
+          <Icon name="fork" tone="text-2" />
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">{`Branches (${forks()})`}</Text>
+        </MenuItem>
+      </If>
+      <If when={owner()}>
+        <MenuItem
+          onSelect={() => startRename(props.title)}
+          class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
+        >
+          <Icon name="pen" tone="text-2" />
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-text">Rename</Text>
+        </MenuItem>
+        <MenuItem
+          onSelect={() => {
+            threadAction.set({ error: null });
+            headerMode.set("delete");
+          }}
+          class="h-9 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2"
+        >
+          <Icon name="trash" tone="danger" />
+          <Text class="text-(length:--fs-ui) leading-(--lh-ui) text-danger">Delete conversation</Text>
+        </MenuItem>
+      </If>
     </Menu>
   );
 }

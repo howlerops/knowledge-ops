@@ -304,6 +304,11 @@ fn chat(e: &ChatError) -> ApiError {
         ChatError::TextTooLong(n) => {
             ApiError::bad_request(format!("the text is longer than {n} characters"))
         }
+        ChatError::NothingToCarry => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "nothing_to_carry",
+            "there is no turn you can read to carry into a new chat",
+        ),
     }
 }
 

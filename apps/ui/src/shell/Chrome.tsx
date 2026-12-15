@@ -16,7 +16,8 @@ import { go, location, SCREENS } from "../state/router";
 import { can, forbids, signOut } from "../state/session";
 import { collapsed, drawerOpen, largeTitle, narrow, openCount, restricted, tabBarBottom, titleScroll } from "../state/shell";
 import { activeId, activeThread, goAsk, threads } from "../state/thread";
-import type { Me } from "../api";
+import { kindLabel, rowTitle } from "../state/forks";
+import type { Me, ThreadSummary } from "../api";
 import { safeArea } from "nsh";
 
 type ScreenId = (typeof SCREENS)[number]["id"];
@@ -74,6 +75,14 @@ function NavRow(props: { id: ScreenId; label: string; icon: IconName; rail: bool
   );
 }
 
+/** What a Recent row says to a screen reader beyond its title: a branch or a new chat (spec 0228), shared. */
+function rowDescription(t: ThreadSummary): string | undefined {
+  const parts: string[] = [];
+  if (t.origin_kind) parts.push(kindLabel(t.origin_kind));
+  if (t.shared || t.role !== "owner") parts.push(parts.length > 0 ? "shared conversation" : "Shared conversation");
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
+
 function Recent() {
   return (
     <View class="min-h-0 flex-1 gap-1">
@@ -87,15 +96,22 @@ function Recent() {
                   go({ screen: "ask", branch: null, thread: t().id });
                   drawerOpen.set(false);
                 }}
-                accessibilityLabel={`Recent: ${t().title || "New conversation"}`}
-                accessibilityDescription={t().shared || t().role !== "owner" ? "Shared conversation" : undefined}
+                accessibilityLabel={`Recent: ${rowTitle(t())}`}
+                accessibilityDescription={rowDescription(t())}
                 selected={screen() === "ask" && activeId() === t().id}
                 class={`h-(--control-h-sm) flex-row items-center gap-2 rounded-(--radius-pill) px-3 ${TC()} hover:bg-text/10 ${FOCUS} ${
                   screen() === "ask" && activeId() === t().id ? "bg-text/10" : ""
                 }`}
               >
+                <If when={t().origin_kind}>
+                  {(kind) => (
+                    <View accessibilityLabel={kindLabel(kind())} class="flex-none">
+                      <Icon name="fork" tone="text-2" />
+                    </View>
+                  )}
+                </If>
                 <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text" style={{ numberOfLines: 1 }}>
-                  {t().title || "New conversation"}
+                  {rowTitle(t())}
                 </Text>
                 <If when={t().shared || t().role !== "owner"}>
                   <Icon name="users" tone="text-2" />
@@ -575,9 +591,10 @@ export function MoreSheet(props: { me: Me }) {
             <Each of={threads().slice(0, 6)} key={(t) => t.id}>
               {(t) => (
                 <SheetRow
-                  icon="chat"
-                  label={`Recent: ${t().title || "New conversation"}`}
-                  text={t().title || "New conversation"}
+                  icon={t().origin_kind ? "fork" : "chat"}
+                  label={`Recent: ${rowTitle(t())}`}
+                  text={rowTitle(t())}
+                  description={t().origin_kind ? kindLabel(t().origin_kind ?? "branch") : undefined}
                   onPress={go2(() => go({ screen: "ask", branch: null, thread: t().id }))}
                 />
               )}

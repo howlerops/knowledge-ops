@@ -76,6 +76,7 @@ import type {
   Rating,
   ErasureList,
   RoleClearances,
+  Forked,
   ThreadDetail,
   ThreadRole,
   ThreadSummary,
@@ -437,6 +438,13 @@ export const api = {
   },
   createThread: (title?: string) => json<ThreadSummary>("POST", "/v1/threads", title ? { title } : {}),
   thread: (id: string) => json<ThreadDetail>("GET", `/v1/threads/${encodeURIComponent(id)}`),
+  /**
+   * POST /v1/threads/{id}/fork (spec 0227): a new private thread of the caller's made from `turn`. `branch` copies the turns
+   * up to it that the caller can read; `split` starts empty and carries a summary. 422 `nothing_to_carry` when there is
+   * nothing the caller may take; 404 for a thread or turn they cannot read. Anyone who can read the thread may fork it.
+   */
+  forkThread: (thread: string, turn: string, mode: "branch" | "split") =>
+    json<Forked>("POST", `/v1/threads/${encodeURIComponent(thread)}/fork`, { turn, mode }),
   /** Owner only. The server keeps the first 80 characters and answers with the summary. */
   renameThread: (id: string, title: string) =>
     json<ThreadSummary>("PATCH", `/v1/threads/${encodeURIComponent(id)}`, { title }),

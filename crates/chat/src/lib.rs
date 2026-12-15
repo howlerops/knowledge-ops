@@ -8,6 +8,7 @@ mod ask;
 mod capture;
 mod engine;
 mod erase;
+mod fork;
 mod memory;
 mod threads;
 mod types;
@@ -15,9 +16,9 @@ mod types;
 pub use engine::ChatEngine;
 pub use erase::{RecordErasure, TextErasure};
 pub use types::{
-    Asked, CaptureProposal, ChatConfig, ChatError, ChatSettings, Feedback, Memory, MemoryId,
-    MemoryKind, ProposalId, ProposalKind, ProposalStatus, Rating, Saved, Thread, ThreadId,
-    ThreadRole, ThreadView, TopicStats, Turn, TurnId, TurnView,
+    Asked, CaptureProposal, ChatConfig, ChatError, ChatSettings, Feedback, ForkMode, Forked,
+    Memory, MemoryId, MemoryKind, Origin, OriginKind, ProposalId, ProposalKind, ProposalStatus,
+    Rating, Saved, Thread, ThreadId, ThreadRole, ThreadView, TopicStats, Turn, TurnId, TurnView,
 };
 
 pub use memory::rejection_kind as memory_rejection_kind;

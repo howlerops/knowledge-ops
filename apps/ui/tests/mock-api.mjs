@@ -616,16 +616,31 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
   const TOKEN_TEAMS = { "person-ann": ["team-sales"], "person-lea": [] };
   const hasPerson = (th, who) => th.owner === who || who in th.members;
   const roleOf = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
+  // Spec 0227 rules 13 and 14: a fork names its parent's title only to a reader of the parent.
+  const parentTitle = (th, who) => {
+    if (!th.origin) return null;
+    const parent = state.threads.find((x) => x.id === th.origin.parent);
+    return parent && hasPerson(parent, who) ? parent.title : null;
+  };
   const summary = (th, who) => ({
     id: th.id, title: th.title, role: roleOf(th, who), owner: th.owner,
     shared: Object.keys(th.members).length > 0, created_at: th.created ?? th.updated, updated_at: th.updated,
+    origin_kind: th.origin && th.origin.kind !== "side" ? th.origin.kind : null,
+    parent_title: parentTitle(th, who),
   });
+  const turnReadable = (t, who) => !(t.clearedFor && !t.clearedFor.includes(who));
   const detail = (th, who) => ({
     ...summary(th, who),
     people: [{ person: th.owner, display_name: nameOf(th.owner), role: "owner" },
       ...Object.entries(th.members).map(([person, role]) => ({ person, display_name: nameOf(person), role }))],
-    turns: th.turns.map((t) => (t.clearedFor && !t.clearedFor.includes(who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : readerTurn(th, t, who))),
+    turns: th.turns.map((t) => (!turnReadable(t, who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : readerTurn(th, t, who))),
     attachments: chipsFor(th.files ?? [], who),
+    origin: th.origin ? { kind: th.origin.kind, parent: th.origin.parent, turn: th.origin.turn, at_index: th.origin.at_index, parent_title: parentTitle(th, who) } : null,
+    carried: th.carried ?? null,
+    forks: state.threads
+      .filter((x) => x.origin && x.origin.parent === th.id && x.origin.kind !== "side" && hasPerson(x, who))
+      .sort((a, b) => b.updated.localeCompare(a.updated))
+      .map((x) => ({ id: x.id, title: x.title, kind: x.origin.kind, updated_at: x.updated })),
   });
   const publicTurn = (t) => { const { clearedFor, fileIds, ...rest } = t; return rest; };
   const canRead = (f, who) => !f.erased && f.labels.every((l) => (CLEARED[who] ?? []).includes(l)) &&
@@ -966,6 +981,37 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       state.attachAsks.push({ thread: th.id, ids });
       th.files = [...new Set([...(th.files ?? []), ...ids])];
       return ask(req, res, body.message, who.person, th, ids);
+    }
+    // Spec 0227: Branch from here and New chat from here. Anyone who can read the thread may fork it (a viewer too); the
+    // new thread is the caller's own and private. A branch copies the turns up to the chosen one that the caller can read;
+    // a new chat copies none and carries a summary of them. `state.forkNothing` stands for the server finding nothing the
+    // caller may take (answers relabelled since, spec 0218): 422 `nothing_to_carry`.
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/fork$/)) && m === "POST") {
+      const th = mine().find((t) => t.id === r[1]);
+      if (!th) return noThread();
+      if (!["branch", "split"].includes(body.mode)) return err(res, 400, "bad_request", "mode must be branch or split");
+      if (typeof body.turn !== "string" || body.turn === "") return err(res, 400, "bad_request", "turn is required");
+      const at = th.turns.find((t) => t.id === body.turn);
+      if (!at || !turnReadable(at, who.person)) return err(res, 404, "unknown_turn", "not found");
+      (state.forks ??= []).push({ thread: th.id, turn: body.turn, mode: body.mode });
+      const upTo = th.turns.filter((t) => t.index <= at.index);
+      const readable = upTo.filter((t) => turnReadable(t, who.person));
+      if (readable.length === 0 || state.forkNothing) return err(res, 422, "nothing_to_carry", "there is nothing here you can carry over");
+      const now = new Date().toISOString();
+      const fork = { id: `t-${threadSeq++}`, title: "", owner: who.person, members: {}, turns: [], created: now, updated: now,
+        origin: { kind: body.mode, parent: th.id, turn: at.id, at_index: at.index } };
+      if (body.mode === "branch") {
+        fork.turns = readable.map((t, i) => {
+          const { clearedFor, ...rest } = t;
+          return { ...rest, id: `turn-${turnSeq++}`, index: i, capture: null, rating: null, steps: rest.steps.map((x) => ({ ...x })) };
+        });
+      } else {
+        fork.carried = `The conversation so far was about ${readable.map((t) => `"${t.message.trim().replace(/[.?!]+$/, "")}"`).join(", then ")}. ` +
+          "What was recorded was cited with its sources, and any open disagreement was named. The next question can pick up from there " +
+          "without repeating what was already established, and anything still uncertain is worth checking again before it is quoted.";
+      }
+      state.threads.push(fork);
+      return json(res, 201, { ...summary(fork, who.person), origin: detail(fork, who.person).origin, carried: body.mode === "branch" ? fork.turns.length : readable.length, left_out: upTo.length - readable.length });
     }
     if ((r = p.match(/^\/v1\/threads\/([^/]+)\/people\/([^/]+)$/))) {
       const th = mine().find((t) => t.id === r[1]);

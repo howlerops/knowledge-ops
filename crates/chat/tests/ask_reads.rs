@@ -451,6 +451,7 @@ async fn world(n: usize) -> World {
                 summarised_through: 0,
                 created_at: ts(0),
                 updated_at: ts(0),
+                origin: None,
             })
             .with_scope(hidden),
         )

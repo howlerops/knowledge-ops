@@ -12,6 +12,7 @@ use crate::{EmbeddingIndex, IndexError};
 const NOT_KNOWLEDGE: &[&str] = &[
     "Thread",
     "ThreadSummary",
+    "CarriedSummary",
     "Turn",
     "Memory",
     "CaptureProposal",

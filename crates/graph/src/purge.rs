@@ -145,6 +145,12 @@ pub const DERIVED_TEXT: &[DerivedText] = &[
         how: "versions of the summary of a thread that has a purged turn below the summary's `through`",
     },
     DerivedText {
+        ty: "CarriedSummary",
+        fields: "text",
+        treatment: Treatment::Purged,
+        how: "versions of a summary carried into a new chat whose summarised answers drew on an erased claim",
+    },
+    DerivedText {
         ty: "CaptureProposal",
         fields: "text",
         treatment: Treatment::Purged,
@@ -353,6 +359,7 @@ const INTEREST: &[&str] = &[
     "Turn",
     "CaptureProposal",
     "ThreadSummary",
+    "CarriedSummary",
 ];
 
 /// What the decisions found, before anything is written.
@@ -365,6 +372,16 @@ struct Decisions {
 /// Rewrites, in `value` (a `Turn`'s `outcome` or `steps`), every answer that cites an erased
 /// claim: the cited statement and the answer text become `[erased]`. Returns whether anything
 /// changed. An answer is any object with a `citations` array of objects with a `claim` id.
+/// Whether any string anywhere in `value` is one of `ids`.
+fn mentions(value: &Value, ids: &BTreeSet<String>) -> bool {
+    match value {
+        Value::String(s) => ids.contains(s),
+        Value::Array(items) => items.iter().any(|v| mentions(v, ids)),
+        Value::Object(map) => map.values().any(|v| mentions(v, ids)),
+        _ => false,
+    }
+}
+
 fn scrub_answers(value: &mut Value, erased: &BTreeSet<String>) -> bool {
     match value {
         Value::Object(map) => {
@@ -549,6 +566,16 @@ fn decide(plan: &PurgePlan, history: &History) -> Decisions {
             .zip(node.props.get("through").and_then(Value::as_u64))
             .is_some_and(|(low, through)| *low < through);
         if covers {
+            push(node, &[("text", erased_value())]);
+        }
+    }
+    // Summaries carried into a new chat (spec 0227) record what their answers drew on.
+    for node in history.of("CarriedSummary") {
+        if node
+            .props
+            .get("drew_on")
+            .is_some_and(|v| mentions(v, &claims))
+        {
             push(node, &[("text", erased_value())]);
         }
     }
