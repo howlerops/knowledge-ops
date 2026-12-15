@@ -1,0 +1,6 @@
+id = "0227"
+commit = "f22c119"
+landed_at = "2026-12-15T19:45:00Z"
+agent = "worker-0227"
+tests_passed = 1274
+notes = "Fork a thread at a turn: branch copies readable turns with their labels and scopes plus an audience scope; split carries a summary. CarriedSummary joins the not-knowledge, unread and purge lists. 1,267 Rust tests in 7 crates locally; CI check failed only on the ledger."
