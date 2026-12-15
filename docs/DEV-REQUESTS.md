@@ -26,7 +26,8 @@ your plans and change over time.
 | Name | Kind | What it does | Cost |
 |---|---|---|---|
 | `KO_DEV_REPO` | secret | `owner/name` of this repository. Turns building on. Without it, approved requests are saved and nobody builds them. | free |
-| `KO_DEV_DISPATCH_TOKEN` | secret | A fine-grained token with Actions write on this one repository. It can start this workflow and nothing else. | free; each build uses Actions minutes (below) |
+| `KO_DEV_APP_ID`, `KO_DEV_APP_PRIVATE_KEY` | secrets | **Preferred.** The GitHub App below (its numeric id and its private key, the PEM file GitHub gives; one line with `\n` for line breaks also works). The server makes an hour-long token limited to this repository and Actions write, only to start the workflow. Set both or neither. | free; each build uses Actions minutes (below) |
+| `KO_DEV_DISPATCH_TOKEN` | secret | Instead of the App: a fine-grained token with Actions write on this one repository. It can start this workflow and nothing else. Used only when the App's two values are unset. | as above |
 | `KO_DEV_REF` | env | The branch the workflow is started on (default `main`). The workflow file must be on it: GitHub only starts a workflow on a branch that holds it. | free |
 | `KO_DEV_CALLBACK_SECRET` | secret | At least 32 characters. Checks what the workflow sends back. Set the **same value** as a repository secret (below). | free |
 | `KO_DEV_ACCESS` | secret | `tenant-slug:email,...`: engineers, always allowed. | free |
@@ -54,7 +55,7 @@ so once in its log).
 | `KO_DEV_AGENT_MAX_TURNS` | variable | Most turns the agent may take, a whole number from 1 to 200, default 40. Anything else stops the build with `invalid_request`. | bounds model use |
 | `KO_DEV_SERVER_URL` | variable | The app's public https address, with no path (for example `https://app.example.com`). Where the workflow sends results. | free |
 | `KO_DEV_CALLBACK_SECRET` | secret | The same value as the server's. Signs what the workflow sends. | free |
-| `KO_DEV_APP_ID`, `KO_DEV_APP_PRIVATE_KEY` | secrets, optional | A GitHub App installed on this repository with Contents write and Pull requests write. Its token pushes the branch and opens the pull request, so CI starts on it. | the App is free; the CI it starts uses Actions minutes |
+| `KO_DEV_APP_ID`, `KO_DEV_APP_PRIVATE_KEY` | secrets, optional | A GitHub App installed on this repository with Actions write, Contents write and Pull requests write (the same App and values as the server's). Its token pushes the branch and opens the pull request, so CI starts on it. | the App is free; the CI it starts uses Actions minutes |
 
 Without `KO_DEV_SERVER_URL` and `KO_DEV_CALLBACK_SECRET`, the `report` job still writes
 `result.json` and the summary, then fails with: "The app was not told the result: set the
@@ -101,7 +102,11 @@ was run from here.
 
        ANTHROPIC_API_KEY="$KO_DEV_AGENT_KEY" npx --yes @anthropic-ai/claude-code -p --permission-mode acceptEdits --max-turns "$KO_DEV_AGENT_MAX_TURNS"
 
-   Pin a version in `npx` rather than taking whatever is latest.
+   Pin a version in `npx` rather than taking whatever is latest. To run on a Claude
+   subscription instead of an API key, store the token from `claude setup-token` as
+   `KO_DEV_AGENT_KEY` and start the command with `CLAUDE_CODE_OAUTH_TOKEN="$KO_DEV_AGENT_KEY"`
+   in place of `ANTHROPIC_API_KEY=...`. Builds then share that plan's usage limits. The secret
+   must be named `KO_DEV_AGENT_KEY`: it is the only one the agent step receives.
 
 2. A Codex style CLI that takes the prompt as an argument (if your tool has no turn limit
    flag, leave it out; the time limit still holds):

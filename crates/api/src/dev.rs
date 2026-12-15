@@ -24,6 +24,7 @@ mod callback;
 mod canary;
 mod dispatch;
 mod flow;
+mod github_app;
 mod people;
 mod pg;
 mod requests;
@@ -61,6 +62,7 @@ pub use dispatch::{
     ChangeDispatcher, DispatchAction, DispatchConfigError, DispatchError, DispatchRequest,
     GithubWorkflowDispatcher, NoDispatcher,
 };
+pub use github_app::GithubApp;
 pub use pg::PgChangeRequests;
 pub use shape::{SCREEN_MAP, shape_system_prompt};
 pub use store::{

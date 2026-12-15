@@ -64,9 +64,9 @@ pub use dev::{
     CALLBACK_MAX_AGE_SECONDS, CALLBACK_MAX_SKEW_SECONDS, CALLBACK_MIN_SECRET_BYTES,
     CALLBACK_SIGNATURE_HEADER, CANARY_COOKIE, CallbackConfig, CallbackConfigError, CanaryDir,
     CanaryDirError, ChangeDispatcher, ChangeRequest, ChangeRequests, DevAccess, DevAccessError,
-    DevSettings, DispatchConfigError, DispatchError, DispatchRequest, GithubWorkflowDispatcher,
-    MemoryRequests, NoDispatcher, RateWindow, Reported, RequestStatus, RequestsError, ResultReport,
-    Screenshot,
+    DevSettings, DispatchConfigError, DispatchError, DispatchRequest, GithubApp,
+    GithubWorkflowDispatcher, MemoryRequests, NoDispatcher, RateWindow, Reported, RequestStatus,
+    RequestsError, ResultReport, Screenshot,
 };
 // Specs 0220 to 0223 (additive).
 pub use dev::{

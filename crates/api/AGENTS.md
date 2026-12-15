@@ -373,7 +373,7 @@ Test: `the_erase_response_and_the_listing_say_blocked_over_http` (`tests/erasure
   for `KO_DEV_RUN_STALE_MINUTES` is `failed` with `LOST_REASON` and frees its slot.
 - Dispatch sends the ten C10 inputs as JSON values (`DispatchRequest`: action, lane, iteration,
   plan, follow_up, pointed added). `DispatchError` prints fixed text and at most an HTTP status;
-  the person sees `DISPATCH_FAILED`. `KO_DEV_DISPATCH_TOKEN` is a `ko_auth::Secret`.
+  the person sees `DISPATCH_FAILED`. `KO_DEV_DISPATCH_TOKEN` is a `ko_auth::Secret`. With `KO_DEV_APP_ID` and `KO_DEV_APP_PRIVATE_KEY` set instead, `dev/github_app.rs` signs a ten-minute JWT as the App and asks for an installation token limited to the repository and `actions: write`; it keeps it until five minutes before its end and drops it on a 401. Half an App is a startup error. The key, JWT, token and response bodies are never logged or shown.
 - CI talks back on `POST .../result` (HMAC `t=..,v1=..` over `"<t>." + body`), `PUT
   .../canary/{canary_id}` and `PUT .../iterations/{n}/screenshots/{before|after}` (the MAC also
   covers `"PUT <path>."`, the path rebuilt from the parsed parameters). A result for an older

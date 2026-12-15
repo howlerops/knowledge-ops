@@ -2020,6 +2020,7 @@ dependencies = [
  "futures",
  "hmac 0.12.1",
  "http-body-util",
+ "jsonwebtoken",
  "ko-answer",
  "ko-auth",
  "ko-chat",
