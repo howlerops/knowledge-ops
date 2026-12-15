@@ -11,3 +11,4 @@ deploy requested 2026-12-13 (every screen fades into Safari's toolbar and status
 2026-12-15T19:12Z wave 119: branch from here, new chat from here, edit a question into a branch (0227, 0228)
 2026-12-15T19:43Z wave 119 again: ledger brought up to date (0227, 0228)
 2026-12-15T20:15Z wave 120: answers run on the server, parallel conversations, real Stop (0229, 0230)
+2026-12-15T20:30Z wave 120 again: omnigraph lock file carries the chat crate's tokio dependency
