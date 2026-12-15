@@ -32,13 +32,20 @@ beforeEach(async () => {
   ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
   page = await ctx.newPage();
   page.setDefaultTimeout(LONG);
+  // While these tests are new: the page's errors, printed when a test fails.
+  pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") pageErrors.push(`console: ${m.text()}`); });
 });
 afterEach(async (t) => {
   // While these tests are new: what the page showed at the end of each, uploaded with the screenshots.
   await page.screenshot({ path: path.join(shotDir, `debug-sides-${t.name}.png`) }).catch(() => undefined);
+  const body = await page.evaluate(() => document.body.innerText).catch(() => "(no page)");
+  console.error(`--- ${t.name}\nurl: ${page.url()}\nerrors: ${pageErrors.join(" | ") || "none"}\npage text: ${body.replace(/\s+/g, " ").slice(0, 1500)}`);
   await ctx.close();
 });
 
+let pageErrors = [];
 const text = (t, pg = page) => pg.getByText(t, { exact: false }).first();
 const visible = async (t, pg = page) => text(t, pg).waitFor({ state: "visible" });
 const field = (pg, label) => pg.locator(`input[aria-label="${label}"], textarea[aria-label="${label}"]`);
