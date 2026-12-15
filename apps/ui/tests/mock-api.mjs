@@ -344,7 +344,7 @@ function storedTurn(index, asker, message, plan, minutesAgo, extra = {}) {
     standalone_question: plan.standalone ?? message,
     intent: plan.intent ?? "question",
     noted: plan.terminal.event === "noted" ? message : null,
-    steps, capture: null, rating: null, ...extra,
+    steps, capture: null, rating: null, from_side: null, ...extra,
   };
 }
 
@@ -624,8 +624,19 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     return s ? { provider: PRESETS.find((x) => x.id === s.preset)?.provider ?? "openai-compat", model: s.model } : { ...SERVER_DEFAULT };
   };
   const TOKEN_TEAMS = { "person-ann": ["team-sales"], "person-lea": [] };
-  const hasPerson = (th, who) => th.owner === who || who in th.members;
-  const roleOf = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
+  // Spec 0231: a side chat's audience is its parent's. Its role is the parent's, except that its maker owns it (a viewer of
+  // the parent stays a viewer); its people and `shared` are the parent's.
+  const isSide = (th) => th.origin?.kind === "side";
+  const audienceOf = (th) => (isSide(th) ? state.threads.find((x) => x.id === th.origin.parent) ?? null : th);
+  const ownRole = (th, who) => (th.owner === who ? "owner" : th.members[who] ?? null);
+  const hasPerson = (th, who) => { const a = audienceOf(th); return a !== null && ownRole(a, who) !== null; };
+  const roleOf = (th, who) => {
+    const a = audienceOf(th);
+    if (a === null) return null;
+    const role = ownRole(a, who);
+    if (!isSide(th) || role === null || role === "viewer") return role;
+    return th.owner === who ? "owner" : role;
+  };
   // Spec 0227 rules 13 and 14: a fork names its parent's title only to a reader of the parent.
   const parentTitle = (th, who) => {
     if (!th.origin) return null;
@@ -638,17 +649,28 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
   const lastTurnAt = (th) => th.turns.reduce((m, t) => (t.at && (m === null || t.at > m) ? t.at : m), null);
   const summary = (th, who) => ({
     id: th.id, title: th.title, role: roleOf(th, who), owner: th.owner,
-    shared: Object.keys(th.members).length > 0, created_at: th.created ?? th.updated, updated_at: th.updated,
+    shared: Object.keys((audienceOf(th) ?? th).members).length > 0, created_at: th.created ?? th.updated, updated_at: th.updated,
     origin_kind: th.origin && th.origin.kind !== "side" ? th.origin.kind : null,
     parent_title: parentTitle(th, who),
     running: workingRun(th.id, who) !== undefined,
     last_turn_at: lastTurnAt(th),
   });
+  /** Spec 0231: `from_side.title` is the side chat's title for a reader who can read it, else null. */
+  const withFromSide = (out, who) => {
+    if (!out.from_side) return out;
+    const side = state.threads.find((x) => x.id === out.from_side.thread);
+    return { ...out, from_side: { thread: out.from_side.thread, title: side && hasPerson(side, who) ? side.title : null } };
+  };
+  /** Spec 0231: the side chats on a conversation's turns, newest first, as GET /v1/threads/{id} lists them. */
+  const sideRows = (th, who) => state.threads
+    .filter((x) => isSide(x) && x.origin.parent === th.id && hasPerson(x, who))
+    .sort((a, b) => b.updated.localeCompare(a.updated))
+    .map((x) => ({ id: x.id, turn: x.origin.turn, title: x.title, turns: x.turns.length, updated_at: x.updated, running: workingRun(x.id, who) !== undefined }));
   const detail = (th, who) => ({
     ...summary(th, who),
-    people: [{ person: th.owner, display_name: nameOf(th.owner), role: "owner" },
-      ...Object.entries(th.members).map(([person, role]) => ({ person, display_name: nameOf(person), role }))],
-    turns: th.turns.map((t) => (!turnReadable(t, who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : readerTurn(th, t, who))),
+    people: ((a) => [{ person: a.owner, display_name: nameOf(a.owner), role: "owner" },
+      ...Object.entries(a.members).map(([person, role]) => ({ person, display_name: nameOf(person), role }))])(audienceOf(th) ?? th),
+    turns: th.turns.map((t) => (!turnReadable(t, who) ? { hidden: true, index: t.index, asker: t.asker, at: t.at } : withFromSide(readerTurn(th, t, who), who))),
     attachments: chipsFor(th.files ?? [], who),
     origin: th.origin ? { kind: th.origin.kind, parent: th.origin.parent, turn: th.origin.turn, at_index: th.origin.at_index, parent_title: parentTitle(th, who) } : null,
     carried: th.carried ?? null,
@@ -656,6 +678,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       .filter((x) => x.origin && x.origin.parent === th.id && x.origin.kind !== "side" && hasPerson(x, who))
       .sort((a, b) => b.updated.localeCompare(a.updated))
       .map((x) => ({ id: x.id, title: x.title, kind: x.origin.kind, updated_at: x.updated })),
+    sides: isSide(th) ? [] : sideRows(th, who),
   });
   const publicTurn = (t) => { const { clearedFor, fileIds, ...rest } = t; return rest; };
   const canRead = (f, who) => !f.erased && f.labels.every((l) => (CLEARED[who] ?? []).includes(l)) &&
@@ -1081,7 +1104,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     const mine = () => state.threads.filter((t) => hasPerson(t, who.person));
     const noThread = () => err(res, 404, "not_found", "not found");
     if (p === "/v1/threads" && m === "GET")
-      return json(res, 200, { threads: mine().sort((a, b) => b.updated.localeCompare(a.updated)).map((t) => summary(t, who.person)) });
+      return json(res, 200, { threads: mine().filter((t) => !isSide(t)).sort((a, b) => b.updated.localeCompare(a.updated)).map((t) => summary(t, who.person)) });
     if (p === "/v1/threads" && m === "POST") {
       const th = { id: `t-${threadSeq++}`, title: body.title ?? "", owner: who.person, members: {}, turns: [], updated: new Date().toISOString() };
       th.created = th.updated;
@@ -1102,7 +1125,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
         th.title = String(body.title).trim().slice(0, 80);
         return json(res, 200, summary(th, who.person));
       }
-      state.threads = state.threads.filter((t) => t !== th);
+      state.threads = state.threads.filter((t) => t !== th && !(isSide(t) && t.origin.parent === th.id));
       res.writeHead(204); return res.end();
     }
     if ((r = p.match(/^\/v1\/threads\/([^/]+)\/ask$/)) && m === "POST") {
@@ -1138,6 +1161,43 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       runEnd(run, "stopped");
       return json(res, 202, { state: "stopping" });
     }
+    // Spec 0231: a side chat on one of a conversation's turns, made by an owner or a participant (a viewer gets 403
+    // `read_only`). Its audience is the conversation's; it does not show in the list. 404 for a conversation the caller
+    // cannot read, a side chat's own turn, or a turn of another conversation.
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/sides$/)) && m === "POST") {
+      const th = mine().find((t) => t.id === r[1]);
+      if (typeof body.turn !== "string" || body.turn === "") return err(res, 400, "bad_request", "turn is required");
+      if (!th || isSide(th)) return noThread();
+      const at = th.turns.find((t) => t.id === body.turn);
+      if (!at || !turnReadable(at, who.person)) return noThread();
+      if (roleOf(th, who.person) === "viewer") return err(res, 403, "read_only", "you can read this conversation but not change it");
+      (state.sidesOpened ??= []).push({ thread: th.id, turn: body.turn, person: who.person });
+      const now = new Date().toISOString();
+      const side = { id: `t-${threadSeq++}`, title: "", owner: who.person, members: {}, turns: [], created: now, updated: now,
+        origin: { kind: "side", parent: th.id, turn: at.id, at_index: at.index } };
+      state.threads.push(side);
+      return json(res, 201, { ...summary(side, who.person), role: "owner", origin_kind: "side", origin: detail(side, who.person).origin, turns: 0 });
+    }
+    // Spec 0231: Bring back posts a summary of the side chat into its main conversation, as a turn there.
+    if ((r = p.match(/^\/v1\/threads\/([^/]+)\/bring-back$/)) && m === "POST") {
+      const side = mine().find((t) => t.id === r[1]);
+      if (!side) return noThread();
+      if (!isSide(side)) return err(res, 422, "not_a_side", "this conversation is not a side chat");
+      if (roleOf(side, who.person) === "viewer") return err(res, 403, "read_only", "you can read this side chat but not change it");
+      const answered = side.turns.filter((t) => t.steps.some((x) => x.event === "answer"));
+      if (answered.length === 0 || state.bringNothing) return err(res, 422, "nothing_to_bring", "there is nothing in this side chat to bring back");
+      const parent = audienceOf(side);
+      const text = `In a side chat about "${side.turns[0].message}", ${answered.length === 1 ? "one answer" : `${answered.length} answers`} came out of it: ` +
+        `${answered.at(-1).steps.find((x) => x.event === "answer").data.text.replace(/\s*\[\d+\]/g, "").split("\n")[0]}`;
+      // The shape of crates/api `turn_json` for a bring-back turn: no message, intent "other", `noted` null, the summary
+      // as the one `noted` frame, and `from_side`.
+      const turn = { id: `turn-${turnSeq++}`, index: parent.turns.length, asker: who.person, at: new Date().toISOString(), message: "",
+        standalone_question: "", intent: "other", noted: null, steps: [{ event: "noted", data: { text, kind: "knowledge" } }], capture: null, rating: null, from_side: { thread: side.id, title: null } };
+      parent.turns.push(turn);
+      parent.updated = turn.at;
+      (state.broughtBack ??= []).push({ side: side.id, parent: parent.id, turn: turn.id });
+      return json(res, 201, withFromSide(publicTurn(turn), who.person));
+    }
     // Spec 0227: Branch from here and New chat from here. Anyone who can read the thread may fork it (a viewer too); the
     // new thread is the caller's own and private. A branch copies the turns up to the chosen one that the caller can read;
     // a new chat copies none and carries a summary of them. `state.forkNothing` stands for the server finding nothing the
@@ -1172,6 +1232,7 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
     if ((r = p.match(/^\/v1\/threads\/([^/]+)\/people\/([^/]+)$/))) {
       const th = mine().find((t) => t.id === r[1]);
       if (!th) return noThread();
+      if (isSide(th)) return err(res, 409, "side_follows_parent", "a side chat has the people of its conversation");
       if (th.owner !== who.person) return err(res, 403, "not_owner", "only the owner can change who is in a thread");
       if (m === "PUT") {
         if (!PEOPLE.some((x) => x.id === r[2])) return err(res, 404, "unknown_person", "unknown person");
@@ -1791,6 +1852,20 @@ export async function startMock({ staticDir, eventDelayMs = 0 } = {}) {
       const owner = t.owner ?? "person-ann";
       const turns = t.turns.map((x, i) => storedTurn(i, owner, x.question, { ack: null, tools: [], terminal: { event: "answer", data: x.answer } }, 5));
       state.threads.push({ id: t.id, title: t.title, owner, members: {}, updated: iso(5), turns });
+      return t.id;
+    },
+    /**
+     * Spec 0231: a side chat the tests add directly, on the turn at `at` of `parent`, made by `owner` (Ann by default), of
+     * answered turns (`[{ question }]`, answered as the mock answers that question).
+     */
+    addSide: (t) => {
+      const parent = state.threads.find((x) => x.id === t.parent);
+      const anchor = parent.turns[t.at ?? 0];
+      const owner = t.owner ?? "person-ann";
+      const mins = t.minutesAgo ?? 5;
+      const turns = (t.turns ?? []).map((x, i) => storedTurn(i, owner, x.question, planFor(x.question, { turns: [] }), mins));
+      state.threads.push({ id: t.id, title: t.title ?? (turns[0]?.message ?? "").slice(0, 80), owner, members: {}, turns, created: iso(mins), updated: iso(mins),
+        origin: { kind: "side", parent: parent.id, turn: anchor.id, at_index: anchor.index } });
       return t.id;
     },
     /** Spec 0207: a document the tests add directly. `versions` is a list of texts (the last is current). */

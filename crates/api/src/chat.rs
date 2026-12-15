@@ -146,7 +146,7 @@ pub(crate) fn turn_json(
     capture: Option<&CaptureProposal>,
     rating: Option<Rating>,
 ) -> Value {
-    let steps: Vec<Value> = turn
+    let mut steps: Vec<Value> = turn
         .steps
         .iter()
         .map(|s| {
@@ -154,6 +154,14 @@ pub(crate) fn turn_json(
             json!({ "event": name, "data": data })
         })
         .collect();
+    // Spec 0231: a bring-back turn stores its summary only as its outcome; it is sent as the
+    // `noted` frame a stored noted turn replays, so a reader sees what was brought back.
+    if turn.from_side.is_some()
+        && steps.is_empty()
+        && let ko_answer::Outcome::Noted { text } = &turn.outcome
+    {
+        steps.push(json!({ "event": "noted", "data": { "text": text, "kind": "knowledge" } }));
+    }
     json!({
         "id": turn.id,
         "index": turn.index,

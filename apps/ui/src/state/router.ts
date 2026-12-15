@@ -30,6 +30,11 @@ export interface Location {
    * thread exists). `/ask/<thread>?doc=<id>` is read as the same address.
    */
   doc?: string | null;
+  /**
+   * The side chat open beside (or, on a phone, over) the thread (spec 0232): `/t/<thread>?side=<id>`. It takes the
+   * document panel's place, so an address names one or the other.
+   */
+  side?: string | null;
   /** The file open on the Vault screen: its address is `/vault/<id>`. */
   item?: string | null;
   /**
@@ -55,7 +60,10 @@ export function setVaultQuery(fn: () => string): void {
 export function pathFor(loc: Location): string {
   if (loc.screen === "ask") {
     const doc = loc.doc ? `?doc=${encodeURIComponent(loc.doc)}` : "";
-    if (loc.thread) return `/t/${encodeURIComponent(loc.thread)}${doc}`;
+    if (loc.thread) {
+      const side = loc.side ? `side=${encodeURIComponent(loc.side)}` : "";
+      return `/t/${encodeURIComponent(loc.thread)}${doc}${side === "" ? "" : `${doc === "" ? "?" : "&"}${side}`}`;
+    }
     if (doc !== "") return `/ask${doc}`;
   }
   if (loc.screen === "vault") {
@@ -106,7 +114,7 @@ export function parseLocation(url: string | null): Location {
     } catch (_) {
       id = null;
     }
-    if (id) return { screen: "ask", branch: null, thread: id, doc };
+    if (id) return { screen: "ask", branch: null, thread: id, doc, side: queryValue(query, "side") };
   }
   if (name === "ask" && doc) return { screen: "ask", branch: null, thread: null, doc };
   if (name === "vault" && parts[1]) {

@@ -400,6 +400,16 @@ async fn bring_back_route_returns_turn_with_from_side() {
         turn["from_side"],
         json!({ "thread": side, "title": "Pricing tangent" })
     );
+    // The summary is sent as the turn's one `noted` frame (it is stored as the outcome).
+    let steps = turn["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{turn}");
+    assert_eq!(steps[0]["event"], "noted");
+    assert!(
+        steps[0]["data"]["text"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "{turn}"
+    );
 
     // The parent shows it, with the side chat named, to whoever can read the side chat.
     let pd = t.detail(&ann, &parent).await;

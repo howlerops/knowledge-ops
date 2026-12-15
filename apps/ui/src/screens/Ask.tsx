@@ -62,7 +62,9 @@ import type { Block } from "../blocks/model";
 import { BlockMenu, BlockView, PendingBlock } from "../ui/Blocks";
 import { changeFor } from "../state/thread";
 import { loadPanelWidth, loadSavedDocs, nextVersionText, openInPanel, openSaveAnswer, openSaveBlock, saveAsNextVersion, savedFor, syncPanel } from "../state/docs";
-import { besideChat, ChatBesidePanel, DocSheet } from "./DocPanel";
+import { besideChat, DocSheet } from "./DocPanel";
+import { ChatBesidePanes, FromSideCard, SideChatItem, SideChips, SideSheet } from "./SidePanel";
+import { syncSide } from "../state/sides";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
 import { ShareControl } from "./Share";
@@ -655,7 +657,9 @@ function Footer(props: { turn: Turn }) {
               />
             </If>
             <If when={canFork(t())}>
-              <TurnMore turn={t()} />
+              <TurnMore turn={t()}>
+                <SideChatItem turn={t()} />
+              </TurnMore>
             </If>
           </View>
           <CommentLine turn={t()} />
@@ -789,6 +793,8 @@ function TurnView(props: { turn: Turn; first: boolean }) {
   const heading = () => `${props.first ? "text-(length:--fs-h1) leading-(--lh-h1)" : "text-(length:--fs-h2) leading-(--lh-h2)"} font-semibold tracking-heading text-text`;
   return (
     <If when={!t().hidden} else={<HiddenRow turn={t()} />}>
+      {/* A side chat brought back (spec 0232) is a card of its own, not a question and its answer. */}
+      <If when={t().fromSide === null} else={<FromSideCard turn={t()} />}>
       <View class="gap-4" style={row.style}>
         <View class="gap-2" onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
           <If when={byOther()}>
@@ -856,11 +862,15 @@ function TurnView(props: { turn: Turn; first: boolean }) {
         {/* A finished turn with no answer (a statement, a clarifying question) has no action row: More actions stands alone. */}
         <If when={!t().answer && canFork(t())}>
           <View class="flex-row justify-end">
-            <TurnMore turn={t()} />
+            <TurnMore turn={t()}>
+              <SideChatItem turn={t()} />
+            </TurnMore>
           </View>
         </If>
         <ForkStatus turn={t()} />
+        <SideChips turn={t()} />
       </View>
+      </If>
     </If>
   );
 }
@@ -1239,6 +1249,15 @@ export function Ask() {
     const doc = l.doc ?? null;
     untracked(() => syncPanel(doc));
   });
+  // The side chat the address names (spec 0232): loaded into the panel, a new one kept while it is unasked, or closed.
+  effect(() => {
+    const l = location();
+    if (l.screen !== "ask") return;
+    const thread = l.thread ?? null;
+    const side = l.side ?? null;
+    const doc = l.doc ?? null;
+    untracked(() => syncSide(thread, side, doc));
+  });
   // The documents saved from this thread's answers, for the "Saved in the Vault" chips.
   effect(() => {
     const th = activeId();
@@ -1265,8 +1284,17 @@ export function Ask() {
   });
   return (
     <View class="flex-1 flex-row">
-      <If when={besideChat()} else={<><Conversation /><DocSheet /></>}>
-        <ChatBesidePanel chat={<Conversation />} />
+      <If
+        when={besideChat()}
+        else={
+          <>
+            <Conversation />
+            <DocSheet />
+            <SideSheet />
+          </>
+        }
+      >
+        <ChatBesidePanes chat={<Conversation />} />
       </If>
       <If when={!evidencePlaced()}>
         <EvidencePanel />

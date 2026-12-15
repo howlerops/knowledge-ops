@@ -9,6 +9,11 @@
 // and its stream goes on filling it, so opening another thread never stops an answer. `running` and `canAsk` are the
 // open thread's own. Stop asks the server to stop the run first. A run this page has no stream for (after a reload, on
 // another device) is followed again with `attachRun` (state/runs.ts says when).
+//
+// Spec 0232: a side chat (spec 0231) open in the panel beside the thread is a second thread held here (`sideThread`). It is
+// asked, stopped and followed with the same per-thread streams as the thread on screen, so it can answer while the thread
+// answers, and closing the panel keeps its answer coming in the cache like any thread left while it answers. A side chat is
+// made on the server by its first question (`ensureThread`). state/sides.ts holds the panel's own state.
 
 import { batch, computed, signal } from "nsh";
 import { ApiError, api, describeError, isAborted } from "../api";
@@ -17,6 +22,7 @@ import type {
   AskEvent,
   CaptureProposal,
   FileChip,
+  FromSide,
   HiddenTurn,
   Rating,
   StoredTurn,
@@ -25,6 +31,7 @@ import type {
   ThreadOrigin,
   ThreadPerson,
   ThreadRole,
+  ThreadSide,
   ThreadSummary,
   UnansweredReason,
 } from "../api";
@@ -102,6 +109,8 @@ export interface Turn {
    * (null: a file this reader may not see).
    */
   fileRefs: { marker: string | null; name: string | null }[];
+  /** Spec 0231: this turn brought a side chat back into the conversation (its text is in `noted`); null otherwise. */
+  fromSide: FromSide | null;
 }
 
 /** A question that asks for a change to a Vault document (spec 0207): its answer offers "Save as the next version". */
@@ -130,12 +139,26 @@ export interface Thread {
   carried: string | null;
   /** The branches and new chats made from this thread that the reader can open, newest first. */
   forks: ThreadFork[];
+  /** Spec 0232: the side chats on this thread's turns that the reader can open, newest activity first. */
+  sides: ThreadSide[];
 }
 
 /** Recent: the server's list, newest activity first. */
 export const threads = signal<ThreadSummary[]>([]);
 /** The thread on screen, or null for the empty state (a new question starts a thread). */
 export const current = signal<Thread | null>(null);
+/**
+ * Spec 0232: the side chat open in the panel, or null. Before its first question it has no id: its `origin` names the main
+ * conversation and the anchor turn, and the first question makes it on the server.
+ */
+export const sideThread = signal<Thread | null>(null);
+/** Loading the side chat the address names. */
+export const sideLoad = signal<"idle" | "loading" | "missing" | "error">("idle");
+export const sideLoadError = signal<string | null>(null);
+/** The side chat's composer text. */
+export const sideDraft = signal("");
+/** Said under the side chat's composer: the person has the most answers running at once. */
+export const sideNote = signal<string | null>(null);
 /** Loading or failing to open a thread by address. */
 export const threadLoad = signal<"idle" | "loading" | "missing" | "error">("idle");
 export const threadLoadError = signal<string | null>(null);
@@ -157,6 +180,9 @@ export const highlight = signal<{ turn: number; index: number } | null>(null);
 let nextTurn = 1;
 /** Opening or clearing a thread: a load that finishes after another one started is dropped. */
 let run = 0;
+/** The same for the side chat in the panel (spec 0232), and the side chat being read for it. */
+let sideRun = 0;
+let loadingSide: string | null = null;
 /** Signing out: every stream of before is dropped. */
 let epoch = 0;
 
@@ -206,7 +232,15 @@ export function hasStream(thread: string): boolean {
 export function threadById(id: string): Thread | null {
   const th = current();
   if (th?.id === id) return th;
+  const side = sideThread();
+  if (side?.id === id) return side;
   return cache.get(id) ?? null;
+}
+
+/** The main conversation of a side chat this page holds, or null for any other thread. */
+function parentOfSide(id: string): string | null {
+  const o = threadById(id)?.origin ?? null;
+  return o !== null && o.kind === "side" ? o.parent : null;
 }
 
 function setLive(id: string, on: boolean): void {
@@ -291,6 +325,7 @@ function fresh(question: string): Turn {
     files: [],
     filesHidden: 0,
     fileRefs: [],
+    fromSide: null,
   };
 }
 
@@ -380,7 +415,12 @@ function fromStored(s: StoredTurn): Turn {
     files: s.attachments?.items ?? [],
     filesHidden: s.attachments?.hidden ?? 0,
     fileRefs: s.attachment_refs ?? [],
+    fromSide: s.from_side ?? null,
   };
+  // A turn that brought a side chat back has no message: its summary is the outcome, a `noted` step (or the `noted` line).
+  if (t.fromSide !== null && t.noted === null && typeof s.noted === "string" && s.noted.trim() !== "") {
+    t = { ...t, noted: { text: s.noted, remembered: false } };
+  }
   return t;
 }
 
@@ -395,6 +435,11 @@ function patch(turnId: number, fn: (t: Turn) => Turn): void {
     current.update((c) => (c === null ? c : { ...c, turns: c.turns.map((t) => (t.id === turnId ? fn(t) : t)) }));
     return;
   }
+  const side = sideThread();
+  if (side !== null && side.turns.some((t) => t.id === turnId)) {
+    sideThread.update((c) => (c === null ? c : { ...c, turns: c.turns.map((t) => (t.id === turnId ? fn(t) : t)) }));
+    return;
+  }
   for (const [id, c] of cache) {
     if (c.turns.some((t) => t.id === turnId)) {
       cache.set(id, { ...c, turns: c.turns.map((t) => (t.id === turnId ? fn(t) : t)) });
@@ -407,6 +452,8 @@ function patch(turnId: number, fn: (t: Turn) => Turn): void {
 function threadOfTurn(turnId: number): Thread | null {
   const th = current();
   if (th !== null && th.turns.some((t) => t.id === turnId)) return th;
+  const side = sideThread();
+  if (side !== null && side.turns.some((t) => t.id === turnId)) return side;
   for (const c of cache.values()) if (c.turns.some((t) => t.id === turnId)) return c;
   return null;
 }
@@ -420,6 +467,10 @@ function patchThread(id: string, fn: (th: Thread) => Thread): void {
   const th = current();
   if (th?.id === id) {
     current.update((c) => (c === null ? c : fn(c)));
+    return;
+  }
+  if (sideThread()?.id === id) {
+    sideThread.update((c) => (c === null ? c : fn(c)));
     return;
   }
   const c = cache.get(id);
@@ -475,6 +526,8 @@ function fromDetail(d: ThreadDetail): Thread {
     origin: d.origin ?? null,
     carried: d.carried ?? null,
     forks: d.forks ?? [],
+    // A server older than spec 0231 sends none.
+    sides: d.sides ?? [],
   };
 }
 
@@ -502,6 +555,12 @@ function takeAskOnOpen(thread: string): string | null {
  */
 export async function openThread(id: string): Promise<void> {
   if (current()?.id === id) return;
+  // A side chat opens in its main conversation's panel (spec 0232), never as the conversation on screen.
+  const known = cache.get(id) ?? (sideThread()?.id === id ? sideThread() : null);
+  if (known?.origin?.kind === "side") {
+    replace({ screen: "ask", branch: null, thread: known.origin.parent, side: id });
+    return;
+  }
   leave();
   const mine = ++run;
   const kept = cache.get(id);
@@ -527,6 +586,10 @@ export async function openThread(id: string): Promise<void> {
   try {
     const d = await api.thread(id);
     if (mine !== run) return;
+    if (d.origin?.kind === "side") {
+      replace({ screen: "ask", branch: null, thread: d.origin.parent, side: d.id });
+      return;
+    }
     // An answer followed again while it loaded (spec 0230 rule 3) has its turn in the cache already.
     const attached = cache.get(id);
     batch(() => {
@@ -647,6 +710,7 @@ async function ensureThread(turnId: number, title: string): Promise<string | nul
   const th = threadOfTurn(turnId);
   if (th === null) return null;
   if (th.id) return th.id;
+  if (th.origin?.kind === "side") return ensureSide(turnId, th.origin);
   const made = await api.createThread();
   const row = { ...made, title: made.title || title };
   if (!(current()?.turns.some((t) => t.id === turnId) ?? false)) {
@@ -660,6 +724,23 @@ async function ensureThread(turnId: number, title: string): Promise<string | nul
   // A document open in the panel beside the chat stays open (spec 0212).
   const doc = location().screen === "ask" ? (location().doc ?? null) : null;
   replace({ screen: "ask", branch: null, thread: made.id, doc });
+  return made.id;
+}
+
+/**
+ * Spec 0232: a side chat is made on the server by its first question. The main conversation lists it at once (its chip shows
+ * under the anchor turn) and the address names it. Null when the panel was closed meanwhile (the question is then not asked;
+ * the empty side chat stays listed).
+ */
+async function ensureSide(turnId: number, origin: ThreadOrigin): Promise<string | null> {
+  const made = await api.openSide(origin.parent, origin.turn);
+  const row: ThreadSide = { id: made.id, turn: origin.turn, title: made.title, turns: 0, updated_at: made.updated_at, running: false };
+  patchThread(origin.parent, (p) => ({ ...p, sides: [row, ...p.sides.filter((x) => x.id !== made.id)] }));
+  const side = sideThread();
+  if (side === null || side.id !== null || !side.turns.some((t) => t.id === turnId)) return null;
+  sideThread.update((c) => (c !== null && c.id === null ? { ...c, id: made.id, title: made.title, role: made.role, origin: made.origin } : c));
+  const l = location();
+  if (l.screen === "ask" && l.thread === origin.parent && !l.side) replace({ screen: "ask", branch: null, thread: origin.parent, side: made.id });
   return made.id;
 }
 
@@ -690,7 +771,8 @@ function follower(turnId: number, thread: string, started: number, out: { termin
         if (e.event === "clarify" && current()?.id === thread) focusRequest.update((n) => n + 1);
       });
       if (e.event === "noted" && e.data.kind === "preference") void checkRemembered(turnId);
-      if (ANSWERED.has(e.event)) hooks.answered?.(thread);
+      // The side chat open in the panel is on screen too: its answer needs no notice.
+      if (ANSWERED.has(e.event) && sideThread()?.id !== thread) hooks.answered?.(thread);
       return;
     }
     patch(turnId, (t) => applyEvent(t, e));
@@ -753,9 +835,14 @@ async function stream(turnId: number, message: string, attach: string[] = [], re
   } finally {
     if (turnCtl.get(turnId) === ctl) turnCtl.delete(turnId);
     if (thread !== null) {
+      const parent = parentOfSide(thread);
       end(thread, ctl);
       // The row says what the answer became (its title, its newest turn) once this page no longer counts it as live.
-      if (mineEpoch === epoch) void refreshThreads();
+      if (mineEpoch === epoch) {
+        void refreshThreads();
+        // A side chat's chip counts its turns: the main conversation's rows are read again.
+        if (parent !== null) void refreshSides(parent);
+      }
     }
   }
 }
@@ -852,8 +939,12 @@ export async function attachRun(thread: string, message: string, reuse: number |
     }
   } finally {
     if (turnId !== null && turnCtl.get(turnId) === ctl) turnCtl.delete(turnId);
+    const parent = parentOfSide(thread);
     end(thread, ctl);
-    if (mineEpoch === epoch) void refreshThreads();
+    if (mineEpoch === epoch) {
+      void refreshThreads();
+      if (parent !== null) void refreshSides(parent);
+    }
   }
 }
 
@@ -951,7 +1042,7 @@ function submit(q: string, fromComposer: boolean): void {
   batch(() => {
     current.update((th) =>
       th === null
-        ? { id: null, title: q, role: "owner", people: [], turns: [turn], origin: null, carried: null, forks: [] }
+        ? { id: null, title: q, role: "owner", people: [], turns: [turn], origin: null, carried: null, forks: [], sides: [] }
         : { ...th, turns: [...th.turns, turn] },
     );
     if (fromComposer) {
@@ -1185,7 +1276,15 @@ export function dropHeld(): void {
  * (409 `finishing`), the stream is left open and the answer arrives.
  */
 export async function stop(): Promise<void> {
-  const th = current();
+  await stopLast(current());
+}
+
+/** Stop in the side chat's panel: the same as Stop in the thread on screen (spec 0232). */
+export async function stopSide(): Promise<void> {
+  await stopLast(sideThread());
+}
+
+async function stopLast(th: Thread | null): Promise<void> {
   const last = th?.turns.at(-1);
   if (!th || !last || last.status !== "working") return;
   const turnId = last.id;
@@ -1223,10 +1322,16 @@ export function resetThreads(): void {
   reattached.clear();
   hooks.reset?.();
   run++;
+  sideRun++;
   askOnOpen = null;
   batch(() => {
     threads.set([]);
     current.set(null);
+    sideThread.set(null);
+    sideLoad.set("idle");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
     draft.set("");
     hintSeen.set(false);
     evidence.set(null);
@@ -1241,6 +1346,189 @@ export function resetThreads(): void {
     endedAt.set({});
     askNote.set(null);
   });
+}
+
+// ---------------------------------------------------------------------------------------
+// Side chats (spec 0232): the one open in the panel
+
+/** The side chat in the panel is answering (the thread on screen answering does not count: each has its own composer). */
+export const sideRunning = computed(() => sideThread()?.turns.at(-1)?.status === "working");
+/** Viewers of the main conversation read its side chats but do not ask in them. */
+export const canAskSide = computed(() => {
+  const s = sideThread();
+  return s !== null && s.role !== "viewer";
+});
+
+/** The side chat in the panel is put away: one that is answering is kept, so its answer keeps coming (spec 0230). */
+function leaveSide(): void {
+  const s = sideThread();
+  if (s?.id && streams.has(s.id)) cache.set(s.id, s);
+}
+
+/** Closes the panel's side chat (its answer, if one is coming, goes on in the cache). */
+export function dropSide(): void {
+  leaveSide();
+  sideRun++;
+  batch(() => {
+    sideThread.set(null);
+    sideLoad.set("idle");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+}
+
+/**
+ * A new side chat on the turn `anchor` of the thread on screen, shown at once: it is made on the server by its first
+ * question. Its audience and roles are the main conversation's.
+ */
+export function startSide(anchor: Turn): void {
+  const th = current();
+  if (!th?.id || anchor.serverId === null) return;
+  const index = th.turns.findIndex((t) => t.id === anchor.id);
+  leaveSide();
+  sideRun++;
+  batch(() => {
+    sideThread.set({
+      id: null,
+      title: "",
+      role: th.role,
+      people: th.people,
+      turns: [],
+      origin: { kind: "side", parent: th.id ?? "", turn: anchor.serverId ?? "", at_index: Math.max(0, index), parent_title: th.title },
+      carried: null,
+      forks: [],
+      sides: [],
+    });
+    sideLoad.set("idle");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+}
+
+/**
+ * Opens the side chat `id` in the panel (an address, a chip). One that is answering in this page opens from the cache as it
+ * stands; otherwise it is read from the server, and a run of the person's working there is followed again.
+ */
+export async function loadSide(id: string): Promise<void> {
+  if (sideThread()?.id === id) return;
+  if (sideLoad() === "loading" && loadingSide === id) return;
+  leaveSide();
+  const mine = ++sideRun;
+  const kept = cache.get(id);
+  if (kept && streams.has(id)) {
+    cache.delete(id);
+    batch(() => {
+      sideThread.set(kept);
+      sideLoad.set("idle");
+      sideLoadError.set(null);
+      sideNote.set(null);
+    });
+    return;
+  }
+  cache.delete(id);
+  loadingSide = id;
+  batch(() => {
+    sideThread.set(null);
+    sideLoad.set("loading");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+  try {
+    const d = await api.thread(id);
+    if (mine !== sideRun) return;
+    const origin = d.origin ?? null;
+    if (origin === null || origin.kind !== "side") {
+      // Not a side chat: there is nothing to show in the panel.
+      batch(() => {
+        sideLoad.set("missing");
+        sideLoadError.set(null);
+      });
+      return;
+    }
+    const attached = cache.get(id);
+    batch(() => {
+      if (attached && streams.has(id)) {
+        cache.delete(id);
+        sideThread.set(attached);
+      } else sideThread.set(fromDetail(d));
+      sideLoad.set("idle");
+    });
+    // The address names another conversation: the side chat's own main conversation is the one on screen.
+    const l = location();
+    if (l.screen === "ask" && l.thread !== origin.parent) replace({ screen: "ask", branch: null, thread: origin.parent, side: id });
+    if (d.running === true && !streams.has(id)) hooks.running?.();
+  } catch (e) {
+    if (mine !== sideRun) return;
+    batch(() => {
+      sideLoad.set(e instanceof ApiError && e.status === 404 ? "missing" : "error");
+      sideLoadError.set(describeError(e));
+    });
+  } finally {
+    if (loadingSide === id) loadingSide = null;
+  }
+}
+
+/** Asks the side chat's composer text in the panel's side chat (made on the server by its first question). */
+export function askSide(): void {
+  const s = sideThread();
+  const q = sideDraft().trim();
+  if (s === null || q === "" || sideRunning() || !canAskSide()) return;
+  const turn = fresh(q);
+  batch(() => {
+    sideThread.update((c) => (c === null ? c : { ...c, turns: [...c.turns, turn] }));
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+  void stream(turn.id, q, [], (e) => refusedSide(turn.id, q, e));
+}
+
+/** The server would not start the side chat's answer (the most answers at once): the question goes back to its composer. */
+function refusedSide(turnId: number, q: string, e: ApiError): void {
+  const line = limitLine(e);
+  const s = sideThread();
+  if (s === null || !s.turns.some((t) => t.id === turnId) || sideDraft().trim() !== "") {
+    patch(turnId, (t) => ({ ...t, status: "error", error: line, broken: false }));
+    return;
+  }
+  batch(() => {
+    sideThread.update((c) => (c === null ? c : { ...c, turns: c.turns.filter((t) => t.id !== turnId) }));
+    sideDraft.set(q);
+    sideNote.set(line);
+  });
+}
+
+/** "Try again" on a side chat's turn that failed or was stopped: asked again in place. */
+export function reaskSide(turnId: number): void {
+  const s = sideThread();
+  if (s === null || sideRunning() || !canAskSide()) return;
+  const turn = s.turns.find((t) => t.id === turnId);
+  if (!turn || (turn.status !== "error" && turn.status !== "stopped")) return;
+  if (turn.broken) {
+    void recoverThenAsk(turnId);
+    return;
+  }
+  patch(turnId, (t) => ({ ...fresh(t.question), id: t.id }));
+  void stream(turnId, turn.question, [], (e) => refusedAgain(turnId, e));
+}
+
+/** The side chats of `parent` are read again (their chips count turns and say which are answering). */
+export async function refreshSides(parent: string): Promise<void> {
+  if (threadById(parent) === null) return;
+  try {
+    const d = await api.thread(parent);
+    patchThread(parent, (th) => ({ ...th, sides: d.sides ?? th.sides }));
+  } catch (_) {
+    // The chips keep what they had.
+  }
+}
+
+/** A turn the server stored in `thread` outside an ask (Bring back, spec 0232) goes at its end, once. */
+export function addStoredTurn(thread: string, stored: StoredTurn): void {
+  patchThread(thread, (th) => (th.turns.some((t) => t.serverId === stored.id) ? th : { ...th, turns: [...th.turns, fromStored(stored)] }));
+  void refreshThreads();
 }
 
 // ---------------------------------------------------------------------------------------

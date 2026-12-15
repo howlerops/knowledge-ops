@@ -77,6 +77,8 @@ import type {
   ErasureList,
   RoleClearances,
   Forked,
+  SideOpened,
+  StoredTurn,
   ThreadDetail,
   ThreadRole,
   ThreadSummary,
@@ -464,6 +466,18 @@ export const api = {
    */
   forkThread: (thread: string, turn: string, mode: "branch" | "split") =>
     json<Forked>("POST", `/v1/threads/${encodeURIComponent(thread)}/fork`, { turn, mode }),
+  /**
+   * POST /v1/threads/{id}/sides (spec 0231): a side chat on one of the thread's turns, the caller's own, with the thread's
+   * audience. 403 `read_only` for a viewer; 404 for a thread or turn the caller cannot read, and for a side chat's turn.
+   */
+  openSide: (thread: string, turn: string) =>
+    json<SideOpened>("POST", `/v1/threads/${encodeURIComponent(thread)}/sides`, { turn }),
+  /**
+   * POST /v1/threads/{side}/bring-back (spec 0231): a short summary of the side chat posted into its main conversation, as
+   * a turn of it (201, the stored turn with `from_side`). 422 `nothing_to_bring` when the side chat has no turn the caller
+   * can read; 422 `not_a_side` for any other thread; 403 `read_only` for a viewer.
+   */
+  bringBack: (side: string) => json<StoredTurn>("POST", `/v1/threads/${encodeURIComponent(side)}/bring-back`, {}),
   /** Owner only. The server keeps the first 80 characters and answers with the summary. */
   renameThread: (id: string, title: string) =>
     json<ThreadSummary>("PATCH", `/v1/threads/${encodeURIComponent(id)}`, { title }),

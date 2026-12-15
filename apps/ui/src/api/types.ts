@@ -273,6 +273,33 @@ export interface ThreadFork {
   updated_at: string;
 }
 
+/**
+ * One side chat on a turn of a conversation (spec 0231), as GET /v1/threads/{id} lists them in `sides`: newest activity
+ * first, only those the caller can read. `turn` is the anchor turn's id; `turns` how many of its turns the caller can see;
+ * `running` whether the caller has an answer running in it now.
+ */
+export interface ThreadSide {
+  id: string;
+  turn: string;
+  title: string;
+  turns: number;
+  updated_at: string;
+  running: boolean;
+}
+
+/** POST /v1/threads/{id}/sides (spec 0231): the new side chat's row, where it came from, and its turns (0). */
+export type SideOpened = Omit<ThreadSummary, "origin_kind"> & {
+  origin_kind: "side";
+  origin: ThreadOrigin;
+  turns: number;
+};
+
+/** A turn that brought a side chat back into its main conversation names it; `title` is null when the reader can't read it. */
+export interface FromSide {
+  thread: string;
+  title: string | null;
+}
+
 /** POST /v1/threads/{id}/fork: the new thread's summary, where it came from, and how many turns went with it. */
 export type Forked = ThreadSummary & {
   origin: ThreadOrigin;
@@ -307,6 +334,11 @@ export interface StoredTurn {
   attachments?: Attachments;
   /** For each file the answer used: its `[A1]` marker (null when the number cannot be told) and name (null: not visible). */
   attachment_refs?: { marker: string | null; name: string | null }[];
+  /**
+   * Spec 0231: a turn that brought a side chat back (its message is empty and its outcome the summary); null for any other
+   * turn, absent from an older server.
+   */
+  from_side?: FromSide | null;
 }
 
 /** A turn the reader may not see: only who asked and when. */
@@ -328,6 +360,8 @@ export interface ThreadDetail extends ThreadSummary {
   carried?: string | null;
   /** The branches and new chats made from this conversation that the caller can read, newest first. */
   forks?: ThreadFork[];
+  /** Spec 0231: the side chats on this conversation's turns that the caller can read (empty for a side chat itself). */
+  sides?: ThreadSide[];
 }
 
 export type Rating = "helpful" | "not_helpful";

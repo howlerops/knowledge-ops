@@ -4,6 +4,7 @@
 // header's menu opens. State is in `state/forks.ts`.
 
 import { safeArea, signal, Text, View } from "nsh";
+import type { JSX } from "nsh";
 import { Button as BaseButton, Menu, MenuItem, Popover, Sheet } from "nsh/base";
 import { go } from "../state/router";
 import { narrow, touchMin } from "../state/shell";
@@ -41,7 +42,7 @@ import { relative } from "./Ledger";
 const ITEM = "h-11 flex-row items-center gap-2 rounded-(--radius-control) px-3 hover:bg-surface-2 focus:bg-surface-2 disabled:opacity-50";
 
 /** "⋯" at the end of a finished turn's action row: Branch from here, New chat from here. Viewers have it too. */
-export function TurnMore(props: { turn: Turn }) {
+export function TurnMore(props: { turn: Turn; children?: JSX.Element }) {
   const t = () => props.turn;
   const mine = () => forking()?.turn === t().id;
   // While an answer is being written, or another fork is being made, nothing can be forked.
@@ -88,6 +89,7 @@ export function TurnMore(props: { turn: Turn }) {
           {mine() && forking()?.mode === "split" ? "Starting a new chat…" : "New chat from here"}
         </Text>
       </MenuItem>
+      {props.children}
     </Menu>
   );
 }
