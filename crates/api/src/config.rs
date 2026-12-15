@@ -28,8 +28,8 @@
 //!   is purged from stored history and every older backup must have expired (ADR 0014).
 //! - `KO_DEV_ACCESS` (`tenant-slug:email,...`), `KO_DEV_REPO` (`owner/name`), `KO_DEV_WORKFLOW`
 //!   (default `dev-request.yml`), `KO_DEV_REF` (default `main`), `KO_DEV_GITHUB_API` (default
-//!   `https://api.github.com`) and `KO_DEV_DISPATCH_TOKEN`: dev access and change requests (spec
-//!   0097); see [`dev_from`]. All unset: no one has dev access. `KO_DEV_CALLBACK_SECRET` (at
+//!   `https://api.github.com`) and `KO_DEV_APP_ID` with `KO_DEV_APP_PRIVATE_KEY` (a GitHub App)
+//!   or `KO_DEV_DISPATCH_TOKEN`: dev access and change requests (spec 0097); see [`dev_from`]. All unset: no one has dev access. `KO_DEV_CALLBACK_SECRET` (at
 //!   least 32 characters; needs `KO_DEV_REPO`) turns on the CI result callback and
 //!   `KO_UI_CANARY_DIR` the canary UI bundles (spec 0100).
 //! - `KO_MAIL_PROVIDER` (`resend`), `KO_MAIL_API_KEY`, `KO_MAIL_FROM` (the sender) and `KO_PUBLIC_URL`
@@ -592,7 +592,9 @@ pub fn tenant_egress_from(
 ///
 /// `KO_DEV_ACCESS` is the operator's list of engineers (blank or unset: nobody) and
 /// `KO_DEV_OPERATORS` the list of who edits the in-app access list. `KO_DEV_REPO` turns dispatch
-/// on and then needs `KO_DEV_DISPATCH_TOKEN`, a token that can only dispatch that workflow.
+/// on and then needs either `KO_DEV_APP_ID` with `KO_DEV_APP_PRIVATE_KEY` (a GitHub App installed
+/// on the repository with Actions write; preferred) or `KO_DEV_DISPATCH_TOKEN`, a token that can
+/// only dispatch that workflow.
 /// Without `KO_DEV_REPO`, approved requests stay saved and nobody builds them. Limits:
 /// `KO_DEV_MAX_RUNNING` (1 to 5, default 1), `KO_DEV_RUNS_PER_PERSON_MONTH` (0 to 1000, default
 /// 10), `KO_DEV_RUNS_PER_MONTH` (0 to 10000, default 40), `KO_DEV_RUN_STALE_MINUTES` (10 to
@@ -660,22 +662,38 @@ pub fn dev_from(get: &dyn Fn(&str) -> Option<String>) -> Result<crate::DevSettin
             .map_err(|e| err(e.to_string()))?;
         settings = settings.with_callback(callback);
     }
-    let token = get("KO_DEV_DISPATCH_TOKEN")
-        .map(Secret::new)
-        .ok_or_else(|| err(crate::DispatchConfigError::Token.to_string()))?;
-    let dispatcher = crate::GithubWorkflowDispatcher::new(
-        repo.trim(),
-        get("KO_DEV_WORKFLOW")
-            .as_deref()
-            .unwrap_or("dev-request.yml")
-            .trim(),
-        get("KO_DEV_REF").as_deref().unwrap_or("main").trim(),
-        get("KO_DEV_GITHUB_API")
-            .as_deref()
-            .unwrap_or("https://api.github.com")
-            .trim(),
-        &token,
-    )
+    let workflow = get("KO_DEV_WORKFLOW").unwrap_or_else(|| "dev-request.yml".to_owned());
+    let git_ref = get("KO_DEV_REF").unwrap_or_else(|| "main".to_owned());
+    let api = get("KO_DEV_GITHUB_API").unwrap_or_else(|| "https://api.github.com".to_owned());
+    // A GitHub App when both of its values are set; else the fixed token. Half an App is an
+    // error, so a typo does not quietly fall back to an old token.
+    let dispatcher = match (get("KO_DEV_APP_ID"), get("KO_DEV_APP_PRIVATE_KEY")) {
+        (Some(id), Some(key)) => {
+            let app =
+                crate::GithubApp::new(&id, &Secret::new(key)).map_err(|e| err(e.to_string()))?;
+            crate::GithubWorkflowDispatcher::new_with_app(
+                repo.trim(),
+                workflow.trim(),
+                git_ref.trim(),
+                api.trim(),
+                app,
+            )
+        }
+        (Some(_), None) => return Err(err(crate::DispatchConfigError::AppKey.to_string())),
+        (None, Some(_)) => return Err(err(crate::DispatchConfigError::AppId.to_string())),
+        (None, None) => {
+            let token = get("KO_DEV_DISPATCH_TOKEN")
+                .map(Secret::new)
+                .ok_or_else(|| err(crate::DispatchConfigError::Token.to_string()))?;
+            crate::GithubWorkflowDispatcher::new(
+                repo.trim(),
+                workflow.trim(),
+                git_ref.trim(),
+                api.trim(),
+                &token,
+            )
+        }
+    }
     .map_err(|e| err(e.to_string()))?;
     Ok(settings.with_dispatcher(Arc::new(dispatcher)))
 }
