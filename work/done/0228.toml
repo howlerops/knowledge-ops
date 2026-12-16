@@ -1,0 +1,6 @@
+id = "0228"
+commit = "f22c119"
+landed_at = "2026-12-15T19:45:00Z"
+agent = "worker-0228"
+tests_passed = 11
+notes = "Turn More menu (Branch from here, New chat from here), Edit question into a branch, origin line, Carried over card, Branches list, Recent fork glyph. Built and run on CI (mock and real-server suites green on f22c119); not run locally (no nsh or Chromium here)."

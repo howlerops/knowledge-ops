@@ -7,7 +7,7 @@ use crate::text_search::TextIndexing;
 use chrono::{DateTime, Utc};
 use ko_answer::{AnswerConfig, AnswerEngine, Outcome, StepSink};
 use ko_belief::{BeliefConfig, BeliefEngine};
-use ko_chat::{Asked, ChatConfig, ChatEngine, ProposalId, Saved, ThreadId, TurnId};
+use ko_chat::{Asked, ChatConfig, ChatEngine, ProposalId, Saved, Stop, ThreadId, TurnId};
 use ko_conflict::{ConflictEngine, DetectConfig};
 use ko_connectors::{Connector, SyncConfig, SyncEngine, SyncReport};
 use ko_control::{Meter, MeteredChat, Metric, Tenant};
@@ -1120,7 +1120,9 @@ impl TenantRuntime {
     /// thread that the asker may read, nothing else. The text is quoted material for the
     /// answer, never evidence in the graph. A file the asker may not read is not read, and
     /// the rest of the thread's readers are unaffected. The new files are also attached to
-    /// the stored turn.
+    /// the stored turn. `stop` stops it until the turn begins to be stored (spec 0229); a
+    /// stopped ask is neither metered nor remembered.
+    #[allow(clippy::too_many_arguments)]
     pub async fn chat_ask_with_files(
         &self,
         ctx: &TenantCtx,
@@ -1128,6 +1130,7 @@ impl TenantRuntime {
         message: &str,
         attach: &[ItemId],
         sink: &dyn StepSink,
+        stop: &Stop,
         now: DateTime<Utc>,
     ) -> Result<Asked, RuntimeError> {
         let files = self.files()?;
@@ -1159,7 +1162,9 @@ impl TenantRuntime {
             engine,
             ChatConfig::default(),
         );
-        let asked = chat.ask(ctx, thread, message, sink, now).await?;
+        let asked = chat
+            .ask_stoppable(ctx, thread, message, sink, stop, now)
+            .await?;
         for item in attach {
             let turn = ko_files::TurnId::from(NodeId::from(asked.turn.id));
             if let Err(e) = files.attach(ctx, *item, Target::Turn(turn)).await {
@@ -1350,16 +1355,22 @@ impl TenantRuntime {
         Ok(outcome)
     }
 
-    /// Asks in a thread, meters `Questions` and queues `Remember` for the stored turn.
+    /// Asks in a thread, meters `Questions` and queues `Remember` for the stored turn. `stop`
+    /// stops it until the turn begins to be stored (spec 0229): `ChatError::Stopped`, nothing
+    /// stored, metered or queued.
     pub async fn chat_ask(
         &self,
         ctx: &TenantCtx,
         thread: ThreadId,
         message: &str,
         sink: &dyn StepSink,
+        stop: &Stop,
         now: DateTime<Utc>,
     ) -> Result<Asked, RuntimeError> {
-        let asked = self.chat.ask(ctx, thread, message, sink, now).await?;
+        let asked = self
+            .chat
+            .ask_stoppable(ctx, thread, message, sink, stop, now)
+            .await?;
         record(&*self.meter, self.tenant.id, Metric::Questions, 1, now).await;
         self.queue
             .enqueue(Job::Remember {

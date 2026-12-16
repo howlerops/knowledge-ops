@@ -49,6 +49,9 @@ const STROKE = {
   history: ["M4 12a8 8 0 108-8", "M4 4.5V9h4.5", "M12 8v4l3 2"],
   minus: ["M5 12h14"],
   "corner-down-right": ["M5 5v6a2 2 0 002 2h11", "M14 9l4 4-4 4"],
+  // A conversation that splits in two (spec 0228: a branch or a new chat made from another). Not `branch`, which is the
+  // ontology's knowledge branch.
+  fork: ["M7 3.5a2 2 0 100 4 2 2 0 000-4z", "M17 3.5a2 2 0 100 4 2 2 0 000-4z", "M12 16.5a2 2 0 100 4 2 2 0 000-4z", "M7 7.5v1.5a3 3 0 003 3h4a3 3 0 003-3V7.5", "M12 12v4.5"],
 } as const;
 
 const FILL = {

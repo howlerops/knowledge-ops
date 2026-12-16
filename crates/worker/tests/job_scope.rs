@@ -417,9 +417,16 @@ async fn remember(scopes: bool, slug: &str) -> Vec<Call> {
     let ctx = t.admin_ctx();
     let thread = t.rt.chat.create_thread(&ctx, None, ts()).await.unwrap();
     let sink = CollectSteps::new();
-    t.rt.chat_ask(&ctx, thread.id, "keep answers short", &sink, ts())
-        .await
-        .unwrap();
+    t.rt.chat_ask(
+        &ctx,
+        thread.id,
+        "keep answers short",
+        &sink,
+        &ko_chat::Stop::new(),
+        ts(),
+    )
+    .await
+    .unwrap();
     let worker = Worker::new(e.rt.clone()).with_read_scopes(scopes);
     let mark = store.mark();
     assert_eq!(worker.run_until_idle(ts()).await, 1);

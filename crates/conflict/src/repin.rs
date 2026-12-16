@@ -93,6 +93,7 @@ pub const UNREAD_TYPES: &[&str] = &[
     "Thread",
     "Turn",
     "ThreadSummary",
+    "CarriedSummary",
     "TopicStats",
 ];
 

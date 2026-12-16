@@ -13,8 +13,8 @@ use serde_json::json;
 use crate::engine::{ChatEngine, TURN_OF, cut, det_id, person_of, record_of, retry, title_from};
 use crate::threads::summary_id;
 use crate::types::{
-    Asked, CaptureProposal, ChatError, Memory, ProposalId, ProposalKind, ProposalStatus, Thread,
-    ThreadId, ThreadRole, ThreadSummary, TopicStats, Turn, TurnId,
+    Asked, CaptureProposal, ChatError, Memory, ProposalId, ProposalKind, ProposalStatus, Stop,
+    Thread, ThreadId, ThreadRole, ThreadSummary, TopicStats, Turn, TurnId,
 };
 
 const TITLE_CHARS: usize = 60;
@@ -56,7 +56,16 @@ pub(crate) fn outcome_text(outcome: &Outcome) -> String {
 
 /// Whether the person may still read everything a turn's answer drew on (spec 0218). A turn
 /// that is not an answer drew on no claim.
-async fn still_readable(view: &View, turn: &Turn) -> Result<bool, ChatError> {
+pub(crate) async fn still_readable(view: &View, turn: &Turn) -> Result<bool, ChatError> {
+    // A turn that brought a side chat back (spec 0231) summarises answers: it is readable in
+    // full only while everything they drew on is.
+    if let Some(side) = &turn.from_side {
+        for a in &side.drew_on {
+            if !answer_sources_readable(view, a).await? {
+                return Ok(false);
+            }
+        }
+    }
     match &turn.outcome {
         Outcome::Answered(a) => Ok(answer_sources_readable(view, a).await?),
         _ => Ok(true),
@@ -81,6 +90,23 @@ impl ChatEngine {
         sink: &dyn StepSink,
         now: DateTime<Utc>,
     ) -> Result<Asked, ChatError> {
+        self.ask_stoppable(ctx, thread, message, sink, &Stop::new(), now)
+            .await
+    }
+
+    /// [`ChatEngine::ask`] that `stop` can stop (spec 0229). A stop before the answer engine
+    /// returned, or after it returned and before the turn began to be stored, is
+    /// [`ChatError::Stopped`] and stores nothing. Once storing began the stop no longer counts:
+    /// the turn is stored and the ask ends as usual.
+    pub async fn ask_stoppable(
+        &self,
+        ctx: &TenantCtx,
+        thread: ThreadId,
+        message: &str,
+        sink: &dyn StepSink,
+        stop: &Stop,
+        now: DateTime<Utc>,
+    ) -> Result<Asked, ChatError> {
         let person = person_of(ctx)?;
         let message = message.trim();
         if message.is_empty() {
@@ -90,16 +116,32 @@ impl ChatEngine {
         if role == ThreadRole::Viewer {
             return Err(ChatError::ReadOnly);
         }
-        let prepared = self.prepare(ctx, person, thread, message).await?;
+        if stop.is_stopped() {
+            return Err(ChatError::Stopped);
+        }
 
         let tee = Tee {
             inner: sink,
             seen: CollectSteps::new(),
         };
-        let asked = self
-            .answers
-            .ask_with(ctx, message, &prepared.context, &tee, now)
-            .await?;
+        // The reading and the answer race the stop: a stop drops them where they are.
+        let work = async {
+            let prepared = self.prepare(ctx, person, thread, message).await?;
+            let asked = self
+                .answers
+                .ask_with(ctx, message, &prepared.context, &tee, now)
+                .await?;
+            Ok::<_, ChatError>((prepared, asked))
+        };
+        let (prepared, asked) = tokio::select! {
+            biased;
+            () = stop.stopped() => return Err(ChatError::Stopped),
+            done = work => done?,
+        };
+        // The point of no return: a stop that came first wins and nothing is stored.
+        if !stop.begin_storing() {
+            return Err(ChatError::Stopped);
+        }
         let steps = tee.seen.steps();
 
         let turn_id = TurnId::new();
@@ -147,9 +189,44 @@ impl ChatEngine {
                 visible.push(t.value);
             }
         }
+        let side = user
+            .record::<Thread>(thread.into())
+            .await?
+            .and_then(|t| t.value.origin.clone())
+            .filter(|o| o.kind == crate::types::OriginKind::Side);
+        // A side chat (spec 0231) reads its parent up to the anchor first: the parent's turns
+        // the asker can read and still read in full (spec 0218), then its own turns.
+        let mut sequence: Vec<Turn> = Vec::new();
+        if let Some(origin) = &side {
+            for t in self.turns_of(&sys, origin.parent).await? {
+                if t.value.index <= origin.at_index
+                    && user.node(t.value.id.into()).await?.is_some()
+                    && still_readable(&user, &t.value).await?
+                {
+                    sequence.push(t.value);
+                }
+            }
+        }
+        let own_from = sequence.len();
+        sequence.extend(visible);
         let keep = self.config.history_turns;
-        let split = visible.len().saturating_sub(keep);
-        let (older, recent) = visible.split_at(split);
+        let split = sequence.len().saturating_sub(keep);
+        let (before, window) = sequence.split_at(split);
+        let mut recent: Vec<&Turn> = window.iter().collect();
+        // A side chat always keeps its anchor.
+        if let Some(origin) = &side
+            && let Some(anchor) = before.iter().find(|t| t.id == origin.turn)
+        {
+            if keep > 0 && recent.len() >= keep {
+                recent.remove(0);
+            }
+            recent.insert(0, anchor);
+        }
+        // The thread's own turns that are not in the window: its summary covers them.
+        let older: Vec<&Turn> = sequence[own_from..]
+            .iter()
+            .filter(|t| !recent.iter().any(|r| r.id == t.id))
+            .collect();
         // A turn's labels were fixed when it was written. An answer built on a claim the
         // person can no longer read (relabelled, erased) is not shown to the model again
         // (spec 0218): it may hold that claim's text.
@@ -176,7 +253,7 @@ impl ChatEngine {
         // them is no longer readable in full (spec 0218).
         let mut summary = self.visible_summary(&user, thread).await?;
         if summary.is_some() {
-            for t in older {
+            for t in older.iter().copied() {
                 if !still_readable(&user, t).await? {
                     summary = None;
                     break;
@@ -186,9 +263,24 @@ impl ChatEngine {
         if summary.is_some() {
             sources.push(summary_id(thread));
         }
+        // A new chat from here carries a summary of the chat it came from (spec 0227): given
+        // before the thread's own summary, and a basis of the turn, when the asker may read it.
+        let carried = self.visible_carried(&user, thread).await?;
+        if carried.is_some() {
+            sources.push(crate::fork::carried_id(thread));
+        }
+        let summary = match (carried, summary) {
+            (Some(c), s) => Some(Self::carried_context(
+                &c.text,
+                s.as_ref().map(|s| s.text.as_str()),
+            )),
+            (None, s) => s.map(|s| s.text),
+        };
 
+        // Focus and the last subjects come from the whole sequence (for a side chat, the
+        // parent's turns up to the anchor too).
         let mut focus: Vec<NodeId> = Vec::new();
-        for t in visible.iter().rev() {
+        for t in sequence.iter().rev() {
             for f in &t.focus {
                 if !focus.contains(f) && focus.len() < MAX_FOCUS {
                     focus.push(*f);
@@ -198,7 +290,7 @@ impl ChatEngine {
 
         // The subjects of the most recent answered turn (spec 0061), for a follow-up that
         // refers back and still names nothing after the router's second attempt.
-        let last_subjects: Vec<NodeId> = visible
+        let last_subjects: Vec<NodeId> = sequence
             .iter()
             .rev()
             .find(|t| matches!(t.outcome, Outcome::Answered(_)) && !t.focus.is_empty())
@@ -209,7 +301,7 @@ impl ChatEngine {
         Ok(Prepared {
             context: AskContext {
                 history,
-                summary: summary.map(|s| s.text),
+                summary,
                 focus,
                 last_subjects,
                 memories,
@@ -344,6 +436,7 @@ impl ChatEngine {
             outcome: asked.outcome.clone(),
             focus,
             at: now,
+            from_side: None,
         };
         tx.put(Record {
             value: turn.clone(),
@@ -498,6 +591,38 @@ JSON only.",
             Ok(())
         })
         .await
+    }
+
+    /// The time of the newest stored turn in each of `threads` that the caller can read (spec
+    /// 0229, the thread list's `last_turn_at`). A thread with none the caller can read, or one
+    /// the caller is not in, is left out. Reads the turns newest first and stops at the first
+    /// readable one.
+    pub async fn last_turn_times(
+        &self,
+        ctx: &TenantCtx,
+        threads: &[ThreadId],
+    ) -> Result<std::collections::BTreeMap<ThreadId, DateTime<Utc>>, ChatError> {
+        let person = person_of(ctx)?;
+        let user = self.user_view(ctx).await?.with_memo();
+        let sys = self.sys_view(ctx).await?;
+        let mut out = std::collections::BTreeMap::new();
+        for thread in threads {
+            // Only a thread the caller is in: the system view below reads any thread.
+            let member = user
+                .record::<Thread>((*thread).into())
+                .await?
+                .is_some_and(|t| t.value.role_of(person).is_some());
+            if !member {
+                continue;
+            }
+            for t in self.turns_of(&sys, *thread).await?.iter().rev() {
+                if user.node(t.value.id.into()).await?.is_some() {
+                    out.insert(*thread, t.value.at);
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// How often each entity has been the subject of an answered question, most asked first.

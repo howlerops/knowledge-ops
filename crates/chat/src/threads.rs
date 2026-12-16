@@ -7,7 +7,8 @@ use ko_graph::View;
 use ko_kernel::TenantCtx;
 use ko_kernel::{Actor, Cause, KernelType, NodeId, Person, PersonId, Record, Scope, ScopeKind};
 
-use crate::engine::{ChatEngine, cut, det_id, person_of, record_of, retry};
+use crate::engine::{ChatEngine, cut, det_id, person_of, record_of, retry, side_parent};
+use crate::fork::carried_id;
 use crate::types::{
     CaptureProposal, ChatError, Feedback, Thread, ThreadId, ThreadRole, ThreadSummary, ThreadView,
     Turn, TurnView,
@@ -17,7 +18,7 @@ pub(crate) fn summary_id(thread: ThreadId) -> NodeId {
     det_id("summary", &thread.to_string())
 }
 
-fn scope_name(thread: ThreadId) -> String {
+pub(crate) fn scope_name(thread: ThreadId) -> String {
     format!("thread:{thread}")
 }
 
@@ -41,6 +42,7 @@ impl ChatEngine {
             summarised_through: 0,
             created_at: now,
             updated_at: now,
+            origin: None,
         };
         retry(|| self.create_once(ctx, &thread, now)).await?;
         Ok(thread)
@@ -82,6 +84,10 @@ impl ChatEngine {
         let view = self.user_view(ctx).await?;
         let mut out = Vec::new();
         for rec in view.records::<Thread>().await? {
+            // Side chats are listed under their parent (`sides_of`), never here (spec 0231).
+            if side_parent(&rec.value).is_some() {
+                continue;
+            }
             if let Some(role) = rec.value.role_of(person) {
                 out.push((rec.value.clone(), role));
             }
@@ -134,12 +140,29 @@ impl ChatEngine {
         }
     }
 
+    /// The thread, when the caller may rename or delete it: its owner, and for a side chat
+    /// (spec 0231) also its creator and the parent's owner.
     async fn owned(&self, ctx: &TenantCtx, id: ThreadId) -> Result<Record<Thread>, ChatError> {
+        let person = person_of(ctx)?;
         let (rec, role) = self.load_thread(ctx, id).await?;
-        if role != ThreadRole::Owner {
+        let creator = side_parent(&rec.value).is_some() && rec.value.owner == person;
+        if role != ThreadRole::Owner && !creator {
             return Err(ChatError::NotOwner);
         }
         Ok(rec)
+    }
+
+    /// Like `owned`, for sharing: a side chat is shared with its parent only (spec 0231).
+    async fn owned_for_sharing(
+        &self,
+        ctx: &TenantCtx,
+        id: ThreadId,
+    ) -> Result<Record<Thread>, ChatError> {
+        let (rec, _) = self.load_thread(ctx, id).await?;
+        if side_parent(&rec.value).is_some() {
+            return Err(ChatError::SideFollowsParent);
+        }
+        self.owned(ctx, id).await
     }
 
     /// Owner only.
@@ -171,7 +194,9 @@ impl ChatEngine {
     }
 
     /// Owner only. Removes the thread, its turns, proposals and feedback; saved captures and
-    /// corrections are company knowledge and stay.
+    /// corrections are company knowledge and stay. Deleting a thread deletes its side chats in
+    /// the same commit; deleting a side chat (its creator or the parent's owner) leaves the
+    /// scope it shares with its parent (spec 0231).
     pub async fn delete_thread(
         &self,
         ctx: &TenantCtx,
@@ -187,18 +212,31 @@ impl ChatEngine {
                 .await?
                 .ok_or(ChatError::UnknownThread(id))?
                 .into_inner();
-            let mut doomed: Vec<NodeId> = vec![id.into(), summary_id(id)];
-            doomed.extend(
-                self.turns_of(&view, id)
-                    .await?
-                    .iter()
-                    .map(|t| NodeId::from(t.value.id)),
-            );
+            let is_side = side_parent(&rec.value).is_some();
+            // The thread and, for a thread that is not a side chat, its side chats.
+            let mut threads: BTreeSet<ThreadId> = BTreeSet::from([id]);
+            if !is_side {
+                threads.extend(self.sides_in(&view, id).await?.iter().map(|s| s.value.id));
+            }
+            let mut doomed: Vec<NodeId> = Vec::new();
+            for t in &threads {
+                doomed.extend([NodeId::from(*t), summary_id(*t), carried_id(*t)]);
+                doomed.extend(
+                    self.turns_of(&view, *t)
+                        .await?
+                        .iter()
+                        .map(|t| NodeId::from(t.value.id)),
+                );
+            }
+            // A fork's audience scope (spec 0227) was made for this thread alone.
+            if let Some(audience) = rec.value.origin.as_ref().and_then(|o| o.audience) {
+                doomed.push(audience.into());
+            }
             for n in view
                 .nodes_of_type(&ko_kernel::TypeName::new(CaptureProposal::TYPE))
                 .await?
             {
-                if record_of::<CaptureProposal>(&n)?.value.thread == id {
+                if threads.contains(&record_of::<CaptureProposal>(&n)?.value.thread) {
                     doomed.push(n.id);
                 }
             }
@@ -206,11 +244,18 @@ impl ChatEngine {
                 .nodes_of_type(&ko_kernel::TypeName::new(Feedback::TYPE))
                 .await?
             {
-                if record_of::<Feedback>(&n)?.value.thread == id {
+                if threads.contains(&record_of::<Feedback>(&n)?.value.thread) {
                     doomed.push(n.id);
                 }
             }
-            doomed.extend(rec.scopes.iter().map(|s| NodeId::from(*s)));
+            // A side chat's scope is its parent's: it goes with the parent, once.
+            if !is_side {
+                doomed.extend(rec.scopes.iter().map(|s| NodeId::from(*s)));
+            }
+            let doomed: Vec<NodeId> = {
+                let mut seen = BTreeSet::new();
+                doomed.into_iter().filter(|d| seen.insert(*d)).collect()
+            };
             // Edges go with their nodes.
             let mut edges = BTreeSet::new();
             for d in &doomed {
@@ -245,7 +290,7 @@ impl ChatEngine {
         now: DateTime<Utc>,
     ) -> Result<(), ChatError> {
         let owner = person_of(ctx)?;
-        let rec = self.owned(ctx, id).await?;
+        let rec = self.owned_for_sharing(ctx, id).await?;
         if role == ThreadRole::Owner || with == rec.value.owner {
             return Err(ChatError::OwnerImmutable);
         }
@@ -277,7 +322,7 @@ impl ChatEngine {
         now: DateTime<Utc>,
     ) -> Result<(), ChatError> {
         let owner = person_of(ctx)?;
-        let rec = self.owned(ctx, id).await?;
+        let rec = self.owned_for_sharing(ctx, id).await?;
         if person == rec.value.owner {
             return Err(ChatError::OwnerImmutable);
         }

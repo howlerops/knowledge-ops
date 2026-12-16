@@ -1,8 +1,19 @@
 // Ask threads. The server owns them (spec 0032/0033): the sidebar's Recent list is
 // GET /v1/threads, a thread's address is /t/<id>, and a reload restores the conversation. This
-// module keeps the one thread on screen (`current`), its turns with their streamed work and
+// module keeps the thread on screen (`current`), its turns with their streamed work and
 // answers, and the small per-turn interactions: the capture offer, "this is wrong", ratings.
 // Screens render this state; nothing here touches the screen.
+//
+// Spec 0230: an answer is a run the server owns (spec 0229), so several threads can answer at once. Each answering
+// thread has its own stream and abort controller (`streams`); a thread left while it answers is kept in a cache by id
+// and its stream goes on filling it, so opening another thread never stops an answer. `running` and `canAsk` are the
+// open thread's own. Stop asks the server to stop the run first. A run this page has no stream for (after a reload, on
+// another device) is followed again with `attachRun` (state/runs.ts says when).
+//
+// Spec 0232: a side chat (spec 0231) open in the panel beside the thread is a second thread held here (`sideThread`). It is
+// asked, stopped and followed with the same per-thread streams as the thread on screen, so it can answer while the thread
+// answers, and closing the panel keeps its answer coming in the cache like any thread left while it answers. A side chat is
+// made on the server by its first question (`ensureThread`). state/sides.ts holds the panel's own state.
 
 import { batch, computed, signal } from "nsh";
 import { ApiError, api, describeError, isAborted } from "../api";
@@ -11,12 +22,16 @@ import type {
   AskEvent,
   CaptureProposal,
   FileChip,
+  FromSide,
   HiddenTurn,
   Rating,
   StoredTurn,
   ThreadDetail,
+  ThreadFork,
+  ThreadOrigin,
   ThreadPerson,
   ThreadRole,
+  ThreadSide,
   ThreadSummary,
   UnansweredReason,
 } from "../api";
@@ -94,6 +109,8 @@ export interface Turn {
    * (null: a file this reader may not see).
    */
   fileRefs: { marker: string | null; name: string | null }[];
+  /** Spec 0231: this turn brought a side chat back into the conversation (its text is in `noted`); null otherwise. */
+  fromSide: FromSide | null;
 }
 
 /** A question that asks for a change to a Vault document (spec 0207): its answer offers "Save as the next version". */
@@ -116,12 +133,32 @@ export interface Thread {
   role: ThreadRole;
   people: ThreadPerson[];
   turns: Turn[];
+  /** Spec 0228: where the thread was made from (a branch or a new chat from a turn), or null. */
+  origin: ThreadOrigin | null;
+  /** A new chat from here: the summary it starts from, or null. */
+  carried: string | null;
+  /** The branches and new chats made from this thread that the reader can open, newest first. */
+  forks: ThreadFork[];
+  /** Spec 0232: the side chats on this thread's turns that the reader can open, newest activity first. */
+  sides: ThreadSide[];
 }
 
 /** Recent: the server's list, newest activity first. */
 export const threads = signal<ThreadSummary[]>([]);
 /** The thread on screen, or null for the empty state (a new question starts a thread). */
 export const current = signal<Thread | null>(null);
+/**
+ * Spec 0232: the side chat open in the panel, or null. Before its first question it has no id: its `origin` names the main
+ * conversation and the anchor turn, and the first question makes it on the server.
+ */
+export const sideThread = signal<Thread | null>(null);
+/** Loading the side chat the address names. */
+export const sideLoad = signal<"idle" | "loading" | "missing" | "error">("idle");
+export const sideLoadError = signal<string | null>(null);
+/** The side chat's composer text. */
+export const sideDraft = signal("");
+/** Said under the side chat's composer: the person has the most answers running at once. */
+export const sideNote = signal<string | null>(null);
 /** Loading or failing to open a thread by address. */
 export const threadLoad = signal<"idle" | "loading" | "missing" | "error">("idle");
 export const threadLoadError = signal<string | null>(null);
@@ -141,17 +178,115 @@ export const evidence = signal<{ turn: number; index: number | null } | null>(nu
 export const highlight = signal<{ turn: number; index: number } | null>(null);
 
 let nextTurn = 1;
-let controller: AbortController | null = null;
+/** Opening or clearing a thread: a load that finishes after another one started is dropped. */
 let run = 0;
+/** The same for the side chat in the panel (spec 0232), and the side chat being read for it. */
+let sideRun = 0;
+let loadingSide: string | null = null;
+/** Signing out: every stream of before is dropped. */
+let epoch = 0;
+
+/** One stream per answering thread: its abort controller and the turn it fills (null while it is being placed). */
+interface Live {
+  ctl: AbortController;
+  turn: number | null;
+}
+const streams = new Map<string, Live>();
+/** The controller of each turn being answered, also before its new thread exists (Stop needs it then). */
+const turnCtl = new Map<number, AbortController>();
+/** Which stream may still change a turn: "Try again" starts another on the same turn. */
+const turnGen = new Map<number, number>();
+/** Threads not on screen that are answering: their stream keeps their turns here until it ends. */
+const cache = new Map<string, Thread>();
+
+/** The threads with an answer streaming into this page now, by id (Recent says "answering"). */
+export const live = signal<Record<string, true>>({});
+/**
+ * When this page saw each thread's answer end (milliseconds): a Recent row read before then may still say `running`,
+ * so it is not believed. Cleared by a list read after it.
+ */
+export const endedAt = signal<Record<string, number>>({});
+/** Said under the composer: the person has the most answers running at once (spec 0230 rule 4). */
+export const askNote = signal<string | null>(null);
+
+/** What the runs module wants to hear (state/runs.ts sets it; this module does not import it). */
+export interface ThreadHooks {
+  /** An answer, a clarifying question, an unanswered note or a noted statement arrived in `thread`. */
+  answered?: (thread: string) => void;
+  /** A thread opened whose run is working with no stream here, or an ask was refused as already asking. */
+  running?: () => void;
+  /** Signed out. */
+  reset?: () => void;
+}
+let hooks: ThreadHooks = {};
+export function setThreadHooks(h: ThreadHooks): void {
+  hooks = h;
+}
+
+/** Whether this page follows an answer in `thread` now. */
+export function hasStream(thread: string): boolean {
+  return streams.has(thread);
+}
+
+/** A thread this page holds: the one on screen, or one left while it answers. */
+export function threadById(id: string): Thread | null {
+  const th = current();
+  if (th?.id === id) return th;
+  const side = sideThread();
+  if (side?.id === id) return side;
+  return cache.get(id) ?? null;
+}
+
+/** The main conversation of a side chat this page holds, or null for any other thread. */
+function parentOfSide(id: string): string | null {
+  const o = threadById(id)?.origin ?? null;
+  return o !== null && o.kind === "side" ? o.parent : null;
+}
+
+function setLive(id: string, on: boolean): void {
+  live.update((m) => {
+    if (on === (m[id] === true)) return m;
+    const next = { ...m };
+    if (on) next[id] = true;
+    else delete next[id];
+    return next;
+  });
+}
+
+/** A stream starts in `thread` (one at a time per thread). */
+function begin(thread: string, l: Live): void {
+  streams.set(thread, l);
+  setLive(thread, true);
+}
+
+/** The stream of `thread` ended: a thread not on screen leaves the cache (the server has what it became). */
+function end(thread: string, ctl: AbortController): void {
+  if (streams.get(thread)?.ctl !== ctl) return;
+  streams.delete(thread);
+  cache.delete(thread);
+  batch(() => {
+    setLive(thread, false);
+    endedAt.update((m) => ({ ...m, [thread]: Date.now() }));
+  });
+}
+
+/** Leaving the thread on screen: one that is answering is kept, so its stream goes on filling it. */
+function leave(): void {
+  const th = current();
+  if (th?.id && streams.has(th.id)) cache.set(th.id, th);
+}
 
 export const activeThread = computed(() => current());
 export const activeId = computed(() => current()?.id ?? null);
+/** The open thread is answering (another thread answering does not count: its composer is free). */
 export const running = computed(() => {
   const last = current()?.turns.at(-1);
   return last?.status === "working";
 });
 /** Viewers can read a thread but not ask in it. */
 export const canAsk = computed(() => (current()?.role ?? "owner") !== "viewer");
+/** Any answer of the open thread is still being written (Branch from here and New chat from here wait for it). */
+export const anyWorking = computed(() => (current()?.turns ?? []).some((t) => t.status === "working"));
 
 export function personName(id: string | null): string {
   if (id === null) return "You";
@@ -190,6 +325,7 @@ function fresh(question: string): Turn {
     files: [],
     filesHidden: 0,
     fileRefs: [],
+    fromSide: null,
   };
 }
 
@@ -255,10 +391,17 @@ export function applyEvent(t: Turn, e: AskEvent): Turn {
       };
     case "capture":
       return { ...t, capture: captureOf(e.data) };
+    case "stopped":
+      return { ...t, status: "stopped" };
+    default:
+      // An event this build does not know changes nothing.
+      return t;
   }
 }
 
-const TERMINAL = new Set(["clarify", "answer", "unanswered", "noted", "error"]);
+const TERMINAL = new Set(["clarify", "answer", "unanswered", "noted", "error", "stopped"]);
+/** The terminal events that are a reply the person waits for (an error or a stop is not "an answer ready"). */
+const ANSWERED = new Set(["clarify", "answer", "unanswered", "noted"]);
 
 function fromStored(s: StoredTurn): Turn {
   let t: Turn = { ...fresh(s.message), serverId: s.id, asker: s.asker, at: s.at, standalone: s.standalone_question ?? null };
@@ -272,7 +415,12 @@ function fromStored(s: StoredTurn): Turn {
     files: s.attachments?.items ?? [],
     filesHidden: s.attachments?.hidden ?? 0,
     fileRefs: s.attachment_refs ?? [],
+    fromSide: s.from_side ?? null,
   };
+  // A turn that brought a side chat back has no message: its summary is the outcome, a `noted` step (or the `noted` line).
+  if (t.fromSide !== null && t.noted === null && typeof s.noted === "string" && s.noted.trim() !== "") {
+    t = { ...t, noted: { text: s.noted, remembered: false } };
+  }
   return t;
 }
 
@@ -280,8 +428,53 @@ function hiddenTurn(h: HiddenTurn): Turn {
   return { ...fresh(""), hidden: true, asker: h.asker, at: h.at, status: "done", stepsOpen: false };
 }
 
+/** Changes one turn, in the thread on screen or in one left while it answers (turn ids are unique in the page). */
 function patch(turnId: number, fn: (t: Turn) => Turn): void {
-  current.update((th) => (th === null ? th : { ...th, turns: th.turns.map((t) => (t.id === turnId ? fn(t) : t)) }));
+  const th = current();
+  if (th !== null && th.turns.some((t) => t.id === turnId)) {
+    current.update((c) => (c === null ? c : { ...c, turns: c.turns.map((t) => (t.id === turnId ? fn(t) : t)) }));
+    return;
+  }
+  const side = sideThread();
+  if (side !== null && side.turns.some((t) => t.id === turnId)) {
+    sideThread.update((c) => (c === null ? c : { ...c, turns: c.turns.map((t) => (t.id === turnId ? fn(t) : t)) }));
+    return;
+  }
+  for (const [id, c] of cache) {
+    if (c.turns.some((t) => t.id === turnId)) {
+      cache.set(id, { ...c, turns: c.turns.map((t) => (t.id === turnId ? fn(t) : t)) });
+      return;
+    }
+  }
+}
+
+/** The thread that holds a turn (on screen, or answering in the cache). */
+function threadOfTurn(turnId: number): Thread | null {
+  const th = current();
+  if (th !== null && th.turns.some((t) => t.id === turnId)) return th;
+  const side = sideThread();
+  if (side !== null && side.turns.some((t) => t.id === turnId)) return side;
+  for (const c of cache.values()) if (c.turns.some((t) => t.id === turnId)) return c;
+  return null;
+}
+
+function findTurn(turnId: number): Turn | null {
+  return threadOfTurn(turnId)?.turns.find((t) => t.id === turnId) ?? null;
+}
+
+/** Changes a whole thread by id, on screen or in the cache. */
+function patchThread(id: string, fn: (th: Thread) => Thread): void {
+  const th = current();
+  if (th?.id === id) {
+    current.update((c) => (c === null ? c : fn(c)));
+    return;
+  }
+  if (sideThread()?.id === id) {
+    sideThread.update((c) => (c === null ? c : fn(c)));
+    return;
+  }
+  const c = cache.get(id);
+  if (c) cache.set(id, fn(c));
 }
 
 /** The files an answer read, as the panel lists them: the marker when known, and the name (null: not visible). */
@@ -298,10 +491,19 @@ export function turnById(id: number): Turn | null {
 // Loading and listing
 
 export async function refreshThreads(): Promise<void> {
+  const asked = Date.now();
   try {
     const list = await api.threads();
     batch(() => {
-      threads.set(list);
+      // A conversation the server has not named yet (its first answer is still being written) keeps the name this page
+      // gave it, its first question, rather than going back to "New conversation".
+      const had = new Map(threads().map((t) => [t.id, t.title]));
+      threads.set(list.map((t) => (t.title === "" && (had.get(t.id) ?? "") !== "" ? { ...t, title: had.get(t.id) ?? "" } : t)));
+      // A row read after an answer ended says for itself whether another is running.
+      endedAt.update((m) => {
+        const kept = Object.entries(m).filter(([, at]) => at > asked);
+        return kept.length === Object.keys(m).length ? m : Object.fromEntries(kept);
+      });
       // The server names a thread after its first message (and trims it): show that name.
       current.update((th) => {
         const row = th?.id ? list.find((t) => t.id === th.id) : undefined;
@@ -320,27 +522,87 @@ function fromDetail(d: ThreadDetail): Thread {
     role: d.role,
     people: d.people,
     turns: d.turns.map((t) => ("hidden" in t && t.hidden ? hiddenTurn(t) : fromStored(t as StoredTurn))),
+    // A server older than spec 0227 sends none of these.
+    origin: d.origin ?? null,
+    carried: d.carried ?? null,
+    forks: d.forks ?? [],
+    // A server older than spec 0231 sends none.
+    sides: d.sides ?? [],
   };
 }
 
-/** Opens a thread from the server (an address, a Recent row). */
+/**
+ * A question to ask in a thread as soon as it is open (spec 0228: an edited question is asked in the branch made for it).
+ * The thread is opened by its address, so the question waits for the load; one is kept at a time.
+ */
+let askOnOpen: { thread: string; text: string } | null = null;
+
+export function askWhenOpened(thread: string, text: string): void {
+  askOnOpen = { thread, text };
+}
+
+/** The question kept for `thread`, taken (it is asked once). */
+function takeAskOnOpen(thread: string): string | null {
+  if (askOnOpen === null || askOnOpen.thread !== thread) return null;
+  const text = askOnOpen.text;
+  askOnOpen = null;
+  return text;
+}
+
+/**
+ * Opens a thread from the server (an address, a Recent row). The thread on screen is left, not stopped: one that is
+ * answering goes on in the cache. A thread that is answering in this page opens from the cache as it stands.
+ */
 export async function openThread(id: string): Promise<void> {
   if (current()?.id === id) return;
-  controller?.abort();
+  // A side chat opens in its main conversation's panel (spec 0232), never as the conversation on screen.
+  const known = cache.get(id) ?? (sideThread()?.id === id ? sideThread() : null);
+  if (known?.origin?.kind === "side") {
+    replace({ screen: "ask", branch: null, thread: known.origin.parent, side: id });
+    return;
+  }
+  leave();
   const mine = ++run;
+  const kept = cache.get(id);
+  if (kept && streams.has(id)) {
+    cache.delete(id);
+    batch(() => {
+      current.set(kept);
+      evidence.set(null);
+      threadLoad.set("idle");
+      threadLoadError.set(null);
+      askNote.set(null);
+    });
+    return;
+  }
+  cache.delete(id);
   batch(() => {
     current.set(null);
     evidence.set(null);
     threadLoad.set("loading");
     threadLoadError.set(null);
+    askNote.set(null);
   });
   try {
     const d = await api.thread(id);
     if (mine !== run) return;
+    if (d.origin?.kind === "side") {
+      replace({ screen: "ask", branch: null, thread: d.origin.parent, side: d.id });
+      return;
+    }
+    // An answer followed again while it loaded (spec 0230 rule 3) has its turn in the cache already.
+    const attached = cache.get(id);
     batch(() => {
-      current.set(fromDetail(d));
+      if (attached && streams.has(id)) {
+        cache.delete(id);
+        current.set(attached);
+      } else current.set(fromDetail(d));
       threadLoad.set("idle");
     });
+    const waiting = takeAskOnOpen(id);
+    if (waiting !== null) askText(waiting);
+    // Its row says an answer of the person's is running here, and this page is not following it: follow it.
+    if (d.running === true && !streams.has(id)) hooks.running?.();
   } catch (e) {
     if (mine !== run) return;
     // A thread you are not in does not exist for you: the server answers 404 and so do we.
@@ -362,7 +624,7 @@ export function syncThread(id: string | null): void {
 }
 
 function clearThread(): void {
-  controller?.abort();
+  leave();
   run++;
   batch(() => {
     current.set(null);
@@ -370,6 +632,7 @@ function clearThread(): void {
     draft.set("");
     pendingFiles.set([]);
     attachNote.set(null);
+    askNote.set(null);
     threadLoad.set("idle");
     threadLoadError.set(null);
   });
@@ -404,6 +667,12 @@ export async function deleteCurrent(): Promise<boolean> {
     threadAction.set({ error: describeError(e) });
     return false;
   }
+  // An answer still coming in a deleted thread is not followed.
+  const l = streams.get(id);
+  if (l) {
+    l.ctl.abort();
+    end(id, l.ctl);
+  }
   batch(() => {
     threads.update((l) => l.filter((t) => t.id !== id));
     threadAction.set({ error: null });
@@ -433,13 +702,24 @@ export function goAsk(): void {
 // ---------------------------------------------------------------------------------------
 // Asking
 
-async function ensureThread(title: string): Promise<string> {
-  const th = current();
-  if (th?.id) return th.id;
+/**
+ * The server's thread for the turn being asked: the open one's, or a new one made for its first question. Null when the
+ * person left the new conversation before it existed (the question is then not asked).
+ */
+async function ensureThread(turnId: number, title: string): Promise<string | null> {
+  const th = threadOfTurn(turnId);
+  if (th === null) return null;
+  if (th.id) return th.id;
+  if (th.origin?.kind === "side") return ensureSide(turnId, th.origin);
   const made = await api.createThread();
+  const row = { ...made, title: made.title || title };
+  if (!(current()?.turns.some((t) => t.id === turnId) ?? false)) {
+    threads.update((l) => [row, ...l.filter((x) => x.id !== made.id)]);
+    return null;
+  }
   batch(() => {
     current.update((c) => (c ? { ...c, id: made.id, title: made.title || title } : c));
-    threads.update((l) => [{ ...made, title: made.title || title }, ...l.filter((x) => x.id !== made.id)]);
+    threads.update((l) => [row, ...l.filter((x) => x.id !== made.id)]);
   });
   // A document open in the panel beside the chat stays open (spec 0212).
   const doc = location().screen === "ask" ? (location().doc ?? null) : null;
@@ -447,52 +727,224 @@ async function ensureThread(title: string): Promise<string> {
   return made.id;
 }
 
-async function stream(turnId: number, message: string, attach: string[] = []): Promise<void> {
-  const mine = ++run;
-  const started = Date.now();
-  controller?.abort();
-  const ctl = new AbortController();
-  controller = ctl;
-  let terminal = false;
+/**
+ * Spec 0232: a side chat is made on the server by its first question. The main conversation lists it at once (its chip shows
+ * under the anchor turn) and the address names it. Null when the panel was closed meanwhile (the question is then not asked;
+ * the empty side chat stays listed).
+ */
+async function ensureSide(turnId: number, origin: ThreadOrigin): Promise<string | null> {
+  const made = await api.openSide(origin.parent, origin.turn);
+  const row: ThreadSide = { id: made.id, turn: origin.turn, title: made.title, turns: 0, updated_at: made.updated_at, running: false };
+  patchThread(origin.parent, (p) => ({ ...p, sides: [row, ...p.sides.filter((x) => x.id !== made.id)] }));
+  const side = sideThread();
+  if (side === null || side.id !== null || !side.turns.some((t) => t.id === turnId)) return null;
+  sideThread.update((c) => (c !== null && c.id === null ? { ...c, id: made.id, title: made.title, role: made.role, origin: made.origin } : c));
+  const l = location();
+  if (l.screen === "ask" && l.thread === origin.parent && !l.side) replace({ screen: "ask", branch: null, thread: origin.parent, side: made.id });
+  return made.id;
+}
+
+/** What the person gets back when the server refuses to start an answer because of how many are running. */
+export function limitLine(e: ApiError): string {
+  const n = Number(/(\d+)/.exec(e.message)?.[1] ?? Object.keys(live()).length);
+  if (n === 1) return "1 answer is already running. Wait for it to finish.";
+  return `${n > 0 ? n : "Several"} answers are already running. Wait for one to finish.`;
+}
+
+/** The server refused to start the answer: 429 `too_many_running`, or 409 `already_asking` (a run this page missed). */
+function isLimit(e: unknown): e is ApiError {
+  return e instanceof ApiError && ((e.status === 429 && e.code === "too_many_running") || (e.status === 409 && e.code === "already_asking"));
+}
+
+/**
+ * Applies one stream's events to its turn. `terminal` is set once the turn has its end. The same for an ask and for a run
+ * followed again: only the stream that `alive` says is still the turn's own changes it.
+ */
+function follower(turnId: number, thread: string, started: number, out: { terminal: boolean }, alive: () => boolean): (e: AskEvent) => void {
   const finish = (fn: (t: Turn) => Turn) => patch(turnId, (t) => fn({ ...t, elapsedMs: Date.now() - started }));
-  const onEvent = (e: AskEvent) => {
-    if (mine !== run) return;
+  return (e: AskEvent) => {
+    if (!alive()) return;
     if (TERMINAL.has(e.event)) {
-      terminal = true;
+      out.terminal = true;
       batch(() => {
         finish((t) => applyEvent(t, e));
-        if (e.event === "clarify") focusRequest.update((n) => n + 1);
+        if (e.event === "clarify" && current()?.id === thread) focusRequest.update((n) => n + 1);
       });
       if (e.event === "noted" && e.data.kind === "preference") void checkRemembered(turnId);
+      // The side chat open in the panel is on screen too: its answer needs no notice.
+      if (ANSWERED.has(e.event) && sideThread()?.id !== thread) hooks.answered?.(thread);
       return;
     }
     patch(turnId, (t) => applyEvent(t, e));
+    if (e.event === "turn") dropDuplicate(turnId, e.data.id);
   };
+}
+
+/** A turn followed again whose stored copy the thread already shows (read meanwhile) is shown once. */
+function dropDuplicate(turnId: number, serverId: string): void {
+  const th = threadOfTurn(turnId);
+  if (!th?.id || !th.turns.some((t) => t.id !== turnId && t.serverId === serverId)) return;
+  patchThread(th.id, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== turnId) }));
+}
+
+/**
+ * Asks `message` as the turn `turnId` and follows the answer. `refused` is called instead when the server will not start
+ * it because of how many answers are running (the caller puts the question back).
+ */
+async function stream(turnId: number, message: string, attach: string[] = [], refused?: (e: ApiError) => void): Promise<void> {
+  const mineEpoch = epoch;
+  const gen = (turnGen.get(turnId) ?? 0) + 1;
+  turnGen.set(turnId, gen);
+  const alive = () => mineEpoch === epoch && turnGen.get(turnId) === gen;
+  const started = Date.now();
+  const ctl = new AbortController();
+  turnCtl.set(turnId, ctl);
+  const out = { terminal: false };
+  let thread: string | null = null;
   try {
-    const id = await ensureThread(message);
-    if (mine !== run) return;
-    await api.askThread(id, message, onEvent, ctl.signal, attach);
-    if (mine === run && !terminal) {
-      finish((t) => ({ ...t, status: "error", error: "The connection dropped before the answer finished.", broken: true }));
+    const id = await ensureThread(turnId, message);
+    if (!alive() || id === null) return;
+    // Stop pressed while the new conversation was being made: nothing is asked.
+    if (ctl.signal.aborted) {
+      patch(turnId, (t) => (t.status === "working" ? { ...t, status: "stopped", elapsedMs: Date.now() - started } : t));
+      return;
+    }
+    thread = id;
+    begin(id, { ctl, turn: turnId });
+    await api.askThread(id, message, follower(turnId, id, started, out, alive), ctl.signal, attach);
+    if (!alive()) return;
+    if (!out.terminal) {
+      patch(turnId, (t) => ({ ...t, status: "error", error: "The connection dropped before the answer finished.", broken: true, elapsedMs: Date.now() - started }));
       void recoverTurn(turnId);
     }
-    if (mine === run) {
-      void refreshThreads();
-      if ((turnById(turnId)?.answer?.attachments_used ?? []).length > 0) void refreshFileRefs(turnId, id);
-    }
+    if ((findTurn(turnId)?.answer?.attachments_used ?? []).length > 0) void refreshFileRefs(turnId, id);
   } catch (e) {
-    if (mine !== run) return;
+    if (!alive()) return;
     // Everything that arrived stays; the error (or the stop) is added below it.
-    if (isAborted(e)) finish((t) => ({ ...t, status: "stopped" }));
-    else {
+    if (isAborted(e)) patch(turnId, (t) => (t.status === "working" ? { ...t, status: "stopped", elapsedMs: Date.now() - started } : t));
+    else if (isLimit(e) && refused) {
+      refused(e);
+      if (e.code === "already_asking") hooks.running?.();
+    } else {
       // The question reached the server once the thread exists: the answer may be saved there even though the
       // stream broke (spec 0219). A refusal (4xx) was not answered, so there is nothing to read back.
-      const reached = e instanceof ApiError && (e.status === 0 || e.status >= 500) && current()?.id != null;
-      finish((t) => ({ ...t, status: "error", error: describeError(e), broken: reached }));
+      const reached = e instanceof ApiError && (e.status === 0 || e.status >= 500) && thread !== null;
+      patch(turnId, (t) => ({ ...t, status: "error", error: describeError(e), broken: reached, elapsedMs: Date.now() - started }));
       if (reached) void recoverTurn(turnId);
     }
   } finally {
-    if (controller === ctl) controller = null;
+    if (turnCtl.get(turnId) === ctl) turnCtl.delete(turnId);
+    if (thread !== null) {
+      const parent = parentOfSide(thread);
+      end(thread, ctl);
+      // The row says what the answer became (its title, its newest turn) once this page no longer counts it as live.
+      if (mineEpoch === epoch) {
+        void refreshThreads();
+        // A side chat's chip counts its turns: the main conversation's rows are read again.
+        if (parent !== null) void refreshSides(parent);
+      }
+    }
+  }
+}
+
+// --- Following a run again (spec 0230 rule 3) -----------------------------------------------------------------
+
+/** How often one broken turn is followed again before it is left to Try again. */
+const MAX_REATTACH = 3;
+const reattached = new Map<number, number>();
+
+/** The turn of `thread` a run asking `message` belongs to: one asked here whose stream broke or was lost. */
+function waitingTurn(thread: string, message: string): number | null {
+  const th = threadById(thread);
+  if (th === null) return null;
+  for (let i = th.turns.length - 1; i >= 0; i--) {
+    const t = th.turns[i];
+    if (t.hidden || t.serverId !== null) continue;
+    if (t.question.trim() === message.trim() && (t.status === "working" || (t.status === "error" && t.broken))) return t.id;
+  }
+  return null;
+}
+
+/** A turn at the end of `thread` (on screen or in the cache). */
+function addTurn(thread: string, turn: Turn): boolean {
+  if (threadById(thread) === null) return false;
+  patchThread(thread, (th) => ({ ...th, turns: [...th.turns, turn] }));
+  return true;
+}
+
+/**
+ * Follows the person's working run in `thread` that this page has no stream for (a reload, another device, a stream that
+ * broke): the question and the steps so far are shown in a turn, then the rest as it comes. `reuse` is the turn to fill
+ * (a broken one); otherwise one that waits for this question is found, or one is added. A 404 means it finished and was
+ * dropped: the thread is read again.
+ */
+export async function attachRun(thread: string, message: string, reuse: number | null = null): Promise<void> {
+  if (streams.has(thread)) return;
+  const mineEpoch = epoch;
+  const ctl = new AbortController();
+  const slot: Live = { ctl, turn: null };
+  begin(thread, slot);
+  const alive = () => mineEpoch === epoch && streams.get(thread)?.ctl === ctl;
+  let turnId: number | null = null;
+  let added = false;
+  let before: Turn | null = null;
+  try {
+    if (threadById(thread) === null) {
+      // Not loaded here: read it, and keep it in the cache while the answer comes (opening it takes it from there).
+      const d = await api.thread(thread);
+      if (!alive()) return;
+      if (threadById(thread) === null) cache.set(thread, fromDetail(d));
+    }
+    turnId = reuse ?? waitingTurn(thread, message);
+    if (turnId !== null) {
+      before = findTurn(turnId);
+      patch(turnId, (t) => ({ ...fresh(t.question), id: t.id, files: t.files, filesHidden: t.filesHidden }));
+    } else {
+      const t = fresh(message);
+      if (!addTurn(thread, t)) return;
+      turnId = t.id;
+      added = true;
+    }
+    slot.turn = turnId;
+    const id = turnId;
+    const gen = (turnGen.get(id) ?? 0) + 1;
+    turnGen.set(id, gen);
+    turnCtl.set(id, ctl);
+    const out = { terminal: false };
+    const started = Date.now();
+    await api.followRun(thread, follower(id, thread, started, out, () => alive() && turnGen.get(id) === gen), ctl.signal);
+    if (!alive()) return;
+    if (!out.terminal) {
+      patch(id, (t) => ({ ...t, status: "error", error: "The connection dropped before the answer finished.", broken: true }));
+      void recoverTurn(id);
+    }
+  } catch (e) {
+    if (!alive() || turnId === null) return;
+    const id = turnId;
+    if (isAborted(e)) {
+      patch(id, (t) => (t.status === "working" ? { ...t, status: "stopped" } : t));
+    } else if (e instanceof ApiError && e.status === 404) {
+      // It finished and is no longer kept: what it became is read from the thread.
+      if (added) patchThread(thread, (th) => ({ ...th, turns: th.turns.filter((t) => t.id !== id) }));
+      else if (before !== null) {
+        const was = before;
+        patch(id, () => (was.status === "working" ? { ...was, status: "error" } : was));
+      }
+      end(thread, ctl);
+      if (current()?.id === thread) void refreshOpenThread();
+    } else {
+      const reached = !(e instanceof ApiError) || e.status === 0 || e.status >= 500;
+      patch(id, (t) => ({ ...t, status: "error", error: describeError(e), broken: reached }));
+      if (reached) void recoverTurn(id);
+    }
+  } finally {
+    if (turnId !== null && turnCtl.get(turnId) === ctl) turnCtl.delete(turnId);
+    const parent = parentOfSide(thread);
+    end(thread, ctl);
+    if (mineEpoch === epoch) {
+      void refreshThreads();
+      if (parent !== null) void refreshSides(parent);
+    }
   }
 }
 
@@ -571,30 +1023,82 @@ export function removePending(id: string): void {
 
 /** Asks the composer's text: a new turn at the end of the open thread (or a new thread). */
 export function ask(): void {
-  const q = draft().trim();
+  submit(draft().trim(), true);
+}
+
+/**
+ * Asks `text` as a new turn without touching the composer: what the person was writing there, and the files they chose
+ * for it, stay for their own question (spec 0228: an edited question asked in a branch or a new chat).
+ */
+export function askText(text: string): void {
+  submit(text.trim(), false);
+}
+
+function submit(q: string, fromComposer: boolean): void {
   if (q === "" || running() || !canAsk()) return;
-  const turn = { ...fresh(q), files: pendingFiles() };
-  const attach = pendingFiles().map((f) => f.id);
+  const files = fromComposer ? pendingFiles() : [];
+  const turn = { ...fresh(q), files };
+  const attach = files.map((f) => f.id);
   batch(() => {
     current.update((th) =>
       th === null
-        ? { id: null, title: q, role: "owner", people: [], turns: [turn] }
+        ? { id: null, title: q, role: "owner", people: [], turns: [turn], origin: null, carried: null, forks: [], sides: [] }
         : { ...th, turns: [...th.turns, turn] },
     );
-    draft.set("");
-    pendingFiles.set([]);
-    attachNote.set(null);
+    if (fromComposer) {
+      draft.set("");
+      pendingFiles.set([]);
+      attachNote.set(null);
+    }
     hintSeen.set(true);
     evidence.set(null);
+    askNote.set(null);
   });
-  const change = pendingChange();
+  const change = fromComposer ? pendingChange() : null;
   if (change !== null) {
     batch(() => {
       changeFor.update((m) => ({ ...m, [turn.id]: { ...change, busy: false, error: null, saved: null } }));
       pendingChange.set(null);
     });
   }
-  void stream(turn.id, q, attach);
+  void stream(turn.id, q, attach, (e) => refusedAsk(turn.id, q, files, e));
+}
+
+/**
+ * The server would not start the answer: the person has the most answers running at once (spec 0230 rule 4). The turn
+ * goes and the question goes back to the composer, with the line under it; if the composer has something else in it
+ * meanwhile, the turn stays and says why instead.
+ */
+function refusedAsk(turnId: number, q: string, files: FileChip[], e: ApiError): void {
+  const line = limitLine(e);
+  const th = threadOfTurn(turnId);
+  const onScreen = th !== null && th === current();
+  if (!onScreen || draft().trim() !== "" || pendingFiles().length > 0) {
+    patch(turnId, (t) => ({ ...t, status: "error", error: line, broken: false }));
+    return;
+  }
+  batch(() => {
+    current.update((c) => {
+      if (c === null) return c;
+      const turns = c.turns.filter((t) => t.id !== turnId);
+      // A new conversation that never got its thread is the empty Ask screen again.
+      return turns.length === 0 && c.id === null ? null : { ...c, turns };
+    });
+    changeFor.update((m) => {
+      if (!(turnId in m)) return m;
+      const next = { ...m };
+      delete next[turnId];
+      return next;
+    });
+    draft.set(q);
+    pendingFiles.set(files);
+    askNote.set(line);
+  });
+}
+
+/** A turn asked again (Try again) that the server would not start: it says why, and Try again stays. */
+function refusedAgain(turnId: number, e: ApiError): void {
+  patch(turnId, (t) => ({ ...t, status: "error", error: limitLine(e), broken: false }));
 }
 
 /**
@@ -615,7 +1119,7 @@ export function reask(turnId: number): void {
       patch(turnId, (t) => ({ ...fresh(t.question), id: t.id, files: t.files, filesHidden: t.filesHidden }));
       evidence.set(null);
     });
-    void stream(turnId, turn.question, turn.files.map((f) => f.id));
+    void stream(turnId, turn.question, turn.files.map((f) => f.id), (e) => refusedAgain(turnId, e));
     return;
   }
   draft.set(turn.question);
@@ -630,7 +1134,7 @@ const recovering = new Set<number>();
 function savedFor(d: ThreadDetail, t: Turn): StoredTurn | null {
   const stored = d.turns.filter((x) => !("hidden" in x && x.hidden)) as StoredTurn[];
   if (t.serverId !== null) return stored.find((x) => x.id === t.serverId) ?? null;
-  const taken = new Set((current()?.turns ?? []).map((x) => x.serverId).filter((x): x is string => x !== null));
+  const taken = new Set((threadById(d.id)?.turns ?? []).map((x) => x.serverId).filter((x): x is string => x !== null));
   const finished = (x: StoredTurn) => x.steps.some((e) => TERMINAL.has(e.event));
   for (let i = stored.length - 1; i >= 0; i--) {
     const x = stored[i];
@@ -640,24 +1144,34 @@ function savedFor(d: ThreadDetail, t: Turn): StoredTurn | null {
 }
 
 /**
- * Reads the open thread from the server and, if the broken turn was saved there, shows the saved answer in its place.
- * True when it did. A failure (still offline, nothing saved yet) leaves the turn as it was.
+ * Reads the turn's thread from the server and, if the broken turn was saved there, shows the saved answer in its place.
+ * If its run is still working on the server, the answer is followed again instead (spec 0230 rule 3). True when either
+ * happened. A failure (still offline, nothing saved yet) leaves the turn as it was.
  */
 export async function recoverTurn(turnId: number): Promise<boolean> {
-  const threadId = current()?.id ?? null;
-  const t = turnById(turnId);
+  const threadId = threadOfTurn(turnId)?.id ?? null;
+  const t = findTurn(turnId);
   if (threadId === null || !t || !t.broken || recovering.has(turnId)) return false;
   recovering.add(turnId);
   try {
     const d = await api.thread(threadId);
-    const now = turnById(turnId);
-    if (current()?.id !== threadId || !now || !now.broken) return false;
+    const now = findTurn(turnId);
+    if (threadOfTurn(turnId)?.id !== threadId || !now || !now.broken) return false;
     const stored = savedFor(d, now);
-    if (stored === null) return false;
-    const saved = fromStored(stored);
-    patch(turnId, (x) => ({ ...saved, id: x.id, elapsedMs: x.elapsedMs }));
-    void refreshThreads();
-    return true;
+    if (stored !== null) {
+      const saved = fromStored(stored);
+      patch(turnId, (x) => ({ ...saved, id: x.id, elapsedMs: x.elapsedMs }));
+      void refreshThreads();
+      return true;
+    }
+    if (d.running === true && !streams.has(threadId)) {
+      const n = (reattached.get(turnId) ?? 0) + 1;
+      if (n > MAX_REATTACH) return false;
+      reattached.set(turnId, n);
+      void attachRun(threadId, now.question, turnId);
+      return true;
+    }
+    return false;
   } catch (_) {
     return false;
   } finally {
@@ -669,13 +1183,13 @@ export async function recoverTurn(turnId: number): Promise<boolean> {
 async function recoverThenAsk(turnId: number): Promise<void> {
   patch(turnId, (t) => ({ ...t, status: "working", error: null }));
   if (await recoverTurn(turnId)) return;
-  const t = turnById(turnId);
+  const t = findTurn(turnId);
   if (!t || t.status !== "working" || !t.broken) return;
   batch(() => {
     patch(turnId, (x) => ({ ...fresh(x.question), id: x.id, files: x.files, filesHidden: x.filesHidden }));
     evidence.set(null);
   });
-  void stream(turnId, t.question, t.files.map((f) => f.id));
+  void stream(turnId, t.question, t.files.map((f) => f.id), (e) => refusedAgain(turnId, e));
 }
 
 /** Every turn of the open thread whose stream broke is read back (the person came back to the tab). */
@@ -756,9 +1270,35 @@ export function dropHeld(): void {
   held = null;
 }
 
-/** The Stop button: aborts the request. What already arrived stays on screen. */
-export function stop(): void {
-  controller?.abort();
+/**
+ * The Stop button (spec 0230 rule 2): asks the server to stop the run, then closes the stream here. What already arrived
+ * stays on screen and the turn says it was stopped. When the server answers that the answer is already being saved
+ * (409 `finishing`), the stream is left open and the answer arrives.
+ */
+export async function stop(): Promise<void> {
+  await stopLast(current());
+}
+
+/** Stop in the side chat's panel: the same as Stop in the thread on screen (spec 0232). */
+export async function stopSide(): Promise<void> {
+  await stopLast(sideThread());
+}
+
+async function stopLast(th: Thread | null): Promise<void> {
+  const last = th?.turns.at(-1);
+  if (!th || !last || last.status !== "working") return;
+  const turnId = last.id;
+  const id = th.id;
+  if (id !== null && streams.has(id)) {
+    try {
+      await api.stopThread(id);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.code === "finishing") return;
+      // Anything else (offline, no run there any more): the stream here is closed all the same.
+    }
+  }
+  const ctl = turnCtl.get(turnId) ?? (id !== null ? streams.get(id)?.ctl : undefined);
+  ctl?.abort();
 }
 
 export function toggleSteps(turnId: number): void {
@@ -771,11 +1311,27 @@ export function newThread(): void {
 }
 
 export function resetThreads(): void {
-  controller?.abort();
+  // Signing out: every stream stops here (the server keeps the runs; the next sign-in follows them again).
+  epoch++;
+  for (const l of streams.values()) l.ctl.abort();
+  for (const c of turnCtl.values()) c.abort();
+  streams.clear();
+  turnCtl.clear();
+  turnGen.clear();
+  cache.clear();
+  reattached.clear();
+  hooks.reset?.();
   run++;
+  sideRun++;
+  askOnOpen = null;
   batch(() => {
     threads.set([]);
     current.set(null);
+    sideThread.set(null);
+    sideLoad.set("idle");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
     draft.set("");
     hintSeen.set(false);
     evidence.set(null);
@@ -786,7 +1342,193 @@ export function resetThreads(): void {
     attachNote.set(null);
     changeFor.set({});
     pendingChange.set(null);
+    live.set({});
+    endedAt.set({});
+    askNote.set(null);
   });
+}
+
+// ---------------------------------------------------------------------------------------
+// Side chats (spec 0232): the one open in the panel
+
+/** The side chat in the panel is answering (the thread on screen answering does not count: each has its own composer). */
+export const sideRunning = computed(() => sideThread()?.turns.at(-1)?.status === "working");
+/** Viewers of the main conversation read its side chats but do not ask in them. */
+export const canAskSide = computed(() => {
+  const s = sideThread();
+  return s !== null && s.role !== "viewer";
+});
+
+/** The side chat in the panel is put away: one that is answering is kept, so its answer keeps coming (spec 0230). */
+function leaveSide(): void {
+  const s = sideThread();
+  if (s?.id && streams.has(s.id)) cache.set(s.id, s);
+}
+
+/** Closes the panel's side chat (its answer, if one is coming, goes on in the cache). */
+export function dropSide(): void {
+  leaveSide();
+  sideRun++;
+  batch(() => {
+    sideThread.set(null);
+    sideLoad.set("idle");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+}
+
+/**
+ * A new side chat on the turn `anchor` of the thread on screen, shown at once: it is made on the server by its first
+ * question. Its audience and roles are the main conversation's.
+ */
+export function startSide(anchor: Turn): void {
+  const th = current();
+  if (!th?.id || anchor.serverId === null) return;
+  const index = th.turns.findIndex((t) => t.id === anchor.id);
+  leaveSide();
+  sideRun++;
+  batch(() => {
+    sideThread.set({
+      id: null,
+      title: "",
+      role: th.role,
+      people: th.people,
+      turns: [],
+      origin: { kind: "side", parent: th.id ?? "", turn: anchor.serverId ?? "", at_index: Math.max(0, index), parent_title: th.title },
+      carried: null,
+      forks: [],
+      sides: [],
+    });
+    sideLoad.set("idle");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+}
+
+/**
+ * Opens the side chat `id` in the panel (an address, a chip). One that is answering in this page opens from the cache as it
+ * stands; otherwise it is read from the server, and a run of the person's working there is followed again.
+ */
+export async function loadSide(id: string): Promise<void> {
+  if (sideThread()?.id === id) return;
+  if (sideLoad() === "loading" && loadingSide === id) return;
+  leaveSide();
+  const mine = ++sideRun;
+  const kept = cache.get(id);
+  if (kept && streams.has(id)) {
+    cache.delete(id);
+    batch(() => {
+      sideThread.set(kept);
+      sideLoad.set("idle");
+      sideLoadError.set(null);
+      sideNote.set(null);
+    });
+    return;
+  }
+  cache.delete(id);
+  loadingSide = id;
+  batch(() => {
+    sideThread.set(null);
+    sideLoad.set("loading");
+    sideLoadError.set(null);
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+  try {
+    const d = await api.thread(id);
+    if (mine !== sideRun) return;
+    const origin = d.origin ?? null;
+    if (origin === null || origin.kind !== "side") {
+      // Not a side chat: there is nothing to show in the panel.
+      batch(() => {
+        sideLoad.set("missing");
+        sideLoadError.set(null);
+      });
+      return;
+    }
+    const attached = cache.get(id);
+    batch(() => {
+      if (attached && streams.has(id)) {
+        cache.delete(id);
+        sideThread.set(attached);
+      } else sideThread.set(fromDetail(d));
+      sideLoad.set("idle");
+    });
+    // The address names another conversation: the side chat's own main conversation is the one on screen.
+    const l = location();
+    if (l.screen === "ask" && l.thread !== origin.parent) replace({ screen: "ask", branch: null, thread: origin.parent, side: id });
+    if (d.running === true && !streams.has(id)) hooks.running?.();
+  } catch (e) {
+    if (mine !== sideRun) return;
+    batch(() => {
+      sideLoad.set(e instanceof ApiError && e.status === 404 ? "missing" : "error");
+      sideLoadError.set(describeError(e));
+    });
+  } finally {
+    if (loadingSide === id) loadingSide = null;
+  }
+}
+
+/** Asks the side chat's composer text in the panel's side chat (made on the server by its first question). */
+export function askSide(): void {
+  const s = sideThread();
+  const q = sideDraft().trim();
+  if (s === null || q === "" || sideRunning() || !canAskSide()) return;
+  const turn = fresh(q);
+  batch(() => {
+    sideThread.update((c) => (c === null ? c : { ...c, turns: [...c.turns, turn] }));
+    sideDraft.set("");
+    sideNote.set(null);
+  });
+  void stream(turn.id, q, [], (e) => refusedSide(turn.id, q, e));
+}
+
+/** The server would not start the side chat's answer (the most answers at once): the question goes back to its composer. */
+function refusedSide(turnId: number, q: string, e: ApiError): void {
+  const line = limitLine(e);
+  const s = sideThread();
+  if (s === null || !s.turns.some((t) => t.id === turnId) || sideDraft().trim() !== "") {
+    patch(turnId, (t) => ({ ...t, status: "error", error: line, broken: false }));
+    return;
+  }
+  batch(() => {
+    sideThread.update((c) => (c === null ? c : { ...c, turns: c.turns.filter((t) => t.id !== turnId) }));
+    sideDraft.set(q);
+    sideNote.set(line);
+  });
+}
+
+/** "Try again" on a side chat's turn that failed or was stopped: asked again in place. */
+export function reaskSide(turnId: number): void {
+  const s = sideThread();
+  if (s === null || sideRunning() || !canAskSide()) return;
+  const turn = s.turns.find((t) => t.id === turnId);
+  if (!turn || (turn.status !== "error" && turn.status !== "stopped")) return;
+  if (turn.broken) {
+    void recoverThenAsk(turnId);
+    return;
+  }
+  patch(turnId, (t) => ({ ...fresh(t.question), id: t.id }));
+  void stream(turnId, turn.question, [], (e) => refusedAgain(turnId, e));
+}
+
+/** The side chats of `parent` are read again (their chips count turns and say which are answering). */
+export async function refreshSides(parent: string): Promise<void> {
+  if (threadById(parent) === null) return;
+  try {
+    const d = await api.thread(parent);
+    patchThread(parent, (th) => ({ ...th, sides: d.sides ?? th.sides }));
+  } catch (_) {
+    // The chips keep what they had.
+  }
+}
+
+/** A turn the server stored in `thread` outside an ask (Bring back, spec 0232) goes at its end, once. */
+export function addStoredTurn(thread: string, stored: StoredTurn): void {
+  patchThread(thread, (th) => (th.turns.some((t) => t.serverId === stored.id) ? th : { ...th, turns: [...th.turns, fromStored(stored)] }));
+  void refreshThreads();
 }
 
 // ---------------------------------------------------------------------------------------

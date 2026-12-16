@@ -5,3 +5,12 @@
 2026-12-14T20:55Z waves 115-116: deploy safety, upload caps, sign-in limits, answer leak, phone network, in-app developer (cb3e40a)
 2026-12-14T22:40Z wave 117: conflicts list hides unreadable sides, ui tests on deploy requests, extraction beside the lane (0224, 0225)
 2026-12-14T23:55Z wave 118: correction checks, re-check batches and interview work beside the lane (0226)
+2026-12-15T19:12Z wave 119: branch from here, new chat from here, edit a question into a branch (0227, 0228)
+2026-12-15T19:43Z wave 119 again: ledger brought up to date (0227, 0228)
+2026-12-15T20:15Z wave 120: answers run on the server, parallel conversations, real Stop (0229, 0230)
+2026-12-15T20:30Z wave 120 again: omnigraph lock file carries the chat crate's tokio dependency
+2026-12-15T21:00Z wave 120 and 121: parallel answers fixed on the phone, side chats on the server (0231), GitHub App builds for dev requests
+2026-12-15T21:29Z wave 120 and 121 again: new conversations keep their question as their name while answering
+2026-12-15T22:30Z wave 121 app: side chats (0232)
+2026-12-15T22:39Z wave 121 app again: side chat confirmation line type fix (0232)
+2026-12-16T00:04Z wave 121 app: side chats (0232), tests sign in again after a full page load

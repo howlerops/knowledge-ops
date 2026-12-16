@@ -830,10 +830,12 @@ impl Inner {
         };
         let asked = if has_files {
             tenant
-                .chat_ask_with_files(&ctx, thread, text, &[], sink, now)
+                .chat_ask_with_files(&ctx, thread, text, &[], sink, &ko_chat::Stop::new(), now)
                 .await
         } else {
-            tenant.chat_ask(&ctx, thread, text, sink, now).await
+            tenant
+                .chat_ask(&ctx, thread, text, sink, &ko_chat::Stop::new(), now)
+                .await
         };
         let asked = match asked {
             Ok(a) => a,

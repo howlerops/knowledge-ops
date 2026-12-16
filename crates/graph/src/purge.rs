@@ -134,6 +134,12 @@ pub const DERIVED_TEXT: &[DerivedText] = &[
     },
     DerivedText {
         ty: "Turn",
+        fields: "outcome text of a turn that brought a side chat back",
+        treatment: Treatment::Purged,
+        how: "versions whose `from_side.drew_on` (what the summarised answers drew on) includes an erased claim: the summary text becomes [erased]",
+    },
+    DerivedText {
+        ty: "Turn",
         fields: "message, standalone_question, noted, tool details",
         treatment: Treatment::Reported,
         how: "the asker's own words; a turn that was captured as an erased source is counted in the report",
@@ -143,6 +149,12 @@ pub const DERIVED_TEXT: &[DerivedText] = &[
         fields: "text",
         treatment: Treatment::Purged,
         how: "versions of the summary of a thread that has a purged turn below the summary's `through`",
+    },
+    DerivedText {
+        ty: "CarriedSummary",
+        fields: "text",
+        treatment: Treatment::Purged,
+        how: "versions of a summary carried into a new chat whose summarised answers drew on an erased claim",
     },
     DerivedText {
         ty: "CaptureProposal",
@@ -353,6 +365,7 @@ const INTEREST: &[&str] = &[
     "Turn",
     "CaptureProposal",
     "ThreadSummary",
+    "CarriedSummary",
 ];
 
 /// What the decisions found, before anything is written.
@@ -365,6 +378,45 @@ struct Decisions {
 /// Rewrites, in `value` (a `Turn`'s `outcome` or `steps`), every answer that cites an erased
 /// claim: the cited statement and the answer text become `[erased]`. Returns whether anything
 /// changed. An answer is any object with a `citations` array of objects with a `claim` id.
+/// Whether any string anywhere in `value` is one of `ids`.
+fn mentions(value: &Value, ids: &BTreeSet<String>) -> bool {
+    match value {
+        Value::String(s) => ids.contains(s),
+        Value::Array(items) => items.iter().any(|v| mentions(v, ids)),
+        Value::Object(map) => map.values().any(|v| mentions(v, ids)),
+        _ => false,
+    }
+}
+
+/// Sets every string under a `text` key anywhere in `value` to `[erased]`. Returns whether
+/// anything changed.
+fn blank_texts(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = false;
+            for (k, v) in map.iter_mut() {
+                if k == "text" && v.is_string() {
+                    if *v != erased_value() {
+                        *v = erased_value();
+                        changed = true;
+                    }
+                } else {
+                    changed |= blank_texts(v);
+                }
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for v in items {
+                changed |= blank_texts(v);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
 fn scrub_answers(value: &mut Value, erased: &BTreeSet<String>) -> bool {
     match value {
         Value::Object(map) => {
@@ -527,6 +579,20 @@ fn decide(plan: &PurgePlan, history: &History) -> Decisions {
                 changed |= scrub_answers(v, &claims);
             }
         }
+        // A turn that brought a side chat back (spec 0231) summarises answers it does not
+        // quote: what they drew on is in `from_side.drew_on`.
+        let summarised_erased = node
+            .props
+            .get("from_side")
+            .and_then(|f| f.get("drew_on"))
+            .is_some_and(|v| mentions(v, &claims));
+        if summarised_erased {
+            for key in ["outcome", "steps"] {
+                if let Some(v) = props.get_mut(key) {
+                    changed |= blank_texts(v);
+                }
+            }
+        }
         if changed {
             if let (Some(thread), Some(index)) = (
                 str_of(&node.props, "thread"),
@@ -549,6 +615,16 @@ fn decide(plan: &PurgePlan, history: &History) -> Decisions {
             .zip(node.props.get("through").and_then(Value::as_u64))
             .is_some_and(|(low, through)| *low < through);
         if covers {
+            push(node, &[("text", erased_value())]);
+        }
+    }
+    // Summaries carried into a new chat (spec 0227) record what their answers drew on.
+    for node in history.of("CarriedSummary") {
+        if node
+            .props
+            .get("drew_on")
+            .is_some_and(|v| mentions(v, &claims))
+        {
             push(node, &[("text", erased_value())]);
         }
     }

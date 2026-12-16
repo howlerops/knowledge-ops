@@ -180,6 +180,7 @@ async fn the_purge_job_runs_after_an_erasure_and_removes_the_text_from_history_a
         outcome: Outcome::Answered(answered),
         focus: Vec::new(),
         at: ts(),
+        from_side: None,
     };
     let turn_id = NodeId::from(turn.id);
     {

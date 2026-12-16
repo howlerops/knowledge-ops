@@ -295,6 +295,7 @@ runtime's shutdown with `shutdown_timeout(5 s)`, as `ko-server` does).
 | `KO_EXIT_WHEN_IDLE_SECONDS` | unset = never (1 to 86400) | Exit 0 after everything below has been quiet this long. |
 | `KO_WAKE_INTERVAL_SECONDS` | unset (1 to 604800) | The period of the scheduled wake (section 5). Unset: no wake is promised. |
 | `KO_TICK_SECS` | `900` (0, or 30 to 86400) | How often scheduled work runs while the server is up (section 4, "Scheduled tick"). `0` turns it off. |
+| `KO_MAX_RUNS_PER_PERSON` | `3` (1 to 20) | Answers one person may have running at once (spec 0229; `docs/DEPLOY.md` section 6). Answers run on the server and keep going when the page closes, but they live in this process's memory: a stop or restart of the Machine loses answers in flight, as it did before. |
 
 **SIGTERM and SIGINT** (before: ctrl-c only) stop the server in this order:
 

@@ -28,6 +28,7 @@ mod quotes;
 mod recheck;
 mod retry;
 mod routes;
+mod runs;
 mod scim;
 mod serve;
 mod shared_queue;
@@ -64,9 +65,9 @@ pub use dev::{
     CALLBACK_MAX_AGE_SECONDS, CALLBACK_MAX_SKEW_SECONDS, CALLBACK_MIN_SECRET_BYTES,
     CALLBACK_SIGNATURE_HEADER, CANARY_COOKIE, CallbackConfig, CallbackConfigError, CanaryDir,
     CanaryDirError, ChangeDispatcher, ChangeRequest, ChangeRequests, DevAccess, DevAccessError,
-    DevSettings, DispatchConfigError, DispatchError, DispatchRequest, GithubWorkflowDispatcher,
-    MemoryRequests, NoDispatcher, RateWindow, Reported, RequestStatus, RequestsError, ResultReport,
-    Screenshot,
+    DevSettings, DispatchConfigError, DispatchError, DispatchRequest, GithubApp,
+    GithubWorkflowDispatcher, MemoryRequests, NoDispatcher, RateWindow, Reported, RequestStatus,
+    RequestsError, ResultReport, Screenshot,
 };
 // Specs 0220 to 0223 (additive).
 pub use dev::{
@@ -92,6 +93,10 @@ pub use magic::START_FLOOR;
 pub use mcp::PROTOCOL_VERSION;
 pub use members::{Bootstrap, bootstrap_admin};
 pub use quota::Quotas;
+pub use runs::{
+    DEFAULT_MAX_RUNS_PER_PERSON, FINISHED_KEPT_FOR, FINISHED_KEPT_PER_PERSON,
+    MAX_RUNS_PER_PERSON_CAP, RunClock, RunInfo, RunState, Runs, max_runs_from,
+};
 pub use serve::{
     DEFAULT_JOB_LEASE, DEFAULT_JOB_POLL, DEFAULT_PACK_REFRESH_DELAY, DevBootstrap, dev_bootstrap,
     dev_bootstrap_in_memory, drain_on, job_lease_from, job_poll_from, models_from, models_from_env,
@@ -130,6 +135,10 @@ pub struct ApiExtras {
     /// Dev access and change requests (spec 0097). `Default`: nobody has access and every
     /// `/v1/dev/*` route is a 404.
     pub dev: DevSettings,
+    /// Answers in flight and just finished (spec 0229): process-local, so one server process
+    /// (`replicas: 1`) is what makes it correct. `Default`: at most
+    /// [`DEFAULT_MAX_RUNS_PER_PERSON`] working runs per person.
+    pub runs: Runs,
 }
 
 impl Default for ApiExtras {
@@ -139,6 +148,7 @@ impl Default for ApiExtras {
             slack: None,
             tickets: Arc::new(MemoryTickets::new()),
             dev: DevSettings::default(),
+            runs: Runs::default(),
         }
     }
 }
@@ -148,6 +158,7 @@ impl std::fmt::Debug for ApiExtras {
         f.debug_struct("ApiExtras")
             .field("quotas", &self.quotas)
             .field("slack", &self.slack.is_some())
+            .field("runs", &self.runs)
             .finish()
     }
 }
@@ -259,6 +270,14 @@ fn api_routes() -> Router<ApiState> {
             put(chat::share_thread).delete(chat::unshare_thread),
         )
         .route("/v1/threads/{id}/ask", post(chat::ask_thread))
+        // Answers are runs the server owns (spec 0229).
+        .route("/v1/threads/{id}/run", get(runs::watch))
+        .route("/v1/threads/{id}/stop", post(runs::stop))
+        .route("/v1/runs", get(runs::list))
+        .route("/v1/threads/{id}/fork", post(chat::fork_thread))
+        // Side chats on a turn, and bringing them back (spec 0231).
+        .route("/v1/threads/{id}/sides", post(chat::open_side))
+        .route("/v1/threads/{id}/bring-back", post(chat::bring_back))
         .route("/v1/captures/{id}/save", post(chat::save_capture))
         .route("/v1/captures/{id}/dismiss", post(chat::dismiss_capture))
         .route("/v1/turns/{id}/corrections", post(chat::correct_turn))
@@ -319,7 +338,8 @@ fn api_routes() -> Router<ApiState> {
         .route("/v1/ledger", get(ledger))
         .route("/v1/audit", get(audit::export))
         .route("/v1/sources/{id}", delete(admin::erase_source))
-        .route("/v1/people/{id}/erase", post(members::erase_person))
+        // Erasure also stops and drops the person's runs (spec 0229).
+        .route("/v1/people/{id}/erase", post(runs::erase_person))
         .route("/v1/roles", get(admin::list_roles))
         .route("/v1/roles/{role}/clearances", put(admin::put_clearances))
         .route("/v1/admin/reindex", post(admin::reindex))

@@ -1,7 +1,9 @@
 //! Handing a change request to CI.
 //!
-//! The server holds one narrowly scoped token that can only dispatch one workflow. It never
-//! holds a token that can write code or merge. What CI does with the request is a later spec.
+//! The server holds one narrowly scoped token that can only dispatch one workflow: a fixed
+//! token, or an hour-long GitHub App installation token limited to `actions: write` on the one
+//! repository ([`GithubApp`]). It never holds a token that can write code or merge. What CI
+//! does with the request is a later spec.
 
 use std::time::Duration;
 
@@ -11,6 +13,8 @@ use ko_kernel::PersonId;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue, USER_AGENT};
 use serde_json::json;
 use url::{Host, Url};
+
+use super::github_app::{AppTokens, GithubApp};
 
 /// What a dispatcher is given: the request and who filed it, as an id. Never an email and
 /// never tenant data. The screenshot is not here (workflow inputs are small; CI fetches it).
@@ -112,8 +116,16 @@ pub enum DispatchConfigError {
     Ref,
     #[error("KO_DEV_GITHUB_API must be an https URL (http only for loopback), without credentials")]
     Api,
-    #[error("KO_DEV_DISPATCH_TOKEN is required with KO_DEV_REPO and must be a header-safe token")]
+    #[error(
+        "KO_DEV_REPO needs KO_DEV_DISPATCH_TOKEN (a header-safe token), or KO_DEV_APP_ID and KO_DEV_APP_PRIVATE_KEY"
+    )]
     Token,
+    #[error("KO_DEV_APP_ID must be the GitHub App's numeric id, set with KO_DEV_APP_PRIVATE_KEY")]
+    AppId,
+    #[error(
+        "KO_DEV_APP_PRIVATE_KEY must be the GitHub App's RSA private key in PEM form, set with KO_DEV_APP_ID"
+    )]
+    AppKey,
     #[error("the HTTP client could not be built")]
     Client,
 }
@@ -124,8 +136,16 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub struct GithubWorkflowDispatcher {
     url: Url,
     git_ref: String,
-    auth: HeaderValue,
+    auth: Auth,
     client: reqwest::Client,
+}
+
+/// How a dispatch is authorised.
+enum Auth {
+    /// A fixed token (`KO_DEV_DISPATCH_TOKEN`).
+    Token(HeaderValue),
+    /// Installation tokens of a GitHub App, made when needed.
+    App(Box<AppTokens>),
 }
 
 impl std::fmt::Debug for GithubWorkflowDispatcher {
@@ -133,6 +153,13 @@ impl std::fmt::Debug for GithubWorkflowDispatcher {
         f.debug_struct("GithubWorkflowDispatcher")
             .field("host", &self.url.host_str())
             .field("git_ref", &self.git_ref)
+            .field(
+                "auth",
+                &match self.auth {
+                    Auth::Token(_) => "token",
+                    Auth::App(_) => "github app",
+                },
+            )
             .field("token", &Secret::new(""))
             .finish()
     }
@@ -169,6 +196,57 @@ impl GithubWorkflowDispatcher {
         api: &str,
         token: &Secret,
     ) -> Result<Self, DispatchConfigError> {
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+            .map_err(|_| DispatchConfigError::Token)?;
+        auth.set_sensitive(true);
+        if token.expose().trim().is_empty() {
+            return Err(DispatchConfigError::Token);
+        }
+        Self::build(client, repo, workflow, git_ref, api, |_, _, _| {
+            Ok(Auth::Token(auth))
+        })
+    }
+
+    /// Like [`Self::new`], but each dispatch uses an installation token of `app`, limited to
+    /// this repository and to `actions: write`. The App must be installed on the repository
+    /// with Actions write.
+    pub fn new_with_app(
+        repo: &str,
+        workflow: &str,
+        git_ref: &str,
+        api: &str,
+        app: GithubApp,
+    ) -> Result<Self, DispatchConfigError> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(TIMEOUT)
+            .build()
+            .map_err(|_| DispatchConfigError::Client)?;
+        Self::with_client_and_app(client, repo, workflow, git_ref, api, app)
+    }
+
+    /// [`Self::new_with_app`] over a client the host built.
+    pub fn with_client_and_app(
+        client: reqwest::Client,
+        repo: &str,
+        workflow: &str,
+        git_ref: &str,
+        api: &str,
+        app: GithubApp,
+    ) -> Result<Self, DispatchConfigError> {
+        Self::build(client, repo, workflow, git_ref, api, |base, owner, name| {
+            Ok(Auth::App(Box::new(AppTokens::new(app, base, owner, name)?)))
+        })
+    }
+
+    fn build(
+        client: reqwest::Client,
+        repo: &str,
+        workflow: &str,
+        git_ref: &str,
+        api: &str,
+        auth: impl FnOnce(&Url, &str, &str) -> Result<Auth, DispatchConfigError>,
+    ) -> Result<Self, DispatchConfigError> {
         let (owner, name) = repo.split_once('/').ok_or(DispatchConfigError::Repo)?;
         if !name_part(owner) || !name_part(name) {
             return Err(DispatchConfigError::Repo);
@@ -179,7 +257,8 @@ impl GithubWorkflowDispatcher {
         if !ref_name(git_ref) {
             return Err(DispatchConfigError::Ref);
         }
-        let mut url = api_base(api)?;
+        let base = api_base(api)?;
+        let mut url = base.clone();
         url.path_segments_mut()
             .map_err(|_| DispatchConfigError::Api)?
             .pop_if_empty()
@@ -192,12 +271,7 @@ impl GithubWorkflowDispatcher {
                 workflow,
                 "dispatches",
             ]);
-        let mut auth = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
-            .map_err(|_| DispatchConfigError::Token)?;
-        auth.set_sensitive(true);
-        if token.expose().trim().is_empty() {
-            return Err(DispatchConfigError::Token);
-        }
+        let auth = auth(&base, owner, name)?;
         Ok(Self {
             url,
             git_ref: git_ref.to_owned(),
@@ -230,10 +304,14 @@ impl ChangeDispatcher for GithubWorkflowDispatcher {
                 "pointed": request.pointed,
             },
         });
+        let auth = match &self.auth {
+            Auth::Token(header) => header.clone(),
+            Auth::App(tokens) => tokens.header(&self.client).await?,
+        };
         let sent = self
             .client
             .post(self.url.clone())
-            .header(AUTHORIZATION, self.auth.clone())
+            .header(AUTHORIZATION, auth)
             .header(ACCEPT, "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header(USER_AGENT, "ko-server")
@@ -246,6 +324,12 @@ impl ChangeDispatcher for GithubWorkflowDispatcher {
             Ok(response) => {
                 let status = response.status().as_u16();
                 tracing::warn!(status, "change request dispatch refused");
+                if status == 401
+                    && let Auth::App(tokens) = &self.auth
+                {
+                    // The kept token is no good: the next dispatch makes a new one.
+                    tokens.forget().await;
+                }
                 Err(DispatchError::Refused(status))
             }
             Err(e) => {

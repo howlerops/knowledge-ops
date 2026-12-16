@@ -304,6 +304,30 @@ fn chat(e: &ChatError) -> ApiError {
         ChatError::TextTooLong(n) => {
             ApiError::bad_request(format!("the text is longer than {n} characters"))
         }
+        ChatError::NothingToCarry => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "nothing_to_carry",
+            "there is no turn you can read to carry into a new chat",
+        ),
+        // The asker stopped the answer (spec 0229); the run's stream says `stopped` instead.
+        ChatError::Stopped => {
+            ApiError::conflict("stopped", "the answer was stopped and nothing was saved")
+        }
+        // Spec 0231: a side chat has its parent's audience.
+        ChatError::SideFollowsParent => ApiError::conflict(
+            "side_follows_parent",
+            "a side chat is shared with its main chat; share the main chat instead",
+        ),
+        ChatError::NotASide => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_a_side",
+            "this conversation is not a side chat",
+        ),
+        ChatError::NothingToBring => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "nothing_to_bring",
+            "there is no turn you can read to bring back",
+        ),
     }
 }
 

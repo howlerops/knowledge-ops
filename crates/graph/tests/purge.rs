@@ -811,6 +811,105 @@ async fn capture_proposal_saved_as_an_erased_source_is_purged_and_the_turn_is_re
     assert_eq!(turn.props["message"], json!("we ship on Fridays"));
 }
 
+/// A turn that brought a side chat back (spec 0231): a summary in `outcome`, and what the
+/// summarised answers drew on, with no text, in `from_side.drew_on`.
+fn bring_back_node(thread: &str, index: u64, drew_on: &[ClaimId], text: &str) -> Node {
+    let drew: Vec<Value> = drew_on
+        .iter()
+        .map(|c| {
+            json!({ "text": "", "confidence": 0.9, "open_conflicts": [], "packs_used": [],
+                    "citations": [{ "index": 1, "claim": c.to_string(), "statement": "",
+                                    "probability": 0.5, "kind": "fact", "sources": [] }] })
+        })
+        .collect();
+    let mut props = Props::new();
+    props.insert("thread".to_owned(), json!(thread));
+    props.insert("index".to_owned(), json!(index));
+    props.insert("message".to_owned(), json!(""));
+    props.insert("outcome".to_owned(), json!({ "Noted": { "text": text } }));
+    props.insert("steps".to_owned(), json!([]));
+    props.insert(
+        "from_side".to_owned(),
+        json!({ "thread": NodeId::new().to_string(), "askers": [], "drew_on": drew }),
+    );
+    Node {
+        id: NodeId::new(),
+        ty: TypeName::new("Turn"),
+        props,
+        labels: LabelSet::empty(),
+        scopes: BTreeSet::new(),
+    }
+}
+
+#[tokio::test]
+async fn bring_back_turn_summarising_an_erased_claim_is_purged() {
+    let graph = graph_over(Arc::new(MemoryStore::new()), true);
+    let e = bootstrap_on(&graph).await;
+    let erased = e.add_source(SOURCE_TEXT).await;
+    let kept = e.add_source("text of the other source").await;
+    let entity = e.add_entity("Berlin office", &[kept]).await;
+    let c1 = e.add_claim(entity, STATEMENT, OBJECT, &[erased]).await;
+    let c3 = e
+        .add_claim(entity, "The office has twelve desks", "twelve", &[kept])
+        .await;
+    let thread = NodeId::new().to_string();
+    let hit = bring_back_node(&thread, 0, &[c1, c3], "Worked out: ZQX-BRING-3301");
+    let clean = bring_back_node(&thread, 1, &[c3], "Worked out: ZQX-BRING-CLEAN-3302");
+    let summary = {
+        let mut props = Props::new();
+        props.insert("thread".to_owned(), json!(thread));
+        props.insert("text".to_owned(), json!("Earlier: ZQX-BRING-SUMMARY-3303"));
+        props.insert("through".to_owned(), json!(1));
+        Node {
+            id: NodeId::new(),
+            ty: TypeName::new("ThreadSummary"),
+            props,
+            labels: LabelSet::empty(),
+            scopes: BTreeSet::new(),
+        }
+    };
+    let (hid, cid, sid) = (hit.id, clean.id, summary.id);
+    e.write(|tx| {
+        tx.put_node(hit).unwrap();
+        tx.put_node(clean).unwrap();
+        tx.put_node(summary).unwrap();
+    })
+    .await;
+    graph
+        .erase_source(&e.admin_ctx(), erased, at(50))
+        .await
+        .unwrap();
+    let report = graph.purge_erased(&e.system_ctx(), at(100)).await.unwrap();
+    assert!(report.nodes.contains(&hid));
+    let text = scan(&e).await;
+    assert!(!text.contains("ZQX-BRING-3301"), "the summary text remains");
+    assert!(
+        !text.contains("ZQX-BRING-SUMMARY-3303"),
+        "the thread summary remains"
+    );
+    assert!(
+        text.contains("ZQX-BRING-CLEAN-3302"),
+        "a clean bring-back is kept"
+    );
+    let n = e.node(&Ref::main(), hid).await.unwrap();
+    assert_eq!(
+        n.props["outcome"],
+        json!({ "Noted": { "text": ERASED_STATEMENT } })
+    );
+    // What it drew on stays: ids, no text.
+    assert_eq!(
+        n.props["from_side"]["drew_on"][0]["citations"][0]["claim"],
+        json!(c1.to_string())
+    );
+    let n = e.node(&Ref::main(), cid).await.unwrap();
+    assert_eq!(
+        n.props["outcome"],
+        json!({ "Noted": { "text": "Worked out: ZQX-BRING-CLEAN-3302" } })
+    );
+    let n = e.node(&Ref::main(), sid).await.unwrap();
+    assert_eq!(n.props["text"], json!(ERASED_STATEMENT));
+}
+
 #[tokio::test]
 async fn only_the_system_may_purge_or_read_purge_state() {
     let f = fixture(true).await;

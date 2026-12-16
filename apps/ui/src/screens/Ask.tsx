@@ -11,6 +11,7 @@ import {
   activeThread,
   addPending,
   ask,
+  askNote,
   attachNote,
   canAsk,
   confidenceWords,
@@ -61,11 +62,16 @@ import type { Block } from "../blocks/model";
 import { BlockMenu, BlockView, PendingBlock } from "../ui/Blocks";
 import { changeFor } from "../state/thread";
 import { loadPanelWidth, loadSavedDocs, nextVersionText, openInPanel, openSaveAnswer, openSaveBlock, saveAsNextVersion, savedFor, syncPanel } from "../state/docs";
-import { besideChat, ChatBesidePanel, DocSheet } from "./DocPanel";
+import { besideChat, DocSheet } from "./DocPanel";
+import { ChatBesidePanes, FromSideCard, SideChatItem, SideChips, SideSheet } from "./SidePanel";
+import { syncSide } from "../state/sides";
 import { CorrectionForm, WrongButton } from "./Correction";
 import { EvidencePanel, kindOf, registerChip, rememberOpener } from "./Evidence";
 import { ShareControl } from "./Share";
 import { DeleteRow, headerMode, RenameRow, resetHeader, ThreadActionError, ThreadMenu } from "./ThreadMenu";
+import { CarriedCard, EditButton, EditQuestion, ForksList, ForkStatus, LeftOutNote, OriginLine, TurnMore } from "./Forks";
+import { canEdit, canFork, editing, leaveThread, threadTitle } from "../state/forks";
+import { markSeen } from "../state/runs";
 import { relative } from "./Ledger";
 import { TC, PULSE } from "../ui/motion";
 
@@ -557,6 +563,26 @@ function CommentLine(props: { turn: Turn }) {
 /** On a phone the model gets its own line under the confidence row, so it is never cut short. */
 const narrowFooter = () => windowSize().width < 600;
 
+/** "High confidence", with the exact figure in a tooltip. */
+function Confidence(props: { value: number }) {
+  return (
+    <View
+      focusable
+      accessibilityLabel={`${confidenceWords(props.value)}, ${Math.round(props.value * 100)}%`}
+      class={`rounded-(--radius-control) px-1 py-1 ${FOCUS}`}
+      tooltip={
+        <Tooltip placement="top" class="rounded-(--radius-control) bg-text px-2 py-1">
+          <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-bg" style={{ fontVariant: ["tabular-nums"] }}>
+            {`Confidence ${props.value.toFixed(2)}`}
+          </Text>
+        </Tooltip>
+      }
+    >
+      <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{confidenceWords(props.value)}</Text>
+    </View>
+  );
+}
+
 function Footer(props: { turn: Turn }) {
   const t = () => props.turn;
   const copied = signal(false);
@@ -564,21 +590,25 @@ function Footer(props: { turn: Turn }) {
     <If when={t().answer}>
       {(a) => (
         <View class="gap-2">
-          <View class="flex-row items-center gap-1">
-            <View
-              focusable
-              accessibilityLabel={`${confidenceWords(a().confidence)}, ${Math.round(a().confidence * 100)}%`}
-              class={`rounded-(--radius-control) px-1 py-1 ${FOCUS}`}
-              tooltip={
-                <Tooltip placement="top" class="rounded-(--radius-control) bg-text px-2 py-1">
-                  <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-bg" style={{ fontVariant: ["tabular-nums"] }}>
-                    {`Confidence ${a().confidence.toFixed(2)}`}
-                  </Text>
-                </Tooltip>
-              }
-            >
-              <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{confidenceWords(a().confidence)}</Text>
+          {/* On a phone the confidence and the model have a line of their own above the actions, so neither is cut short
+              and the row of 44-point actions (with More actions, spec 0228) fits a 320-point screen. */}
+          <If when={narrowFooter()}>
+            <View class="min-w-0 flex-row flex-wrap items-center gap-1">
+              <Confidence value={a().confidence} />
+              <If when={a().model}>
+                {(m) => (
+                  <>
+                    <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">·</Text>
+                    <Text class="min-w-0 shrink px-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`Answered with ${m().model}`}</Text>
+                  </>
+                )}
+              </If>
             </View>
+          </If>
+          <View class="flex-row items-center gap-1">
+            <If when={!narrowFooter()}>
+              <Confidence value={a().confidence} />
+            </If>
             <If when={!narrowFooter() ? a().model : null}>
               {(m) => (
                 <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2" style={{ numberOfLines: 1 }}>
@@ -626,10 +656,12 @@ function Footer(props: { turn: Turn }) {
                 onSave={() => openSaveAnswer(t().id)}
               />
             </If>
+            <If when={canFork(t())}>
+              <TurnMore turn={t()}>
+                <SideChatItem turn={t()} />
+              </TurnMore>
+            </If>
           </View>
-          <If when={narrowFooter() ? a().model : null}>
-            {(m) => <Text class="px-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`Answered with ${m().model}`}</Text>}
-          </If>
           <CommentLine turn={t()} />
         </View>
       )}
@@ -752,10 +784,19 @@ function TurnView(props: { turn: Turn; first: boolean }) {
   const row = createMotion({ enter: "fadeInUp", duration: MOTION.row });
   const answered = createMotion({ initial: { opacity: 0 } });
   const byOther = () => t().asker !== null && t().asker !== me()?.person;
+  // Edit (spec 0228): the person's own finished question. With a mouse it shows while the question is hovered or the
+  // keyboard is on it; on a phone it is always there, under the question.
+  const editable = () => canEdit(t(), me()?.person ?? null);
+  const isEditing = () => editing()?.turn === t().id;
+  const hovered = signal(false);
+  const focused = signal(false);
+  const heading = () => `${props.first ? "text-(length:--fs-h1) leading-(--lh-h1)" : "text-(length:--fs-h2) leading-(--lh-h2)"} font-semibold tracking-heading text-text`;
   return (
     <If when={!t().hidden} else={<HiddenRow turn={t()} />}>
+      {/* A side chat brought back (spec 0232) is a card of its own, not a question and its answer. */}
+      <If when={t().fromSide === null} else={<FromSideCard turn={t()} />}>
       <View class="gap-4" style={row.style}>
-        <View class="gap-2">
+        <View class="gap-2" onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
           <If when={byOther()}>
             <View class="flex-row items-center gap-2">
               <View class="h-6 w-6 items-center justify-center rounded-full bg-accent-soft">
@@ -766,16 +807,33 @@ function TurnView(props: { turn: Turn; first: boolean }) {
               </Text>
             </View>
           </If>
-          <Text class={`${props.first ? "text-(length:--fs-h1) leading-(--lh-h1)" : "text-(length:--fs-h2) leading-(--lh-h2)"} font-semibold tracking-heading text-text`} role="header">
-            {t().question}
-          </Text>
-          <If when={t().standalone !== null && t().standalone !== t().question}>
-            <View class="flex-row items-start gap-2">
-              <View class="pt-0.5">
-                <Icon name="corner-down-right" tone="text-2" />
+          <If when={!isEditing()} else={<EditQuestion turn={t()} first={props.first} />}>
+            <If
+              when={editable() && !touchUi()}
+              else={
+                <Text class={heading()} role="header">
+                  {t().question}
+                </Text>
+              }
+            >
+              <View class="flex-row items-start gap-2">
+                <Text class={`min-w-0 flex-1 ${heading()}`} role="header">
+                  {t().question}
+                </Text>
+                <EditButton turn={t()} shown={hovered() || focused()} onFocusChange={(f) => focused.set(f)} />
               </View>
-              <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`Read as: ${t().standalone ?? ""}`}</Text>
-            </View>
+            </If>
+            <If when={t().standalone !== null && t().standalone !== t().question}>
+              <View class="flex-row items-start gap-2">
+                <View class="pt-0.5">
+                  <Icon name="corner-down-right" tone="text-2" />
+                </View>
+                <Text class="flex-1 text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{`Read as: ${t().standalone ?? ""}`}</Text>
+              </View>
+            </If>
+            <If when={editable() && touchUi()}>
+              <EditButton turn={t()} shown onFocusChange={(f) => focused.set(f)} />
+            </If>
           </If>
         </View>
         <TurnFiles turn={t()} />
@@ -801,7 +859,18 @@ function TurnView(props: { turn: Turn; first: boolean }) {
         </If>
         <NotedLine turn={t()} />
         <CaptureCard turn={t()} />
+        {/* A finished turn with no answer (a statement, a clarifying question) has no action row: More actions stands alone. */}
+        <If when={!t().answer && canFork(t())}>
+          <View class="flex-row justify-end">
+            <TurnMore turn={t()}>
+              <SideChatItem turn={t()} />
+            </TurnMore>
+          </View>
+        </If>
+        <ForkStatus turn={t()} />
+        <SideChips turn={t()} />
       </View>
+      </If>
     </If>
   );
 }
@@ -844,6 +913,7 @@ function ThreadView() {
       }}
     >
       <Column class="gap-12 pt-8">
+        <LeftOutNote />
         <View
           class="gap-12"
           onLayout={() => {
@@ -990,6 +1060,7 @@ function ThreadHeader() {
     return `${owner()?.display_name ?? "Someone"} shared this with you as ${t.role === "viewer" ? "a viewer" : "a participant"}`;
   };
   const isOwner = () => th()?.role === "owner";
+  const forkCount = () => th()?.forks.length ?? 0;
   // Switching threads drops a half-finished rename or delete.
   effect(() => {
     th()?.id;
@@ -997,10 +1068,10 @@ function ThreadHeader() {
   });
   return (
     <If when={th()?.id}>
-      <View class="min-h-12 flex-row items-center gap-3 px-4 py-2">
+      <View class="relative min-h-12 flex-row items-center gap-3 px-4 py-2">
         <If when={headerMode() === "title" || !isOwner()}>
           <Text class={`text-(length:--fs-ui) leading-(--lh-ui) font-semibold text-text ${narrowFooter() ? "hidden" : ""}`} style={{ numberOfLines: 1, flexShrink: 1 }} role="header">
-            {th()?.title || "New conversation"}
+            {threadTitle(th())}
           </Text>
           <If when={sharedLine() !== ""}>
             <View class="h-6 flex-row items-center gap-1 rounded-full bg-surface-2 px-2">
@@ -1010,8 +1081,8 @@ function ThreadHeader() {
           </If>
           <View class="flex-1" />
           <ShareControl />
-          <If when={isOwner()}>
-            <ThreadMenu title={th()?.title ?? ""} />
+          <If when={isOwner() || forkCount() > 0}>
+            <ThreadMenu title={th()?.title ?? ""} owner={isOwner()} forks={forkCount()} />
           </If>
         </If>
         <If when={isOwner() && headerMode() === "rename"}>
@@ -1020,7 +1091,12 @@ function ThreadHeader() {
         <If when={isOwner() && headerMode() === "delete"}>
           <DeleteRow />
         </If>
+        {/* The list of branches hangs from the header's right end, under its menu. */}
+        <View class="absolute bottom-0 right-4">
+          <ForksList />
+        </View>
       </View>
+      <OriginLine />
       <ThreadActionError />
     </If>
   );
@@ -1084,7 +1160,9 @@ function composerHint(): string {
 
 /** The conversation: the thread, its header and the composer. */
 function Conversation() {
-  const empty = () => activeThread() === null;
+  // A new chat from here (spec 0228) is a thread with no turns yet: it opens as the empty state, under its header.
+  const empty = () => (activeThread()?.turns.length ?? 0) === 0;
+  const carried = () => activeThread()?.carried != null;
   return (
     <View class="flex-1">
       <If when={threadLoad() === "idle"} else={<LoadState />}>
@@ -1103,6 +1181,9 @@ function Conversation() {
         >
           <If when={!empty()}>
             <BottomFade below={chromeBottom()} />
+          </If>
+          <If when={empty() && carried()}>
+            <CarriedCard />
           </If>
           <If when={empty()}>
             <Greeting />
@@ -1123,18 +1204,29 @@ function Conversation() {
               value={draft()}
               onChange={(v) => draft.set(v)}
               onSend={ask}
-              onStop={stop}
+              onStop={() => void stop()}
               running={running()}
               placeholder={narrow() ? "Ask a question…" : "Ask anything about the company…"}
               accessibilityLabel="Question"
               autoFocus
             />
             <AttachBar kind="ask" where={() => "personal"} onAttach={async (c) => addPending(c)} note={attachNote()} disabled={running()} />
+            {/* Spec 0230 rule 4: the person has the most answers running at once; the question stays above. */}
+            <If when={askNote()}>
+              {(n) => (
+                <View role="alert" class="w-full flex-row items-start gap-2" style={{ maxWidth: LAYOUT.column }}>
+                  <View class="pt-0.5">
+                    <Icon name="alert" tone="warn" />
+                  </View>
+                  <Text class="flex-1 text-(length:--fs-ui) leading-(--lh-ui) text-text">{n()}</Text>
+                </View>
+              )}
+            </If>
             <If when={!hintSeen() && keyboardHints()}>
               <Text class="max-w-full text-center text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{composerHint()}</Text>
             </If>
           </If>
-          <If when={empty()}>
+          <If when={empty() && !(carried() && narrow())}>
             <Suggestions />
           </If>
         </View>
@@ -1157,10 +1249,33 @@ export function Ask() {
     const doc = l.doc ?? null;
     untracked(() => syncPanel(doc));
   });
+  // The side chat the address names (spec 0232): loaded into the panel, a new one kept while it is unasked, or closed.
+  effect(() => {
+    const l = location();
+    if (l.screen !== "ask") return;
+    const thread = l.thread ?? null;
+    const side = l.side ?? null;
+    const doc = l.doc ?? null;
+    untracked(() => syncSide(thread, side, doc));
+  });
   // The documents saved from this thread's answers, for the "Saved in the Vault" chips.
   effect(() => {
     const th = activeId();
     untracked(() => void loadSavedDocs(th));
+  });
+  // Another thread on screen: an edit, a fork's failure, the list of branches and another branch's note are dropped.
+  effect(() => {
+    const id = activeId();
+    untracked(() => leaveThread(id));
+  });
+  // Spec 0230 rule 5: the thread on screen, and every answer it gets while it is, counts as seen (Recent's dot).
+  effect(() => {
+    const th = activeThread();
+    if (th?.id) {
+      const id = th.id;
+      const at = th.turns.reduce<string | null>((m, t) => (t.at && (m === null || t.at > m) ? t.at : m), null);
+      untracked(() => markSeen(id, at));
+    }
   });
   // The panel's width is kept for this viewer.
   effect(() => {
@@ -1169,8 +1284,17 @@ export function Ask() {
   });
   return (
     <View class="flex-1 flex-row">
-      <If when={besideChat()} else={<><Conversation /><DocSheet /></>}>
-        <ChatBesidePanel chat={<Conversation />} />
+      <If
+        when={besideChat()}
+        else={
+          <>
+            <Conversation />
+            <DocSheet />
+            <SideSheet />
+          </>
+        }
+      >
+        <ChatBesidePanes chat={<Conversation />} />
       </If>
       <If when={!evidencePlaced()}>
         <EvidencePanel />

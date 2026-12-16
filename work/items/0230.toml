@@ -1,0 +1,9 @@
+id = "0230"
+title = "UI: conversations answer in parallel, Recent shows answering and new answers, answer-ready notice, real Stop, reattach"
+spec = "docs/specs/0230-ui-parallel-conversations.md"
+wave = "120"
+kind = "code"
+depends_on = ["0229", "0228"]
+owns = ["apps/ui/src/state/thread.ts", "apps/ui/src/state/runs.ts", "apps/ui/src/screens/Ask.tsx", "apps/ui/src/shell/Chrome.tsx", "apps/ui/src/api/client.ts", "apps/ui/src/api/types.ts", "apps/ui/src/ui/Toast.tsx", "apps/ui/tests/**", "apps/ui/docs/runs-*.png", "docs/specs/0230-ui-parallel-conversations.md", "work/items/0230.toml"]
+crates = []
+harness = "claude-code-standard"

@@ -373,6 +373,7 @@ async fn thread_attachment_is_read_for_that_thread_only() {
             "What is the rebate code?",
             &[],
             &NoSteps,
+            &ko_chat::Stop::new(),
             ts(),
         )
         .await
@@ -404,6 +405,7 @@ async fn thread_attachment_is_read_for_that_thread_only() {
             "What is the rebate code?",
             &[],
             &NoSteps,
+            &ko_chat::Stop::new(),
             ts(),
         )
         .await
@@ -421,9 +423,16 @@ async fn thread_attachment_is_read_for_that_thread_only() {
     );
     // Plain thread asks never read attachments either.
     let plain =
-        t.rt.chat_ask(&ctx, one.id, "What is the rebate code?", &NoSteps, ts())
-            .await
-            .unwrap();
+        t.rt.chat_ask(
+            &ctx,
+            one.id,
+            "What is the rebate code?",
+            &NoSteps,
+            &ko_chat::Stop::new(),
+            ts(),
+        )
+        .await
+        .unwrap();
     assert!(
         matches!(plain.turn.outcome, Outcome::Unanswered { .. }),
         "{:?}",
@@ -446,6 +455,7 @@ async fn thread_attachment_is_read_for_that_thread_only() {
             "What is the list price?",
             &[mine.item.id],
             &NoSteps,
+            &ko_chat::Stop::new(),
             ts(),
         )
         .await
@@ -653,6 +663,7 @@ async fn instruction_inside_a_file_is_not_followed() {
             "What does the file say?",
             &[],
             &NoSteps,
+            &ko_chat::Stop::new(),
             ts(),
         )
         .await

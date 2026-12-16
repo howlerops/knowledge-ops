@@ -130,6 +130,7 @@ async fn offers(w: &World, n: usize) -> Vec<ProposalId> {
                     thread.id,
                     &format!("Gamma pays net {}.", 40 + i),
                     &sink,
+                    &ko_chat::Stop::new(),
                     ts(),
                 )
                 .await
@@ -458,7 +459,14 @@ async fn seeded_thread(w: &World, turns: usize) -> ko_chat::ThreadId {
     let sink = CollectSteps::new();
     for i in 0..turns {
         w.t.rt
-            .chat_ask(&ctx, thread.id, &format!("Question {i}?"), &sink, ts())
+            .chat_ask(
+                &ctx,
+                thread.id,
+                &format!("Question {i}?"),
+                &sink,
+                &ko_chat::Stop::new(),
+                ts(),
+            )
             .await
             .unwrap();
     }
@@ -485,6 +493,7 @@ fn chat_exchange(w: &World, thread: ko_chat::ThreadId, n: usize) -> Racer {
                     thread,
                     &format!("And {n}?"),
                     &CollectSteps::new(),
+                    &ko_chat::Stop::new(),
                     ts(),
                 )
                 .await

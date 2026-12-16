@@ -13,21 +13,22 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use chrono::{DateTime, Utc};
 use futures::Stream;
 use ko_chat::{
-    CaptureProposal, Feedback, Memory, MemoryKind, ProposalKind, ProposalStatus, Rating, Thread,
-    ThreadRole, ThreadView, Turn, TurnView,
+    CaptureProposal, Feedback, ForkMode, Memory, MemoryKind, OriginKind, ProposalKind,
+    ProposalStatus, Rating, SideSummary, Thread, ThreadId, ThreadRole, ThreadView, Turn, TurnId,
+    TurnView,
 };
 use ko_kernel::{ClaimId, Person, PersonId};
 use ko_store::Ref;
+use ko_worker::RuntimeError;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 use crate::ApiState;
 use crate::auth::{ApiJson, ApiQuery, Authed};
 use crate::error::ApiError;
 use crate::retry::settled;
-use crate::routes::{ChannelSink, event, settle, step_parts, work_state};
+use crate::routes::{settle, step_parts, work_state};
+use crate::runs::{Run, RunSink, RunState};
 use crate::views::parse_id;
 
 type ApiResult<T> = Result<T, ApiError>;
@@ -72,6 +73,50 @@ fn thread_summary(thread: &Thread, role: ThreadRole) -> Value {
     })
 }
 
+fn origin_kind_str(kind: OriginKind) -> &'static str {
+    match kind {
+        OriginKind::Branch => "branch",
+        OriginKind::Split => "split",
+        OriginKind::Side => "side",
+    }
+}
+
+/// A list row: the summary plus where the thread came from (spec 0227). `parent_title` is the
+/// parent's title only when the caller can read the parent.
+fn thread_row(thread: &Thread, role: ThreadRole, parent_title: Option<&str>) -> Value {
+    let mut row = thread_summary(thread, role);
+    row["origin_kind"] = json!(thread.origin.as_ref().map(|o| origin_kind_str(o.kind)));
+    row["parent_title"] = json!(parent_title);
+    row
+}
+
+/// The parent's title, when the caller is in the parent thread.
+async fn parent_title(auth: &Authed, thread: &Thread) -> ApiResult<Option<String>> {
+    let Some(origin) = &thread.origin else {
+        return Ok(None);
+    };
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    Ok(view
+        .record::<Thread>(origin.parent.into())
+        .await?
+        .filter(|p| p.value.role_of(auth.identity.person).is_some())
+        .map(|p| p.value.title.clone()))
+}
+
+/// Where a thread came from, as rule 13 of spec 0227 gives it.
+fn origin_json(thread: &Thread, parent_title: Option<&str>) -> Value {
+    match &thread.origin {
+        None => Value::Null,
+        Some(o) => json!({
+            "kind": origin_kind_str(o.kind),
+            "parent": o.parent,
+            "turn": o.turn,
+            "at_index": o.at_index,
+            "parent_title": parent_title,
+        }),
+    }
+}
+
 pub(crate) fn capture_json(p: &CaptureProposal) -> Value {
     let (kind, claim) = match &p.kind {
         ProposalKind::Statement => ("statement", None),
@@ -101,7 +146,7 @@ pub(crate) fn turn_json(
     capture: Option<&CaptureProposal>,
     rating: Option<Rating>,
 ) -> Value {
-    let steps: Vec<Value> = turn
+    let mut steps: Vec<Value> = turn
         .steps
         .iter()
         .map(|s| {
@@ -109,6 +154,14 @@ pub(crate) fn turn_json(
             json!({ "event": name, "data": data })
         })
         .collect();
+    // Spec 0231: a bring-back turn stores its summary only as its outcome; it is sent as the
+    // `noted` frame a stored noted turn replays, so a reader sees what was brought back.
+    if turn.from_side.is_some()
+        && steps.is_empty()
+        && let ko_answer::Outcome::Noted { text } = &turn.outcome
+    {
+        steps.push(json!({ "event": "noted", "data": { "text": text, "kind": "knowledge" } }));
+    }
     json!({
         "id": turn.id,
         "index": turn.index,
@@ -121,7 +174,56 @@ pub(crate) fn turn_json(
         "steps": steps,
         "capture": capture.map(capture_json),
         "rating": rating.map(rating_str),
+        // Spec 0231: the side chat a bring-back turn summarises; `title` is filled in by
+        // `fill_from_side` for a reader who can read that side chat.
+        "from_side": turn.from_side.as_ref().map(|f| json!({ "thread": f.thread, "title": null })),
     })
+}
+
+/// The title of the side chat `side`, when the caller can read it (it lives in its parent's
+/// scope, so a reader of the parent reads it).
+async fn side_title(
+    view: &ko_graph::View,
+    person: PersonId,
+    side: ThreadId,
+) -> ApiResult<Option<String>> {
+    let Some(rec) = view.record::<Thread>(side.into()).await? else {
+        return Ok(None);
+    };
+    let Some(parent) = rec
+        .value
+        .origin
+        .as_ref()
+        .filter(|o| o.kind == OriginKind::Side)
+        .map(|o| o.parent)
+    else {
+        return Ok(None);
+    };
+    let readable = view
+        .record::<Thread>(parent.into())
+        .await?
+        .is_some_and(|p| p.value.role_of(person).is_some());
+    Ok(readable.then(|| rec.value.title.clone()))
+}
+
+/// Sets `from_side.title` on each turn JSON whose turn brought a side chat back, as the caller
+/// may read it.
+async fn fill_from_side(auth: &Authed, turns: &mut [&mut Value]) -> ApiResult<()> {
+    if !turns.iter().any(|t| t["from_side"].is_object()) {
+        return Ok(());
+    }
+    let view = auth.rt.graph.view(&auth.ctx(), &Ref::main()).await?;
+    for t in turns.iter_mut() {
+        let Some(side) = t["from_side"]["thread"]
+            .as_str()
+            .and_then(|s| s.parse::<ThreadId>().ok())
+        else {
+            continue;
+        };
+        let title = side_title(&view, auth.identity.person, side).await?;
+        t["from_side"]["title"] = json!(title);
+    }
+    Ok(())
 }
 
 fn memory_json(m: &Memory) -> Value {
@@ -235,9 +337,23 @@ async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
     }
 
     let t = &view.thread;
-    let mut members = vec![(t.owner, ThreadRole::Owner)];
-    members.extend(t.participants.iter().map(|p| (*p, ThreadRole::Participant)));
-    members.extend(t.viewers.iter().map(|p| (*p, ThreadRole::Viewer)));
+    // A side chat's audience is its parent's (spec 0231): its people are the parent's.
+    let audience = match t.origin.as_ref().filter(|o| o.kind == OriginKind::Side) {
+        Some(o) => graph_view
+            .record::<Thread>(o.parent.into())
+            .await?
+            .map(|p| p.value.clone())
+            .unwrap_or_else(|| t.clone()),
+        None => t.clone(),
+    };
+    let mut members = vec![(audience.owner, ThreadRole::Owner)];
+    members.extend(
+        audience
+            .participants
+            .iter()
+            .map(|p| (*p, ThreadRole::Participant)),
+    );
+    members.extend(audience.viewers.iter().map(|p| (*p, ThreadRole::Viewer)));
     let names = display_names(auth, members.iter().map(|m| m.0).collect()).await?;
     let people: Vec<Value> = members
         .iter()
@@ -285,13 +401,43 @@ async fn thread_detail(auth: &Authed, view: ThreadView) -> ApiResult<Value> {
             .collect();
         crate::quotes::quote_turns(files, &ctx, &mut visible).await;
     }
+    {
+        let mut visible: Vec<&mut Value> = turns
+            .iter_mut()
+            .filter(|t| t.get("hidden").is_none())
+            .collect();
+        fill_from_side(auth, &mut visible).await?;
+    }
 
     let mut out = thread_summary(t, view.role);
+    out["shared"] = json!(!audience.participants.is_empty() || !audience.viewers.is_empty());
     out["people"] = json!(people);
     out["turns"] = json!(turns);
     if let Some(files) = &thread_files {
         out["attachments"] = crate::files::attachments_json(files);
     }
+
+    // Spec 0227: where it came from, the summary it carries, and the forks made from it, each
+    // as this reader may read them.
+    let parent = parent_title(auth, t).await?;
+    out["origin"] = origin_json(t, parent.as_deref());
+    out["carried"] = json!(auth.rt.chat.carried(&ctx, t.id).await?);
+    let forks: Vec<Value> = auth
+        .rt
+        .chat
+        .forks_of(&ctx, t.id)
+        .await?
+        .iter()
+        .map(|(f, _)| {
+            json!({
+                "id": f.id,
+                "title": f.title,
+                "kind": f.origin.as_ref().map(|o| origin_kind_str(o.kind)),
+                "updated_at": f.updated_at,
+            })
+        })
+        .collect();
+    out["forks"] = json!(forks);
     Ok(out)
 }
 
@@ -328,22 +474,203 @@ pub async fn create_thread(
     ))
 }
 
-pub async fn list_threads(auth: Authed) -> ApiResult<Json<Value>> {
-    let threads: Vec<Value> = auth
-        .rt
-        .chat
-        .list_threads(&auth.ctx())
-        .await?
+/// The threads the caller is in. Each row says whether the caller has an answer running there
+/// and when the newest turn they can read was stored (spec 0229).
+pub async fn list_threads(
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
+    auth: Authed,
+) -> ApiResult<Json<Value>> {
+    let ctx = auth.ctx();
+    let listed = auth.rt.chat.list_threads(&ctx).await?;
+    // The list holds every thread the caller is in, so a parent they can read is in it.
+    let titles: BTreeMap<ThreadId, &str> = listed
         .iter()
-        .map(|(t, role)| thread_summary(t, *role))
+        .map(|(t, _)| (t.id, t.title.as_str()))
+        .collect();
+    let ids: Vec<ThreadId> = listed.iter().map(|(t, _)| t.id).collect();
+    let last = auth.rt.chat.last_turn_times(&ctx, &ids).await?;
+    let running = extras
+        .runs
+        .running_threads(auth.identity.tenant, auth.identity.person);
+    let threads: Vec<Value> = listed
+        .iter()
+        .map(|(t, role)| {
+            let parent = t
+                .origin
+                .as_ref()
+                .and_then(|o| titles.get(&o.parent).copied());
+            let mut row = thread_row(t, *role, parent);
+            row["running"] = json!(running.contains(&t.id));
+            row["last_turn_at"] = json!(last.get(&t.id));
+            row
+        })
         .collect();
     Ok(Json(json!({ "threads": threads })))
 }
 
-pub async fn get_thread(auth: Authed, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn get_thread(
+    axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
+    auth: Authed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
-    let view = auth.rt.chat.thread(&auth.ctx(), id).await?;
-    Ok(Json(thread_detail(&auth, view).await?))
+    let ctx = auth.ctx();
+    let view = auth.rt.chat.thread(&ctx, id).await?;
+    let mut out = thread_detail(&auth, view).await?;
+    // Only the caller's own run counts (spec 0229): another member's answer in progress is
+    // not shown.
+    let running = extras
+        .runs
+        .running_threads(auth.identity.tenant, auth.identity.person);
+    out["running"] = json!(running.contains(&id));
+    // Spec 0231: the side chats on this conversation's turns the caller can read.
+    let sides: Vec<Value> = auth
+        .rt
+        .chat
+        .sides_of(&ctx, id)
+        .await?
+        .iter()
+        .map(|s| side_row(s, running.contains(&s.thread.id)))
+        .collect();
+    out["sides"] = json!(sides);
+    Ok(Json(out))
+}
+
+fn side_row(side: &SideSummary, running: bool) -> Value {
+    json!({
+        "id": side.thread.id,
+        "turn": side.anchor,
+        "title": side.thread.title,
+        "turns": side.turns,
+        "updated_at": side.thread.updated_at,
+        "running": running,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct SideBody {
+    #[serde(default)]
+    turn: Option<String>,
+}
+
+/// Opens a side chat on one of the thread's turns (spec 0231).
+pub async fn open_side(
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<SideBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
+    let parent: ThreadId = parse_id(&id)?;
+    let turn: TurnId = parse_id(
+        body.turn
+            .as_deref()
+            .ok_or_else(|| ApiError::bad_request("turn is required"))?,
+    )?;
+    let ctx = auth.ctx();
+    let side = settled(auth.rt.chat.open_side(&ctx, parent, turn, now()).await)?;
+    let parent_title = parent_title(&auth, &side).await?;
+    let mut out = thread_row(&side, ThreadRole::Owner, parent_title.as_deref());
+    out["origin"] = origin_json(&side, parent_title.as_deref());
+    out["turns"] = json!(0);
+    Ok((StatusCode::CREATED, Json(out)))
+}
+
+/// Posts a summary of a side chat into its main chat, as a turn of the main chat (spec 0231).
+pub async fn bring_back(
+    auth: Authed,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
+    let side: ThreadId = parse_id(&id)?;
+    let ctx = auth.ctx();
+    let turn = settled(auth.rt.chat.bring_back(&ctx, side, now()).await)?;
+    let mut out = turn_json(&turn, None, None);
+    fill_from_side(&auth, &mut [&mut out]).await?;
+    Ok((StatusCode::CREATED, Json(out)))
+}
+
+#[derive(Deserialize)]
+pub struct ForkBody {
+    #[serde(default)]
+    turn: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+/// Branch from here (`mode: "branch"`) or New chat from here (`mode: "split"`), spec 0227.
+pub async fn fork_thread(
+    auth: Authed,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<ForkBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    auth.refuse_if_erased().await?;
+    let parent: ThreadId = parse_id(&id)?;
+    let turn: TurnId = parse_id(
+        body.turn
+            .as_deref()
+            .ok_or_else(|| ApiError::bad_request("turn is required"))?,
+    )?;
+    let (mode, mode_str) = match body.mode.as_deref() {
+        Some("branch") => (ForkMode::Branch, "branch"),
+        Some("split") => (ForkMode::Split, "split"),
+        _ => return Err(ApiError::bad_request("mode must be branch or split")),
+    };
+    let ctx = auth.ctx();
+    let forked = settled(auth.rt.chat.fork(&ctx, parent, turn, mode, now()).await)?;
+    let new = forked.thread.id;
+    // The files on the parent the forker can read go with a branch, so the copied answers keep
+    // their file names. Best effort: the branch is stored either way.
+    if mode == ForkMode::Branch
+        && let Some(files) = crate::files::thread_attachments(&auth, parent).await
+        && !files.items.is_empty()
+    {
+        match auth.rt.files() {
+            Ok(vault) => {
+                let target = ko_files::Target::Thread(ko_files::ThreadId::from(
+                    ko_kernel::NodeId::from(new),
+                ));
+                for item in &files.items {
+                    if let Err(e) = vault.attach(&ctx, item.id, target).await {
+                        let api: ApiError = e.into();
+                        tracing::warn!(
+                            error_kind = api.code,
+                            "a parent file was not attached to the branch"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let api: ApiError = e.into();
+                tracing::warn!(
+                    error_kind = api.code,
+                    "the branch's files were not attached"
+                );
+            }
+        }
+    }
+    // Ids only.
+    if let Err(e) = crate::audit::record(
+        &auth,
+        "fork_thread",
+        json!({ "from": parent, "to": new, "mode": mode_str }),
+    )
+    .await
+    {
+        tracing::warn!(
+            error_kind = e.code,
+            "the fork was stored; its audit entry was not"
+        );
+    }
+    let parent_title = parent_title(&auth, &forked.thread).await?;
+    let mut out = thread_row(&forked.thread, ThreadRole::Owner, parent_title.as_deref());
+    out["origin"] = origin_json(&forked.thread, parent_title.as_deref());
+    out["carried"] = json!(forked.carried);
+    out["left_out"] = json!(forked.left_out);
+    out["carried_text"] = match mode {
+        ForkMode::Split => json!(auth.rt.chat.carried(&ctx, new).await?),
+        ForkMode::Branch => Value::Null,
+    };
+    Ok((StatusCode::CREATED, Json(out)))
 }
 
 #[derive(Deserialize)]
@@ -418,6 +745,8 @@ pub struct ThreadAskBody {
     attachments: Vec<String>,
 }
 
+/// Asks in a thread as a run the server owns (spec 0229): the run is registered before it is
+/// spawned, and the response follows it. Closing the response never stops the run.
 pub async fn ask_thread(
     State(state): State<ApiState>,
     axum::Extension(extras): axum::Extension<std::sync::Arc<crate::ApiExtras>>,
@@ -442,19 +771,26 @@ pub async fn ask_thread(
         || crate::files::thread_attachments(&auth, id)
             .await
             .is_some_and(|a| !a.items.is_empty());
-    let (tx, rx) = mpsc::channel(64);
+    let run = extras.runs.start(
+        auth.identity.tenant,
+        auth.identity.person,
+        id,
+        body.message.trim(),
+    )?;
+    let stream = Run::follow(run.clone());
     tokio::spawn(async move {
-        let sink = ChannelSink::new(tx.clone()).quoting_for(&auth);
+        let sink = RunSink::new(run.clone(), &auth);
+        let stop = run.stop_signal().clone();
         let asked = if with_files {
             auth.rt
-                .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, now())
+                .chat_ask_with_files(&ctx, id, &body.message, &attach, &sink, &stop, now())
                 .await
         } else {
             auth.rt
-                .chat_ask(&ctx, id, &body.message, &sink, now())
+                .chat_ask(&ctx, id, &body.message, &sink, &stop, now())
                 .await
         };
-        match asked {
+        let (end, turn) = match asked {
             Ok(asked) => {
                 if !attach.is_empty() {
                     // Ids only: never the files' names or text.
@@ -469,21 +805,28 @@ pub async fn ask_thread(
                 if let Ok(files) = auth.rt.files() {
                     crate::quotes::quote_turns(files, &ctx, &mut [&mut turn]).await;
                 }
-                let _ = tx.send(Ok(event("turn", &turn))).await;
+                run.push("turn", turn);
                 if let Some(capture) = &asked.capture {
-                    let _ = tx.send(Ok(event("capture", &capture_json(capture)))).await;
+                    run.push("capture", capture_json(capture));
                 }
+                (RunState::Done, Some(asked.turn.id))
+            }
+            Err(RuntimeError::Chat(ko_chat::ChatError::Stopped)) => {
+                run.push("stopped", json!({}));
+                (RunState::Stopped, None)
             }
             Err(e) => {
                 let api: ApiError = e.into();
-                let _ = tx.send(Ok(event("error", &api.body()))).await;
+                run.push("error", api.body());
+                (RunState::Error, None)
             }
-        }
+        };
         // With an inline worker the queued `Remember` runs before the stream closes, so a
         // memory made from this turn exists once the client sees the end of the stream.
         settle(&state).await;
+        run.finish(end, turn);
     });
-    Ok(Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 // ---------------------------------------------------------------- captures, corrections, ratings

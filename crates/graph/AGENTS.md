@@ -125,7 +125,9 @@ text; reports hold ids and counts.
   erased claim, or target a removed entity), Conflict (claims include an erased claim; the summary
   quotes both sides), Question (spawned_by edge, anywhere in history, to such a conflict; or target
   an erased claim/removed entity), Answer (source erased), Turn (an answer, anywhere in
-  `outcome`/`steps`, with a citation of an erased claim: that answer's text and the cited statement),
+  `outcome`/`steps`, with a citation of an erased claim: that answer's text and the cited statement;
+  and a side chat's bring-back turn, spec 0231, whose `from_side.drew_on` cites an erased claim:
+  every `text` in its `outcome`/`steps`),
   ThreadSummary (thread has an affected turn below `through`), CaptureProposal (saved as an erased
   source). Turn and ThreadSummary are matched by JSON shape (`citations[].claim`), because `ko-chat`
   is above this crate; the worker test builds a real `ko_chat::Turn` to keep the two in step.

@@ -174,6 +174,9 @@ fn spawn_server(env: &Env, port: u16) -> Server {
         .env("KO_DEV_TENANT", SLUG)
         .env("KO_DEV_ADMIN_EMAIL", EMAIL)
         .env("KO_DEV_TOKEN", TOKEN)
+        // One dev person sends up to 8 asks at once to each process (spec 0229's per-person cap
+        // is 3 by default).
+        .env("KO_MAX_RUNS_PER_PERSON", "20")
         .env("KO_PROVIDER", "openai")
         .env("KO_MODEL", "fake")
         .env(

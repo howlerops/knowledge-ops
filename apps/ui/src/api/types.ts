@@ -183,7 +183,9 @@ export type AskEvent =
   /** Thread asks only, after the terminal event: the turn as stored (its id is needed to rate or correct). */
   | { event: "turn"; data: StoredTurn }
   /** Thread asks only, after `turn`: an offer to save what the person stated. */
-  | { event: "capture"; data: CaptureProposal };
+  | { event: "capture"; data: CaptureProposal }
+  /** Spec 0229: the run was stopped on the server (`POST /v1/threads/{id}/stop`) before its turn was stored. Data `{}`. */
+  | { event: "stopped"; data: Record<string, unknown> };
 
 // --- Threads, captures, memory (spec 0032, routes of spec 0033 part A) -----------------
 
@@ -224,7 +226,88 @@ export interface ThreadSummary {
   shared: boolean;
   created_at: string;
   updated_at: string;
+  /**
+   * Spec 0227: a branch or a new chat made from another conversation says which (null for any other thread). Absent from a
+   * server older than 0227, which reads as null.
+   */
+  origin_kind?: "branch" | "split" | null;
+  /** The title of the conversation it was made from, when the caller can read it (null otherwise, or with no origin). */
+  parent_title?: string | null;
+  /** Spec 0229: the caller has an answer running in it now (absent from an older server, which reads as false). */
+  running?: boolean;
+  /** Spec 0229: when the newest turn the caller can see was stored (null: none; absent from an older server). */
+  last_turn_at?: string | null;
 }
+
+/** Where a run stands (spec 0229). */
+export type RunState = "working" | "done" | "error" | "stopped";
+
+/** One of the caller's own runs, as `GET /v1/runs` lists them: working first, then finished, newest first. */
+export interface RunInfo {
+  thread: string;
+  started_at: string;
+  state: RunState;
+  /** The stored turn, once the run is done. */
+  turn: string | null;
+  message: string;
+}
+
+/** Where a forked conversation came from (spec 0227 rule 13). The code says fork/origin; "branch" here is a chat branch. */
+export interface ThreadOrigin {
+  kind: "branch" | "split" | "side";
+  /** The conversation it was made from. */
+  parent: string;
+  /** The parent's turn it was made from. */
+  turn: string;
+  /** That turn's index in the parent. */
+  at_index: number;
+  /** The parent's title when the caller can read the parent; null when they cannot. */
+  parent_title: string | null;
+}
+
+/** One branch or new chat made from a conversation, as GET /v1/threads/{id} lists them (newest first). */
+export interface ThreadFork {
+  id: string;
+  title: string;
+  kind: "branch" | "split";
+  updated_at: string;
+}
+
+/**
+ * One side chat on a turn of a conversation (spec 0231), as GET /v1/threads/{id} lists them in `sides`: newest activity
+ * first, only those the caller can read. `turn` is the anchor turn's id; `turns` how many of its turns the caller can see;
+ * `running` whether the caller has an answer running in it now.
+ */
+export interface ThreadSide {
+  id: string;
+  turn: string;
+  title: string;
+  turns: number;
+  updated_at: string;
+  running: boolean;
+}
+
+/** POST /v1/threads/{id}/sides (spec 0231): the new side chat's row, where it came from, and its turns (0). */
+export type SideOpened = Omit<ThreadSummary, "origin_kind"> & {
+  origin_kind: "side";
+  origin: ThreadOrigin;
+  turns: number;
+};
+
+/** A turn that brought a side chat back into its main conversation names it; `title` is null when the reader can't read it. */
+export interface FromSide {
+  thread: string;
+  title: string | null;
+}
+
+/** POST /v1/threads/{id}/fork: the new thread's summary, where it came from, and how many turns went with it. */
+export type Forked = ThreadSummary & {
+  origin: ThreadOrigin;
+  /** Turns copied (a branch) or summarised (a new chat). */
+  carried: number;
+  /** Turns up to the chosen one the caller could not read, which were left out. */
+  left_out: number;
+};
 
 /**
  * A turn as the server stores it. `steps` replays the stream (ack, tool..., then the
@@ -251,6 +334,11 @@ export interface StoredTurn {
   attachments?: Attachments;
   /** For each file the answer used: its `[A1]` marker (null when the number cannot be told) and name (null: not visible). */
   attachment_refs?: { marker: string | null; name: string | null }[];
+  /**
+   * Spec 0231: a turn that brought a side chat back (its message is empty and its outcome the summary); null for any other
+   * turn, absent from an older server.
+   */
+  from_side?: FromSide | null;
 }
 
 /** A turn the reader may not see: only who asked and when. */
@@ -266,6 +354,14 @@ export interface ThreadDetail extends ThreadSummary {
   turns: (StoredTurn | HiddenTurn)[];
   /** Files attached to the conversation that the reader may see (spec 0052). */
   attachments?: Attachments;
+  /** Spec 0227: where this conversation was made from; null (or absent, before 0227) for any other thread. */
+  origin?: ThreadOrigin | null;
+  /** A new chat from here: the summary it carries, when the caller may read it; null otherwise. */
+  carried?: string | null;
+  /** The branches and new chats made from this conversation that the caller can read, newest first. */
+  forks?: ThreadFork[];
+  /** Spec 0231: the side chats on this conversation's turns that the caller can read (empty for a side chat itself). */
+  sides?: ThreadSide[];
 }
 
 export type Rating = "helpful" | "not_helpful";

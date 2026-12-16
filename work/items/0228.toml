@@ -1,0 +1,9 @@
+id = "0228"
+title = "UI: turn menu with Branch from here and New chat from here, edit a question into a branch, origin line, Branches list"
+spec = "docs/specs/0228-ui-branch-new-chat-and-edit.md"
+wave = "119"
+kind = "code"
+depends_on = ["0227"]
+owns = ["apps/ui/src/screens/Ask.tsx", "apps/ui/src/screens/ThreadMenu.tsx", "apps/ui/src/screens/Forks.tsx", "apps/ui/src/state/thread.ts", "apps/ui/src/state/forks.ts", "apps/ui/src/api/client.ts", "apps/ui/src/api/types.ts", "apps/ui/src/shell/Chrome.tsx", "apps/ui/src/ui/Icon.tsx", "apps/ui/tests/**", "apps/ui/docs/forks-*.png", "docs/specs/0228-ui-branch-new-chat-and-edit.md", "work/items/0228.toml"]
+crates = []
+harness = "claude-code-standard"

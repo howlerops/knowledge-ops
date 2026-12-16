@@ -1,0 +1,9 @@
+id = "0231"
+title = "Side chats on a turn: shared audience with the main chat, context up to the anchor, bring back a summary"
+spec = "docs/specs/0231-side-chats.md"
+wave = "121"
+kind = "code"
+depends_on = ["0227", "0229"]
+owns = ["crates/chat/**", "crates/api/src/chat.rs", "crates/api/src/lib.rs", "crates/api/tests/chat_sides.rs", "crates/api/src/error.rs", "crates/worker/src/error.rs", "crates/worker/tests/purge.rs", "crates/graph/src/purge.rs", "crates/graph/tests/purge.rs", "crates/graph/AGENTS.md", "crates/files/src/files.rs", "docs/specs/0231-side-chats.md", "work/items/0231.toml"]
+crates = ["ko-chat", "ko-api"]
+harness = "claude-code-standard"

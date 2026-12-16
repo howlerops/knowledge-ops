@@ -21,6 +21,10 @@ export interface ToastContent {
   kind?: ToastKind;
   /** Milliseconds it stays (default 4000, errors 7000). */
   duration?: number;
+  /** One button on the toast (spec 0230: "Open"); pressing it also dismisses the toast. */
+  action?: { label: string; onPress: () => void };
+  /** A toast with the same tag replaces an earlier one still shown (one at a time of that kind). */
+  tag?: string;
 }
 
 const LIMIT = 3;
@@ -31,14 +35,21 @@ const expanded = signal(false);
 const contents = signal<Record<string, ToastContent>>({});
 let ticking: ReturnType<typeof setInterval> | undefined;
 let count = 0;
+/** Toasts a newer one of the same tag replaced: they leave at once, with no exit animation. */
+const replaced = new Set<string>();
+
+function visible(): ToastEntry[] {
+  return manager.visible(LIMIT).filter((e) => !replaced.has(e.id));
+}
 
 function tick(): void {
   const advanced = manager.advance(expanded());
   for (const gone of advanced.removed) {
     const { [gone.id]: _drop, ...rest } = contents();
     contents.set(rest);
+    replaced.delete(gone.id);
   }
-  if (advanced.changed) shown.set(manager.visible(LIMIT));
+  if (advanced.changed) shown.set(visible());
   if (manager.isEmpty() && ticking !== undefined) {
     clearInterval(ticking);
     ticking = undefined;
@@ -47,16 +58,24 @@ function tick(): void {
 
 /** Shows a toast. The words are the screen reader's too (the toast has the alert role). */
 export function toast(content: ToastContent): void {
+  if (content.tag !== undefined) {
+    // The latest replaces an earlier one of the same kind.
+    for (const [old, c] of Object.entries(contents()))
+      if (c.tag === content.tag && !replaced.has(old)) {
+        manager.dismiss(old);
+        replaced.add(old);
+      }
+  }
   const id = `toast-${++count}`;
   contents.set({ ...contents(), [id]: content });
   manager.push(id, id, { timeout: content.duration ?? (content.kind === "error" ? 7000 : 4000) });
-  shown.set(manager.visible(LIMIT));
+  shown.set(visible());
   ticking ??= setInterval(tick, TICK);
 }
 
 function dismiss(id: string): void {
   manager.dismiss(id);
-  shown.set(manager.visible(LIMIT));
+  shown.set(visible());
   ticking ??= setInterval(tick, TICK);
 }
 
@@ -90,6 +109,23 @@ function Item(props: { entry: ToastEntry }) {
           <Text class="text-(length:--fs-meta) leading-(--lh-meta) text-text-2">{content().description}</Text>
         </If>
       </View>
+      <If when={content().action}>
+        {(a) => (
+          <View
+            role="button"
+            focusable
+            accessibilityLabel={a().label}
+            onPress={() => {
+              dismiss(props.entry.id);
+              a().onPress();
+            }}
+            style={{ minWidth: touchMin(28), minHeight: touchMin(28) }}
+            class="h-7 items-center justify-center rounded-full bg-accent-soft px-3 hover:bg-accent/20"
+          >
+            <Text class="text-(length:--fs-ui) leading-(--lh-ui) font-medium text-accent">{a().label}</Text>
+          </View>
+        )}
+      </If>
       <View
         role="button"
         focusable

@@ -20,18 +20,21 @@ use ko_policy::{Action, Resource};
 use crate::engine::{ChatEngine, record_of, retry, sys_ctx};
 use crate::threads::summary_id;
 use crate::types::{
-    CaptureProposal, ChatError, Feedback, Memory, Thread, ThreadId, ThreadSummary, Turn,
+    CaptureProposal, CarriedSummary, ChatError, Feedback, Memory, Thread, ThreadId, ThreadSummary,
+    Turn,
 };
 
 /// What [`ChatEngine::erase_person_text`] blanked. Ids and counts only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextErasure {
     /// Turns the person asked that were blanked (question, rewritten question, answer text
-    /// and quoted evidence), in threads of any owner.
+    /// and quoted evidence), in threads of any owner, and turns that brought back a side chat
+    /// in which they asked (spec 0231).
     pub turns: Vec<ko_kernel::NodeId>,
     /// Threads the person owns whose title was blanked.
     pub titles: usize,
-    /// Thread summaries (of threads with a blanked turn) that were blanked.
+    /// Thread summaries (of threads with a blanked turn) and carried summaries of new chats
+    /// that cover a turn the person asked (spec 0227) that were blanked.
     pub summaries: usize,
     /// The person's memories that were deleted.
     pub memories: usize,
@@ -114,7 +117,14 @@ impl ChatEngine {
             let mut turns: Vec<Record<Turn>> = Vec::new();
             for n in view.nodes_of_type(&TypeName::new(Turn::TYPE)).await? {
                 let rec = record_of::<Turn>(&n)?;
-                if rec.value.asker == person && blanked_turn(&rec.value) != rec.value {
+                // A turn that brought a side chat back (spec 0231) summarises its askers' words.
+                let covers = rec.value.asker == person
+                    || rec
+                        .value
+                        .from_side
+                        .as_ref()
+                        .is_some_and(|s| s.askers.contains(&person));
+                if covers && blanked_turn(&rec.value) != rec.value {
                     turns.push(rec);
                 }
             }
@@ -142,6 +152,17 @@ impl ChatEngine {
                     }
                 }
             }
+            // The summary a new chat from here carries covers the turns of its askers.
+            let mut carried: Vec<Record<CarriedSummary>> = Vec::new();
+            for n in view
+                .nodes_of_type(&TypeName::new(CarriedSummary::TYPE))
+                .await?
+            {
+                let rec = record_of::<CarriedSummary>(&n)?;
+                if rec.value.askers.contains(&person) && rec.value.text != ERASED_STATEMENT {
+                    carried.push(rec);
+                }
+            }
             let mut memories: Vec<Record<Memory>> = Vec::new();
             for n in view.nodes_of_type(&TypeName::new(Memory::TYPE)).await? {
                 let rec = record_of::<Memory>(&n)?;
@@ -149,7 +170,11 @@ impl ChatEngine {
                     memories.push(rec);
                 }
             }
-            if turns.is_empty() && threads.is_empty() && summaries.is_empty() && memories.is_empty()
+            if turns.is_empty()
+                && threads.is_empty()
+                && summaries.is_empty()
+                && carried.is_empty()
+                && memories.is_empty()
             {
                 return Ok(None);
             }
@@ -172,8 +197,13 @@ impl ChatEngine {
                 blanked.push(rec.value.id.into());
                 tx.put(rec)?;
             }
-            let summary_count = summaries.len();
+            let summary_count = summaries.len() + carried.len();
             for mut rec in summaries {
+                rec.value.text = e();
+                blanked.push(rec.value.id);
+                tx.put(rec)?;
+            }
+            for mut rec in carried {
                 rec.value.text = e();
                 blanked.push(rec.value.id);
                 tx.put(rec)?;
@@ -240,6 +270,9 @@ pub struct RecordErasure {
     pub capture_proposals: Vec<NodeId>,
     /// Feedback of the person whose comment was blanked.
     pub feedback: Vec<NodeId>,
+    /// Carried summaries (spec 0227) covering the person whose thread was deleted: blanked in
+    /// the marked commit when not blank yet, then deleted.
+    pub carried_summaries: Vec<NodeId>,
     /// The commit that carries the erasure mark (`None` when nothing was blanked).
     pub commit: Option<CommitId>,
 }
@@ -264,7 +297,7 @@ impl ChatEngine {
             (),
         )?;
         let sys = sys_ctx(ctx);
-        retry(|| async {
+        let out = retry(|| async {
             let view = self.sys_view(ctx).await?;
             let mut proposals: Vec<Record<CaptureProposal>> = Vec::new();
             for n in view
@@ -289,7 +322,20 @@ impl ChatEngine {
                     feedback.push(rec);
                 }
             }
-            if proposals.is_empty() && feedback.is_empty() {
+            // A carried summary goes with its thread; one whose thread is gone is removed here.
+            let mut orphans: Vec<Record<CarriedSummary>> = Vec::new();
+            for n in view
+                .nodes_of_type(&TypeName::new(CarriedSummary::TYPE))
+                .await?
+            {
+                let rec = record_of::<CarriedSummary>(&n)?;
+                if rec.value.askers.contains(&person)
+                    && view.node(rec.value.thread.into()).await?.is_none()
+                {
+                    orphans.push(rec);
+                }
+            }
+            if proposals.is_empty() && feedback.is_empty() && orphans.is_empty() {
                 return Ok(RecordErasure::default());
             }
             let mut tx = self
@@ -311,18 +357,52 @@ impl ChatEngine {
                 out.feedback.push(rec.value.id);
                 tx.put(rec)?;
             }
-            tx.put_node(ErasureMark::text(person, blanked, now.timestamp_millis()).to_node()?)?;
-            let commit = tx
-                .commit_at(
+            for mut rec in orphans {
+                out.carried_summaries.push(rec.value.id);
+                if rec.value.text != ERASED_STATEMENT {
+                    rec.value.text = e();
+                    blanked.push(rec.value.id);
+                    tx.put(rec)?;
+                }
+            }
+            if !blanked.is_empty() {
+                tx.put_node(ErasureMark::text(person, blanked, now.timestamp_millis()).to_node()?)?;
+                let commit = tx
+                    .commit_at(
+                        Cause::Human,
+                        "erase person's capture proposals and feedback",
+                        Vec::new(),
+                        now,
+                    )
+                    .await?;
+                out.commit = Some(commit.id);
+            }
+            Ok(out)
+        })
+        .await?;
+        // Deleted after the marked commit, so the purge still reaches their older versions.
+        if !out.carried_summaries.is_empty() {
+            let doomed = out.carried_summaries.clone();
+            retry(|| async {
+                let view = self.sys_view(ctx).await?;
+                let mut tx = self
+                    .graph
+                    .tx_at(&sys, &BranchName::main(), view.commit())
+                    .await?;
+                for id in &doomed {
+                    tx.delete_node(*id);
+                }
+                tx.commit_at(
                     Cause::Human,
-                    "erase person's capture proposals and feedback",
+                    "delete carried chat summaries",
                     Vec::new(),
                     now,
                 )
                 .await?;
-            out.commit = Some(commit.id);
-            Ok(out)
-        })
-        .await
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(out)
     }
 }

@@ -13,7 +13,7 @@ use ko_models::ModelSet;
 use ko_store::{Ref, StoreError};
 use uuid::Uuid;
 
-use crate::types::{ChatConfig, ChatError, Thread, ThreadId, ThreadRole, Turn};
+use crate::types::{ChatConfig, ChatError, OriginKind, Thread, ThreadId, ThreadRole, Turn};
 
 /// Edge from a Turn to its Thread.
 pub(crate) const TURN_OF: &str = "turn_of";
@@ -69,8 +69,17 @@ pub(crate) fn title_from(message: &str, n: usize) -> String {
     format!("{kept}\u{2026}")
 }
 
+/// The parent of a side chat (spec 0231); `None` for every other thread.
+pub(crate) fn side_parent(thread: &Thread) -> Option<ThreadId> {
+    thread
+        .origin
+        .as_ref()
+        .filter(|o| o.kind == OriginKind::Side)
+        .map(|o| o.parent)
+}
+
 /// Scope kinds that only some people may read.
-fn restrictive(kind: &ScopeKind) -> bool {
+pub(crate) fn restrictive(kind: &ScopeKind) -> bool {
     matches!(
         kind,
         ScopeKind::PersonPrivate(_) | ScopeKind::PersonProfile(_) | ScopeKind::People(_)
@@ -156,10 +165,29 @@ impl ChatEngine {
             .await?
             .ok_or(ChatError::UnknownThread(id))?
             .into_inner();
-        let role = rec
-            .value
-            .role_of(person)
-            .ok_or(ChatError::UnknownThread(id))?;
+        let role = match side_parent(&rec.value) {
+            None => rec
+                .value
+                .role_of(person)
+                .ok_or(ChatError::UnknownThread(id))?,
+            // A side chat (spec 0231) has its parent's audience and roles: no parent the caller
+            // can read, no side chat. Its creator is its owner while they may still ask.
+            Some(parent) => {
+                let parent = view
+                    .record::<Thread>(parent.into())
+                    .await?
+                    .ok_or(ChatError::UnknownThread(id))?;
+                let role = parent
+                    .value
+                    .role_of(person)
+                    .ok_or(ChatError::UnknownThread(id))?;
+                if rec.value.owner == person && role != ThreadRole::Viewer {
+                    ThreadRole::Owner
+                } else {
+                    role
+                }
+            }
+        };
         Ok((rec, role))
     }
 
