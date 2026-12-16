@@ -1,0 +1,6 @@
+id = "0233"
+commit = "6e285d5"
+landed_at = "2026-12-16T17:55:00Z"
+agent = "worker-0233"
+tests_passed = 9
+notes = "MCP tools save_document and save_image write only to the caller's own personal Vault (the image is also linked into the caller's own unshared markdown document when one is named). Strict inputs, image type checked by its first bytes, audit records name the tool and via mcp with no content. Lead fixes: the tools/list test names the two new tools; the note limit is 200 characters as in ko-files, not the 500 the spec first said. ko-api suite 593 green; CI green on 6e285d5; live on 335ebbb. Gap: not tried on the live app from the lead's session (its network cannot reach the Fly host)."
