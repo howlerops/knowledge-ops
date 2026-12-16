@@ -1,0 +1,9 @@
+id = "0233"
+title = "MCP saves a document or an image to the caller's own Vault"
+spec = "docs/specs/0233-mcp-save-to-my-vault.md"
+wave = "122"
+kind = "code"
+depends_on = []
+owns = ["crates/api/src/mcp.rs", "crates/api/src/files.rs", "crates/api/tests/mcp_save.rs", "docs/specs/0233-mcp-save-to-my-vault.md", "work/items/0233.toml"]
+crates = ["ko-api"]
+harness = "claude-code-standard"

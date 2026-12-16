@@ -1,6 +1,6 @@
 # ADR 0024: Desktop computer use with DeskDive, on the person's own computer
 
-- **Status:** proposed (2026-12-16), waiting on the owner
+- **Status:** accepted (2026-12-16, the owner chose the full version)
 - **Specs:** 0233 (MCP saves to the caller's own Vault), 0234 (Connect your agent, with DeskDive)
 
 ## Context
