@@ -6,7 +6,7 @@
 ## Context
 
 The owner asked to add DeskDive (github.com/lymvista/DeskDive) as a way to do "computer use"
-where it helps. Read from the repository at commit `13617a6` (v0.1.1, MIT OR Apache-2.0):
+where it helps. Read from the repository at `main` commit `13617a6` and at the v0.1.1 tag commit `be48bd3` (MIT OR Apache-2.0):
 
 - A Rust binary that captures the screen and moves the mouse and keyboard. Linux X11 is the
   tested platform; macOS and Windows builds ship; native Wayland can only look.

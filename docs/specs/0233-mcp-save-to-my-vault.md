@@ -57,3 +57,18 @@ Two MCP tools added to `tools/list`:
 
 Sharing, moving, editing or deleting over MCP. Shared placements. Video or audio. Anything about
 DeskDive itself.
+
+## Implementation notes
+
+- `source` is at most 200 characters, not 500: it is the version's note, and `ko-files` keeps
+  notes of at most `MAX_NOTE_CHARS` (200). The schema says `maxLength: 200`; longer is refused.
+- The link appended to the document is `![<name>](/vault/<id>)`, the file's own page in the
+  Vault. No earlier form for a document pointing at an uploaded file existed; the app's
+  Markdown view shows images as their alt text and fetches nothing.
+- `document` must also be in the caller's personal placement: a link appended to a shared
+  document would be a new shared version, which MCP may not make.
+- Both tools reuse `files::store_document` / `files::store_upload` (the routes' own checks,
+  quota and audit). Over MCP the audit entry gains `via: "mcp"` and `tool`, and its ledger line
+  reads `audit: <action> (mcp <tool> <file id>)`.
+- An erased person's request is refused by the extractor (403 `person_erased`) before the tool
+  runs; the tool checks again (`refuse_if_erased`) for a hand-made `Authed`.

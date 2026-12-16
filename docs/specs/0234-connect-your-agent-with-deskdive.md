@@ -38,7 +38,7 @@ downloaded Linux x86_64 archive matches its SHA256SUMS entry. SHA-256 per archiv
 ## Behaviour
 
 1. Settings, beside MCP tokens, gains "Connect your agent". It shows the knowledge-ops MCP entry
-   for Claude Code (`.mcp.json`), Claude Desktop and Cursor, using this app's public address and
+   for Claude Code (`.mcp.json`) and Cursor, using this app's public address and
    a placeholder where the person pastes their own token. The app never puts a token in it.
 2. An optional "Desktop apps (DeskDive)" part shows: what it is in one sentence; that it is a
    third-party, early project that can move the mouse and type on their computer; the pinned
