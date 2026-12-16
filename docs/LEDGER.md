@@ -256,8 +256,8 @@ commit that landed it. Only the lead agent edits this file. Statuses: `planned`,
 | 0230 | UI: conversations answer in parallel, Recent shows answering and new answers, answer-ready notice, real Stop, reattach | 120 | code | claude-code-standard | landed | 13544c0 |
 | 0231 | Side chats on a turn: shared audience with the main chat, context up to the anchor, bring back a summary | 121 | code | claude-code-standard | landed | f47e5f9 |
 | 0232 | UI: side chat panel and phone sheet, chip under the turn, bring back card | 121 | code | claude-code-standard | landed | 95cc672 |
-| 0233 | MCP saves a document or an image to the caller's own Vault | 122 | code | claude-code-standard | ready |  |
-| 0234 | Connect your agent in Settings, with a pinned DeskDive release for desktop apps | 122 | code | claude-code-standard | ready |  |
+| 0233 | MCP saves a document or an image to the caller's own Vault | 122 | code | claude-code-standard | landed | 6e285d5 |
+| 0234 | Connect your agent in Settings, with a pinned DeskDive release for desktop apps | 122 | code | claude-code-standard | landed | 6e285d5 |
 
 <!-- adlc:end -->
 

@@ -1,0 +1,6 @@
+id = "0234"
+commit = "6e285d5"
+landed_at = "2026-12-16T17:55:00Z"
+agent = "worker-0234"
+tests_passed = 8
+notes = "Settings > Connect your agent: the app's MCP address, copyable entries for Claude Code and Cursor with a token placeholder, and an optional part for DeskDive v0.1.1 on the person's own computer with the pinned SHA-256 per archive and its safety rules; docs/CONNECT-YOUR-AGENT.md and the knowledge-ops-desktop skill. Lead fixes: Claude Desktop left out (it needed an unpinned npx bridge), skill asks for screenshots no larger than 1280x800. The ui suite passed on CI for 6e285d5; a later run on 335ebbb showed the sign-in helper waited for one shell after another, fixed in 2fd699e. Live on 335ebbb. DeskDive itself is not run by the app or on Fly; trying it is the owner's step on his own computer."
