@@ -17,3 +17,4 @@ deploy requested 2026-12-13 (every screen fades into Safari's toolbar and status
 2026-12-15T22:30Z wave 121 app: side chats (0232)
 2026-12-15T22:39Z wave 121 app again: side chat confirmation line type fix (0232)
 2026-12-16T00:04Z wave 121 app: side chats (0232), tests sign in again after a full page load
+2026-12-16T16:12Z dev requests: deploy copies the App id, key and callback secret from GitHub to Fly
