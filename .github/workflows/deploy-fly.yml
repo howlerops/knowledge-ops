@@ -254,6 +254,22 @@ jobs:
           printf 'OPENAI_API_KEY=%s\n' "$MODEL_KEY" | flyctl secrets import --stage --app "$APP" >/dev/null
           echo "OPENAI_API_KEY staged on $APP"
 
+      # The dev-request values (docs/DEV-REQUESTS.md) are copied from the repository secrets of
+      # the same names, so the owner sets them once, in GitHub. All or none: the App id, its
+      # private key and the callback secret together, with KO_DEV_REPO and KO_UI_CANARY_DIR;
+      # with only some set, or one the server would refuse, nothing is copied and a warning says
+      # which (scripts/dev/stage_fly_secrets.sh). Values go by standard input, never in the log.
+      # Not on a rollback: an image from before the App change (0c74455) refuses to start with
+      # KO_DEV_REPO and no KO_DEV_DISPATCH_TOKEN.
+      - name: Stage the dev-request values from the repository secrets
+        if: env.IMAGE == ''
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          KO_DEV_APP_ID: ${{ secrets.KO_DEV_APP_ID }}
+          KO_DEV_APP_PRIVATE_KEY: ${{ secrets.KO_DEV_APP_PRIVATE_KEY }}
+          KO_DEV_CALLBACK_SECRET: ${{ secrets.KO_DEV_CALLBACK_SECRET }}
+        run: bash scripts/dev/stage_fly_secrets.sh "$APP"
+
       # A build deploy passes the commit and the build time, which /healthz then reports (spec
       # 0215). A rollback (`image`) deploys that image as it is: no build, no UI build.
       - name: Deploy

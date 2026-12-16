@@ -23,6 +23,15 @@ your plans and change over time.
 
 ### On the server (Fly secrets and environment)
 
+`KO_DEV_APP_ID`, `KO_DEV_APP_PRIVATE_KEY` and `KO_DEV_CALLBACK_SECRET` need not be set on Fly by
+hand. Each deploy (`deploy-fly.yml`, "Stage the dev-request values") copies them from the
+repository secrets of the same names, with `KO_DEV_REPO` (this repository) and `KO_UI_CANARY_DIR`
+(`/data/ui-canary`), all three or none: with only some set, or one the server would refuse at
+startup, nothing is copied and the run shows a warning naming it (`scripts/dev/stage_fly_secrets.sh`).
+They take effect with that deploy. Removing a repository secret later does not remove it from Fly
+(`fly secrets unset` does). A rollback (`image`) copies nothing, and an image from before the App
+change refuses to start with `KO_DEV_REPO` and no `KO_DEV_DISPATCH_TOKEN`.
+
 | Name | Kind | What it does | Cost |
 |---|---|---|---|
 | `KO_DEV_REPO` | secret | `owner/name` of this repository. Turns building on. Without it, approved requests are saved and nobody builds them. | free |
@@ -274,7 +283,8 @@ description.
 1. Merge the workflow files to the branch named by `KO_DEV_REF` (default `main`): the dispatch
    API only starts a workflow on a branch that holds it.
 2. Set `KO_DEV_AGENT_CMD`, `KO_DEV_AGENT_KEY`, `KO_DEV_SERVER_URL` and `KO_DEV_CALLBACK_SECRET`
-   (and optionally `KO_DEV_AGENT_MAX_TURNS` and the GitHub App).
+   (and optionally `KO_DEV_AGENT_MAX_TURNS` and the GitHub App). With the App's two values and
+   the callback secret in the repository, the next deploy copies them to Fly (above).
 3. In the Actions tab, run `dev-request` by hand with a made-up id such as `cr_` plus 22
    letters, and a small harmless request in `apps/ui`. The app answers 404 for an id it does not
    know, so the `start` job warns and `report` fails at "Tell the app the result": that is
@@ -290,7 +300,8 @@ description.
 with hostile text, the prompt builder, the pull request body and comment, `guard_patch.py` for
 every refused class and both lanes, the turn limit, `result.json`, the callback's signatures
 against the server's fixed vectors and its retries on a loopback stub, the App token with a stub
-`curl` and a throwaway key, a revise against a local bare remote with a stub `gh`, the ready and
+`curl` and a throwaway key, the copy of the dev values to Fly with a stub `flyctl` (all or none,
+by standard input), a revise against a local bare remote with a stub `gh`, the ready and
 closed results, the preview's route, view and zip, the deliver uploads, and static checks of both
 workflow files (every expression's context, no secret in any `if:`, the inputs, permissions and
 secrets of every job). It runs `actionlint` and `shellcheck` when they are installed and parses

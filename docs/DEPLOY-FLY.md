@@ -146,6 +146,9 @@ and `<region>` throughout; the app name is global on Fly.
 
 ### What the workflow does about secrets, and about flyctl
 
+- The dev-request values (`KO_DEV_APP_ID`, `KO_DEV_APP_PRIVATE_KEY`, `KO_DEV_CALLBACK_SECRET`,
+  then `KO_DEV_REPO` and `KO_UI_CANARY_DIR`) are copied from the repository secrets before the
+  deploy, all or none, by standard input (docs/DEV-REQUESTS.md).
 - `FLY_API_TOKEN` is read only by the deploy step, from the repository secret. The workflow has
   `contents: read` and nothing else, and prints no secret. A fork's pull request cannot start it.
 - It installs `flyctl` from Fly's install script (`https://fly.io/install.sh`) instead of a

@@ -1667,6 +1667,128 @@ class AppToken(unittest.TestCase):
                 self.assertNotIn("if", step)
 
 
+# ---------------------------------------------------------------- dev values copied to Fly at deploy
+
+STUB_FLYCTL = r"""#!/usr/bin/env bash
+n=$(ls "$STUB_RECORD" | grep -c '\.args$' || true)
+printf '%s\n' "$@" > "$STUB_RECORD/fly-$n.args"
+cat > "$STUB_RECORD/fly-$n.stdin"
+if [ -n "${STUB_FAIL_AT:-}" ] && [ "$n" = "$STUB_FAIL_AT" ]; then exit 1; fi
+echo "staged"
+"""
+
+
+class StageFlySecrets(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.t = pathlib.Path(self.d.name)
+        (self.t / "flyctl").write_text(STUB_FLYCTL)
+        os.chmod(self.t / "flyctl", 0o755)
+        # a throwaway key made here, never used anywhere else
+        run(["openssl", "genrsa", "-traditional", "-out", str(self.t / "key.pem"), "2048"], check=True)
+        self.key = (self.t / "key.pem").read_text()
+        self.callback = "c#llback-secret-with-a-hash-and-$(touch PWNED)-0123456789"
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def stage(self, **values):
+        record = self.t / f"record-{len(list(self.t.glob('record-*')))}"
+        record.mkdir()
+        env = {"GITHUB_REPOSITORY": "example/repo", "KO_DEV_FLYCTL": str(self.t / "flyctl"),
+               "STUB_RECORD": str(record)}
+        env.update(values)
+        r = run(["bash", str(DEV / "stage_fly_secrets.sh"), "knowledge-ops"], env=env, cwd=self.t)
+        calls = []
+        for i in range(len(list(record.glob("*.args")))):
+            calls.append(((record / f"fly-{i}.args").read_text().split("\n")[:-1],
+                          (record / f"fly-{i}.stdin").read_text()))
+        return r, calls
+
+    def full(self, **over):
+        v = {"KO_DEV_APP_ID": "123456", "KO_DEV_APP_PRIVATE_KEY": self.key,
+             "KO_DEV_CALLBACK_SECRET": self.callback}
+        v.update(over)
+        return v
+
+    def test_all_three_are_staged_with_the_repository_and_canary_folder_by_stdin(self):
+        r, calls = self.stage(**self.full())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        names = [args[-1] for args, _ in calls]
+        # every prefix of this order is a setup the server starts with
+        self.assertEqual(names, ["KO_UI_CANARY_DIR=-", "KO_DEV_APP_PRIVATE_KEY=-", "KO_DEV_APP_ID=-",
+                                 "KO_DEV_REPO=-", "KO_DEV_CALLBACK_SECRET=-"])
+        for args, _ in calls:
+            self.assertEqual(args[:5], ["secrets", "set", "--stage", "--app", "knowledge-ops"])
+        got = {args[-1][:-2]: stdin for args, stdin in calls}
+        self.assertEqual(got["KO_UI_CANARY_DIR"], "/data/ui-canary")
+        self.assertEqual(got["KO_DEV_APP_PRIVATE_KEY"].strip(), self.key.strip())  # line breaks kept
+        self.assertEqual(got["KO_DEV_APP_ID"], "123456")
+        self.assertEqual(got["KO_DEV_REPO"], "example/repo")
+        self.assertEqual(got["KO_DEV_CALLBACK_SECRET"], self.callback)  # exact, `#` and all
+        out = r.stdout + r.stderr
+        for secret in ("BEGIN", self.callback, "123456"):
+            self.assertNotIn(secret, out)
+        self.assertNotIn("::warning::", out)
+        self.assertFalse((self.t / "PWNED").exists())
+
+    def test_a_one_line_key_with_backslash_n_is_staged_with_line_breaks(self):
+        one_line = self.key.strip().replace("\n", "\\n")
+        r, calls = self.stage(**self.full(KO_DEV_APP_PRIVATE_KEY=one_line))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        key = next(stdin for args, stdin in calls if args[-1] == "KO_DEV_APP_PRIVATE_KEY=-")
+        self.assertEqual(key, self.key.strip())
+
+    def test_none_set_stages_nothing_quietly(self):
+        r, calls = self.stage()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, [])
+        self.assertNotIn("::warning::", r.stdout)
+
+    def test_some_set_or_a_bad_value_stages_nothing_and_warns_without_the_value(self):
+        cases = [
+            ({"KO_DEV_APP_ID": "123456"}, "KO_DEV_APP_PRIVATE_KEY KO_DEV_CALLBACK_SECRET"),
+            ({"KO_DEV_APP_ID": "123456", "KO_DEV_APP_PRIVATE_KEY": self.key}, "KO_DEV_CALLBACK_SECRET"),
+            ({"KO_DEV_CALLBACK_SECRET": self.callback}, "KO_DEV_APP_ID KO_DEV_APP_PRIVATE_KEY"),
+            (self.full(KO_DEV_APP_ID="12; touch PWNED"), "KO_DEV_APP_ID must be"),
+            (self.full(KO_DEV_APP_ID="0123"), "KO_DEV_APP_ID must be"),
+            (self.full(KO_DEV_APP_PRIVATE_KEY="not a key"), "KO_DEV_APP_PRIVATE_KEY is not"),
+            (self.full(KO_DEV_CALLBACK_SECRET="short-secret"), "at least 32 characters"),
+            (self.full(KO_DEV_CALLBACK_SECRET="a" * 40 + "\nsecond line"), "must be one line"),
+        ]
+        for values, expected in cases:
+            with self.subTest(expected=expected):
+                r, calls = self.stage(**values)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(calls, [])
+                self.assertIn("::warning::", r.stdout)
+                self.assertIn(expected, r.stdout)
+                self.assertNotIn("BEGIN", r.stdout + r.stderr)
+                self.assertNotIn(self.callback, r.stdout + r.stderr)
+        self.assertFalse((self.t / "PWNED").exists())
+
+    def test_a_failed_call_stops_the_step(self):
+        r, calls = self.stage(STUB_FAIL_AT="2", **self.full())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(len(calls), 3)  # canary folder and key staged, App id refused, nothing after
+
+    def test_the_workflow_passes_the_secrets_by_env_and_skips_a_rollback(self):
+        if not yaml:
+            self.skipTest("PyYAML not installed")
+        doc = yaml.safe_load((ROOT / ".github/workflows/deploy-fly.yml").read_text())
+        steps = doc["jobs"]["deploy"]["steps"]
+        names = [s.get("name") for s in steps]
+        i = names.index("Stage the dev-request values from the repository secrets")
+        self.assertLess(i, names.index("Deploy"))
+        step = steps[i]
+        self.assertEqual(step["env"], {"FLY_API_TOKEN": "${{ secrets.FLY_API_TOKEN }}",
+                                       "KO_DEV_APP_ID": "${{ secrets.KO_DEV_APP_ID }}",
+                                       "KO_DEV_APP_PRIVATE_KEY": "${{ secrets.KO_DEV_APP_PRIVATE_KEY }}",
+                                       "KO_DEV_CALLBACK_SECRET": "${{ secrets.KO_DEV_CALLBACK_SECRET }}"})
+        self.assertEqual(step["if"], "env.IMAGE == ''")
+        self.assertEqual(step["run"].strip(), 'bash scripts/dev/stage_fly_secrets.sh "$APP"')
+
+
 # ---------------------------------------------------------------- revise on the same branch
 
 STUB_GH_REVISE = r'''#!/usr/bin/env bash
