@@ -32,20 +32,11 @@ beforeEach(async () => {
   ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
   page = await ctx.newPage();
   page.setDefaultTimeout(LONG);
-  // While these tests are new: the page's errors, printed when a test fails.
-  pageErrors = [];
-  page.on("pageerror", (e) => pageErrors.push(`pageerror: ${e.message}`));
-  page.on("console", (m) => { if (m.type() === "error") pageErrors.push(`console: ${m.text()}`); });
 });
-afterEach(async (t) => {
-  // While these tests are new: what the page showed at the end of each, uploaded with the screenshots.
-  await page.screenshot({ path: path.join(shotDir, `debug-sides-${t.name}.png`) }).catch(() => undefined);
-  const body = await page.evaluate(() => document.body.innerText).catch(() => "(no page)");
-  console.error(`--- ${t.name}\nurl: ${page.url()}\nerrors: ${pageErrors.join(" | ") || "none"}\npage text: ${body.replace(/\s+/g, " ").slice(0, 1500)}`);
+afterEach(async () => {
   await ctx.close();
 });
 
-let pageErrors = [];
 const text = (t, pg = page) => pg.getByText(t, { exact: false }).first();
 const visible = async (t, pg = page) => text(t, pg).waitFor({ state: "visible" });
 const field = (pg, label) => pg.locator(`input[aria-label="${label}"], textarea[aria-label="${label}"]`);
@@ -247,7 +238,7 @@ test("ui_bring_back_posts_a_card_in_the_main_chat", async () => {
   await until(() => sideParam() === "t-side-1", "the side chat from the card");
   await inPanel("Northwind has 42 active customers").waitFor({ state: "visible" });
   // The card is stored: it is there after a reload.
-  await page.goto(mock.url + "/t/t-contoso");
+  await signIn("ann-token", "/t/t-contoso");
   await fromSide().waitFor({ state: "visible" });
   await fromSide().getByText("In a side chat about").first().waitFor({ state: "visible" });
 });
@@ -263,8 +254,8 @@ test("ui_side_address_survives_reload", async () => {
   await inPanel("Northwind has 42 active customers").waitFor({ state: "visible" });
   const id = sidesOf("t-contoso")[0].id;
   await until(() => sideParam() === id, "the side chat's address");
-  // A reload opens the conversation with the side chat beside it.
-  await page.reload();
+  // A reload opens the conversation with the side chat beside it (the dev token is in memory only: sign in again there).
+  await signIn("ann-token", `/t/t-contoso?side=${id}`);
   await visible("Contoso has been a customer since 2019");
   await panel().waitFor({ state: "visible" });
   await inPanel(Q.payment).waitFor({ state: "visible" });
@@ -272,12 +263,12 @@ test("ui_side_address_survives_reload", async () => {
   assert.equal(threadPath(), "/t/t-contoso");
   assert.equal(sideParam(), id);
   // The side chat's own address opens its main conversation with the side chat beside it.
-  await page.goto(`${mock.url}/t/${id}`);
+  await signIn("ann-token", `/t/${id}`);
   await until(() => threadPath() === "/t/t-contoso" && sideParam() === id, "the main conversation's address");
   await visible("Contoso has been a customer since 2019");
   await inPanel("Northwind has 42 active customers").waitFor({ state: "visible" });
   // One that is gone says so in the panel.
-  await page.goto(`${mock.url}/t/t-contoso?side=t-gone`);
+  await signIn("ann-token", "/t/t-contoso?side=t-gone");
   await visible("Contoso has been a customer since 2019");
   await inPanel("This side chat isn't available").waitFor({ state: "visible" });
 });
