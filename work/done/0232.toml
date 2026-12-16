@@ -1,0 +1,6 @@
+id = "0232"
+commit = "95cc672"
+landed_at = "2026-12-16T00:36:00Z"
+agent = "worker-0232"
+tests_passed = 7
+notes = "Side chats in the app: Side chat in a turn's More actions, the panel beside the chat (a sheet on a phone), its own composer and Stop, the chip with a count under the turn, Bring back posts a From a side chat card with Open side chat, the address survives a reload, a viewer reads but cannot ask. The server now sends a bring-back turn's summary as a noted frame. Lead fixes: confirmation line type, test texts, tests sign in again after a full load. Mock (367) and real-server (34) suites green on CI for 95cc672; live. Gaps: citation pills in a side chat are not pressable; an unasked side chat has no address."
