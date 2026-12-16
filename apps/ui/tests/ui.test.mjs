@@ -54,9 +54,10 @@ async function signIn(token, startPath = "/", pg = page) {
   await pg.goto(mock.url + startPath);
   await field(pg, "Dev token").fill(token);
   await pg.getByRole("button", { name: "Sign in" }).click();
-  await button("New question", pg).first().waitFor({ state: "visible" }).catch(async () => {
-    await button("More", pg).waitFor({ state: "visible" });
-  });
+  // Signed in once any shell is drawn: the sidebar ("New question"), the phone bar ("More") or, for a layout with
+  // neither, the top bar the app adds ("Open menu"). Waiting for one after another made a layout without a sidebar
+  // pass only when the default shell flashed up before the layout arrived.
+  await button("New question", pg).first().or(button("More", pg)).or(button("Open menu", pg)).first().waitFor({ state: "visible" });
 }
 /** The colour the app's root is drawn in (the page behind the wash): what `host.js` reads too. */
 const pageColour = (pg = page) =>
