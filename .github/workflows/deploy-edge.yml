@@ -19,6 +19,9 @@ name: deploy-edge
 
 on:
   push:
+    branches:
+      - main
+      - claude/knowledge-engine-planning-02h8j7
     paths:
       - deploy/cloudflare/deploy-request
   workflow_dispatch:

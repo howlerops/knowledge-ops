@@ -157,11 +157,12 @@ if wf_text:
             # commit, usable before the workflow is on the default branch); never any push.
             push_ok = isinstance(on, dict) and (
                 "push" not in on
-                or (isinstance(on["push"], dict) and set(on["push"]) == {"paths"}
-                    and on["push"]["paths"] == ["deploy/fly/deploy-request"])
+                or (isinstance(on["push"], dict) and set(on["push"]) <= {"paths", "branches"}
+                    and on["push"]["paths"] == ["deploy/fly/deploy-request"]
+                    and set(on["push"].get("branches", ["main"])) <= {"main", "claude/knowledge-engine-planning-02h8j7"})
             )
             if not isinstance(on, dict) or not set(on) <= {"workflow_dispatch", "push"} or "workflow_dispatch" not in on or not push_ok:
-                fail(f"{wf_path}: `on` must be workflow_dispatch, plus at most a push limited to paths [deploy/fly/deploy-request]; found {sorted(map(str, on)) if isinstance(on, dict) else on!r}")
+                fail(f"{wf_path}: `on` must be workflow_dispatch, plus at most a push limited to paths [deploy/fly/deploy-request] (and to the deploy branches); found {sorted(map(str, on)) if isinstance(on, dict) else on!r}")
             perms = doc.get("permissions")
             if perms != {"contents": "read"}:
                 fail(f"{wf_path}: top-level permissions must be exactly contents: read, found {perms!r}")

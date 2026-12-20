@@ -146,6 +146,9 @@ and `<region>` throughout; the app name is global on Fly.
 
 ### What the workflow does about secrets, and about flyctl
 
+- The dev-request values (`KO_DEV_APP_ID`, `KO_DEV_APP_PRIVATE_KEY`, `KO_DEV_CALLBACK_SECRET`,
+  then `KO_DEV_REPO` and `KO_UI_CANARY_DIR`) are copied from the repository secrets before the
+  deploy, all or none, by standard input (docs/DEV-REQUESTS.md).
 - `FLY_API_TOKEN` is read only by the deploy step, from the repository secret. The workflow has
   `contents: read` and nothing else, and prints no secret. A fork's pull request cannot start it.
 - It installs `flyctl` from Fly's install script (`https://fly.io/install.sh`) instead of a
@@ -177,7 +180,9 @@ and `<region>` throughout; the app name is global on Fly.
 
 `deploy-fly` and `deploy-edge` start with a job `gate` that has only `actions: read`. It:
 
-1. fails unless the run is on `main` or `claude/knowledge-engine-planning-02h8j7`;
+1. fails unless the run is on `main` or `claude/knowledge-engine-planning-02h8j7` (the push trigger
+   is limited to those two branches too, so merging a deploy request into any other branch starts
+   no run and leaves no failed check on that commit);
 2. looks up the runs of `ci` (`ci.yml`) and `ui` (`ui.yml`) whose head commit is the commit being
    deployed, across events (`ci` runs on the pull request's head commit and on pushes to `main`);
 3. waits while the newest run of each event is not finished, for up to 60 minutes, and fails the

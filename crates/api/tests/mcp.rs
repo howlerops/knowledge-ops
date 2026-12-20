@@ -100,7 +100,9 @@ async fn mcp_initialize_list_call() {
             "attach_file",
             "list_skills",
             "run_skill",
-            "inbox"
+            "inbox",
+            "save_document",
+            "save_image"
         ]
     );
     for tool in &tools {
