@@ -180,9 +180,9 @@ and `<region>` throughout; the app name is global on Fly.
 
 `deploy-fly` and `deploy-edge` start with a job `gate` that has only `actions: read`. It:
 
-1. fails unless the run is on `main` or `claude/knowledge-engine-planning-02h8j7` (a push of a
-   request file to any other branch starts no run at all: both workflows' push triggers name
-   those two branches);
+1. fails unless the run is on `main` or `claude/knowledge-engine-planning-02h8j7` (the push trigger
+   is limited to those two branches too, so merging a deploy request into any other branch starts
+   no run and leaves no failed check on that commit);
 2. looks up the runs of `ci` (`ci.yml`) and `ui` (`ui.yml`) whose head commit is the commit being
    deployed, across events (`ci` runs on the pull request's head commit and on pushes to `main`);
 3. waits while the newest run of each event is not finished, for up to 60 minutes, and fails the

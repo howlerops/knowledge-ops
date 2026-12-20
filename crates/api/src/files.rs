@@ -123,7 +123,7 @@ fn parse_scope(raw: &str) -> ApiResult<PerceptionScope> {
     }
 }
 
-fn parse_labels(names: &[String]) -> ApiResult<LabelSet> {
+pub(crate) fn parse_labels(names: &[String]) -> ApiResult<LabelSet> {
     let mut set = LabelSet::empty();
     for name in names {
         let name = name.trim();
@@ -215,7 +215,7 @@ fn declared_length(headers: &HeaderMap) -> Option<usize> {
 /// The bytes the tenant keeps in uploaded files now (erased files count nothing), and the
 /// sizes its unfinished uploads in parts declared (spec 0216: an upload counts from the moment
 /// it begins, so many open ones cannot pass the limit together; expired ones are swept first).
-async fn stored_bytes(auth: &Authed, files: &Files) -> ApiResult<u64> {
+pub(crate) async fn stored_bytes(auth: &Authed, files: &Files) -> ApiResult<u64> {
     let sys = auth.rt.system_ctx();
     let kept: u64 = files
         .list(&sys, &ItemFilter::default())
@@ -397,9 +397,6 @@ pub async fn upload(
 
     // 3. Only now the body, bounded again as it streams.
     let form = read_form(request, limit).await?;
-    quota::enforce_storage(&extras, stored, form.bytes.len() as u64)?;
-    check_space(files, &auth, form.bytes.len() as u64).await?;
-
     let ctx = auth.ctx();
     let upload = Upload {
         name: form.name,
@@ -409,29 +406,12 @@ pub async fn upload(
         labels: form.labels,
         now: Utc::now(),
     };
-    // The write is one commit; a lost race stored nothing and dropped the bytes it had put in
-    // the vault, so the whole upload is run again. Each run reads the places, the caller's
-    // right to write there and the labels again, and looks for the same bytes again (an
-    // identical upload that landed meanwhile makes this one a duplicate, not a second file).
-    // Metering and the extraction job come after the commit, once. The files engine already
-    // tries 4 times, so the route's bound is the total divided by that.
-    let uploaded = crate::retry::retrying(crate::retry::outer(4), || {
-        auth.rt.upload_file(&ctx, upload.clone())
-    })
-    .await?;
+    let uploaded = store_upload(&auth, &extras, files, stored, upload).await?;
     // With an inline worker the file's text is read before the caller answers.
     settle(&state).await;
     let work = work_state(&state, auth.identity.tenant).await;
     let item = files.get(&ctx, uploaded.item.id).await?;
-    audit::record(
-        &auth,
-        "upload_file",
-        json!({
-            "item": item.id, "size": item.size,
-            "placement": kind_str(&item.placement), "duplicate": uploaded.duplicate,
-        }),
-    )
-    .await?;
+    audit_upload(&auth, &item, uploaded.duplicate, None).await?;
     let view = auth.rt.graph.view(&ctx, &Ref::main()).await?;
     let names = names_of(&view, std::slice::from_ref(&item)).await;
     let mut body = item_json(&item, auth.identity.person, &names);
@@ -444,6 +424,66 @@ pub async fn upload(
         StatusCode::CREATED
     };
     Ok((status, Json(body)))
+}
+
+/// Stores the bytes of an upload as the caller, once its size is known: the storage quota (429)
+/// and the data volume (507) on the real size, then the write and its extraction job
+/// (`TenantRuntime::upload_file`, so perception runs as for any upload). `stored` is
+/// [`stored_bytes`] read before the body. Shared by `POST /v1/files` and MCP `save_image`.
+pub(crate) async fn store_upload(
+    auth: &Authed,
+    extras: &ApiExtras,
+    files: &Files,
+    stored: u64,
+    upload: Upload,
+) -> ApiResult<ko_files::Uploaded> {
+    quota::enforce_storage(extras, stored, upload.bytes.len() as u64)?;
+    check_space(files, auth, upload.bytes.len() as u64).await?;
+    let ctx = auth.ctx();
+    // The write is one commit; a lost race stored nothing and dropped the bytes it had put in
+    // the vault, so the whole upload is run again. Each run reads the places, the caller's
+    // right to write there and the labels again, and looks for the same bytes again (an
+    // identical upload that landed meanwhile makes this one a duplicate, not a second file).
+    // Metering and the extraction job come after the commit, once. The files engine already
+    // tries 4 times, so the route's bound is the total divided by that.
+    crate::retry::retrying(crate::retry::outer(4), || {
+        auth.rt.upload_file(&ctx, upload.clone())
+    })
+    .await
+}
+
+/// The audit entry of an upload: ids and sizes, never the name or the bytes. `tool` names the
+/// MCP tool when the upload came over MCP.
+pub(crate) async fn audit_upload(
+    auth: &Authed,
+    item: &Item,
+    duplicate: bool,
+    tool: Option<&str>,
+) -> ApiResult<()> {
+    let detail = json!({
+        "item": item.id, "size": item.size,
+        "placement": kind_str(&item.placement), "duplicate": duplicate,
+    });
+    audit_maybe_mcp(auth, "upload_file", item.id, detail, tool).await
+}
+
+/// An audit entry; over MCP it also says `via: "mcp"` and the tool, and its ledger line names
+/// the tool and the item (ids and codes only).
+pub(crate) async fn audit_maybe_mcp(
+    auth: &Authed,
+    action: &str,
+    item: ItemId,
+    mut detail: Value,
+    tool: Option<&str>,
+) -> ApiResult<()> {
+    match tool {
+        None => audit::record(auth, action, detail).await,
+        Some(tool) => {
+            detail["via"] = json!("mcp");
+            detail["tool"] = json!(tool);
+            audit::record_noted(auth, action, &format!("mcp {tool} {item}"), detail).await
+        }
+    }
 }
 
 // ---------------------------------------------------------------- list and read
@@ -1429,7 +1469,7 @@ async fn doc_item_body(auth: &Authed, files: &Files, item: &Item) -> ApiResult<V
 /// What a new version still needs after its commit: the settle of each erasure that retracted
 /// claims of the text it replaced, and the ingest of the new text (never for a personal or
 /// thread item: `saved.ingest`).
-async fn follow_up(state: &ApiState, auth: &Authed, saved: &Saved) -> ApiResult<()> {
+pub(crate) async fn follow_up(state: &ApiState, auth: &Authed, saved: &Saved) -> ApiResult<()> {
     let queue = state.runtime.queue();
     let tenant = auth.rt.tenant.id;
     let queued = |e| ApiError::from(ko_worker::RuntimeError::from(e));
@@ -1480,16 +1520,39 @@ pub struct NewDocumentBody {
     origin: Option<OriginBody>,
 }
 
-/// `POST /v1/files/documents`: a document written in the app (or made from a chat) as version
-/// 1 of a new item. `kind` is `markdown`, `table` (CSV text) or `chart` (a JSON object); the
-/// placement (default `personal`), labels and rights are those of an upload. `origin` names the
-/// thread and message it was made from. 201 with the item and its document fields.
-pub async fn create_document(
-    State(state): State<ApiState>,
-    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
-    auth: Authed,
-    DocJson(body): DocJson<NewDocumentBody>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
+impl NewDocumentBody {
+    /// A Markdown document in the caller's personal placement (MCP `save_document`, spec 0233):
+    /// the same body the Vault's own "new document" sends, so every check is the route's.
+    pub(crate) fn personal_markdown(
+        name: String,
+        text: String,
+        labels: Vec<String>,
+        note: Option<String>,
+    ) -> Self {
+        Self {
+            name,
+            kind: "markdown".to_owned(),
+            text,
+            placement: None,
+            labels,
+            note,
+            origin: None,
+        }
+    }
+}
+
+/// The checks and the write of a new document, as the caller: erasure (403), the vault (501),
+/// kind, name, labels, placement and origin (400), the storage quota (429), then version 1, its
+/// follow-up jobs and the audit entry (ids and sizes, never the text; `tool` names the MCP tool
+/// when it came over MCP). No settle. Shared by `POST /v1/files/documents` and MCP
+/// `save_document`.
+pub(crate) async fn store_document(
+    state: &ApiState,
+    extras: &ApiExtras,
+    auth: &Authed,
+    body: NewDocumentBody,
+    tool: Option<&str>,
+) -> ApiResult<Saved> {
     auth.refuse_if_erased().await?;
     let files = auth.rt.files()?;
     let kind = DocKind::parse(&body.kind)
@@ -1509,8 +1572,8 @@ pub async fn create_document(
         }),
         None => None,
     };
-    let stored = stored_bytes(&auth, files).await?;
-    quota::enforce_storage(&extras, stored, body.text.len() as u64)?;
+    let stored = stored_bytes(auth, files).await?;
+    quota::enforce_storage(extras, stored, body.text.len() as u64)?;
     let ctx = auth.ctx();
     let size = body.text.len();
     let saved = files
@@ -1528,19 +1591,30 @@ pub async fn create_document(
             },
         )
         .await?;
-    follow_up(&state, &auth, &saved).await?;
-    audit::record(
-        &auth,
-        "create_document",
-        json!({
-            "item": saved.item.id, "kind": kind.as_str(), "size": size,
-            "placement": kind_str(&saved.item.placement), "from_chat": origin.is_some(),
-        }),
-    )
-    .await?;
+    follow_up(state, auth, &saved).await?;
+    let detail = json!({
+        "item": saved.item.id, "kind": kind.as_str(), "size": size,
+        "placement": kind_str(&saved.item.placement), "from_chat": origin.is_some(),
+    });
+    audit_maybe_mcp(auth, "create_document", saved.item.id, detail, tool).await?;
+    Ok(saved)
+}
+
+/// `POST /v1/files/documents`: a document written in the app (or made from a chat) as version
+/// 1 of a new item. `kind` is `markdown`, `table` (CSV text) or `chart` (a JSON object); the
+/// placement (default `personal`), labels and rights are those of an upload. `origin` names the
+/// thread and message it was made from. 201 with the item and its document fields.
+pub async fn create_document(
+    State(state): State<ApiState>,
+    axum::Extension(extras): axum::Extension<Arc<ApiExtras>>,
+    auth: Authed,
+    DocJson(body): DocJson<NewDocumentBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = store_document(&state, &extras, &auth, body, None).await?;
+    let files = auth.rt.files()?;
     settle(&state).await;
     let work = work_state(&state, auth.identity.tenant).await;
-    let item = files.get(&ctx, saved.item.id).await?;
+    let item = files.get(&auth.ctx(), saved.item.id).await?;
     let mut out = doc_item_body(&auth, files, &item).await?;
     out["version"] = json!(saved.version);
     out["work"] = json!(work);

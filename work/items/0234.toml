@@ -1,0 +1,9 @@
+id = "0234"
+title = "Connect your agent in Settings, with a pinned DeskDive release for desktop apps"
+spec = "docs/specs/0234-connect-your-agent-with-deskdive.md"
+wave = "122"
+kind = "code"
+depends_on = []
+owns = ["apps/ui/src/screens/ConnectAgent.tsx", "apps/ui/src/deskdive.ts", "apps/ui/src/screens/Settings.tsx", "apps/ui/tests/connect-agent.test.mjs", "apps/ui/tests/run.mjs", "apps/ui/docs/connect-agent-*.png", "docs/CONNECT-YOUR-AGENT.md", "skills/knowledge-ops-desktop/SKILL.md", "docs/specs/0234-connect-your-agent-with-deskdive.md", "work/items/0234.toml"]
+crates = []
+harness = "claude-code-standard"

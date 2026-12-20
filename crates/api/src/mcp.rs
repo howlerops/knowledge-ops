@@ -202,6 +202,44 @@ fn tools() -> Value {
                 "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 200 } },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "save_document",
+            "description": "Save a Markdown document to your own Vault, for example what you found on a screen. It is saved in your personal space and is private to you until you share it in the app; this tool cannot share it. Put where it came from in `source` (for example \"Screen of <app>, <date>\").",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": MAX_NAME_CHARS },
+                    "text": { "type": "string", "description": "Markdown, at most 256 KiB" },
+                    "labels": {
+                        "type": "array", "items": { "type": "string" }, "maxItems": MAX_LABELS,
+                        "description": "sensitivity labels you are cleared for"
+                    },
+                    "source": {
+                        "type": "string", "maxLength": ko_files::MAX_NOTE_CHARS,
+                        "description": "where it came from; kept as the document's note"
+                    }
+                },
+                "required": ["name", "text"], "additionalProperties": false
+            }
+        },
+        {
+            "name": "save_image",
+            "description": "Save a PNG or JPEG image (at most 700 KiB) to your own Vault, for example a screenshot. It is saved in your personal space and is private to you until you share it in the app; this tool cannot share it. Its contents are read like any upload. Pass `document` (the id of a Markdown document of yours, such as one save_document returned) to link the image from that document.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": MAX_NAME_CHARS },
+                    "mime": { "type": "string", "enum": ["image/png", "image/jpeg"] },
+                    "data": { "type": "string", "description": "the image bytes, base64" },
+                    "document": { "type": "string", "description": "UUID of a document of yours (optional)" },
+                    "labels": {
+                        "type": "array", "items": { "type": "string" }, "maxItems": MAX_LABELS,
+                        "description": "sensitivity labels you are cleared for"
+                    }
+                },
+                "required": ["name", "mime", "data"], "additionalProperties": false
+            }
         }
     ])
 }
@@ -329,6 +367,18 @@ async fn call_tool(
             Ok(()) => attach_file(auth, actor, args).await,
             Err(e) => Err(api(e)),
         },
+        "save_document" | "save_image" => {
+            // As the token's owner, never as the agent: the item is theirs, in their own place.
+            let r = match auth.refuse_if_erased().await {
+                Ok(()) if name == "save_document" => save_document(state, extras, auth, args).await,
+                Ok(()) => save_image(state, extras, auth, args).await,
+                Err(e) => Err(api(e)),
+            };
+            if matches!(&r, Ok(t) if !t.is_error) {
+                settle(state).await;
+            }
+            r
+        }
         "list_skills" => list_skills(auth, actor).await,
         "run_skill" => run_skill(auth, actor, args).await,
         "inbox" => inbox(auth, actor, args).await,
@@ -826,6 +876,287 @@ async fn propose_claim(auth: &Authed, agent: AgentId, actor: Actor, args: Value)
         ))],
         structured,
     ))
+}
+
+// ---------------------------------------------------------------- saving to my Vault (spec 0233)
+
+/// The longest name of a saved document or image, in characters (`ko-files` keeps 200).
+pub const MAX_NAME_CHARS: usize = 200;
+/// The most labels on one saved item (as `POST /v1/files/documents`).
+const MAX_LABELS: usize = 32;
+/// The most Markdown `save_document` takes.
+pub const MAX_SAVE_TEXT_BYTES: usize = 256 * 1024;
+/// The most decoded bytes `save_image` takes: its base64 fits the 1 MiB body of `/mcp`.
+pub const MAX_SAVE_IMAGE_BYTES: usize = 700 * 1024;
+/// The base64 of [`MAX_SAVE_IMAGE_BYTES`], with room for line breaks; longer is refused unread.
+const MAX_SAVE_IMAGE_BASE64: usize = MAX_SAVE_IMAGE_BYTES.div_ceil(3) * 4 + 4096;
+/// Tries of the image link against a concurrent save of the same document.
+const LINK_TRIES: usize = 4;
+
+fn check_name(name: &str) -> Result<(), ToolResult> {
+    let n = name.trim().chars().count();
+    if n == 0 || n > MAX_NAME_CHARS {
+        return Err(ToolResult::error(format!(
+            "give it a name of 1 to {MAX_NAME_CHARS} characters"
+        )));
+    }
+    Ok(())
+}
+
+fn check_labels(labels: &[String]) -> Result<(), ToolResult> {
+    if labels.len() > MAX_LABELS {
+        return Err(ToolResult::error("too many labels"));
+    }
+    Ok(())
+}
+
+fn saved_result(what: &str, id: ko_files::ItemId, name: &str) -> ToolResult {
+    ToolResult::ok(
+        vec![text(format!(
+            "Saved the {what} \"{name}\" ({id}) to your Vault. It is private to you until you share it in the app."
+        ))],
+        json!({ "id": id, "name": name, "placement": "personal" }),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveDocumentArgs {
+    name: String,
+    text: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+/// `save_document`: a Markdown document in the caller's personal placement, through the same
+/// path as the Vault's "new document" (`files::store_document`), so labels, the storage quota
+/// and erasure are refused with the route's words. `source` is the version's note.
+async fn save_document(
+    state: &ApiState,
+    extras: &crate::ApiExtras,
+    auth: &Authed,
+    args: Value,
+) -> ToolOut {
+    let a: SaveDocumentArgs = parse_args(args)?;
+    check_name(&a.name)?;
+    if a.text.len() > MAX_SAVE_TEXT_BYTES {
+        return Err(ToolResult::error("the text is longer than 256 KiB"));
+    }
+    check_labels(&a.labels)?;
+    if a.source
+        .as_ref()
+        .is_some_and(|s| s.chars().count() > ko_files::MAX_NOTE_CHARS)
+    {
+        return Err(ToolResult::error(format!(
+            "source is at most {} characters",
+            ko_files::MAX_NOTE_CHARS
+        )));
+    }
+    let body = crate::files::NewDocumentBody::personal_markdown(a.name, a.text, a.labels, a.source);
+    let saved = crate::files::store_document(state, extras, auth, body, Some("save_document"))
+        .await
+        .map_err(api)?;
+    Ok(saved_result("document", saved.item.id, &saved.item.title))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveImageArgs {
+    name: String,
+    mime: String,
+    data: String,
+    #[serde(default)]
+    document: Option<String>,
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+/// Whether `bytes` start with the magic number of `mime` (PNG or JPEG only).
+fn magic_matches(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        _ => false,
+    }
+}
+
+/// The Markdown that links an image from a document: an image reference to the file's own
+/// page in the Vault (`/vault/<id>`). Brackets and line breaks are kept out of the alt text.
+fn image_reference(name: &str, id: ko_files::ItemId) -> String {
+    let alt: String = name
+        .chars()
+        .map(|c| match c {
+            '[' | ']' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    format!("![{}](/vault/{id})", alt.trim())
+}
+
+/// A document the caller may link an image from: theirs, in their personal placement (so the
+/// link reaches nobody else), and Markdown they can edit. Checked before anything is saved.
+async fn linkable_document(
+    auth: &Authed,
+    files: &ko_files::Files,
+    raw: &str,
+) -> Result<(ko_files::ItemId, u64), ToolResult> {
+    let id: ko_files::ItemId =
+        views::parse_id(raw).map_err(|_| ToolResult::error("document not found"))?;
+    let ctx = auth.ctx();
+    // One that cannot be read is "not found", like a missing one.
+    let item = files
+        .get(&ctx, id)
+        .await
+        .map_err(|_| ToolResult::error("document not found"))?;
+    if item.uploader != auth.identity.person || item.placement != ko_files::Placement::Personal {
+        return Err(ToolResult::error(
+            "an image can only be linked from a document of yours that is not shared",
+        ));
+    }
+    let doc = files.doc_state(&ctx, id).await.map_err(api)?;
+    if doc.kind != Some(ko_files::DocKind::Markdown) || !doc.editable {
+        return Err(ToolResult::error(
+            "an image can only be linked from a Markdown document",
+        ));
+    }
+    Ok((id, item.size))
+}
+
+/// Appends the image reference to the document as its next version, as the Vault's own edit
+/// would (`Files::save_text`), with the same quota, follow-up jobs and audit entry.
+async fn link_image(
+    state: &ApiState,
+    extras: &crate::ApiExtras,
+    auth: &Authed,
+    files: &ko_files::Files,
+    document: ko_files::ItemId,
+    reference: &str,
+) -> Result<(), ToolResult> {
+    let ctx = auth.ctx();
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let current = files.doc_state(&ctx, document).await.map_err(api)?;
+        let old = files
+            .version(&ctx, document, current.version)
+            .await
+            .map_err(api)?
+            .text;
+        let new_text = format!("{}\n\n{reference}\n", old.trim_end());
+        let stored = crate::files::stored_bytes(auth, files).await.map_err(api)?;
+        crate::quota::enforce_storage(extras, stored, new_text.len() as u64).map_err(api)?;
+        let size = new_text.len();
+        match files
+            .save_text(&ctx, document, new_text, current.version, None, Utc::now())
+            .await
+        {
+            Ok(saved) => {
+                crate::files::follow_up(state, auth, &saved)
+                    .await
+                    .map_err(api)?;
+                // The entry of a save in the Vault, marked as this MCP call's.
+                crate::files::audit_maybe_mcp(
+                    auth,
+                    "save_document",
+                    saved.item.id,
+                    json!({
+                        "item": saved.item.id, "version": saved.version, "size": size,
+                        "from": null, "retracted_claims": saved.erased.retracted_claims.len(),
+                    }),
+                    Some("save_image"),
+                )
+                .await
+                .map_err(api)?;
+                return Ok(());
+            }
+            Err(ko_files::DocError::Conflict { .. }) if tries < LINK_TRIES => continue,
+            Err(e) => return Err(api(e)),
+        }
+    }
+}
+
+/// `save_image`: a PNG or JPEG in the caller's personal placement, through the upload path
+/// (`files::store_upload`), so the storage quota, the data volume, labels and perception are
+/// those of any upload. The bytes must be what `mime` says. With `document`, linked from it.
+async fn save_image(
+    state: &ApiState,
+    extras: &crate::ApiExtras,
+    auth: &Authed,
+    args: Value,
+) -> ToolOut {
+    use base64::Engine as _;
+    let a: SaveImageArgs = parse_args(args)?;
+    check_name(&a.name)?;
+    if a.mime != "image/png" && a.mime != "image/jpeg" {
+        return Err(ToolResult::error("mime must be image/png or image/jpeg"));
+    }
+    check_labels(&a.labels)?;
+    let too_large = || ToolResult::error("the image is larger than 700 KiB");
+    if a.data.len() > MAX_SAVE_IMAGE_BASE64 {
+        return Err(too_large());
+    }
+    let compact: String = a.data.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(compact.as_bytes())
+        .map_err(|_| ToolResult::error("data is not valid base64"))?;
+    if bytes.is_empty() {
+        return Err(ToolResult::error("the image is empty"));
+    }
+    if bytes.len() > MAX_SAVE_IMAGE_BYTES {
+        return Err(too_large());
+    }
+    if !magic_matches(&a.mime, &bytes) {
+        return Err(ToolResult::error(format!(
+            "the bytes are not a {} image",
+            if a.mime == "image/png" { "PNG" } else { "JPEG" }
+        )));
+    }
+    let labels = crate::files::parse_labels(&a.labels).map_err(api)?;
+    let files = auth.rt.files().map_err(api)?;
+    let document = match a.document.as_deref().filter(|d| !d.trim().is_empty()) {
+        Some(raw) => Some(linkable_document(auth, files, raw).await?),
+        None => None,
+    };
+    let stored = crate::files::stored_bytes(auth, files).await.map_err(api)?;
+    if let Some((_, size)) = document {
+        // The image and the document's next version together, before either is written (the
+        // version counts whole, as a save in the Vault does).
+        let reference = (MAX_NAME_CHARS * 4 + 64) as u64;
+        let incoming = (bytes.len() as u64)
+            .saturating_add(size)
+            .saturating_add(reference);
+        crate::quota::enforce_storage(extras, stored, incoming).map_err(api)?;
+    }
+    let upload = ko_files::Upload {
+        name: a.name,
+        declared_mime: Some(a.mime),
+        bytes,
+        placement: ko_files::Placement::Personal,
+        labels,
+        now: Utc::now(),
+    };
+    let uploaded = crate::files::store_upload(auth, extras, files, stored, upload)
+        .await
+        .map_err(api)?;
+    let item = uploaded.item;
+    crate::files::audit_upload(auth, &item, uploaded.duplicate, Some("save_image"))
+        .await
+        .map_err(api)?;
+    if let Some((document, _)) = document {
+        link_image(
+            state,
+            extras,
+            auth,
+            files,
+            document,
+            &image_reference(&item.title, item.id),
+        )
+        .await?;
+    }
+    Ok(saved_result("image", item.id, &item.title))
 }
 
 // ---------------------------------------------------------------- personal tokens (spec 0217)
