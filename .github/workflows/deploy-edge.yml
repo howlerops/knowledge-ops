@@ -18,7 +18,12 @@ name: deploy-edge
 # The gate is UNVERIFIED until GitHub runs it.
 
 on:
+  # Only the two branches the gate allows start a run, so a request file pushed to another branch
+  # starts nothing instead of a refused run that shows as a red check on its pull request.
   push:
+    branches:
+      - main
+      - claude/knowledge-engine-planning-02h8j7
     paths:
       - deploy/cloudflare/deploy-request
   workflow_dispatch:
