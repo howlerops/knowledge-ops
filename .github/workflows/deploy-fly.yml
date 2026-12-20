@@ -18,8 +18,12 @@ name: deploy-fly
 on:
   # A commit that changes this one file asks for a deploy of the app named in fly.toml. It is
   # the way to deploy from a branch before this workflow is on the default branch (a manual
-  # dispatch needs it there). No other push deploys.
+  # dispatch needs it there). No other push deploys. Only the two branches the gate accepts start a
+  # run, so merging a deploy request into another branch shows no failed deploy on its commit.
   push:
+    branches:
+      - main
+      - claude/knowledge-engine-planning-02h8j7
     paths:
       - deploy/fly/deploy-request
   workflow_dispatch:
