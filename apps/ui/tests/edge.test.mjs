@@ -256,7 +256,10 @@ test("server_paths_other_methods_and_canary_requests_reach_the_origin", async ()
     const since = Date.now();
     const r = await get(edge, p, { headers: { cookie: "theme=dark; ko_canary=abcdefgh12" } });
     await r.arrayBuffer();
-    assert.equal(sim.seen(p, since).length, 1, `${p} with ko_canary must reach the origin`);
+    // GET only: the last case above (DELETE /, sent to the origin directly too) can land in the
+    // same millisecond as `since`, and the origin's log does not tell them apart otherwise.
+    const got = sim.log.filter((e) => e.at >= since && e.method === "GET" && e.url.split("?")[0] === p);
+    assert.equal(got.length, 1, `${p} with ko_canary must reach the origin`);
   }
   // A file the edge has is served by the edge even with the cookie (no Worker runs for it):
   // its name is content-hashed, so a canary bundle's file of that name has the same bytes.
