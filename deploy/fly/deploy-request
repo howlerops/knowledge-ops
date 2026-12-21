@@ -19,3 +19,4 @@ deploy requested 2026-12-13 (every screen fades into Safari's toolbar and status
 2026-12-16T00:04Z wave 121 app: side chats (0232), tests sign in again after a full page load
 2026-12-16T17:22Z wave 122: MCP save_document and save_image to your own Vault, Settings > Connect your agent with pinned DeskDive v0.1.1 (0233, 0234; CI and ui green on 6e285d5)
 2026-12-16T18:05Z dev requests: deploy copies the App id, key and callback secret from GitHub to Fly (6217782), on top of wave 122
+2026-12-21T21:55Z DeskDive pin v0.2.0 on Connect your agent (PR #11; CI and ui green on 360c29b)
