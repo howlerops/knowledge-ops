@@ -20,20 +20,24 @@ release, version, source commit and per-platform SHA-256), `apps/ui/src/screens/
 `docs/CONNECT-YOUR-AGENT.md` (new), `skills/knowledge-ops-desktop/SKILL.md` (new), this spec,
 `work/items/0234.toml`.
 
-## Pinned release (checked 2026-12-16)
+## Pinned release (checked 2026-12-21)
 
-DeskDive v0.1.1, tag commit `be48bd3d716615f765a2e1aa64448529c4462b68`, from
-`https://github.com/lymvista/DeskDive/releases/tag/v0.1.1`. The lead read the source at that tag
-(outbound addresses are only the model providers, unused in MCP mode) and checked that the
-downloaded Linux x86_64 archive matches its SHA256SUMS entry. SHA-256 per archive:
+DeskDive v0.2.0, tag commit `2fbecbb10422d497c9d5ae5f5815acf7d56155dc`, from
+`https://github.com/lymvista/DeskDive/releases/tag/v0.2.0`. The pin moved from v0.1.1 (tag commit `be48bd3`) on
+2026-12-21, at the owner's word. The lead read the six commits since v0.1.1 (MCP: `desktop_observe`
+sends its metadata as a text block beside the image instead of `structuredContent`, and the
+`desktop_act` schema drops `oneOf`, accepting the same calls; a repeat-action guard; KDE Plasma
+capture behind the `wayland` build feature, which the release downloads are built without; keyless
+local transcription; no new outbound addresses; the local Confirm gate unchanged) and checked that
+all five downloaded archives match the release's SHA256SUMS. SHA-256 per archive:
 
 | Archive | SHA-256 |
 |---|---|
-| `deskdive-aarch64-apple-darwin.tar.gz` | `90bcf4637cf88829587b4e67268bb7958516a316461098416089cd71bb0ff33b` |
-| `deskdive-x86_64-apple-darwin.tar.gz` | `da99a699930dc677635dd26c7cc6ddc9b213718ae67a70a7c748338535974c4a` |
-| `deskdive-x86_64-unknown-linux-gnu.tar.gz` | `ebb8591c4d5ad9162a573a27c77b3a92f683c9c4c201f3abbb297a6e880d205e` |
-| `deskdive-aarch64-unknown-linux-gnu.tar.gz` | `e8be60a0e18230ee0216bdf001dd0afdf072f5330a7d4f264de3d03891dd2136` |
-| `deskdive-x86_64-pc-windows-msvc.zip` | `f211f2584bbdc108ab5c7c7e63bcfaae65d488120d64c0b60f7583da16d6e628` |
+| `deskdive-aarch64-apple-darwin.tar.gz` | `802743addebe9cde0065f05ea455c17839fce33777377797c88b1e26f228e141` |
+| `deskdive-x86_64-apple-darwin.tar.gz` | `8bcbb7e44f5129c4c5af90068972d70e34acc48fa96226032d9e606c34e341d1` |
+| `deskdive-x86_64-unknown-linux-gnu.tar.gz` | `d77d7b266f1df1806b992d9117a46d8fe3264861ad11ae7c17d39a49abf9e8d7` |
+| `deskdive-aarch64-unknown-linux-gnu.tar.gz` | `3245ad8b6583a930811116f63da3852c9cdec711f7fb67c860182db898baf3db` |
+| `deskdive-x86_64-pc-windows-msvc.zip` | `07839b1f4daf89af3c54433199cb75aa98614dab1bc627297d283ec09cffc4dc` |
 
 ## Behaviour
 

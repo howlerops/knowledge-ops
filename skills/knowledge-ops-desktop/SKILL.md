@@ -9,7 +9,7 @@ You may have two MCP servers:
 
 - **knowledge-ops**, the person's workspace (the brain). It acts as the person, with their permissions. `ask`
   answers from what the company has recorded; `save_document` and `save_image` save to the person's own Vault.
-- **deskdive**, a third-party, early program running on the person's own computer (pinned release v0.1.1, see
+- **deskdive**, a third-party, early program running on the person's own computer (pinned release v0.2.0, see
   `docs/CONNECT-YOUR-AGENT.md`). It can see the screen and move the mouse and type. Its tools are
   `desktop_observe`, `desktop_act`, `overlay_annotate`, `session_status`, `session_resume` and `session_stop`.
 

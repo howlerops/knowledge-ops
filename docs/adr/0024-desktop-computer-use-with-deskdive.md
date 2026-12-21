@@ -63,3 +63,9 @@ surface (spec 0018, tokens in 0217) can read and propose claims but cannot save 
   and 0234 get used.
 - **DeskDive's own planner (`deskdive run`) with our model key.** New spend and keys on our side
   for something the person's agent already does. Rejected.
+
+## Update 2026-12-21: pin moved to v0.2.0
+
+At the owner's word the pin moved to v0.2.0 (tag commit `2fbecbb`); spec 0234 lists what the lead
+checked. Nothing in this decision changes: DeskDive still runs only on the person's own computer.
+Newer releases (v0.3.0 to v0.4.2) existed on that day and were not reviewed.
