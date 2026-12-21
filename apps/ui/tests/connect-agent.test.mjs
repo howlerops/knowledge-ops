@@ -112,7 +112,7 @@ const tableIn = (md) => [...md.matchAll(/^\|\s*`(deskdive-[^`]+)`\s*\|\s*`([^`]+
 
 test("ui_connect_agent_pinned_release_is_the_same_in_the_code_the_spec_and_the_guide", () => {
   const pin = pinnedInCode();
-  assert.equal(pin.version, "0.1.1");
+  assert.equal(pin.version, "0.2.0");
   assert.equal(pin.tag, `v${pin.version}`);
   assert.match(pin.commit, /^[0-9a-f]{40}$/);
   assert.equal(pin.archives.length, 5, "five archives");

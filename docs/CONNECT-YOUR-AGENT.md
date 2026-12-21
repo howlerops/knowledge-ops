@@ -54,20 +54,20 @@ computer. Use it only while you are watching.** We never ship, install or run it
 
 ### Download the pinned release
 
-Version 0.1.1, tag `v0.1.1`, tag commit `be48bd3d716615f765a2e1aa64448529c4462b68` (checked 2026-12-16).
+Version 0.2.0, tag `v0.2.0`, tag commit `2fbecbb10422d497c9d5ae5f5815acf7d56155dc` (checked 2026-12-21).
 
-- Release: https://github.com/lymvista/DeskDive/releases/tag/v0.1.1
-- Source at that commit: https://github.com/lymvista/DeskDive/tree/be48bd3d716615f765a2e1aa64448529c4462b68
+- Release: https://github.com/lymvista/DeskDive/releases/tag/v0.2.0
+- Source at that commit: https://github.com/lymvista/DeskDive/tree/2fbecbb10422d497c9d5ae5f5815acf7d56155dc
 
 Take only this version from the release page, not the newest code.
 
 | Archive | SHA-256 |
 |---|---|
-| `deskdive-aarch64-apple-darwin.tar.gz` | `90bcf4637cf88829587b4e67268bb7958516a316461098416089cd71bb0ff33b` |
-| `deskdive-x86_64-apple-darwin.tar.gz` | `da99a699930dc677635dd26c7cc6ddc9b213718ae67a70a7c748338535974c4a` |
-| `deskdive-x86_64-unknown-linux-gnu.tar.gz` | `ebb8591c4d5ad9162a573a27c77b3a92f683c9c4c201f3abbb297a6e880d205e` |
-| `deskdive-aarch64-unknown-linux-gnu.tar.gz` | `e8be60a0e18230ee0216bdf001dd0afdf072f5330a7d4f264de3d03891dd2136` |
-| `deskdive-x86_64-pc-windows-msvc.zip` | `f211f2584bbdc108ab5c7c7e63bcfaae65d488120d64c0b60f7583da16d6e628` |
+| `deskdive-aarch64-apple-darwin.tar.gz` | `802743addebe9cde0065f05ea455c17839fce33777377797c88b1e26f228e141` |
+| `deskdive-x86_64-apple-darwin.tar.gz` | `8bcbb7e44f5129c4c5af90068972d70e34acc48fa96226032d9e606c34e341d1` |
+| `deskdive-x86_64-unknown-linux-gnu.tar.gz` | `d77d7b266f1df1806b992d9117a46d8fe3264861ad11ae7c17d39a49abf9e8d7` |
+| `deskdive-aarch64-unknown-linux-gnu.tar.gz` | `3245ad8b6583a930811116f63da3852c9cdec711f7fb67c860182db898baf3db` |
+| `deskdive-x86_64-pc-windows-msvc.zip` | `07839b1f4daf89af3c54433199cb75aa98614dab1bc627297d283ec09cffc4dc` |
 
 Apple silicon Macs take `aarch64-apple-darwin`, Intel Macs `x86_64-apple-darwin`; Linux `x86_64` or `aarch64`;
 Windows the `.zip`.
