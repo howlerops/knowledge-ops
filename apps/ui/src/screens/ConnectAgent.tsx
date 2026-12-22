@@ -183,7 +183,7 @@ function DeskDiveSetup() {
         <Text class={`${UI} text-text-2`}>Before you open the download, check that its SHA-256 is the one above, and delete it if it is not:</Text>
         <Code text={CHECKSUM_COMMANDS} label="Check the download" />
         <Text class={`${UI} text-text-2`}>
-          Unpack it and put deskdive in a folder your terminal can find (on your PATH). Its makers test it on Linux with X11; on Wayland it can only look.
+          Unpack it and put deskdive in a folder your terminal can find (on your PATH). On Linux it needs Ubuntu 24.04 or a system as new. It works with X11 and Wayland; on KDE Plasma run deskdive register once.
         </Text>
       </View>
       <View class="gap-2">

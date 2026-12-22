@@ -20,24 +20,26 @@ release, version, source commit and per-platform SHA-256), `apps/ui/src/screens/
 `docs/CONNECT-YOUR-AGENT.md` (new), `skills/knowledge-ops-desktop/SKILL.md` (new), this spec,
 `work/items/0234.toml`.
 
-## Pinned release (checked 2026-12-21)
+## Pinned release (checked 2026-12-22)
 
-DeskDive v0.2.0, tag commit `2fbecbb10422d497c9d5ae5f5815acf7d56155dc`, from
-`https://github.com/lymvista/DeskDive/releases/tag/v0.2.0`. The pin moved from v0.1.1 (tag commit `be48bd3`) on
-2026-12-21, at the owner's word. The lead read the six commits since v0.1.1 (MCP: `desktop_observe`
-sends its metadata as a text block beside the image instead of `structuredContent`, and the
-`desktop_act` schema drops `oneOf`, accepting the same calls; a repeat-action guard; KDE Plasma
-capture behind the `wayland` build feature, which the release downloads are built without; keyless
-local transcription; no new outbound addresses; the local Confirm gate unchanged) and checked that
-all five downloaded archives match the release's SHA256SUMS. SHA-256 per archive:
+DeskDive v0.4.2, tag commit `d05fa9a9a4c071d33da37b86f848d7123b40ce1e`, from
+`https://github.com/lymvista/DeskDive/releases/tag/v0.4.2`. The pin moved from v0.1.1 to v0.2.0
+(tag commit `2fbecbb`) on 2026-12-21 and to v0.4.2 on 2026-12-22, each at the owner's word. For
+v0.4.2 the lead read the 77 commits since v0.2.0: the six MCP tools are the same (`desktop_observe`
+now returns a JPEG and takes an optional `roi`); new execution modes default to the old behaviour,
+and an MCP caller can only make the mode stricter; the Confirm gate lost no words, now also reviews
+Enter, and refuses gated actions when no overlay can confirm them; the new outbound addresses are
+model providers, used only in `run` mode, and usage telemetry is a local JSONL file. The Linux
+archives are built with the `wayland` feature on Ubuntu 24.04 (glibc 2.39; the v0.2.0 Linux
+archive needed glibc 2.43). All five downloaded archives match the release's SHA256SUMS. SHA-256 per archive:
 
 | Archive | SHA-256 |
 |---|---|
-| `deskdive-aarch64-apple-darwin.tar.gz` | `802743addebe9cde0065f05ea455c17839fce33777377797c88b1e26f228e141` |
-| `deskdive-x86_64-apple-darwin.tar.gz` | `8bcbb7e44f5129c4c5af90068972d70e34acc48fa96226032d9e606c34e341d1` |
-| `deskdive-x86_64-unknown-linux-gnu.tar.gz` | `d77d7b266f1df1806b992d9117a46d8fe3264861ad11ae7c17d39a49abf9e8d7` |
-| `deskdive-aarch64-unknown-linux-gnu.tar.gz` | `3245ad8b6583a930811116f63da3852c9cdec711f7fb67c860182db898baf3db` |
-| `deskdive-x86_64-pc-windows-msvc.zip` | `07839b1f4daf89af3c54433199cb75aa98614dab1bc627297d283ec09cffc4dc` |
+| `deskdive-aarch64-apple-darwin.tar.gz` | `5a51ff1c7a153ad29d7fd1d96c18d95957eb6b0d099355b874853d7cc0264089` |
+| `deskdive-x86_64-apple-darwin.tar.gz` | `9656862994b1d436f0d6bd3bbc13015e988bf5081f702136807317321c7ddfb9` |
+| `deskdive-x86_64-unknown-linux-gnu.tar.gz` | `6c64b9d9e853a53164dc81fe7acb91f263c5de068c850fa8fd3ecc34d60ca0ec` |
+| `deskdive-aarch64-unknown-linux-gnu.tar.gz` | `a779def48c5e4b6a57bf46b86e6bbbeb66deb7ae17766f47674a1f1da9d5843c` |
+| `deskdive-x86_64-pc-windows-msvc.zip` | `1f327ca41c5c63f5c1246e41d80a4d2813bb3d4949fbf4a8949c67f90bc01003` |
 
 ## Behaviour
 
