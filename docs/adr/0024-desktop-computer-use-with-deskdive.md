@@ -68,4 +68,10 @@ surface (spec 0018, tokens in 0217) can read and propose claims but cannot save 
 
 At the owner's word the pin moved to v0.2.0 (tag commit `2fbecbb`); spec 0234 lists what the lead
 checked. Nothing in this decision changes: DeskDive still runs only on the person's own computer.
-Newer releases (v0.3.0 to v0.4.2) existed on that day and were not reviewed.
+Newer releases (v0.3.0 to v0.4.2) existed on that day and were not reviewed then.
+
+## Update 2026-12-22: pin moved to v0.4.2
+
+After a review of the 77 commits since v0.2.0 (spec 0234), the owner moved the pin to v0.4.2 (tag commit
+`d05fa9a`). Its Linux download includes Wayland support and runs on glibc 2.39; the v0.2.0 one needed 2.43.
+The decision is unchanged.

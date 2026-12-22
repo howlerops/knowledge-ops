@@ -21,38 +21,38 @@ export const DESKDIVE: {
   checkedOn: string;
   archives: DeskDiveArchive[];
 } = {
-  version: "0.2.0",
-  tag: "v0.2.0",
+  version: "0.4.2",
+  tag: "v0.4.2",
   /** The commit the tag points to. */
-  commit: "2fbecbb10422d497c9d5ae5f5815acf7d56155dc",
-  releaseUrl: "https://github.com/lymvista/DeskDive/releases/tag/v0.2.0",
-  sourceUrl: "https://github.com/lymvista/DeskDive/tree/2fbecbb10422d497c9d5ae5f5815acf7d56155dc",
-  checkedOn: "2026-12-21",
+  commit: "d05fa9a9a4c071d33da37b86f848d7123b40ce1e",
+  releaseUrl: "https://github.com/lymvista/DeskDive/releases/tag/v0.4.2",
+  sourceUrl: "https://github.com/lymvista/DeskDive/tree/d05fa9a9a4c071d33da37b86f848d7123b40ce1e",
+  checkedOn: "2026-12-22",
   archives: [
     {
       name: "deskdive-aarch64-apple-darwin.tar.gz",
       platform: "Mac with Apple silicon",
-      sha256: "802743addebe9cde0065f05ea455c17839fce33777377797c88b1e26f228e141",
+      sha256: "5a51ff1c7a153ad29d7fd1d96c18d95957eb6b0d099355b874853d7cc0264089",
     },
     {
       name: "deskdive-x86_64-apple-darwin.tar.gz",
       platform: "Mac with an Intel processor",
-      sha256: "8bcbb7e44f5129c4c5af90068972d70e34acc48fa96226032d9e606c34e341d1",
+      sha256: "9656862994b1d436f0d6bd3bbc13015e988bf5081f702136807317321c7ddfb9",
     },
     {
       name: "deskdive-x86_64-unknown-linux-gnu.tar.gz",
       platform: "Linux, x86-64",
-      sha256: "d77d7b266f1df1806b992d9117a46d8fe3264861ad11ae7c17d39a49abf9e8d7",
+      sha256: "6c64b9d9e853a53164dc81fe7acb91f263c5de068c850fa8fd3ecc34d60ca0ec",
     },
     {
       name: "deskdive-aarch64-unknown-linux-gnu.tar.gz",
       platform: "Linux, ARM",
-      sha256: "3245ad8b6583a930811116f63da3852c9cdec711f7fb67c860182db898baf3db",
+      sha256: "a779def48c5e4b6a57bf46b86e6bbbeb66deb7ae17766f47674a1f1da9d5843c",
     },
     {
       name: "deskdive-x86_64-pc-windows-msvc.zip",
       platform: "Windows, x86-64",
-      sha256: "07839b1f4daf89af3c54433199cb75aa98614dab1bc627297d283ec09cffc4dc",
+      sha256: "1f327ca41c5c63f5c1246e41d80a4d2813bb3d4949fbf4a8949c67f90bc01003",
     },
   ],
 };
