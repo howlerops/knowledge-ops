@@ -675,7 +675,7 @@ async fn diff_json(auth: &Authed, name: &str) -> ApiResult<Json<Value>> {
     for e in &diff.entries {
         let Item::Node(id) = e.item else { continue };
         let (before, after) = (node_of(&e.before), node_of(&e.after));
-        if !before.is_none_or(&readable) || !after.is_none_or(&readable) {
+        if !before.is_none_or(readable) || !after.is_none_or(readable) {
             continue;
         }
         visible.insert(id);
