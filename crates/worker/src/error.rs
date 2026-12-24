@@ -128,7 +128,7 @@ wraps!(SkillError; wrapping [Graph, Store, Answer, Conflict, Interview];
     terminal [Model, Policy, Kernel, Invalid, UnknownSkill, Disabled, NotInAudience]);
 wraps!(FilesError; wrapping [Graph, Store];
     terminal [Policy, Vault, Kernel, Model, UnknownItem, NotAPerson, NotUploader, Empty,
-              TooLarge, BadPlacement, ReadOnly, NotCleared, LabelNotHeld, NotWider, BadTarget,
+              TooLarge, BadPlacement, ReadOnly, NotCleared, LabelNotHeld, NotWider, EntryLabels, BadTarget,
               EmptyPerception, ContentGone, Transcription, Corrupt]);
 wraps!(ConnectorError; wrapping [Graph, Store];
     terminal [Http, Status, RateLimited, InvalidResponse, Kernel, UnknownScope]);

@@ -544,6 +544,7 @@ impl Files {
             extraction: Extraction::Pending,
             sources: Vec::new(),
             uploaded_at: now,
+            entry: None,
         };
         let item = retry(|| self.write_upload(ctx, person, &item, &hash, &plan, now, true)).await?;
         // The parts are the item's bytes now: only the record of the upload goes.

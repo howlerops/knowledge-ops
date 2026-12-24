@@ -58,6 +58,11 @@ kill_timeout = "30s"
   KO_MODEL_THINKING = "off"
   # The display name of the one tenant this deployment serves (the demo data of scripts/seed).
   KO_DEV_TENANT_NAME = "Acme Inc."
+  # The real workspace beside the sample one (spec 0236). It is made at the first start that has the
+  # secret KO_WORKSPACE_ADMIN_EMAIL (its admin's address), and never before. The name is only the
+  # first one; Settings changes it.
+  KO_WORKSPACE_SLUG = "howlerops"
+  KO_WORKSPACE_NAME = "Howlerops"
   # Sign-in by emailed link (spec 0208). The Resend key is the secret KO_MAIL_API_KEY and the
   # first admin's address is the secret KO_BOOTSTRAP_ADMIN_EMAIL (`fly secrets set`), never here.
   KO_MAIL_PROVIDER = "resend"

@@ -126,6 +126,16 @@ pub struct Item {
     /// The sources of the extracted text, in order. Empty until extraction is `Done`.
     pub sources: Vec<SourceId>,
     pub uploaded_at: DateTime<Utc>,
+    /// Set on a shared entry (spec 0235): a decision, plan or idea.
+    pub entry: Option<crate::entries::EntryInfo>,
+}
+
+impl Item {
+    /// Whether the item's text is turned into company claims: by where it is placed, and never
+    /// for a shared entry, whose text no model reads by itself (spec 0235).
+    pub fn is_ingested(&self) -> bool {
+        self.entry.is_none() && self.placement.is_ingested()
+    }
 }
 
 /// The start of a source cut from a file's text, as an answer quotes it (spec 0214):

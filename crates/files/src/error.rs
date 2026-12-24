@@ -54,6 +54,9 @@ pub enum FilesError {
     /// A share would not widen the item (it would narrow it, or change nothing).
     #[error("sharing can only widen who sees a file: {0}")]
     NotWider(&'static str),
+    /// Sensitivity labels cannot be put on a shared entry (spec 0235).
+    #[error("a shared entry has no labels")]
+    EntryLabels,
     #[error("the target does not exist or the caller may not use it")]
     BadTarget,
     #[error("the perception is empty")]

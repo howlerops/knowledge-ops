@@ -65,7 +65,7 @@ day is UTC.
 
 People make their own MCP tokens in Settings, Tokens (or `POST /v1/me/mcp-tokens`). A token starts
 with `ko_mcp_`, is shown once, is stored as a SHA-256 hash (`personal_tokens`, migration 7), works
-only on `/mcp`, lasts 90 days by default, and stops working when revoked or when the person is
+only on `/mcp` and `/v1/entries` (spec 0235), lasts 90 days by default, and stops working when revoked or when the person is
 deactivated or erased. At most ten live tokens a person.
 
 ## Audit

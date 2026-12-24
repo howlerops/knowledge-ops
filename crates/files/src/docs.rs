@@ -21,6 +21,9 @@ use ko_vault::VaultError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::entries::{
+    Edit, EntryInfo, EntryState, MAX_ENTRY_TEXT_BYTES, Revs, entry_too_long, rename_document,
+};
 use crate::error::FilesError;
 use crate::files::{Files, Plan, chunk, clean_name, is_admin, person_of, retry, sys, uri_of};
 use crate::item::{ATTACHED_TO, ITEM_TYPE, Stored};
@@ -216,6 +219,21 @@ pub enum DocError {
     /// The thread or message does not exist, is not readable, or do not belong together.
     #[error("unknown thread or message")]
     BadOrigin,
+    /// The document is not a shared entry (spec 0235).
+    #[error("this document is not an entry")]
+    NotAnEntry,
+    /// `base_rev` is not the entry's current change number.
+    #[error("the entry changed since it was read")]
+    RevConflict,
+    /// The entry was retired or replaced.
+    #[error("the entry no longer stands")]
+    EntryNotActive,
+    /// The id given for a new entry is in use.
+    #[error("that id is in use")]
+    IdTaken,
+    /// `since` is above the workspace's change counter.
+    #[error("the cursor is ahead of this workspace")]
+    CursorAhead,
 }
 
 macro_rules! doc_from {
@@ -261,7 +279,7 @@ fn clean_note(note: Option<String>) -> Result<Option<String>, DocError> {
 }
 
 /// A retry loop for writes that can also refuse with a `DocError`.
-async fn retry_doc<T, F, Fut>(mut f: F) -> Result<T, DocError>
+pub(crate) async fn retry_doc<T, F, Fut>(mut f: F) -> Result<T, DocError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, DocError>>,
@@ -289,7 +307,7 @@ struct Write {
     now: DateTime<Utc>,
 }
 
-enum Change {
+pub(crate) enum Change {
     Text(String),
     Restore(u32),
 }
@@ -341,7 +359,7 @@ impl Files {
         kind_from(stored.doc.as_ref(), &stored.item.mime)
     }
 
-    fn may_edit(view: &View, stored: &Stored) -> bool {
+    pub(crate) fn may_edit(view: &View, stored: &Stored) -> bool {
         may_edit_by(view.principal(), stored.item.uploader)
     }
 
@@ -560,6 +578,22 @@ impl Files {
         ctx: &TenantCtx,
         new: NewDocument,
     ) -> Result<Saved, DocError> {
+        let new = NewDocument {
+            name: clean_name(&new.name),
+            ..new
+        };
+        self.create_as(ctx, new, ItemId::new(), None).await
+    }
+
+    /// [`Files::create_document`] under a given id, and as a shared entry when `entry` is set.
+    /// The name is used as given.
+    pub(crate) async fn create_as(
+        &self,
+        ctx: &TenantCtx,
+        new: NewDocument,
+        id: ItemId,
+        entry: Option<EntryInfo>,
+    ) -> Result<Saved, DocError> {
         let person = person_of(ctx)?;
         self.check_text(new.kind, &new.text)?;
         let note = clean_note(new.note.clone())?;
@@ -572,7 +606,6 @@ impl Files {
         }
 
         let tenant = ctx.tenant();
-        let id = ItemId::new();
         let rev = new_rev();
         self.vault
             .put_secret(tenant, &ver_secret(id, &rev), &new.text)
@@ -582,7 +615,7 @@ impl Files {
         let item = Item {
             id,
             document: DocumentId::new(),
-            title: clean_name(&new.name),
+            title: new.name,
             mime: new.kind.mime().to_owned(),
             size: new.text.len() as u64,
             uploader: person,
@@ -594,6 +627,7 @@ impl Files {
             },
             sources: sources.iter().map(|s| s.id).collect(),
             uploaded_at: new.now,
+            entry,
         };
         let doc = DocBody {
             kind: new.kind,
@@ -611,14 +645,14 @@ impl Files {
             retired: Vec::new(),
         };
         let written =
-            retry(|| self.write_document(ctx, person, &item, &doc, &sources, &plan)).await;
+            retry_doc(|| self.write_document(ctx, person, &item, &doc, &sources, &plan)).await;
         match written {
-            Ok(commit) => Ok(Saved {
+            Ok((item, commit)) => Ok(Saved {
                 version: 1,
                 commit,
                 new_sources: item.sources.clone(),
                 erased: Erased::default(),
-                ingest: item.placement.is_ingested(),
+                ingest: item.is_ingested(),
                 item,
             }),
             Err(e) => {
@@ -628,7 +662,7 @@ impl Files {
                 {
                     tracing::warn!(error = %cleanup, "could not remove the text of a failed document");
                 }
-                Err(e.into())
+                Err(e)
             }
         }
     }
@@ -641,13 +675,37 @@ impl Files {
         doc: &DocBody,
         sources: &[Source],
         plan: &Plan,
-    ) -> Result<CommitId, FilesError> {
+    ) -> Result<(Item, CommitId), DocError> {
         let system = sys(ctx);
         let head = self.head(&system).await?;
+        let mut item = item.clone();
         let mut tx = self
             .graph
             .tx_on_behalf_at(&system, &BranchName::main(), Actor::Person(person), &head)
             .await?;
+        if let Some(replaces) = item.entry.as_ref().map(|e| e.replaces) {
+            let view = self.graph.view(&system, &Ref::Commit(head.clone())).await?;
+            // The id may be the caller's own: it must be new at the head this commit is pinned to.
+            if view.node(item.id.into()).await?.is_some() {
+                return Err(DocError::IdTaken);
+            }
+            let mut revs = Revs::at(&view).await?;
+            if let Some(old) = replaces {
+                let mut old = self.stored_in(&view, old).await?;
+                match old.item.entry.as_mut() {
+                    Some(e) if e.state == EntryState::Active => {
+                        e.state = EntryState::Replaced;
+                        e.replaced_by = Some(item.id);
+                    }
+                    _ => return Err(DocError::EntryNotActive),
+                }
+                revs.bump(&mut old.item, Some(person), item.uploaded_at);
+                tx.put_node(old.to_node()?)?;
+            }
+            let at = item.uploaded_at;
+            revs.bump(&mut item, Some(person), at);
+            revs.store(&mut tx)?;
+        }
         let mut scopes = plan.ids.clone();
         if let Some(team) = plan.ensure_team {
             scopes.insert(
@@ -696,7 +754,7 @@ impl Files {
         // Not `derived_from` the sources: the graph deletes a non-kernel node whose creating
         // commit derives only from sources that are all erased, and the item outlives its
         // first version (an upload's commit has none either).
-        Ok(tx
+        let commit = tx
             .commit_at(
                 Cause::Human,
                 "create document",
@@ -704,7 +762,8 @@ impl Files {
                 item.uploaded_at,
             )
             .await?
-            .id)
+            .id;
+        Ok((item, commit))
     }
 
     /// Saves `text` as the next version. `base_version` must be the current one: another save
@@ -720,7 +779,7 @@ impl Files {
         note: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<Saved, DocError> {
-        self.save(ctx, id, Change::Text(text), base_version, note, now)
+        self.save(ctx, id, Change::Text(text), base_version, note, now, None)
             .await
     }
 
@@ -733,11 +792,13 @@ impl Files {
         base_version: u32,
         now: DateTime<Utc>,
     ) -> Result<Saved, DocError> {
-        self.save(ctx, id, Change::Restore(n), base_version, None, now)
+        self.save(ctx, id, Change::Restore(n), base_version, None, now, None)
             .await
     }
 
-    async fn save(
+    /// `edit` changes the entry's own fields in the same commit (spec 0235).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn save(
         &self,
         ctx: &TenantCtx,
         id: ItemId,
@@ -745,6 +806,7 @@ impl Files {
         base_version: u32,
         note: Option<String>,
         now: DateTime<Utc>,
+        edit: Option<&Edit>,
     ) -> Result<Saved, DocError> {
         let person = person_of(ctx)?;
         let note = clean_note(note)?;
@@ -770,6 +832,9 @@ impl Files {
             Change::Restore(n) => self.version_text(ctx, &stored, n).await?,
         };
         self.check_text(kind, &text)?;
+        if stored.item.entry.is_some() && text.len() > MAX_ENTRY_TEXT_BYTES {
+            return Err(entry_too_long(text.len()));
+        }
 
         let tenant = ctx.tenant();
         let rev = new_rev();
@@ -800,7 +865,16 @@ impl Files {
             now,
         };
         let outcome = retry_doc(|| {
-            self.write_version(ctx, id, kind, base_version, &w, &rev, first.as_deref())
+            self.write_version(
+                ctx,
+                id,
+                kind,
+                base_version,
+                &w,
+                &rev,
+                first.as_deref(),
+                edit,
+            )
         })
         .await;
         let (item, version, commit, new_sources, retired, dropped) = match outcome {
@@ -825,7 +899,7 @@ impl Files {
         }
         let item = self.get_system(ctx, item.id).await.unwrap_or(item);
         Ok(Saved {
-            ingest: item.placement.is_ingested(),
+            ingest: item.is_ingested(),
             item,
             version,
             commit,
@@ -846,6 +920,7 @@ impl Files {
         w: &Write,
         rev: &str,
         first: Option<&str>,
+        edit: Option<&Edit>,
     ) -> Result<
         (
             Item,
@@ -920,6 +995,17 @@ impl Files {
         // Equal bytes are no longer what the node holds: no duplicate match on the old upload.
         stored.hash = None;
         stored.doc = Some(doc);
+        // Any new version of a shared entry is a change its readers must hear of (spec 0235).
+        let title = stored.item.title.clone();
+        if let Some(edit) = edit {
+            edit.apply_to(&mut stored)?;
+        }
+        let mut revs = None;
+        if stored.item.entry.is_some() {
+            let mut r = Revs::at(&view).await?;
+            r.bump(&mut stored.item, Some(w.author), w.now);
+            revs = Some(r);
+        }
 
         let mut tx = self
             .graph
@@ -932,6 +1018,12 @@ impl Files {
                 scopes: stored.scopes.clone(),
             })?;
             tx.link(DERIVED_FROM, source.id.into(), stored.item.document.into());
+        }
+        if let Some(revs) = &revs {
+            revs.store(&mut tx)?;
+        }
+        if stored.item.title != title {
+            rename_document(&view, &mut tx, &stored.item).await?;
         }
         tx.put_node(stored.to_node()?)?;
         let commit = tx
@@ -1045,6 +1137,8 @@ impl Files {
             let store = self.graph.system_store(&system)?;
             let mut blanked: Vec<NodeId> = Vec::new();
             let mut nodes = Vec::new();
+            let mut revs = Revs::at(&self.graph.view(&system, &at).await?).await?;
+            let mut entries = false;
             for node in store
                 .nodes_by_type(&system, &at, &TypeName::new(ITEM_TYPE))
                 .await?
@@ -1061,6 +1155,16 @@ impl Files {
                     v.note = None;
                     hit = true;
                 }
+                // An entry shows its author and who changed it last.
+                if let Some(e) = &stored.item.entry
+                    && (hit || stored.item.uploader == person || e.changed_by == Some(person))
+                {
+                    let by = e.changed_by.filter(|p| *p != person);
+                    let at = e.changed_at;
+                    revs.bump(&mut stored.item, by, at);
+                    entries = true;
+                    hit = true;
+                }
                 if hit {
                     blanked.push(node.id);
                     nodes.push(stored.to_node()?);
@@ -1075,6 +1179,9 @@ impl Files {
                 .await?;
             for node in nodes {
                 tx.put_node(node)?;
+            }
+            if entries {
+                revs.store(&mut tx)?;
             }
             tx.put_node(ErasureMark::text(person, blanked, now.timestamp_millis()).to_node()?)?;
             Ok(Some(

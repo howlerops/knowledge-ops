@@ -133,3 +133,15 @@ The upload vault: files as evidence (spec 0051, Part A). Read the root `AGENTS.m
   row fail the item. The progress is removed once the result is recorded or given up.
 - Stuck items: `stuck_items`, `note_requeued` (counted on the item, at most `MAX_REQUEUES`) and
   `give_up` (Failed with a reason). The worker decides which have no job.
+
+## Shared entries (spec 0235, ADR 0025, `entries.rs`)
+
+- An entry is a written document with `Item::entry` set. `Item::is_ingested()` is the only question to
+  ask before queueing an item's text for a model; `Placement::is_ingested` alone is wrong for entries.
+- `rev` comes from one counter node per workspace (`Revs`). Any commit that writes the item node of an
+  entry with something a reader sees must `bump` it and `store` the counter in the same commit: today
+  the create, `write_version`, `rewrite_entry`, `erase` and `erase_person_authorship`. A new write path
+  that forgets is a change Laelaps never hears of. `clear_retired` changes nothing a reader sees.
+- The node carries `shared_entry: true`, also as a tombstone (with `entry_rev`), so one by-property
+  read finds every entry, erased ones too.
+- Entries have no labels (`FilesError::EntryLabels`): a label would hide one without a row in the list.

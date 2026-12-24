@@ -173,6 +173,13 @@ spec:
                   name: {{ $.Values.secrets.name }}
                   key: {{ . }}
             {{- end }}
+            {{- with .Values.secrets.workspaceAdminEmail }}
+            - name: KO_WORKSPACE_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secrets.name }}
+                  key: {{ . }}
+            {{- end }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           resources:

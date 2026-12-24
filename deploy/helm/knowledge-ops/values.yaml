@@ -73,6 +73,10 @@ server:
   textIndexDir: ""
   # KO_DEV_TENANT_NAME: display name of the bootstrap tenant. Empty: the slug, capitalised.
   devTenantName: ""
+  # A second workspace (spec 0236), made when secrets.workspaceAdminEmail names a key.
+  # KO_WORKSPACE_SLUG (empty: main) and KO_WORKSPACE_NAME (empty: the slug).
+  workspaceSlug: ""
+  workspaceName: ""
   # The settings below are numbers of seconds. Empty uses the server's default. Pass them with
   # `--set-string` (or quote them in a values file): `--set server.tickSeconds=0` would be read
   # as a number and `0` must reach the server.
@@ -114,6 +118,10 @@ secrets:
   # address, so it lives in the Secret, never in a values file. Empty (the default): not set.
   # Set it to the key's name, e.g. KO_BOOTSTRAP_ADMIN_EMAIL, to read it.
   bootstrapAdminEmail: ""
+  # Key in this Secret holding KO_WORKSPACE_ADMIN_EMAIL (spec 0236): the admin of a second workspace,
+  # made at start if it is not there. An address no other workspace here has. Empty (the default):
+  # no second workspace.
+  workspaceAdminEmail: ""
 
 # ---------------------------------------------------------------- dev access (spec 0097, 0100)
 # Operator staff who can file change requests from the live app, and the canary UI bundles they

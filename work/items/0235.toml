@@ -1,0 +1,9 @@
+id = "0235"
+title = "Shared entries, a change list and the personal token for them"
+spec = "docs/specs/0235-shared-entries.md"
+wave = "123"
+kind = "code"
+depends_on = []
+owns = ["crates/files/src/**", "crates/worker/src/tenant.rs", "crates/worker/src/worker.rs", "crates/worker/src/error.rs", "crates/api/src/entries.rs", "crates/api/src/auth.rs", "crates/api/src/error.rs", "crates/api/src/files.rs", "crates/api/src/lib.rs", "crates/api/tests/entries.rs", "crates/auth/src/limits.rs", "crates/files/AGENTS.md", "crates/api/AGENTS.md", "docs/adr/0025-shared-entries-and-a-second-workspace.md", "docs/specs/0235-shared-entries.md", "work/items/0235.toml"]
+crates = ["ko-files", "ko-worker", "ko-auth", "ko-api"]
+harness = "claude-code-standard"
