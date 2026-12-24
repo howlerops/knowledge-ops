@@ -44,6 +44,12 @@ data:
   {{- with .Values.server.devTenantName }}
   KO_DEV_TENANT_NAME: {{ . | quote }}
   {{- end }}
+  {{- with .Values.server.workspaceSlug }}
+  KO_WORKSPACE_SLUG: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.server.workspaceName }}
+  KO_WORKSPACE_NAME: {{ . | quote }}
+  {{- end }}
   {{- /* Seconds settings: "0" is a value, so test for an empty string, not for falsehood. */}}
   {{- if ne (toString .Values.server.shutdownGraceSeconds) "" }}
   KO_SHUTDOWN_GRACE_SECONDS: {{ .Values.server.shutdownGraceSeconds | toString | quote }}

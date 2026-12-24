@@ -8,6 +8,7 @@
 mod chunks;
 mod detect;
 mod docs;
+mod entries;
 mod error;
 mod files;
 mod item;
@@ -25,6 +26,10 @@ pub use chunks::CHUNK as CHUNK_BYTES;
 pub use docs::{
     DEFAULT_MAX_VERSIONS, DocError, DocKind, DocState, MAX_NOTE_CHARS, NewDocument, Origin, Saved,
     VersionInfo, VersionText,
+};
+pub use entries::{
+    EntryChange, EntryChanges, EntryFilter, EntryInfo, EntryKind, EntryRow, EntrySaved, EntryState,
+    EntryView, MAX_ENTRY_NAME_CHARS, MAX_ENTRY_PAGE_BYTES, MAX_ENTRY_TEXT_BYTES, NewEntry,
 };
 pub use error::FilesError;
 pub use files::{Changed, Files, MAX_REQUEUES, Prepared, Stuck};

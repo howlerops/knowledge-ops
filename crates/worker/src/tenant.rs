@@ -987,7 +987,8 @@ impl TenantRuntime {
                 .await?
                 .items
             {
-                if matches!(item.placement, Placement::Interview(_)) {
+                // A shared entry is evidence a person can point at, never text to ingest (0235).
+                if matches!(item.placement, Placement::Interview(_)) || item.entry.is_some() {
                     continue;
                 }
                 for source in item.sources {
@@ -1066,10 +1067,7 @@ impl TenantRuntime {
         if let Some(commit) = &changed.commit {
             self.enqueue_settle(commit).await?;
         }
-        if !was.placement.is_ingested()
-            && changed.item.placement.is_ingested()
-            && !changed.item.sources.is_empty()
-        {
+        if !was.is_ingested() && changed.item.is_ingested() && !changed.item.sources.is_empty() {
             self.queue
                 .enqueue(Job::Ingest {
                     tenant: self.tenant.id,

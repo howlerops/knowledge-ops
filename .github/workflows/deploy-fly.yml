@@ -274,6 +274,16 @@ jobs:
           KO_DEV_CALLBACK_SECRET: ${{ secrets.KO_DEV_CALLBACK_SECRET }}
         run: bash scripts/dev/stage_fly_secrets.sh "$APP"
 
+      # The address of the second workspace's admin (spec 0236). Its presence as a repository
+      # secret is what asks for that workspace; without it nothing is staged and none is made.
+      # Not on a rollback, like the step above: an older image does not know the setting.
+      - name: Stage the second workspace's admin from the repository secret
+        if: env.IMAGE == ''
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          KO_WORKSPACE_ADMIN_EMAIL: ${{ secrets.KO_WORKSPACE_ADMIN_EMAIL }}
+        run: bash scripts/dev/stage_workspace_admin.sh "$APP"
+
       # A build deploy passes the commit and the build time, which /healthz then reports (spec
       # 0215). A rollback (`image`) deploys that image as it is: no build, no UI build.
       - name: Deploy

@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::chunks::ChunkStore;
 use crate::detect::{Detected, Kind, detect, media_kind};
+use crate::entries::Revs;
 use crate::error::FilesError;
 use crate::item::{ATTACHED_TO, EVIDENCE_FOR, ITEM_TYPE, MediaMeta, Stored, tombstone};
 use crate::media::MediaConfig;
@@ -338,8 +339,8 @@ impl Files {
         Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
     }
 
-    /// Sources of items that must not be turned into company claims yet: personal items and
-    /// items in a chat thread. Crash repair leaves these alone. Needs a system ctx.
+    /// Sources of items that must not be turned into company claims (yet): personal items, items
+    /// in a chat thread and shared entries (spec 0235). Crash repair leaves these alone. Needs a system ctx.
     pub async fn held_sources(&self, ctx: &TenantCtx) -> Result<BTreeSet<SourceId>, FilesError> {
         let view = self.graph.view(ctx, &Ref::main()).await?;
         if !view.principal().system {
@@ -350,7 +351,7 @@ impl Files {
             let Some(stored) = Stored::from_node(&node)? else {
                 continue;
             };
-            if !stored.item.placement.is_ingested() {
+            if !stored.item.is_ingested() {
                 held.extend(stored.item.sources.iter().copied());
             }
             // Text of a superseded version waiting to be erased is never ingested.
@@ -603,6 +604,7 @@ impl Files {
             extraction: Extraction::Pending,
             sources: Vec::new(),
             uploaded_at: up.now,
+            entry: None,
         };
         let chunked = detected.kind == Kind::Video;
         if chunked {
@@ -1500,6 +1502,10 @@ impl Files {
         if stored.item.uploader != person && !is_admin(view.principal()) {
             return Err(FilesError::NotUploader);
         }
+        // A label would hide the entry from some readers without the change list saying so.
+        if stored.item.entry.is_some() && labels != stored.item.labels {
+            return Err(FilesError::EntryLabels);
+        }
         if labels == stored.item.labels {
             return Ok(Changed {
                 item: stored.item,
@@ -1732,7 +1738,16 @@ impl Files {
                 .tx_on_behalf_at(&system, &BranchName::main(), Actor::Person(person), &head)
                 .await?;
             if let Some(node) = store.get_node(&system, &at, item.into()).await? {
-                tx.put_node(tombstone(&node, now))?;
+                // An erased entry is a change its readers must hear of (spec 0235).
+                let rev = if stored.item.entry.is_some() {
+                    let mut revs = Revs::at(&self.graph.view(&system, &at).await?).await?;
+                    let rev = revs.next();
+                    revs.store(&mut tx)?;
+                    Some(rev)
+                } else {
+                    None
+                };
+                tx.put_node(tombstone(&node, now, rev))?;
             }
             if let Some(mut doc) = store
                 .get_node(&system, &at, stored.item.document.into())

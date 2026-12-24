@@ -13,6 +13,7 @@ mod dev;
 mod directory;
 mod download;
 pub mod early;
+mod entries;
 mod error;
 mod files;
 mod idle;
@@ -40,6 +41,7 @@ pub mod startup;
 mod tenant_name;
 mod ui;
 mod views;
+mod workspace;
 
 use std::sync::Arc;
 
@@ -111,6 +113,7 @@ pub use shared_queue::SharedJobQueue;
 pub use signin::{LOGIN_COOKIE, SESSION_COOKIE, SignIn};
 pub use slack::ApiSlackDirectory;
 pub use ui::{UI_CSP, UiError};
+pub use workspace::{WorkspaceOutcome, WorkspaceSettings, ensure_workspace};
 
 /// Shared state of the router.
 #[derive(Clone)]
@@ -321,6 +324,11 @@ fn api_routes() -> Router<ApiState> {
             post(files::restore_version),
         )
         .route("/v1/files/{id}/content", get(files::content))
+        // Shared entries (spec 0235). The static `changes` segment wins over `{id}`.
+        .route("/v1/entries", get(entries::list).post(entries::create))
+        .route("/v1/entries/changes", get(entries::changes))
+        .route("/v1/entries/{id}", get(entries::get).patch(entries::update))
+        .route("/v1/entries/{id}/retire", post(entries::retire))
         .route("/v1/files/{id}/download-link", post(files::download_link))
         .route("/v1/files/{id}/perceptions", post(files::perceive))
         .route("/v1/files/{id}/share", post(files::share))

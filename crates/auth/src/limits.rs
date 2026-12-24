@@ -3,7 +3,7 @@
 //! - [`SignInCounts`]: how many times a key (always a hash: of an address, of a client address)
 //!   was used on a day. The server caps link mail with it; the Postgres store
 //!   (`ko_control_pg::PgSignInCounts`) keeps the counts across a restart and between processes.
-//! - [`PersonalTokens`]: a person's own bearer tokens for `/mcp`. A token is shown once; a store
+//! - [`PersonalTokens`]: a person's own bearer tokens for `/mcp` and the shared entries (0235). A token is shown once; a store
 //!   keeps only its SHA-256, a name, and when it was made, ends and was last used.
 //!
 //! Time is passed in by the caller (its [`crate::Clock`]), never read here. Nothing here logs a
@@ -95,8 +95,8 @@ impl SignInCounts for FailingSignInCounts {
 
 // ---------------------------------------------------------------- personal tokens
 
-/// What every personal token starts with, so it is recognised (and refused) on any route but
-/// `/mcp` without a lookup.
+/// What every personal token starts with, so it is recognised (and refused) without a lookup
+/// on any route it does not open.
 pub const PERSONAL_TOKEN_PREFIX: &str = "ko_mcp_";
 /// The most live tokens one person may hold.
 pub const MAX_PERSONAL_TOKENS: usize = 10;

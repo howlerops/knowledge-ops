@@ -1678,6 +1678,48 @@ echo "staged"
 """
 
 
+class StageWorkspaceAdmin(unittest.TestCase):
+    """scripts/dev/stage_workspace_admin.sh (spec 0236)."""
+
+    def stage(self, value):
+        with tempfile.TemporaryDirectory() as d:
+            t = pathlib.Path(d)
+            (t / "flyctl").write_text(STUB_FLYCTL)
+            os.chmod(t / "flyctl", 0o755)
+            record = t / "record"
+            record.mkdir()
+            env = {"KO_DEV_FLYCTL": str(t / "flyctl"), "STUB_RECORD": str(record)}
+            if value is not None:
+                env["KO_WORKSPACE_ADMIN_EMAIL"] = value
+            r = run(["bash", str(DEV / "stage_workspace_admin.sh"), "knowledge-ops"], env=env, cwd=t)
+            calls = [((record / f"fly-{i}.args").read_text().split("\n")[:-1],
+                      (record / f"fly-{i}.stdin").read_text())
+                     for i in range(len(list(record.glob("*.args"))))]
+            return r, calls
+
+    def test_the_address_is_staged_by_stdin_and_never_printed(self):
+        address = "jo#1+real@mail.example.com"
+        r, calls = self.stage(address)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, [(["secrets", "set", "--stage", "--app", "knowledge-ops",
+                                   "KO_WORKSPACE_ADMIN_EMAIL=-"], address)])
+        self.assertNotIn("example.com", r.stdout + r.stderr)
+
+    def test_without_the_secret_nothing_is_staged(self):
+        for value in (None, ""):
+            r, calls = self.stage(value)
+            self.assertEqual((r.returncode, calls), (0, []))
+            self.assertNotIn("::warning::", r.stdout)
+
+    def test_what_is_not_one_address_stages_nothing_and_warns_without_it(self):
+        for value in ("jo", "@example.com", "jo@", "jo@example", "jo@.com", "a@b.com, c@d.com",
+                      "a@b@c.com", " jo@example.com", "jo@example.com\n"):
+            r, calls = self.stage(value)
+            self.assertEqual((r.returncode, calls), (0, []), value)
+            self.assertIn("::warning::KO_WORKSPACE_ADMIN_EMAIL", r.stdout)
+            self.assertNotIn(value.strip(), r.stdout.replace("KO_WORKSPACE_ADMIN_EMAIL", ""))
+
+
 class StageFlySecrets(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()

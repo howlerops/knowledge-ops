@@ -146,7 +146,7 @@ fn extraction_json(e: &Extraction) -> Value {
     }
 }
 
-async fn person_name(view: &View, id: PersonId) -> Option<String> {
+pub(crate) async fn person_name(view: &View, id: PersonId) -> Option<String> {
     view.record::<Person>(id.into())
         .await
         .ok()
@@ -1425,6 +1425,23 @@ impl From<DocError> for ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "unknown_origin",
                 "that conversation or message does not exist, or you may not read it",
+            ),
+            // Shared entries (spec 0235).
+            DocError::NotAnEntry => ApiError::not_found(),
+            DocError::RevConflict => ApiError::conflict(
+                "rev_conflict",
+                "the entry changed since you read it; look at it again and save again",
+            ),
+            DocError::EntryNotActive => ApiError::conflict(
+                "entry_not_active",
+                "this entry was retired or replaced, so it cannot be changed",
+            ),
+            DocError::IdTaken => {
+                ApiError::conflict("id_taken", "that id is in use; choose another")
+            }
+            DocError::CursorAhead => ApiError::conflict(
+                "cursor_ahead",
+                "since is newer than this workspace; start again from 0",
             ),
         }
     }

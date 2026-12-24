@@ -11,6 +11,7 @@ use ko_kernel::{DocumentId, Node, PersonId, Props, ScopeId, SourceId, TypeName};
 use serde::{Deserialize, Serialize};
 
 use crate::docs::DocBody;
+use crate::entries::EntryInfo;
 use crate::error::FilesError;
 use crate::types::{Extraction, Item, ItemId, Placement};
 
@@ -19,6 +20,11 @@ pub(crate) const ITEM_TYPE: &str = "FileItem";
 pub(crate) const ATTACHED_TO: &str = "attached_to";
 /// Edge from an item to the claim (a side of a conflict) it is evidence for.
 pub(crate) const EVIDENCE_FOR: &str = "evidence_for";
+/// `true` on the node of a shared entry (spec 0235), and on what an erased one leaves behind, so
+/// one by-property read finds them all.
+pub(crate) const ENTRY_PROP: &str = "shared_entry";
+/// On the tombstone of an erased entry: the change number of the erase.
+pub(crate) const ENTRY_REV_PROP: &str = "entry_rev";
 
 #[derive(Serialize, Deserialize)]
 struct Body {
@@ -50,6 +56,9 @@ struct Body {
     /// Times the stuck-item sweep queued the reading of this item again (spec 0216).
     #[serde(default, skip_serializing_if = "is_zero")]
     requeued: u32,
+    /// Shared entries (spec 0235).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entry: Option<EntryInfo>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -103,12 +112,16 @@ impl Stored {
             chunked: self.chunked,
             media: self.media.clone(),
             requeued: self.requeued,
+            entry: i.entry.clone(),
         };
-        let serde_json::Value::Object(map) =
+        let serde_json::Value::Object(mut map) =
             serde_json::to_value(body).map_err(|e| FilesError::Corrupt(e.to_string()))?
         else {
             return Err(FilesError::Corrupt("item did not serialise".to_owned()));
         };
+        if i.entry.is_some() {
+            map.insert(ENTRY_PROP.to_owned(), serde_json::Value::Bool(true));
+        }
         let props: Props = map.into_iter().collect();
         Ok(Node {
             id: i.id.into(),
@@ -144,6 +157,7 @@ impl Stored {
                 extraction: body.extraction,
                 sources: body.sources,
                 uploaded_at: body.uploaded_at,
+                entry: body.entry,
             },
             hash: body.hash,
             attempts: body.attempts,
@@ -157,10 +171,15 @@ impl Stored {
 }
 
 /// The node an erased item leaves behind: its id, labels and scopes (so access stays as
-/// restricted as before) and the time. No name, type, size, hash or source list.
-pub(crate) fn tombstone(node: &Node, at: DateTime<Utc>) -> Node {
+/// restricted as before) and the time. No name, type, size, hash or source list. An erased entry
+/// also keeps that it was one and the number of this change, for the change list.
+pub(crate) fn tombstone(node: &Node, at: DateTime<Utc>, entry_rev: Option<u64>) -> Node {
     let mut props = Props::new();
     props.insert("erased_at".to_owned(), serde_json::json!(at.to_rfc3339()));
+    if let Some(rev) = entry_rev {
+        props.insert(ENTRY_PROP.to_owned(), serde_json::Value::Bool(true));
+        props.insert(ENTRY_REV_PROP.to_owned(), serde_json::json!(rev));
+    }
     Node {
         id: node.id,
         ty: node.ty.clone(),

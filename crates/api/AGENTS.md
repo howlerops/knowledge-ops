@@ -909,3 +909,14 @@ tests run the server's own `backend_from`, `ScrubbingStore` and `dev_bootstrap_s
   Deactivation ends sessions through `Authenticator::revoke` (every process with Postgres sessions) and deletes the
   person's pending links; there is no per-request deactivation gate (erasure has one).
 - Tests: `tests/magic_links.rs` (incl. two processes on Postgres), `tests/members.rs`.
+
+## Shared entries and a second workspace (specs 0235 and 0236, ADR 0025)
+
+- `src/entries.rs`: `/v1/entries*`, the contract in spec 0235 (another product builds against it: add,
+  never rename). A personal token opens these and `/mcp` only (`auth::opens_to_personal_tokens`).
+- The 409s about an entry's own state carry `current`, the whole entry. Writes work the queue in the
+  background (`spawn_worker`), so a test that looks at follow-up work must drain until the queue is
+  empty (`Rig::drain` in `tests/entries.rs`).
+- `src/workspace.rs`: `KO_WORKSPACE_ADMIN_EMAIL` makes a second workspace at start, beside the start
+  and never stopping it. One address, one workspace: do not relax this without sessions that know how
+  the person proved their address (ADR 0025 point 7).

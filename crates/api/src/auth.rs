@@ -275,8 +275,15 @@ impl FromRequestParts<ApiState> for Authed {
     }
 }
 
-/// The person a personal MCP token stands for (spec 0217). Such a token works on `/mcp` only, and
-/// only while its person is an active member; anything else is `None` (a 401 for the caller).
+/// The routes a personal token opens: `/mcp` (spec 0217) and the shared entries (spec 0235).
+/// Everything else, the routes that make and revoke tokens included, needs a session.
+fn opens_to_personal_tokens(path: &str) -> bool {
+    path == "/mcp" || path == "/v1/entries" || path.starts_with("/v1/entries/")
+}
+
+/// The person a personal token stands for (spec 0217). Such a token works on the routes of
+/// [`opens_to_personal_tokens`] only, with that person's own rights, and only while its person is
+/// an active member; anything else is `None` (a 401 for the caller).
 async fn personal_token(
     parts: &Parts,
     state: &ApiState,
@@ -288,7 +295,7 @@ async fn personal_token(
     let Some(token) = ko_auth::PersonalToken::parse(raw) else {
         return Ok(None);
     };
-    if parts.uri.path() != "/mcp" {
+    if !opens_to_personal_tokens(parts.uri.path()) {
         return Ok(None);
     }
     let grant = si

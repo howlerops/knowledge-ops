@@ -34,7 +34,7 @@ type ApiResult<T> = Result<T, ApiError>;
 
 const MAX_NAME_CHARS: usize = 200;
 
-fn directory_error(e: DirectoryError) -> ApiError {
+pub(crate) fn directory_error(e: DirectoryError) -> ApiError {
     match e {
         DirectoryError::NotFound => ApiError::not_found(),
         DirectoryError::Conflict => {
@@ -159,7 +159,7 @@ pub struct NewMember {
     send_link: bool,
 }
 
-fn clean_name(raw: &str) -> ApiResult<String> {
+pub(crate) fn clean_name(raw: &str) -> ApiResult<String> {
     let name = raw.trim();
     if name.is_empty()
         || name.chars().count() > MAX_NAME_CHARS

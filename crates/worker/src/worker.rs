@@ -685,7 +685,7 @@ impl Worker {
         };
         drop(lane);
         let item = extracted.item;
-        if extracted.written && item.placement.is_ingested() && !item.sources.is_empty() {
+        if extracted.written && item.is_ingested() && !item.sources.is_empty() {
             queue_file_ingest(self.runtime.queue(), tenant, &item, 0).await?;
         }
         Ok(())
@@ -1302,7 +1302,7 @@ impl Worker {
             Job::IngestFile { tenant, item, from } => {
                 let files = rt.files()?;
                 match files.get(&sys, item).await {
-                    Ok(item) if item.placement.is_ingested() => {
+                    Ok(item) if item.is_ingested() => {
                         Box::pin(queue_file_ingest(self.runtime.queue(), tenant, &item, from))
                             .await?;
                     }

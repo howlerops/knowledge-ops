@@ -434,6 +434,10 @@ fn files(e: &FilesError) -> ApiError {
             "label_not_held",
             "you are not cleared for that label, so you cannot put it on a file (the file would be hidden from you too); ask someone who is cleared, such as a lead or an admin",
         ),
+        FilesError::EntryLabels => ApiError::conflict(
+            "entry_labels",
+            "a shared entry is for the whole workspace and cannot have labels",
+        ),
         FilesError::NotWider(_) => ApiError::conflict(
             "not_wider",
             "sharing can only widen who sees a file; it is already visible to that audience or wider",

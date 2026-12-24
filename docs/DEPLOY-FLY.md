@@ -162,6 +162,25 @@ and `<region>` throughout; the app name is global on Fly.
   `images.yml` builds only `deploy/docker/Dockerfile.server`. The first build is the workflow's own.
   `scripts/check_fly.sh` fails if the two files' base image digests differ.
 
+### A real workspace beside the sample one (spec 0236)
+
+The deployment starts with one workspace, "Acme Inc.", which holds sample data. To add a real, empty
+one on the same Machine and database:
+
+1. Choose its admin's email address. It must be one the sample workspace does not have; a
+   plus-address of the same mailbox (`you+real@...`) is another address and works.
+2. Add it as the repository secret `KO_WORKSPACE_ADMIN_EMAIL` (Settings, Secrets and variables,
+   Actions).
+3. Deploy. The workflow stages the value on the app (`scripts/dev/stage_workspace_admin.sh`), and the
+   server makes the workspace `KO_WORKSPACE_SLUG` (`fly.toml`) at its start. The log line is
+   `KO_WORKSPACE_ADMIN_EMAIL checked` with `outcome=Created`, then `Existing` on later starts; an error
+   line says why nothing was made. The sample workspace is not touched.
+4. Sign out, and sign in with that address. The emailed link opens the new workspace. Its name can be
+   changed in Settings.
+
+There is no route or command that removes a workspace. Both workspaces share the 3 GB volume:
+`KO_QUOTA_STORAGE_BYTES` counts each on its own, and `KO_MIN_FREE_MB` is what keeps it from filling.
+
 ### First deployment: not verified
 
 - Every command above that starts with `fly` or `flyctl`, and the flags `--remote-only`, `--ha=false`,
