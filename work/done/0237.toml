@@ -1,0 +1,6 @@
+id = "0237"
+commit = "06df01a"
+landed_at = "2026-12-25T03:55:00Z"
+agent = "lead"
+tests_passed = 7
+notes = "KO_BOOTSTRAP_ADMIN_MOVE_TO moves the sample admin to another address, then the second workspace is made with the freed one. Live on fa3e9a5: last-workspace.json said bootstrap_admin_moved true and outcome created at 03:55Z. A private file and its text were added to the test after the merge; they stay too. Not checked on the live app: signing in with either address, and the sample's content after the move."

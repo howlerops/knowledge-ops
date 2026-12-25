@@ -1457,6 +1457,43 @@ async fn moved(r: Rig) {
         .await
         .is(200);
     assert!(threads.to_string().contains("Mine alone"), "{thread}");
+    // An uploaded file in their own Vault, which nobody else reads.
+    let upload = Request::builder()
+        .method("POST")
+        .uri("/v1/files")
+        .header(header::COOKIE, format!("ko_session={session}"))
+        .header("x-requested-with", "ko")
+        .header(header::ORIGIN, PUBLIC)
+        .header(header::HOST, "ko.example")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b0")
+        .body(Body::from(
+            [
+                "--b0",
+                "Content-Disposition: form-data; name=\"placement\"",
+                "",
+                "personal",
+                "--b0",
+                "Content-Disposition: form-data; name=\"file\"; filename=\"plan.txt\"",
+                "Content-Type: text/plain",
+                "",
+                "A private plan.",
+                "--b0--",
+                "",
+            ]
+            .join("\r\n"),
+        ))
+        .unwrap();
+    let uploaded = r.router.clone().oneshot(upload).await.unwrap();
+    assert_eq!(uploaded.status(), StatusCode::CREATED);
+    let uploaded = uploaded.into_body().collect().await.unwrap().to_bytes();
+    let uploaded: Value = serde_json::from_slice(&uploaded).unwrap();
+    let file = format!("/v1/files/{}", uploaded["id"].as_str().unwrap());
+    r.drain().await;
+    let file_was = r
+        .send(By::Session(&session), "GET", &file, None)
+        .await
+        .is(200);
+    assert_eq!(file_was["placement"], "personal");
     let before = members(&r, "dev").await;
     assert!(
         before.contains(&(jo.to_string(), OLD.to_owned(), true)),
@@ -1526,6 +1563,17 @@ async fn moved(r: Rig) {
         threads
     );
     assert_eq!(r.t(&token, "GET", &uri(&kept), None).await.is(200), kept);
+    // So is their private file, and its text.
+    assert_eq!(
+        r.send(By::Session(&session), "GET", &file, None)
+            .await
+            .is(200),
+        file_was
+    );
+    let text = r
+        .send(By::Session(&session), "GET", &format!("{file}/text"), None)
+        .await;
+    assert!(text.text().contains("A private plan."), "{}", text.text());
     // What is kept by address followed, in this workspace only.
     assert!(requests.access_find("dev", OLD).await.unwrap().is_none());
     assert!(requests.access_find("dev", NEW).await.unwrap().is_some());
